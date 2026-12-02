@@ -6,7 +6,7 @@ use bilibi_database::Error;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    Button, ButtonVariant, Html,
+    Button, ButtonVariant, Header, Html,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -93,15 +93,6 @@ impl Choices {
     }
 }
 #[derive(Template)]
-#[template(
-    source = r#"{% import "components.html" as ui %}{% call ui::header(subtitle="Choose a 2FA method.", title_actions=bilibi_ui::Html::EMPTY, actions=bilibi_ui::Html::EMPTY, pin=!confirm) %}{{ title }}{% endcall %}"#,
-    ext = "html"
-)]
-struct ChoiceHeader<'a> {
-    title: &'a str,
-    confirm: bool,
-}
-#[derive(Template)]
 #[template(path = "factor_choices.html")]
 struct View {
     header: Html,
@@ -137,14 +128,14 @@ impl LiveState<Scope, Error> for Choices {
                 })?);
             }
             let html = View {
-                header: render(&ChoiceHeader {
-                    title: match (self.confirm, self.portal) {
-                        (true, true) => "Confirm it is you",
-                        (true, false) => "Security check",
-                        (false, true) => "Authenticator app",
-                        (false, false) => "My settings",
-                    },
-                    confirm: self.confirm,
+                header: render(&Header {
+                    title: Html::text(if self.confirm {
+                        "Security check"
+                    } else {
+                        "My settings"
+                    }),
+                    subtitle: "Choose a 2FA method.",
+                    ..Header::default()
                 })?,
                 confirm: self.confirm,
                 choices,

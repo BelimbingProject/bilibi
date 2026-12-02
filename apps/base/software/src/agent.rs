@@ -142,8 +142,7 @@ impl WriteHandler for Write {
                 let setup_path = software
                     .step_up
                     .prompt(scope, "/system/software?tab=releases")
-                    .await
-                    .unwrap_or_default();
+                    .await?;
                 review.facts["two_factor_setup_url"] =
                     json!(format!("{}{setup_path}", software.origin));
             }
