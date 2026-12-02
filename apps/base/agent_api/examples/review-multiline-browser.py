@@ -18,11 +18,14 @@ const result = document.querySelector('output');
 const frame = document.createElement('iframe');
 const key = 'core.user.database_query.create';
 const drafts = [
-  "\nSELECT 'first\r\n\n second\rthird\nfourth\r\n\n last' AS message,\n  2 AS marker  ",
-  "\nSELECT 'first\r\n\n second\rthird\nfourth\r\n\n last' AS message,\n  7 AS marker  ",
-  "\nSELECT 'first\n second\rthird\nfourth\r\n\n last' AS message,\n  7 AS marker  ",
-  "\nSELECT 'first\n second\rthird\nfourth\n\n last' AS message,\n  7 AS marker  ",
+  "\nSELECT 'first\r\n\n second\rX\nthird\nfourth\r\n\n last' AS message,\n  2 AS marker  ",
+  "\nSELECT 'first\r\n\n second\rX\nthird\nfourth\r\n\n last' AS message,\n  7 AS marker  ",
+  "\nSELECT 'first\n second\rX\nthird\nfourth\r\n\n last' AS message,\n  7 AS marker  ",
+  "\nSELECT 'first\n second\rX\nthird\nfourth\n\n last' AS message,\n  7 AS marker  ",
 ];
+const limit = 100000;
+const sqlPrefix = "SELECT 2\n-- ";
+drafts.push(sqlPrefix + "😀".repeat(limit - sqlPrefix.length));
 const instance = {label:'Browser walkthrough', origin:location.origin, role:'development'};
 let plans = 0;
 
@@ -41,6 +44,7 @@ function previewAndControl(expected) {
     'The visible preview collapses SQL whitespace.');
   const editor = doc.querySelector('#field-0-sql_query');
   expect(editor?.tagName === 'TEXTAREA', 'SQL needs a multiline editor.');
+  expect(editor.maxLength === -1, 'The browser must not truncate the input in UTF-16 units.');
   expect(editor.value === expected.replace(/\r\n?/g, '\n'), 'The editor lost SQL whitespace.');
   return editor;
 }
@@ -56,7 +60,7 @@ function edit(editor, start, end, type, replacement) {
   const view = frame.contentWindow;
   editor.setSelectionRange(start, end);
   editor.dispatchEvent(new view.InputEvent('beforeinput', {bubbles:true,inputType:type}));
-  editor.setRangeText(replacement, start, type === 'deleteContentForward' ? start + 1 : end, 'end');
+  editor.setRangeText(replacement, start, type === 'deleteContentForward' && start === end ? start + 1 : end, 'end');
   editor.dispatchEvent(new view.InputEvent('input', {bubbles:true,inputType:type}));
 }
 function paste(editor, start, end, text) {
@@ -64,7 +68,13 @@ function paste(editor, start, end, text) {
   editor.setSelectionRange(start, end);
   const clipboardData = new view.DataTransfer();
   clipboardData.setData('text/plain', text);
-  editor.dispatchEvent(new view.ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData}));
+  const event = new view.ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData});
+  if (editor.dispatchEvent(event)) edit(editor, start, end, 'insertFromPaste', text);
+}
+function expectRefusal(editor, expected, message) {
+  expect(editor.value === expected.replace(/\r\n?/g, '\n'), 'A refused edit changed the visible draft.');
+  expect(editor.ownerDocument.querySelector('#field-0-sql_query-error').textContent.includes(message),
+    'The refusal was not shown.');
 }
 addEventListener('message', event => {
   if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
@@ -77,7 +87,7 @@ addEventListener('message', event => {
       send({method:'ui/notifications/tool-result',params:{structuredContent:{
         key, operation:{title:'Save a database query', input:{type:'object',
           required:['sql_query'], properties:{
-            sql_query:{type:'string',title:'SQL Query','x-bilibi-multiline':true}
+            sql_query:{type:'string',title:'SQL Query',maxLength:limit,'x-bilibi-multiline':true}
           }}}, entries:[{sql_query:drafts[0]}], instance,
         plan_max_operations:10, mcp_requests_per_minute:600, review_max_entries:100
       }}});
@@ -100,7 +110,21 @@ addEventListener('message', event => {
         } else if (step === 2) {
           const firstBreak = editor.value.indexOf("fourth") + "fourth".length;
           paste(editor, firstBreak, firstBreak + 1, '\n');
+        } else if (step === 3) {
+          const middle = editor.value.indexOf('X');
+          edit(editor, middle, middle + 1, 'deleteContentForward', '');
+          expectRefusal(editor, expected, 'would change the line breaks');
+          paste(editor, middle, middle, '\n');
+          expectRefusal(editor, expected, 'would change the line breaks');
+          paste(editor, 0, editor.value.length, drafts.at(-1));
         } else {
+          edit(editor, editor.value.length, editor.value.length, 'insertText', 'a');
+          expectRefusal(editor, expected, 'at most 100000 characters');
+          paste(editor, editor.value.length, editor.value.length, 'a');
+          expectRefusal(editor, expected, 'at most 100000 characters');
+          const newline = editor.value.indexOf('\n');
+          paste(editor, newline, newline + 1, '\r\n');
+          expectRefusal(editor, expected, 'at most 100000 characters');
           button.click();
         }
       });

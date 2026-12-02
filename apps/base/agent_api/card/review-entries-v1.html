@@ -490,6 +490,10 @@ function textareaEdit(raw,next,range) {
   }
   return previous===next?raw:null;
 }
+function multilineLengthError(schema,text) {
+  const limit=schema.maxLength;
+  return text.length>limit&&[...text].length>limit?'Enter at most '+limit+' characters.':'';
+}
 function control(row,schema,path,required=false,position={}) {
   const key=path.join('.');
   const root=schemaFor(row);
@@ -587,27 +591,28 @@ function control(row,schema,path,required=false,position={}) {
     });
   } else if(multiline) {
     box.classList.add('field-group');
-    input=el('textarea',{rows:5,maxlength:schema.maxLength});
+    input=el('textarea',{rows:5});
     let raw=value??'',range;
     input.value=raw;
-    function update(text) {
+    function update(text,display) {
+      const message=text===null||textareaText(text)!==display
+        ?'That edit would change the line breaks. Select the line breaks to replace and try again.'
+        :multilineLengthError(schema,text);
+      errors.textContent=message;
+      if(message)return false;
       raw=text;
-      if(input.value!==textareaText(raw))input.value=raw;
       change(raw);
-      const message=input.validationMessage;errors.textContent=message;input.setAttribute('aria-invalid',String(!!message));
+      input.setAttribute('aria-invalid',String(required&&display===''));
+      return true;
     }
     input.addEventListener('beforeinput',event=>{
       range={start:input.selectionStart,end:input.selectionEnd,type:event.inputType||''};
     });
     input.addEventListener('input',()=>{
-      const text=textareaEdit(raw,input.value,range);
+      const display=input.value;
+      const text=textareaEdit(raw,display,range);
       range=undefined;
-      if(text===null) {
-        input.value=raw;
-        errors.textContent='That edit could not be applied. Select the text to replace and try again.';
-        return;
-      }
-      update(text);
+      if(!update(text,display))input.value=raw;
     });
     input.addEventListener('paste',event=>{
       const clipboard=event.clipboardData;
@@ -616,14 +621,12 @@ function control(row,schema,path,required=false,position={}) {
       if(!raw.includes('\r')&&!text.includes('\r'))return;
       event.preventDefault();
       const start=input.selectionStart,end=input.selectionEnd;
-      const display=textareaText(text);
-      if(input.maxLength>=0&&input.value.length-(end-start)+display.length>input.maxLength) {
-        errors.textContent='The pasted text is too long.';
-        return;
-      }
-      input.setRangeText(display,start,end,'end');
+      const replacement=textareaText(text);
+      const display=input.value.slice(0,start)+replacement+input.value.slice(end);
       range=undefined;
-      update(replaceTextareaRange(raw,start,end,text));
+      if(update(replaceTextareaRange(raw,start,end,text),display)) {
+        input.setRangeText(replacement,start,end,'end');
+      }
     });
   } else {
     let type=schema.writeOnly?'password':schema.type==='integer'||schema.type==='number'?'number':schema.format==='date'?'date':schema.format==='email'?'email':'text';
@@ -788,6 +791,10 @@ function paste(event,startRow,startCol) {
     const drafts=matrix.map((cells,r)=>{
       const changes=Object.fromEntries(cells.map((value,c)=>{
         const [key,schema]=state.fields[startCol+c];
+        if(schema['x-bilibi-multiline']===true) {
+          const message=multilineLengthError(schema,value);
+          if(message)throw new Error((schema.title||label(key))+': '+message);
+        }
         let parsed=value;
         if(value==='')parsed=undefined;
         else if(['integer','number'].includes(schema.type)&&Number.isFinite(Number(value)))parsed=Number(value);
