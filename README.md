@@ -107,6 +107,7 @@ Run commands from the clone's root. `./bilibi help` shows the same list. Your br
 | `./bilibi update` | Gets the latest Bilibi changes, and moves the Domains and Extensions you added to their newest recommended versions, plus those from repositories you trust | Any time, including while `./bilibi start` runs in another terminal; it rebuilds and restarts by itself |
 | `./bilibi status` | Lists Bilibi and what you added, with each one's branch and uncommitted changes | When you want to see what you have changed |
 | `./bilibi setup` | Installs the tools only, without starting Bilibi | When you want the tools ready in advance |
+| `./bilibi cargo <args>` | Runs a Cargo command in the Platform | To build or check Rust code without starting Bilibi |
 | `./bilibi new <name>` | Turns what you have here into your own application, in a new folder next to this one | When you want to keep what you built as your own product |
 | `./bilibi help` | Shows the command list | Any time |
 
@@ -206,14 +207,17 @@ Rules for manual mounting, private repositories and unmounting: [`apps/domains/A
 
 ## Checks
 
-There are no unit tests. Every change must pass these and then be tried in the running app:
+The Platform's default Cargo development profile keeps file and line numbers in backtraces. When you need full debug symbols, run `CARGO_PROFILE_DEV_DEBUG=2 ./bilibi cargo build -p bilibi-web`.
+
+Bilibi has no unit tests. Run the Platform checks from the clone's root.
 
 ```sh
 python3 scripts/discover-modules.py --check
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo build --workspace --release --locked
+./bilibi cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
+
+Use the running app to check changes to pages, templates, and live behavior. Follow the [runtime evidence checklist](docs/runtime-parity.md) and see [when CI runs the locked release build](docs/versions.md#tested-sets).
 
 ### File length
 
