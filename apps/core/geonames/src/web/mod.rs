@@ -12,6 +12,10 @@ mod update;
 
 use crate::{Geonames, ReferenceImport, UPDATE};
 use askama::Template;
+use bilibi_agent_api::{
+    page::{Call, PageContracts},
+    Error as ContractError,
+};
 use bilibi_authz::effective_capabilities;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
@@ -22,6 +26,7 @@ use bilibi_ui::{
     page::{LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest},
     BuiltinColumn, Filter, FlashMap, Html, ListSpec, ListState, SortDir, StatusKind, NO_FLASH,
 };
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap},
@@ -34,11 +39,35 @@ pub(crate) const PAGE_SIZES: [u64; 4] = crate::query::PAGE_SIZES;
 #[derive(Clone)]
 pub(crate) struct Pages {
     pub geonames: Arc<Geonames>,
+    pub contracts: Arc<PageContracts>,
     pub importer: Arc<ReferenceImport>,
     /// Runs an update the page started and polls (ADR 38).
     pub background: Arc<bilibi_database::Background>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
+}
+
+impl Pages {
+    async fn submit<T: DeserializeOwned>(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        event: &'static str,
+        contract: &'static str,
+        input: Value,
+    ) -> std::result::Result<T, ContractError> {
+        let call = Call {
+            scope,
+            credential,
+            service: crate::PAGES_SERVICE,
+            event,
+            contract,
+        };
+        let output = self.contracts.submit(db, &call, input).await?;
+        let result = output.get("result").ok_or(Error::Internal)?;
+        T::deserialize(result).map_err(|_| Error::Internal.into())
+    }
 }
 
 /// The `ListState` spec for these pages: `sortBy`, `sortDir` and

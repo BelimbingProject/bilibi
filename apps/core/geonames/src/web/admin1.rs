@@ -4,7 +4,7 @@
 //! (Belimbing `Geonames\Livewire\Admin1\Index::update`),
 //! which refreshes the Admin1 dataset from GeoNames in the background.
 use super::{update::Update, *};
-use crate::{Admin1Index, Dataset, NameWriteError};
+use crate::{Admin1Index, Dataset};
 use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, Subscription},
@@ -15,11 +15,12 @@ use bilibi_ui::{
 use std::sync::LazyLock;
 
 /// The line under the page title, shared with `Page::description` so page search matches it.
-pub(super) const DESCRIPTION: &str = "Edit the names of states and provinces.";
+pub(super) const DESCRIPTION: &str = "States, provinces and similar regions from GeoNames.";
 const DENIED: &str = "You do not have permission to update first-level divisions.";
 const NOT_SAVED: &str = "Failed to save division name.";
 const FILTER: &str = "countryIso";
 const FILTER_PARAM: &str = "filterCountryIso";
+const COUNTRY_SEARCH: &str = "countryIso_search";
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     spec(
@@ -77,6 +78,7 @@ pub(super) struct Admin1 {
     pages: Pages,
     list: ListState,
     columns: ListColumns,
+    country_search: String,
     flash: Flash,
     statuses: CommitStates,
     shown: Option<Shown>,
@@ -88,6 +90,7 @@ impl Admin1 {
         Ok(Self {
             pages,
             list: parse_index(query)?,
+            country_search: String::new(),
             columns: ListColumns::mount("admin1-table", builtins()).map_err(|_| Error::Internal)?,
             flash: Flash::default(),
             statuses: CommitStates::default(),
@@ -130,12 +133,7 @@ impl Admin1 {
                 .admin1_filter_countries(db)
                 .await?
                 .into_iter()
-                .map(|country| {
-                    Choice::new(
-                        format!("{} ({})", country.country, country.iso),
-                        country.iso,
-                    )
-                }),
+                .map(|country| Choice::new(country.country, &country.iso).detail(country.iso)),
         );
         self.columns
             .load(&page.entries, |admin1| admin1.id.to_string());
@@ -149,9 +147,11 @@ impl Admin1 {
 
     async fn save_name(
         &mut self,
-        db: &Db,
+        db: &mut Db,
         scope: &Scope,
+        credential: &str,
         id: Option<&str>,
+        expected_name: &str,
         value: &str,
     ) -> Result<()> {
         let Some(id) = params::positive_id(id) else {
@@ -161,8 +161,14 @@ impl Admin1 {
         let field = format!("admin1-{id}-name");
         match self
             .pages
-            .geonames
-            .update_admin1_name(db, scope, id, value)
+            .submit::<Admin1Index>(
+                db,
+                scope,
+                credential,
+                "save-admin1-name",
+                crate::operations::ADMIN1,
+                serde_json::json!({"id": id, "expected_name": expected_name, "name": value}),
+            )
             .await
         {
             Ok(updated) => {
@@ -176,22 +182,21 @@ impl Admin1 {
                 self.statuses.put(field, CommitStatus::Saved);
                 self.flash.clear();
             }
-            Err(NameWriteError::Access(Error::Unauthorized)) => return Err(Error::Unauthorized),
-            Err(NameWriteError::Access(Error::Forbidden)) => {
+            Err(ContractError::Backend(
+                error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
+            )) => return Err(error),
+            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                 self.statuses.clear_saved();
                 if let Some(shown) = &mut self.shown {
                     shown.reader.can_update = false;
                 }
                 self.flash.put(StatusKind::Error, DENIED);
             }
-            Err(error @ (NameWriteError::Blank | NameWriteError::TooLong(_))) => {
+            Err(ContractError::InvalidInput(errors)) => {
+                let reasons: Vec<&str> = errors.values().flatten().map(String::as_str).collect();
                 self.statuses.put(
                     field,
-                    CommitStatus::refusal(
-                        "first-level division name",
-                        value,
-                        &[&error.to_string()],
-                    ),
+                    CommitStatus::refusal("first-level division name", value, &reasons),
                 );
                 self.flash.put(StatusKind::Error, NOT_SAVED);
             }
@@ -220,6 +225,18 @@ impl Admin1 {
             },
         })?;
         let form = self.list.filters_form();
+        let country = shown
+            .filter_countries
+            .iter()
+            .find(|choice| choice.value == form[FILTER])
+            .unwrap_or(&shown.filter_countries[0]);
+        let query = self.country_search.trim().to_lowercase();
+        let country_options = shown
+            .filter_countries
+            .iter()
+            .filter(|choice| choice.text().to_lowercase().contains(&query))
+            .cloned()
+            .collect();
         let toolbar = render(FilterToolbar::new(
             "admin1-filters",
             vec![
@@ -230,12 +247,14 @@ impl Admin1 {
                     &form["search"],
                     "Search by name, code, or country...",
                 ),
-                ToolbarControl::select(
+                ToolbarControl::combobox(
                     "admin1-country-filter",
                     FILTER,
                     "Country",
-                    &form[FILTER],
-                    shown.filter_countries.clone(),
+                    country,
+                    "",
+                    &self.country_search,
+                    country_options,
                 ),
             ],
         ))?;
@@ -330,15 +349,24 @@ impl LiveState<Scope, Error> for Admin1 {
             let mut requery = true;
             match request.input {
                 LiveInput::Refresh => {}
-                LiveInput::Params(values) => self.list = parse_index(values)?,
+                LiveInput::Params(values) => {
+                    self.list = parse_index(values)?;
+                    self.country_search.clear();
+                }
                 LiveInput::Event(event) => {
                     let get = |key: &str| event.get(key).and_then(Value::as_str);
                     match get("type") {
-                        Some("filters") => apply_filters(
-                            &mut self.list,
-                            &params::form_values_checked(event, FILTERS_FORM, params::FIELD_LIMIT)
-                                .map_err(bilibi_database::Error::refused)?,
-                        ),
+                        Some("filters") => {
+                            let posted = params::form_values_checked(
+                                event,
+                                FILTERS_FORM,
+                                params::FIELD_LIMIT,
+                            )
+                            .map_err(bilibi_database::Error::refused)?;
+                            self.country_search =
+                                posted.get(COUNTRY_SEARCH).cloned().unwrap_or_default();
+                            apply_filters(&mut self.list, &posted);
+                        }
                         Some("sort") => {
                             if !self.list.next_sort(get("sort").unwrap_or_default()) {
                                 return Err(Error::Invalid);
@@ -364,8 +392,16 @@ impl LiveState<Scope, Error> for Admin1 {
                             if get("field") != Some("name") || value.len() > 4096 {
                                 return Err(Error::Invalid);
                             }
-                            self.save_name(request.db, request.scope, get("id"), value)
-                                .await?;
+                            let expected_name = get("original").ok_or(Error::Invalid)?;
+                            self.save_name(
+                                request.db,
+                                request.scope,
+                                request.credential,
+                                get("id"),
+                                expected_name,
+                                value,
+                            )
+                            .await?;
                             requery = false;
                         }
                         Some("clear-flash") => {

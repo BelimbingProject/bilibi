@@ -152,7 +152,7 @@ impl CitySummary {
 }
 
 /// Country fields the Countries index shows.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CountryIndex {
     pub id: i64,
     pub iso: String,
@@ -179,7 +179,7 @@ impl CountryIndex {
 }
 
 /// Admin1 fields the Admin1 index shows, with the owning country's name.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Admin1Index {
     pub id: i64,
     pub country_iso: String,
@@ -206,7 +206,7 @@ impl Admin1Index {
 /// Postcode fields the Postcodes index shows. `provenance` says whether an
 /// operator made or corrected the row; `revision` is the opaque token
 /// `Geonames::update_postcode` needs back, so a stale edit is refused.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PostcodeIndex {
     pub id: i64,
     pub country_iso: String,

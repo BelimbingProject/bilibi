@@ -27,7 +27,7 @@ use std::{collections::HashMap, time::SystemTime};
 use tokio_postgres::{GenericClient, Row, Transaction};
 
 /// Where a Postcodes index row comes from.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Provenance {
     /// Imported from GeoNames as published.
     Geonames,
@@ -53,6 +53,8 @@ pub(crate) fn source_revision(id: i64, updated_at: SystemTime) -> String {
 pub(crate) fn override_revision(id: i64, lock_version: i32) -> String {
     format!("override:{id}:{lock_version}")
 }
+
+pub(crate) const DEFAULT_ACCURACY: i16 = 4;
 
 /// What an operator's form submits. A `None` field is left as it is, so an
 /// inline place-name correction sends only `place_name`; an empty string
@@ -204,6 +206,17 @@ impl Geonames {
                 scope.mutation_context("geonames.postcode.create"),
             )
             .await?;
+        let index = self.create_postcode_in(&mut tx, scope, draft).await?;
+        tx.commit().await?;
+        Ok(index)
+    }
+
+    pub(crate) async fn create_postcode_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        draft: &PostcodeDraft,
+    ) -> Result<PostcodeIndex, PostcodeWriteError> {
         bilibi_authz::authorize_key(tx.sql(), scope, UPDATE).await?;
         let record = validated(tx.sql(), draft, None)
             .await?
@@ -244,7 +257,6 @@ impl Geonames {
             })
             .await?;
         let index = self.index_row(tx.sql(), id).await?;
-        tx.commit().await?;
         Ok(index)
     }
 
@@ -271,6 +283,21 @@ impl Geonames {
                 scope.mutation_context("geonames.postcode.update"),
             )
             .await?;
+        let index = self
+            .update_postcode_in(&mut tx, scope, id, expected_revision, draft)
+            .await?;
+        tx.commit().await?;
+        Ok(index)
+    }
+
+    pub(crate) async fn update_postcode_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        id: i64,
+        expected_revision: &str,
+        draft: &PostcodeDraft,
+    ) -> Result<PostcodeIndex, PostcodeWriteError> {
         bilibi_authz::authorize_key(tx.sql(), scope, UPDATE).await?;
         let sql = tx.sql();
         let mut existing = lock_override(sql, id).await?;
@@ -353,8 +380,46 @@ impl Geonames {
         })
         .await?;
         let index = self.index_row(tx.sql(), id).await?;
-        tx.commit().await?;
         Ok(index)
+    }
+
+    pub(crate) async fn preview_postcode(
+        &self,
+        sql: &(impl GenericClient + Sync),
+        scope: &Scope,
+        target: Option<(i64, &str)>,
+        draft: &PostcodeDraft,
+    ) -> Result<serde_json::Value, PostcodeWriteError> {
+        bilibi_authz::authorize_key(sql, scope, UPDATE).await?;
+        let previous = if let Some((id, revision)) = target {
+            let row = sql
+                .query_opt(
+                    &format!(
+                        "SELECT p.updated_at AS source_updated_at,o.id AS override_id,o.lock_version,p.* \
+                         FROM (SELECT id,updated_at,{} FROM geonames_postcodes WHERE id=$1) p \
+                         LEFT JOIN geonames_postcode_overrides o ON o.applied_postcode_id=p.id",
+                        Record::SELECT,
+                    ),
+                    &[&id],
+                )
+                .await
+                .map_err(Error::from)?
+                .ok_or(PostcodeWriteError::NotFound)?;
+            let current_revision = row.get::<_, Option<i64>>("override_id").map_or_else(
+                || source_revision(id, row.get("source_updated_at")),
+                |override_id| override_revision(override_id, row.get("lock_version")),
+            );
+            if current_revision != revision {
+                return Err(PostcodeWriteError::Stale);
+            }
+            Some(Record::from_row(&row))
+        } else {
+            None
+        };
+        let next = validated(sql, draft, previous.as_ref())
+            .await?
+            .map_err(PostcodeWriteError::Invalid)?;
+        Ok(json!({"before": previous.as_ref().map(Record::json), "new": next.json()}))
     }
 
     /// Checks a draft as `create_postcode` would, without writing: the
@@ -496,7 +561,7 @@ async fn validated(
         admin_code3: None,
         latitude: None,
         longitude: None,
-        accuracy: None,
+        accuracy: Some(DEFAULT_ACCURACY),
     });
     let mut country_valid = true;
     if let Some(text) = value(&draft.country_iso) {

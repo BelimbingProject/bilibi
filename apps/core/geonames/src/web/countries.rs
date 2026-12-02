@@ -3,7 +3,7 @@
 //! correction per row and the operator's Update, which refreshes the
 //! countries dataset from GeoNames in the background and reports what it did.
 use super::{update::Update, *};
-use crate::{CountryIndex, Dataset, NameWriteError};
+use crate::{CountryIndex, Dataset};
 use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, Subscription},
@@ -113,9 +113,11 @@ impl Countries {
 
     async fn save_name(
         &mut self,
-        db: &Db,
+        db: &mut Db,
         scope: &Scope,
+        credential: &str,
         id: Option<&str>,
+        expected_name: &str,
         value: &str,
     ) -> Result<()> {
         let Some(id) = params::positive_id(id) else {
@@ -125,8 +127,14 @@ impl Countries {
         let field = format!("country-{id}-name");
         match self
             .pages
-            .geonames
-            .update_country_name(db, scope, id, value)
+            .submit::<CountryIndex>(
+                db,
+                scope,
+                credential,
+                "save-country-name",
+                crate::operations::COUNTRY,
+                serde_json::json!({"id": id, "expected_name": expected_name, "name": value}),
+            )
             .await
         {
             Ok(updated) => {
@@ -140,18 +148,21 @@ impl Countries {
                 self.statuses.put(field, CommitStatus::Saved);
                 self.flash.clear();
             }
-            Err(NameWriteError::Access(Error::Unauthorized)) => return Err(Error::Unauthorized),
-            Err(NameWriteError::Access(Error::Forbidden)) => {
+            Err(ContractError::Backend(
+                error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
+            )) => return Err(error),
+            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                 self.statuses.clear_saved();
                 if let Some(shown) = &mut self.shown {
                     shown.reader.can_update = false;
                 }
                 self.flash.put(StatusKind::Error, DENIED);
             }
-            Err(error @ (NameWriteError::Blank | NameWriteError::TooLong(_))) => {
+            Err(ContractError::InvalidInput(errors)) => {
+                let reasons: Vec<&str> = errors.values().flatten().map(String::as_str).collect();
                 self.statuses.put(
                     field,
-                    CommitStatus::refusal("Country name", value, &[&error.to_string()]),
+                    CommitStatus::refusal("Country name", value, &reasons),
                 );
                 self.flash.put(StatusKind::Error, NOT_SAVED);
             }
@@ -334,8 +345,16 @@ impl LiveState<Scope, Error> for Countries {
                             if get("field") != Some("country") || value.len() > 4096 {
                                 return Err(Error::Invalid);
                             }
-                            self.save_name(request.db, request.scope, get("id"), value)
-                                .await?;
+                            let expected_name = get("original").ok_or(Error::Invalid)?;
+                            self.save_name(
+                                request.db,
+                                request.scope,
+                                request.credential,
+                                get("id"),
+                                expected_name,
+                                value,
+                            )
+                            .await?;
                         }
                         Some("clear-flash") => self.flash.dismiss(get("key")),
                         _ => return Err(Error::Invalid),

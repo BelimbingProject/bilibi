@@ -1159,6 +1159,7 @@ version = "0.2.1"
 dependencies = [
  "askama",
  "axum",
+ "bilibi-agent-api",
  "bilibi-authz",
  "bilibi-base",
  "bilibi-core",
@@ -1176,6 +1177,7 @@ dependencies = [
  "bilibi-web",
  "inventory",
  "jiff",
+ "serde",
  "serde_json",
  "thiserror",
  "tokio",

@@ -4,10 +4,10 @@
 {%- import "forms.html" as form -%}
 <form id="postcode-form" data-event="validate-postcode" data-change data-submit-event="save-postcode" class="mt-4 space-y-4">
 <div class="grid gap-x-4 sm:grid-cols-2">
-{% call form::input(field=country) %}{% endcall %}
+{% call form::combobox(combo=country) %}{% endcall %}
 {% call form::input(field=postcode) %}{% endcall %}
 {% call form::input(field=place_name) %}{% endcall %}
-{% call form::input(field=admin1) %}{% endcall %}
+{% call form::combobox(combo=admin1) %}{% endcall %}
 {% call form::input(field=latitude) %}{% endcall %}
 {% call form::input(field=longitude) %}{% endcall %}
 {% call form::input(field=accuracy) %}{% endcall %}

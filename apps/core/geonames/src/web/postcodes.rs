@@ -23,10 +23,10 @@ use bilibi_ui::{
     field_base_class,
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, Subscription},
-    params, Alert, ButtonVariant, Card, Choice, ColumnType, ColumnsOutcome, CommitStates,
-    CommitStatus, CreateButton, Field, FilterToolbar, FlexRow, FlexTable, Header, IconButton,
-    IconContext, InlineEdit, InlineField, InputKind, ListColumns, Modal, ModalWidth, PageCounts,
-    Pagination, RowMode, TableEmpty, ToolbarControl,
+    params, Alert, Attrs, ButtonVariant, Card, Choice, ColumnType, ColumnsOutcome, Combobox,
+    CommitStates, CommitStatus, CreateButton, Field, FilterToolbar, FlexRow, FlexTable, Header,
+    IconButton, IconContext, InlineEdit, InlineField, InputKind, ListColumns, Modal, ModalWidth,
+    PageCounts, Pagination, RowMode, TableEmpty, ToolbarControl,
 };
 use std::{collections::BTreeSet, sync::LazyLock};
 
@@ -182,10 +182,10 @@ impl RunKind {
 #[derive(Template)]
 #[template(path = "geonames_postcode_form.html")]
 struct FormView {
-    country: Field,
+    country: Combobox,
     postcode: Field,
     place_name: Field,
-    admin1: Field,
+    admin1: Combobox,
     latitude: Field,
     longitude: Field,
     accuracy: Field,
@@ -209,6 +209,31 @@ struct Draft {
     values: HashMap<String, String>,
     errors: Vec<FieldError>,
     admin1_options: Vec<Choice>,
+}
+
+fn postcode_refusal(error: ContractError) -> PostcodeWriteError {
+    match error {
+        ContractError::InvalidInput(fields) => PostcodeWriteError::Invalid(
+            PostcodeDraft::FIELDS
+                .into_iter()
+                .flat_map(|field| {
+                    fields
+                        .get(field)
+                        .into_iter()
+                        .flatten()
+                        .map(move |message| FieldError {
+                            field,
+                            message: message.clone(),
+                        })
+                })
+                .collect(),
+        ),
+        ContractError::NotFound => PostcodeWriteError::NotFound,
+        ContractError::Forbidden => Error::Forbidden.into(),
+        ContractError::Backend(Error::Conflict) => PostcodeWriteError::Stale,
+        ContractError::Backend(error) => error.into(),
+        _ => Error::Internal.into(),
+    }
 }
 
 pub(super) struct Postcodes {
@@ -272,10 +297,10 @@ impl Postcodes {
             )
             .await?;
         let countries = geonames
-            .country_options(db)
+            .list_countries(db)
             .await?
             .into_iter()
-            .map(|(label, iso)| Choice::new(label, iso))
+            .map(|country| Choice::new(country.country, &country.iso).detail(country.iso))
             .collect();
         self.columns
             .load(&page.entries, |postcode| postcode.id.to_string());
@@ -294,32 +319,24 @@ impl Postcodes {
         Ok(self
             .pages
             .geonames
-            .admin1_options(db, country_iso, true)
+            .admin1_options(db, country_iso, false)
             .await?
             .into_iter()
-            .map(|(label, code)| Choice::new(label, code))
+            .map(|(label, code)| Choice::new(label, &code).detail(code))
             .collect())
     }
 
-    async fn open_new(&mut self, db: &Db) -> Result<()> {
-        let country = self
-            .shown
-            .as_ref()
-            .and_then(|shown| shown.countries.first())
-            .map(|choice| choice.value.clone())
-            .unwrap_or_default();
-        let admin1_options = self.admin1_options(db, &country).await?;
+    fn open_new(&mut self) {
         self.flash.clear();
         self.draft = Some(Draft {
             action: ModalAction::New,
-            values: HashMap::from([
-                ("country_iso".into(), country),
-                ("accuracy".into(), "4".into()),
-            ]),
+            values: HashMap::from([(
+                "accuracy".into(),
+                crate::corrections::DEFAULT_ACCURACY.to_string(),
+            )]),
             errors: Vec::new(),
-            admin1_options,
+            admin1_options: Vec::new(),
         });
-        Ok(())
     }
 
     async fn open_edit(&mut self, db: &Db, id: Option<&str>) -> Result<()> {
@@ -410,6 +427,7 @@ impl Postcodes {
         &mut self,
         db: &mut Db,
         scope: &Scope,
+        credential: &str,
         posted: HashMap<String, String>,
     ) -> Result<bool> {
         let Some(draft) = &mut self.draft else {
@@ -417,23 +435,32 @@ impl Postcodes {
             return Ok(true);
         };
         draft.values.extend(posted);
-        let submitted = PostcodeDraft::from_params(&draft.values);
-        let (result, created) = match &draft.action {
-            ModalAction::New => (
-                self.pages
-                    .geonames
-                    .create_postcode(db, scope, &submitted)
-                    .await,
-                true,
-            ),
-            ModalAction::Edit { id, revision } => (
-                self.pages
-                    .geonames
-                    .update_postcode(db, scope, *id, revision, &submitted)
-                    .await,
-                false,
-            ),
+        let mut input = serde_json::Map::new();
+        for field in PostcodeDraft::FIELDS {
+            if let Some(value) = draft.values.get(field) {
+                input.insert(field.into(), Value::String(value.clone()));
+            }
+        }
+        let (contract, created) = match &draft.action {
+            ModalAction::New => (crate::operations::POSTCODE_NEW, true),
+            ModalAction::Edit { id, revision } => {
+                input.insert("id".into(), (*id).into());
+                input.insert("revision".into(), revision.clone().into());
+                (crate::operations::POSTCODE_EDIT, false)
+            }
         };
+        let result = self
+            .pages
+            .submit::<PostcodeIndex>(
+                db,
+                scope,
+                credential,
+                "save-postcode",
+                contract,
+                input.into(),
+            )
+            .await
+            .map_err(postcode_refusal);
         match result {
             Ok(postcode) => {
                 self.draft = None;
@@ -466,7 +493,9 @@ impl Postcodes {
                 self.flash.put(StatusKind::Error, GONE);
                 Ok(true)
             }
-            Err(PostcodeWriteError::Access(Error::Unauthorized)) => Err(Error::Unauthorized),
+            Err(PostcodeWriteError::Access(
+                error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
+            )) => Err(error),
             Err(PostcodeWriteError::Access(Error::Forbidden)) => {
                 self.write_forbidden();
                 Ok(false)
@@ -483,6 +512,7 @@ impl Postcodes {
         &mut self,
         db: &mut Db,
         scope: &Scope,
+        credential: &str,
         reference: &str,
         value: &str,
     ) -> Result<bool> {
@@ -494,15 +524,18 @@ impl Postcodes {
             return Ok(false);
         };
         let field = format!("postcode-{id}-place-name");
-        let draft = PostcodeDraft {
-            place_name: Some(value.to_owned()),
-            ..PostcodeDraft::default()
-        };
         match self
             .pages
-            .geonames
-            .update_postcode(db, scope, id, revision, &draft)
+            .submit::<PostcodeIndex>(
+                db,
+                scope,
+                credential,
+                "save-postcode-place",
+                crate::operations::POSTCODE_EDIT,
+                serde_json::json!({"id": id, "revision": revision, "place_name": value}),
+            )
             .await
+            .map_err(postcode_refusal)
         {
             Ok(postcode) => {
                 if let Some(shown) = &mut self.shown {
@@ -531,7 +564,9 @@ impl Postcodes {
                 );
                 Ok(true)
             }
-            Err(PostcodeWriteError::Access(Error::Unauthorized)) => Err(Error::Unauthorized),
+            Err(PostcodeWriteError::Access(
+                error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
+            )) => Err(error),
             Err(PostcodeWriteError::Access(Error::Forbidden)) => {
                 self.write_forbidden();
                 Ok(false)
@@ -911,18 +946,25 @@ impl Postcodes {
 
     /// Typed controls debounce so the dialog validates as the person types, not only when a control loses focus.
     fn form(&self, draft: &Draft, countries: &[Choice]) -> Result<Html> {
+        let value = |key: &str| draft.values.get(key).cloned().unwrap_or_default();
+        let errors = |key: &str| {
+            draft
+                .errors
+                .iter()
+                .filter(|error| error.field == key)
+                .map(|error| error.message.clone())
+                .collect()
+        };
         let field = |key: &str| {
             Field::in_form(FORM, key)
-                .value(draft.values.get(key).cloned().unwrap_or_default())
-                .errors(
-                    draft
-                        .errors
-                        .iter()
-                        .filter(|error| error.field == key)
-                        .map(|error| error.message.clone())
-                        .collect(),
-                )
+                .value(value(key))
+                .errors(errors(key))
                 .attr("data-debounce", "300")
+        };
+        let choice = |id: &str, key: &str| {
+            Combobox::new(id, format!("{FORM}[{key}]"))
+                .value(value(key))
+                .errors(errors(key))
         };
         let mut postcode = field("postcode")
             .id("postcode-code")
@@ -945,20 +987,19 @@ impl Postcodes {
             .label(fields::LONGITUDE.label);
         longitude.attrs.step = Some("0.0000001".into());
         render(FormView {
-            country: field("country_iso")
-                .id("postcode-country")
-                .kind(InputKind::Select)
+            country: choice("postcode-country", "country_iso")
                 .label(fields::COUNTRY.label)
-                .prompt("Select country...")
+                .placeholder("Choose a country")
                 .options(countries.to_vec())
-                .required(),
+                .attrs(Attrs {
+                    required: true,
+                    ..Attrs::default()
+                }),
             postcode,
             place_name,
-            admin1: field("admin1_code")
-                .id("postcode-admin1")
-                .kind(InputKind::Select)
+            admin1: choice("postcode-admin1", "admin1_code")
                 .label(fields::ADMIN1.label)
-                .prompt("None")
+                .placeholder("Choose a division")
                 .options(draft.admin1_options.clone()),
             latitude,
             longitude,
@@ -1274,7 +1315,7 @@ impl LiveState<Scope, Error> for Postcodes {
                             requery = false;
                         }
                         Some("new-postcode") => {
-                            self.open_new(request.db).await?;
+                            self.open_new();
                             requery = false;
                         }
                         Some("edit-postcode") => {
@@ -1299,6 +1340,7 @@ impl LiveState<Scope, Error> for Postcodes {
                                 .save(
                                     request.db,
                                     request.scope,
+                                    request.credential,
                                     params::form_values_checked(event, FORM, params::FIELD_LIMIT)
                                         .map_err(bilibi_database::Error::refused)?,
                                 )
@@ -1313,6 +1355,7 @@ impl LiveState<Scope, Error> for Postcodes {
                                 .save_place(
                                     request.db,
                                     request.scope,
+                                    request.credential,
                                     get("id").unwrap_or_default(),
                                     value,
                                 )
