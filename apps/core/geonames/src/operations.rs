@@ -145,7 +145,7 @@ impl WriteHandler for Rename {
             let sql = client.sql_client().await?;
             bilibi_authz::authorize_key(sql, scope, LIST).await?;
             let id = id(input)?;
-            let before = self
+            let (code, before) = self
                 .current(sql, scope, id)
                 .await?
                 .ok_or(AgentError::NotFound)?;
@@ -153,7 +153,16 @@ impl WriteHandler for Rename {
                 return Err(Error::Conflict.into());
             }
             let name = names::validated(required(input, "name")?)?;
-            Ok(json!({"id": id, "before": {"name": before}, "after": {"name": name}}).into())
+            let target = match self {
+                Self::Country => format!("Country {code}"),
+                Self::Admin1 => format!("Division {code}"),
+            };
+            Ok(json!({
+                "id": id,
+                "target": target,
+                "changes": [{"field": "name", "from": before, "to": name}],
+            })
+            .into())
         })
     }
 
@@ -195,6 +204,20 @@ impl PostcodeWrite {
             Self::Edit => Ok(Some((id(input)?, required(input, "revision")?))),
         }
     }
+
+    fn draft(&self, input: &Value) -> PostcodeDraft {
+        let params = PostcodeDraft::FIELDS
+            .into_iter()
+            .filter_map(|field| Some((field.to_owned(), input[field].as_str()?.to_owned())))
+            .collect();
+        let mut draft = PostcodeDraft::from_params(&params);
+        if matches!(self, Self::Create) {
+            draft
+                .accuracy
+                .get_or_insert_with(|| crate::corrections::DEFAULT_ACCURACY.to_string());
+        }
+        draft
+    }
 }
 
 impl WriteHandler for PostcodeWrite {
@@ -216,7 +239,7 @@ impl WriteHandler for PostcodeWrite {
             let sql = client.sql_client().await?;
             bilibi_authz::authorize_key(sql, scope, LIST).await?;
             let preview = geonames()?
-                .preview_postcode(sql, scope, self.target(input)?, &draft(input))
+                .preview_postcode(sql, scope, self.target(input)?, &self.draft(input))
                 .await?;
             Ok(preview.into())
         })
@@ -231,7 +254,7 @@ impl WriteHandler for PostcodeWrite {
         Box::pin(async move {
             bilibi_authz::authorize_key(tx.sql(), scope, LIST).await?;
             let geonames = geonames()?;
-            let draft = draft(input);
+            let draft = self.draft(input);
             let row = match self.target(input)? {
                 Some((id, revision)) => {
                     geonames
@@ -258,20 +281,12 @@ fn required<'a>(input: &'a Value, field: &str) -> Result<&'a str, AgentError> {
         .ok_or_else(|| bilibi_agent_api::invalid(field, "is required"))
 }
 
-fn draft(input: &Value) -> PostcodeDraft {
-    let params = PostcodeDraft::FIELDS
-        .into_iter()
-        .filter_map(|field| Some((field.to_owned(), input[field].as_str()?.to_owned())))
-        .collect();
-    PostcodeDraft::from_params(&params)
-}
-
 fn index_input() -> Value {
     json!({"type":"object","required":["dataset"],"additionalProperties":false,"properties":{
         "dataset":{"type":"string","enum":["countries","admin1","postcodes"]},
         "page":{"type":"integer","minimum":1},
-        "page_size":{"type":"integer","enum":crate::query::PAGE_SIZES},
-        "search":{"type":"string","maxLength":256},
+        "page_size":{"type":"integer","enum":crate::query::PAGE_SIZES.into_iter().filter(|size| *size <= 100).collect::<Vec<_>>()},
+        "search":{"type":"string","maxLength":crate::query::MAX_SEARCH},
         "country_iso":{"type":"string","maxLength":2,"description":"Restrict first-level divisions to this country code."}
     }})
 }

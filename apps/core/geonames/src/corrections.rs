@@ -412,14 +412,33 @@ impl Geonames {
             if current_revision != revision {
                 return Err(PostcodeWriteError::Stale);
             }
-            Some(Record::from_row(&row))
+            Some((id, Record::from_row(&row)))
         } else {
             None
         };
-        let next = validated(sql, draft, previous.as_ref())
+        let next = validated(sql, draft, previous.as_ref().map(|(_, record)| record))
             .await?
             .map_err(PostcodeWriteError::Invalid)?;
-        Ok(json!({"before": previous.as_ref().map(Record::json), "new": next.json()}))
+        let next_json = next.json();
+        match previous {
+            None => Ok(json!({
+                "target": format!("New postcode {} {}", next.country_iso, next.postcode),
+                "new": next_json,
+            })),
+            Some((id, previous)) => {
+                let before = previous.json();
+                let changes: Vec<_> = COLUMNS
+                    .split(',')
+                    .filter(|field| before[*field] != next_json[*field])
+                    .map(|field| json!({"field": field, "from": before[field], "to": next_json[field]}))
+                    .collect();
+                Ok(json!({
+                    "id": id,
+                    "target": format!("Postcode {} {} (#{id})", previous.country_iso, previous.postcode),
+                    "changes": changes,
+                }))
+            }
+        }
     }
 
     /// Checks a draft as `create_postcode` would, without writing: the
@@ -537,7 +556,7 @@ fn number<T: Copy + PartialOrd + std::fmt::Display + std::str::FromStr>(
 /// creating), or every refusal at once. Only present fields are validated and
 /// changed, as Ecto casts a form; the country and Admin1 are checked against
 /// the imported reference data. An Admin1 is resolved only when the draft
-/// names it or moves the record to another country, so a place-name
+/// changes it or moves the record to another country, so a place-name
 /// correction of an upstream row whose admin code is not an Admin1 identity
 /// (GeoNames publishes such rows) keeps that row's admin facts.
 async fn validated(
@@ -561,7 +580,7 @@ async fn validated(
         admin_code3: None,
         latitude: None,
         longitude: None,
-        accuracy: Some(DEFAULT_ACCURACY),
+        accuracy: None,
     });
     let mut country_valid = true;
     if let Some(text) = value(&draft.country_iso) {
@@ -598,9 +617,18 @@ async fn validated(
             refuse(field, message);
         }
     }
-    let admin1_touched = value(&draft.admin1_code).is_some() || country_changed;
+    let mut admin1_touched = country_changed;
     if let Some(text) = value(&draft.admin1_code) {
-        record.admin1_code = text.map(|code| code.to_ascii_uppercase());
+        let code = text.map(|code| code.to_ascii_uppercase());
+        let identity = |code: Option<&str>| {
+            code.map(|code| {
+                raw_admin1(code, &record.country_iso).unwrap_or_else(|| code.to_ascii_uppercase())
+            })
+        };
+        if country_changed || identity(code.as_deref()) != identity(record.admin1_code.as_deref()) {
+            record.admin1_code = code;
+            admin1_touched = true;
+        }
     }
     if admin1_touched {
         if let Some(code) = &record.admin1_code {
@@ -672,11 +700,26 @@ async fn validated(
             },
         };
     }
-    Ok(if errors.is_empty() {
-        Ok(record)
-    } else {
-        Err(errors)
-    })
+    if !errors.is_empty() {
+        return Ok(Err(errors));
+    }
+    if (draft.latitude.is_some() || draft.longitude.is_some()) && record.latitude.is_some() {
+        let row = sql
+            .query_one(
+                "SELECT $1::float8::numeric(10,7)::float8, $2::float8::numeric(10,7)::float8",
+                &[&record.latitude, &record.longitude],
+            )
+            .await?;
+        record.latitude = row.get(0);
+        record.longitude = row.get(1);
+    }
+    if base == Some(&record) {
+        return Ok(Err(vec![FieldError {
+            field: "place_name",
+            message: "Change at least one postcode field.".into(),
+        }]));
+    }
+    Ok(Ok(record))
 }
 
 fn clear_admin(record: &mut Record) {

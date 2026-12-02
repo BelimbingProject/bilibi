@@ -72,13 +72,14 @@ working unchanged, and `page_postcodes` reports each row's `provenance`
   character(s)`, `must be less than or equal to 90`, …). The country and Admin1 must exist; `admin1_code` takes GeoNames'
   raw value (`14`) or the full identity (`MY.14`) and is stored raw, with
   `admin_name1`/`admin_code1` filled from the Admin1 table. Deliberate
-  difference: an Admin1 is resolved only when the draft names it
+  difference: an Admin1 is resolved only when the draft changes it
   or moves the record to another country, so a place-name correction of an
   upstream row whose admin code is not an Admin1 identity (GeoNames publishes
   such rows) is not refused and keeps that row's admin facts.
 - `update_postcode` needs the `revision` the index returned; a stale one is
   `Stale` and changes nothing. The first correction of an upstream row
-  snapshots it; later corrections bump the lock version.
+  snapshots it; later corrections bump the lock version. Saving unchanged
+  values leaves the row and its history intact.
 - During a country refresh, overrides are selected by both original and
   desired country and locked. An upstream row that still matches its snapshot
   exactly is replaced in place; one that changed stays visible beside the
@@ -140,7 +141,7 @@ flash, never a page-clearing error.
   with a `Local` badge on operator rows, an inline place-name correction
   that carries the row's revision in the fact's id (`{id}|{revision}`), the
   Edit action per row and the New/Edit Postcode dialog. The dialog validates
-  as values change (`check_postcode`), lists the chosen country's divisions
+  as values change, lists the chosen country's divisions
   by name and code, and saves through `core.geonames.postcode.create` and `core.geonames.postcode.update`:
   refusals land beside their fields, a stale revision or vanished row closes
   the dialog with a flash and reloads the list. Import and Update

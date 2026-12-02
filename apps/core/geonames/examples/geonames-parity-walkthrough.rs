@@ -7,7 +7,8 @@ use bilibi_agent_api::{
 use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
 use bilibi_database::{page_write, Db, Error};
 use bilibi_geonames::{
-    Admin1Index, CountryIndex, Geonames, IndexQuery, PostcodeIndex, PAGES_SERVICE, SERVICE, UPDATE,
+    Admin1Index, CountryIndex, Geonames, IndexQuery, PostcodeDraft, PostcodeIndex,
+    PostcodeWriteError, PAGES_SERVICE, SERVICE, UPDATE,
 };
 use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
@@ -317,7 +318,32 @@ async fn main() -> Result<()> {
         serde_json::from_value(doors.agent(db, CREATE, draft.clone()).await?)?;
 
     assert_eq!(browser_row.accuracy, Some(4));
-    assert_eq!(agent_row.accuracy, browser_row.accuracy);
+    assert_eq!(agent_row.accuracy, Some(4));
+    let unknown: PostcodeIndex = serde_json::from_value(
+        doors
+            .agent(
+                db,
+                CREATE,
+                json!({
+                    "country_iso": "MY", "postcode": "10476", "place_name": place, "accuracy": ""
+                }),
+            )
+            .await?,
+    )?;
+    assert_eq!(unknown.accuracy, None);
+    let facade_row = geo
+        .create_postcode(
+            db,
+            &browser,
+            &PostcodeDraft {
+                country_iso: Some("MY".into()),
+                postcode: Some("10477".into()),
+                place_name: Some(place.into()),
+                ..PostcodeDraft::default()
+            },
+        )
+        .await?;
+    assert_eq!(facade_row.accuracy, None);
 
     let corrected = "GeoNames parity edited";
     let update = |row: &PostcodeIndex, name: &str| json!({"id":row.id,"revision":row.revision,"place_name":name});
@@ -375,9 +401,95 @@ async fn main() -> Result<()> {
     let browser_history = history(db, &browser, &browser_row).await?;
     assert_eq!(browser_history, history(db, &browser, &agent_row).await?);
     assert_eq!(browser_history.len(), 3);
+    assert_eq!(
+        browser_history
+            .iter()
+            .map(|event| event.0.as_str())
+            .collect::<Vec<_>>(),
+        ["created", "updated", "updated"],
+    );
+    assert_eq!(browser_history[0].1, json!({}));
     assert_eq!(browser_history[0].2["place_name"], place);
+    assert_eq!(browser_history[1].1["place_name"], place);
     assert_eq!(browser_history[1].2["place_name"], corrected);
+    assert_eq!(browser_history[2].1["place_name"], corrected);
     assert_eq!(browser_history[2].2["place_name"], final_name);
+
+    let source_id: i64 = db.get().await?.query_one(
+        "INSERT INTO geonames_postcodes (country_iso,postcode,place_name,admin1_code,admin_name1,latitude,longitude)
+         VALUES ('MY','10478','Imported place','UNLISTED','Imported division',3.139,101.6869) RETURNING id",
+        &[],
+    ).await?.get(0);
+    let source_query = IndexQuery {
+        search: Some("10478".into()),
+        ..IndexQuery::default()
+    };
+    let source = geo
+        .page_postcodes(db, &source_query)
+        .await?
+        .entries
+        .remove(0);
+    assert_eq!(source.id, source_id);
+    for row in [&source, &agent_row] {
+        let unchanged = PlannedOperation {
+            key: UPDATE_POSTCODE.into(),
+            input: json!({"id": row.id, "revision": row.revision}),
+        };
+        let preview = plans.preview(db, &connection, &[unchanged]).await?;
+        assert_eq!(preview["valid"], false, "{preview}");
+        assert!(matches!(
+            geo.update_postcode(
+                db,
+                &browser,
+                row.id,
+                &row.revision,
+                &PostcodeDraft {
+                    place_name: Some(format!("  {}  ", row.place_name)),
+                    latitude: row.latitude.map(|_| "3.13900001".into()),
+                    ..PostcodeDraft::default()
+                },
+            )
+            .await,
+            Err(PostcodeWriteError::Invalid(_))
+        ));
+    }
+    assert_eq!(
+        geo.page_postcodes(db, &source_query).await?.entries[0].revision,
+        source.revision
+    );
+    assert_eq!(history(db, &browser, &agent_row).await?, browser_history);
+
+    let open_source = json!({"type":"edit-postcode","id":source_id.to_string()});
+    let html = doors.browser(db, "postcodes", &[
+        open_source.clone(),
+        json!({"type":"validate-postcode","postcode[admin1_code]":"MY.UNLISTED","postcode[place_name]":"Corrected import"}),
+        json!({"type":"save-postcode","postcode[admin1_code]":"MY.UNLISTED","postcode[place_name]":"Corrected import"}),
+    ]).await?;
+    assert!(html.contains("Postcode 10478 updated."));
+    let corrected_source = geo
+        .page_postcodes(db, &source_query)
+        .await?
+        .entries
+        .remove(0);
+    assert_eq!(corrected_source.place_name, "Corrected import");
+    assert_eq!(corrected_source.admin1_code.as_deref(), Some("UNLISTED"));
+    assert_eq!(
+        corrected_source.admin1_name.as_deref(),
+        Some("Imported division")
+    );
+    let html = doors.browser(db, "postcodes", &[
+        open_source,
+        json!({"type":"save-postcode","postcode[country_iso]":"SG","postcode[admin1_code]":"MY.UNLISTED"}),
+    ]).await?;
+    assert!(html.contains("Postcode 10478 updated."));
+    let moved = geo
+        .page_postcodes(db, &source_query)
+        .await?
+        .entries
+        .remove(0);
+    assert_eq!(moved.country_iso, "SG");
+    assert_eq!(moved.admin1_code, None);
+    assert_eq!(moved.admin1_name, None);
     let reference_history: i64 = db.get().await?.query_one(
         "SELECT count(*) FROM base_audit_mutations WHERE tenant_id=$1 AND auditable_type IN ('geonames_countries','geonames_admin1')",
         &[&browser.tenant()],
@@ -436,6 +548,8 @@ async fn main() -> Result<()> {
     assert!(!html.contains("Postcode 10475 created."));
     assert_eq!(geo.page_postcodes(db, &query).await?.total_entries, 2);
     assert_eq!(browser_history, history(db, &browser, &agent_row).await?);
-    println!("PASS: browser and AI Connect correct country, division and postcode names, create postcodes with matching operator history, and refuse stale or denied changes");
+    println!(
+        "PASS: browser and AI Connect correct country, division and postcode names, create postcodes with matching operator history, and refuse stale or denied changes"
+    );
     Ok(())
 }

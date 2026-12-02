@@ -84,17 +84,17 @@ impl Rename {
         sql: &(impl GenericClient + Sync),
         scope: &Scope,
         id: i64,
-    ) -> Result<Option<String>, NameWriteError> {
+    ) -> Result<Option<(String, String)>, NameWriteError> {
         bilibi_authz::authorize_key(sql, scope, UPDATE).await?;
         let query = match self {
-            Self::Country => "SELECT country FROM geonames_countries WHERE id=$1",
-            Self::Admin1 => "SELECT name FROM geonames_admin1 WHERE id=$1",
+            Self::Country => "SELECT iso,country FROM geonames_countries WHERE id=$1",
+            Self::Admin1 => "SELECT code,name FROM geonames_admin1 WHERE id=$1",
         };
         Ok(sql
             .query_opt(query, &[&id])
             .await
             .map_err(Error::from)?
-            .map(|row| row.get(0)))
+            .map(|row| (row.get(0), row.get(1))))
     }
 
     pub(crate) async fn write(
