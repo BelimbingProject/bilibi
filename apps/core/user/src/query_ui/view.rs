@@ -6,10 +6,9 @@ use bilibi_datetime::{Format, Precision};
 use bilibi_ui::{
     flex_table::{FlexColumn, FlexRow, FlexTable, Instant},
     list_columns::ListColumns,
-    Alert, BackLink, Badge, BadgeKind, Button, ButtonVariant, ConfirmDialog, CreateButton,
-    EmptyState, Field, FilterToolbar, FlashGroup, FlashMap, Form, Header, Icon, IconButton,
-    IconKind, InputKind, PageCounts, Pagination, RecordLink, StatusKind, TableEmpty,
-    ToolbarControl,
+    Alert, BackLink, Badge, BadgeKind, Button, ButtonVariant, CreateButton, EmptyState, Field,
+    FilterToolbar, FlashGroup, FlashMap, Form, Header, Icon, IconButton, IconKind, InputKind,
+    PageCounts, Pagination, RecordLink, StatusKind, TableEmpty, ToolbarControl,
 };
 use serde_json::Value;
 
@@ -61,18 +60,22 @@ fn flash(success: &str, error: &str) -> Result<Html> {
         },
     })
 }
+#[derive(Template)]
+#[template(
+    source = r#"{% import "dialog.html" as dialog %}{% call dialog::confirm_dialog(id="delete-query-confirm", consequence=consequence, detail="Its saved SQL and parameters are removed. This cannot be undone.", confirm="Delete", working="Deleting…", confirm_event="delete", cancel_event="cancel_delete", confirm_key=key) %}{% endcall %}"#,
+    ext = "html"
+)]
+struct DeleteConfirmation {
+    consequence: String,
+    key: String,
+}
 fn confirm(pending: Option<&DeleteTarget>) -> Result<Html> {
     let Some(query) = pending else {
         return Ok(Html::EMPTY);
     };
-    fragment(&ConfirmDialog {
-        id: "delete-query-confirm",
-        consequence: &format!("Query “{}” will be deleted.", query.name),
-        detail: "Its saved SQL and parameters are removed. This cannot be undone.",
-        confirm: "Delete",
-        working: "Deleting…",
-        confirm_event: "delete",
-        cancel_event: "cancel_delete",
+    fragment(&DeleteConfirmation {
+        consequence: format!("Query “{}” will be deleted.", query.name),
+        key: rendered_key(query.id, query.version),
     })
 }
 pub(super) async fn index(
@@ -325,7 +328,7 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
         } else {
             actions.push(&action(
                 "btn-discard-query",
-                "delete",
+                "discard",
                 "Discard",
                 "close",
                 ButtonVariant::Secondary,

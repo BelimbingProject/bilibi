@@ -53,23 +53,52 @@ impl Detail {
         slug: &str,
         query: &HashMap<String, String>,
     ) -> Result<Self> {
-        let (saved, review) = if slug == "_new" {
-            (None, None)
+        let record = if slug == "_new" {
+            None
         } else {
-            let (record, review) = pages
-                .queries
-                .for_editor(db, scope, slug)
-                .await
-                .map_err(database_error)?;
-            (
-                Some(SavedDraft {
-                    id: record.id,
-                    version: record.version,
-                    draft: record.input(),
-                }),
-                review,
+            Some(
+                pages
+                    .queries
+                    .get(db, scope, queries::QueryKey::Slug(slug))
+                    .await
+                    .map_err(database_error)?,
             )
         };
+        let review = record.as_ref().and_then(queries::SavedQuery::ai_sql);
+        let awaiting_run = review.is_some();
+        let mut review_notice = String::new();
+        if let Some((client, at)) = review {
+            let client_db = db.get().await?;
+            let locale = pages
+                .locales
+                .resolve(&**client_db, scope, None)
+                .await?
+                .locale;
+            let display = pages
+                .display
+                .display(&**client_db, scope, None, locale)
+                .await?;
+            let stamp = jiff::Timestamp::try_from(at).map_err(|_| Error::Internal)?;
+            let when = display.render(
+                stamp,
+                bilibi_datetime::Format::DateTime,
+                bilibi_datetime::Precision::Minute,
+            );
+            let via = if client.is_empty() {
+                "AI Connect".into()
+            } else {
+                format!("AI Connect ({client})")
+            };
+            review_notice = format!(
+                "Saved by {} through {via} on {}. Review the SQL before running it.",
+                scope.user_name, when.text
+            );
+        }
+        let saved = record.map(|record| SavedDraft {
+            id: record.id,
+            version: record.version,
+            draft: record.input(),
+        });
         let draft = saved
             .as_ref()
             .map(|saved| saved.draft.clone())
@@ -77,40 +106,6 @@ impl Detail {
                 name: "Untitled Query".into(),
                 ..Default::default()
             });
-        let awaiting_run = review.is_some();
-        let review_notice = match review {
-            Some(queries::SqlReview {
-                at: Some(at),
-                client,
-            }) => {
-                let client_db = db.get().await?;
-                let locale = pages
-                    .locales
-                    .resolve(&**client_db, scope, None)
-                    .await?
-                    .locale;
-                let display = pages
-                    .display
-                    .display(&**client_db, scope, None, locale)
-                    .await?;
-                let stamp = jiff::Timestamp::try_from(at).map_err(|_| Error::Internal)?;
-                let when = display.render(
-                    stamp,
-                    bilibi_datetime::Format::DateTime,
-                    bilibi_datetime::Precision::Minute,
-                );
-                let via = client.map_or_else(
-                    || "AI Connect".into(),
-                    |client| format!("AI Connect ({client})"),
-                );
-                format!(
-                    "Saved by {} through {via} on {}. Review the SQL before running it.",
-                    scope.user_name, when.text
-                )
-            }
-            Some(_) => "Review the saved SQL before running it.".into(),
-            None => String::new(),
-        };
         let detected = queries::extract_named_parameters(&draft.sql_query);
         let parameters = detected.iter().map(|key| (key.clone(), None)).collect();
         let mut state = Self {
@@ -262,7 +257,7 @@ impl Detail {
     ) -> Result<Option<String>> {
         let get = |key| value.get(key).and_then(Value::as_str);
         let kind = get("type").ok_or(Error::Invalid)?;
-        if ["save", "duplicate", "request_delete", "delete"].contains(&kind) && !editor {
+        if ["save", "duplicate", "request_delete", "delete", "discard"].contains(&kind) && !editor {
             self.error = "You are not authorized to modify queries.".into();
             self.pending = None;
             return Ok(None);
@@ -408,6 +403,11 @@ impl Detail {
             "cancel_delete" => self.pending = None,
             "delete" => {
                 if let Some(query) = self.pending.take() {
+                    if !query.matches_confirmation(get("key")) {
+                        self.error =
+                            "The delete confirmation changed. Review the query again.".into();
+                        return Ok(None);
+                    }
                     match self
                         .pages
                         .write(
@@ -429,10 +429,11 @@ impl Detail {
                         }
                         Err(error) => self.error = write_message(error, "delete")?,
                     }
-                } else if self.saved.is_none() {
-                    self.landing = Some((StatusKind::Info, "Query discarded.".into()));
-                    return Ok(Some(ROOT.into()));
                 }
+            }
+            "discard" if self.saved.is_none() => {
+                self.landing = Some((StatusKind::Info, "Query discarded.".into()));
+                return Ok(Some(ROOT.into()));
             }
             "clear-flash" => {
                 self.success.clear();

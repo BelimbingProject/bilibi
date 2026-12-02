@@ -139,6 +139,11 @@ impl Index {
             "cancel_delete" => self.pending = None,
             "delete" => {
                 if let Some(query) = self.pending.take() {
+                    if !query.matches_confirmation(get("key")) {
+                        self.error =
+                            "The delete confirmation changed. Review the query again.".into();
+                        return Ok(None);
+                    }
                     match self
                         .pages
                         .write(

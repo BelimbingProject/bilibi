@@ -32,6 +32,11 @@ pub(crate) const DROP_PROMPT: (&str, &str) = (
     include_str!("../migrations/014-drop-query-prompt.sql"),
 );
 
+pub(crate) const SQL_PROVENANCE: (&str, &str) = (
+    "core-user-038-database-query-sql-provenance",
+    include_str!("../migrations/038-database-query-sql-provenance.sql"),
+);
+
 inventory::submit! { Contribution::new(VOCABULARY, "core/user.database-queries", Provenance {
     module: "core/user", source: file!(), line: line!(),
 }, &VocabularyContribution {
@@ -95,6 +100,8 @@ pub struct SavedQuery {
     pub version: i64,
     pub created_at: SystemTime,
     pub updated_at: SystemTime,
+    #[serde(skip)]
+    sql_provenance: Option<SqlProvenance>,
 }
 impl SavedQuery {
     pub fn input(&self) -> QueryInput {
@@ -110,62 +117,47 @@ impl SavedQuery {
             ..self.input()
         }
     }
-    fn saved_snapshot(&self, actor: &Scope, inherited: Option<SqlReview>) -> Value {
-        let mut snapshot = self.snapshot();
-        let review = actor
-            .agent()
-            .map(|agent| SqlReview {
-                at: Some(self.updated_at),
-                client: agent
-                    .client_identity()
-                    .map(|client| client.as_str().to_owned()),
+    pub(super) fn ai_sql(&self) -> Option<(&str, SystemTime)> {
+        self.sql_provenance
+            .as_ref()
+            .filter(|origin| origin.via_ai)
+            .and_then(|origin| {
+                origin
+                    .at
+                    .map(|at| (origin.client.as_deref().unwrap_or(""), at))
             })
-            .or(inherited);
-        if let Some(review) = review {
-            snapshot["sql_review"] = json!(review);
-        }
-        snapshot
     }
     fn snapshot(&self) -> Value {
         json!({"name": self.name, "slug": self.slug, "sql_query": self.sql_query,
             "description": self.description, "icon": self.icon, "version": self.version})
     }
 }
-#[derive(Serialize, Deserialize)]
-pub(super) struct SqlReview {
-    pub at: Option<SystemTime>,
-    pub client: Option<String>,
+#[derive(Clone, Debug)]
+struct SqlProvenance {
+    by: i64,
+    at: Option<SystemTime>,
+    via_ai: bool,
+    client: Option<String>,
 }
 
-async fn sql_review(
-    client: &impl GenericClient,
-    actor: &Scope,
-    query: &SavedQuery,
-) -> Result<Option<SqlReview>> {
-    let history = client
-        .query_opt(
-            "SELECT new_values->'sql_review' AS review FROM base_audit_mutations
-         WHERE tenant_id=$1 AND actor_id=$2 AND auditable_type='user_database_query'
-           AND auditable_id=$3 AND new_values->'version'=to_jsonb($4::bigint)
-         ORDER BY id DESC LIMIT 1",
-            &[
-                &actor.tenant(),
-                &actor.user(),
-                &query.id.to_string(),
-                &query.version,
-            ],
-        )
-        .await?;
-    match history {
-        Some(row) => row
-            .get::<_, Option<Value>>("review")
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(|_| Error::Internal.into()),
-        None => Ok(Some(SqlReview {
+impl SqlProvenance {
+    fn for_save(actor: &Scope, inherited: Option<Self>) -> Self {
+        if let Some(agent) = actor.agent() {
+            return Self {
+                by: actor.user(),
+                at: None,
+                via_ai: true,
+                client: agent
+                    .client_identity()
+                    .map(|client| client.as_str().to_owned()),
+            };
+        }
+        inherited.unwrap_or(Self {
+            by: actor.user(),
             at: None,
+            via_ai: false,
             client: None,
-        })),
+        })
     }
 }
 
@@ -180,6 +172,14 @@ fn saved(row: &Row) -> SavedQuery {
         version: row.get("version"),
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
+        sql_provenance: row
+            .get::<_, Option<i64>>("sql_saved_by")
+            .map(|by| SqlProvenance {
+                by,
+                at: row.get("sql_saved_at"),
+                via_ai: row.get("sql_saved_via_ai"),
+                client: row.get("sql_saved_client"),
+            }),
     }
 }
 #[derive(Clone, Copy, Debug)]
@@ -312,18 +312,6 @@ impl QueryService {
         self.gate(&**client, actor, LIST).await?;
         fetch(&**client, actor, key, false).await
     }
-    pub(super) async fn for_editor(
-        &self,
-        db: &Db,
-        actor: &Scope,
-        slug: &str,
-    ) -> Result<(SavedQuery, Option<SqlReview>)> {
-        let client = db.get().await.map_err(Error::from)?;
-        self.gate(&**client, actor, LIST).await?;
-        let query = fetch(&**client, actor, QueryKey::Slug(slug), false).await?;
-        let review = sql_review(&**client, actor, &query).await?;
-        Ok((query, review))
-    }
     pub async fn create(
         &self,
         db: &mut Db,
@@ -385,18 +373,25 @@ impl QueryService {
         input.validate()?;
         owner_lock(tx.sql(), actor).await?;
         let old = versioned(tx.sql(), actor, key, Some(version), true).await?;
-        let row = tx.sql().query_one("UPDATE user_database_queries SET name=$4,sql_query=$5,description=$6,version=version+1,updated_at=now() WHERE tenant_id=$1 AND user_id=$2 AND id=$3 RETURNING *", &[&actor.tenant(), &actor.user(), &old.id, &input.name.trim(), &input.sql_query, &input.description]).await?;
+        let inherited = old
+            .sql_provenance
+            .as_ref()
+            .filter(|_| old.sql_query == input.sql_query)
+            .cloned();
+        let origin = SqlProvenance::for_save(actor, inherited);
+        let row = tx.sql().query_one(
+            "UPDATE user_database_queries SET name=$4,sql_query=$5,description=$6,version=version+1,updated_at=now(),
+             sql_saved_by=$7,sql_saved_at=coalesce($8,now()),sql_saved_via_ai=$9,sql_saved_client=$10
+             WHERE tenant_id=$1 AND user_id=$2 AND id=$3 RETURNING *",
+            &[&actor.tenant(), &actor.user(), &old.id, &input.name.trim(), &input.sql_query, &input.description,
+              &origin.by, &origin.at, &origin.via_ai, &origin.client],
+        ).await?;
         let updated = saved(&row);
-        let inherited = if actor.agent().is_none() && old.sql_query == updated.sql_query {
-            sql_review(tx.sql(), actor, &old).await?
-        } else {
-            None
-        };
         tx.record(Change {
             kind: "user_database_query".into(),
             id: old.id,
             old: old.snapshot(),
-            new: updated.saved_snapshot(actor, inherited),
+            new: updated.snapshot(),
         })
         .await?;
         Ok(updated)
@@ -474,11 +469,7 @@ impl QueryService {
         owner_lock(tx.sql(), actor).await?;
         let old = versioned(tx.sql(), actor, key, version, false).await?;
         let input = old.copy_input();
-        let inherited = if actor.agent().is_none() {
-            sql_review(tx.sql(), actor, &old).await?
-        } else {
-            None
-        };
+        let inherited = old.sql_provenance.filter(|origin| origin.via_ai);
         insert(tx, actor, &input, &old.icon, inherited).await
     }
     /// Runs the editor's SQL, including unsaved edits. Saved-query pagination
@@ -556,7 +547,7 @@ async fn insert(
     actor: &Scope,
     input: &QueryInput,
     icon: &str,
-    inherited: Option<SqlReview>,
+    inherited: Option<SqlProvenance>,
 ) -> Result<SavedQuery> {
     let base = slug_base(&input.name);
     let mut slug = base.clone();
@@ -573,13 +564,20 @@ async fn insert(
         slug = format!("{base}-{suffix}");
         suffix += 1;
     }
-    let row = tx.sql().query_one("INSERT INTO user_database_queries(tenant_id,user_id,name,slug,sql_query,description,icon) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *", &[&actor.tenant(), &actor.user(), &input.name.trim(), &slug, &input.sql_query, &input.description, &icon]).await?;
+    let origin = SqlProvenance::for_save(actor, inherited);
+    let row = tx.sql().query_one(
+        "INSERT INTO user_database_queries(tenant_id,user_id,name,slug,sql_query,description,icon,
+             sql_saved_by,sql_saved_at,sql_saved_via_ai,sql_saved_client)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,coalesce($9,now()),$10,$11) RETURNING *",
+        &[&actor.tenant(), &actor.user(), &input.name.trim(), &slug, &input.sql_query, &input.description, &icon,
+          &origin.by, &origin.at, &origin.via_ai, &origin.client],
+    ).await?;
     let result = saved(&row);
     tx.record(Change {
         kind: "user_database_query".into(),
         id: result.id,
         old: json!({}),
-        new: result.saved_snapshot(actor, inherited),
+        new: result.snapshot(),
     })
     .await?;
     Ok(result)

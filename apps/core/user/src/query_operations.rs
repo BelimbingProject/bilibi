@@ -199,7 +199,6 @@ impl WriteHandler for Write {
                 json!({
                     "id": saved.id,
                     "version": saved.version,
-                    "slug": saved.slug,
                     "path": format!("{}/{}", crate::query_ui::ROOT, saved.slug),
                     "draft": saved.input(),
                 })

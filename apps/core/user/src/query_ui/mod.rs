@@ -250,6 +250,12 @@ struct DeleteTarget {
     name: String,
 }
 
+impl DeleteTarget {
+    fn matches_confirmation(&self, key: Option<&str>) -> bool {
+        key == Some(rendered_key(self.id, self.version).as_str())
+    }
+}
+
 fn rendered_key(id: i64, version: i64) -> String {
     format!("{id}:{version}")
 }

@@ -132,7 +132,6 @@ async fn history(db: &Db, scope: &Scope, query: &Value) -> Result<Vec<(String, V
             for values in [&mut old, &mut new] {
                 if let Some(fields) = values.as_object_mut() {
                     fields.remove("slug");
-                    fields.remove("sql_review");
                 }
             }
             (row.get(1), old, new)
@@ -158,7 +157,11 @@ async fn check_editor(
 ) -> Result<()> {
     let path = HashMap::from([(
         "slug".into(),
-        query["slug"].as_str().ok_or("missing slug")?.into(),
+        query["path"]
+            .as_str()
+            .and_then(|path| path.strip_prefix("/admin/system/database-queries/"))
+            .ok_or("missing saved query path")?
+            .into(),
     )]);
     let query = HashMap::from([("page".into(), "2".into())]);
     let before = executions(db, doors.browser).await?;
@@ -229,6 +232,85 @@ async fn check_editor(
     Ok(())
 }
 
+async fn check_overlapping_delete_reviews(
+    db: &mut Db,
+    pages: &PageService<Scope, Error>,
+    doors: &Doors<'_>,
+    first: &Value,
+    second: &Value,
+) -> Result<()> {
+    let empty = HashMap::new();
+    let mut list = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "index",
+            scope: Some(doors.browser),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("missing live query list")?;
+    let first_key = format!("{}:{}", first["id"], first["version"]);
+    let second_key = format!("{}:{}", second["id"], second["version"]);
+    for event in [
+        json!({"type":"request_delete","query":first_key}),
+        json!({"type":"request_delete","query":second_key}),
+        json!({"type":"delete","key":first_key}),
+    ] {
+        let reply = list
+            .update(LiveRequest {
+                db,
+                scope: doors.browser,
+                credential: doors.credential,
+                input: LiveInput::Event(&event),
+            })
+            .await?;
+        if let Some(key) = event["query"].as_str() {
+            assert!(reply.html.contains(&format!("data-value-key=\"{key}\"")));
+        }
+    }
+    let client = db.get().await?;
+    let ids = [
+        first["id"].as_i64().ok_or("missing first query ID")?,
+        second["id"].as_i64().ok_or("missing second query ID")?,
+    ];
+    let remaining: i64 = client.query_one(
+        "SELECT count(*) FROM user_database_queries WHERE tenant_id=$1 AND user_id=$2 AND id=ANY($3)",
+        &[&doors.browser.tenant(), &doors.browser.user(), &&ids[..]],
+    ).await?.get(0);
+    assert_eq!(
+        remaining, 2,
+        "confirming the first dialog cannot delete the second query"
+    );
+    Ok(())
+}
+
+async fn remove_fixture_query_history(db: &mut Db, scope: &Scope) -> Result<()> {
+    let client = db.get_mut().await?;
+    let tx = client.transaction().await?;
+    tx.batch_execute(
+        "ALTER TABLE base_audit_mutations DISABLE TRIGGER base_audit_mutations_evidence_guard",
+    )
+    .await?;
+    let removed = tx.execute(
+        "DELETE FROM base_audit_mutations WHERE tenant_id=$1 AND actor_id=$2 AND auditable_type='user_database_query'",
+        &[&scope.tenant(), &scope.user()],
+    ).await?;
+    assert!(
+        removed > 0,
+        "the disposable fixture has saved-query history to remove"
+    );
+    tx.batch_execute(
+        "ALTER TABLE base_audit_mutations ENABLE TRIGGER base_audit_mutations_evidence_guard",
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     if std::env::var("BILIBI_DISPOSABLE_QUERY_DEMO").as_deref() != Ok("yes") {
@@ -287,8 +369,14 @@ async fn main() -> Result<()> {
     let agent_query = doors.agent(db, CREATE, draft("SELECT 1")).await?;
     assert_ne!(browser_query["id"], agent_query["id"]);
     assert_eq!(browser_query["version"], 1);
-    assert_eq!(browser_query["slug"], "parity-query");
-    assert_eq!(agent_query["slug"], "parity-query-2");
+    assert_eq!(
+        browser_query["path"],
+        "/admin/system/database-queries/parity-query"
+    );
+    assert_eq!(
+        agent_query["path"],
+        "/admin/system/database-queries/parity-query-2"
+    );
     assert_eq!(browser_query["draft"]["sql_query"], "SELECT 1");
     assert_eq!(
         registry
@@ -315,8 +403,8 @@ async fn main() -> Result<()> {
     let updated_agent = doors.agent(db, UPDATE, update(&agent_query)).await?;
     assert_eq!(updated_browser["version"], 2);
     assert_eq!(updated_agent["version"], 2);
-    assert_eq!(updated_browser["slug"], "parity-query");
-    assert_eq!(updated_agent["slug"], "parity-query-2");
+    assert_eq!(updated_browser["path"], browser_query["path"]);
+    assert_eq!(updated_agent["path"], agent_query["path"]);
     assert_eq!(updated_browser["draft"]["name"], "Renamed parity query");
     assert_eq!(updated_browser["draft"]["sql_query"], "SELECT 2");
 
@@ -325,6 +413,7 @@ async fn main() -> Result<()> {
         .get::<PageService<Scope, Error>>("core/user.query-pages")?;
     check_editor(db, &editor, &doors, &updated_browser, false).await?;
     check_editor(db, &editor, &doors, &updated_agent, true).await?;
+    check_overlapping_delete_reviews(db, &editor, &doors, &updated_browser, &updated_agent).await?;
 
     let stale = plans
         .preview(
@@ -481,6 +570,11 @@ async fn main() -> Result<()> {
         history(db, &browser, &agent_copy).await?,
         history_before_refusals
     );
+    remove_fixture_query_history(db, &browser).await?;
+    assert!(history(db, &browser, &browser_copy).await?.is_empty());
+    assert!(history(db, &browser, &renamed).await?.is_empty());
+    check_editor(db, &editor, &doors, &browser_copy, false).await?;
+    check_editor(db, &editor, &doors, &renamed, true).await?;
     println!("PASS: both callers save, edit, duplicate and delete with matching history and refuse writes after a live permission denial");
     Ok(())
 }
