@@ -708,6 +708,14 @@ The existing Workflow maintenance schedule sweeps saved UTC stage deadlines thro
 
 Before relying on reminders, explicitly review and enable `base/workflow-maintenance` in Schedule and grant `workflow.approvals.maintain` to the named principal `workflow-approval-maintenance` in each tenant. No grant is installed at boot. Missing owners, routing or grants defer that request while later rows remain reachable. Review maintenance logs when work is late.
 
+### Email approval notifications
+
+Assigned approvers can also be notified by email through `base/mail` when a stage activates, approval responsibility changes, or a maintenance reminder or escalation fires.
+
+- **Configuration and preferences:** `workflow.approvals.email_notifications` (`EMAIL_NOTIFICATIONS`, boolean, default `false`, scopes `Global`, `Tenant`, `User`) controls whether approval emails are sent. Platform operators can set the global default or their own tenant default on **System Settings**, tenant administrators can manage the workspace default through the delegated [tenant setting operations](../settings_editor/README.md#tenant-agent-operations) (`TENANT_ADMIN`), and each signed-in approver can override it for their own account (`default`, `on`, `off`) on **Waiting for my approval** (`/workflow/approvals`) or through the AI Connect operations `base.workflow.approvals.email_preference.read` and `base.workflow.approvals.email_preference.set` (requiring `workflow.approvals.view`; system principals are refused, and impersonators and jobs cannot change preferences).
+- **Wording and delivery:** Email wording uses the editable `base/templates` template `base.workflow.approval_requested` (`EMAIL_TEMPLATE`, staff audience, company and recipient locale resolved). Emails are dispatched after the approval transaction commits via `base/database`'s `Background` worker, release the database connection before talking to the mail transport (ADR 38), respect tenant `mail.sender_name` and `MAIL_HOST` / development mailbox settings, skip inactive or suspended accounts, and never roll back committed workflow state on mail delivery failure.
+- **Direct link and preserved guards:** Every email links directly to `{APP_ORIGIN}/workflow/approvals/{id}` (no unauthenticated one-click decision token). Clicking the link while signed out redirects to `/login` and returns straight to `/workflow/approvals/{id}` after sign-in. Decisions on `/workflow/approvals/{id}` go through the owner's static approval contract, preserving authenticated approver identity, step-up 2FA when configured, self-approval refusal, single-step-per-person enforcement, required rejection reasons, and the full audit trail.
+
 ### Reference proof
 
 Use the disposable setup described above, then initialize and submit the approval reference:
@@ -716,11 +724,14 @@ Use the disposable setup described above, then initialize and submit the approva
 cargo run -p bilibi-workflow --example owner -- approval-init 4
 cargo run -p bilibi-workflow --example owner -- approval-submit 1 1
 cargo run -p bilibi-workflow --example owner -- approval-inbox 4
+cargo run -p bilibi-workflow --example owner -- proof-email 4
 ```
+
+`proof-email` (run with `MAIL_HOST` unset, as `scripts/run-walkthroughs.sh` does for `workflow-owner`) verifies default-off suppression, tenant opt-in delivery with `mail.sender_name` and the `{APP_ORIGIN}/workflow/approvals/{id}` link in both plain text and HTML, per-account opt-out and impersonation refusal via the agent/page contracts, and preserved approval guards (self-approval refusal, blank rejection reason refusal, and audited rejection).
 
 To check revision fencing, submit a request, change its reference fact `revision` in the disposable database, then attempt `approval-recall` with the old request ID and version. It must return `Conflict` without changing the owner. Submit the new revision with a fresh idempotency suffix and the old request ID as `prior`; the old request must be `superseded` with a completed run, and the new request must be `awaiting`.
 
-The reference adds no real owner. Its facts and failure controls live in `workflow_reference_approval_facts`; use them only in the disposable database. Run `apps/web/examples/w7-workflow-reference.rs` at a private `BIND_ADDR` and matching `APP_ORIGIN` to exercise the shared pages in a browser.
+The reference adds no real owner. Its facts and failure controls live in `workflow_reference_approval_facts`; use them only in the disposable database. Run `apps/web/examples/w7-workflow-reference.rs` at a private `BIND_ADDR` and matching `APP_ORIGIN` to exercise the shared pages in a browser — including starting signed out, following the exact `/workflow/approvals/{id}` link from the development mailbox, signing in to land directly on the request, changing the email preference on `/workflow/approvals`, and deciding the request.
 
 ### Upgrade notes for agents
 

@@ -158,6 +158,7 @@ struct State {
     browser_zone: Option<String>,
     cover_zone: Option<String>,
     timezone_request: String,
+    email_pref: Option<crate::approval_email::EmailPreferenceView>,
 }
 impl State {
     fn new(pages: &Pages, req: &PageRequest<'_, Scope>) -> Result<Self> {
@@ -242,6 +243,7 @@ impl State {
             browser_zone: None,
             cover_zone: None,
             timezone_request: uuid::Uuid::new_v4().to_string(),
+            email_pref: None,
         })
     }
     fn title(&self) -> &'static str {
@@ -487,6 +489,12 @@ impl State {
                 Ok(())
             }
             _ => {
+                self.email_pref = self
+                    .pages
+                    .engine
+                    .approval_email_preference(db, scope)
+                    .await
+                    .ok();
                 let after = self
                     .list
                     .filters
@@ -1040,6 +1048,41 @@ impl State {
                 parts.push(self.table(rows, "Waiting for my approval")?);
                 if self.next.is_some() {
                     parts.push(button("More requests", "more", "", "")?);
+                }
+                if let Some(pref) = &self.email_pref {
+                    let default_label = if pref.workspace_default {
+                        "Follow workspace default (On)"
+                    } else {
+                        "Follow workspace default (Off)"
+                    };
+                    let mut pref_field = select(
+                        "email_mode",
+                        "Approval notification emails",
+                        &pref.mode,
+                        choices(&[
+                            (default_label, "default"),
+                            ("Always email me", "on"),
+                            ("Never email me", "off"),
+                        ]),
+                    );
+                    pref_field = if scope.impersonator().is_some() {
+                        pref_field
+                            .hint(
+                                "Personal email preferences cannot be changed while impersonating.",
+                            )
+                            .disabled()
+                    } else {
+                        pref_field.hint(
+                            "Emails carry a signed-in link to review and decide waiting requests.",
+                        )
+                    };
+                    parts.push(form(
+                        "approval-email-preference",
+                        "email_preference",
+                        vec![pref_field],
+                        Html::EMPTY,
+                        true,
+                    )?);
                 }
             }
         }
@@ -1640,6 +1683,39 @@ impl State {
                 let _ = self.columns.handle(&input);
             }
             "clear-flash" => self.flash = None,
+            "email_preference" => {
+                let mode = input
+                    .get("email_mode")
+                    .map(String::as_str)
+                    .ok_or(Error::Invalid)?;
+                let call = Call {
+                    scope: request.scope,
+                    credential: request.credential,
+                    service: SERVICE,
+                    event: "email_preference",
+                    contract: crate::approval_email::SET_PREFERENCE,
+                };
+                match self
+                    .pages
+                    .contracts
+                    .submit(request.db, &call, json!({"mode": mode}))
+                    .await
+                {
+                    Ok(_) => {
+                        self.flash = Some((
+                            StatusKind::Success,
+                            "Approval email preference saved.".into(),
+                        ));
+                        self.load(request.db, request.scope).await?;
+                    }
+                    Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => {
+                        return Err(Error::Unauthorized)
+                    }
+                    Err(_) => {
+                        self.error = "Your approval email preference could not be saved.".into();
+                    }
+                }
+            }
             "reason_change" => {
                 self.reason = input.get("reason").cloned().unwrap_or_default();
             }
@@ -2293,6 +2369,6 @@ route!(
     "exceptions",
     Company
 );
-inventory::submit! {bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES,SERVICE,bilibi_module_registry::Provenance{module:"base/workflow",source:file!(),line:line!()},&bilibi_module_registry::contributions::PageWrites{service:SERVICE,contracts:&[],pending:bilibi_module_registry::contributions::Pending::None})}
+inventory::submit! {bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES,SERVICE,bilibi_module_registry::Provenance{module:"base/workflow",source:file!(),line:line!()},&bilibi_module_registry::contributions::PageWrites{service:SERVICE,contracts:&[("email_preference",crate::approval_email::SET_PREFERENCE)],pending:bilibi_module_registry::contributions::Pending::None})}
 inventory::submit! {bilibi_module_registry::Contribution::new(bilibi_agent_api::page::PAGE_FAMILIES,SERVICE,bilibi_module_registry::Provenance{module:"base/workflow",source:file!(),line:line!()},&bilibi_agent_api::page::PageFamily{service:SERVICE,event_prefix:"approval."})}
 inventory::submit! {bilibi_module_registry::Contribution::new(bilibi_authz::VOCABULARY,"workflow.approval.view",bilibi_module_registry::Provenance{module:"base/workflow",source:file!(),line:line!()},&bilibi_authz::VocabularyContribution{domains:&[],verbs:&[],capabilities:&[bilibi_authz::CapabilityDefinition::tenant(VIEW)],roles:&[bilibi_authz::RoleDefinition{code:"tenant_owner",name:"Tenant Owner",description:"Contributed system role; reconciled explicitly",grant_all:false,capabilities:&[VIEW]},bilibi_authz::RoleDefinition::staff(&[VIEW])],system_principals:&[]})}

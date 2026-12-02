@@ -225,10 +225,15 @@ async fn main() -> Result<()> {
         }
         "proof-maintenance" => reference::proofs::maintenance(db, &engine, &scope).await?,
         "proof-bell" => reference::proofs::bell(db, &services, &engine, &scope).await?,
-        "maintenance" => println!(
-            "maintenance={:?}",
-            engine.maintain_workflows(db, &scope, 100, 30).await?
-        ),
+        "proof-email" => reference::proofs::email(db, &services, &engine, &scope).await?,
+        "maintenance" => {
+            println!(
+                "maintenance={:?}",
+                engine.maintain_workflows(db, &scope, 100, 30).await?
+            );
+            db.release();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
         "listeners-ready" | "listeners-fail" | "listeners-wait" => {
             let client = db.get().await?;
             let fail = command == "listeners-fail";
@@ -469,6 +474,8 @@ async fn main() -> Result<()> {
                 )
                 .await?;
             tx.commit().await?;
+            db.release();
+            tokio::time::sleep(Duration::from_millis(500)).await;
             println!("approval_request={request}");
         }
         "approval-inbox" => {
