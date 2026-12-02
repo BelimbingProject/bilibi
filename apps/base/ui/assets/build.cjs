@@ -30,7 +30,10 @@ const artifact = explicitOutput ? path.resolve(outputArgs[1]) : path.join(__dirn
 
 function sourceFiles(repo, scope) {
   if (!fs.existsSync(path.join(repo, '.git'))) return null;
-  return execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', scope], {
+  return execFileSync('git', [
+    '-c', `core.excludesFile=${os.devNull}`,
+    'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', scope,
+  ], {
     cwd: repo, maxBuffer: 16 * 1024 * 1024,
   }).toString().split('\0').filter(Boolean).map(file => path.join(repo, file));
 }

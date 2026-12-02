@@ -15,9 +15,11 @@ import tempfile
 import time
 import tomllib
 
-RECIPE_VERSION = "5"
+RECIPE_VERSION = "6"
+MAX_GENERATIONS = 3
 RETENTION_SECONDS = 3 * 86400
 MAX_AGE_SECONDS = 86400
+FAILURE_COOLDOWN_SECONDS = 6 * 3600
 UNIT_HASH = re.compile(r"-([0-9a-f]{16})(?=\.|$)")
 EXTERNAL = ("registry+", "git+")
 DEV_COMMANDS = {"build", "clippy", "check", "run"}
@@ -143,16 +145,16 @@ def resolve_recipe(root, environment, manifests):
             config.pop("build", None)
         if config:
             configs.append(config)
-    baseline = checkout_identity((root / "Cargo.lock").read_text(), (root / "rust-toolchain.toml").read_text())
+    checkout = checkout_identity((root / "Cargo.lock").read_text(), (root / "rust-toolchain.toml").read_text())
     cargo_version = subprocess.check_output(["cargo", "-V"], text=True).strip()
     rust_version = subprocess.check_output(["rustc", "-vV"], text=True).strip()
     sysroot = subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip()
     manifest_hashes = [(name, hashlib.sha256((root / name).read_bytes()).hexdigest()) for name in manifests]
     cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo").resolve()
     tools = {tool: shutil.which(tool) for tool in ("cargo", "rustc", "cc", "c++", "ar", "ld")}
-    recipe = digest([str(cargo_home), baseline, manifest_hashes, configs, environment, tools,
+    recipe = digest([str(cargo_home), checkout, manifest_hashes, configs, environment, tools,
                      cargo_version, rust_version, sysroot])
-    return recipe, baseline, sysroot
+    return recipe, sysroot
 
 
 def target_override(args):
@@ -165,6 +167,21 @@ def target_override(args):
         if option.startswith("--target-dir="):
             return option.split("=", 1)[1]
     return None
+
+
+def job_override(args):
+    jobs = None
+    options = iter(args[1:])
+    for option in options:
+        if option == "--":
+            break
+        if option == "--jobs" or re.fullmatch(r"-[qv]*j", option):
+            jobs = next(options, None)
+        elif option.startswith("--jobs="):
+            jobs = option.split("=", 1)[1]
+        elif match := re.fullmatch(r"-[qv]*j=?(.+)", option):
+            jobs = match[1]
+    return jobs
 
 
 def workspace_metadata(target_dir):
@@ -214,8 +231,8 @@ def private_state(root, target_dir):
             if recipe is not None:
                 make_private_directory(pool)
                 if can_reflink(target, pool):
-                    key, baseline, sysroot = recipe
-                    state.update(recipe=key, baseline=baseline, sysroot=sysroot,
+                    key, sysroot = recipe
+                    state.update(recipe=key, sysroot=sysroot,
                                  installed=installed_stamp(sysroot), target=str(target))
     if inputs != input_stamp(root, environment) or state["inputs"] != state_inputs(root, state, environment):
         return {"recipe": None}
@@ -271,7 +288,7 @@ def seed(target, layer):
             # A concurrent Cargo invocation can populate the target during copy.
             if empty_target(target):
                 stage.rename(target)
-                os.utime(layer.parent)
+                os.utime(layer, follow_symlinks=False)
 
 
 def artifact_paths(target, message):
@@ -304,39 +321,29 @@ def discard_generations(layer):
             shutil.rmtree(generation)
 
 
-def main_identity():
-    if not Path(".git").exists():
-        return None
-    for ref in ("refs/remotes/origin/main", "refs/heads/main"):
-        try:
-            files = [subprocess.check_output(["git", "show", f"{ref}:{file}"], text=True,
-                                             stderr=subprocess.DEVNULL)
-                     for file in ("Cargo.lock", "rust-toolchain.toml")]
-            return checkout_identity(*files)
-        except (subprocess.CalledProcessError, ValueError):
-            continue
-    return None
-
-
-def prune(pool, used_layer, baseline):
-    main = main_identity()
-    for key in pool.iterdir():
-        if key == used_layer.parent or not re.fullmatch(r"[0-9a-f]{64}", key.name):
-            continue
-        layer = key / "current"
-        with contextlib.suppress(OSError, ValueError, KeyError):
-            with layer_lock(key, fcntl.LOCK_EX | fcntl.LOCK_NB, "refresh"):
-                with layer_lock(key, fcntl.LOCK_EX):
-                    if layer.is_dir():
-                        expired = time.time() - key.stat().st_mtime >= RETENTION_SECONDS
-                        obsolete = main and json.loads((layer / "coverage.json").read_text())["baseline"] not in {
-                            main, baseline,
-                        }
-                        if expired or obsolete:
-                            layer.unlink()
-                    else:
-                        layer.unlink(missing_ok=True)
-                discard_generations(layer)
+def prune(pool):
+    with layer_lock(pool, fcntl.LOCK_EX, "prune"):
+        keys = [key for key in pool.iterdir() if re.fullmatch(r"[0-9a-f]{64}", key.name)]
+        completed = {}
+        for key in keys:
+            layer = key / "current"
+            with contextlib.suppress(FileNotFoundError):
+                if layer.is_dir():
+                    completed[key] = layer.lstat().st_mtime_ns
+        retained = set(sorted(completed, key=completed.get, reverse=True)[:MAX_GENERATIONS])
+        expired_before = time.time_ns() - RETENTION_SECONDS * 10**9
+        for key in keys:
+            layer = key / "current"
+            with contextlib.suppress(OSError):
+                with layer_lock(key, fcntl.LOCK_EX | fcntl.LOCK_NB, "refresh"):
+                    with layer_lock(key, fcntl.LOCK_EX | fcntl.LOCK_NB):
+                        if not layer.is_dir():
+                            layer.unlink(missing_ok=True)
+                        else:
+                            last_use = layer.lstat().st_mtime_ns
+                            if last_use <= expired_before or (key not in retained and last_use == completed.get(key)):
+                                layer.unlink()
+                    discard_generations(layer)
 
 
 def needs_refresh(layer):
@@ -346,11 +353,11 @@ def needs_refresh(layer):
         return True
 
 
-def canonical_build(mode, target):
-    command = ["cargo", mode, "--workspace", "--locked", "--offline", "--target-dir", str(target),
-               "--message-format=json-render-diagnostics"]
-    if mode in {"check", "clippy"}:
-        command.append("--all-targets")
+def canonical_build(mode, target, jobs):
+    command = ["cargo", mode, "--workspace", "--all-targets", "--locked", "--offline",
+               "--target-dir", str(target), "--message-format=json-render-diagnostics"]
+    if jobs is not None:
+        command.append(f"--jobs={jobs}")
     with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
         messages = []
         for line in process.stdout:
@@ -367,37 +374,47 @@ def canonical_build(mode, target):
     return {path for entry in messages for path in artifact_paths(target, entry)}
 
 
-def refresh(root, state, layer, mode):
+def refresh(root, state, layer, mode, jobs):
     pool = layer.parent.parent
     make_private_directory(pool)
     make_private_directory(layer.parent)
     with layer_lock(layer.parent, fcntl.LOCK_EX | fcntl.LOCK_NB, "refresh"):
         if not needs_refresh(layer):
             return
+        failed = layer.parent / "failed"
+        with contextlib.suppress(FileNotFoundError):
+            if time.time() - failed.stat().st_mtime < FAILURE_COOLDOWN_SECONDS:
+                return
         environment = compile_environment()
         if state_inputs(root, state, environment) != state["inputs"]:
             return
-        stage = Path(tempfile.mkdtemp(prefix="generation-", dir=layer.parent))
         try:
+            stage = Path(tempfile.mkdtemp(prefix="generation-", dir=layer.parent))
             target = stage / "producer"
             target.mkdir(mode=0o700)
             if layer.is_dir():
                 copy_paths(layer, target, ["debug"])
-            paths = canonical_build(mode, target)
-            if not paths or state_inputs(root, state, environment) != state["inputs"]:
+            paths = canonical_build(mode, target, jobs)
+            if not paths:
+                failed.touch()
+                return
+            if state_inputs(root, state, environment) != state["inputs"]:
                 return
             if installed_stamp(state["sysroot"]) != state["installed"]:
                 return
             copy_paths(target, stage, sorted(paths))
             shutil.rmtree(target)
-            (stage / "coverage.json").write_text(json.dumps({"baseline": state["baseline"]}))
             next_layer = stage / "next"
             next_layer.symlink_to(stage.name)
             with layer_lock(layer.parent, fcntl.LOCK_EX):
                 next_layer.replace(layer)
+            failed.unlink(missing_ok=True)
+        except (OSError, ValueError, KeyError, subprocess.CalledProcessError):
+            failed.touch()
+            return
         finally:
             discard_generations(layer)
-    prune(pool, layer, state["baseline"])
+    prune(pool)
 
 
 def background(operation):
@@ -451,7 +468,7 @@ def execute(args):
             def maintain():
                 with contextlib.suppress(OSError, ValueError, KeyError, subprocess.CalledProcessError):
                     os.nice(10)
-                    refresh(root, state, layer, mode)
+                    refresh(root, state, layer, mode, job_override(args))
 
             background(maintain)
     except (OSError, subprocess.CalledProcessError, ValueError, KeyError):
