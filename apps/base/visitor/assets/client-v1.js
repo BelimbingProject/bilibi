@@ -6,7 +6,7 @@
  * Contract: apps/base/visitor/README.md. */
 (function () {
   "use strict";
-  var VERSION = "1.1.0";
+  var VERSION = "1.2.0";
   if (window.BilibiVisitor) return;
   var script = document.currentScript;
   if (!script) return;
@@ -109,6 +109,8 @@
     ".msg.visitor{align-self:flex-end;background:var(--mine)}" +
     ".msg.system{align-self:center;background:transparent;border:0;color:var(--muted);font-size:12px}" +
     ".file{display:block;margin-top:4px;color:var(--muted);font-size:12px}" +
+    ".file-download{display:inline-flex;align-items:center;gap:6px;margin-top:6px;min-height:36px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--canvas);color:var(--ink);font:inherit;font-size:12px;font-weight:600;text-align:left;cursor:pointer;max-width:100%;overflow-wrap:anywhere}" +
+    ".file-download:hover{border-color:var(--action)}" +
     ".typing{min-height:20px;padding:0 12px 4px;font-size:12px;color:var(--muted);background:var(--canvas)}" +
     ".note{padding:8px 12px;font-size:12px;color:var(--danger);background:var(--canvas)}" +
     ".compose{display:flex;gap:8px;align-items:flex-end;padding:8px;border-top:1px solid var(--line);background:var(--surface)}" +
@@ -216,12 +218,70 @@
     var bubble = el("div", "msg " + from);
     if (typeof item.text === "string") bubble.appendChild(document.createTextNode(item.text));
     if (item.attachment || item.name) {
-      var file = el("span", "file", "Attachment: " + String((item.attachment && item.attachment.name) || item.name));
-      bubble.appendChild(file);
+      var label = String((item.attachment && item.attachment.name) || item.name || "Download");
+      var ref = item.attachment && typeof item.attachment.file === "string" && item.attachment.file;
+      if (ref) {
+        var dl = el("button", "file-download", "Download: " + label);
+        dl.type = "button";
+        dl.setAttribute("aria-label", "Download " + label);
+        dl.addEventListener("click", function () {
+          downloadFile(ref, label, dl);
+        });
+        bubble.appendChild(dl);
+      } else {
+        var file = el("span", "file", "Attachment: " + label);
+        bubble.appendChild(file);
+      }
     }
     log.appendChild(bubble);
     if (from === "agent") typing.textContent = "";
     scroll();
+  }
+  function downloadFile(fileRef, filename, button) {
+    if (!state.token || state.ended) {
+      warn("This chat has ended.");
+      return;
+    }
+    if (button.disabled) return;
+    button.disabled = true;
+    fetch(api + "/visitor/v1/files/download", {
+      method: "POST",
+      mode: "cors",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      headers: { "Content-Type": "text/plain;charset=UTF-8" },
+      body: JSON.stringify({ token: state.token, file: fileRef }),
+    })
+      .then(function (response) {
+        if (!response.ok) {
+          throw new Error(response.status === 429 ? "busy" : "refused");
+        }
+        return response.blob();
+      })
+      .then(function (blob) {
+        var url = URL.createObjectURL(blob);
+        var link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        link.rel = "noopener";
+        root.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(function () {
+          URL.revokeObjectURL(url);
+        }, 1000);
+        warn("");
+      })
+      .catch(function (error) {
+        warn(
+          error && error.message === "busy"
+            ? "You are downloading too fast. Please wait a moment and try again."
+            : "That file could not be downloaded."
+        );
+      })
+      .then(function () {
+        button.disabled = false;
+      });
   }
   // The message box stays usable while the chat connects: a disabled box
   // would drop the focus, and Escape would no longer reach the window.

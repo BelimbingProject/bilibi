@@ -15,14 +15,14 @@ use crate::{api, App};
 use axum::{
     body::Bytes,
     extract::{ws::Message, ws::WebSocket, ConnectInfo, State, WebSocketUpgrade},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Extension, Router,
 };
 use bilibi_agent::Throttle;
 use bilibi_base::visitor::{
-    Channel, ChannelService, Frame, Hello, Policy, Revoked, Site, Upload, VisitorScope, Visitors,
-    CHANNELS,
+    Channel, ChannelService, Download, Frame, Hello, Policy, Revoked, Site, Upload, VisitorScope,
+    Visitors, CHANNELS,
 };
 use bilibi_database::Db;
 use bilibi_database::Error;
@@ -40,6 +40,7 @@ use tokio::sync::broadcast;
 pub const SESSIONS: &str = "/visitor/v1/sessions";
 pub const RENEW: &str = "/visitor/v1/session/renew";
 pub const END: &str = "/visitor/v1/session/end";
+pub const DOWNLOAD: &str = "/visitor/v1/files/download";
 pub const LIVE: &str = "/visitor/v1/live";
 pub const CLIENT: &str = "/visitor/v1/client.js";
 /// Whether `path` is the visitor edge's: no page or download may claim it.
@@ -288,6 +289,7 @@ pub fn router() -> Router<App> {
         .route(SESSIONS, post(open))
         .route(RENEW, post(renew))
         .route(END, post(end))
+        .route(DOWNLOAD, post(download))
         .route(LIVE, get(upgrade))
         .route(CLIENT, get(client))
 }
@@ -402,6 +404,12 @@ struct OpenRequest {
 #[serde(deny_unknown_fields)]
 struct TokenRequest {
     token: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DownloadRequest {
+    token: String,
+    file: String,
 }
 
 async fn open(
@@ -561,6 +569,104 @@ async fn with_session(
         json!({"expires_in": renewed.expires_in})
     };
     Ok((body, origin.unwrap_or_default().to_owned()))
+}
+
+async fn download(
+    State(app): State<App>,
+    headers: HeaderMap,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    body: Bytes,
+) -> Response {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    match download_file(db, &app, &headers, &peer, &body).await {
+        Ok((file, origin)) => {
+            db.release();
+            attachment_reply(file, &origin)
+        }
+        Err(refusal) => refused(refusal),
+    }
+}
+async fn download_file(
+    db: &mut Db,
+    app: &App,
+    headers: &HeaderMap,
+    peer: &Option<Extension<ConnectInfo<SocketAddr>>>,
+    body: &[u8],
+) -> Result<(Download, String), Refusal> {
+    let boundary = &app.visitor;
+    let policy = policy(db, app).await?;
+    if !boundary.senders.allow_among(
+        &format!("download:{}", sender(peer, headers)),
+        policy.sessions_per_sender.saturating_mul(RECONNECTS),
+        SENDER_KEYS,
+    ) {
+        return Err(Refusal::LIMITED);
+    }
+    if body.len() > FRAME_LIMIT {
+        return Err(Error::Invalid.into());
+    }
+    let request: DownloadRequest = serde_json::from_slice(body).map_err(|_| Error::Invalid)?;
+    if !(1..=128).contains(&request.file.chars().count())
+        || request.file.chars().any(char::is_control)
+    {
+        return Err(Error::Invalid.into());
+    }
+    let origin = origin_of(headers);
+    let (scope, channel, _) = authenticate(db, app, &request.token, origin).await?;
+    if !boundary.frames.allow_among(
+        &format!("download:{}", scope.session()),
+        policy.messages_per_minute,
+        frame_keys(&policy),
+    ) {
+        return Err(Refusal::LIMITED);
+    }
+    let file = channel.0.download(db, &scope, &request.file).await?;
+    // A successful download is visitor activity; a refused lookup never extends
+    // the session.
+    let client = db.get().await.map_err(Error::from)?;
+    boundary.visitors.renew(&**client, &scope).await?;
+    Ok((file, origin.unwrap_or_default().to_owned()))
+}
+fn clean_filename(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    let cleaned: String = base.chars().filter(|c| !c.is_control()).take(255).collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        "download".into()
+    } else {
+        trimmed.to_owned()
+    }
+}
+fn attachment_reply(file: Download, origin: &str) -> Response {
+    let stream = bilibi_base::media::StreamFile {
+        bytes: file.bytes,
+        filename: clean_filename(&file.filename),
+        mime_type: file.mime_type,
+    };
+    let delivery = stream.delivery(true);
+    let len = stream.bytes.len();
+    let mut response = (StatusCode::OK, stream.bytes).into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    if let Ok(value) = HeaderValue::from_str(&delivery.content_type) {
+        headers.insert(header::CONTENT_TYPE, value);
+    }
+    for (name, value) in delivery.headers {
+        if let Ok(value) = HeaderValue::from_str(&value) {
+            headers.insert(HeaderName::from_static(name), value);
+        }
+    }
+    headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+    if let Ok(value) = HeaderValue::from_str(origin) {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
+    }
+    headers.insert(
+        header::ACCESS_CONTROL_EXPOSE_HEADERS,
+        HeaderValue::from_static("Content-Disposition"),
+    );
+    response
 }
 
 async fn upgrade(

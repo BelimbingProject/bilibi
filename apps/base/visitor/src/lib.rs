@@ -21,8 +21,8 @@ mod contributions;
 mod origin;
 
 pub use channel::{
-    valid_key, Admission, Channel, ChannelFuture, ChannelService, Frame, Hello, Outbox, Site,
-    Upload, VisitorChannel, VisitorScope, CHANNELS,
+    valid_key, Admission, Channel, ChannelFuture, ChannelService, Download, Frame, Hello, Outbox,
+    Site, Upload, VisitorChannel, VisitorScope, CHANNELS,
 };
 pub use contributions::{
     MANAGE, MESSAGES_PER_MINUTE_KEY, SESSIONS_PER_SENDER_KEY, SESSIONS_PER_SITE_KEY,

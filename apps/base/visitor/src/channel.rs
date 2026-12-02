@@ -177,6 +177,19 @@ pub struct Upload {
     pub name: String,
     pub bytes: Vec<u8>,
 }
+/// One file a channel returns for a proved visitor to download. The Web host
+/// always serves it as a non-cacheable, non-sniffable, sandboxed attachment
+/// (`Content-Disposition: attachment`), never inline.
+#[derive(Debug)]
+pub struct Download {
+    /// The file's own name (at most 255 characters). The host cleans path
+    /// separators and control characters and RFC 5987 encodes it.
+    pub filename: String,
+    /// Optional media type from the owner's record, never guessed from the
+    /// name.
+    pub mime_type: Option<String>,
+    pub bytes: Vec<u8>,
+}
 /// What the channel has for the visitor since the cursor it last gave.
 #[derive(Debug, Default)]
 pub struct Outbox {
@@ -235,4 +248,18 @@ pub trait VisitorChannel: Send + Sync {
     /// A wake-up for this visitor's open socket, sent whenever `since` has
     /// something new. Does no I/O.
     fn watch(&self, scope: &VisitorScope) -> Option<broadcast::Receiver<()>>;
+    /// One file the visitor asked to download by its channel-chosen reference
+    /// `file` (at most 128 printable characters). Scope every lookup to
+    /// `scope.subject()` and `scope.tenant()`, and read stored bytes through
+    /// Base Media so scan state and tenant isolation still hold. Channels that
+    /// do not serve files to visitors inherit this default, which refuses every
+    /// download (`NotFound`).
+    fn download<'a>(
+        &'a self,
+        _db: &'a mut bilibi_database::Db,
+        _scope: &'a VisitorScope,
+        _file: &'a str,
+    ) -> ChannelFuture<'a, Download> {
+        Box::pin(async { Err(Error::NotFound) })
+    }
 }
