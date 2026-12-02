@@ -156,7 +156,7 @@ impl Pages {
                 )
                 .await?;
                 let title = match &detail.saved {
-                    Some(saved) => saved.name.clone(),
+                    Some(saved) => saved.draft.name.clone(),
                     None => "New Query".into(),
                 };
                 Ok((Box::new(detail), Some(title)))
@@ -208,7 +208,7 @@ fn database_error(error: QueryError) -> Error {
         QueryError::Validation { .. } => Error::Invalid,
     }
 }
-fn write_message(error: AgentError) -> Result<String> {
+fn write_message(error: AgentError, action: &str) -> Result<String> {
     let error = match error {
         AgentError::PlanRejected(results) => match results[0]["error"]["code"].as_str() {
             Some("missing_capability") => AgentError::Forbidden,
@@ -240,7 +240,7 @@ fn write_message(error: AgentError) -> Result<String> {
         AgentError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. })) => {
             Err(error)
         }
-        _ => Ok("The query could not be saved. Your draft is still here; try again.".into()),
+        _ => Ok(format!("Could not {action} the query. Try again.")),
     }
 }
 #[derive(serde::Deserialize)]
@@ -248,6 +248,19 @@ struct DeleteTarget {
     id: i64,
     version: i64,
     name: String,
+}
+
+fn rendered_key(id: i64, version: i64) -> String {
+    format!("{id}:{version}")
+}
+
+fn rendered_target(value: Option<&str>) -> Result<(i64, i64)> {
+    let (id, version) = value
+        .and_then(|value| value.split_once(':'))
+        .ok_or(Error::Invalid)?;
+    let id = bilibi_ui::params::positive_id(Some(id)).ok_or(Error::Invalid)?;
+    let version = bilibi_ui::params::positive_id(Some(version)).ok_or(Error::Invalid)?;
+    Ok((id, version))
 }
 
 fn target(id: i64, version: i64) -> Value {

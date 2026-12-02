@@ -18,9 +18,18 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     .expect("query results spec")
 });
 
+#[derive(serde::Deserialize)]
+pub(super) struct SavedDraft {
+    pub id: i64,
+    pub version: i64,
+    pub draft: queries::QueryInput,
+}
+
 pub(super) struct Detail {
     pages: Pages,
-    pub saved: Option<queries::SavedQuery>,
+    pub saved: Option<SavedDraft>,
+    pub review_notice: String,
+    awaiting_run: bool,
     pub draft: queries::QueryInput,
     pub parameters: queries::Parameters,
     pub detected: Vec<String>,
@@ -44,29 +53,71 @@ impl Detail {
         slug: &str,
         query: &HashMap<String, String>,
     ) -> Result<Self> {
-        let saved = if slug == "_new" {
-            None
+        let (saved, review) = if slug == "_new" {
+            (None, None)
         } else {
-            Some(
-                pages
-                    .queries
-                    .get(db, scope, queries::QueryKey::Slug(slug))
-                    .await
-                    .map_err(database_error)?,
+            let (record, review) = pages
+                .queries
+                .for_editor(db, scope, slug)
+                .await
+                .map_err(database_error)?;
+            (
+                Some(SavedDraft {
+                    id: record.id,
+                    version: record.version,
+                    draft: record.input(),
+                }),
+                review,
             )
         };
         let draft = saved
             .as_ref()
-            .map(queries::SavedQuery::input)
+            .map(|saved| saved.draft.clone())
             .unwrap_or_else(|| queries::QueryInput {
                 name: "Untitled Query".into(),
                 ..Default::default()
             });
+        let awaiting_run = review.is_some();
+        let review_notice = match review {
+            Some(queries::SqlReview {
+                at: Some(at),
+                client,
+            }) => {
+                let client_db = db.get().await?;
+                let locale = pages
+                    .locales
+                    .resolve(&**client_db, scope, None)
+                    .await?
+                    .locale;
+                let display = pages
+                    .display
+                    .display(&**client_db, scope, None, locale)
+                    .await?;
+                let stamp = jiff::Timestamp::try_from(at).map_err(|_| Error::Internal)?;
+                let when = display.render(
+                    stamp,
+                    bilibi_datetime::Format::DateTime,
+                    bilibi_datetime::Precision::Minute,
+                );
+                let via = client.map_or_else(
+                    || "AI Connect".into(),
+                    |client| format!("AI Connect ({client})"),
+                );
+                format!(
+                    "Saved by {} through {via} on {}. Review the SQL before running it.",
+                    scope.user_name, when.text
+                )
+            }
+            Some(_) => "Review the saved SQL before running it.".into(),
+            None => String::new(),
+        };
         let detected = queries::extract_named_parameters(&draft.sql_query);
         let parameters = detected.iter().map(|key| (key.clone(), None)).collect();
         let mut state = Self {
             pages,
             saved,
+            review_notice,
+            awaiting_run,
             draft,
             detected,
             parameters,
@@ -87,6 +138,9 @@ impl Detail {
         Ok(state)
     }
     async fn run(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+        if self.awaiting_run {
+            return Ok(());
+        }
         self.error.clear();
         self.result = None;
         let options = queries::ConsoleOptions {
@@ -187,9 +241,9 @@ impl Detail {
             self.parameters.entry(key.clone()).or_insert(None);
         }
         self.dirty = self.saved.as_ref().is_none_or(|old| {
-            old.name != self.draft.name
-                || old.description != self.draft.description
-                || old.sql_query != self.draft.sql_query
+            old.draft.name != self.draft.name
+                || old.draft.description != self.draft.description
+                || old.draft.sql_query != self.draft.sql_query
         });
         // A new projection may no longer contain the selected result column.
         if sql_changed {
@@ -229,6 +283,7 @@ impl Detail {
                 }
             }
             "run_query" => {
+                self.awaiting_run = false;
                 self.list.page = 1;
                 self.run(db, scope).await?;
             }
@@ -266,9 +321,17 @@ impl Detail {
             }
             "save" => {
                 let mut input = serde_json::to_value(&self.draft).map_err(|_| Error::Internal)?;
-                let operation = if let Some(old) = &self.saved {
-                    input["query_id"] = old.id.into();
-                    input["version"] = old.version.into();
+                let rendered = get("query")
+                    .map(|key| rendered_target(Some(key)))
+                    .transpose()?;
+                let current = self.saved.as_ref().map(|old| (old.id, old.version));
+                if rendered != current {
+                    self.error = write_message(Error::Conflict.into(), "save")?;
+                    return Ok(None);
+                }
+                let operation = if let Some((id, version)) = rendered {
+                    input["query_id"] = id.into();
+                    input["version"] = version.into();
                     operations::UPDATE
                 } else {
                     operations::CREATE
@@ -278,16 +341,23 @@ impl Detail {
                     .write(db, scope, credential, kind, operation, input)
                     .await
                 {
-                    Ok(mut result) => {
+                    Ok(result) => {
                         let redirect = if self.saved.is_none() {
                             Some(saved_path(&result)?)
                         } else {
                             None
                         };
-                        let saved: queries::SavedQuery =
-                            serde_json::from_value(result["saved"].take())
-                                .map_err(|_| Error::Internal)?;
-                        self.draft = saved.input();
+                        let saved: SavedDraft =
+                            serde_json::from_value(result).map_err(|_| Error::Internal)?;
+                        if self
+                            .saved
+                            .as_ref()
+                            .is_some_and(|old| old.draft.sql_query != saved.draft.sql_query)
+                        {
+                            self.review_notice.clear();
+                            self.awaiting_run = false;
+                        }
+                        self.draft = saved.draft.clone();
                         self.saved = Some(saved);
                         self.dirty = false;
                         self.error.clear();
@@ -297,11 +367,24 @@ impl Detail {
                         }
                         return Ok(redirect);
                     }
-                    Err(error) => self.error = write_message(error)?,
+                    Err(error) => self.error = write_message(error, "save")?,
                 }
             }
-            "duplicate" => {
-                if let Some(old) = &self.saved {
+            "request_delete" | "duplicate" => {
+                let (id, version) = rendered_target(get("query"))?;
+                if !self.saved.as_ref().is_some_and(|query| query.id == id) {
+                    return Err(Error::Invalid);
+                }
+                if kind == "request_delete" {
+                    match self
+                        .pages
+                        .review_delete(db, scope, credential, id, version)
+                        .await
+                    {
+                        Ok(query) => self.pending = Some(query),
+                        Err(error) => self.error = write_message(error, "review deletion of")?,
+                    }
+                } else {
                     match self
                         .pages
                         .write(
@@ -310,7 +393,7 @@ impl Detail {
                             credential,
                             kind,
                             operations::DUPLICATE,
-                            target(old.id, old.version),
+                            target(id, version),
                         )
                         .await
                     {
@@ -318,19 +401,7 @@ impl Detail {
                             self.landing = Some((StatusKind::Success, "Query duplicated.".into()));
                             return Ok(Some(saved_path(&result)?));
                         }
-                        Err(error) => self.error = write_message(error)?,
-                    }
-                }
-            }
-            "request_delete" => {
-                if let Some(old) = &self.saved {
-                    match self
-                        .pages
-                        .review_delete(db, scope, credential, old.id, old.version)
-                        .await
-                    {
-                        Ok(query) => self.pending = Some(query),
-                        Err(error) => self.error = write_message(error)?,
+                        Err(error) => self.error = write_message(error, "duplicate")?,
                     }
                 }
             }
@@ -356,7 +427,7 @@ impl Detail {
                             ));
                             return Ok(Some(ROOT.into()));
                         }
-                        Err(error) => self.error = write_message(error)?,
+                        Err(error) => self.error = write_message(error, "delete")?,
                     }
                 } else if self.saved.is_none() {
                     self.landing = Some((StatusKind::Info, "Query discarded.".into()));

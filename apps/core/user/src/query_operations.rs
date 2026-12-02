@@ -195,10 +195,17 @@ impl WriteHandler for Write {
                 }
             }
             .map_err(refusal)?;
-            let mut result = receipt(&saved);
-            if matches!(self, Self::Create | Self::Update) {
-                result["saved"] = json!(saved);
-            }
+            let result = if matches!(self, Self::Create | Self::Update) {
+                json!({
+                    "id": saved.id,
+                    "version": saved.version,
+                    "slug": saved.slug,
+                    "path": format!("{}/{}", crate::query_ui::ROOT, saved.slug),
+                    "draft": saved.input(),
+                })
+            } else {
+                receipt(&saved)
+            };
             Ok(result.into())
         })
     }
@@ -225,7 +232,7 @@ fn target(input: &Value) -> bilibi_agent_api::Result<(QueryKey<'_>, i64)> {
 
 fn list_input() -> Value {
     json!({"type":"object","properties":{
-        "search":{"type":"string","maxLength":200},
+        "search":{"type":"string","maxLength":queries::SEARCH_LIMIT},
         "page":{"type":"integer","minimum":1}
     }})
 }

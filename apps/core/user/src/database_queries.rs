@@ -20,6 +20,7 @@ use std::{sync::Arc, time::SystemTime};
 use tokio_postgres::{GenericClient, Row};
 
 pub const LIST: &str = "admin.system.database-table.list";
+pub(super) const SEARCH_LIMIT: usize = 200;
 pub const EDIT: &str = "admin.system.database-table.edit";
 pub const MIGRATION: (&str, &str) = (
     "core-user-004-database-queries",
@@ -83,7 +84,7 @@ impl QueryInput {
         Ok(())
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct SavedQuery {
     pub id: i64,
     pub name: String,
@@ -109,11 +110,65 @@ impl SavedQuery {
             ..self.input()
         }
     }
+    fn saved_snapshot(&self, actor: &Scope, inherited: Option<SqlReview>) -> Value {
+        let mut snapshot = self.snapshot();
+        let review = actor
+            .agent()
+            .map(|agent| SqlReview {
+                at: Some(self.updated_at),
+                client: agent
+                    .client_identity()
+                    .map(|client| client.as_str().to_owned()),
+            })
+            .or(inherited);
+        if let Some(review) = review {
+            snapshot["sql_review"] = json!(review);
+        }
+        snapshot
+    }
     fn snapshot(&self) -> Value {
         json!({"name": self.name, "slug": self.slug, "sql_query": self.sql_query,
             "description": self.description, "icon": self.icon, "version": self.version})
     }
 }
+#[derive(Serialize, Deserialize)]
+pub(super) struct SqlReview {
+    pub at: Option<SystemTime>,
+    pub client: Option<String>,
+}
+
+async fn sql_review(
+    client: &impl GenericClient,
+    actor: &Scope,
+    query: &SavedQuery,
+) -> Result<Option<SqlReview>> {
+    let history = client
+        .query_opt(
+            "SELECT new_values->'sql_review' AS review FROM base_audit_mutations
+         WHERE tenant_id=$1 AND actor_id=$2 AND auditable_type='user_database_query'
+           AND auditable_id=$3 AND new_values->'version'=to_jsonb($4::bigint)
+         ORDER BY id DESC LIMIT 1",
+            &[
+                &actor.tenant(),
+                &actor.user(),
+                &query.id.to_string(),
+                &query.version,
+            ],
+        )
+        .await?;
+    match history {
+        Some(row) => row
+            .get::<_, Option<Value>>("review")
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| Error::Internal.into()),
+        None => Ok(Some(SqlReview {
+            at: None,
+            client: None,
+        })),
+    }
+}
+
 fn saved(row: &Row) -> SavedQuery {
     SavedQuery {
         id: row.get("id"),
@@ -214,7 +269,10 @@ impl QueryService {
     pub async fn list(&self, db: &mut Db, actor: &Scope, query: &ListQuery) -> Result<QueryPage> {
         let client = db.get_mut().await.map_err(Error::from)?;
         self.gate(&**client, actor, LIST).await?;
-        if query.search.len() > 200 || query.page < 1 || !(1..=300).contains(&query.per_page) {
+        if query.search.chars().count() > SEARCH_LIMIT
+            || query.page < 1
+            || !(1..=300).contains(&query.per_page)
+        {
             return Err(Error::Invalid.into());
         }
         let offset = (query.page - 1)
@@ -254,6 +312,18 @@ impl QueryService {
         self.gate(&**client, actor, LIST).await?;
         fetch(&**client, actor, key, false).await
     }
+    pub(super) async fn for_editor(
+        &self,
+        db: &Db,
+        actor: &Scope,
+        slug: &str,
+    ) -> Result<(SavedQuery, Option<SqlReview>)> {
+        let client = db.get().await.map_err(Error::from)?;
+        self.gate(&**client, actor, LIST).await?;
+        let query = fetch(&**client, actor, QueryKey::Slug(slug), false).await?;
+        let review = sql_review(&**client, actor, &query).await?;
+        Ok((query, review))
+    }
     pub async fn create(
         &self,
         db: &mut Db,
@@ -281,7 +351,7 @@ impl QueryService {
         self.write_gate(tx.sql(), actor).await?;
         input.validate()?;
         owner_lock(tx.sql(), actor).await?;
-        insert(tx, actor, input, "").await
+        insert(tx, actor, input, "", None).await
     }
     pub async fn update(
         &self,
@@ -317,11 +387,16 @@ impl QueryService {
         let old = versioned(tx.sql(), actor, key, Some(version), true).await?;
         let row = tx.sql().query_one("UPDATE user_database_queries SET name=$4,sql_query=$5,description=$6,version=version+1,updated_at=now() WHERE tenant_id=$1 AND user_id=$2 AND id=$3 RETURNING *", &[&actor.tenant(), &actor.user(), &old.id, &input.name.trim(), &input.sql_query, &input.description]).await?;
         let updated = saved(&row);
+        let inherited = if actor.agent().is_none() && old.sql_query == updated.sql_query {
+            sql_review(tx.sql(), actor, &old).await?
+        } else {
+            None
+        };
         tx.record(Change {
             kind: "user_database_query".into(),
             id: old.id,
             old: old.snapshot(),
-            new: updated.snapshot(),
+            new: updated.saved_snapshot(actor, inherited),
         })
         .await?;
         Ok(updated)
@@ -399,7 +474,12 @@ impl QueryService {
         owner_lock(tx.sql(), actor).await?;
         let old = versioned(tx.sql(), actor, key, version, false).await?;
         let input = old.copy_input();
-        insert(tx, actor, &input, &old.icon).await
+        let inherited = if actor.agent().is_none() {
+            sql_review(tx.sql(), actor, &old).await?
+        } else {
+            None
+        };
+        insert(tx, actor, &input, &old.icon, inherited).await
     }
     /// Runs the editor's SQL, including unsaved edits. Saved-query pagination
     /// must keep the draft instead of silently loading the stored SQL again.
@@ -476,6 +556,7 @@ async fn insert(
     actor: &Scope,
     input: &QueryInput,
     icon: &str,
+    inherited: Option<SqlReview>,
 ) -> Result<SavedQuery> {
     let base = slug_base(&input.name);
     let mut slug = base.clone();
@@ -498,7 +579,7 @@ async fn insert(
         kind: "user_database_query".into(),
         id: result.id,
         old: json!({}),
-        new: result.snapshot(),
+        new: result.saved_snapshot(actor, inherited),
     })
     .await?;
     Ok(result)

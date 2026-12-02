@@ -150,7 +150,7 @@ pub(super) async fn index(
             );
         }
         if editor {
-            let target = format!("{}:{}", query.id, query.version);
+            let target = rendered_key(query.id, query.version);
             result.actions = fragment(&RowActions {
                 duplicate: fragment(&IconButton {
                     id: &format!("duplicate-query-{}", query.id),
@@ -229,6 +229,7 @@ struct DetailView {
     details: Html,
     sql: Html,
     caution: Html,
+    review: Html,
     error: Html,
     parameters: Vec<Html>,
     results: Html,
@@ -258,7 +259,14 @@ struct ResultsView {
     pagination: Html,
 }
 
-fn action(id: &str, event: &str, label: &str, icon: &str, variant: ButtonVariant) -> Result<Html> {
+fn action(
+    id: &str,
+    event: &str,
+    label: &str,
+    icon: &str,
+    variant: ButtonVariant,
+    target: &str,
+) -> Result<Html> {
     let mut body = fragment(&Icon {
         name: icon,
         class: "size-4 mr-1.5",
@@ -268,6 +276,8 @@ fn action(id: &str, event: &str, label: &str, icon: &str, variant: ButtonVariant
         id,
         event,
         button_type: "button",
+        name: if target.is_empty() { "" } else { "query" },
+        value: target,
         body,
         variant,
         ..Default::default()
@@ -291,13 +301,18 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
     })?;
     let mut actions = Html::EMPTY;
     if editor {
-        if state.saved.is_some() {
+        let target = state
+            .saved
+            .as_ref()
+            .map(|query| rendered_key(query.id, query.version));
+        if let Some(target) = &target {
             actions.push(&action(
                 "btn-duplicate-query",
                 "duplicate",
                 "Duplicate",
                 "duplicate",
                 ButtonVariant::Secondary,
+                target,
             )?);
             actions.push(&action(
                 "btn-delete-query",
@@ -305,6 +320,7 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
                 "Delete",
                 "delete",
                 ButtonVariant::Danger,
+                target,
             )?);
         } else {
             actions.push(&action(
@@ -313,6 +329,7 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
                 "Discard",
                 "close",
                 ButtonVariant::Secondary,
+                "",
             )?);
         }
         actions.push(&action(
@@ -321,6 +338,7 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
             "Save",
             "save",
             ButtonVariant::Primary,
+            target.as_deref().unwrap_or_default(),
         )?);
     }
     let mut fields = fragment(
@@ -392,6 +410,12 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
         },
         sql: fragment(&sql)?, parameters,
         caution: fragment(&Alert { id: "database-query-reach-caution", kind: StatusKind::Warning, class: "mt-2", body: Html::text("Not limited to your company: SQL here can read every company's data in the database.") })?,
+        review: if state.review_notice.is_empty() { Html::EMPTY } else { fragment(&Alert {
+            id: "query-sql-review",
+            kind: StatusKind::Info,
+            class: "mt-2",
+            body: Html::text(&state.review_notice),
+        })? },
         error: if state.error.is_empty() { Html::EMPTY } else { fragment(&Alert { id: "query-execution-error", kind: StatusKind::Error, class: "", body: Html::text(&state.error) })? },
         results: match &state.result { Some(result) => results(state, result)?, None => Html::EMPTY },
         confirm: confirm(state.pending.as_ref())?,

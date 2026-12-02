@@ -105,12 +105,7 @@ impl Index {
                 self.success.clear();
             }
             "request_delete" | "duplicate" => {
-                let (id, version) = get("query")
-                    .ok_or(Error::Invalid)?
-                    .split_once(':')
-                    .ok_or(Error::Invalid)?;
-                let id = params::positive_id(Some(id)).ok_or(Error::Invalid)?;
-                let version = params::positive_id(Some(version)).ok_or(Error::Invalid)?;
+                let (id, version) = rendered_target(get("query"))?;
                 if kind == "request_delete" {
                     match self
                         .pages
@@ -118,7 +113,7 @@ impl Index {
                         .await
                     {
                         Ok(query) => self.pending = Some(query),
-                        Err(error) => self.error = write_message(error)?,
+                        Err(error) => self.error = write_message(error, "review deletion of")?,
                     }
                 } else {
                     match self
@@ -137,7 +132,7 @@ impl Index {
                             self.landing = Some((StatusKind::Success, "Query duplicated.".into()));
                             return Ok(Some(saved_path(&result)?));
                         }
-                        Err(error) => self.error = write_message(error)?,
+                        Err(error) => self.error = write_message(error, "duplicate")?,
                     }
                 }
             }
@@ -159,7 +154,7 @@ impl Index {
                         Ok(_) => {
                             self.success = format!("Query “{}” was deleted.", query.name);
                         }
-                        Err(error) => self.error = write_message(error)?,
+                        Err(error) => self.error = write_message(error, "delete")?,
                     }
                 }
             }
@@ -185,9 +180,8 @@ impl LiveState<Scope, Error> for Index {
             if !editor {
                 self.pending = None;
             }
-            // The shared URL state has a 255-char bound; C9 accepts 200 bytes.
-            while self.list.search.len() > 200 {
-                self.list.search.pop();
+            if let Some((end, _)) = self.list.search.char_indices().nth(queries::SEARCH_LIMIT) {
+                self.list.search.truncate(end);
             }
             let query = queries::ListQuery {
                 search: self.list.search.clone(),

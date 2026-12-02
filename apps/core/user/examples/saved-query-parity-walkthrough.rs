@@ -7,8 +7,10 @@ use bilibi_agent_api::{
 use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
 use bilibi_database::{Db, Error};
 use bilibi_tenancy::{ProofFuture, Scope};
+use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use bilibi_user::database_queries::{EDIT, LIST};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use tokio_postgres::Transaction;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -130,11 +132,101 @@ async fn history(db: &Db, scope: &Scope, query: &Value) -> Result<Vec<(String, V
             for values in [&mut old, &mut new] {
                 if let Some(fields) = values.as_object_mut() {
                     fields.remove("slug");
+                    fields.remove("sql_review");
                 }
             }
             (row.get(1), old, new)
         })
         .collect())
+}
+
+async fn executions(db: &Db, scope: &Scope) -> Result<i64> {
+    let client = db.get().await?;
+    Ok(client.query_one(
+        "SELECT count(*) FROM base_audit_actions WHERE tenant_id=$1 AND actor_id=$2
+         AND event IN ('database_query.executed', 'database_query.refused', 'database_query.failed')",
+        &[&scope.tenant(), &scope.user()],
+    ).await?.get(0))
+}
+
+async fn check_editor(
+    db: &mut Db,
+    editor: &PageService<Scope, Error>,
+    doors: &Doors<'_>,
+    query: &Value,
+    requires_run: bool,
+) -> Result<()> {
+    let path = HashMap::from([(
+        "slug".into(),
+        query["slug"].as_str().ok_or("missing slug")?.into(),
+    )]);
+    let query = HashMap::from([("page".into(), "2".into())]);
+    let before = executions(db, doors.browser).await?;
+    let mut editor = editor
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "detail",
+            scope: Some(doors.browser),
+            path: &path,
+            query: &query,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("missing live query editor")?;
+    let initial = editor
+        .update(LiveRequest {
+            db,
+            scope: doors.browser,
+            credential: doors.credential,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    if requires_run {
+        assert_eq!(initial.rows, 0);
+        assert!(
+            initial.html.contains("SELECT 2"),
+            "saved SQL is visible before Run"
+        );
+        assert!(initial
+            .html
+            .contains("Saved by AI Agent through AI Connect"));
+        let page = json!({"type":"page_results","page":"2"});
+        let size = json!({"type":"result_page_size","filters[page_size]":"50"});
+        let sort = json!({"type":"results_grid","op":"sort","sort":"c0"});
+        for input in [
+            LiveInput::Params(&query),
+            LiveInput::Event(&page),
+            LiveInput::Event(&size),
+            LiveInput::Event(&sort),
+        ] {
+            let reply = editor
+                .update(LiveRequest {
+                    db,
+                    scope: doors.browser,
+                    credential: doors.credential,
+                    input,
+                })
+                .await?;
+            assert_eq!(reply.rows, 0);
+        }
+        assert_eq!(executions(db, doors.browser).await?, before);
+        let run = editor
+            .update(LiveRequest {
+                db,
+                scope: doors.browser,
+                credential: doors.credential,
+                input: LiveInput::Event(&json!({"type":"run_query"})),
+            })
+            .await?;
+        assert_eq!(run.rows, 1);
+        assert_eq!(executions(db, doors.browser).await?, before + 1);
+    } else {
+        assert_eq!(initial.rows, 1);
+        assert!(executions(db, doors.browser).await? > before);
+    }
+    Ok(())
 }
 
 #[tokio::main]
@@ -197,8 +289,7 @@ async fn main() -> Result<()> {
     assert_eq!(browser_query["version"], 1);
     assert_eq!(browser_query["slug"], "parity-query");
     assert_eq!(agent_query["slug"], "parity-query-2");
-    assert_eq!(browser_query["saved"]["sql_query"], "SELECT 1");
-    assert_eq!(browser_query["saved"]["icon"], "");
+    assert_eq!(browser_query["draft"]["sql_query"], "SELECT 1");
     assert_eq!(
         registry
             .read(
@@ -226,9 +317,14 @@ async fn main() -> Result<()> {
     assert_eq!(updated_agent["version"], 2);
     assert_eq!(updated_browser["slug"], "parity-query");
     assert_eq!(updated_agent["slug"], "parity-query-2");
-    assert_eq!(updated_browser["saved"]["name"], "Renamed parity query");
-    assert_eq!(updated_browser["saved"]["sql_query"], "SELECT 2");
-    assert_eq!(updated_browser["saved"]["version"], 2);
+    assert_eq!(updated_browser["draft"]["name"], "Renamed parity query");
+    assert_eq!(updated_browser["draft"]["sql_query"], "SELECT 2");
+
+    let editor = app
+        .services
+        .get::<PageService<Scope, Error>>("core/user.query-pages")?;
+    check_editor(db, &editor, &doors, &updated_browser, false).await?;
+    check_editor(db, &editor, &doors, &updated_agent, true).await?;
 
     let stale = plans
         .preview(
@@ -290,11 +386,35 @@ async fn main() -> Result<()> {
     assert_eq!(browser_history[1].2["sql_query"], "SELECT 2");
     assert_eq!(browser_history[2].1["sql_query"], "SELECT 2");
 
+    let mut unicode_update = update(&agent_copy);
+    let unicode_label = "報".repeat(70);
+    unicode_update["name"] = json!(unicode_label);
+    let renamed = doors.browser(db, "save", UPDATE, unicode_update).await?;
+    assert_eq!(
+        registry
+            .read(
+                db,
+                &agent,
+                "core.user.database_query.list",
+                &json!({"search": unicode_label})
+            )
+            .await?["result"]["total"],
+        1
+    );
+    check_editor(db, &editor, &doors, &renamed, true).await?;
+    let inherited = doors
+        .browser(db, "duplicate", DUPLICATE, target(&renamed))
+        .await?;
+    check_editor(db, &editor, &doors, &inherited, true).await?;
+    doors
+        .browser(db, "delete", DELETE, target(&inherited))
+        .await?;
+    let history_before_refusals = history(db, &browser, &agent_copy).await?;
     let actions = [
         ("save", CREATE, draft("SELECT 3")),
-        ("save", UPDATE, update(&agent_copy)),
-        ("duplicate", DUPLICATE, target(&agent_copy)),
-        ("delete", DELETE, target(&agent_copy)),
+        ("save", UPDATE, update(&renamed)),
+        ("duplicate", DUPLICATE, target(&renamed)),
+        ("delete", DELETE, target(&renamed)),
     ];
     for (_, key, input) in &actions {
         let operation = PlannedOperation {
@@ -357,7 +477,10 @@ async fn main() -> Result<()> {
         .await?
         .get(0);
     assert_eq!(count, 2, "only the two copies remain");
-    assert_eq!(history(db, &browser, &agent_copy).await?, copy_history);
+    assert_eq!(
+        history(db, &browser, &agent_copy).await?,
+        history_before_refusals
+    );
     println!("PASS: both callers save, edit, duplicate and delete with matching history and refuse writes after a live permission denial");
     Ok(())
 }
