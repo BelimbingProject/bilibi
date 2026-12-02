@@ -102,9 +102,7 @@ names in JSON conversion; paging arithmetic is checked. Connection/setup errors 
 a fresh pool checkout. `record_outcome` allows the owning service to record
 capability/actor refusals through this same rows-free payload builder.
 
-C9's `core/user.database_queries` service owns saved queries and the live
-capability/account checks; C10 owns the screen. Both reuse this executor rather
-than running editor SQL themselves.
+Core User checks access before calling this executor from the query editor. See [Saved database queries](../../core/user/README.md#saved-database-queries).
 
 `src/read.rs` holds the bounded tenant reads the Audit screens use:
 `list_actions` (period, search, actor type, event family, result, diagnostics,

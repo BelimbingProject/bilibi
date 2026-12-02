@@ -3,10 +3,17 @@ mod detail;
 mod index;
 mod view;
 
-use crate::database_queries::{self as queries, QueryError, QueryService};
+use crate::{
+    database_queries::{self as queries, QueryError, QueryService},
+    query_operations as operations,
+};
+use bilibi_agent_api::{
+    page::{Call, PageContracts},
+    Error as AgentError,
+};
 use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::{
-    contributions::{Access, Method, Route, ROUTES},
+    contributions::{Access, Method, PageWrites, Pending, Route, PAGE_WRITES, ROUTES},
     Contribution, Provenance,
 };
 use bilibi_security::Scope;
@@ -14,22 +21,38 @@ use bilibi_ui::{
     page::{LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest},
     Html, ListSpec, ListState, StatusKind,
 };
+use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
 
 pub(super) const ROOT: &str = "/admin/system/database-queries";
 /// The line under the page title, shared with `Page::description` so page search matches it.
 const DESCRIPTION: &str = "Save SQL queries and browse their results.";
+const SERVICE: &str = "core/user.query-pages";
 pub(super) const SIZES: [u64; 4] = [25, 50, 100, 300];
 
 inventory::submit! { Contribution::new(ROUTES, "core/user.database-queries.index", Provenance {
     module: "core/user", source: file!(), line: line!(),
-}, &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant, method: Method::Get, path: ROOT, service: "core/user.query-pages", operation: "index",
+}, &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant, method: Method::Get, path: ROOT, service: SERVICE, operation: "index",
     access: Access::OperatorCapability(queries::LIST), framed: true,
 }) }
 inventory::submit! { Contribution::new(ROUTES, "core/user.database-queries.detail", Provenance {
     module: "core/user", source: file!(), line: line!(),
-}, &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant, method: Method::Get, path: "/admin/system/database-queries/{slug}", service: "core/user.query-pages", operation: "detail",
+}, &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant, method: Method::Get, path: "/admin/system/database-queries/{slug}", service: SERVICE, operation: "detail",
     access: Access::OperatorCapability(queries::LIST), framed: true,
+}) }
+
+inventory::submit! { Contribution::new(PAGE_WRITES, SERVICE, Provenance {
+    module: "core/user", source: file!(), line: line!(),
+}, &PageWrites {
+    service: SERVICE,
+    contracts: &[
+        ("save", operations::CREATE),
+        ("save", operations::UPDATE),
+        ("duplicate", operations::DUPLICATE),
+        ("request_delete", operations::DELETE),
+        ("delete", operations::DELETE),
+    ],
+    pending: Pending::None,
 }) }
 
 bilibi_menu::contribute!(
@@ -44,10 +67,65 @@ bilibi_menu::contribute!(
 #[derive(Clone)]
 pub(crate) struct Pages {
     pub queries: Arc<QueryService>,
+    pub contracts: Arc<PageContracts>,
     pub display: Arc<bilibi_datetime::DisplayPolicy>,
     pub locales: Arc<bilibi_locale::Locales>,
 }
 impl Pages {
+    async fn write(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        event: &str,
+        contract: &'static str,
+        input: Value,
+    ) -> bilibi_agent_api::Result<Value> {
+        let call = Call {
+            scope,
+            credential,
+            service: SERVICE,
+            event,
+            contract,
+        };
+        if contract == operations::DELETE {
+            self.contracts
+                .commit(db, &call, input)
+                .await
+                .map(|reply| reply["results"][0]["result"]["result"].clone())
+        } else {
+            self.contracts
+                .submit(db, &call, input)
+                .await
+                .map(|reply| reply["result"].clone())
+        }
+    }
+    async fn review_delete(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        id: i64,
+        version: i64,
+    ) -> bilibi_agent_api::Result<DeleteTarget> {
+        let call = Call {
+            scope,
+            credential,
+            service: SERVICE,
+            event: "request_delete",
+            contract: operations::DELETE,
+        };
+        let mut reply = self
+            .contracts
+            .preview(db, &call, target(id, version))
+            .await?;
+        if reply["valid"] == true {
+            serde_json::from_value(reply["results"][0]["preview"]["result"]["query"].take())
+                .map_err(|_| Error::Internal.into())
+        } else {
+            Err(AgentError::PlanRejected(reply["results"].clone()))
+        }
+    }
     async fn editor(&self, db: &Db, scope: &Scope) -> Result<bool> {
         let client = db.get().await?;
         bilibi_authz::authorize_operator(&**client, scope, queries::LIST).await?;
@@ -78,7 +156,7 @@ impl Pages {
                 )
                 .await?;
                 let title = match &detail.saved {
-                    Some(saved) => saved.name.clone(),
+                    Some(saved) => saved.draft.name.clone(),
                     None => "New Query".into(),
                 };
                 Ok((Box::new(detail), Some(title)))
@@ -130,17 +208,75 @@ fn database_error(error: QueryError) -> Error {
         QueryError::Validation { .. } => Error::Invalid,
     }
 }
-fn message(error: QueryError) -> String {
+fn write_message(error: AgentError, action: &str) -> Result<String> {
+    let error = match error {
+        AgentError::PlanRejected(results) => match results[0]["error"]["code"].as_str() {
+            Some("missing_capability") => AgentError::Forbidden,
+            Some("not_found") => AgentError::NotFound,
+            Some("rejected") if results[0]["error"]["reason"] == "record_changed" => {
+                Error::Conflict.into()
+            }
+            _ => Error::Internal.into(),
+        },
+        error => error,
+    };
     match error {
-        QueryError::Validation { field, message } => format!("{field} {message}"),
-        QueryError::Other(Error::Conflict) => {
-            "This query changed in another page. Reload before saving; your draft is still here."
-                .into()
+        AgentError::InvalidInput(fields) => Ok(fields
+            .into_iter()
+            .flat_map(|(field, messages)| {
+                messages
+                    .into_iter()
+                    .map(move |message| format!("{field} {message}"))
+            })
+            .collect::<Vec<_>>()
+            .join(". ")),
+        AgentError::Backend(Error::Conflict) => {
+            Ok("This saved query changed. Reload the page before trying again.".into())
         }
-        QueryError::Other(Error::Forbidden) => "You are not authorized to modify queries.".into(),
-        QueryError::Other(Error::NotFound) => "That query no longer exists.".into(),
-        _ => "The query could not be saved. Your draft is still here; try again.".into(),
+        AgentError::Forbidden | AgentError::Backend(Error::Forbidden) => {
+            Ok("You are not authorized to modify queries.".into())
+        }
+        AgentError::NotFound => Ok("That query no longer exists.".into()),
+        AgentError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. })) => {
+            Err(error)
+        }
+        _ => Ok(format!("Could not {action} the query. Try again.")),
     }
+}
+#[derive(serde::Deserialize)]
+struct DeleteTarget {
+    id: i64,
+    version: i64,
+    name: String,
+}
+
+impl DeleteTarget {
+    fn matches_confirmation(&self, key: Option<&str>) -> bool {
+        key == Some(rendered_key(self.id, self.version).as_str())
+    }
+}
+
+fn rendered_key(id: i64, version: i64) -> String {
+    format!("{id}:{version}")
+}
+
+fn rendered_target(value: Option<&str>) -> Result<(i64, i64)> {
+    let (id, version) = value
+        .and_then(|value| value.split_once(':'))
+        .ok_or(Error::Invalid)?;
+    let id = bilibi_ui::params::positive_id(Some(id)).ok_or(Error::Invalid)?;
+    let version = bilibi_ui::params::positive_id(Some(version)).ok_or(Error::Invalid)?;
+    Ok((id, version))
+}
+
+fn target(id: i64, version: i64) -> Value {
+    json!({"query_id":id,"version":version})
+}
+fn saved_path(result: &Value) -> Result<String> {
+    result["path"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or(Error::Internal)
 }
 fn values(value: &serde_json::Value) -> HashMap<String, String> {
     value

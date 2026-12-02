@@ -13,6 +13,7 @@
     {% call ui::card(id="sql-editor-card", inner_class="p-5 sm:p-6", role="region", labelledby="sql-editor-heading") %}
       {% call ui::section_heading(id="sql-editor-heading", title="SQL Query", actions=run) %}{% endcall %}
       <form id="query-sql-form" data-event="change_field" data-change>{{ sql }}</form>
+      {{ review }}
       {{ caution }}
       {% if !parameters.is_empty() %}
       <div id="detected-parameters-section" class="mt-4 pt-3 border-t border-line">

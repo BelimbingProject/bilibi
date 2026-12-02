@@ -34,7 +34,7 @@ pub(super) struct Index {
     pages: Pages,
     list: ListState,
     columns: ListColumns,
-    pending: Option<queries::SavedQuery>,
+    pending: Option<DeleteTarget>,
     success: String,
     /// What the page a redirect lands on shows.
     landing: Option<(StatusKind, String)>,
@@ -75,6 +75,7 @@ impl Index {
         &mut self,
         db: &mut Db,
         scope: &Scope,
+        credential: &str,
         value: &Value,
         editor: bool,
     ) -> Result<Option<String>> {
@@ -103,42 +104,61 @@ impl Index {
                 self.error.clear();
                 self.success.clear();
             }
+            "request_delete" if self.pending.is_some() => {}
             "request_delete" | "duplicate" => {
-                let id = params::positive_id(get("id")).ok_or(Error::Invalid)?;
+                let (id, version) = rendered_target(get("query"))?;
                 if kind == "request_delete" {
-                    self.pending = Some(
-                        self.pages
-                            .queries
-                            .get(db, scope, queries::QueryKey::Id(id))
-                            .await
-                            .map_err(database_error)?,
-                    );
+                    match self
+                        .pages
+                        .review_delete(db, scope, credential, id, version)
+                        .await
+                    {
+                        Ok(query) => self.pending = Some(query),
+                        Err(error) => self.error = write_message(error, "review deletion of")?,
+                    }
                 } else {
                     match self
                         .pages
-                        .queries
-                        .duplicate(db, scope, queries::QueryKey::Id(id))
+                        .write(
+                            db,
+                            scope,
+                            credential,
+                            kind,
+                            operations::DUPLICATE,
+                            target(id, version),
+                        )
                         .await
                     {
-                        Ok(query) => {
+                        Ok(result) => {
                             self.landing = Some((StatusKind::Success, "Query duplicated.".into()));
-                            return Ok(Some(format!("{ROOT}/{}", query.slug)));
+                            return Ok(Some(saved_path(&result)?));
                         }
-                        Err(error) => self.error = message(error),
+                        Err(error) => self.error = write_message(error, "duplicate")?,
                     }
                 }
             }
             "cancel_delete" => self.pending = None,
             "delete" => {
-                if let Some(query) = self.pending.take() {
+                if let Some(query) = self
+                    .pending
+                    .take_if(|query| query.matches_confirmation(get("key")))
+                {
                     match self
                         .pages
-                        .queries
-                        .delete(db, scope, queries::QueryKey::Id(query.id), query.version)
+                        .write(
+                            db,
+                            scope,
+                            credential,
+                            kind,
+                            operations::DELETE,
+                            target(query.id, query.version),
+                        )
                         .await
                     {
-                        Ok(_) => self.success = format!("Query “{}” was deleted.", query.name),
-                        Err(error) => self.error = message(error),
+                        Ok(_) => {
+                            self.success = format!("Query “{}” was deleted.", query.name);
+                        }
+                        Err(error) => self.error = write_message(error, "delete")?,
                     }
                 }
             }
@@ -155,16 +175,17 @@ impl LiveState<Scope, Error> for Index {
             match request.input {
                 LiveInput::Params(query) => self.list = parse(query, SPEC.clone())?,
                 LiveInput::Event(value) => {
-                    redirect = self.event(request.db, request.scope, value, editor).await?
+                    redirect = self
+                        .event(request.db, request.scope, request.credential, value, editor)
+                        .await?
                 }
                 LiveInput::Refresh => {}
             }
             if !editor {
                 self.pending = None;
             }
-            // The shared URL state has a 255-char bound; C9 accepts 200 bytes.
-            while self.list.search.len() > 200 {
-                self.list.search.pop();
+            if let Some((end, _)) = self.list.search.char_indices().nth(queries::SEARCH_LIMIT) {
+                self.list.search.truncate(end);
             }
             let query = queries::ListQuery {
                 search: self.list.search.clone(),

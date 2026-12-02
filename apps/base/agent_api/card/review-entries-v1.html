@@ -85,6 +85,7 @@ main { padding:12px; display:grid; gap:12px; border-top:3px solid var(--brand); 
 .field-group { grid-column:1/-1; }
 .field-group>fieldset { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); gap:8px; }
 .value-line { padding:3px 0; overflow-wrap:anywhere; }
+.verbatim { white-space:pre-wrap; overflow-wrap:anywhere; margin:0; }
 .error { color:var(--danger); font-size:11px; overflow-wrap:anywhere; }
 .grid-scroll { overflow:auto; max-height:60vh; }
 table { border-collapse:separate; border-spacing:0; width:100%; font-variant-numeric:tabular-nums; }
@@ -160,10 +161,22 @@ function previewFor(row) {
   const preview=unwrap(row.result||row.preview);
   return preview?.owner_preview||preview||{};
 }
+function linkedStep(value) {
+  if(!state.data?.linked||typeof value?.$ref!=='string')return 0;
+  const step=Number(/^([1-9][0-9]*)\.id$/.exec(value.$ref)?.[1]||0);
+  return state.rows[step-1]?.operation?.creates?.kind?step:0;
+}
 function referenceName(value) {
-  const step=Number(/^([1-9][0-9]*)\.id$/.exec(value?.$ref)?.[1]||0);
+  const step=linkedStep(value);
   const source=state.rows[step-1];
   return source?.input.name||source?.input.code||(step?'Step '+step:null);
+}
+function verbatimField(schema,key) {
+  return schema['x-bilibi-review-verbatim']?.includes(key)===true;
+}
+function fieldText(value) {
+  if(value==null)return '';
+  return typeof value==='object'?JSON.stringify(value):String(value);
 }
 function stepTitle(row) {
   const properties=schemaFor(row).properties||{};
@@ -466,7 +479,11 @@ function control(row,schema,path,required=false,position={}) {
   if(path.length===1&&!choiceAvailable(root,row.input,key))return null;
   const stored=getValue(row.input,path);
   const value=stored===undefined&&path.length===1&&path[0]==='code'?previewFor(row).changes?.find(change=>change.field==='code')?.to:stored;
-  const linkedKind=value?.$ref?state.rows[Number(value.$ref.split('.')[0])-1]?.operation?.creates?.kind:null;
+  const step=linkedStep(value);
+  const source=step>0&&step<=state.rows.indexOf(row)?state.rows[step-1]:null;
+  const linkedKind=source?.operation?.creates?.kind;
+  const verbatim=path.length===1&&verbatimField(root,key);
+  const textarea=schema['x-bilibi-review-textarea']===true;
   const name=schema.title||(linkedKind?label(linkedKind):label(String(path.at(-1))));
   const id='field-'+state.rows.indexOf(row)+'-'+path.map(p=>encodeURIComponent(p)).join('-');
   const box=el('div',{class:'field'});
@@ -484,10 +501,15 @@ function control(row,schema,path,required=false,position={}) {
   }
   box.append(el('label',{for:id,text:name+(required?' *':'')}));
   if(locked&&row.state!=='done'&&row.state!=='excluded') {box.append(el('span',{text:'Restricted'}));return box;}
-  if(value && typeof value==='object' && Object.hasOwn(value,'$ref')) {
-    const match=/^([1-9][0-9]*)\.id$/.exec(value.$ref),step=match?Number(match[1]):0;
-    const source=state.rows[step-1],kind=source?.operation?.creates?.kind||'record';
-    box.append(el('a',{href:'#entry-'+step,text:referenceName(value)||'the new '+kind+' (step '+step+')'}),errors);
+  if(linkedKind) {
+    box.append(el('a',{href:'#entry-'+step,text:referenceName(value)||'the new '+linkedKind+' (step '+step+')'}),errors);
+    return box;
+  }
+  if(verbatim) {
+    const text=fieldText(value);
+    box.classList.add('field-group');
+    box.append(el('pre',{id,class:'verbatim',text:text.replace(/\r\n?/g,'\n')}),errors);
+    if(!locked)box.append(el('span',{class:'muted',text:'To change this text, cancel this review and submit it again, or edit it in the browser.'}));
     return box;
   }
   if(schema.type==='object'&&schema.additionalProperties===true) {
@@ -556,7 +578,12 @@ function control(row,schema,path,required=false,position={}) {
     });
   } else {
     let type=schema.writeOnly?'password':schema.type==='integer'||schema.type==='number'?'number':schema.format==='date'?'date':schema.format==='email'?'email':'text';
-    input=el('input',{type,value:value===undefined||value===null?'':String(value),min:schema.minimum,max:schema.maximum,step:schema.type==='integer'?'1':'any',maxlength:schema.maxLength,inputmode:schema['x-bilibi-money']?'decimal':undefined,placeholder:schema.format==='date-time'?'YYYY-MM-DDThh:mm:ss+00:00':undefined});
+    if(textarea) {
+      input=el('textarea',{rows:2});
+      input.value=fieldText(value);
+    } else {
+      input=el('input',{type,value:value===undefined||value===null?'':Object.hasOwn(Object(value),'$ref')?fieldText(value):String(value),min:schema.minimum,max:schema.maximum,step:schema.type==='integer'?'1':'any',maxlength:schema.maxLength,inputmode:schema['x-bilibi-money']?'decimal':undefined,placeholder:schema.format==='date-time'?'YYYY-MM-DDThh:mm:ss+00:00':undefined});
+    }
     input.addEventListener('input',()=>{
       let next=input.value;
       if(next==='')next=required?'':clearableString(schema)?'':undefined;
@@ -569,7 +596,7 @@ function control(row,schema,path,required=false,position={}) {
   input.required=required;input.dataset.locked=String(!!locked);input.disabled=locked;
   input.setAttribute('aria-invalid',String(!!row.fields[key]?.length));
   input.dataset.row=position.row;input.dataset.col=position.col;input.dataset.path=JSON.stringify(path);
-  input.addEventListener('paste',event=>paste(event,position.row,position.col));
+  if(!textarea)input.addEventListener('paste',event=>paste(event,position.row,position.col));
   input.addEventListener('keydown',event=>navigate(event,position));
   box.append(input,errors);
   if(schema.description&&path.at(-1)!=='code')box.append(el('span',{class:'muted',text:schema.description}));
@@ -715,13 +742,14 @@ function paste(event,startRow,startCol) {
       if(['object','array'].includes(schema.type))throw new Error('Paste into simple columns; edit grouped fields in their controls.');
     }
     const drafts=matrix.map((cells,r)=>{
-      const changes=Object.fromEntries(cells.map((value,c)=>{
+      const changes=Object.fromEntries(cells.flatMap((value,c)=>{
         const [key,schema]=state.fields[startCol+c];
+        if(verbatimField(state.data.operation.input,key))return [];
         let parsed=value;
         if(value==='')parsed=undefined;
         else if(['integer','number'].includes(schema.type)&&Number.isFinite(Number(value)))parsed=Number(value);
         else if(schema.type==='boolean')parsed=/^(true|yes|1)$/i.test(value)?true:/^(false|no|0)$/i.test(value)?false:value;
-        return [key,parsed];
+        return [[key,parsed]];
       }));
       return {changes,input:editedInput(state.data.operation.input,state.rows[startRow+r]?.input||{},changes)};
     });
@@ -769,8 +797,8 @@ function valueText(value) {
   const name=referenceName(value);if(name)return name;
   if(Array.isArray(value))return value.map(valueText).join(', ');
   if(typeof value==='boolean')return value?'Yes':'No';
-  const linked=typeof value==='object'&&Object.values(value).find(item=>item?.$ref);
-  if(linked)return referenceName(linked)+' (new in step '+/^([1-9][0-9]*)\./.exec(linked.$ref)?.[1]+')';
+  const linked=typeof value==='object'&&Object.values(value).find(linkedStep);
+  if(linked)return referenceName(linked)+' (new in step '+linkedStep(linked)+')';
   if(typeof value==='object')return Object.entries(value).filter(([key,item])=>!previewInternals.has(key)&&hasValue(item)).map(([key,item])=>(key==='name'||key==='label'?'':label(key)+': ')+valueText(item)).join(', ');
   return String(value);
 }
@@ -781,7 +809,13 @@ function choiceText(schema,answer) {
 function facts(value,row) {
   const updating=/\.(update|edit|replace|end)$/.test(row.key||state.data.key);
   const lines=el('div'),choices=new Map(labelledChoices(row));
-  function line(name,to,from,changed=false) {
+  function line(name,to,from,changed=false,verbatim=false) {
+    if(verbatim) {
+      const block=el('div',{class:'value-line'},[el('p',{text:name}),el('pre',{class:'verbatim',text:valueText(to)})]);
+      if(changed&&hasValue(from))block.prepend(el('p',{text:'Before'}),el('pre',{class:'verbatim',text:valueText(from)}));
+      lines.append(block);
+      return;
+    }
     lines.append(el('p',{class:'value-line',text:name+': '+(changed?valueText(from)+' → ':'')+valueText(to)}));
   }
   function walk(value,path=[],before) {
@@ -817,7 +851,11 @@ function facts(value,row) {
       const name=[...path,label(key)];
       const old=before?.[key];
       if(item&&typeof item==='object'&&!Array.isArray(item)&&!restricted(item)&&!item.$ref&&!Object.values(item).some(child=>child?.$ref))walk(item,name,old||before);
-      else if(!before||JSON.stringify(old)!==JSON.stringify(item))line(name.join(' · '),item,old,!!before);
+      else {
+        const verbatim=verbatimField(schemaFor(row),key);
+        const changed=!!before&&JSON.stringify(old)!==JSON.stringify(item);
+        if(verbatim||!before||changed)line(name.join(' · '),item,old,changed,verbatim);
+      }
     }
   }
   walk(value);

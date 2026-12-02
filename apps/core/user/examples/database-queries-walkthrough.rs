@@ -112,8 +112,6 @@ async fn main() -> Result<()> {
         name: "C9 owned report".into(),
         sql_query: "SELECT :minimum::int AS minimum, :minimum::int + 1 AS next".into(),
         description: "A named-parameter query".into(),
-        icon: "table-cells".into(),
-        ..Default::default()
     };
     let first = queries.create(db, actor, &input).await.map_err(|e| {
         println!("create: {e}");
@@ -191,10 +189,6 @@ async fn main() -> Result<()> {
     println!(
         "invalid blank: {:?}",
         queries.create(db, actor, &QueryInput::default()).await
-    );
-    println!(
-        "duplicate slug: {:?}",
-        queries.create(db, actor, &first.input()).await
     );
     let options = ConsoleOptions {
         parameters: [("minimum".into(), Some("41".into()))].into(),

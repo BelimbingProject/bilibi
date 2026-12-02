@@ -6,10 +6,9 @@ use bilibi_datetime::{Format, Precision};
 use bilibi_ui::{
     flex_table::{FlexColumn, FlexRow, FlexTable, Instant},
     list_columns::ListColumns,
-    Alert, BackLink, Badge, BadgeKind, Button, ButtonVariant, ConfirmDialog, CreateButton,
-    EmptyState, Field, FilterToolbar, FlashGroup, FlashMap, Form, Header, Icon, IconButton,
-    IconKind, InputKind, PageCounts, Pagination, RecordLink, StatusKind, TableEmpty,
-    ToolbarControl,
+    Alert, BackLink, Badge, BadgeKind, Button, ButtonVariant, CreateButton, EmptyState, Field,
+    FilterToolbar, FlashGroup, FlashMap, Form, Header, Icon, IconButton, IconKind, InputKind,
+    PageCounts, Pagination, RecordLink, StatusKind, TableEmpty, ToolbarControl,
 };
 use serde_json::Value;
 
@@ -61,18 +60,22 @@ fn flash(success: &str, error: &str) -> Result<Html> {
         },
     })
 }
-fn confirm(pending: bool, name: &str) -> Result<Html> {
-    if !pending {
+#[derive(Template)]
+#[template(
+    source = r#"{% import "dialog.html" as dialog %}{% call dialog::confirm_dialog(id="delete-query-confirm", consequence=consequence, detail="Its saved SQL and parameters are removed. This cannot be undone.", confirm="Delete", working="Deleting…", confirm_event="delete", cancel_event="cancel_delete", confirm_key=key) %}{% endcall %}"#,
+    ext = "html"
+)]
+struct DeleteConfirmation {
+    consequence: String,
+    key: String,
+}
+fn confirm(pending: Option<&DeleteTarget>) -> Result<Html> {
+    let Some(query) = pending else {
         return Ok(Html::EMPTY);
-    }
-    fragment(&ConfirmDialog {
-        id: "delete-query-confirm",
-        consequence: &format!("Query “{name}” will be deleted."),
-        detail: "Its saved SQL and parameters are removed. This cannot be undone.",
-        confirm: "Delete",
-        working: "Deleting…",
-        confirm_event: "delete",
-        cancel_event: "cancel_delete",
+    };
+    fragment(&DeleteConfirmation {
+        consequence: format!("Query “{}” will be deleted.", query.name),
+        key: rendered_key(query.id, query.version),
     })
 }
 pub(super) async fn index(
@@ -83,7 +86,7 @@ pub(super) async fn index(
     columns: &ListColumns,
     found: queries::QueryPage,
     editor: bool,
-    pending: Option<&queries::SavedQuery>,
+    pending: Option<&DeleteTarget>,
     success: &str,
     error: &str,
 ) -> Result<String> {
@@ -150,20 +153,21 @@ pub(super) async fn index(
             );
         }
         if editor {
+            let target = rendered_key(query.id, query.version);
             result.actions = fragment(&RowActions {
                 duplicate: fragment(&IconButton {
                     id: &format!("duplicate-query-{}", query.id),
                     event: "duplicate",
-                    name: "id",
-                    value: &key,
+                    name: "query",
+                    value: &target,
                     ..IconButton::new("duplicate", "Duplicate query")
                 })?,
                 delete: fragment(&IconButton {
                     id: &format!("delete-query-{}", query.id),
                     kind: IconKind::Danger,
                     event: "request_delete",
-                    name: "id",
-                    value: &key,
+                    name: "query",
+                    value: &target,
                     ..IconButton::new("delete", "Delete query")
                 })?,
             })?;
@@ -213,10 +217,7 @@ pub(super) async fn index(
             PageCounts::new(list.page, list.page_size, found.total as u64),
             &SIZES,
         ))?,
-        confirm: confirm(
-            pending.is_some(),
-            pending.map_or("", |query| query.name.as_str()),
-        )?,
+        confirm: confirm(pending)?,
     }
     .render()
     .map_err(|_| Error::Internal)
@@ -231,6 +232,7 @@ struct DetailView {
     details: Html,
     sql: Html,
     caution: Html,
+    review: Html,
     error: Html,
     parameters: Vec<Html>,
     results: Html,
@@ -260,7 +262,14 @@ struct ResultsView {
     pagination: Html,
 }
 
-fn action(id: &str, event: &str, label: &str, icon: &str, variant: ButtonVariant) -> Result<Html> {
+fn action(
+    id: &str,
+    event: &str,
+    label: &str,
+    icon: &str,
+    variant: ButtonVariant,
+    target: &str,
+) -> Result<Html> {
     let mut body = fragment(&Icon {
         name: icon,
         class: "size-4 mr-1.5",
@@ -270,6 +279,8 @@ fn action(id: &str, event: &str, label: &str, icon: &str, variant: ButtonVariant
         id,
         event,
         button_type: "button",
+        name: if target.is_empty() { "" } else { "query" },
+        value: target,
         body,
         variant,
         ..Default::default()
@@ -292,14 +303,29 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
         ..Default::default()
     })?;
     let mut actions = Html::EMPTY;
+    if state.saved.is_none() {
+        actions.push(&action(
+            "btn-discard-query",
+            "discard",
+            "Discard",
+            "close",
+            ButtonVariant::Secondary,
+            "",
+        )?);
+    }
     if editor {
-        if state.saved.is_some() {
+        let target = state
+            .saved
+            .as_ref()
+            .map(|query| rendered_key(query.id, query.version));
+        if let Some(target) = &target {
             actions.push(&action(
                 "btn-duplicate-query",
                 "duplicate",
                 "Duplicate",
                 "duplicate",
                 ButtonVariant::Secondary,
+                target,
             )?);
             actions.push(&action(
                 "btn-delete-query",
@@ -307,14 +333,7 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
                 "Delete",
                 "delete",
                 ButtonVariant::Danger,
-            )?);
-        } else {
-            actions.push(&action(
-                "btn-discard-query",
-                "delete",
-                "Discard",
-                "close",
-                ButtonVariant::Secondary,
+                target,
             )?);
         }
         actions.push(&action(
@@ -323,31 +342,50 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
             "Save",
             "save",
             ButtonVariant::Primary,
+            target.as_deref().unwrap_or_default(),
         )?);
     }
-    let mut fields = fragment(
-        &Field::named("name")
-            .id("query-name-input")
-            .label("Label")
-            .hint("Example: Active customers")
-            .value(&state.draft.name)
-            .attr("data-debounce", "150"),
-    )?;
-    fields.push(&fragment(
-        &Field::named("description")
-            .id("query-description-input")
-            .label("Description")
-            .value(&state.draft.description)
-            .attr("data-debounce", "150"),
-    )?);
-    let details = fragment(&Form {
+    let metadata_field = |name, id, label, value: &str, rows| {
+        let field = Field::named(name)
+            .id(id)
+            .label(label)
+            .kind(InputKind::Textarea)
+            .attr("rows", rows)
+            .value(value)
+            .attr("data-debounce", "150");
+        if name == "name" {
+            field.hint("Example: Active customers")
+        } else {
+            field
+        }
+    };
+    let mut details = fragment(&Form {
+        id: "query-label-form",
+        event: "change_field",
+        change: true,
+        body: fragment(&metadata_field(
+            "name",
+            "query-name-input",
+            "Label",
+            &state.draft.name,
+            "2",
+        ))?,
+        ..Default::default()
+    })?;
+    details.push(&fragment(&Form {
         id: "query-details-form",
         event: "change_field",
         change: true,
-        body: fields,
+        class: "mt-3",
+        body: fragment(&metadata_field(
+            "description",
+            "query-description-input",
+            "Description",
+            &state.draft.description,
+            "3",
+        ))?,
         actions,
-        ..Default::default()
-    })?;
+    })?);
     let dirty = if state.dirty {
         fragment(&Badge {
             kind: BadgeKind::Warning,
@@ -394,9 +432,15 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
         },
         sql: fragment(&sql)?, parameters,
         caution: fragment(&Alert { id: "database-query-reach-caution", kind: StatusKind::Warning, class: "mt-2", body: Html::text("Not limited to your company: SQL here can read every company's data in the database.") })?,
+        review: if state.review_notice.is_empty() { Html::EMPTY } else { fragment(&Alert {
+            id: "query-sql-review",
+            kind: StatusKind::Info,
+            class: "mt-2",
+            body: Html::text(&state.review_notice),
+        })? },
         error: if state.error.is_empty() { Html::EMPTY } else { fragment(&Alert { id: "query-execution-error", kind: StatusKind::Error, class: "", body: Html::text(&state.error) })? },
         results: match &state.result { Some(result) => results(state, result)?, None => Html::EMPTY },
-        confirm: confirm(state.pending, &state.draft.name)?,
+        confirm: confirm(state.pending.as_ref())?,
     }.render().map_err(|_| Error::Internal)
 }
 #[derive(Template)]
