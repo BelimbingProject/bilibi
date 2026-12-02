@@ -109,14 +109,14 @@ Setting `work_calendar.default` (tenant and company scopes, null by default) nam
 
 ### Pages
 
-Under Administration, behind `admin.work-calendar.list` (menu and lists) and `.view` (records); every write is one of the contracts above, declared in `PAGE_WRITES` and asked again inside it.
+Open **Administration → Work calendars** and choose **Calendars** or **Holiday sets**. The menu and lists require `admin.work-calendar.list`. Record pages require `admin.work-calendar.view`. Each write uses a contract declared in `PAGE_WRITES` that checks permission again.
 
 | Page | Path | What |
 | --- | --- | --- |
-| Work Calendars | `/work-calendars` | Code, name, status, zone today, included sets; search; New Calendar opens a dialog (code, name, zone, first date, substitution, week) and lands on the calendar |
+| Calendars | `/work-calendars` | Code, name, status, zone today, included sets; search; New Calendar opens a dialog (code, name, zone, first date, substitution, week) and lands on the calendar |
 | Calendar | `/work-calendars/{code}` | Name and substitution edited in place; Retire (confirmed) or Reactivate; weekly hours by version with Set week from a date; included sets with Include and Leave out; exceptions with Add and Remove (confirmed), 50 a page (`?page=`); Include searches every set by code or name |
 | Month | `/work-calendars/{code}/month?month=YYYY-MM` | Each date of the month as a day tile (`base/ui` `DayTile`): type, opening periods, reason; previous and next month are links, from January 1900 to December 2999 |
-| Holiday Sets | `/holiday-sets` | Code, name, country, division, local or installation-wide; search; New Holiday Set opens a dialog whose divisions follow the country |
+| Holiday sets | `/holiday-sets` | Code, name, country, division, local or installation-wide; search; New Holiday Set opens a dialog whose divisions follow the country |
 | Holiday Set | `/holiday-sets/{code}?year=YYYY` | Marked when installation-wide; name, country and division edited in place only by its keeper; the reader's calendars that include it; one year's holidays with Add, rename in the row and Remove (confirmed, warning when it affects every company); a holiday added for another year moves the page to that year; Copy creates an independent local set, optionally over a date range (at most 400 holidays), without changing calendar inclusions |
 
 - A new calendar's zone starts as the current company's `localization.timezone` (else the tenant's); the default month, year and dates are today there.

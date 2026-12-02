@@ -6,7 +6,7 @@ Bilibi has no unit tests. Use this checklist to record real app evidence. The wa
 
 1. Create a fresh disposable database for Bilibi. Never point the app at a developer, shared, or production database. Record how the disposable database is isolated and removed.
 2. Record the Bilibi commit, fixture version, database identifiers (not credentials), runtime versions, and exact origins. Do not record passwords, cookies, session IDs, or tokens in evidence.
-3. Run `python3 scripts/discover-modules.py`, `cargo run -p bilibi-web -- migrate`, `cargo run -p bilibi-walkthrough-fixture`, then launch with the isolated database URL and a free local origin/port.
+3. Run `python3 scripts/discover-modules.py`, `./bilibi cargo run -p bilibi-web -- migrate`, and `./bilibi cargo run -p bilibi-walkthrough-fixture`. Launch with the isolated database URL and a free local origin and port.
 4. Confirm the app is reachable and log in using only the walkthrough fixture accounts.
 
 The walkthrough fixture (`fixtures/walkthrough`) creates tenants 1 and 2, five permission roles, seven accounts (three linked to Persons; two of those Persons have business affiliations and explicit desks), 62 tenant 1 companies and one tenant 2 company. Sign-in is by email alone; re-installing the fixture is idempotent. It is not product data: a real install creates its first operator with `create-owner`. The fixture's password is a fixture credential and must only be used against disposable local databases.
@@ -19,7 +19,7 @@ Every example under `apps/**/examples` that checks and exits runs on each pull r
 - **Add an example:** add its line to `WALKTHROUGHS` in that script (the database it starts from, its environment, its steps). One that cannot run unattended (it only serves a page for a browser, or needs something a person supplies) goes in `NOT_RUN` with the reason. The check fails while an example is in neither list.
 - **Mounted compositions:** the `mounted` group (events, ports, watchers, session-ended) mounts a reference container from `fixtures/containers` under `apps/domains`, rebuilds without `--locked`, runs and unmounts. Its steps `@mount:`, `@unmount:`, `@expect:` and `@absent:` are described in the script's header. It runs in the `Walkthroughs (mounted)` job on a GitHub-hosted runner like the other groups, for fork pull requests too: the runner is disposable and the repository is public. Locally, run `scripts/run-walkthroughs.sh events-mounted ports-mounted watchers-mounted session-ended` in a checkout with nothing mounted and no tracked change: it refuses otherwise, and `scripts/run-walkthroughs.sh --unmount` removes any fixture container a killed run left.
 - **A failure is real:** a walkthrough that fails on `main` gets an issue and a line in the script's `KNOWN_FAILURES` (`name|issue`). It still runs: while it fails it is reported with a warning and does not fail the check; once it passes the check fails with "remove it from the known list", so the change that fixes it deletes its line. An unlisted failure fails the check. Never add a line to get a pull request through.
-- **Another branch:** start the workflow by hand with `ref` to run this branch's script against a branch that does not have it yet, and `extra` for lines that branch's new examples need.
+- **Another revision:** start the workflow by hand with `ref` to run the current script against the chosen checkout. The script uses `cargo build` from PATH if that checkout predates `./bilibi cargo`. Use `extra` to register any new examples in the chosen checkout.
 
 ## Smoke checks
 
@@ -61,13 +61,7 @@ Case and interaction step:
 
 ## Required checks for each implementation slice
 
-Run the repository checks without invoking any unit-test runner:
-
-```sh
-python3 scripts/discover-modules.py --check
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-```
+Run the [Platform checks](../README.md#checks).
 
 Then run the affected route or interaction in the app and attach the relevant evidence record. `cargo check`/Clippy and screenshots complement each other; neither replaces the live behavior check. Do not run `cargo test` or add Rust, browser-hook, or Python unit tests.
 
