@@ -102,4 +102,4 @@ The server captures warnings and errors emitted through `server_log!` after the 
 
 **Diagnostics retention (days)** in Performance settings (`diagnostics.keep_days`, default seven) expires groups based on the last occurrence. The diagnostics writer and Perf retention job prune expired groups, and reads filter them immediately. Capture runs independently of performance sampling. A full queue or unavailable database can drop occurrences without delaying the work that emitted them.
 
-Modules can contribute a `DiagnosticProvider` to `DIAGNOSTIC_PROVIDERS` through the module registry. Providers must return bounded, non-sensitive installation-wide facts. The UI rechecks operator access before reading providers.
+Modules can contribute a `DiagnosticProvider` to `DIAGNOSTIC_PROVIDERS` through the module registry. Providers must return bounded, non-sensitive installation-wide facts. Both the UI and AI Connect recheck operator access before reading providers; `/system/diagnostics`, `shell.diagnostics` and the diagnostics operation contracts are hosted in [`base/system_agent`](../system_agent/README.md).
