@@ -391,9 +391,12 @@ def producer_jobs(root, override):
 
 
 def canonical_build(mode, target, jobs):
-    command = ["ionice", "-c", "3", "cargo", mode, "--workspace", "--all-targets", "--locked",
+    command = ["ionice", "-c", "3", "cargo", mode, "--workspace", "--locked",
                "--offline", "--color=never", "--target-dir", str(target),
                "--message-format=json-render-diagnostics", f"--jobs={jobs}"]
+    # Keep the build layer refresh from linking the walkthrough examples.
+    if mode != "build":
+        command.append("--all-targets")
     with tempfile.TemporaryFile() as diagnostics, subprocess.Popen(
         command, stdout=subprocess.PIPE, stderr=diagnostics,
     ) as process:
