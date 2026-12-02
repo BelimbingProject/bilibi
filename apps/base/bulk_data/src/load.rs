@@ -74,9 +74,19 @@ struct SourceFile<'a> {
 }
 
 struct UploadProof<'a> {
+    bulk: &'a BulkData,
     scope: &'a Scope,
-    authority: &'a dyn PlanAuthority,
-    direct_write: bool,
+    registered: &'a Registered,
+    authority: Option<(&'a dyn PlanAuthority, bool)>,
+    starts: bool,
+    byte_count: u64,
+}
+impl UploadProof<'_> {
+    async fn scope(&self, tx: &tokio_postgres::Transaction<'_>) -> Result<Scope> {
+        let scope = BulkData::upload_authority(tx, self.scope, self.authority).await?;
+        BulkData::authorize_upload(tx, &scope, self.registered, self.starts).await?;
+        Ok(scope)
+    }
 }
 impl bilibi_artifacts::CreationProof for UploadProof<'_> {
     fn verify<'a>(
@@ -84,9 +94,14 @@ impl bilibi_artifacts::CreationProof for UploadProof<'_> {
         tx: &'a tokio_postgres::Transaction<'_>,
     ) -> bilibi_tenancy::ProofFuture<'a, ()> {
         Box::pin(async move {
-            BulkData::upload_authority(tx, self.scope, Some((self.authority, self.direct_write)))
-                .await
-                .map(|_| ())
+            let scope = self.scope(tx).await?;
+            self.bulk
+                .guard_import_copy(tx, &scope, self.registered)
+                .await?;
+            if self.byte_count > self.bulk.limits(tx).await?.0 {
+                return Err(Error::Invalid);
+            }
+            Ok(())
         })
     }
 }
@@ -96,6 +111,13 @@ struct StagedLoad {
     run_id: i64,
     artifact: String,
     mapping: Option<Mapping>,
+}
+
+fn file_too_large(max_bytes: u64) -> String {
+    format!(
+        "The file is larger than {}, the most an import accepts.",
+        crate::size(max_bytes)
+    )
 }
 
 fn sanitize_name(raw: Option<&str>, format: Format, record_type: &str) -> String {
@@ -166,11 +188,9 @@ impl BulkData {
         scope: &Scope,
         request: &LoadRequest,
     ) -> std::result::Result<(&Registered, PreparedBytes), WriteError> {
-        bilibi_authz::authorize_key(client, scope, CREATE).await?;
-        bilibi_authz::authorize_key(client, scope, VIEW).await?;
         let registered = self.registered(&request.record_type)?;
         let import = registered.import()?;
-        registered.authorize_import(client, scope).await?;
+        Self::authorize_upload(client, scope, registered, true).await?;
         work_company(scope, "import")?;
         if request.duplicates == Policy::Update && import.duplicates.is_none() {
             return Err(crate::refused(
@@ -187,13 +207,7 @@ impl BulkData {
                 let parsed = structured::from_tabular(columns, rows, max_rows as usize)
                     .map_err(|why| crate::refused("rows", &why))?;
                 if parsed.bytes.len() as u64 > max_bytes {
-                    return Err(crate::refused(
-                        "rows",
-                        &format!(
-                            "The payload is larger than {}, the most an import accepts.",
-                            crate::size(max_bytes)
-                        ),
-                    ));
+                    return Err(crate::refused("rows", &file_too_large(max_bytes)));
                 }
                 if let Some(col) = parsed
                     .header
@@ -224,24 +238,12 @@ impl BulkData {
             }
             LoadSource::Jsonl(text) => {
                 if text.len() as u64 > max_bytes {
-                    return Err(crate::refused(
-                        "jsonl",
-                        &format!(
-                            "The payload is larger than {}, the most an import accepts.",
-                            crate::size(max_bytes)
-                        ),
-                    ));
+                    return Err(crate::refused("jsonl", &file_too_large(max_bytes)));
                 }
                 let parsed = structured::parse_jsonl(text.as_bytes(), max_rows as usize)
                     .map_err(|why| crate::refused("jsonl", &why))?;
                 if parsed.bytes.len() as u64 > max_bytes {
-                    return Err(crate::refused(
-                        "jsonl",
-                        &format!(
-                            "The payload is larger than {}, the most an import accepts.",
-                            crate::size(max_bytes)
-                        ),
-                    ));
+                    return Err(crate::refused("jsonl", &file_too_large(max_bytes)));
                 }
                 if let Some(col) = parsed
                     .header
@@ -278,13 +280,7 @@ impl BulkData {
                     ));
                 }
                 if text.len() as u64 > max_bytes {
-                    return Err(crate::refused(
-                        "csv",
-                        &format!(
-                            "The file is larger than {}, the most an import accepts.",
-                            crate::size(max_bytes)
-                        ),
-                    ));
+                    return Err(crate::refused("csv", &file_too_large(max_bytes)));
                 }
                 let parsed = csv::parse(text.as_bytes(), max_rows as usize)
                     .map_err(|why| crate::refused("csv", &why.message()))?;
@@ -393,16 +389,31 @@ impl BulkData {
         Ok(verified)
     }
 
+    async fn authorize_upload(
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        registered: &Registered,
+        starts: bool,
+    ) -> Result<()> {
+        bilibi_authz::authorize_key(client, scope, CREATE).await?;
+        if starts {
+            bilibi_authz::authorize_key(client, scope, VIEW).await?;
+        }
+        registered.authorize_import(client, scope).await
+    }
+
     async fn stage_source(
         &self,
         db: &mut Db,
-        scope: &Scope,
-        registered: &Registered,
         company: OrganisationId,
         source: SourceFile<'_>,
-        authority: Option<(&dyn PlanAuthority, bool)>,
+        proof: &UploadProof<'_>,
     ) -> Result<std::result::Result<(i64, String), String>> {
-        let (tenant, user, kind) = (scope.tenant(), scope.user(), registered.key);
+        let (tenant, user, kind) = (
+            proof.scope.tenant(),
+            proof.scope.user(),
+            proof.registered.key,
+        );
         let name = source.file_name.to_owned();
         let format = source.format.as_str();
         let header = json!(source.header);
@@ -411,14 +422,17 @@ impl BulkData {
             .boundary
             .begin(
                 db.get_mut().await?,
-                scope.mutation_context("base.bulk_data.import.upload"),
+                proof.scope.mutation_context("base.bulk_data.import.upload"),
             )
             .await?;
-        let live_scope = Self::upload_authority(tx.sql(), scope, authority).await?;
+        let live_scope = proof.scope(tx.sql()).await?;
         let scope = &live_scope;
-        bilibi_authz::authorize_key(tx.sql(), scope, CREATE).await?;
-        registered.authorize_import(tx.sql(), scope).await?;
-        self.guard_import_copy(tx.sql(), scope, registered).await?;
+        self.guard_import_copy(tx.sql(), scope, proof.registered)
+            .await?;
+        let max_bytes = self.limits(tx.sql()).await?.0;
+        if proof.byte_count > max_bytes {
+            return Ok(Err(file_too_large(max_bytes)));
+        }
         let id = tx.mutate(move |sql| Box::pin(async move {
             let row = sql.query_one(
                 &format!("INSERT INTO base_bulk_data_runs(tenant_id,company_id,record_type,started_by,file_name,format,header,row_count) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING {}", store::COLUMNS),
@@ -435,17 +449,10 @@ impl BulkData {
             .await?
             .as_i64()
             .ok_or(Error::Internal)?;
-        let proof = authority.map(|(authority, direct_write)| UploadProof {
-            scope,
-            authority,
-            direct_write,
-        });
-        let files = self.artifacts.for_owner(scope, company, &FILES);
-        let files = if let Some(proof) = &proof {
-            files.with_creation_proof(proof)
-        } else {
-            files
-        };
+        let files = self
+            .artifacts
+            .for_owner(scope, company, &FILES)
+            .with_creation_proof(proof);
         let stored = files
             .put_expiring(
                 db,
@@ -488,11 +495,17 @@ impl BulkData {
             .validate_load(&**db.get().await.map_err(Error::from)?, scope, request)
             .await?;
         let company = work_company(scope, "import")?;
+        let proof = UploadProof {
+            bulk: self,
+            scope,
+            registered,
+            authority: None,
+            starts: true,
+            byte_count: prepared.bytes.len() as u64,
+        };
         let (run_id, artifact) = self
             .stage_source(
                 db,
-                scope,
-                registered,
                 company,
                 SourceFile {
                     format: prepared.format,
@@ -501,7 +514,7 @@ impl BulkData {
                     row_count: prepared.row_count,
                     bytes: &prepared.bytes,
                 },
-                None,
+                &proof,
             )
             .await?
             .map_err(|message| crate::refused("rows", &message))?;
@@ -545,11 +558,7 @@ impl BulkData {
         staged: StagedLoad,
         pass: Option<Pass>,
     ) -> Result<Run> {
-        bilibi_authz::authorize_key(tx.sql(), scope, CREATE).await?;
-        if pass.is_some() {
-            bilibi_authz::authorize_key(tx.sql(), scope, VIEW).await?;
-        }
-        registered.authorize_import(tx.sql(), scope).await?;
+        Self::authorize_upload(tx.sql(), scope, registered, pass.is_some()).await?;
         self.guard_import_copy(tx.sql(), scope, registered).await?;
         let StagedLoad {
             run_id: id,
@@ -641,11 +650,7 @@ impl BulkData {
         let import = registered.import()?;
         let object = db.get_mut().await?;
         let client: &mut tokio_postgres::Client = object;
-        bilibi_authz::authorize_key(&*client, scope, CREATE).await?;
-        if start_immediately {
-            bilibi_authz::authorize_key(&*client, scope, VIEW).await?;
-        }
-        registered.authorize_import(&*client, scope).await?;
+        Self::authorize_upload(client, scope, registered, start_immediately).await?;
         let company = match work_company(scope, "import") {
             Ok(company) => company,
             Err(WriteError::Invalid(fields)) => {
@@ -662,10 +667,7 @@ impl BulkData {
         }
         let (max_bytes, max_rows) = self.limits(&*client).await?;
         if bytes.len() as u64 > max_bytes {
-            return Ok(Err(format!(
-                "The file is larger than {}, the most an import accepts.",
-                crate::size(max_bytes)
-            )));
+            return Ok(Err(file_too_large(max_bytes)));
         }
         let (offered, restricted) = self.offered(&*client, scope, registered).await?;
         let restricted_names: std::collections::HashSet<&str> =
@@ -749,15 +751,24 @@ impl BulkData {
                 )
             }
         };
+        if stored_bytes.len() as u64 > max_bytes {
+            return Ok(Err(file_too_large(max_bytes)));
+        }
         let pass = start_immediately.then_some(if dry_run { Pass::Preview } else { Pass::Run });
         let direct_write = pass == Some(Pass::Run);
         let authority = authority.map(|authority| (authority, direct_write));
         let file_name = sanitize_name(Some(file_name), format, registered.key);
+        let proof = UploadProof {
+            bulk: self,
+            scope,
+            registered,
+            authority,
+            starts: start_immediately,
+            byte_count: stored_bytes.len() as u64,
+        };
         let staged = self
             .stage_source(
                 db,
-                scope,
-                registered,
                 company,
                 SourceFile {
                     format,
@@ -766,7 +777,7 @@ impl BulkData {
                     row_count,
                     bytes: &stored_bytes,
                 },
-                authority,
+                &proof,
             )
             .await?;
         let (run_id, artifact) = match staged {

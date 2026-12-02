@@ -398,6 +398,20 @@ pub trait WriteHandler: Send + Sync {
         Box::pin(async { Ok(()) })
     }
 
+    fn validate_supplied_fields<'a>(
+        &'a self,
+        _client: &'a dyn bilibi_tenancy::ReadClient,
+        _scope: &'a Scope,
+        _input: &'a Value,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+        Box::pin(async {
+            Err(invalid(
+                "duplicates",
+                "this operation cannot validate fields separately from creating a record",
+            ))
+        })
+    }
+
     /// Declare only an actual newly inserted record, never an update or lookup.
     fn creates(&self) -> Option<CreatedRecord> {
         None

@@ -383,11 +383,11 @@ impl Work<'_> {
             outcome: Outcome::Create,
         };
         if structured && import.duplicates.is_some() && self.mapping.duplicates != Policy::Create {
-            if let Err(errors) = bilibi_agent_api::schema::validate(
-                &self.registered.input_schema,
-                &create_input(input.clone()),
-            ) {
-                let error = ContractError::InvalidInput(errors);
+            if let Err(error) = self
+                .bulk
+                .jobs
+                .validate(import.create, &create_input(input.clone()))
+            {
                 return Ok(Planned::Refused(
                     refusal(&error, &self.offered).ok_or(Error::Internal)?,
                 ));
@@ -436,6 +436,16 @@ impl Work<'_> {
         match candidates.as_slice() {
             [] => Ok(create(input)),
             [candidate] => {
+                if structured {
+                    if let Err(error) = self.bulk.jobs.validate_supplied_fields(
+                        client, self.execution, import.create, &create_input(input.clone()),
+                    ).await {
+                        return match refusal(&error, &self.offered) {
+                            Some(message) => Ok(Planned::Refused(message)),
+                            None => Err(error_of(error)),
+                        };
+                    }
+                }
                 let id = text_id(&candidate[id_key]).ok_or(Error::Internal)?;
                 if self.mapping.duplicates == Policy::Skip {
                     return Ok(Planned::Skip(id));

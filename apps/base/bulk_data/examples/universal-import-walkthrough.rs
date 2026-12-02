@@ -304,11 +304,12 @@ async fn main() -> Result<(), Failure> {
             json!({
                 "record_type": "core.product.create",
                 "file_name": "ai-products.jsonl",
-                "columns": ["code", "name", "kind", "base_unit", "category"],
+                "columns": ["code", "name", "kind", "base_unit", "_error", "category"],
+                "source_key": "_error",
                 "rows": [
-                    ["TAB-001", "Tabular Bolt", "goods", "pcs", "Hardware"],
+                    ["TAB-001", "Tabular Bolt", "goods", "pcs", "vendor-40", "Hardware"],
                     ["TAB-002", "Tabular Service", "service", "hr"],
-                    ["TAB-BAD", "Invalid Kind", "not-a-kind", "pcs", null]
+                    ["TAB-BAD", "Invalid Kind", "not-a-kind", "pcs", "vendor-42", null]
                 ]
             }),
         )
@@ -336,7 +337,12 @@ async fn main() -> Result<(), Failure> {
         "  failed download {failed_name} ({failed_ct}, {} bytes)",
         failed_text.len()
     );
-    if !failed_name.ends_with(".jsonl") || !failed_text.contains("TAB-BAD") {
+    let failed: Value = serde_json::from_str(&failed_text)?;
+    if !failed_name.ends_with(".jsonl")
+        || failed["row"]["code"] != "TAB-BAD"
+        || failed["row"]["_error"] != "vendor-42"
+        || failed["error"].as_str().is_none_or(str::is_empty)
+    {
         return Err(format!("unexpected failed JSONL payload: {failed_text}").into());
     }
 
@@ -702,30 +708,101 @@ async fn main() -> Result<(), Failure> {
         return Err("company undo did not remove exactly untouched companies".into());
     }
 
+    let duplicate_rows = [
+        json!({"name":"Ada Manager","email":"ada@example.test","kind":"human","code":"ada_manager"}).to_string(),
+        json!({"name":"Ada Manager","email":"ada@example.test","kind":"human","code":"erased-example"}).to_string(),
+    ].join("\n");
+    for dry_run in [false, true] {
+        let matched = admin
+            .write(
+                db,
+                "base.bulk_data.import.load",
+                json!({
+                    "record_type": "core/person.contacts", "jsonl": duplicate_rows,
+                    "duplicates": "skip", "dry_run": dry_run,
+                }),
+            )
+            .await?;
+        let run = admin
+            .settle(db, matched["id"].as_i64().ok_or("missing duplicate run")?)
+            .await;
+        let counts = if dry_run { run.preview } else { run.run };
+        if counts.skip != 1 || counts.error != 1 || counts.create != 0 {
+            return Err(
+                "owner validation must reject the reserved code and skip the valid matching row"
+                    .into(),
+            );
+        }
+    }
+
     println!("\n== 7. Raw upload (upload_raw, powers POST /api/v1/bulk-data/uploads)");
     let raw_jsonl = [
         json!({"code": "RAW-001", "name": "Raw Upload Item", "kind": "goods", "base_unit": "box"})
             .to_string(),
     ]
     .join("\n");
-    let raw_run = bulk
+    let raw_options = UploadOptions {
+        record_type: "core.product.create",
+        format: Format::Jsonl,
+        file_name: "raw-upload.jsonl",
+        start_immediately: true,
+        dry_run: false,
+        duplicates: None,
+        source_key: None,
+    };
+    let limit = raw_jsonl.len() as i64;
+    sql.execute(
+        "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted)
+         VALUES('artifacts.max_bytes',0,'global',0,$1,false)",
+        &[&json!(limit)],
+    )
+    .await?;
+    let live_schema = admin
+        .read(
+            db,
+            "base.bulk_data.schema",
+            json!({"record_type":"core.product.create"}),
+        )
+        .await?;
+    let live_types = admin.read(db, "base.bulk_data.types", json!({})).await?;
+    let product = live_types
+        .as_array()
+        .and_then(|types| {
+            types
+                .iter()
+                .find(|entry| entry["key"] == "core.product.create")
+        })
+        .ok_or("missing Product import type")?;
+    if live_schema["limits"]["max_bytes"] != limit || product["limits"]["max_bytes"] != limit {
+        return Err("live import discovery did not report the lower Artifacts limit".into());
+    }
+    let refused = bulk
         .upload_raw(
             db,
             &admin.scope,
-            UploadOptions {
-                record_type: "core.product.create",
-                format: Format::Jsonl,
-                file_name: "raw-upload.jsonl",
-                start_immediately: true,
-                dry_run: false,
-                duplicates: None,
-                source_key: None,
-            },
+            raw_options.clone(),
             raw_jsonl.as_bytes(),
             None,
         )
+        .await?;
+    let staged: i64 = sql.query_one(
+        "SELECT count(*) FROM base_bulk_data_runs WHERE tenant_id=1 AND file_name='raw-upload.jsonl'",
+        &[],
+    ).await?.get(0);
+    if refused.is_ok() || staged != 0 {
+        return Err(
+            "JSONL normalization crossed the effective limit without an early refusal".into(),
+        );
+    }
+    sql.execute(
+        "UPDATE base_settings SET value=$1 WHERE key='artifacts.max_bytes' AND tenant_id=0 AND scope_type='global' AND scope_id=0",
+        &[&json!(limit + 1)],
+    ).await?;
+    let raw_run = bulk
+        .upload_raw(db, &admin.scope, raw_options, raw_jsonl.as_bytes(), None)
         .await?
-        .map_err(|why| format!("raw upload refused: {why}"))?;
+        .map_err(|why| format!("raw upload refused at the exact normalized limit: {why}"))?;
+    sql.execute("DELETE FROM base_settings WHERE key='artifacts.max_bytes' AND tenant_id=0 AND scope_type='global' AND scope_id=0", &[]).await?;
     let raw_done = admin.settle(db, raw_run.id).await;
     println!(
         "  raw upload run {}: state={} create={}",

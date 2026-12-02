@@ -214,14 +214,16 @@ impl Index {
                 ..IconButton::new("stop", "Cancel import")
             })?);
         } else if run.state == RunState::Paused {
-            actions.push(&render(IconButton {
-                id: &format!("imports-resume-{key}"),
-                kind: IconKind::Neutral,
-                event: "resume",
-                name: "run",
-                value: &key,
-                ..IconButton::new("play", "Continue import")
-            })?);
+            if run.source.is_some() {
+                actions.push(&render(IconButton {
+                    id: &format!("imports-resume-{key}"),
+                    kind: IconKind::Neutral,
+                    event: "resume",
+                    name: "run",
+                    value: &key,
+                    ..IconButton::new("play", "Continue import")
+                })?);
+            }
             actions.push(&render(IconButton {
                 id: &format!("imports-cancel-{key}"),
                 kind: IconKind::Danger,

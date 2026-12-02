@@ -465,6 +465,8 @@ impl<O: Owner> Owned<'_, O> {
         let row = self.fetch(&tx, id).await?;
         self.authorize(tx.sql(), Operation::Purge, selection)
             .await?;
+        self.authorize(tx.sql(), Operation::Delete, Some(&row.metadata.reference))
+            .await?;
         if row.purged {
             tx.rollback().await?;
             return Ok(());
@@ -525,6 +527,8 @@ impl<O: Owner> Owned<'_, O> {
                 .await?;
             let mut tx = self.begin(client, "artifacts.purge_released").await?;
             let row = self.held(&tx, id).await?;
+            self.authorize(tx.sql(), Operation::Delete, Some(&row.metadata.reference))
+                .await?;
             tx.sql().execute("UPDATE base_artifacts SET purge_attempts=0,purge_last_error=NULL,purge_attempted_at=NULL,purge_held_at=NULL WHERE id=$1", &[&row.key]).await?;
             let next = self.fetch(&tx, id).await?;
             tx.record(Change {
@@ -555,6 +559,8 @@ impl<O: Owner> Owned<'_, O> {
             let tx = self.begin(client, "artifacts.purge_resolved").await?;
             self.authorize(tx.sql(), Operation::Purge, None).await?;
             let row = self.held(&tx, id).await?;
+            self.authorize(tx.sql(), Operation::Delete, Some(&row.metadata.reference))
+                .await?;
             if let Some(refusal) = row.refusal() {
                 tx.rollback().await?;
                 return Err(refusal);
@@ -573,6 +579,8 @@ impl<O: Owner> Owned<'_, O> {
             let mut tx = self.begin(client, "artifacts.purge_resolved").await?;
             self.authorize(tx.sql(), Operation::Purge, None).await?;
             let row = self.held(&tx, id).await?;
+            self.authorize(tx.sql(), Operation::Delete, Some(&row.metadata.reference))
+                .await?;
             if let Some(refusal) = row.refusal() {
                 tx.rollback().await?;
                 return Err(refusal);

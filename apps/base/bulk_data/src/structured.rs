@@ -161,15 +161,14 @@ fn parse_jsonl_prefix(bytes: &[u8], max_rows: usize, sample: bool) -> Result<Par
     })
 }
 
-/// Writes failed JSONL rows with an `_error` field attached to each row object.
+/// Writes the original failed row and its error as separate JSON values.
 pub(crate) fn write_failed_jsonl<'a>(
     rows: impl Iterator<Item = (&'a Map<String, Value>, String)>,
 ) -> Vec<u8> {
     let mut out = Vec::new();
     for (row, error) in rows {
-        let mut copy = row.clone();
-        copy.insert("_error".into(), Value::String(error));
-        if serde_json::to_writer(&mut out, &copy).is_ok() {
+        if serde_json::to_writer(&mut out, &serde_json::json!({"row": row, "error": error})).is_ok()
+        {
             out.push(b'\n');
         }
     }

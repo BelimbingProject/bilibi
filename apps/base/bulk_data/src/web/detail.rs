@@ -697,7 +697,6 @@ impl Detail {
                             .err()
                             .unwrap_or_default();
                         self.info = Some(info);
-                        self.sample = None;
                         self.draft = Some(mapping);
                         self.say(
                             if self.errors.is_empty() { StatusKind::Info } else { StatusKind::Error },
@@ -831,34 +830,21 @@ impl Detail {
                 },
             )
             .await?;
-        let sample_access_changed =
-            info.as_ref()
-                .zip(self.info.as_ref())
-                .is_none_or(|(current, last)| {
-                    current.restricted != last.restricted
-                        || !current
-                            .fields
-                            .iter()
-                            .map(|field| (&field.name, &field.blocked_properties))
-                            .eq(last
-                                .fields
-                                .iter()
-                                .map(|field| (&field.name, &field.blocked_properties)))
-                });
-        if sample_access_changed || run.erased {
-            self.sample = None;
-        }
-        if info.is_some() && run.state.open() && !run.erased && self.sample.is_none() {
-            self.sample = Some(
-                pages
-                    .bulk
-                    .sample_rows(db, scope, &run, SAMPLE_ROWS_LIMIT)
-                    .await?,
-            );
+        self.sample = None;
+        if info.is_some() && run.state.open() && run.source.is_some() {
+            let sample = pages
+                .bulk
+                .sample_rows(db, scope, &run, SAMPLE_ROWS_LIMIT)
+                .await?;
+            if matches!(sample, SampleRows::None) {
+                run.source = None;
+            } else {
+                self.sample = Some(sample);
+            }
         }
         db.release();
         let stored_mapping = run.mapping.take();
-        if run.erased {
+        if run.source.is_none() {
             self.draft = None;
         } else if let Some(info) = &info {
             if let Some(draft) = &mut self.draft {
@@ -916,6 +902,12 @@ impl Detail {
         }
         if run.state.open() && may_create && !run.erased {
             match &info {
+                _ if run.source.is_none() => parts.push(render(Alert {
+                    kind: StatusKind::Info,
+                    id: "import-source-unavailable",
+                    class: "",
+                    body: Html::text("The uploaded file is unavailable. Upload it again to check or import its rows."),
+                })?),
                 Some(info) if run.format == Format::Jsonl => {
                     parts.push(self.structured_ready_section(&run, info)?)
                 }
@@ -1567,7 +1559,10 @@ impl Detail {
             caption: &caption,
             kind: bar_kind,
         })?;
-        let text = if run.stopped {
+        let text = if run.source.is_none() && (run.state == RunState::Paused || run.stopped) {
+            "The uploaded file is unavailable. Upload it again to import the remaining rows."
+                .to_owned()
+        } else if run.stopped {
             format!(
                 "Stopped at row {}. Click Continue to resume from row {}, or cancel.",
                 run.progress(),
@@ -1589,7 +1584,7 @@ impl Detail {
         })?);
         if may_create {
             let mut buttons = Vec::new();
-            if run.state == RunState::Paused || run.stopped {
+            if (run.state == RunState::Paused || run.stopped) && run.source.is_some() {
                 buttons.push(render(Button {
                     variant: ButtonVariant::Primary,
                     id: "import-resume",
@@ -1599,7 +1594,7 @@ impl Detail {
                     body: Html::text("Continue"),
                     ..Button::default()
                 })?);
-            } else if run.state.pausable() {
+            } else if run.state.pausable() && !run.stopped {
                 buttons.push(render(Button {
                     id: "import-pause",
                     button_type: "button",
@@ -1783,7 +1778,7 @@ impl Detail {
         }
         let preview = pass == Pass::Preview;
         let live_stream = run.state.working() || run.state == RunState::Paused;
-        let download = if counts.error > 0 && !run.erased {
+        let download = if counts.error > 0 && run.source.is_some() {
             let href = format!(
                 "/imports/{}/failed-rows{}",
                 run.id,

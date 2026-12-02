@@ -162,6 +162,22 @@ impl JobContracts {
         crate::schema::validate(&registered.input, input).map_err(Error::InvalidInput)
     }
 
+    pub async fn validate_supplied_fields(
+        &self,
+        client: &(impl GenericClient + Sync),
+        execution: &Execution,
+        key: &str,
+        input: &Value,
+    ) -> Result<()> {
+        let scope = self.scope(execution, key)?;
+        let registered = self.writable(key)?;
+        self.check(client, &scope, registered, input).await?;
+        let Handler::SafeWrite(owner) = registered.definition.handler else {
+            return Err(Error::WritesNotEnabled);
+        };
+        owner.validate_supplied_fields(client, &scope, input).await
+    }
+
     /// The person behind the job, or a named principal the contract's owner
     /// admits, sealed for the job door.
     fn scope(&self, execution: &Execution, key: &str) -> Result<Scope> {

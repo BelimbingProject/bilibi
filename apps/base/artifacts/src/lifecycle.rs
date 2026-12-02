@@ -31,6 +31,17 @@ fn sorted_refs(target: &Reference, source: Option<&Metadata>) -> Vec<Reference> 
     refs
 }
 
+impl crate::Artifacts {
+    pub async fn max_bytes(&self, client: &(impl GenericClient + Sync)) -> Result<u64> {
+        self.settings
+            .get_global(client, "artifacts.max_bytes")
+            .await?
+            .as_u64()
+            .ok_or(Error::Policy)
+            .map(|bytes| bytes.min(storage::MAX_BYTES as u64))
+    }
+}
+
 impl<O: Owner> Owned<'_, O> {
     async fn storage_policy(
         &self,
@@ -54,13 +65,7 @@ impl<O: Owner> Owned<'_, O> {
             .filter(|d| *d > 0 && *d <= 36500)
             .ok_or(Error::Policy)?;
         let days = expiry_days.map_or(days, |shorter| shorter.min(days));
-        let max = self
-            .store
-            .settings
-            .get_global(client, "artifacts.max_bytes")
-            .await?
-            .as_u64()
-            .ok_or(Error::Policy)?;
+        let max = self.store.max_bytes(client).await?;
         Ok((root, days, max))
     }
 

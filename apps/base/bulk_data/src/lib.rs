@@ -527,7 +527,11 @@ impl BulkData {
                 .as_u64()
                 .ok_or(Error::Internal)
         };
-        Ok((get(MAX_BYTES).await?, get(MAX_ROWS).await?))
+        let artifact_max = self.artifacts.max_bytes(client).await.map_err(artifact)?;
+        Ok((
+            get(MAX_BYTES).await?.min(artifact_max),
+            get(MAX_ROWS).await?,
+        ))
     }
 
     /// The person's own run.
