@@ -804,10 +804,22 @@ impl PortalScope {
     }
 }
 
+/// Live permission standing re-proved by the agent credential owner for the
+/// scope's current tenant and workplace.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AgentStanding {
+    pub permission: AgentPermission,
+    pub permission_cap: AgentPermission,
+}
+
 /// The credential owner rechecks an agent's live grant, bound by Core Agent
 /// Access. Missing bindings refuse agent reproofs, never confer standing.
 pub trait AgentVerifier: Send + Sync {
-    fn verify<'a>(&'a self, client: &'a dyn ProofClient, scope: &'a Scope) -> ProofFuture<'a, ()>;
+    fn verify<'a>(
+        &'a self,
+        client: &'a dyn ProofClient,
+        scope: &'a Scope,
+    ) -> ProofFuture<'a, AgentStanding>;
 }
 /// The longest principal name a sealed scope carries: Audit's
 /// `system_principal` column width.
@@ -955,15 +967,7 @@ impl Authentication {
         scope: &Scope,
         company: OrganisationId,
     ) -> Result<Scope> {
-        let mut live = self.reprove(client, scope).await?;
-        if live.principal().is_some() {
-            return Err(Error::Forbidden);
-        }
-        if !reaches_work_company(client, &live, company).await? {
-            return Err(Error::Forbidden);
-        }
-        live.company = Some(company);
-        Ok(live)
+        self.reprove_inner(client, scope, Some(company)).await
     }
     /// The durable session edge: `impersonator` is the operator the session
     /// row names, never a value from the browser. Both accounts are re-proved
@@ -1166,14 +1170,33 @@ impl Authentication {
     /// agent facet and presented step-up code: owners refresh eligibility with this rather than
     /// `authenticate`, which would drop the operator from the audit pair.
     pub async fn reprove(&self, client: &dyn ProofClient, scope: &Scope) -> Result<Scope> {
+        self.reprove_inner(client, scope, None).await
+    }
+
+    async fn reprove_inner(
+        &self,
+        client: &dyn ProofClient,
+        scope: &Scope,
+        target_company: Option<OrganisationId>,
+    ) -> Result<Scope> {
         // A tenant-setup scope is the operator's: prove the operator and the
         // target tenant again, keeping the operator's facts.
         if let Some(operator) = &scope.setup {
-            return Box::pin(self.for_tenant_setup(client, operator, scope.tenant)).await;
+            let mut live = Box::pin(self.for_tenant_setup(client, operator, scope.tenant)).await?;
+            if let Some(company) = target_company {
+                if !reaches_work_company(client, &live, company).await? {
+                    return Err(Error::Forbidden);
+                }
+                live.company = Some(company);
+            }
+            return Ok(live);
         }
         // A principal scope is re-sealed against the live tenant; it carries
         // no agent facet or step-up code to keep.
         if let Some(principal) = scope.principal() {
+            if target_company.is_some() {
+                return Err(Error::Forbidden);
+            }
             return self.for_principal(client, scope.tenant(), principal).await;
         }
         let session_hash = if scope.job {
@@ -1197,19 +1220,30 @@ impl Authentication {
         if scope.job && fresh.current_company() != scope.current_company() {
             return Err(Error::Unauthorized);
         }
+        fresh.step_up.clone_from(&scope.step_up);
+        fresh.job = scope.job;
+        if let Some(company) = target_company {
+            if !reaches_work_company(client, &fresh, company).await? {
+                return Err(Error::Forbidden);
+            }
+            fresh.company = Some(company);
+        }
         // The request's own facts stay: its agent grant and channel, and a
         // step-up code it presented. The CSRF value is the scope's already;
-        // the chosen company was re-proved with the identity above.
+        // the chosen or target company is proved before verifying the agent's
+        // live grant and company-scoped role cap.
         fresh.agent.clone_from(&scope.agent);
         if fresh.agent().is_some() {
-            self.agents
+            let standing = self
+                .agents
                 .get()
                 .ok_or(Error::Unauthorized)?
                 .verify(client, &fresh)
                 .await?;
+            fresh = fresh
+                .with_agent_permission(standing.permission)
+                .with_agent_permission_cap(standing.permission_cap);
         }
-        fresh.step_up.clone_from(&scope.step_up);
-        fresh.job = scope.job;
         Ok(fresh)
     }
 }

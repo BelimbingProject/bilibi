@@ -115,6 +115,7 @@ fn status_output_schema() -> Value {
             "operation": {"type": "string"},
             "status": {"type": "string"},
             "permission": {"type": "string"},
+            "permission_cap": {"type": "string"},
             "requested_permission": {"type": "string"},
             "step_up_window_opened": {"type": "boolean"}
         }
