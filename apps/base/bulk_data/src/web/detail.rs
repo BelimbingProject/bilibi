@@ -143,6 +143,28 @@ fn guess(info: &TypeInfo, header: &[String]) -> Mapping {
     }
 }
 
+fn redact_draft(draft: &mut Mapping, info: &TypeInfo, previous: Option<&TypeInfo>) {
+    draft.redact_fixed_values(|field, value| {
+        info.restricted.iter().any(|name| name == field)
+            || info
+                .fields
+                .iter()
+                .find(|offered| offered.name == field)
+                .is_some_and(|offered| {
+                    let previously_offered = previous
+                        .and_then(|info| info.fields.iter().find(|offered| offered.name == field));
+                    previously_offered.is_none_or(|previous| {
+                        !offered
+                            .blocked_properties
+                            .is_subset(&previous.blocked_properties)
+                    }) && crate::mapping::fixed_contains_restricted(
+                        value,
+                        &offered.blocked_properties,
+                    )
+                })
+    });
+}
+
 impl Detail {
     pub(super) fn new(
         pages: Pages,
@@ -473,7 +495,24 @@ impl Detail {
                 };
                 match saved {
                     Some(saved) => {
+                        let info = match self
+                            .pages
+                            .bulk
+                            .record_type(&**client, scope, &run.record_type)
+                            .await
+                        {
+                            Ok(info) => info,
+                            Err(Error::Forbidden | Error::NotFound) => {
+                                self.say(
+                                    StatusKind::Info,
+                                    "This saved mapping is no longer available.",
+                                );
+                                return Ok(());
+                            }
+                            Err(error) => return Err(error),
+                        };
                         let mut mapping = saved.mapping;
+                        redact_draft(&mut mapping, &info, None);
                         // Keep the parent imports this run already names.
                         if let Some(draft) = &self.draft {
                             for entry in &mut mapping.fields {
@@ -485,21 +524,16 @@ impl Detail {
                             }
                         }
                         let name = saved.name;
-                        self.errors = self
-                            .info
-                            .as_ref()
-                            .map(|info| {
-                                mapping
-                                    .check(
-                                        &info.fields,
-                                        &[],
-                                        self.run.as_ref().map(|run| run.header.as_slice()),
-                                        !info.matches.is_empty(),
-                                    )
-                                    .err()
-                                    .unwrap_or_default()
-                            })
+                        self.errors = mapping
+                            .check(
+                                &info.fields,
+                                &[],
+                                Some(&run.header),
+                                !info.matches.is_empty(),
+                            )
+                            .err()
                             .unwrap_or_default();
+                        self.info = Some(info);
                         self.draft = Some(mapping);
                         self.say(
                             if self.errors.is_empty() { StatusKind::Info } else { StatusKind::Error },
@@ -571,7 +605,7 @@ impl Detail {
         let pages = self.pages.clone();
         let object = db.get().await?;
         let client: &tokio_postgres::Client = object;
-        let run = pages.bulk.run(client, scope, self.id).await?;
+        let mut run = pages.bulk.run(client, scope, self.id).await?;
         let info = match pages
             .bulk
             .record_type(client, scope, &run.record_type)
@@ -629,36 +663,20 @@ impl Detail {
                 self.state.page_size as i64,
             )
             .await?;
+        let stored_mapping = run.mapping.take();
         if run.erased {
             self.draft = None;
         } else if let Some(info) = &info {
             if let Some(draft) = &mut self.draft {
-                draft.redact_fixed_values(|field, value| {
-                    info.restricted.iter().any(|name| name == field)
-                        || info
-                            .fields
-                            .iter()
-                            .find(|offered| offered.name == field)
-                            .is_some_and(|offered| {
-                                let previously_offered = self.info.as_ref().and_then(|previous| {
-                                    previous.fields.iter().find(|offered| offered.name == field)
-                                });
-                                previously_offered.is_none_or(|previous| {
-                                    !offered
-                                        .blocked_properties
-                                        .is_subset(&previous.blocked_properties)
-                                }) && crate::mapping::fixed_contains_restricted(
-                                    value,
-                                    &offered.blocked_properties,
-                                )
-                            })
-                });
+                redact_draft(draft, info, self.info.as_ref());
             } else {
-                self.draft = Some(
-                    run.mapping
-                        .clone()
-                        .unwrap_or_else(|| guess(info, &run.header)),
-                );
+                self.draft = Some(match stored_mapping {
+                    Some(mut mapping) => {
+                        redact_draft(&mut mapping, info, None);
+                        mapping
+                    }
+                    None => guess(info, &run.header),
+                });
             }
         }
         let label = pages.bulk.label(&run.record_type).to_owned();
