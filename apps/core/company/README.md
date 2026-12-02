@@ -551,6 +551,7 @@ The primary assignment and lifecycle commands both lock the tenant before
 the company, so the standing check is atomic with primary transfer. Tenant
 locks use `FOR NO KEY UPDATE`, compatible with the `KEY SHARE` needed by a
 child insert's tenant foreign key while it already holds the company lock.
+An edit of an address shared by several companies takes the same tenant lock before it locks those companies. A plan with an address edit takes the tenant lock before its first write, since an earlier step can change which companies share the address.
 
 An optional reason is trimmed, blank becomes absent, and the limit is 500
 Unicode characters. A version conflict is `WriteError::Stale`; a disallowed

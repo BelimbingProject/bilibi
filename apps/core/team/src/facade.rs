@@ -551,8 +551,21 @@ impl Teams {
         version: i64,
         patch: &Value,
     ) -> Result<Checked<Team>> {
+        Ok(self
+            .preview_update_companies(client, scope, id, version, patch)
+            .await?
+            .map(|(_, team)| team))
+    }
+    pub(crate) async fn preview_update_companies(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        id: i64,
+        version: i64,
+        patch: &Value,
+    ) -> Result<Checked<(Option<i64>, Team)>> {
         match self.plan_update(client, scope, id, version, patch).await? {
-            Ok(team) => Ok(Ok(hide_parent(client, scope, team).await?)),
+            Ok((company, team)) => Ok(Ok((company, hide_parent(client, scope, team).await?))),
             Err(errors) => Ok(Err(errors)),
         }
     }
@@ -563,7 +576,7 @@ impl Teams {
         id: i64,
         version: i64,
         patch: &Value,
-    ) -> Result<Checked<Team>> {
+    ) -> Result<Checked<(Option<i64>, Team)>> {
         authorize_key(client, scope, MANAGE).await?;
         let before = load(client, scope, id, false).await?;
         if let Some(refusal) = authorize_team(client, scope, before.company_id, false).await? {
@@ -678,7 +691,7 @@ impl Teams {
                 )?));
             }
         }
-        Ok(Ok(after))
+        Ok(Ok((before.company_id, after)))
     }
     pub async fn update(
         &self,
@@ -698,7 +711,7 @@ impl Teams {
             .plan_update(tx.sql(), scope, id, version, patch)
             .await?
         {
-            Ok(v) => v,
+            Ok((_, v)) => v,
             Err(e) => return Ok(Err(e)),
         };
         if after.company_id != before.company_id {

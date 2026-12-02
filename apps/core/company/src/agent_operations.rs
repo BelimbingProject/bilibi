@@ -383,7 +383,7 @@ impl WriteHandler for Create {
                 .map_err(invalid)?;
             let company = preview.company;
             if let Some(parent) = company.parent_id {
-                preview_writable_company(client, parent, "parent_id")?;
+                reserve_writable_company(client, parent, "parent_id")?;
             }
             if scope.channel() == Channel::Job {
                 let errors =
@@ -506,6 +506,15 @@ pub fn preview_writable_company(
             "an earlier operation archives this company",
         ));
     }
+    Ok(())
+}
+
+pub(super) fn reserve_writable_company(
+    client: &dyn OperationClient,
+    id: i64,
+    field: &str,
+) -> bilibi_agent_api::Result<()> {
+    preview_writable_company(client, id, field)?;
     reserve_company_row(client, id);
     Ok(())
 }
@@ -633,7 +642,7 @@ impl WriteHandler for Update {
             if advances_version {
                 client.reserve_preview_value(EDITED, &id);
             }
-            preview_writable_company(client, company_id, "company_id")?;
+            reserve_writable_company(client, company_id, "company_id")?;
             Ok(json!({
                 "summary": "Update Company fields",
                 "company_id": company_id,

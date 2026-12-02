@@ -33,11 +33,15 @@ impl Set {
     async fn preview_on(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
+        plan: &dyn OperationClient,
         scope: &Scope,
         input: &Value,
     ) -> bilibi_agent_api::Result<bilibi_agent_api::json::Output> {
         let (company, person, assigned) = args(input)?;
         desks::check(client, scope, company, person, false, assigned).await?;
+        if assigned {
+            bilibi_company::preview_writable_company(plan, company, "company_id")?;
+        }
         Ok(json!({"summary":if assigned {"Give this person a desk in the company"} else {"Remove this person's desk in the company"},"person_id":person,"company_id":company,"assigned":assigned}).into())
     }
 }
@@ -55,10 +59,10 @@ impl WriteHandler for Set {
             // The door's own transaction when it gives one, else its unit's
             // connection (ADR 38).
             match client.transaction() {
-                Some(tx) => self.preview_on(tx, scope, input).await,
+                Some(tx) => self.preview_on(tx, client, scope, input).await,
                 None => {
                     let unit = client.sql_client().await?;
-                    self.preview_on(unit, scope, input).await
+                    self.preview_on(unit, client, scope, input).await
                 }
             }
         })

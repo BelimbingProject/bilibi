@@ -259,9 +259,13 @@ fn preview_link_companies(
     source: OrganisationId,
     target: PartyId,
 ) -> bilibi_agent_api::Result<()> {
-    crate::preview_writable_company(plan, source.get(), "source_organisation_id")?;
+    crate::agent_operations::reserve_writable_company(
+        plan,
+        source.get(),
+        "source_organisation_id",
+    )?;
     if let PartyId::Organisation(target) = target {
-        crate::preview_writable_company(plan, target.get(), "target_id")?;
+        crate::agent_operations::reserve_writable_company(plan, target.get(), "target_id")?;
     }
     Ok(())
 }
@@ -456,7 +460,7 @@ impl WriteHandler for Write {
                 )
                 .await
                 .map_err(write_error)?;
-                crate::preview_writable_company(
+                crate::agent_operations::reserve_writable_company(
                     plan,
                     positive(input, "source_organisation_id")?,
                     "source_organisation_id",
@@ -468,7 +472,7 @@ impl WriteHandler for Write {
                     crate::require_writable(client, scope, target, false)
                         .await
                         .map_err(write_error)?;
-                    crate::preview_writable_company(plan, target, "target_id")?;
+                    crate::agent_operations::reserve_writable_company(plan, target, "target_id")?;
                 } else {
                     bound()?
                         .proofs

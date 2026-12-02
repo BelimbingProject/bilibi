@@ -469,6 +469,19 @@ impl AddressService {
     }
 }
 impl WriteHandler for Action {
+    fn lock_before_plan<'a>(
+        &'a self,
+        tx: &'a tokio_postgres::Transaction<'_>,
+        scope: &'a Scope,
+        _input: &'a Value,
+    ) -> OperationFuture<'a, ()> {
+        Box::pin(async move {
+            if matches!(self, Self::Update) {
+                bilibi_company::lock_company_writes(tx, scope).await?;
+            }
+            Ok(())
+        })
+    }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
         match self {
             Self::Create => Some(bilibi_agent_api::CreatedRecord {

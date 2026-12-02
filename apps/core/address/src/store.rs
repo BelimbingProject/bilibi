@@ -458,6 +458,9 @@ pub async fn update(
     restricted_input(&input, &masked)?;
     // Unlocked read only picks the companies to lock before the address.
     let companies = owner_companies(tx.sql(), scope, id).await?;
+    if companies.len() > 1 {
+        bilibi_company::lock_company_writes(tx.sql(), scope).await?;
+    }
     bilibi_company::lock_writable_companies(tx.sql(), scope, &companies)
         .await
         .map_err(company_error)?;

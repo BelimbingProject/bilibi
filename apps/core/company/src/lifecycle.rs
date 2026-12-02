@@ -162,11 +162,7 @@ pub(super) async fn lock_transition(
     id: i64,
     operation: Operation,
 ) -> bilibi_database::Result<()> {
-    tx.query_one(
-        "SELECT id FROM tenants WHERE id=$1 FOR NO KEY UPDATE",
-        &[&scope.tenant()],
-    )
-    .await?;
+    crate::lock_company_writes(tx, scope).await?;
     if operation == Operation::Archive {
         crate::eligibility::dispatch_lock(tx, scope, id, false).await?;
     }

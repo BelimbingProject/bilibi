@@ -526,7 +526,23 @@ async fn main() -> Result<(), Error> {
         key: "core.address.company.detach".into(),
         input: json!({"company_id":2,"attachment_id":row.get::<_, i64>(0),"version":row.get::<_, i64>(1)}),
     };
-    let detached = [detach, archive, edit];
+    let grant = PlannedOperation {
+        key: "core.user.desk.set".into(),
+        input: json!({"company_id":2,"person_id":1,"assigned":true}),
+    };
+    let review = plans.preview(db, &agent, &[archive.clone(), grant]).await?;
+    if review["results"][0]["valid"] != true
+        || review["results"][1]["error"]["fields"]["company_id"]
+            .as_array()
+            .is_none()
+    {
+        return Err(format!("a desk grant after archive was not refused: {review}").into());
+    }
+    let remove_desk = PlannedOperation {
+        key: "core.user.desk.set".into(),
+        input: json!({"company_id":2,"person_id":2,"assigned":false}),
+    };
+    let detached = [detach, archive, edit, remove_desk];
     let review = plans.preview(db, &agent, &detached).await?;
     if review["valid"] != true {
         return Err(

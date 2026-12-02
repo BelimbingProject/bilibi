@@ -182,6 +182,11 @@ impl WriteHandler for Write {
                 }
                 Self::Price => {
                     let after = checked(p.preview_price(sql, scope, &price_input(input)?).await?)?;
+                    bilibi_company::preview_writable_company(
+                        client,
+                        after.selling_company,
+                        "selling_company",
+                    )?;
                     json!({"summary":format!("Add {} {} per base unit from {}",after.currency,after.amount,after.effective_on),"after":{"product":after.product,"selling_company":after.selling_company,"currency":after.currency,"amount":after.amount.to_string(),"effective_on":after.effective_on.to_string()}})
                 }
             };
