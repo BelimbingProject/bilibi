@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const { createHash } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 
 const args = process.argv.slice(2);
@@ -24,6 +25,47 @@ const mounted = ['domains', 'extensions'].flatMap(layer => {
       && fs.existsSync(path.join(root, entry.name, 'bilibi.container.toml')))
     .map(entry => path.join(root, entry.name)).sort();
 });
+const root = path.dirname(apps);
+const artifact = explicitOutput ? path.resolve(outputArgs[1]) : path.join(__dirname, 'app.css');
+
+function sourceFiles(repo, scope) {
+  if (!fs.existsSync(path.join(repo, '.git'))) return null;
+  return execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', scope], {
+    cwd: repo, maxBuffer: 16 * 1024 * 1024,
+  }).toString().split('\0').filter(Boolean).map(file => path.join(repo, file));
+}
+
+function fileStamp(file) {
+  const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+  return stat ? [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':') : '';
+}
+
+function inputStamp() {
+  try {
+    const sources = [sourceFiles(root, 'apps'), ...mounted.map(dir => sourceFiles(dir, '.'))];
+    if (sources.includes(null)) return null;
+    const controls = [
+      '.gitignore', 'scripts/build-assets.sh', 'apps/base/ui/assets/build.cjs',
+      'apps/base/ui/assets/package.json', 'apps/base/ui/assets/package-lock.json',
+      'apps/base/ui/assets/node_modules/.bilibi-package-lock.json',
+    ].map(file => path.join(root, file));
+    const hash = createHash('sha256').update(process.version).update(JSON.stringify(mounted));
+    for (const file of [...new Set([...sources.flat(), ...controls])].sort()) {
+      if (file !== artifact) hash.update(JSON.stringify([file, fileStamp(file)]));
+    }
+    return hash.digest('hex');
+  } catch {
+    return null;
+  }
+}
+
+const stamp = path.join(root, '.local/assets', createHash('sha256').update(artifact).digest('hex'));
+const inputs = check ? null : inputStamp();
+if (inputs && fs.existsSync(stamp) && fs.existsSync(artifact)
+  && fs.readFileSync(stamp, 'utf8') === JSON.stringify([inputs, fileStamp(artifact)])) {
+  process.exit(0);
+}
+
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bilibi-css-'));
 try {
   const entry = path.join(directory, 'input.css');
@@ -51,7 +93,6 @@ try {
     }
   }
   if (!process.exitCode && (!check || explicitOutput)) {
-    const artifact = explicitOutput ? path.resolve(outputArgs[1]) : path.join(__dirname, 'app.css');
     fs.mkdirSync(path.dirname(artifact), { recursive: true });
     // Leave identical bytes untouched, avoiding unnecessary Rust rebuilds.
     if (!fs.existsSync(artifact) || !compiled.equals(fs.readFileSync(artifact))) {
@@ -64,6 +105,10 @@ try {
       } finally {
         fs.rmSync(staging, { recursive: true, force: true });
       }
+    }
+    if (inputs && inputs === inputStamp()) {
+      fs.mkdirSync(path.dirname(stamp), { recursive: true });
+      fs.writeFileSync(stamp, JSON.stringify([inputs, fileStamp(artifact)]));
     }
   }
 } finally {

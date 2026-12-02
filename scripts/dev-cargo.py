@@ -2,11 +2,13 @@
 """Prepare the Platform stylesheet and a private Cargo target for development."""
 import contextlib
 import fcntl
+import filecmp
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import stat
 import subprocess
@@ -15,7 +17,7 @@ import tempfile
 import time
 import tomllib
 
-RECIPE_VERSION = "3"
+RECIPE_VERSION = "4"
 RETENTION_SECONDS = 3 * 86400
 MAX_AGE_SECONDS = 86400
 UNIT_HASH = re.compile(r"-([0-9a-f]{16})(?=\.|$)")
@@ -98,15 +100,18 @@ def installed_stamp(sysroot):
     return [file_stamp(Path(sysroot) / "bin" / tool) for tool in ("cargo", "rustc", "clippy-driver")]
 
 
-def input_stamp(root, environment):
+def input_stamp(root, environment, manifests=(), member_globs=()):
     rustup_home = Path(os.environ.get("RUSTUP_HOME") or Path.home() / ".rustup")
     cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
     tools = [shutil.which(tool) for tool in ("cargo", "rustc")]
     files = [root / name for name in ("Cargo.lock", "Cargo.toml", "rust-toolchain.toml", "rust-toolchain")]
+    files.extend(root / manifest for manifest in manifests)
     files.extend(cargo_config_files(root))
     files.extend([rustup_home / "settings.toml", *(Path(tool) for tool in tools if tool)])
     return digest([environment, str(cargo_home), str(rustup_home), os.environ.get("RUSTUP_TOOLCHAIN"),
-                   [(str(path), file_stamp(path)) for path in files], tools])
+                   [(str(path), file_stamp(path)) for path in files], tools,
+                   [(str(path), file_stamp(path / "Cargo.toml"))
+                    for pattern in member_globs for path in sorted(root.glob(pattern))]])
 
 
 def checkout_identity(lock_text, toolchain):
@@ -119,7 +124,7 @@ def checkout_identity(lock_text, toolchain):
     return digest([lock, tomllib.loads(toolchain)])
 
 
-def resolve_recipe(root, environment):
+def resolve_recipe(root, environment, manifests):
     custom_compiler = {"RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC",
                        "CARGO_BUILD_RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"}
     if custom_compiler.intersection(environment) or "CARGO_BUILD_TARGET" in environment:
@@ -144,40 +149,24 @@ def resolve_recipe(root, environment):
     cargo_version = subprocess.check_output(["cargo", "-V"], text=True).strip()
     rust_version = subprocess.check_output(["rustc", "-vV"], text=True).strip()
     sysroot = subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip()
-    profiles = tomllib.loads((root / "Cargo.toml").read_text()).get("profile", {})
+    manifest_hashes = [(name, hashlib.sha256((root / name).read_bytes()).hexdigest()) for name in manifests]
     cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo").resolve()
     tools = {tool: shutil.which(tool) for tool in ("cargo", "rustc", "cc", "c++", "ar", "ld")}
-    recipe = digest([str(cargo_home), baseline, profiles, configs, environment, tools,
+    recipe = digest([str(cargo_home), baseline, manifest_hashes, configs, environment, tools,
                      cargo_version, rust_version, sysroot])
     return recipe, baseline, sysroot
 
 
-def build_selection(args):
-    mode = "build" if args[0] == "run" else args[0]
-    target_dir = None
-    command = [mode]
-    selection = [mode]
+def target_override(args):
     options = iter(args[1:])
     for option in options:
         if option == "--":
-            if args[0] != "run":
-                trailing = [option, *options]
-                command.extend(trailing)
-                selection.extend(trailing)
             break
-        name, equals, value = option.partition("=")
-        if name == "--target-dir":
-            target_dir = value if equals else next(options, "")
-            continue
-        command.append(option)
-        if name in {"-j", "--jobs", "--color"}:
-            if not equals:
-                command.append(next(options, ""))
-        elif (name not in {"--locked", "--offline", "--frozen", "--quiet", "--verbose",
-                           "--keep-going", "--timings", "-q", "-v", "-vv"}
-              and not re.fullmatch(r"-j[0-9]+", name)):
-            selection.append(option)
-    return target_dir, command, digest(selection)
+        if option == "--target-dir":
+            return next(options, "")
+        if option.startswith("--target-dir="):
+            return option.split("=", 1)[1]
+    return None
 
 
 def workspace_metadata(target_dir):
@@ -200,32 +189,45 @@ def private_state(root, target_dir):
     overrides = {name: os.environ.get(name) for name in (
         "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_BUILD_BUILD_DIR")}
     environment = compile_environment()
-    inputs = input_stamp(root, environment)
     pool = layer_directory()
     directory = root / ".local/dev/cargo-layer"
     state_path = directory / (digest([RECIPE_VERSION, target_dir, overrides, environment, str(pool)]) + ".json")
     with contextlib.suppress(FileNotFoundError, ValueError, KeyError):
         state = json.loads(state_path.read_text())
-        if state["inputs"] == inputs and (
+        if state["inputs"] == state_inputs(root, state, environment) and (
             not state["recipe"] or state["installed"] == installed_stamp(state["sysroot"])
         ):
             return state
-    state = {"inputs": inputs, "recipe": None}
-    recipe = resolve_recipe(root, environment)
-    if recipe is not None and not overrides["CARGO_BUILD_BUILD_DIR"]:
+    inputs = input_stamp(root, environment)
+    state = {"inputs": inputs, "recipe": None, "manifests": [], "member_globs": []}
+    if not overrides["CARGO_BUILD_BUILD_DIR"]:
         metadata = workspace_metadata(target_dir)
         target = Path(metadata["target_directory"])
-        if target == Path(metadata["build_directory"]) and not target.is_symlink():
-            make_private_directory(pool)
-            if can_reflink(target, pool):
-                key, baseline, sysroot = recipe
-                state.update(recipe=key, baseline=baseline, sysroot=sysroot,
-                             installed=installed_stamp(sysroot), target=str(target))
-    if inputs != input_stamp(root, environment):
+        if (Path(metadata["workspace_root"]) == root and target == Path(metadata["build_directory"])
+                and not target.is_symlink()):
+            members = set(metadata["workspace_members"])
+            manifests = sorted({"Cargo.toml", *(str(Path(package["manifest_path"]).relative_to(root))
+                                for package in metadata["packages"] if package["id"] in members)})
+            workspace = tomllib.loads((root / "Cargo.toml").read_text()).get("workspace", {})
+            member_globs = [member for member in workspace.get("members", []) if re.search(r"[*?\[]", member)]
+            state.update(manifests=manifests, member_globs=member_globs)
+            state["inputs"] = state_inputs(root, state, environment)
+            recipe = resolve_recipe(root, environment, manifests)
+            if recipe is not None:
+                make_private_directory(pool)
+                if can_reflink(target, pool):
+                    key, baseline, sysroot = recipe
+                    state.update(recipe=key, baseline=baseline, sysroot=sysroot,
+                                 installed=installed_stamp(sysroot), target=str(target))
+    if inputs != input_stamp(root, environment) or state["inputs"] != state_inputs(root, state, environment):
         return {"recipe": None}
     directory.mkdir(parents=True, exist_ok=True)
     write_json(state_path, state)
     return state
+
+
+def state_inputs(root, state, environment):
+    return input_stamp(root, environment, state["manifests"], state["member_globs"])
 
 
 @contextlib.contextmanager
@@ -233,13 +235,6 @@ def layer_lock(directory, operation, name="lock"):
     with (directory / name).open("a") as lock:
         fcntl.flock(lock, operation)
         yield
-
-
-def due(marker):
-    try:
-        return time.time() - marker.stat().st_mtime >= MAX_AGE_SECONDS
-    except FileNotFoundError:
-        return True
 
 
 def copy_paths(source, destination, paths):
@@ -281,38 +276,100 @@ def seed(target, layer):
                 os.utime(layer.parent)
 
 
-def artifact_paths(target, messages):
-    paths = set()
-    hashes = set()
-    for message in messages:
-        name = message["package_id"].rsplit("#", 1)[-1].split("@", 1)[0]
-        if message["reason"] == "build-script-executed":
-            files = [message["out_dir"]]
-        elif message["reason"] == "compiler-artifact":
-            files = message["filenames"]
+def artifact_paths(target, message):
+    name = message["package_id"].rsplit("#", 1)[-1].split("@", 1)[0]
+    files = [message["out_dir"]] if message["reason"] == "build-script-executed" else message["filenames"]
+    for file in files:
+        relative = Path(file).relative_to(target)
+        if relative.parts[:2] == ("debug", "build") and len(relative.parts) >= 3:
+            directory = Path(*relative.parts[:3])
+            yield directory
+            yield Path("debug/.fingerprint") / directory.name
+        elif relative.parts[:2] == ("debug", "deps") and len(relative.parts) == 3:
+            match = UNIT_HASH.search(relative.name)
+            if not match:
+                raise ValueError("Unsupported Cargo artifact name")
+            yield relative
+            if relative.suffix in {".rlib", ".rmeta", ".so"}:
+                yield relative.with_name(relative.stem.removeprefix("lib") + ".d")
+            yield Path("debug/.fingerprint") / f"{name}-{match[1]}"
         else:
-            continue
-        for file in files:
-            relative = Path(file).relative_to(target)
-            if relative.parts[:2] == ("debug", "build") and len(relative.parts) >= 3:
-                directory = Path(*relative.parts[:3])
-                paths.add(directory)
-                paths.add(Path("debug/.fingerprint") / directory.name)
-            elif relative.parts[:2] == ("debug", "deps") and len(relative.parts) == 3:
-                match = UNIT_HASH.search(relative.name)
-                if not match:
-                    raise ValueError("Unsupported Cargo artifact name")
-                unit_hash = match[1]
-                hashes.add(unit_hash)
-                paths.add(Path("debug/.fingerprint") / f"{name}-{unit_hash}")
-            else:
-                raise ValueError("Unsupported Cargo target layout")
-    # One pass through deps, including Cargo's .d files for the same units.
-    for file in (target / "debug/deps").iterdir():
-        match = UNIT_HASH.search(file.name)
-        if match and match[1] in hashes:
-            paths.add(file.relative_to(target))
-    return sorted(paths)
+            raise ValueError("Unsupported Cargo target layout")
+
+
+def snapshot(path):
+    entries = {}
+    pending = [path]
+    while pending:
+        item = pending.pop()
+        info = item.lstat()
+        entries[item] = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        if stat.S_ISDIR(info.st_mode):
+            pending.extend(item.iterdir())
+    return entries
+
+
+def cargo_lock_owner(target, pid, pidfd):
+    if select.select([pidfd], [], [], 0)[0]:
+        return None
+    with contextlib.suppress(OSError):
+        lock_name = ".cargo-build-lock"
+        lock = (target / "debug" / lock_name).stat()
+        processes = [pid]
+        while processes:
+            owner = processes.pop()
+            proc = Path(f"/proc/{owner}")
+            with contextlib.suppress(OSError):
+                for fd in (proc / "fd").iterdir():
+                    with contextlib.suppress(OSError):
+                        if fd.readlink().name != lock_name:
+                            continue
+                        handle = fd.stat()
+                        if (handle.st_dev, handle.st_ino) != (lock.st_dev, lock.st_ino):
+                            continue
+                        info = (proc / "fdinfo" / fd.name).read_text()
+                        if re.search(rf"^lock:\s+\S+\s+FLOCK\s+ADVISORY\s+WRITE\s+{owner}\s", info, re.M):
+                            return owner, fd.name, lock.st_dev, lock.st_ino
+                children = (proc / "task" / str(owner) / "children").read_text().split()
+                processes.extend(map(int, children))
+    return None
+
+
+def observe(target, stream, output, pid, pidfd):
+    verified = {}
+    pending = set()
+    fragment = b""
+    finished = False
+    while chunk := stream.read1(32768):
+        lines = (fragment + chunk).split(b"\n")
+        fragment = lines.pop()
+        for line in lines:
+            try:
+                entry = json.loads(line)
+            except (ValueError, UnicodeError):
+                output.write(line + b"\n")
+                continue
+            if not isinstance(entry, dict):
+                continue
+            reason = entry.get("reason")
+            if reason == "build-finished":
+                finished = entry.get("success") is True
+            elif reason == "compiler-message" and entry["message"].get("rendered"):
+                output.write(entry["message"]["rendered"].encode())
+            elif (reason in {"compiler-artifact", "build-script-executed"}
+                  and entry.get("package_id", "").startswith(EXTERNAL)):
+                pending.update(path for path in artifact_paths(target, entry) if path not in verified)
+        if pending and (owner := cargo_lock_owner(target, pid, pidfd)):
+            captured = {}
+            for path in pending:
+                with contextlib.suppress(FileNotFoundError):
+                    captured[path] = snapshot(target / path)
+            if cargo_lock_owner(target, pid, pidfd) == owner:
+                verified.update(captured)
+                pending.difference_update(captured)
+    if fragment:
+        output.write(fragment)
+    return verified if finished and not pending else {}
 
 
 def discard_generations(layer):
@@ -343,82 +400,120 @@ def prune(pool, used_layer, baseline):
             continue
         layer = key / "current"
         with contextlib.suppress(OSError, ValueError, KeyError):
-            with (layer_lock(key, fcntl.LOCK_EX | fcntl.LOCK_NB, "refresh"),
-                  layer_lock(key, fcntl.LOCK_EX)):
-                expired = time.time() - key.stat().st_mtime >= RETENTION_SECONDS
-                obsolete = main and json.loads((layer / "coverage.json").read_text())["baseline"] not in {
-                    main, baseline,
-                }
-                if not expired and not obsolete:
-                    continue
-                layer.unlink()
-            discard_generations(layer)
+            with layer_lock(key, fcntl.LOCK_EX | fcntl.LOCK_NB, "refresh"):
+                with layer_lock(key, fcntl.LOCK_EX):
+                    if layer.is_dir():
+                        expired = time.time() - key.stat().st_mtime >= RETENTION_SECONDS
+                        obsolete = main and json.loads((layer / "coverage.json").read_text())["baseline"] not in {
+                            main, baseline,
+                        }
+                        if expired or obsolete:
+                            layer.unlink()
+                    else:
+                        layer.unlink(missing_ok=True)
+                discard_generations(layer)
 
 
-def trace_build(args, target):
-    command = ["cargo", *args]
-    options_end = command.index("--") if "--" in command else len(command)
-    command[options_end:options_end] = ["--target-dir", str(target), "--message-format=json-render-diagnostics"]
-    if not {"--locked", "--frozen"}.intersection(command[:options_end]):
-        command.insert(options_end, "--locked")
-    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, errors="replace") as process:
-        messages = []
-        for line in process.stdout:
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if (isinstance(entry, dict)
-                and entry.get("reason") in {"compiler-artifact", "build-script-executed"}
-                and entry.get("package_id", "").startswith(EXTERNAL)):
-                messages.append(entry)
-        if process.wait():
-            return []
-        return messages
+def same_artifact(first, second):
+    if first.is_symlink() or second.is_symlink():
+        return first.is_symlink() and second.is_symlink() and first.readlink() == second.readlink()
+    if first.is_dir() and second.is_dir():
+        names = {entry.name for entry in first.iterdir()}
+        return names == {entry.name for entry in second.iterdir()} and all(
+            same_artifact(first / name, second / name) for name in names
+        )
+    return first.is_file() and second.is_file() and filecmp.cmp(first, second, shallow=False)
 
 
-def refresh(root, layer, state, args, selection, marker):
+def publish(layer, target, verified, baseline):
     with layer_lock(layer.parent, fcntl.LOCK_EX, "refresh"):
-        manifest = {"paths": [], "selections": [], "baseline": state["baseline"]}
+        previous = set()
         if layer.is_dir():
             manifest = json.loads((layer / "coverage.json").read_text())
-            if selection in manifest["selections"] and not due(layer):
-                marker.touch()
-                os.utime(marker, ns=(layer.stat().st_mtime_ns,) * 2)
-                return
-        if input_stamp(root, compile_environment()) != state["inputs"]:
-            return
-        with tempfile.TemporaryDirectory(prefix=".bilibi-refresh-", dir=state["target"]) as work:
-            target = Path(work).resolve()
-            if layer.is_dir():
-                copy_paths(layer, target, ["debug"])
-            messages = trace_build(args, target)
-            if not messages or input_stamp(root, compile_environment()) != state["inputs"]:
-                return
-            if installed_stamp(state["sysroot"]) != state["installed"]:
-                return
-            paths = set(map(Path, manifest["paths"])) | set(artifact_paths(target, messages))
-            stage = Path(tempfile.mkdtemp(prefix="generation-", dir=layer.parent))
-            try:
-                copy_paths(target, stage, sorted(paths))
-                manifest["paths"] = sorted(map(str, paths))
-                manifest["selections"] = sorted(set(manifest["selections"]) | {selection})
-                (stage / "coverage.json").write_text(json.dumps(manifest))
-                next_layer = stage / "next"
-                next_layer.symlink_to(stage.name)
-                with layer_lock(layer.parent, fcntl.LOCK_EX):
-                    next_layer.replace(layer)
-                marker.touch()
-            finally:
+            previous = {Path(path) for path in manifest["paths"]}
+            if previous.issuperset(verified) and time.time() - layer.stat().st_mtime < MAX_AGE_SECONDS:
                 discard_generations(layer)
-    prune(layer.parent.parent, layer, state["baseline"])
+                return
+        if any(snapshot(target / path) != stamp for path, stamp in verified.items()):
+            return
+        stage = Path(tempfile.mkdtemp(prefix="generation-", dir=layer.parent))
+        try:
+            copy_paths(target, stage, sorted(verified))
+            if any(snapshot(target / path) != stamp for path, stamp in verified.items()):
+                return
+            if previous - verified.keys():
+                if any(not same_artifact(layer / path, stage / path) for path in previous & verified.keys()):
+                    return
+                copy_paths(layer, stage, sorted(previous - verified.keys()))
+            paths = sorted(map(str, previous | verified.keys()))
+            (stage / "coverage.json").write_text(json.dumps({"paths": paths, "baseline": baseline}))
+            next_layer = stage / "next"
+            next_layer.symlink_to(stage.name)
+            with layer_lock(layer.parent, fcntl.LOCK_EX):
+                next_layer.replace(layer)
+        finally:
+            discard_generations(layer)
+    prune(layer.parent.parent, layer, baseline)
+
+
+def trace_build(args, root, state, layer):
+    command = ["cargo", *args]
+    options_end = command.index("--") if "--" in command else len(command)
+    command.insert(options_end, "--message-format=json-render-diagnostics")
+    with subprocess.Popen(command, stdout=subprocess.PIPE, pipesize=4096) as process:
+        status_read, status_write = os.pipe()
+        publisher_stdout = os.dup(1)
+
+        def collect():
+            os.close(status_write)
+            target = Path(state["target"])
+            try:
+                pidfd = os.pidfd_open(process.pid)
+                try:
+                    with os.fdopen(publisher_stdout, "wb", buffering=0) as output:
+                        verified = observe(target, process.stdout, output, process.pid, pidfd)
+                finally:
+                    os.close(pidfd)
+            except (OSError, ValueError, KeyError):
+                with contextlib.suppress(OSError):
+                    os.close(publisher_stdout)
+                while process.stdout.read(65536):
+                    pass
+                return
+            finally:
+                process.stdout.close()
+            with os.fdopen(status_read, "rb") as status:
+                if status.read(1) != b"+" or not verified:
+                    return
+            with contextlib.suppress(OSError, ValueError, KeyError, subprocess.CalledProcessError):
+                if state_inputs(root, state, compile_environment()) != state["inputs"]:
+                    return
+                if installed_stamp(state["sysroot"]) != state["installed"]:
+                    return
+                make_private_directory(layer.parent.parent)
+                make_private_directory(layer.parent)
+                publish(layer, target, verified, state["baseline"])
+
+        started = background(collect)
+        os.close(publisher_stdout)
+        os.close(status_read)
+        with os.fdopen(status_write, "wb", buffering=0) as status:
+            if not started:
+                while process.stdout.read(65536):
+                    pass
+            process.stdout.close()
+            code = process.wait()
+            if code == 0:
+                with contextlib.suppress(BrokenPipeError):
+                    status.write(b"+")
+            return code
 
 
 def background(operation):
     try:
         pid = os.fork()
     except OSError:
-        return
+        return False
     if pid == 0:
         try:
             os.setsid()
@@ -428,6 +523,7 @@ def background(operation):
             operation()
         finally:
             os._exit(0)
+    return True
 
 
 def prepare_css(root):
@@ -447,38 +543,26 @@ def execute(args):
     if not layers_supported() or os.environ.get("BILIBI_DEPENDENCY_LAYER") == "off":
         cargo(args)
     try:
-        target_dir, command, selection = build_selection(args)
-        state = private_state(root, target_dir)
+        state = private_state(root, target_override(args))
         if not state["recipe"]:
             cargo(args)
         target = Path(state["target"])
         if target.is_symlink():
             cargo(args)
         pool = layer_directory()
-        key = digest([state["recipe"], command[0]])
-        layer = pool / key / "current"
-        marker = root / ".local/dev/cargo-layer" / digest([str(pool), key, selection])
-        cold = empty_target(target)
-        if cold and layer.is_dir():
+        mode = "build" if args[0] == "run" else args[0]
+        layer = pool / digest([state["recipe"], mode]) / "current"
+        if empty_target(target) and layer.is_dir():
             with contextlib.suppress(OSError, subprocess.CalledProcessError):
                 make_private_directory(pool)
                 make_private_directory(layer.parent)
                 seed(target, layer)
-        if args[0] == "run" or (not due(marker) and (not cold or layer.is_dir())):
+        if args[0] == "run":
             cargo(args)
     except (OSError, subprocess.CalledProcessError, ValueError, KeyError):
         cargo(args)
 
-    code = subprocess.call(["cargo", *args])
-    if code == 0:
-        def maintain():
-            with contextlib.suppress(OSError, ValueError, KeyError, subprocess.CalledProcessError):
-                os.nice(10)
-                make_private_directory(pool)
-                make_private_directory(layer.parent)
-                refresh(root, layer, state, command, selection, marker)
-
-        background(maintain)
+    code = trace_build(args, root, state, layer)
     return code if code >= 0 else 128 - code
 
 
