@@ -86,9 +86,15 @@ impl Plans {
                     .await?
                 }
             };
+            self.shape(&tx, operations).await?;
+            let work_scope = self
+                .workplace_proof(
+                    &tx,
+                    self.plan_scope(&tx, scope.unwrap_or(&identity.scope), operations),
+                )
+                .await?;
             if review == Some(CommitReview::WithoutReview)
-                && !identity
-                    .scope
+                && !work_scope
                     .agent()
                     .is_some_and(|agent| agent.permission().skips_review())
             {
@@ -97,13 +103,6 @@ impl Plans {
                     settings_url: crate::settings_url(&instance),
                 });
             }
-            self.shape(&tx, operations).await?;
-            let work_scope = self
-                .workplace_proof(
-                    &tx,
-                    self.plan_scope(&tx, scope.unwrap_or(&identity.scope), operations),
-                )
-                .await?;
             let mut eligible = vec![false; operations.len()];
             for (index, owner) in stagers.iter().enumerate() {
                 if owner.is_none() {
@@ -254,17 +253,6 @@ impl Plans {
                 .await
                 .map_err(bilibi_database::Error::from)?;
             let identity = self.verified(&tx, scope, authority).await?;
-            if review == CommitReview::WithoutReview
-                && !identity
-                    .scope
-                    .agent()
-                    .is_some_and(|agent| agent.permission().skips_review())
-            {
-                let instance = Instance::resolve(&self.settings, &tx).await?;
-                return Err(Error::ReviewRequired {
-                    settings_url: crate::settings_url(&instance),
-                });
-            }
             if scope.agent().map(|agent| agent.permission())
                 != identity.scope.agent().map(|agent| agent.permission())
             {
@@ -274,6 +262,16 @@ impl Plans {
             let work_scope = self
                 .workplace_proof(&tx, self.plan_scope(&tx, scope, operations))
                 .await?;
+            if review == CommitReview::WithoutReview
+                && !work_scope
+                    .agent()
+                    .is_some_and(|agent| agent.permission().skips_review())
+            {
+                let instance = Instance::resolve(&self.settings, &tx).await?;
+                return Err(Error::ReviewRequired {
+                    settings_url: crate::settings_url(&instance),
+                });
+            }
             let (results, valid) = self
                 .previews(
                     PreviewTransaction::Plain(&mut tx),

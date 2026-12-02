@@ -22,7 +22,7 @@ use bilibi_user::AgentEntryRefusal;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
-use tokio_postgres::{GenericClient, Transaction};
+use tokio_postgres::GenericClient;
 
 pub const TENANTS: &str = "core.agent.tenant.list";
 pub const SWITCH_TENANT: &str = "core.agent.tenant.switch";
@@ -66,23 +66,79 @@ async fn tenant_name(
         .get(0))
 }
 
+pub(crate) struct WorkingTarget<'a> {
+    pub connection_id: i64,
+    pub tenant: i64,
+    pub user: i64,
+    pub enabled_session: Option<&'a str>,
+    pub acting: Option<(i64, i64)>,
+    pub acting_company: Option<i64>,
+}
+
 impl AgentAccess {
-    /// The scope a request of `connection` works in: its own membership's
-    /// `own` scope, or the acting membership Core User proves again, then
-    /// the chosen company while the account still works there (else its
-    /// remembered or first desk, as a browser session falls back).
-    pub(crate) async fn working(
+    /// The connection's own authenticated scope (its account's default desk or
+    /// its company identity provider's exact workplace), never inheriting a
+    /// caller's selected company.
+    pub(crate) async fn connection_own_scope(
         &self,
-        tx: &Transaction<'_>,
-        connection: &Connection,
+        client: &(impl GenericClient + Sync),
+        connection_id: i64,
+        tenant: i64,
+        user: i64,
+    ) -> std::result::Result<Scope, OAuthError> {
+        let mut scope = self
+            .authentication
+            .authenticate(client, tenant, user, String::new())
+            .await
+            .map_err(crate::refused)?;
+        if let Some(company) = crate::prove_provider(&self.users, client, &scope, connection_id)
+            .await
+            .map_err(crate::refused)?
+        {
+            scope = self
+                .authentication
+                .reprove_work_company(client, &scope, company)
+                .await
+                .map_err(crate::refused)?;
+        }
+        Ok(scope)
+    }
+
+    async fn apply_acting_company(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: Scope,
+        acting_company: Option<i64>,
+    ) -> std::result::Result<Scope, OAuthError> {
+        let Some(company) = acting_company else {
+            return Ok(scope);
+        };
+        let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
+        match self
+            .authentication
+            .reprove_work_company(client, &scope, company)
+            .await
+        {
+            Ok(chosen) => Ok(chosen),
+            Err(Error::Unauthorized | Error::Forbidden | Error::NotFound | Error::Invalid) => {
+                Ok(scope)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    async fn working_from(
+        &self,
+        client: &(impl GenericClient + Sync),
+        target: &WorkingTarget<'_>,
         own: Scope,
     ) -> std::result::Result<Scope, OAuthError> {
-        let mut scope = match connection.acting {
+        let scope = match target.acting {
             Some((tenant, user)) => {
-                let admitted = match connection.enabled_session.as_deref() {
+                let admitted = match target.enabled_session {
                     Some(session) => self
                         .sessions
-                        .authority_of(tx, connection.tenant, connection.user, session)
+                        .authority_of(client, target.tenant, target.user, session)
                         .await?
                         .is_some_and(|authority| authority.admits_tenant(tenant)),
                     None => false,
@@ -90,7 +146,7 @@ impl AgentAccess {
                 if !admitted {
                     return Err(OAuthError::TenantUnavailable);
                 }
-                match self.users.acting_scope(tx, &own, tenant, user).await {
+                match self.users.acting_scope(client, &own, tenant, user).await {
                     Ok(scope) => scope,
                     Err(
                         Error::Unauthorized | Error::Forbidden | Error::NotFound | Error::Invalid,
@@ -100,19 +156,53 @@ impl AgentAccess {
             }
             None => own,
         };
-        if let Some(company) = connection.acting_company {
-            let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
-            match self
-                .authentication
-                .reprove_work_company(tx, &scope, company)
-                .await
-            {
-                Ok(chosen) => scope = chosen,
-                Err(Error::Unauthorized | Error::Forbidden | Error::NotFound | Error::Invalid) => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Ok(scope)
+        self.apply_acting_company(client, scope, target.acting_company)
+            .await
+    }
+
+    /// The scope a request of `connection` works in: its own membership's
+    /// `own` scope, or the acting membership Core User proves again, then
+    /// the chosen company while the account still works there (else its
+    /// remembered or first desk, as a browser session falls back).
+    pub(crate) async fn working(
+        &self,
+        client: &(impl GenericClient + Sync),
+        connection: &Connection,
+        own: Scope,
+    ) -> std::result::Result<Scope, OAuthError> {
+        let target = WorkingTarget {
+            connection_id: connection.id,
+            tenant: connection.tenant,
+            user: connection.user,
+            enabled_session: connection.enabled_session.as_deref(),
+            acting: connection.acting,
+            acting_company: connection.acting_company,
+        };
+        self.working_from(client, &target, own).await
+    }
+
+    /// Resolves a connection's working scope from its own authenticated
+    /// membership, provider pinning, acting membership, and acting company.
+    pub(crate) async fn working_scope_for(
+        &self,
+        client: &(impl GenericClient + Sync),
+        target: &WorkingTarget<'_>,
+    ) -> std::result::Result<Scope, OAuthError> {
+        let own = self
+            .connection_own_scope(client, target.connection_id, target.tenant, target.user)
+            .await?;
+        self.working_from(client, target, own).await
+    }
+
+    pub(crate) async fn working_for_connection(
+        &self,
+        client: &(impl GenericClient + Sync),
+        connection: &Connection,
+    ) -> std::result::Result<Scope, OAuthError> {
+        let own = self
+            .connection_own_scope(client, connection.id, connection.tenant, connection.user)
+            .await?;
+        self.working(client, connection, own).await
     }
 
     /// The live connection of an agent scope, and whether the scope is the
@@ -423,6 +513,12 @@ impl WriteHandler for SwitchCompany {
     fn owner(&self) -> &'static str {
         "core/agent"
     }
+    fn requires_work_company(&self) -> bool {
+        false
+    }
+    fn reduces_agent_permission(&self) -> bool {
+        true
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -482,8 +578,22 @@ impl WriteHandler for SwitchCompany {
                 })
             })
             .await?;
+            let pending_confirmations: Vec<String> = tx
+                .sql()
+                .query(
+                    "SELECT id FROM core_agent_confirmations WHERE connection_id=$1 AND kind='permission' AND status='pending'",
+                    &[&id],
+                )
+                .await
+                .map_err(Error::from)?
+                .into_iter()
+                .map(|row| row.get(0))
+                .collect();
             let (home_tenant, home_user) = (connection.tenant, connection.user);
-            tx.after_commit(move || access.connections_changed_for(home_tenant, home_user));
+            tx.after_commit(move || {
+                access.notify_confirmations(pending_confirmations);
+                access.connections_changed_for(home_tenant, home_user);
+            });
             record_action(
                 tx.sql(),
                 &Attribution::from_scope(scope),

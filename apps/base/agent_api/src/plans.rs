@@ -189,11 +189,26 @@ impl Plans {
             return Ok(scope.clone());
         }
         let mut explicit = None;
-        for company in operations
-            .iter()
-            .filter_map(|op| op.input.get("company_id").and_then(Value::as_i64))
-            .filter_map(|id| OrganisationId::new(id).ok())
-        {
+        for op in operations {
+            let targets_input_company =
+                self.registry
+                    .operations
+                    .get(op.key.as_str())
+                    .is_none_or(|registered| match registered.definition.handler {
+                        Handler::SafeWrite(owner) => !owner.reduces_agent_permission(),
+                        _ => true,
+                    });
+            if !targets_input_company {
+                continue;
+            }
+            let Some(company) = op
+                .input
+                .get("company_id")
+                .and_then(Value::as_i64)
+                .and_then(|id| OrganisationId::new(id).ok())
+            else {
+                continue;
+            };
             if reaches_work_company(tx, scope, company).await? {
                 if explicit.is_some_and(|selected| selected != company) {
                     return Err(Error::InvalidInput(std::collections::BTreeMap::from([(
@@ -317,7 +332,7 @@ impl Plans {
         {
             return Err(Error::InvalidInput(std::collections::BTreeMap::from([(
                 "operations".into(),
-                vec!["Change connection permission or switch tenant in a separate plan.".into()],
+                vec!["Change AI permissions or switch tenant or company in a separate plan.".into()],
             )])));
         }
         let encoded = canonical(
@@ -559,9 +574,11 @@ impl Plans {
             }
         }
         let mut response = json!({"valid":valid,"instance":instance.agent_json(),"work_company_id":plan_scope.current_company().map(OrganisationId::get),"operations":shown_operations,"results":results,"meta":{"content_notice":CONTENT_NOTICE}});
-        if let Some(agent) = identity.scope.agent() {
+        if let Some(agent) = plan_scope.agent() {
             response["permission"] = json!(agent.permission().code());
             response["permission_label"] = json!(agent.permission().label());
+            response["permission_cap"] = json!(agent.permission_cap().code());
+            response["permission_cap_label"] = json!(agent.permission_cap().label());
             response["settings_url"] = json!(crate::settings_url(&instance));
         }
         tx.commit().await.map_err(bilibi_database::Error::from)?;
@@ -590,11 +607,7 @@ impl Plans {
         operations: &[PlannedOperation],
         review: CommitReview,
     ) -> Result<Value> {
-        if review == CommitReview::WithoutReview
-            && !scope
-                .agent()
-                .is_some_and(|agent| agent.permission().skips_review())
-        {
+        if review == CommitReview::WithoutReview && scope.agent().is_none() {
             let instance = self.instance(db).await?;
             return Err(Error::ReviewRequired {
                 settings_url: crate::settings_url(&instance),
@@ -629,60 +642,48 @@ impl Plans {
         review: CommitReview,
     ) -> Result<Value> {
         let (preview_prepared, prepared) = prepared;
-        let save_without_review = match review {
-            CommitReview::ReviewedCard => false,
-            CommitReview::WithoutReview | CommitReview::Standard => scope
-                .agent()
-                .is_some_and(|agent| agent.permission().skips_review()),
-        };
-        if review == CommitReview::WithoutReview && !save_without_review {
-            let instance = Instance::resolve(&self.settings, client).await?;
-            return Err(Error::ReviewRequired {
-                settings_url: crate::settings_url(&instance),
-            });
-        }
-        let effective_scope = if save_without_review {
-            scope.clone().saving_without_review()
-        } else {
-            scope.clone()
-        };
-        let context =
-            self.transaction_context(&effective_scope, operations, "base.agent_api.write")?;
-        let mut tx = self.boundary.begin(client, context).await?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(bilibi_database::Error::from)?;
         let identity = self
-            .workplace_proof(tx.sql(), async {
-                authority.verify(tx.sql()).await.map_err(Error::from)
+            .workplace_proof(&tx, async {
+                authority.verify(&tx).await.map_err(Error::from)
             })
             .await?;
-        if scope_binding(&effective_scope) != scope_binding(&identity.scope) {
+        if scope_binding(scope) != scope_binding(&identity.scope) {
             return Err(bilibi_database::Error::Unauthorized.into());
-        }
-        let live_auto_save = identity
-            .scope
-            .agent()
-            .is_some_and(|agent| agent.permission().skips_review());
-        if (review == CommitReview::WithoutReview || save_without_review) && !live_auto_save {
-            let instance = Instance::resolve(&self.settings, tx.sql()).await?;
-            return Err(Error::ReviewRequired {
-                settings_url: crate::settings_url(&instance),
-            });
         }
         if scope.agent().map(|agent| agent.permission())
             != identity.scope.agent().map(|agent| agent.permission())
         {
             return Err(bilibi_database::Error::Conflict.into());
         }
-        if review == CommitReview::Standard && !save_without_review && live_auto_save {
-            return Err(bilibi_database::Error::Conflict.into());
-        }
         let binding = binding(&identity)?;
-        self.shape(tx.sql(), operations).await?;
+        self.shape(&tx, operations).await?;
         let work_scope = self
-            .workplace_proof(
-                tx.sql(),
-                self.plan_scope(tx.sql(), &effective_scope, operations),
-            )
+            .workplace_proof(&tx, self.plan_scope(&tx, scope, operations))
             .await?;
+        let live_auto_save = work_scope
+            .agent()
+            .is_some_and(|agent| agent.permission().skips_review());
+        let save_without_review = match review {
+            CommitReview::ReviewedCard => false,
+            CommitReview::WithoutReview | CommitReview::Standard => live_auto_save,
+        };
+        if review == CommitReview::WithoutReview && !live_auto_save {
+            let instance = Instance::resolve(&self.settings, &tx).await?;
+            return Err(Error::ReviewRequired {
+                settings_url: crate::settings_url(&instance),
+            });
+        }
+        let work_scope = if save_without_review {
+            work_scope.saving_without_review()
+        } else {
+            work_scope
+        };
+        let context = self.transaction_context(&work_scope, operations, "base.agent_api.write")?;
+        let mut tx = self.boundary.adopt(tx, context)?;
         let (results, valid) = self
             .previews(
                 PreviewTransaction::Mutation(&mut tx),
@@ -721,6 +722,17 @@ impl Plans {
                 authority.verify(tx.sql()).await.map_err(Error::from)
             })
             .await?;
+        let final_scope = if let Some(company) = work_scope.current_company() {
+            self.workplace_proof(tx.sql(), async {
+                self.authentication
+                    .reprove_work_company(tx.sql(), &final_identity.scope, company)
+                    .await
+                    .map_err(Error::from)
+            })
+            .await?
+        } else {
+            final_identity.scope.clone()
+        };
         let reducing_permission = operations.len() == 1
             && operations.iter().any(|op| {
                 self.registry
@@ -733,8 +745,7 @@ impl Plans {
             });
         if save_without_review
             && !reducing_permission
-            && !final_identity
-                .scope
+            && !final_scope
                 .agent()
                 .is_some_and(|agent| agent.permission().skips_review())
         {
@@ -744,22 +755,13 @@ impl Plans {
             });
         }
         if !reducing_permission
-            && scope.agent().map(|agent| agent.permission())
+            && (scope.agent().map(|agent| agent.permission())
                 != final_identity.scope.agent().map(|agent| agent.permission())
+                || work_scope.agent().map(|agent| agent.permission())
+                    != final_scope.agent().map(|agent| agent.permission()))
         {
             return Err(bilibi_database::Error::Conflict.into());
         }
-        let final_scope = if let Some(company) = work_scope.current_company() {
-            self.workplace_proof(tx.sql(), async {
-                self.authentication
-                    .reprove_work_company(tx.sql(), &final_identity.scope, company)
-                    .await
-                    .map_err(Error::from)
-            })
-            .await?
-        } else {
-            final_identity.scope.clone()
-        };
         if binding
             != self::binding(&PlanIdentity {
                 scope: final_scope,
@@ -772,7 +774,7 @@ impl Plans {
         tx.commit().await?;
         let mut answer = json!({"instance":instance.agent_json(),"results":committed,"meta":{"content_notice":CONTENT_NOTICE}});
         if save_without_review {
-            if let Some(permission) = effective_scope.agent().map(|agent| agent.permission()) {
+            if let Some(permission) = work_scope.agent().map(|agent| agent.permission()) {
                 answer["agent_permission"] = json!(permission.code());
                 answer["permission_label"] = json!(permission.label());
             }

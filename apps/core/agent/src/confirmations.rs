@@ -132,6 +132,7 @@ impl AgentAccess {
         &self,
         sql: &Transaction<'_>,
         scope: &Scope,
+        cap_scope: &Scope,
         connection: &Connection,
         requested: AgentPermission,
     ) -> std::result::Result<(CreatedConfirmation, Vec<String>), OAuthError> {
@@ -148,6 +149,10 @@ impl AgentAccess {
         }
         if requested <= connection.permission || requested == AgentPermission::Review {
             return Err(OAuthError::InvalidRequest);
+        }
+        let cap = crate::role_caps::effective_cap(sql, &self.settings, cap_scope).await?;
+        if requested > cap {
+            return Err(OAuthError::PermissionCapped(cap));
         }
         let cancelled = cancel_pending_kind_in(sql, connection.id, "permission", None).await?;
         let id = uuid::Uuid::new_v4().simple().to_string();
@@ -289,7 +294,7 @@ impl AgentAccess {
             let client = db.get().await?;
             let row = client
                 .query_opt(
-                    "SELECT c.kind,c.operation,c.status,c.expires_at<=now() AS expired,c.browser_session_hash=$5 AS same_session,c.requested_permission,c.expires_at,conn.permission_level,conn.revoked_at IS NULL AS live,conn.enabled_session_id,c.connection_tenant_id,c.connection_user_id FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id WHERE c.id=$1 AND ((c.tenant_id=$2 AND c.user_id=$3) OR (c.kind='permission' AND c.tenant_id=c.connection_tenant_id AND c.user_id=c.connection_user_id)) AND c.connection_id=$4",
+                    "SELECT c.kind,c.operation,c.status,c.expires_at<=now() AS expired,c.browser_session_hash=$5 AS same_session,c.requested_permission,c.expires_at,conn.permission_level,conn.revoked_at IS NULL AS live,conn.enabled_session_id,c.connection_tenant_id,c.connection_user_id,conn.acting_tenant_id,conn.acting_user_id,conn.acting_company_id FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id WHERE c.id=$1 AND ((c.tenant_id=$2 AND c.user_id=$3) OR (c.kind='permission' AND c.tenant_id=c.connection_tenant_id AND c.user_id=c.connection_user_id)) AND c.connection_id=$4",
                     &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session],
                 )
                 .await?
@@ -305,6 +310,16 @@ impl AgentAccess {
             let enabled_session: Option<String> = row.get(9);
             let conn_tenant: i64 = row.get(10);
             let conn_user: i64 = row.get(11);
+            let working_target = working::WorkingTarget {
+                connection_id: agent.connection(),
+                tenant: conn_tenant,
+                user: conn_user,
+                enabled_session: enabled_session.as_deref(),
+                acting: row
+                    .get::<_, Option<i64>>(12)
+                    .zip(row.get::<_, Option<i64>>(13)),
+                acting_company: row.get(14),
+            };
             if status == "pending" {
                 if expired {
                     let _ = client
@@ -334,6 +349,35 @@ impl AgentAccess {
                             )
                             .await;
                         status = "cancelled".to_owned();
+                    } else if kind == "permission" {
+                        let requested = row
+                            .get::<_, Option<String>>(5)
+                            .as_deref()
+                            .map(crate::permission_from_code)
+                            .transpose()?;
+                        let cap_ok = match self.working_scope_for(&**client, &working_target).await
+                        {
+                            Ok(cap_scope) => {
+                                let cap = crate::role_caps::effective_cap(
+                                    &**client,
+                                    &self.settings,
+                                    &cap_scope,
+                                )
+                                .await?;
+                                requested.is_some_and(|req| req <= cap)
+                            }
+                            Err(OAuthError::TenantUnavailable | OAuthError::InvalidGrant) => false,
+                            Err(error) => return Err(error),
+                        };
+                        if !cap_ok {
+                            let _ = client
+                                .execute(
+                                    "UPDATE core_agent_confirmations SET status='cancelled',ended_at=now() WHERE id=$1 AND status='pending'",
+                                    &[&id],
+                                )
+                                .await;
+                            status = "cancelled".to_owned();
+                        }
                     }
                 }
             }
@@ -345,8 +389,21 @@ impl AgentAccess {
                 "expires_at": utc_rfc3339(row.get(6)),
             });
             if status == "confirmed" {
+                let stored = crate::permission_from_code(&row.get::<_, String>(7))?;
+                let cap = match self.working_scope_for(&**client, &working_target).await {
+                    Ok(cap_scope) => {
+                        crate::role_caps::effective_cap(&**client, &self.settings, &cap_scope)
+                            .await?
+                    }
+                    Err(OAuthError::TenantUnavailable | OAuthError::InvalidGrant) => {
+                        AgentPermission::Review
+                    }
+                    Err(error) => return Err(error),
+                };
+                let effective = stored.min(cap);
                 body["step_up_window_opened"] = json!(true);
-                body["permission"] = json!(row.get::<_, String>(7));
+                body["permission"] = json!(effective.code());
+                body["permission_cap"] = json!(cap.code());
             } else if kind == "permission" {
                 body["requested_permission"] = json!(row.get::<_, Option<String>>(5));
             }
@@ -411,6 +468,10 @@ impl AgentAccess {
         let step_up_tenant: i64 = row.get(14);
         let step_up_user: i64 = row.get(15);
         let step_up_tenant_name: Option<String> = row.get(16);
+        let requested_permission = requested
+            .as_deref()
+            .map(crate::permission_from_code)
+            .transpose()?;
 
         if status == "pending" {
             if expired {
@@ -444,6 +505,47 @@ impl AgentAccess {
                         .await;
                     let _ = self.confirmations.send(id.to_owned());
                     status = "cancelled".to_owned();
+                } else if kind == "permission" {
+                    let cap_scope = match self.connection(&**client, connection_id, false).await {
+                        Ok(connection)
+                            if connection.live
+                                && connection
+                                    .acting
+                                    .unwrap_or((connection.tenant, connection.user))
+                                    == (step_up_tenant, step_up_user) =>
+                        {
+                            match self.working_for_connection(&**client, &connection).await {
+                                Ok(target) => Some(target),
+                                Err(OAuthError::TenantUnavailable | OAuthError::InvalidGrant) => {
+                                    None
+                                }
+                                Err(error) => return Err(error),
+                            }
+                        }
+                        Ok(_) | Err(OAuthError::InvalidGrant) => None,
+                        Err(error) => return Err(error),
+                    };
+                    let cap_ok = match (cap_scope.as_ref(), requested_permission) {
+                        (Some(cap_scope), Some(req)) => {
+                            req <= crate::role_caps::effective_cap(
+                                &**client,
+                                &self.settings,
+                                cap_scope,
+                            )
+                            .await?
+                        }
+                        _ => false,
+                    };
+                    if !cap_ok {
+                        let _ = client
+                            .execute(
+                                "UPDATE core_agent_confirmations SET status='cancelled',ended_at=now() WHERE id=$1 AND status='pending'",
+                                &[&id],
+                            )
+                            .await;
+                        let _ = self.confirmations.send(id.to_owned());
+                        status = "cancelled".to_owned();
+                    }
                 }
             }
         }
@@ -457,10 +559,7 @@ impl AgentAccess {
             step_up_tenant,
             step_up_user,
             step_up_tenant_name,
-            requested_permission: requested
-                .as_deref()
-                .map(crate::permission_from_code)
-                .transpose()?,
+            requested_permission,
             status,
             expires_at,
         })
@@ -533,17 +632,17 @@ impl AgentAccess {
         let conn_tenant: i64 = locator.get(1);
         let conn_user: i64 = locator.get(2);
 
-        let conn = tx
-            .sql()
-            .query_opt(
-                "SELECT enabled_session_id,permission_level,acting_tenant_id,acting_user_id FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL FOR UPDATE",
-                &[&connection_id, &conn_tenant, &conn_user],
-            )
-            .await?;
-        let Some(conn) = conn else {
-            tx.rollback().await?;
+        let connection = match self.connection(tx.sql(), connection_id, true).await {
+            Ok(conn) if conn.live && (conn.tenant, conn.user) == (conn_tenant, conn_user) => conn,
+            Ok(_) | Err(OAuthError::InvalidGrant) => {
+                tx.rollback().await?;
 
-            return self.load_confirmation(db, scope, id).await;
+                return self.load_confirmation(db, scope, id).await;
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                return Err(error);
+            }
         };
 
         let row = tx
@@ -575,8 +674,7 @@ impl AgentAccess {
             return self.load_confirmation(db, scope, id).await;
         }
 
-        let enabled_session: Option<String> = conn.get(0);
-        let live_session = match enabled_session.as_deref() {
+        let live_session = match connection.enabled_session.as_deref() {
             Some(session)
                 if crate::secrets::digest(session).as_slice() == stored_hash.as_slice()
                     && self
@@ -594,8 +692,7 @@ impl AgentAccess {
             return self.load_confirmation(db, scope, id).await;
         };
 
-        let working_tenant: i64 = conn.get::<_, Option<i64>>(2).unwrap_or(conn_tenant);
-        let working_user: i64 = conn.get::<_, Option<i64>>(3).unwrap_or(conn_user);
+        let (working_tenant, working_user) = connection.acting.unwrap_or((conn_tenant, conn_user));
         let working_admitted = (kind != "permission"
             || (working_tenant, working_user) == (step_up_tenant, step_up_user))
             && ((working_tenant, working_user) == (tenant, user)
@@ -664,6 +761,34 @@ impl AgentAccess {
         } else {
             scope.clone().presenting_step_up(code)
         };
+        if kind == "permission" {
+            let cap_scope = match self.working_for_connection(tx.sql(), &connection).await {
+                Ok(cap_scope) => Some(cap_scope),
+                Err(OAuthError::TenantUnavailable | OAuthError::InvalidGrant) => None,
+                Err(error) => {
+                    let _ = tx.rollback().await;
+                    return Err(error);
+                }
+            };
+            let cap_ok = match (cap_scope.as_ref(), requested) {
+                (Some(cap_scope), Some(req)) => {
+                    req <= crate::role_caps::effective_cap(tx.sql(), &self.settings, cap_scope)
+                        .await?
+                }
+                _ => false,
+            };
+            if !cap_ok {
+                tx.rollback().await?;
+                let _ = client
+                    .execute(
+                        "UPDATE core_agent_confirmations SET status='cancelled',ended_at=now() WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND status='pending'",
+                        &[&id, &tenant, &user],
+                    )
+                    .await;
+                let _ = self.confirmations.send(id.to_owned());
+                return self.load_confirmation(db, scope, id).await;
+            }
+        }
 
         let target = format!("agent_connection:{connection_id}");
         let step_up_result = if kind == "permission" {
@@ -685,7 +810,7 @@ impl AgentAccess {
             return Err(error.into());
         }
 
-        let old_permission: String = conn.get(1);
+        let old_permission = connection.permission.code().to_owned();
         let confirm_id = id.to_owned();
         let is_permission = kind == "permission";
         let requested_code = requested.map(AgentPermission::code).map(str::to_owned);

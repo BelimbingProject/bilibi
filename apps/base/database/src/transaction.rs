@@ -186,6 +186,16 @@ impl MutationBoundary {
         crate::page_write::check(&context.action)?;
         self.begin_view_state(client, context).await
     }
+    pub fn adopt<'a>(
+        &self,
+        tx: Transaction<'a>,
+        context: Context,
+    ) -> Result<MutationTransaction<'a>> {
+        crate::page_write::check(&context.action)?;
+        let capture = self.capture.get().cloned().ok_or(Error::Internal)?;
+        context.validate()?;
+        Ok(MutationTransaction::from_transaction(tx, context, capture))
+    }
     pub fn adopt_deployment<'a>(
         &self,
         tx: Transaction<'a>,
@@ -194,10 +204,7 @@ impl MutationBoundary {
         if context.actor.kind != "system" {
             return Err(Error::Forbidden);
         }
-        crate::page_write::check(&context.action)?;
-        let capture = self.capture.get().cloned().ok_or(Error::Internal)?;
-        context.validate()?;
-        Ok(MutationTransaction::from_transaction(tx, context, capture))
+        self.adopt(tx, context)
     }
     /// A person's own view state (list columns, layouts), not business data:
     /// a page may write it without an operation contract (`page_write`).

@@ -500,6 +500,8 @@ impl LiveState<Scope, Error> for AiStatus {
                                     (
                                         row.label,
                                         row.permission,
+                                        row.stored_permission,
+                                        row.permission_cap,
                                         row.working_available,
                                         row.enabled,
                                     )
@@ -507,7 +509,7 @@ impl LiveState<Scope, Error> for AiStatus {
                                 .ok_or(Error::NotFound)?;
                             self.pending_permission =
                                 Some(crate::save_without_asking_ui::PendingPermission::open(
-                                    id, app.0, app.1, app.2, app.3,
+                                    id, app.0, app.1, app.2, app.3, app.4, app.5,
                                 ));
                         }
                         "cancel_permission" => self.pending_permission = None,

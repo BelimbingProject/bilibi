@@ -25,7 +25,7 @@ An owning module explicitly delegates one exact, company-scoped editable definit
 An encrypted definition whose editor sets `reveal_duration_ms: NEVER_REVEALED` (0) is never shown back, not even through System Settings' stored-secret reveal; its holder re-enters it instead. Every other editor reveals for 1,000 to 60,000 ms, and boot refuses `NEVER_REVEALED` on an unencrypted definition. `base/ai` uses it for provider API keys.
 
 Resolve using `Settings::get` or `resolve_many` from `base/settings.store`. Reads accept `&dyn bilibi_tenancy::ReadClient`, including PostgreSQL clients and transactions and the operation handler's `&dyn OperationClient`. Pass the handed client so a plan sees its earlier writes and rollback keeps every change together.
-`Settings::get_tenant(client, tenant, key)` reads one non-secret tenant-scope value for unattended work that has no session, such as mail sent from a reset token; `get_global` does the same for a global value. Use `get` wherever a `Scope` exists.
+`Settings::get_tenant(client, tenant, key)` (accepting `&dyn bilibi_tenancy::ProofClient`) reads one non-secret tenant-scope value for unattended work that has no session, such as mail sent from a reset token; `get_global` does the same for a global value. Use `get` wherever a `Scope` exists.
 Resolution is user → selected company → tenant → global → declared default,
 filtering to the definition's allowed scopes. A stored JSON null is a real
 nullable override; missing runtime state resolves to null. `Resolved.source`

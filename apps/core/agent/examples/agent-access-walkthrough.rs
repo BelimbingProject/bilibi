@@ -378,6 +378,9 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     );
     db.get().await?.batch_execute(
         "INSERT INTO users(id,tenant_id,identity_id,name) VALUES(9001,2,1,'Ada Manager') ON CONFLICT DO NOTHING;
+         INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(2,9001,5) ON CONFLICT DO NOTHING;
+         UPDATE roles SET code='manager' WHERE tenant_id=1 AND id=1 AND code IS NULL;
+         INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'admin.agent.permission-cap.manage') ON CONFLICT DO NOTHING;
          INSERT INTO user_two_factor(identity_id,secret,confirmed_at) VALUES(1,'{}',now()) ON CONFLICT (identity_id) DO UPDATE SET confirmed_at=now();
          INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('step_up.policy',2,'tenant',2,'{\"core.user.sign_in\":\"on\"}',false) ON CONFLICT (key,tenant_id,scope_type,scope_id) DO UPDATE SET value=excluded.value;"
     ).await?;
@@ -395,9 +398,12 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let full_scope = grants.seal(db, &full_claims, "tenant-factor", None).await?;
     if full_scope.agent().map(|agent| agent.permission())
         != Some(bilibi_tenancy::AgentPermission::Full)
+        || full_scope.agent().map(|agent| agent.permission_cap())
+            != Some(bilibi_tenancy::AgentPermission::Full)
     {
         return Err(Error::Internal.into());
     }
+    // Without any active role, the effective cap fails closed to Ask before saving.
     db.get()
         .await?
         .execute(
@@ -406,10 +412,12 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     let without_role = grants
-        .seal(db, &full_claims, "role-independent", None)
+        .seal(db, &full_claims, "no-active-role", None)
         .await?;
     if without_role.agent().map(|agent| agent.permission())
-        != Some(bilibi_tenancy::AgentPermission::Full)
+        != Some(bilibi_tenancy::AgentPermission::Review)
+        || without_role.agent().map(|agent| agent.permission_cap())
+            != Some(bilibi_tenancy::AgentPermission::Review)
     {
         return Err(Error::Internal.into());
     }
@@ -417,7 +425,230 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(1,1,1) ON CONFLICT DO NOTHING",
         &[],
     ).await?;
-    println!("Connection permission does not depend on role grants: true");
+    // Verify per-role caps via core.agent.role_cap.list/.set (built-in + custom roles,
+    // multi-role highest cap, direct deny on manage capability, immediate lowering,
+    // direct-save refusal, permission.set refusal, and pending confirmation cancellation).
+    let listed_caps = registry
+        .read(db, &full_scope, bilibi_agent::LIST_ROLE_CAPS, &json!({}))
+        .await?;
+    if listed_caps["result"]["default_cap"] != "full"
+        || !listed_caps["result"]["roles"]
+            .as_array()
+            .is_some_and(|roles| {
+                roles
+                    .iter()
+                    .any(|r| r["code"] == "manager" && r["cap"] == "full")
+            })
+    {
+        return Err(Error::Internal.into());
+    }
+    // Lower manager cap to review via core.agent.role_cap.set (single-op commit).
+    plans
+        .commit(
+            db,
+            &full_scope,
+            &authority,
+            &[PlannedOperation {
+                key: bilibi_agent::SET_ROLE_CAP.into(),
+                input: json!({"role_code": "manager", "level": "review"}),
+            }],
+        )
+        .await?;
+    let capped_scope = grants.seal(db, &full_claims, "role-capped", None).await?;
+    if capped_scope.agent().map(|agent| agent.permission())
+        != Some(bilibi_tenancy::AgentPermission::Review)
+        || capped_scope.agent().map(|agent| agent.permission_cap())
+            != Some(bilibi_tenancy::AgentPermission::Review)
+    {
+        return Err(Error::Internal.into());
+    }
+    // Stored permission is still 'full', so direct saves must be refused immediately.
+    if !matches!(
+        plans
+            .commit_with_review(
+                db,
+                &capped_scope,
+                &authority,
+                &[PlannedOperation {
+                    key: "core.agent.connection.rename".into(),
+                    input: json!({"label": "Blocked direct save"}),
+                }],
+                CommitReview::WithoutReview,
+            )
+            .await,
+        Err(bilibi_agent_api::Error::ReviewRequired { .. })
+    ) {
+        return Err(Error::Internal.into());
+    }
+    // Raising above the cap via core.agent.permission.set is rejected in preview and commit.
+    if plans
+        .preview(
+            db,
+            &authority,
+            &[PlannedOperation {
+                key: "core.agent.permission.set".into(),
+                input: json!({"level": "skip_review"}),
+            }],
+        )
+        .await?["valid"]
+        != false
+    {
+        return Err(Error::Internal.into());
+    }
+    // Custom role cap + multi-role highest cap: add a custom role capped at skip_review.
+    let custom_role_id: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "INSERT INTO roles(tenant_id,name,code,is_system,grant_all,description) VALUES(1,'Ops Custom','ops_custom',false,false,'Walkthrough custom role') RETURNING id",
+            &[],
+        )
+        .await?
+        .get(0);
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(1,1,$1)",
+            &[&custom_role_id],
+        )
+        .await?;
+    // Missing cap entry on custom role defaults to Full, so max(review, full) == full.
+    let multi_default = grants.seal(db, &full_claims, "multi-default", None).await?;
+    if multi_default.agent().map(|agent| agent.permission_cap())
+        != Some(bilibi_tenancy::AgentPermission::Full)
+    {
+        return Err(Error::Internal.into());
+    }
+    // Cap custom role to skip_review -> max(review, skip_review) == skip_review.
+    plans
+        .commit(
+            db,
+            &multi_default,
+            &authority,
+            &[PlannedOperation {
+                key: bilibi_agent::SET_ROLE_CAP.into(),
+                input: json!({"role_code": "ops_custom", "level": "skip_review"}),
+            }],
+        )
+        .await?;
+    let multi_capped = grants.seal(db, &full_claims, "multi-capped", None).await?;
+    if multi_capped.agent().map(|agent| agent.permission_cap())
+        != Some(bilibi_tenancy::AgentPermission::SkipReview)
+        || multi_capped.agent().map(|agent| agent.permission())
+            != Some(bilibi_tenancy::AgentPermission::SkipReview)
+    {
+        return Err(Error::Internal.into());
+    }
+    // Direct deny on admin.agent.permission-cap.manage refuses listing and editing caps.
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,1,$1,false) ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=false",
+            &[&bilibi_agent::MANAGE_PERMISSION_CAPS],
+        )
+        .await?;
+    if !matches!(
+        registry
+            .read(db, &multi_capped, bilibi_agent::LIST_ROLE_CAPS, &json!({}))
+            .await,
+        Err(bilibi_agent_api::Error::Forbidden)
+    ) {
+        return Err(Error::Internal.into());
+    }
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id=1 AND capability=$1",
+            &[&bilibi_agent::MANAGE_PERMISSION_CAPS],
+        )
+        .await?;
+    // Pending permission confirmation is cancelled if the role cap drops below requested_permission.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_connections SET permission_level='review' WHERE id=$1",
+            &[&connection_id],
+        )
+        .await?;
+    let review_scope = grants.seal(db, &full_claims, "before-raise", None).await?;
+    let raise_result = plans
+        .commit(
+            db,
+            &review_scope,
+            &authority,
+            &[PlannedOperation {
+                key: "core.agent.permission.set".into(),
+                input: json!({"level": "skip_review"}),
+            }],
+        )
+        .await?;
+    let confirm_id = raise_result["results"][0]["result"]["result"]["confirm_id"]
+        .as_str()
+        .ok_or(Error::Internal)?
+        .to_owned();
+    plans
+        .commit(
+            db,
+            &review_scope,
+            &authority,
+            &[PlannedOperation {
+                key: bilibi_agent::SET_ROLE_CAP.into(),
+                input: json!({"role_code": "ops_custom", "level": "review"}),
+            }],
+        )
+        .await?;
+    let cancelled_status = registry
+        .read(
+            db,
+            &review_scope,
+            "core.agent.confirm.status",
+            &json!({"confirm_id": confirm_id, "wait_seconds": 0}),
+        )
+        .await?;
+    if cancelled_status["result"]["status"] != "cancelled" {
+        return Err(Error::Internal.into());
+    }
+    // Restore core_admin to full, remove temporary custom role, and restore connection permission.
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM principal_roles WHERE tenant_id=1 AND user_id=1 AND role_id=$1",
+            &[&custom_role_id],
+        )
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM roles WHERE tenant_id=1 AND id=$1",
+            &[&custom_role_id],
+        )
+        .await?;
+    plans
+        .commit(
+            db,
+            &review_scope,
+            &authority,
+            &[PlannedOperation {
+                key: bilibi_agent::SET_ROLE_CAP.into(),
+                input: json!({"role_code": "manager", "level": "full"}),
+            }],
+        )
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM base_settings WHERE tenant_id=1 AND key=$1",
+            &[&bilibi_agent::ROLE_PERMISSION_CAPS],
+        )
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_connections SET permission_level='full' WHERE id=$1",
+            &[&connection_id],
+        )
+        .await?;
+    println!("Role permission caps enforced across seal/plan/commit/confirmations: true");
     db.get().await?.execute(
         "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'base.agent-api.reference.update'),(1,1,'admin.user.two-factor-reset') ON CONFLICT DO NOTHING",
         &[],
@@ -994,7 +1225,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     println!(
         "Context changes must be committed alone and take effect on subsequent requests: true"
     );
-    db.get().await?.batch_execute("DELETE FROM base_settings WHERE key='step_up.policy' AND tenant_id=2; DELETE FROM user_two_factor WHERE identity_id=1; DELETE FROM users WHERE id=9001 AND tenant_id=2;").await?;
+    db.get().await?.batch_execute("DELETE FROM base_settings WHERE key='step_up.policy' AND tenant_id=2; DELETE FROM user_two_factor WHERE identity_id=1; DELETE FROM principal_roles WHERE tenant_id=2 AND user_id=9001; DELETE FROM users WHERE id=9001 AND tenant_id=2;").await?;
     println!(
         "wrong resource:   {}",
         outcome(

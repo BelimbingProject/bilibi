@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 pub const HELLO_MESSAGE_LIMIT: usize = 200;
 /// What `hello` answers at every agent door (`/mcp` tool, `GET
 /// /api/v1/hello`, the CLI): the caller's message, which Bilibi this is, and
-/// for an agent connection the live AI Connect permission.
+/// for an agent connection the live AI Connect permission and role cap.
 /// It reads no business data and needs no capability, so a working call
 /// proves the transport and the session; a later refusal of a business
 /// operation is then a permission answer. `None` when the message is longer
@@ -23,6 +23,8 @@ pub fn hello(instance: &Instance, scope: Option<&Scope>, message: Option<&str>) 
         if let Some(agent) = scope.and_then(Scope::agent) {
             body["permission"] = json!(agent.permission().code());
             body["permission_label"] = json!(agent.permission().label());
+            body["permission_cap"] = json!(agent.permission_cap().code());
+            body["permission_cap_label"] = json!(agent.permission_cap().label());
             body["settings_url"] = json!(crate::settings_url(instance));
         }
         body

@@ -21,6 +21,8 @@ mod working;
 use provider::prove_provider;
 mod registration;
 mod retention;
+mod role_caps;
+mod role_caps_ui;
 mod save_without_asking_ui;
 mod secrets;
 mod setup_prompt;
@@ -32,6 +34,7 @@ pub use oauth_client::{proof, AuthorizationRequest, AuthorizeParams, ClientRegis
 pub use plugin::{
     AgentPlugins, Archive, ExportError, Harness, PackageFile, PluginError, PLUGIN_SERVICE, USAGE,
 };
+pub use role_caps::{LIST_ROLE_CAPS, MANAGE_PERMISSION_CAPS, ROLE_PERMISSION_CAPS, SET_ROLE_CAP};
 /// `code_challenge` is the S256 form a public client sends for its verifier.
 pub use secrets::{digest_base64 as code_challenge, normalize_user_code};
 pub use throttle::Throttle;
@@ -144,6 +147,9 @@ pub enum OAuthError {
     /// its person; the connection remains in its working tenant.
     #[error("tenant_unavailable")]
     TenantUnavailable,
+    /// The requested AI Connect permission exceeds the account's live role cap.
+    #[error("permission_capped")]
+    PermissionCapped(bilibi_tenancy::AgentPermission),
     #[error(transparent)]
     Other(#[from] Error),
 }
@@ -158,7 +164,7 @@ impl From<bilibi_database::PoolError> for OAuthError {
     }
 }
 /// A refused identity proof is an invalid grant; storage failures stay visible.
-fn refused(error: Error) -> OAuthError {
+pub(crate) fn refused(error: Error) -> OAuthError {
     match error {
         Error::Unauthorized | Error::Forbidden | Error::NotFound | Error::Invalid => {
             OAuthError::InvalidGrant
@@ -223,7 +229,12 @@ pub struct ConnectionSummary {
     pub observed_clients: BTreeMap<String, String>,
     pub approved_client: String,
     pub enabled: bool,
+    /// Live effective permission (stored permission capped by active roles).
     pub permission: bilibi_tenancy::AgentPermission,
+    /// Stored permission chosen by the person for this connection.
+    pub stored_permission: bilibi_tenancy::AgentPermission,
+    /// Highest permission allowed by the account's live roles in the working tenant and company.
+    pub permission_cap: bilibi_tenancy::AgentPermission,
     pub working_available: bool,
     pub revoked_at: Option<SystemTime>,
     pub end_reason: Option<String>,
@@ -232,7 +243,7 @@ pub struct ConnectionSummary {
     /// by name; `None` while it works in the person's own tenant.
     pub working_in: Option<String>,
 }
-const CONNECTION_SUMMARY_SELECT: &str = "SELECT c.id,c.agent_id,COALESCE(c.display_label,c.agent_id),c.seen_agent_ids,c.revoked_at,c.end_reason,c.self_reported_agents,c.observed_clients,c.created_at,c.approved_client,c.enabled_session_id,t.name,c.permission_level,c.acting_tenant_id,c.acting_user_id FROM core_agent_connections c LEFT JOIN tenants t ON t.id=c.acting_tenant_id";
+const CONNECTION_SUMMARY_SELECT: &str = "SELECT c.id,c.agent_id,COALESCE(c.display_label,c.agent_id),c.seen_agent_ids,c.revoked_at,c.end_reason,c.self_reported_agents,c.observed_clients,c.created_at,c.approved_client,c.enabled_session_id,t.name,c.permission_level,c.acting_tenant_id,c.acting_user_id,c.acting_company_id FROM core_agent_connections c LEFT JOIN tenants t ON t.id=c.acting_tenant_id";
 
 pub(crate) struct ConnectionWriteOutcome {
     pub id: i64,
@@ -1247,7 +1258,8 @@ impl AgentAccess {
         }
         let scope = self.live(tx, &connection).await.map_err(unproven)?;
         let scope = self.working(tx, &connection, scope).await?;
-        let permission = connection.permission;
+        let cap = role_caps::effective_cap(tx, &self.settings, &scope).await?;
+        let permission = connection.permission.min(cap);
         Ok(scope
             .for_agent(
                 connection.id,
@@ -1255,7 +1267,8 @@ impl AgentAccess {
                 trace.to_owned(),
                 self_report.cloned(),
             )
-            .with_agent_permission(permission))
+            .with_agent_permission(permission)
+            .with_agent_permission_cap(cap))
     }
     /// `prove` in its own read transaction, for a request with no other work
     /// to share it with.
@@ -1418,37 +1431,28 @@ impl AgentAccess {
             None => false,
         };
         let permission_code: String = row.get(12);
-        let permission = permission_from_code(&permission_code)?;
-        let working_available = match row
-            .get::<_, Option<i64>>(13)
-            .zip(row.get::<_, Option<i64>>(14))
-        {
-            Some((tenant, user)) => {
-                let admitted = match session.as_deref() {
-                    Some(s) => self
-                        .sessions
-                        .authority_of(client, scope.tenant(), scope.user(), s)
-                        .await?
-                        .is_some_and(|a| a.admits_tenant(tenant)),
-                    None => false,
-                };
-                if admitted {
-                    match self.users.acting_scope(client, scope, tenant, user).await {
-                        Ok(_) => true,
-                        Err(
-                            Error::Unauthorized
-                            | Error::Forbidden
-                            | Error::NotFound
-                            | Error::Invalid,
-                        ) => false,
-                        Err(error) => return Err(error.into()),
-                    }
-                } else {
-                    false
-                }
-            }
-            None => true,
+        let stored_permission = permission_from_code(&permission_code)?;
+        let working_target = working::WorkingTarget {
+            connection_id: row.get(0),
+            tenant: scope.tenant(),
+            user: scope.user(),
+            enabled_session: session.as_deref(),
+            acting: row
+                .get::<_, Option<i64>>(13)
+                .zip(row.get::<_, Option<i64>>(14)),
+            acting_company: row.get(15),
         };
+        let working_scope = match self.working_scope_for(client, &working_target).await {
+            Ok(target) => Some(target),
+            Err(OAuthError::TenantUnavailable | OAuthError::InvalidGrant) => None,
+            Err(error) => return Err(error),
+        };
+        let working_available = working_scope.is_some();
+        let permission_cap = match working_scope.as_ref() {
+            Some(cap_scope) => role_caps::effective_cap(client, &self.settings, cap_scope).await?,
+            None => bilibi_tenancy::AgentPermission::Full,
+        };
+        let permission = stored_permission.min(permission_cap);
         Ok(ConnectionSummary {
             id: row.get(0),
             agent_id: row.get(1),
@@ -1462,6 +1466,8 @@ impl AgentAccess {
             approved_client: bilibi_session::client_name(Some(&row.get::<_, String>(9))),
             enabled,
             permission,
+            stored_permission,
+            permission_cap,
             working_available,
             working_in: row.get(11),
         })
@@ -1682,12 +1688,30 @@ impl AgentAccess {
             tx.rollback().await?;
             return Err(OAuthError::NotFound);
         }
+        let cap_scope = if requested > connection.permission {
+            Some(self.working_for_connection(tx.sql(), &connection).await?)
+        } else if requested > bilibi_tenancy::AgentPermission::Review {
+            match self.working_for_connection(tx.sql(), &connection).await {
+                Ok(target) => Some(target),
+                Err(OAuthError::TenantUnavailable | OAuthError::InvalidGrant) => None,
+                Err(error) => {
+                    let _ = tx.rollback().await;
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(cap_scope) = cap_scope.as_ref() {
+            let cap = role_caps::effective_cap(tx.sql(), &self.settings, cap_scope).await?;
+            if requested > cap {
+                tx.rollback().await?;
+                return Err(OAuthError::PermissionCapped(cap));
+            }
+        }
         if requested == connection.permission {
             tx.rollback().await?;
             return Ok(None);
-        }
-        if requested > connection.permission {
-            self.working(tx.sql(), &connection, scope.clone()).await?;
         }
         if requested < connection.permission {
             self.set_permission_in(&mut tx, &connection, requested)
@@ -1707,8 +1731,9 @@ impl AgentAccess {
             tx.rollback().await?;
             return Err(OAuthError::InvalidRequest);
         }
+        let cap_scope = cap_scope.as_ref().unwrap_or(scope);
         let (created, cancelled) = self
-            .create_permission_confirmation_in(tx.sql(), scope, &connection, requested)
+            .create_permission_confirmation_in(tx.sql(), scope, cap_scope, &connection, requested)
             .await?;
         tx.commit().await?;
         self.notify_confirmations(cancelled);
@@ -1900,21 +1925,9 @@ impl AgentAccess {
         if !connection.live {
             return Err(OAuthError::InvalidGrant);
         }
-        let mut scope = self
-            .authentication
-            .authenticate(client, connection.tenant, connection.user, String::new())
-            .await
-            .map_err(refused)?;
-        if let Some(company) = prove_provider(&self.users, client, &scope, connection.id)
-            .await
-            .map_err(refused)?
-        {
-            scope = self
-                .authentication
-                .reprove_work_company(client, &scope, company)
-                .await
-                .map_err(refused)?;
-        }
+        let scope = self
+            .connection_own_scope(client, connection.id, connection.tenant, connection.user)
+            .await?;
         if scope.actor().kind() != AccountKind::Staff
             || scope.actor().organisation().map(OrganisationId::get) != connection.organisation
             || scope.actor().person().map(PersonId::get) != connection.person
@@ -2078,55 +2091,67 @@ impl CredentialRevoker for AgentAccess {
 }
 
 // Tenancy reproofs use the same durable connection standing as the bearer
-// edge, including the actor's recorded party bindings.
-struct GrantVerifier(Arc<bilibi_user::UserService>);
+// edge, including the actor's recorded party bindings and live role cap.
+struct GrantVerifier {
+    users: Arc<bilibi_user::UserService>,
+    settings: Arc<Settings>,
+}
 impl bilibi_tenancy::AgentVerifier for GrantVerifier {
     fn verify<'a>(
         &'a self,
         client: &'a dyn ProofClient,
         scope: &'a Scope,
-    ) -> bilibi_tenancy::ProofFuture<'a, ()> {
+    ) -> bilibi_tenancy::ProofFuture<'a, bilibi_tenancy::AgentStanding> {
         Box::pin(async move {
             if scope.impersonator().is_some() || scope.actor().kind() != AccountKind::Staff {
                 return Err(Error::Unauthorized);
             }
             let agent = scope.agent().ok_or(Error::Unauthorized)?;
-            let permission_check = if let Some(permission) = agent.saved_permission() {
-                match permission {
-                    bilibi_tenancy::AgentPermission::SkipReview => {
-                        " AND permission_level IN ('skip_review','full')"
-                    }
-                    bilibi_tenancy::AgentPermission::Full => " AND permission_level='full'",
-                    bilibi_tenancy::AgentPermission::Review => " AND false",
-                }
-            } else {
-                ""
-            };
+            let cap = role_caps::effective_cap(client, &self.settings, scope).await?;
             // A connection working in another membership is proved there by
             // `AgentAccess::prove` on every request (Core User re-proves the
             // shared identity); its own membership's facets do not apply.
-            if client.query_opt(
-                &format!("SELECT 1 FROM core_agent_connections WHERE id=$1 AND {ACTING_TENANT}=$2 AND {ACTING_USER}=$3 AND revoked_at IS NULL{permission_check}"),
-                &[&agent.connection(), &scope.tenant(), &scope.user()],
-            ).await?.is_some() {
-                return Ok(());
-            }
-            let row = client.query_opt(
-                &format!("SELECT organisation_id,person_id FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL AND {ACTING_TENANT} IS NULL{permission_check}"),
-                &[&agent.connection(), &scope.tenant(), &scope.user()],
-            ).await?.ok_or(Error::Unauthorized)?;
-            if row.get::<_, Option<i64>>(0) != scope.actor().organisation().map(OrganisationId::get)
-                || row.get::<_, Option<i64>>(1) != scope.actor().person().map(PersonId::get)
-            {
-                return Err(Error::Unauthorized);
-            }
-            if prove_provider(&self.0, client, scope, agent.connection())
+            let stored_code: String = if let Some(row) = client
+                .query_opt(
+                    &format!("SELECT permission_level FROM core_agent_connections WHERE id=$1 AND {ACTING_TENANT}=$2 AND {ACTING_USER}=$3 AND revoked_at IS NULL"),
+                    &[&agent.connection(), &scope.tenant(), &scope.user()],
+                )
                 .await?
-                .is_some_and(|company| scope.current_company() != Some(company))
             {
-                return Err(Error::Unauthorized);
+                row.get(0)
+            } else {
+                let row = client
+                    .query_opt(
+                        &format!("SELECT organisation_id,person_id,permission_level FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL AND {ACTING_TENANT} IS NULL"),
+                        &[&agent.connection(), &scope.tenant(), &scope.user()],
+                    )
+                    .await?
+                    .ok_or(Error::Unauthorized)?;
+                if row.get::<_, Option<i64>>(0)
+                    != scope.actor().organisation().map(OrganisationId::get)
+                    || row.get::<_, Option<i64>>(1) != scope.actor().person().map(PersonId::get)
+                {
+                    return Err(Error::Unauthorized);
+                }
+                if prove_provider(&self.users, client, scope, agent.connection())
+                    .await?
+                    .is_some_and(|company| scope.current_company() != Some(company))
+                {
+                    return Err(Error::Unauthorized);
+                }
+                row.get(2)
+            };
+            let stored = permission_from_code(&stored_code).map_err(|_| Error::Unauthorized)?;
+            let effective = stored.min(cap);
+            if let Some(saved) = agent.saved_permission() {
+                if saved == bilibi_tenancy::AgentPermission::Review || saved > effective {
+                    return Err(Error::Unauthorized);
+                }
             }
-            Ok(())
+            Ok(bilibi_tenancy::AgentStanding {
+                permission: effective,
+                permission_cap: cap,
+            })
         })
     }
 }
@@ -2139,12 +2164,16 @@ inventory::submit! {
         services: &[bilibi_module_registry::Service { id: "core/agent.grants", factory: |services| {
             let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
             let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
-            authentication.bind_agents(Arc::new(GrantVerifier(users.clone())))?;
+            let settings = services.get::<Settings>("base/settings.store")?;
+            authentication.bind_agents(Arc::new(GrantVerifier {
+                users: users.clone(),
+                settings: settings.clone(),
+            }))?;
             let access = Arc::new(AgentAccess {
             users,
             reviews: services.get("base/agent_api.reviews")?,
             mutations: services.get("base/database.mutations")?,
-            settings: services.get("base/settings.store")?,
+            settings,
             authentication: services.get("base/tenancy.authentication")?,
             parties: services.get("base/tenancy.parties")?,
             integration: services.get(bilibi_integration::SERVICE)?,
@@ -2158,9 +2187,11 @@ inventory::submit! {
             background: services.get(bilibi_database::BACKGROUND)?,
             });
             services.get::<bilibi_session::Sessions>("base/session.sessions")?.register_credential_revoker("core.agent", access.clone())?;
+            let contracts = services.get::<bilibi_agent_api::page::PageContracts>(bilibi_agent_api::page::SERVICE)?;
             working::bind(access.clone())?;
             auto_save::bind(access.clone())?;
-            connections_ops::bind(access.clone(), services.get(bilibi_agent_api::page::SERVICE)?)?;
+            connections_ops::bind(access.clone(), contracts.clone())?;
+            role_caps::bind(access.clone(), contracts)?;
             Ok(access) } }, bilibi_module_registry::Service { id: "core/agent.pages", factory: |services| Ok(Arc::new(bilibi_ui::page::PageService(Arc::new(web::Pages {
             access: services.get("core/agent.grants")?,
             display: services.get("base/datetime.display")?,
