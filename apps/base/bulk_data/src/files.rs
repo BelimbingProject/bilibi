@@ -11,7 +11,7 @@
 //! (Artifacts' bounded batch, as Reports' prepared exports do), and an hourly
 //! scheduled sweep purges the rest in every tenant, so expired bytes go even
 //! from a company where nobody uploads or exports again.
-use crate::{BulkData, Pass, CREATE, EXPORTED, VIEW};
+use crate::{BulkData, Pass, CREATE, EXPORTED, EXPORT_VIEW, VIEW};
 use bilibi_artifacts::{Operation, Owner, Reference};
 use bilibi_authz::authorize_proof;
 use bilibi_database::Db;
@@ -132,10 +132,6 @@ impl Owner for RunFiles {
                         CREATE
                     },
                 ),
-                // An export's file is made by its job as the person, who
-                // reads the list: the Imports pages are its only capability
-                // here, and the type's own export capability is checked by
-                // the export before the file is made.
                 EXPORTED => (
                     "base_bulk_data_exports",
                     reference
@@ -143,7 +139,7 @@ impl Owner for RunFiles {
                         .strip_prefix("export:")
                         .ok_or(Error::NotFound)?
                         .parse::<i64>(),
-                    VIEW,
+                    EXPORT_VIEW,
                 ),
                 _ => return Err(Error::NotFound),
             };

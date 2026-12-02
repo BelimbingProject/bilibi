@@ -11,7 +11,7 @@ use crate::{
     mapping::{FieldMap, Mapping, Policy},
     record::Registered,
     store, structured, work_company, BulkData, Field, Format, Pass, Run, RunState, WriteError,
-    CREATE, FILE_DAYS, WORKER,
+    CREATE, FILE_DAYS, VIEW, WORKER,
 };
 use bilibi_agent_api::plans::PlanAuthority;
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
@@ -110,13 +110,6 @@ fn sanitize_name(raw: Option<&str>, format: Format, record_type: &str) -> String
     format!("{slug}.{ext}")
 }
 
-fn normal(text: &str) -> String {
-    text.chars()
-        .filter(char::is_ascii_alphanumeric)
-        .collect::<String>()
-        .to_ascii_lowercase()
-}
-
 /// Auto-maps CSV columns to offered fields when the caller supplies CSV without
 /// an explicit mapping.
 pub(crate) fn auto_mapping(
@@ -133,14 +126,7 @@ pub(crate) fn auto_mapping(
                 .is_none_or(|reference| reference.lookup.is_some())
         })
         .filter_map(|field| {
-            let column = header.iter().find(|col| *col == &field.name).or_else(|| {
-                let target = normal(&field.name);
-                let label = normal(&field.label);
-                header.iter().find(|col| {
-                    let norm = normal(col);
-                    norm == target || norm == label
-                })
-            })?;
+            let column = header.iter().find(|col| *col == &field.name)?;
             Some(FieldMap {
                 field: field.name.clone(),
                 column: Some(column.clone()),
@@ -163,6 +149,7 @@ impl BulkData {
         request: &LoadRequest,
     ) -> std::result::Result<(&Registered, PreparedBytes), WriteError> {
         bilibi_authz::authorize_key(client, scope, CREATE).await?;
+        bilibi_authz::authorize_key(client, scope, VIEW).await?;
         let registered = self.registered(&request.record_type)?;
         let import = registered.import()?;
         registered.authorize_import(client, scope).await?;
@@ -179,8 +166,13 @@ impl BulkData {
             restricted.iter().map(|f| f.name.as_str()).collect();
         let prepared = match &request.source {
             LoadSource::Tabular { columns, rows } => {
-                let parsed = structured::from_tabular(columns, rows, max_rows as usize)
-                    .map_err(|why| crate::refused("rows", &why))?;
+                let parsed = structured::from_tabular(
+                    columns,
+                    rows,
+                    max_rows as usize,
+                    &registered.input_schema,
+                )
+                .map_err(|why| crate::refused("rows", &why))?;
                 if parsed.bytes.len() as u64 > max_bytes {
                     return Err(crate::refused(
                         "rows",
@@ -199,14 +191,6 @@ impl BulkData {
                         "columns",
                         &format!("column '{col}' is restricted for you, so you cannot import it"),
                     ));
-                }
-                if let Some(key) = &request.source_key {
-                    if !parsed.header.iter().any(|col| col == key) {
-                        return Err(crate::refused(
-                            "source_key",
-                            "names a column the payload does not have",
-                        ));
-                    }
                 }
                 PreparedBytes {
                     format: Format::Jsonl,
@@ -325,6 +309,11 @@ impl BulkData {
                 }
             }
         };
+        if prepared.format == Format::Jsonl {
+            prepared
+                .mapping
+                .check_structured(&prepared.header, import.duplicates.is_some())?;
+        }
         Ok((registered, prepared))
     }
 
@@ -364,6 +353,33 @@ impl BulkData {
         }))
     }
 
+    async fn upload_authority(
+        tx: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        authority: Option<(&dyn PlanAuthority, bool)>,
+    ) -> Result<Scope> {
+        let Some((authority, direct_write)) = authority else {
+            return Ok(scope.clone());
+        };
+        let verified = authority.verify(tx).await?.scope;
+        let connection = |scope: &Scope| scope.agent().map(|agent| agent.connection());
+        if verified.tenant() != scope.tenant()
+            || verified.user() != scope.user()
+            || verified.current_company() != scope.current_company()
+            || connection(&verified) != connection(scope)
+        {
+            return Err(Error::Unauthorized);
+        }
+        if direct_write
+            && !verified
+                .agent()
+                .is_some_and(|agent| agent.permission().skips_review())
+        {
+            return Err(Error::Forbidden);
+        }
+        Ok(verified)
+    }
+
     async fn stage_source(
         &self,
         db: &mut Db,
@@ -371,6 +387,7 @@ impl BulkData {
         registered: &Registered,
         company: OrganisationId,
         source: SourceFile<'_>,
+        authority: Option<(&dyn PlanAuthority, bool)>,
     ) -> Result<std::result::Result<(i64, String), String>> {
         let (tenant, user, kind) = (scope.tenant(), scope.user(), registered.key);
         let name = source.file_name.to_owned();
@@ -384,6 +401,8 @@ impl BulkData {
                 scope.mutation_context("base.bulk_data.import.upload"),
             )
             .await?;
+        let live_scope = Self::upload_authority(tx.sql(), scope, authority).await?;
+        let scope = &live_scope;
         bilibi_authz::authorize_key(tx.sql(), scope, CREATE).await?;
         registered.authorize_import(tx.sql(), scope).await?;
         self.guard_import_copy(tx.sql(), scope, registered).await?;
@@ -460,6 +479,7 @@ impl BulkData {
                     row_count: prepared.row_count,
                     bytes: &prepared.bytes,
                 },
+                None,
             )
             .await?
             .map_err(|message| crate::refused("rows", &message))?;
@@ -504,6 +524,9 @@ impl BulkData {
         pass: Option<Pass>,
     ) -> Result<Run> {
         bilibi_authz::authorize_key(tx.sql(), scope, CREATE).await?;
+        if pass.is_some() {
+            bilibi_authz::authorize_key(tx.sql(), scope, VIEW).await?;
+        }
         registered.authorize_import(tx.sql(), scope).await?;
         self.guard_import_copy(tx.sql(), scope, registered).await?;
         let StagedLoad {
@@ -588,6 +611,9 @@ impl BulkData {
         let object = db.get_mut().await?;
         let client: &mut tokio_postgres::Client = object;
         bilibi_authz::authorize_key(&*client, scope, CREATE).await?;
+        if start_immediately {
+            bilibi_authz::authorize_key(&*client, scope, VIEW).await?;
+        }
         registered.authorize_import(&*client, scope).await?;
         let company = match work_company(scope, "import") {
             Ok(company) => company,
@@ -669,18 +695,32 @@ impl BulkData {
                         "Field '{col}' is restricted for you, so you cannot import it."
                     )));
                 }
+                let mapping = Mapping {
+                    fields: Vec::new(),
+                    source_key,
+                    duplicates,
+                };
+                if let Err(error) =
+                    mapping.check_structured(&parsed.header, import.duplicates.is_some())
+                {
+                    return Ok(Err(match error {
+                        WriteError::Invalid(fields) => {
+                            fields.into_values().flatten().next().unwrap_or_default()
+                        }
+                        _ => return Err(Error::Internal),
+                    }));
+                }
                 (
                     parsed.header,
                     parsed.rows.len() as i32,
                     parsed.bytes,
-                    Some(Mapping {
-                        fields: Vec::new(),
-                        source_key,
-                        duplicates,
-                    }),
+                    Some(mapping),
                 )
             }
         };
+        let pass = start_immediately.then_some(if dry_run { Pass::Preview } else { Pass::Run });
+        let direct_write = pass == Some(Pass::Run);
+        let authority = authority.map(|authority| (authority, direct_write));
         let file_name = sanitize_name(Some(file_name), format, registered.key);
         let staged = self
             .stage_source(
@@ -695,14 +735,14 @@ impl BulkData {
                     row_count,
                     bytes: &stored_bytes,
                 },
+                authority,
             )
             .await?;
         let (run_id, artifact) = match staged {
             Ok(staged) => staged,
             Err(message) => return Ok(Err(message)),
         };
-        let pass = start_immediately.then_some(if dry_run { Pass::Preview } else { Pass::Run });
-        let audit_scope = if matches!(pass, Some(Pass::Run)) {
+        let audit_scope = if direct_write {
             scope.clone().saving_without_review()
         } else {
             scope.clone()
@@ -714,27 +754,7 @@ impl BulkData {
                 audit_scope.mutation_context("base.bulk_data.import.upload"),
             )
             .await?;
-        let live_scope = if let Some(authority) = authority {
-            let verified = authority.verify(tx.sql()).await?.scope;
-            let connection = |scope: &Scope| scope.agent().map(|agent| agent.connection());
-            if verified.tenant() != scope.tenant()
-                || verified.user() != scope.user()
-                || verified.current_company() != scope.current_company()
-                || connection(&verified) != connection(scope)
-            {
-                return Err(Error::Unauthorized);
-            }
-            if matches!(pass, Some(Pass::Run))
-                && !verified
-                    .agent()
-                    .is_some_and(|agent| agent.permission().skips_review())
-            {
-                return Err(Error::Forbidden);
-            }
-            verified
-        } else {
-            scope.clone()
-        };
+        let live_scope = Self::upload_authority(tx.sql(), scope, authority).await?;
         let run = self
             .publish_source(
                 &mut tx,

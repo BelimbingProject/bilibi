@@ -1065,6 +1065,10 @@ fn import_undo_output() -> Value {
     json!({"type":"object","description":"The removed company id and removed=true."})
 }
 
+inventory::submit! { Contribution::new(bilibi_bulk_data::CUSTOM_IMPORTS, "core.company.create", Provenance { module: "core/company", source: file!(), line: line!() }, &bilibi_bulk_data::CustomImport {
+    record_type: "company", create_field: "custom", update_field: "custom",
+}) }
+
 inventory::submit! { Contribution::new(bilibi_bulk_data::IMPORT_UNDO, "core.company.create", Provenance { module: "core/company", source: file!(), line: line!() }, &bilibi_bulk_data::ImportUndo {
     delete: "core.company.import.undo", delete_id: "company_id", delete_version: "version", created_version: "/record/version",
 }) }

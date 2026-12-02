@@ -89,6 +89,80 @@ impl Person<'_> {
     }
 }
 
+async fn at_product_checkpoint(
+    admin: &Person<'_>,
+    db: &mut Db,
+    sql: &tokio_postgres::Client,
+    run_id: i64,
+    lock: i64,
+    operation: &str,
+    written: i64,
+) -> Result<Run, Failure> {
+    for _ in 0..200 {
+        let blocked: bool = sql.query_one(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)) AND wait_event='advisory')",
+            &[],
+        ).await?.get(0);
+        if blocked {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let run = admin.run(db, run_id).await;
+    if run.state != RunState::Running || run.run.create != written {
+        return Err(format!("run {run_id} did not reach its {written}-record checkpoint").into());
+    }
+    let control = async {
+        admin
+            .write(
+                db,
+                operation,
+                json!({"run_id": run_id, "version": run.version}),
+            )
+            .await
+            .map_err(Failure::from)
+    };
+    let release = async {
+        for _ in 0..200 {
+            let waiting: bool = sql
+                .query_one(
+                    "SELECT EXISTS (
+                    SELECT FROM pg_stat_activity AS worker, pg_stat_activity AS control
+                    WHERE pg_backend_pid() = ANY(pg_blocking_pids(worker.pid))
+                      AND worker.wait_event='advisory'
+                      AND worker.pid = ANY(pg_blocking_pids(control.pid))
+                      AND control.query LIKE '%base_bulk_data_runs%FOR UPDATE%')",
+                    &[],
+                )
+                .await?
+                .get(0);
+            if waiting {
+                sql.execute("SELECT pg_advisory_unlock($1)", &[&lock])
+                    .await?;
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        Err::<(), Failure>("import control did not reach the held row".into())
+    };
+    tokio::try_join!(control, release)?;
+    for _ in 0..200 {
+        if bilibi_queue::states(
+            sql,
+            admin.scope.tenant(),
+            &[run.job_id.ok_or("missing import job")?],
+        )
+        .await?
+        .into_iter()
+        .any(|job| job.state.terminal())
+        {
+            return Ok(admin.run(db, run_id).await);
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    Err("the original import job did not end at the checkpoint".into())
+}
+
 fn start(
     pool: &bilibi_database_pool::Pool,
     app: &bilibi_web::App,
@@ -267,6 +341,22 @@ async fn main() -> Result<(), Failure> {
     }
 
     println!("\n== 4. Pause -> Continue -> Complete (zero duplicates)");
+    sql.batch_execute(
+        "CREATE FUNCTION walkthrough_product_checkpoint() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF NEW.code = 'PAUSE-004' THEN
+                 PERFORM pg_advisory_xact_lock(107204::bigint);
+             ELSIF NEW.code = 'UP-3' THEN
+                 PERFORM pg_advisory_xact_lock(107205::bigint);
+             END IF;
+             RETURN NEW;
+         END; $$;
+         CREATE TRIGGER walkthrough_product_checkpoint BEFORE INSERT ON core_products
+         FOR EACH ROW EXECUTE FUNCTION walkthrough_product_checkpoint()",
+    )
+    .await?;
+    sql.execute("SELECT pg_advisory_lock(107204::bigint)", &[])
+        .await?;
     let batch_rows: Vec<Value> = (1..=60)
         .map(|n| {
             json!([
@@ -290,47 +380,26 @@ async fn main() -> Result<(), Failure> {
         )
         .await?;
     let pause_id = pause_load["id"].as_i64().ok_or("pause id")?;
-    // Wait until at least one row is written (or settle if very fast), then pause if still running.
-    let mut paused_midway = false;
-    for _ in 0..200 {
-        let cur = admin.run(db, pause_id).await;
-        if cur.state == RunState::Completed {
-            break;
-        }
-        if cur.progress() > 0
-            && cur.state == RunState::Running
-            && admin
-                .write(
-                    db,
-                    "base.bulk_data.import.pause",
-                    json!({"run_id": pause_id, "version": cur.version}),
-                )
-                .await
-                .is_ok()
-        {
-            paused_midway = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
+    let paused = at_product_checkpoint(
+        &admin,
+        db,
+        &sql,
+        pause_id,
+        107204,
+        "base.bulk_data.import.pause",
+        3,
+    )
+    .await?;
+    if paused.state != RunState::Paused || paused.progress() != 4 || paused.run.create != 4 {
+        return Err("pause did not leave exactly four products at the checkpoint".into());
     }
-    if paused_midway {
-        let paused = admin.settle(db, pause_id).await;
-        println!(
-            "  paused run {pause_id} at {}/{} (state={})",
-            paused.progress(),
-            paused.row_count,
-            paused.state.as_str()
-        );
-        if paused.state == RunState::Paused {
-            admin
-                .write(
-                    db,
-                    "base.bulk_data.import.resume",
-                    json!({"run_id": pause_id, "version": paused.version}),
-                )
-                .await?;
-        }
-    }
+    admin
+        .write(
+            db,
+            "base.bulk_data.import.resume",
+            json!({"run_id": pause_id, "version": paused.version}),
+        )
+        .await?;
     let resumed = admin.settle(db, pause_id).await;
     let db_count: i64 = sql
         .query_one(
@@ -340,7 +409,7 @@ async fn main() -> Result<(), Failure> {
         .await?
         .get(0);
     println!(
-        "  completed run {pause_id} (paused_midway={paused_midway}): state={} create={} db_count={db_count}",
+        "  completed run {pause_id} after pausing: state={} create={} db_count={db_count}",
         resumed.state.as_str(),
         resumed.run.create
     );
@@ -349,6 +418,8 @@ async fn main() -> Result<(), Failure> {
     }
 
     println!("\n== 5. Cancel -> Undo on core.product.create (edited product preserved)");
+    sql.execute("SELECT pg_advisory_lock(107205::bigint)", &[])
+        .await?;
     let undo_prod_load = admin
         .write(
             db,
@@ -360,20 +431,34 @@ async fn main() -> Result<(), Failure> {
                 "rows": [
                     ["UP-1", "Undo Prod 1", "goods", "pcs"],
                     ["UP-2", "Undo Prod 2", "goods", "pcs"],
-                    ["UP-3", "Undo Prod 3", "service", "hr"]
+                    ["UP-3", "Undo Prod 3", "service", "hr"],
+                    ["UP-4", "Undo Prod 4", "goods", "pcs"]
                 ]
             }),
         )
         .await?;
     let up_id = undo_prod_load["id"].as_i64().ok_or("up_id")?;
-    let up_done = admin.settle(db, up_id).await;
-    // Mark as cancelled to verify Undo works on Cancelled runs with created rows as well.
-    sql.execute(
-        "UPDATE base_bulk_data_runs SET state='cancelled' WHERE tenant_id=1 AND id=$1",
-        &[&up_id],
+    let up_cancelled = at_product_checkpoint(
+        &admin,
+        db,
+        &sql,
+        up_id,
+        107205,
+        "base.bulk_data.import.cancel",
+        2,
     )
     .await?;
-    let up_cancelled = admin.run(db, up_id).await;
+    if up_cancelled.state != RunState::Cancelled
+        || up_cancelled.progress() != 3
+        || up_cancelled.run.create != 3
+    {
+        return Err("cancel did not stop the import after exactly three products".into());
+    }
+    sql.batch_execute(
+        "DROP TRIGGER walkthrough_product_checkpoint ON core_products;
+         DROP FUNCTION walkthrough_product_checkpoint()",
+    )
+    .await?;
     // Edit UP-2 so its version bumps to 2 and Undo must leave it alone.
     let edited_prod = sql
         .query_one(
@@ -414,7 +499,7 @@ async fn main() -> Result<(), Failure> {
         up_undone.state.as_str(),
         up_undone.undo.removed,
         up_undone.undo.edited,
-        up_done.run.create
+        up_cancelled.run.create
     );
     if up_undone.state != RunState::Undone
         || up_undone.undo.removed != 2
@@ -429,8 +514,20 @@ async fn main() -> Result<(), Failure> {
         json!({"name": "Alpha Universal Co", "code": "UNIVCO1", "status": "active"}).to_string(),
         json!({"name": "Beta Universal Co", "code": "UNIVCO2", "status": "active"}).to_string(),
         json!({"name": "Gamma Universal Co", "code": "UNIVCO3", "status": "pending"}).to_string(),
+        json!({"name": "Null Status Co", "code": "UNIVCO4", "status": null}).to_string(),
     ]
     .join("\n");
+    if admin
+        .write(
+            db,
+            "base.bulk_data.import.load",
+            json!({"record_type": "core.company.create", "jsonl": co_jsonl, "source_key": "missing"}),
+        )
+        .await
+        .is_ok()
+    {
+        return Err("JSONL load accepted a source key absent from the payload".into());
+    }
     let co_load = admin
         .write(
             db,
@@ -450,8 +547,10 @@ async fn main() -> Result<(), Failure> {
         co_done.run.create,
         co_done.run.error
     );
-    if co_done.state != RunState::Completed || co_done.run.create != 3 || co_done.run.error != 0 {
-        return Err("company JSONL load did not create 3 companies".into());
+    if co_done.state != RunState::Completed || co_done.run.create != 3 || co_done.run.error != 1 {
+        return Err(
+            "company JSONL load did not create three companies and reject the null status".into(),
+        );
     }
     let edited_co = sql
         .query_one(

@@ -324,11 +324,15 @@ impl Work<'_> {
                 .get("properties")
                 .and_then(Value::as_object)
                 .is_some_and(|props| props.contains_key(key_col));
-            if !in_schema {
+            if !in_schema
+                && !key_col.starts_with("cf_")
+                && !self
+                    .registered
+                    .field_restricted(key_col, None, &self.restricted)
+            {
                 input.remove(key_col);
             }
         }
-        structured::clean_tabular_nulls(&mut input, &self.registered.input_schema);
         let mut problems = Vec::new();
         let mut visible = Map::new();
         for (key, value) in &input {
@@ -548,7 +552,11 @@ impl Work<'_> {
     fn source_key(&self, cells: &[String]) -> Option<String> {
         let column = self.mapping.source_key.as_deref()?;
         let key: String = self.cell(cells, column).trim().chars().take(255).collect();
-        (!key.is_empty()).then_some(key)
+        (!key.is_empty()
+            && !self
+                .registered
+                .source_key_restricted(&self.mapping, &key, &self.restricted))
+        .then_some(key)
     }
 
     fn json_source_key(&self, row: &Map<String, Value>) -> Option<String> {
@@ -715,11 +723,8 @@ impl BulkData {
         };
         let client = db.get().await?;
         registered.authorize_import(&**client, &scope).await?;
-        let (offered, restricted_fields) = self.offered(&**client, &scope, registered).await?;
-        let restricted = match registered.table {
-            Some(table) => bilibi_authz::restrictions_for(&**client, &scope, table).await?,
-            None => restricted_fields.into_iter().map(|f| f.name).collect(),
-        };
+        let (offered, _) = self.offered(&**client, &scope, registered).await?;
+        let restricted = registered.restrictions_for(&**client, &scope).await?;
         let mut reservations = ReservedValues::new();
         if pass == Pass::Preview && run.next_row > 0 {
             for row in client.query(

@@ -88,10 +88,7 @@ impl BulkData {
         if restricted_fields.iter().any(|field| field.required) {
             return Err(Error::Forbidden);
         }
-        let mut restricted = match registered.table {
-            Some(table) => bilibi_authz::restrictions_for(client, scope, table).await?,
-            None => HashSet::new(),
-        };
+        let mut restricted = registered.restrictions_for(client, scope).await?;
         restricted.extend(registered.withheld_fields.iter().cloned());
         let mut input_schema = registered.input_schema.clone();
         redact_schema(&mut input_schema, &restricted);

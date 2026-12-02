@@ -93,6 +93,36 @@ impl Mapping {
             .all(|column| header.iter().any(|name| name == column))
     }
 
+    pub(crate) fn check_structured(
+        &self,
+        header: &[String],
+        duplicates_supported: bool,
+    ) -> std::result::Result<(), crate::WriteError> {
+        if !self.fields.is_empty() {
+            return Err(crate::refused(
+                "mapping",
+                "structured rows use field names directly",
+            ));
+        }
+        if self
+            .source_key
+            .as_ref()
+            .is_some_and(|key| !header.contains(key))
+        {
+            return Err(crate::refused(
+                "source_key",
+                "names a field the payload does not have",
+            ));
+        }
+        if self.duplicates == Policy::Update && !duplicates_supported {
+            return Err(crate::refused(
+                "duplicates",
+                "this record type cannot match existing records",
+            ));
+        }
+        Ok(())
+    }
+
     /// Refusals keyed by `fields.<field>`, `source_key` or `duplicates`.
     /// `offered` is what the person may fill; `header` is the file's, when
     /// the mapping is for a run. Parent runs are checked by the caller.

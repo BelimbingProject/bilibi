@@ -487,6 +487,12 @@ fn load_request(input: &Value) -> bilibi_agent_api::Result<LoadRequest> {
             "provide exactly one payload: columns+rows (Tabular JSON), jsonl, or csv",
         ));
     }
+    if !has_csv && input.get("mapping").is_some() {
+        return Err(bilibi_agent_api::invalid(
+            "mapping",
+            "is only supported for CSV",
+        ));
+    }
     let source = if has_tabular {
         let Some(columns_val) = input.get("columns").and_then(Value::as_array) else {
             return Err(bilibi_agent_api::invalid(

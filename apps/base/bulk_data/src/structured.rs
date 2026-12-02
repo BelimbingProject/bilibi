@@ -47,18 +47,11 @@ pub(crate) struct Parsed {
 }
 
 /// Converts Tabular JSON (`columns` + `rows`) into canonical JSONL bytes.
-/// Each cell is placed under its column name; an `undefined` cell is not
-/// representable in JSON, and a JSON `null` is kept only when explicitly
-/// passed so optional fields stay omitted when a row wants defaults (Wait:
-/// callers omit optional columns or pass `null` only for nullable fields;
-/// non-nullable `null` is dropped when `omit_nulls` is true? No: keep exact
-/// values, except when a column is absent from `columns`, OR let callers pass
-/// explicit `null` for nullable fields and skip `null` only for non-nullable
-/// optional fields — handled during row planning against the schema!).
 pub(crate) fn from_tabular(
     columns: &[String],
     rows: &[Vec<Value>],
     max_rows: usize,
+    input_schema: &Value,
 ) -> Result<Parsed, String> {
     if columns.is_empty() {
         return Err("Give at least one column name.".into());
@@ -99,6 +92,7 @@ pub(crate) fn from_tabular(
         for (column, value) in columns.iter().zip(cells.iter()) {
             object.insert(column.trim().to_owned(), value.clone());
         }
+        clean_tabular_nulls(&mut object, input_schema);
         serde_json::to_writer(&mut bytes, &object)
             .map_err(|_| "Could not encode row as JSON.".to_owned())?;
         bytes.push(b'\n');
@@ -187,7 +181,7 @@ pub(crate) fn write_failed_jsonl<'a>(
 /// Drops explicit `null` entries on top-level properties whose schema is not
 /// `nullable: true`, so tabular rows can pass `null` for omitted optional
 /// columns without tripping strict schema validation.
-pub(crate) fn clean_tabular_nulls(object: &mut Map<String, Value>, input_schema: &Value) {
+fn clean_tabular_nulls(object: &mut Map<String, Value>, input_schema: &Value) {
     let Some(properties) = input_schema.get("properties").and_then(Value::as_object) else {
         return;
     };
@@ -195,10 +189,12 @@ pub(crate) fn clean_tabular_nulls(object: &mut Map<String, Value>, input_schema:
         if !value.is_null() {
             return true;
         }
-        properties
+        input_schema["required"].as_array().is_some_and(|required| {
+            required
+                .iter()
+                .any(|name| name.as_str() == Some(key.as_str()))
+        }) || properties
             .get(key)
-            .and_then(|schema| schema.get("nullable"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
+            .is_none_or(|schema| schema["nullable"] == true)
     });
 }

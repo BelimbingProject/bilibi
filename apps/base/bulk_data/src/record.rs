@@ -219,6 +219,7 @@ pub(crate) struct Registered {
     pub enrichment: Vec<&'static str>,
     pub withheld_fields: std::collections::BTreeSet<String>,
     pub nested_fields: BTreeMap<String, std::collections::BTreeSet<String>>,
+    pub field_tables: BTreeMap<&'static str, &'static str>,
     pub results: Option<&'static crate::ImportResults>,
     pub undo: Option<&'static crate::ImportUndo>,
     /// The update contract's field properties.
@@ -232,6 +233,32 @@ pub(crate) struct Registered {
 }
 
 impl Registered {
+    pub async fn restrictions_for(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+        scope: &bilibi_tenancy::Scope,
+    ) -> bilibi_database::Result<std::collections::HashSet<String>> {
+        self.restrictions(&bilibi_authz::fields::restricted(client, scope).await?)
+    }
+
+    pub fn restrictions(
+        &self,
+        restricted: &BTreeMap<String, std::collections::HashSet<String>>,
+    ) -> bilibi_database::Result<std::collections::HashSet<String>> {
+        let mut fields = match self.table {
+            Some(table) => bilibi_authz::fields::for_table(table, restricted)?,
+            None => Default::default(),
+        };
+        for (&field, &table) in &self.field_tables {
+            if bilibi_authz::fields::for_table(table, restricted)?.contains(field) {
+                fields.insert(field.to_owned());
+            } else {
+                fields.remove(field);
+            }
+        }
+        Ok(fields)
+    }
+
     pub fn field_restricted(
         &self,
         field: &str,
@@ -246,6 +273,21 @@ impl Registered {
                     crate::mapping::fixed_contains_restricted(fixed, blocked)
                 })
             })
+    }
+
+    pub fn source_key_restricted(
+        &self,
+        mapping: &crate::Mapping,
+        value: &str,
+        restrictions: &std::collections::HashSet<String>,
+    ) -> bool {
+        mapping.source_key.as_deref().is_some_and(|column| {
+            self.field_restricted(column, Some(value), restrictions)
+                || mapping.fields.iter().any(|entry| {
+                    entry.column.as_deref() == Some(column)
+                        && self.field_restricted(&entry.field, Some(value), restrictions)
+                })
+        })
     }
 
     pub fn value_restricted(
@@ -739,6 +781,7 @@ pub(crate) fn register(
                 enrichment: Vec::new(),
                 withheld_fields: Default::default(),
                 nested_fields: BTreeMap::new(),
+                field_tables: BTreeMap::new(),
                 results: None,
                 undo: None,
                 update_fields,
@@ -748,8 +791,8 @@ pub(crate) fn register(
             },
         );
     }
-    super::custom::register(catalog, jobs, &mut types)?;
     super::discovery::register(jobs, records, grid, &vocabulary, &mut types);
+    super::custom::register(catalog, jobs, &mut types)?;
     for entry in catalog.entries::<crate::ImportResults>(crate::IMPORT_RESULTS)? {
         let registered = types
             .get_mut(entry.id)

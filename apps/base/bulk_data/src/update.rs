@@ -273,8 +273,26 @@ async fn mark_stopped(
         .filter(|status| status.state.terminal())
         .map(|status| status.id)
         .collect();
-    for run in runs.iter_mut() {
-        run.stopped = run.state.working() && run.job_id.is_some_and(|job| ended.contains(&job));
+    let candidates: Vec<i64> = runs
+        .iter()
+        .filter(|run| run.state.working() && run.job_id.is_some_and(|job| ended.contains(&job)))
+        .map(|run| run.id)
+        .collect();
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    for row in client
+        .query(
+            "SELECT id,job_id FROM base_bulk_data_updates WHERE tenant_id=$1 AND id=ANY($2) AND state IN ('resolving','running')",
+            &[&tenant, &candidates],
+        )
+        .await?
+    {
+        let id: i64 = row.get(0);
+        let job: Option<i64> = row.get(1);
+        if let Some(run) = runs.iter_mut().find(|run| run.id == id && run.job_id == job) {
+            run.stopped = true;
+        }
     }
     Ok(())
 }

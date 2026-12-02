@@ -347,12 +347,6 @@ impl BulkData {
             .get(key)
             .is_some_and(|registered| registered.results.is_some())
     }
-    /// Whether a record type declares an import undo handler.
-    pub(crate) fn has_undo(&self, key: &str) -> bool {
-        self.types
-            .get(key)
-            .is_some_and(|registered| registered.undo.is_some())
-    }
     /// Whether any mounted record type's owner reports business actions.
     pub(crate) fn any_reports_actions(&self) -> bool {
         self.types
@@ -373,10 +367,7 @@ impl BulkData {
         scope: &Scope,
         registered: &Registered,
     ) -> Result<(Vec<Field>, Vec<Field>)> {
-        let restricted = match registered.table {
-            Some(table) => bilibi_authz::restrictions_for(client, scope, table).await?,
-            None => std::collections::HashSet::new(),
-        };
+        let restricted = registered.restrictions_for(client, scope).await?;
         let mut fields = registered.fields.clone();
         for field in &mut fields {
             if let Some(properties) = registered.nested_fields.get(&field.name) {
@@ -580,10 +571,7 @@ impl BulkData {
             };
             let record_type = &run.record_type;
             if let Some(registered) = self.types.get(record_type.as_str()) {
-                let fields = match registered.table {
-                    Some(table) => bilibi_authz::fields::for_table(table, &restricted)?,
-                    None => Default::default(),
-                };
+                let fields = registered.restrictions(&restricted)?;
                 mapping.redact_fixed_values(|field, fixed| {
                     registered.field_restricted(field, Some(fixed), &fields)
                 });
@@ -663,14 +651,15 @@ impl BulkData {
                 row.data = None;
             }
         }
-        if !run.erased && rows.iter().any(|row| row.data.is_some()) {
+        if !run.erased
+            && rows
+                .iter()
+                .any(|row| row.data.is_some() || row.source_key.is_some())
+        {
             let registered = self.types.get(run.record_type.as_str());
             let restrictions = if let Some(registered) = registered {
                 match registered.authorize_import(client, scope).await {
-                    Ok(()) => Some(match registered.table {
-                        Some(table) => bilibi_authz::restrictions_for(client, scope, table).await?,
-                        None => Default::default(),
-                    }),
+                    Ok(()) => Some(registered.restrictions_for(client, scope).await?),
                     Err(Error::Forbidden | Error::NotFound) => None,
                     Err(error) => return Err(error),
                 }
@@ -679,16 +668,21 @@ impl BulkData {
             };
             for row in &mut rows {
                 if let (Some(registered), Some(restricted)) = (registered, restrictions.as_ref()) {
+                    if row.source_key.as_deref().is_some_and(|value| {
+                        run.mapping.as_ref().is_some_and(|mapping| {
+                            registered.source_key_restricted(mapping, value, restricted)
+                        })
+                    }) {
+                        row.source_key = None;
+                    }
                     if let Some(data) = row.data.as_mut() {
-                        data.retain(|field, _| {
-                            !registered.field_restricted(field, None, restricted)
-                                && !registered.nested_fields.get(field).is_some_and(|names| {
-                                    names.iter().any(|name| restricted.contains(name))
-                                })
+                        data.retain(|field, value| {
+                            !registered.value_restricted(field, value, restricted)
                         });
                     }
                 } else {
                     row.data = None;
+                    row.source_key = None;
                 }
             }
         }
@@ -714,9 +708,11 @@ impl BulkData {
             .ok_or(Error::NotFound)?;
         let client = db.get().await?;
         registered.authorize_import(&**client, scope).await?;
-        let restricted = match registered.table {
-            Some(table) => bilibi_authz::restrictions_for(&**client, scope, table).await?,
-            None => Default::default(),
+        let restricted = registered.restrictions_for(&**client, scope).await?;
+        let offered = if run.format == Format::Jsonl {
+            self.offered(&**client, scope, registered).await?.0
+        } else {
+            Vec::new()
         };
         let company = OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
         let document = match self
@@ -748,7 +744,8 @@ impl BulkData {
                     let mut rows = parsed.rows;
                     for row in &mut rows {
                         row.retain(|key, value| {
-                            !registered.value_restricted(key, value, &restricted)
+                            offered.iter().any(|field| field.name == *key)
+                                && !registered.value_restricted(key, value, &restricted)
                         });
                     }
                     Ok(SampleRows::Jsonl(rows))
@@ -773,10 +770,7 @@ impl BulkData {
             return Ok(Vec::new());
         };
         let mut saved = store::mappings(client, scope, company.get(), record_type).await?;
-        let restricted = match registered.table {
-            Some(table) => bilibi_authz::restrictions_for(client, scope, table).await?,
-            None => Default::default(),
-        };
+        let restricted = registered.restrictions_for(client, scope).await?;
         saved.retain(|saved| {
             saved.mapping.fields.iter().all(|entry| {
                 !registered.field_restricted(&entry.field, entry.value.as_deref(), &restricted)
@@ -1365,6 +1359,7 @@ impl BulkData {
         version: i64,
         mapping: &Mapping,
     ) -> std::result::Result<(), WriteError> {
+        bilibi_authz::authorize_key(client, scope, VIEW).await?;
         if run.version != version {
             return Err(WriteError::Stale);
         }
@@ -1381,21 +1376,7 @@ impl BulkData {
         let import = registered.import()?;
         registered.authorize_import(client, scope).await?;
         if run.format == Format::Jsonl {
-            if mapping.duplicates == Policy::Update && import.duplicates.is_none() {
-                return Err(refused(
-                    "duplicates",
-                    "this record type cannot match existing records",
-                ));
-            }
-            if let Some(col) = &mapping.source_key {
-                if !run.header.iter().any(|name| name == col) {
-                    return Err(refused(
-                        "source_key",
-                        "names a column the file does not have",
-                    ));
-                }
-            }
-            return Ok(());
+            return mapping.check_structured(&run.header, import.duplicates.is_some());
         }
         let (offered, restricted) = self.offered(client, scope, registered).await?;
         let restricted: Vec<&Field> = restricted.iter().collect();
@@ -1456,6 +1437,7 @@ impl BulkData {
         run: &Run,
         version: i64,
     ) -> std::result::Result<Pass, WriteError> {
+        bilibi_authz::authorize_key(client, scope, VIEW).await?;
         if run.version != version {
             return Err(WriteError::Stale);
         }

@@ -240,10 +240,15 @@ fn guess(info: &TypeInfo, header: &[String]) -> Mapping {
                 .is_none_or(|reference| reference.lookup.is_some())
         })
         .filter_map(|field| {
-            let column = header.iter().find(|column| {
-                let column = normal(column);
-                column == normal(&field.name) || column == normal(&field.label)
-            })?;
+            let column = header
+                .iter()
+                .find(|column| *column == &field.name)
+                .or_else(|| {
+                    header.iter().find(|column| {
+                        let column = normal(column);
+                        column == normal(&field.name) || column == normal(&field.label)
+                    })
+                })?;
             Some(FieldMap {
                 field: field.name.clone(),
                 column: Some(column.clone()),
@@ -1362,8 +1367,10 @@ impl Detail {
                 if csv_rows.is_empty() {
                     return Ok(None);
                 }
-                let draft = self.draft.clone().unwrap_or_default();
-                let mut mapped: Vec<(String, Option<usize>, Option<String>)> = Vec::new();
+                let Some(draft) = &self.draft else {
+                    return Ok(None);
+                };
+                let mut mapped = Vec::new();
                 for field in &info.fields {
                     if let Some(entry) = draft.fields.iter().find(|e| e.field == field.name) {
                         let col_idx = entry
@@ -1371,7 +1378,7 @@ impl Detail {
                             .as_ref()
                             .and_then(|c| run.header.iter().position(|h| h == c));
                         if col_idx.is_some() || entry.value.is_some() {
-                            mapped.push((field.label.clone(), col_idx, entry.value.clone()));
+                            mapped.push((field, col_idx, entry.value.as_deref()));
                         }
                     }
                     if mapped.len() >= MAX_DATA_COLUMNS {
@@ -1379,13 +1386,11 @@ impl Detail {
                     }
                 }
                 if mapped.is_empty() {
-                    for (idx, header) in run.header.iter().take(MAX_DATA_COLUMNS).enumerate() {
-                        mapped.push((header.clone(), Some(idx), None));
-                    }
+                    return Ok(None);
                 }
-                for (index, (label, _, _)) in mapped.iter().enumerate() {
+                for (index, (field, _, _)) in mapped.iter().enumerate() {
                     let id = format!("s_{index}");
-                    let mut col = FlexColumn::new(&id, &id, label);
+                    let mut col = FlexColumn::new(&id, &id, &field.label);
                     col.sortable = false;
                     col.removable = false;
                     columns.push(col);
@@ -1393,15 +1398,25 @@ impl Detail {
                 for (row_idx, raw) in csv_rows.iter().enumerate() {
                     let row_num = (row_idx + 1).to_string();
                     let mut row = FlexRow::new(row_num.clone()).slot("row", Html::text(&row_num));
-                    for (col_pos, (_, header_idx, fixed)) in mapped.iter().enumerate() {
+                    for (col_pos, (field, header_idx, fixed)) in mapped.iter().enumerate() {
                         let value = if let Some(fixed) = fixed {
-                            fixed.as_str()
+                            fixed
                         } else if let Some(idx) = header_idx {
                             raw.get(*idx).map(String::as_str).unwrap_or("")
                         } else {
                             ""
                         };
-                        let shown = if value.trim().is_empty() {
+                        let shown = if value.trim().is_empty()
+                            || crate::mapping::fixed_contains_restricted(
+                                value,
+                                &field.blocked_properties,
+                            )
+                            || header_idx.is_some_and(|idx| {
+                                draft.fields.iter().any(|entry| {
+                                    entry.column.as_ref() == run.header.get(idx)
+                                        && info.restricted.contains(&entry.field)
+                                })
+                            }) {
                             "—"
                         } else {
                             value.trim()

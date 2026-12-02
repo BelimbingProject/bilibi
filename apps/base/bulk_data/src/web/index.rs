@@ -1,6 +1,6 @@
 //! The person's import, export and bulk update histories.
 use super::{banner, dismiss, render, status, view, when, Confirmation, Pages, NEW};
-use crate::{ExportRun, Pass, Run, RunState, UpdateRun, CREATE};
+use crate::{ExportRun, Run, RunState, UpdateRun, CREATE};
 use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_authz::effective_capabilities;
 use bilibi_database::Db;
@@ -190,15 +190,7 @@ impl Index {
         self.runs.iter().find(|run| run.id == id)
     }
 
-    fn can_undo(&self, run: &Run) -> bool {
-        self.pages.bulk.has_undo(&run.record_type)
-            && run.pass == Some(Pass::Run)
-            && run.run.create > 0
-            && (matches!(run.state, RunState::Completed | RunState::Cancelled)
-                || (run.state == RunState::Undoing && run.stopped))
-    }
-
-    fn row_actions(&self, run: &Run, may_create: bool) -> Result<Html> {
+    fn row_actions(&self, run: &Run, may_create: bool, can_undo: bool) -> Result<Html> {
         if !may_create {
             return Ok(Html::EMPTY);
         }
@@ -238,7 +230,7 @@ impl Index {
                 value: &key,
                 ..IconButton::new("stop", "Cancel import")
             })?);
-        } else if self.can_undo(run) {
+        } else if can_undo {
             actions.push(&render(IconButton {
                 id: &format!("imports-undo-{key}"),
                 kind: IconKind::Danger,
@@ -330,6 +322,19 @@ impl Index {
             .bulk
             .runs(client, scope, self.state.offset() as i64, size)
             .await?;
+        let mut undoable = std::collections::HashSet::new();
+        if may_create {
+            for run in &runs {
+                if pages
+                    .bulk
+                    .undo_availability(client, scope, run)
+                    .await?
+                    .available
+                {
+                    undoable.insert(run.id);
+                }
+            }
+        }
         db.release();
         self.runs = runs.clone();
         if self.rows_changed {
@@ -393,7 +398,7 @@ impl Index {
                 .slot("skipped", count(counts.skip))
                 .slot("errors", count(counts.error))
                 .slot("started", when(&display, &started_id, run.created_at)?);
-            row.actions = self.row_actions(run, may_create)?;
+            row.actions = self.row_actions(run, may_create, undoable.contains(&run.id))?;
             row.dom_id = Some(format!("imports-{key}"));
             rows.push(row);
         }
@@ -422,7 +427,9 @@ impl Index {
         })?;
         let mut parts = vec![header, card];
         if let Some((confirm, id)) = self.confirm {
-            if let Some(run) = runs.iter().find(|run| run.id == id) {
+            if let Some(run) = runs.iter().find(|run| {
+                run.id == id && (!matches!(confirm, RowConfirm::Undo) || undoable.contains(&id))
+            }) {
                 let banner = banner(db, &pages, "imports-confirm-instance").await?;
                 let (consequence, detail, confirm_label, working, event) = match confirm {
                     RowConfirm::Cancel => (
@@ -670,11 +677,24 @@ impl LiveState<Scope, Error> for Index {
                             let target = get("run")
                                 .and_then(|v| v.parse::<i64>().ok())
                                 .and_then(|id| self.run(id))
-                                .filter(|run| self.can_undo(run))
                                 .map(|run| run.id);
                             if let Some(run_id) = target {
-                                self.flash = None;
-                                self.confirm = Some((RowConfirm::Undo, run_id));
+                                let client = &**request.db.get().await?;
+                                if effective_capabilities(client, request.scope)
+                                    .await?
+                                    .contains(CREATE)
+                                {
+                                    let bulk = &self.pages.bulk;
+                                    let run = bulk.run(client, request.scope, run_id).await?;
+                                    if bulk
+                                        .undo_availability(client, request.scope, &run)
+                                        .await?
+                                        .available
+                                    {
+                                        self.flash = None;
+                                        self.confirm = Some((RowConfirm::Undo, run_id));
+                                    }
+                                }
                             }
                             self.rows_changed = false;
                         }

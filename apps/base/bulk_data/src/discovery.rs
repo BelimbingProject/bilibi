@@ -63,20 +63,23 @@ pub(super) fn register(
         };
         let mandatory = required(&operation.input);
         let enrichment = explicit.remove(contract.key).unwrap_or_default();
-        let mut bindings = enrichment.iter().filter_map(|key| types[key].custom);
-        let mut withheld_fields: BTreeSet<String> = bindings
-            .clone()
-            .map(|binding| binding.create_field.to_owned())
-            .collect();
-        let custom = bindings.next().filter(|first| {
-            bindings.all(|binding| {
-                binding.record_type == first.record_type
-                    && binding.create_field == first.create_field
-            })
-        });
+        let mut withheld_fields = BTreeSet::new();
         let mut fields = Vec::new();
         let mut nested_fields = BTreeMap::new();
+        let mut field_tables = BTreeMap::new();
         for (name, schema) in properties {
+            if let Some(vocabulary) = schema["x-bilibi-field"].as_str() {
+                let mut owners = grid.tables().filter_map(|candidate| {
+                    let field = candidate.field(name)?;
+                    (field.vocabulary?.vocabulary == vocabulary)
+                        .then_some((field.id, candidate.id()))
+                });
+                if let Some((field, owner)) = owners.next() {
+                    if owners.next().is_none() && table.is_none_or(|table| table.id() != owner) {
+                        field_tables.insert(field, owner);
+                    }
+                }
+            }
             let mut nested = BTreeSet::new();
             if !closed_input(schema, &mut nested) {
                 withheld_fields.insert(name.clone());
@@ -134,8 +137,9 @@ pub(super) fn register(
                 enrichment,
                 fields,
                 nested_fields,
+                field_tables,
                 withheld_fields,
-                custom,
+                custom: None,
                 results: None,
                 undo: None,
                 update_fields: Vec::new(),
