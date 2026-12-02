@@ -17,7 +17,7 @@ use tokio_postgres::GenericClient;
 
 pub const KEEP_DAYS: &str = "diagnostics.keep_days";
 pub const ROW_LIMIT: usize = 100;
-pub(crate) const PROVIDER_TIMEOUT: Duration = Duration::from_millis(750);
+const PROVIDER_TIMEOUT: Duration = Duration::from_millis(750);
 
 /// Summary of retained recorded server diagnostics removed by a clear operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -152,19 +152,39 @@ impl Recorder {
         Ok(row.get(0))
     }
 
-    /// Reads all diagnostic providers in sequence on the caller's unit of work (ADR 38).
+    /// Reads all diagnostic providers in parallel with bounded child units (ADR 38).
     pub async fn list_diagnostics(
         &self,
-        db: &Db,
+        db: &mut Db,
         providers: &[&'static Provider],
     ) -> (Vec<Row>, bool) {
         let mut rows = Vec::new();
         let mut unavailable = false;
-        for provider in providers {
-            let read =
-                std::panic::AssertUnwindSafe((provider.read)(db, &self.settings)).catch_unwind();
-            match timeout(PROVIDER_TIMEOUT, read).await {
-                Ok(Ok(Ok(found))) => rows.extend(found),
+        let settings = self.settings.clone();
+        let reads = db
+            .parallel(
+                providers.to_vec(),
+                4,
+                tokio::time::Instant::now() + PROVIDER_TIMEOUT,
+                move |db, provider| {
+                    let settings = settings.clone();
+                    Box::pin(async move {
+                        let result = std::panic::AssertUnwindSafe((provider.read)(db, &settings))
+                            .catch_unwind()
+                            .await;
+                        if result.is_err() {
+                            db.discard();
+                        }
+                        result
+                    })
+                },
+            )
+            .await;
+        let reads = reads.unwrap_or_default();
+        unavailable |= reads.len() != providers.len();
+        for result in reads {
+            match result {
+                Ok(Ok(found)) => rows.extend(found),
                 _ => unavailable = true,
             }
         }
@@ -238,7 +258,7 @@ impl Recorder {
     }
 }
 
-pub(crate) fn sort_rows(rows: &mut [Row]) {
+fn sort_rows(rows: &mut [Row]) {
     rows.sort_by_key(|r| (r.severity != "error", std::cmp::Reverse(r.last_seen)));
 }
 

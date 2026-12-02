@@ -1124,6 +1124,7 @@ impl<S: Side> Session<S> {
             let state = match state {
                 Ok(Some(state)) => state,
                 Ok(None) => continue,
+                Err(Error::Unauthorized) => return Err(Error::Unauthorized),
                 Err(Error::Forbidden) => {
                     self.shell.remove(&slot.id);
                     continue;
@@ -1283,6 +1284,55 @@ impl<S: Side> Session<S> {
         }
         Ok(vec![message])
     }
+    async fn refresh_shell_panel(
+        &mut self,
+        db: &mut Db,
+        app: &App,
+        token: &str,
+        scope: &S::Context,
+        id: &str,
+    ) -> Result<Vec<Value>> {
+        let read = self.update_with_scope(
+            db,
+            app,
+            token,
+            scope,
+            id,
+            LiveInput::Refresh,
+            PageReply::Full,
+        );
+        match crate::shell::read_shell_embed(id, read).await {
+            Ok(fragments) => Ok(fragments),
+            Err(Error::Unauthorized) => Err(Error::Unauthorized),
+            Err(error) if id == crate::shell::DIAGNOSTICS_TARGET => {
+                if matches!(error, Error::Forbidden) {
+                    self.shell.remove(id);
+                }
+                Ok(vec![fragment(
+                    id,
+                    LiveBody {
+                        html: crate::shell::empty_diagnostics().to_string(),
+                        ..LiveBody::default()
+                    },
+                )])
+            }
+            // An embed the account lost stops refreshing; the next drawn
+            // shell leaves it out.
+            Err(Error::Forbidden) => {
+                self.shell.remove(id);
+                Ok(Vec::new())
+            }
+            Err(error) => {
+                if crate::server_fault(&error) {
+                    bilibi_module_registry::server_log!(
+                        Error,
+                        "error: live shell panel {id} failed to refresh: {error:?}"
+                    );
+                }
+                Ok(Vec::new())
+            }
+        }
+    }
     /// The timer's render: the page and its panels, then each shell panel by
     /// itself when no page went out (a sent page carries the shell, drawn
     /// again). So a notification another process wrote still reaches the bell
@@ -1306,41 +1356,10 @@ impl<S: Side> Session<S> {
             }
             let ids: Vec<String> = self.shell.keys().cloned().collect();
             for id in ids {
-                let read = self.update_with_scope(
-                    db,
-                    app,
-                    token,
-                    &scope,
-                    &id,
-                    LiveInput::Refresh,
-                    PageReply::Full,
+                messages.extend(
+                    self.refresh_shell_panel(db, app, token, &scope, &id)
+                        .await?,
                 );
-                match crate::shell::read_shell_embed(&id, read).await {
-                    Ok(fragments) => messages.extend(fragments),
-                    Err(_) if id == crate::shell::DIAGNOSTICS_TARGET => {
-                        messages.push(fragment(
-                            &id,
-                            LiveBody {
-                                html: crate::shell::empty_diagnostics().to_string(),
-                                ..LiveBody::default()
-                            },
-                        ));
-                    }
-                    Err(Error::Unauthorized) => return Err(Error::Unauthorized),
-                    // An embed the account lost stops refreshing; the next drawn
-                    // shell leaves it out.
-                    Err(Error::Forbidden) => {
-                        self.shell.remove(&id);
-                    }
-                    Err(error) => {
-                        if crate::server_fault(&error) {
-                            bilibi_module_registry::server_log!(
-                                Error,
-                                "error: live shell panel {id} failed to refresh: {error:?}"
-                            );
-                        }
-                    }
-                }
             }
             Ok(messages)
         })
@@ -2318,7 +2337,11 @@ pub async fn run<S: Side>(
                         let audience = S::scope(&scope);
                         if wake.change.as_ref().is_some_and(|c| c.tenant != audience.tenant() || c.user.is_some_and(|user| user != audience.user())) {continue;}
                         session.background = true;
-                        session.update_with_scope(db, &app, &token, &scope, &target, LiveInput::Refresh, PageReply::Full).await
+                        if session.shell.contains_key(&target) {
+                            session.refresh_shell_panel(db, &app, &token, &scope, &target).await
+                        } else {
+                            session.update_with_scope(db, &app, &token, &scope, &target, LiveInput::Refresh, PageReply::Full).await
+                        }
                     },
                     Err(error) => Err(error),
                 }

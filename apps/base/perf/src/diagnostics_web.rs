@@ -1,6 +1,6 @@
 //! Operator-only diagnostics list and status-bar panel.
 use crate::{
-    diagnostics::{sort_rows, Provider, Row, PROVIDERS, PROVIDER_TIMEOUT, ROW_LIMIT},
+    diagnostics::{Provider, Row, PROVIDERS, ROW_LIMIT},
     Recorder, MANAGE, VIEW,
 };
 use bilibi_authz::{authorize_operator, effective_capabilities};
@@ -12,11 +12,10 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest, Subscription,
     },
-    params, ActionLink, Alert, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card,
-    ConfirmDialog, CopyTextButton, FlashGroup, FlashMap, FlexRow, FlexTable, Header, Html,
-    InstantView, ListColumns, StatusKind, StatusbarPanel, StatusbarTag, TableEmpty,
+    params, ActionLink, Alert, BuiltinColumn, Button, ButtonVariant, Card, ConfirmDialog,
+    CopyTextButton, FlashGroup, FlashMap, FlexRow, FlexTable, Header, Html, InstantView,
+    ListColumns, StatusKind, StatusbarPanel, StatusbarTag, TableEmpty,
 };
-use futures_util::FutureExt;
 use serde_json::{json, Value};
 use std::{future::Future, pin::Pin, sync::Arc};
 
@@ -43,7 +42,6 @@ pub trait DiagnosticsWriter: Send + Sync {
 #[derive(Clone)]
 pub struct DiagnosticsPages {
     recorder: Arc<Recorder>,
-    settings: Arc<bilibi_settings::Settings>,
     providers: Arc<Vec<&'static Provider>>,
     display: Arc<bilibi_datetime::DisplayPolicy>,
     locales: Arc<bilibi_locale::Locales>,
@@ -53,7 +51,6 @@ pub struct DiagnosticsPages {
 impl DiagnosticsPages {
     pub fn new(
         recorder: Arc<Recorder>,
-        settings: Arc<bilibi_settings::Settings>,
         display: Arc<bilibi_datetime::DisplayPolicy>,
         locales: Arc<bilibi_locale::Locales>,
         catalog: &Catalog,
@@ -61,7 +58,6 @@ impl DiagnosticsPages {
     ) -> bilibi_module_registry::Result<Self> {
         Ok(Self {
             recorder,
-            settings,
             providers: Arc::new(diagnostic_providers(catalog)?),
             display,
             locales,
@@ -76,38 +72,7 @@ impl DiagnosticsPages {
     }
 
     async fn rows(&self, db: &mut Db) -> (Vec<Row>, bool) {
-        let mut rows = Vec::new();
-        let mut unavailable = false;
-        let settings = self.settings.clone();
-        let reads = db
-            .parallel(
-                self.providers.as_ref().clone(),
-                4,
-                tokio::time::Instant::now() + PROVIDER_TIMEOUT,
-                move |db, provider| {
-                    let settings = settings.clone();
-                    Box::pin(async move {
-                        let result = std::panic::AssertUnwindSafe((provider.read)(db, &settings))
-                            .catch_unwind()
-                            .await;
-                        if result.is_err() {
-                            db.discard();
-                        }
-                        result
-                    })
-                },
-            )
-            .await;
-        let reads = reads.unwrap_or_default();
-        unavailable |= reads.len() != self.providers.len();
-        for result in reads {
-            match result {
-                Ok(Ok(found)) => rows.extend(found),
-                _ => unavailable = true,
-            }
-        }
-        sort_rows(&mut rows);
-        (rows, unavailable)
+        self.recorder.list_diagnostics(db, &self.providers).await
     }
 }
 
@@ -352,31 +317,18 @@ impl State {
         if self.panel {
             return panel(rows, unavailable, &display);
         }
-        let mut actions = Html::EMPTY;
-        if !rows.is_empty() {
-            let (errors, warnings) = severity_counts(&rows);
-            let payload = copy_payload(&rows, errors, warnings, unavailable)?;
-            actions.push(
-                &Html::render(&CopyTextButton {
-                    id: "diagnostics-copy",
-                    text: &payload,
-                    label: "Copy",
-                })
-                .map_err(|_| Error::Internal)?,
-            );
-        }
-        if can_manage && has_recorded {
-            actions.push(
-                &Html::render(&Button {
-                    id: "diagnostics-clear",
-                    variant: ButtonVariant::Danger,
-                    event: "request_clear_diagnostics",
-                    body: Html::text("Clear diagnostics"),
-                    ..Button::default()
-                })
-                .map_err(|_| Error::Internal)?,
-            );
-        }
+        let actions = if can_manage && has_recorded {
+            Html::render(&Button {
+                id: "diagnostics-clear",
+                variant: ButtonVariant::Danger,
+                event: "request_clear_diagnostics",
+                body: Html::text("Clear diagnostics"),
+                ..Button::default()
+            })
+            .map_err(|_| Error::Internal)?
+        } else {
+            Html::EMPTY
+        };
         let mut body = Html::render(&FlashGroup {
             id: "diagnostics-flash",
             flash: self.flash_map(),
@@ -410,17 +362,8 @@ impl State {
                     &rendered.utc,
                     rendered.mode.as_str(),
                 );
-                let severity = Html::render(&Badge::status(
-                    if row.severity == "error" {
-                        BadgeKind::Danger
-                    } else {
-                        BadgeKind::Warning
-                    },
-                    &row.severity,
-                ))
-                .map_err(|_| Error::Internal)?;
                 Ok(FlexRow::new(i.to_string())
-                    .slot("severity", severity)
+                    .slot("severity", Html::text(&row.severity))
                     .slot("source", Html::text(&row.source))
                     .slot("message", Html::text(&row.message))
                     .slot("count", Html::text(&row.count.to_string()))

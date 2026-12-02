@@ -2146,7 +2146,6 @@ dependencies = [
  "bilibi-mail",
  "bilibi-module-registry",
  "bilibi-perf",
- "bilibi-settings",
  "bilibi-system",
  "bilibi-tenancy",
  "bilibi-ui",

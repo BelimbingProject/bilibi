@@ -345,7 +345,6 @@ inventory::submit! {
             "base/mail",
             "base/module_registry",
             "base/perf",
-            "base/settings",
             "base/system",
             "base/tenancy",
             "base/ui",
@@ -378,7 +377,6 @@ inventory::submit! {
                     Ok(Arc::new(PageService::<Scope, Error>(Arc::new(
                         DiagnosticsPages::new(
                             services.get("base/perf.recorder")?,
-                            services.get("base/settings.store")?,
                             services.get("base/datetime.display")?,
                             services.get("base/locale.locales")?,
                             &catalog,
