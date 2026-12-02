@@ -42,12 +42,12 @@ const NAMED_COUNTRIES: usize = 6;
 const NOT_CHANGED: &str = "Postcode was not changed. Review the values and try again.";
 const GONE: &str = "Postcode is no longer available.";
 const FORM: &str = "postcode";
-const ADMIN1_EDITED: &str = "postcode_admin1_edited";
+const ADMIN1_CLEARED: &str = "postcode_admin1_cleared";
 
 fn postcode_form(event: &Value) -> Result<HashMap<String, String>> {
     let mut posted =
         params::form_values_checked(event, FORM, params::FIELD_LIMIT).map_err(Error::refused)?;
-    if event[ADMIN1_EDITED] != true && posted.get("admin1_code").is_some_and(String::is_empty) {
+    if event[ADMIN1_CLEARED] != "true" && posted.get("admin1_code").is_some_and(String::is_empty) {
         posted.remove("admin1_code");
     }
     Ok(posted)
@@ -196,6 +196,7 @@ struct FormView {
     postcode: Field,
     place_name: Field,
     admin1: Combobox,
+    admin1_cleared: Field,
     expected_admin1_name: String,
     expected_admin1_field: String,
     clear_uncoded_division: bool,
@@ -1180,9 +1181,16 @@ impl Postcodes {
                 .placeholder("Choose a division")
                 .options(draft.admin1_options.clone())
                 .attrs(Attrs {
-                    extra: vec![("data-edited-marker".into(), ADMIN1_EDITED.into())],
+                    extra: vec![("data-clear-intent-field".into(), ADMIN1_CLEARED.into())],
                     ..Attrs::default()
                 }),
+            admin1_cleared: Field::named(ADMIN1_CLEARED).kind(InputKind::Hidden).value(
+                draft
+                    .values
+                    .get("admin1_code")
+                    .is_some_and(String::is_empty)
+                    .to_string(),
+            ),
             expected_admin1_name: draft.expected_admin1_name().unwrap_or_default().into(),
             expected_admin1_field: format!("{FORM}[{EXPECTED_ADMIN1_NAME}]"),
             clear_uncoded_division: !draft.values.contains_key("admin1_code")

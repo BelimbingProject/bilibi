@@ -612,9 +612,11 @@
         if (field) field.value = name
       }
 
-      this.notifyChoice = () => {
-        if (this.input.dataset.editedMarker) {
-          this.valueInput.dataset.editedMarker = this.input.dataset.editedMarker
+      this.notifyChoice = cleared => {
+        const name = this.input.dataset.clearIntentField
+        if (name) {
+          const field = this.input.form?.elements.namedItem(name)
+          if (field instanceof HTMLInputElement && field.type === "hidden") field.value = String(cleared)
         }
         this.valueInput.dispatchEvent(new Event("input", {bubbles: true}))
         this.valueInput.dispatchEvent(new Event("change", {bubbles: true}))
@@ -646,7 +648,7 @@
         this.setChoiceName(option.dataset.name || "")
         this.renderDisplay(option)
         this.setOpen(false)
-        this.notifyChoice()
+        this.notifyChoice(false)
       }
 
       this.cancel = () => {
@@ -739,7 +741,7 @@
         this.valueInput.value = ""
         this.setChoiceName("")
         this.renderDisplay(null)
-        this.notifyChoice()
+        this.notifyChoice(true)
         this.input.focus()
         this.openList(false)
       }

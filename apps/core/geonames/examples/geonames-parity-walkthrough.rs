@@ -622,7 +622,7 @@ async fn main() -> Result<()> {
     );
     let html = doors.browser(db, "postcodes", &[
         edit_uncoded,
-        json!({"type":"save-postcode","postcode_admin1_edited":true,"postcode[admin1_code]":""}),
+        json!({"type":"save-postcode","postcode_admin1_cleared":"true","postcode[admin1_code]":""}),
     ]).await?;
     assert!(html.contains("Postcode 10481 updated."));
     let uncoded_history = history(db, &browser, &uncoded).await?;

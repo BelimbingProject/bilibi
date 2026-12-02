@@ -8,6 +8,7 @@
 {% call form::input(field=postcode) %}{% endcall %}
 {% call form::input(field=place_name) %}{% endcall %}
 {% call form::combobox(combo=admin1, clear_tabbable=true, force_clear=clear_uncoded_division, choice_name_field=expected_admin1_field, choice_name=expected_admin1_name) %}{% endcall %}
+{% call form::input(field=admin1_cleared) %}{% endcall %}
 {% call form::input(field=latitude) %}{% endcall %}
 {% call form::input(field=longitude) %}{% endcall %}
 {% call form::input(field=accuracy) %}{% endcall %}
