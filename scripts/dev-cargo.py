@@ -15,7 +15,7 @@ import tempfile
 import time
 import tomllib
 
-RECIPE_VERSION = "7"
+RECIPE_VERSION = "8"
 MAX_GENERATIONS = 3
 RETENTION_SECONDS = 3 * 86400
 MAX_AGE_SECONDS = 86400
@@ -152,9 +152,9 @@ def resolve_recipe(root, environment, manifests):
     manifest_hashes = [(name, hashlib.sha256((root / name).read_bytes()).hexdigest()) for name in manifests]
     cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo").resolve()
     tools = {tool: shutil.which(tool) for tool in ("cargo", "rustc", "cc", "c++", "ar", "ld")}
-    recipe = digest([str(cargo_home), checkout, manifest_hashes, configs, environment, tools,
-                     cargo_version, rust_version, sysroot])
-    return recipe, sysroot
+    generation = digest([checkout, cargo_version, rust_version, sysroot])
+    recipe = digest([generation, str(cargo_home), manifest_hashes, configs, environment, tools])
+    return generation, recipe, sysroot
 
 
 def target_override(args):
@@ -231,8 +231,8 @@ def private_state(root, target_dir):
             if recipe is not None:
                 make_private_directory(pool)
                 if can_reflink(target, pool):
-                    key, sysroot = recipe
-                    state.update(recipe=key, sysroot=sysroot,
+                    generation, key, sysroot = recipe
+                    state.update(generation=generation, recipe=key, sysroot=sysroot,
                                  installed=installed_stamp(sysroot), target=str(target))
     if inputs != input_stamp(root, environment) or state["inputs"] != state_inputs(root, state, environment):
         return {"recipe": None}
@@ -273,7 +273,7 @@ def can_reflink(target, pool):
 
 
 def seed(target, layer, marker):
-    with layer_lock(layer.parent, fcntl.LOCK_SH):
+    with layer_lock(layer.parent.parent, fcntl.LOCK_SH):
         if not layer.is_dir():
             return
         debug = target / "debug"
@@ -333,28 +333,40 @@ def discard_generations(layer):
             shutil.rmtree(generation)
 
 
+def last_used(layers):
+    return max((layer.lstat().st_mtime_ns for layer in layers if layer.is_dir()), default=None)
+
+
 def prune(pool):
-    keys = [key for key in pool.iterdir() if re.fullmatch(r"[0-9a-f]{64}", key.name)]
-    for key in keys:
-        layer = key / "current"
-        with contextlib.suppress(OSError):
-            if not layer.is_dir():
-                layer.unlink(missing_ok=True)
-            discard_generations(layer)
+    generations = {}
+    for generation in pool.iterdir():
+        if not re.fullmatch(r"[0-9a-f]{64}", generation.name):
+            continue
+        layers = [slot / "current" for slot in generation.iterdir()
+                  if re.fullmatch(r"[0-9a-f]{64}", slot.name)]
+        generations[generation] = layers
+        for layer in layers:
+            with contextlib.suppress(OSError):
+                if not layer.is_dir():
+                    layer.unlink(missing_ok=True)
+                discard_generations(layer)
     expired_before = time.time_ns() - RETENTION_SECONDS * 10**9
     while True:
-        completed = sorted((layer.lstat().st_mtime_ns, layer)
-                           for key in keys if (layer := key / "current").is_dir())
+        completed = sorted((stamp, generation) for generation, layers in generations.items()
+                           if (stamp := last_used(layers)) is not None)
         if not completed:
             return
-        last_use, layer = completed[0]
-        if len(completed) <= MAX_GENERATIONS and last_use > expired_before:
+        stamp, generation = completed[0]
+        if len(completed) <= MAX_GENERATIONS and stamp > expired_before:
             return
-        with layer_lock(layer.parent, fcntl.LOCK_EX):
-            if layer.lstat().st_mtime_ns != last_use:
+        layers = generations[generation]
+        with layer_lock(generation, fcntl.LOCK_EX):
+            if last_used(layers) != stamp:
                 continue
-            layer.unlink()
-        discard_generations(layer)
+            for layer in layers:
+                layer.unlink(missing_ok=True)
+        for layer in layers:
+            discard_generations(layer)
 
 
 def needs_refresh(layer):
@@ -364,11 +376,22 @@ def needs_refresh(layer):
         return True
 
 
+def producer_jobs(root, override):
+    jobs = override if override is not None else os.environ.get("CARGO_BUILD_JOBS")
+    if jobs is None:
+        for file in reversed(cargo_config_files(root)):
+            if not file.is_file() or (file.name == "config.toml" and file.with_name("config").is_file()):
+                continue
+            jobs = tomllib.loads(file.read_text()).get("build", {}).get("jobs")
+            if jobs is not None:
+                break
+    return max(1, min(2, int(jobs))) if jobs not in (None, "default") else 2
+
+
 def canonical_build(mode, target, jobs):
-    command = ["cargo", mode, "--workspace", "--all-targets", "--locked", "--offline", "--color=never",
-               "--target-dir", str(target), "--message-format=json-render-diagnostics"]
-    if jobs is not None:
-        command.append(f"--jobs={jobs}")
+    command = ["ionice", "-c", "3", "cargo", mode, "--workspace", "--all-targets", "--locked",
+               "--offline", "--color=never", "--target-dir", str(target),
+               "--message-format=json-render-diagnostics", f"--jobs={jobs}"]
     with tempfile.TemporaryFile() as diagnostics, subprocess.Popen(
         command, stdout=subprocess.PIPE, stderr=diagnostics,
     ) as process:
@@ -398,9 +421,11 @@ def canonical_build(mode, target, jobs):
 
 
 def refresh(root, state, layer, mode, jobs):
-    pool = layer.parent.parent
+    generation = layer.parent.parent
+    pool = generation.parent
     make_private_directory(pool)
     with layer_lock(pool, fcntl.LOCK_EX | fcntl.LOCK_NB, "refresh"):
+        make_private_directory(generation)
         make_private_directory(layer.parent)
         if not needs_refresh(layer):
             return
@@ -435,7 +460,7 @@ def refresh(root, state, layer, mode, jobs):
             shutil.rmtree(target)
             next_layer = stage / "next"
             next_layer.symlink_to(stage.name)
-            with layer_lock(layer.parent, fcntl.LOCK_EX):
+            with layer_lock(generation, fcntl.LOCK_EX):
                 next_layer.replace(layer)
             failed.unlink(missing_ok=True)
         except (OSError, ValueError, KeyError, subprocess.CalledProcessError):
@@ -488,18 +513,22 @@ def execute(args):
         pool = layer_directory()
         mode = "build" if args[0] == "run" else args[0]
         key = digest([state["recipe"], mode])
-        layer = pool / key / "current"
+        generation = pool / state["generation"]
+        layer = generation / key / "current"
         marker = target / "debug" / f".bilibi-seeded-{key}"
-        if not marker.exists() and layer.is_dir():
+        if marker.exists():
+            cargo(args)
+        if layer.is_dir():
             with contextlib.suppress(OSError, subprocess.CalledProcessError):
                 make_private_directory(pool)
+                make_private_directory(generation)
                 make_private_directory(layer.parent)
                 seed(target, layer, marker)
         if needs_refresh(layer):
             def maintain():
                 with contextlib.suppress(OSError, ValueError, KeyError, subprocess.CalledProcessError):
-                    os.nice(10)
-                    refresh(root, state, layer, mode, job_override(args))
+                    os.setpriority(os.PRIO_PROCESS, 0, 19)
+                    refresh(root, state, layer, mode, producer_jobs(root, job_override(args)))
 
             background(maintain)
     except (OSError, subprocess.CalledProcessError, ValueError, KeyError):
