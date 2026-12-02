@@ -109,7 +109,7 @@
     ".msg.visitor{align-self:flex-end;background:var(--mine)}" +
     ".msg.system{align-self:center;background:transparent;border:0;color:var(--muted);font-size:12px}" +
     ".file{display:block;margin-top:4px;color:var(--muted);font-size:12px}" +
-    ".file-download{display:inline-flex;align-items:center;gap:6px;margin-top:6px;min-height:36px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--canvas);color:var(--ink);font:inherit;font-size:12px;font-weight:600;text-align:left;cursor:pointer;max-width:100%;overflow-wrap:anywhere}" +
+    ".file-download{display:flex;width:fit-content;align-items:center;gap:6px;margin-top:6px;min-height:36px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--canvas);color:var(--ink);font:inherit;font-size:12px;font-weight:600;text-align:left;cursor:pointer;max-width:100%;overflow-wrap:anywhere}" +
     ".file-download:hover{border-color:var(--action)}" +
     ".typing{min-height:20px;padding:0 12px 4px;font-size:12px;color:var(--muted);background:var(--canvas)}" +
     ".note{padding:8px 12px;font-size:12px;color:var(--danger);background:var(--canvas)}" +

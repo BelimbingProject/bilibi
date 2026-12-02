@@ -185,16 +185,18 @@ impl Conversations {
         bytes: Vec<u8>,
     ) -> Result<String> {
         let services = self.services.get().ok_or(Error::Internal)?;
-        let client = db.get_mut().await?;
-        let system = SystemScope::rehydrate(&**client, tenant, Some(PRINCIPAL)).await?;
-        let sealed = services
-            .get::<Authentication>("base/tenancy.authentication")?
-            .for_system(&**client, &system)
-            .await?;
+        let sealed = {
+            let client = db.get().await?;
+            let system = SystemScope::rehydrate(&**client, tenant, Some(PRINCIPAL)).await?;
+            services
+                .get::<Authentication>("base/tenancy.authentication")?
+                .for_system(&**client, &system)
+                .await?
+        };
         let attachment = services
             .get::<Media>("base/media.store")?
             .upload_attachment(
-                client,
+                db,
                 &sealed,
                 AttachmentSubject {
                     kind: SUBJECT_KIND,
@@ -229,7 +231,7 @@ impl Conversations {
         file: &str,
     ) -> Result<Download> {
         let services = self.services.get().ok_or(Error::Internal)?;
-        let stream = {
+        let sealed = {
             let client = db.get().await?;
             let owned = client
                 .query_opt(
@@ -241,26 +243,19 @@ impl Conversations {
                 return Err(Error::NotFound);
             }
             let system = SystemScope::rehydrate(&**client, scope.tenant(), Some(PRINCIPAL)).await?;
-            let sealed = services
+            services
                 .get::<Authentication>("base/tenancy.authentication")?
                 .for_system(&**client, &system)
-                .await?;
-            services
-                .get::<Media>("base/media.store")?
-                .open_attachment(&**client, &sealed, file)
-                .await
-                .map_err(|_| Error::Forbidden)?
+                .await?
         };
-        db.release();
-        let filename = stream.filename.clone();
-        let mime_type = stream.mime_type.clone();
-        let mut reader = stream.into_reader();
-        let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes).await.map_err(internal)?;
+        let file = services
+            .get::<Media>("base/media.store")?
+            .download_attachment(db, &sealed, file)
+            .await
+            .map_err(|_| Error::Forbidden)?;
         Ok(Download {
-            filename,
-            mime_type,
-            bytes,
+            filename: file.filename,
+            bytes: file.bytes,
         })
     }
 }
@@ -1647,7 +1642,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     setting(&setup, db, "visitor.messages_per_minute", json!(5)).await?;
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    early_in_minute(45).await;
     let mut statuses = Vec::new();
     let mut last_body = String::new();
     for _ in 0..6 {
@@ -1662,7 +1657,6 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
         format!("statuses={statuses:?} last={last_body}"),
     );
     setting(&setup, db, "visitor.messages_per_minute", json!(60)).await?;
-    tokio::time::sleep(Duration::from_secs(3)).await;
     // Ended session cannot download.
     let _ = http(
         &addr,

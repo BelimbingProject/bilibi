@@ -38,7 +38,7 @@ inventory::submit! { Contribution::new(CHANNELS, "cx/chat", provenance!(), &Chan
 | `receive(db, scope, frame)` | A message (JSON, at most 16 KiB), a typing signal (1 KiB) or a complete file (`Upload`, bytes). The reply, if any, is the acknowledgement. |
 | `since(db, scope, cursor)` | What the visitor has not seen. The browser returns the last cursor, so a dropped connection loses nothing; with no cursor, return the whole conversation, because a new page asks without one. The cursor is the browser's text, not something to trust: read it as a position within `scope.subject()` only. |
 | `watch(scope)` | A wake-up when `since` has something new. No I/O. |
-| `download(db, scope, file)` | Optional (defaults to `NotFound`). One file (`Download { filename, mime_type, bytes }`) the visitor may download for `scope.subject()` in `scope.tenant()`, read through Base Media so scan state and tenant isolation still hold. |
+| `download(db, scope, file)` | Optional (defaults to `NotFound`). One file (`Download { filename, bytes }`) the visitor may download for `scope.subject()` in `scope.tenant()`, read through Base Media so scan state and tenant isolation still hold. |
 
 Rules a channel keeps:
 

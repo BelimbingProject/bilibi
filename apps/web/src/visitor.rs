@@ -604,9 +604,6 @@ async fn download_file(
     ) {
         return Err(Refusal::LIMITED);
     }
-    if body.len() > FRAME_LIMIT {
-        return Err(Error::Invalid.into());
-    }
     let request: DownloadRequest = serde_json::from_slice(body).map_err(|_| Error::Invalid)?;
     if !(1..=128).contains(&request.file.chars().count())
         || request.file.chars().any(char::is_control)
@@ -643,7 +640,7 @@ fn attachment_reply(file: Download, origin: &str) -> Response {
     let stream = bilibi_base::media::StreamFile {
         bytes: file.bytes,
         filename: clean_filename(&file.filename),
-        mime_type: file.mime_type,
+        mime_type: None,
     };
     let delivery = stream.delivery(true);
     let len = stream.bytes.len();

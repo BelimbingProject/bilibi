@@ -185,9 +185,6 @@ pub struct Download {
     /// The file's own name (at most 255 characters). The host cleans path
     /// separators and control characters and RFC 5987 encodes it.
     pub filename: String,
-    /// Optional media type from the owner's record, never guessed from the
-    /// name.
-    pub mime_type: Option<String>,
     pub bytes: Vec<u8>,
 }
 /// What the channel has for the visitor since the cursor it last gave.
