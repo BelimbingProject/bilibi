@@ -195,10 +195,12 @@ inventory::submit! {
 }
 
 // The account panels other owners' pages mount by embed id (`crate::panels`;
-// `company.users`, `employee.accounts`, `dashboard.users`,
-// `dashboard.people`). A record panel's access is the host route's gate for
-// the company one (read-only) and `admin.user.view` for the
-// Person one, whose link controls then prove `admin.user.update` per write.
+// `user.company-sso`, `user.person-accounts`, `user.company-desks`,
+// `user.person-desks`, `user.dashboard-users`, `user.dashboard-people`).
+// `user.company-sso` is gated by `admin.user.sso.manage`; the Person accounts
+// panel by `admin.user.view`, whose link controls then prove
+// `admin.user.update` per write. Both desk panels are gated by
+// `admin.company.view` and prove `core.user.desk.set` per write.
 // The dashboard embeds stay signed-in only: the entry's capability offers the
 // widget and the panel shows an em dash without it (see `base/dashboard`).
 macro_rules! embed {
@@ -211,13 +213,13 @@ macro_rules! embed {
     };
 }
 embed!(
-    "user.company-users",
-    "company.users",
+    "user.company-sso",
+    "company.administration.sso",
     EmbedContext::Record {
         kind: "core/company"
     },
-    "company_users",
-    Access::Capability(bilibi_company::VIEW)
+    "company_sso",
+    Access::Capability(crate::sso::config::MANAGE)
 );
 embed!(
     "user.person-accounts",

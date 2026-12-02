@@ -512,9 +512,9 @@ pub(crate) async fn edit_in(
 pub struct CompanyService {
     sessions: Arc<Sessions>,
     mutations: Arc<MutationBoundary>,
-    proofs: Arc<bilibi_tenancy::PartyProofs>,
+    pub(crate) proofs: Arc<bilibi_tenancy::PartyProofs>,
     directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
-    settings: Arc<bilibi_settings::Settings>,
+    pub(crate) settings: Arc<bilibi_settings::Settings>,
     media: Arc<bilibi_media::Media>,
 }
 impl CompanyService {

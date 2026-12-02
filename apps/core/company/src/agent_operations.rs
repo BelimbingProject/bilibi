@@ -815,7 +815,7 @@ fn create_schema() -> Value {
         "tax_id":crate::web::fields::TAX_ID.input(json!({"maxLength":64})),
         "jurisdiction":crate::web::fields::JURISDICTION.input(json!({"maxLength":2})),
         "email":crate::web::fields::EMAIL.input(json!({"maxLength":254})),
-        "phone":{"type":"string","maxLength":64},
+        "phone":crate::web::fields::PHONE.input(json!({"maxLength":64})),
         "website":crate::web::fields::WEBSITE.input(json!({"maxLength":255})),
         "status":crate::web::fields::STATUS.input(json!({"enum":INITIAL_STATUSES})),
         "parent_id":crate::web::fields::PARENT_ID.input(json!({"minimum":1,"x-bilibi-reference":"company"})),
@@ -910,7 +910,7 @@ fn update_schema() -> Value {
         ),
         (
             "phone",
-            json!({"type":"string","maxLength":64,"nullable":true}),
+            crate::web::fields::PHONE.input(json!({"maxLength":64,"nullable":true})),
         ),
         (
             "website",

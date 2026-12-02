@@ -1,31 +1,43 @@
-//! Desk panels are keys to core.user.desk.set; no panel writes assignments itself.
+//! Company access panels (`user.company-desks` on Company records,
+//! `user.person-desks` on Person/User records): every write calls
+//! `core.user.desk.set`.
+use super::desks_dialog::{add_dialog, resolve_pick, AddDialog, PickedItem, PICKER_LIMIT};
 use super::{event, render};
 use crate::web::Pages;
 use askama::Template;
-use bilibi_database::Db;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_security::Scope;
 use bilibi_tenancy::{OrganisationDirectory, OrganisationSearch};
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PageRequest},
-    params, BuiltinColumn, Button, ButtonVariant, Card, Choice, ColumnsOutcome, ConfirmDialog,
-    Field, FlexRow, FlexTable, Form, Html, IconButton, InputKind, ListColumns, ListSpec, ListState,
-    Modal, MultiSelect, NoticeKind, Pagination, PanelNotice, SectionHeading, TableEmpty,
+    params, status_badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Cell,
+    ColumnsOutcome, ConfirmDialog, EmptyState, FilterToolbar, FlexRow, FlexTable, Html, IconButton,
+    IconKind, ListColumns, ListSpec, ListState, NoticeKind, Pagination, PanelNotice, RecordLink,
+    SectionHeading, SortDir, TableEmpty, ToolbarControl,
 };
 use serde_json::json;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, LazyLock},
 };
+
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
         param_prefix: "desks_".into(),
+        sortable: BTreeMap::from([
+            ("name".into(), SortDir::Asc),
+            ("email".into(), SortDir::Asc),
+            ("status".into(), SortDir::Asc),
+        ]),
+        default_sort: Some("name".into()),
+        omit_defaults: true,
         ..ListSpec::default()
     }
     .shared()
-    .expect("desk list spec")
+    .expect("company access list spec")
 });
+
 #[derive(Template)]
 #[template(
     source = r#"<div id="{{ id }}" data-target="{{ id }}">{{ notice }}{{ card }}{{ dialog }}</div>"#,
@@ -37,64 +49,79 @@ struct View<'a> {
     card: Html,
     dialog: Html,
 }
-#[derive(Template)]
-#[template(
-    source = "{{ heading }}{{ table }}{{ pagination }}{{ search }}",
-    ext = "html"
-)]
-struct Body {
-    heading: Html,
-    table: Html,
-    pagination: Html,
-    search: Html,
+
+struct PendingRemoval {
+    company_id: i64,
+    person_id: i64,
+    label: String,
 }
+
 pub(crate) struct Desks {
     pages: Pages,
     anchor: String,
     id: i64,
     company: bool,
+    framed: bool,
     list: ListState,
     columns: ListColumns,
-    search: String,
     notice: Option<(NoticeKind, String)>,
-    pending: Option<(i64, i64)>,
+    modal_error: Option<String>,
+    pending: Option<PendingRemoval>,
     rows_changed: bool,
     adding: bool,
-    selected: Vec<String>,
+    picker_query: String,
+    selected: Vec<PickedItem>,
 }
+
+pub(super) fn escape_like(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
 impl Desks {
     pub fn new(pages: Pages, request: &PageRequest<'_, Scope>) -> Result<Self> {
         let anchor = request.path.get("panel").cloned().ok_or(Error::Invalid)?;
         let table_id = format!("{anchor}-table");
+        let company = request.operation == "company_desks";
+        let builtins = if company {
+            vec![
+                BuiltinColumn::new("name", "Name")
+                    .sortable("name")
+                    .grid_field("persons.name"),
+                BuiltinColumn::new("email", "Email").sortable("email"),
+                BuiltinColumn::new("verified", "Email verified"),
+            ]
+        } else {
+            vec![
+                BuiltinColumn::new("name", "Company")
+                    .sortable("name")
+                    .grid_field("companies.name"),
+                BuiltinColumn::new("code", "Code").grid_field("companies.code"),
+                BuiltinColumn::new("status", "Status")
+                    .sortable("status")
+                    .grid_field("companies.status"),
+            ]
+        };
         Ok(Self {
             pages,
             anchor,
             id: params::positive_id(request.path.get("id").map(String::as_str))
                 .ok_or(Error::Invalid)?,
-            company: request.operation == "company_desks",
-            columns: ListColumns::mount(
-                &table_id,
-                vec![
-                    BuiltinColumn::new("name", "Name").grid_field(
-                        if request.operation == "company_desks" {
-                            "persons.name"
-                        } else {
-                            "companies.name"
-                        },
-                    ),
-                    BuiltinColumn::new("kind", "Desk"),
-                ],
-            )
-            .map_err(|_| Error::Internal)?,
-            list: ListState::parse(&HashMap::new(), SPEC.clone()).map_err(|_| Error::Internal)?,
-            search: String::new(),
+            company,
+            framed: request.framed,
+            columns: ListColumns::mount(&table_id, builtins).map_err(|_| Error::Internal)?,
+            list: ListState::parse(request.query, SPEC.clone()).map_err(|_| Error::Internal)?,
             notice: None,
+            modal_error: None,
             pending: None,
             rows_changed: true,
             adding: false,
+            picker_query: String::new(),
             selected: Vec::new(),
         })
     }
+
     async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
         self.pages.require(db, scope, bilibi_company::VIEW).await?;
         if !self.company {
@@ -127,6 +154,8 @@ impl Desks {
             }
         }
         let client = db.get().await?;
+        let can_view_person = self.company
+            && bilibi_authz::holds_proof(&**client, scope, bilibi_person::VIEW).await?;
         let can_manage = if !bilibi_authz::holds_proof(&**client, scope, crate::DESK_MANAGE).await?
         {
             false
@@ -151,31 +180,78 @@ impl Desks {
                 .await?
                 .is_empty()
         };
-        // An archived company keeps its desks (its people still read its
-        // records) and takes no new one; a desk there can still be removed.
         let can_add = can_manage
             && (!self.company
                 || bilibi_company::require_writable(&**client, scope, self.id, false)
                     .await
                     .is_ok());
-        let sql = if self.company {
-            "SELECT p.id,p.name,count(*) OVER () AS total,false AS archived FROM user_desks d JOIN persons p ON p.tenant_id=d.tenant_id AND p.id=d.person_id WHERE d.tenant_id=$1 AND d.company_id=$2 AND p.retired_at IS NULL AND EXISTS(SELECT 1 FROM users u WHERE u.tenant_id=p.tenant_id AND u.person_id=p.id AND u.kind='staff' AND u.deleted_at IS NULL) ORDER BY lower(p.name),p.id LIMIT $3 OFFSET $4"
+        if !can_add {
+            self.adding = false;
+        }
+
+        self.list.search = self.list.search.trim().chars().take(200).collect();
+        let search_pattern =
+            (!self.list.search.is_empty()).then(|| format!("%{}%", escape_like(&self.list.search)));
+        let desc = self.list.sort_dir == Some(SortDir::Desc);
+        let order = if self.company {
+            match (self.list.sort_by.as_deref(), desc) {
+                (Some("email"), false) => "lower(staff.email) ASC, p.id ASC",
+                (Some("email"), true) => "lower(staff.email) DESC, p.id DESC",
+                (_, true) => "lower(p.name) DESC, p.id DESC",
+                _ => "lower(p.name) ASC, p.id ASC",
+            }
         } else {
-            "SELECT c.id,c.name,count(*) OVER () AS total,c.status='archived' AS archived FROM user_desks d JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id WHERE d.tenant_id=$1 AND d.person_id=$2 AND c.deleted_at IS NULL ORDER BY lower(c.name),c.id LIMIT $3 OFFSET $4"
+            match (self.list.sort_by.as_deref(), desc) {
+                (Some("status"), false) => "c.status ASC, lower(c.name) ASC, c.id ASC",
+                (Some("status"), true) => "c.status DESC, lower(c.name) ASC, c.id ASC",
+                (_, true) => "lower(c.name) DESC, c.id DESC",
+                _ => "lower(c.name) ASC, c.id ASC",
+            }
+        };
+        let sql = if self.company {
+            format!(
+                "SELECT p.id, p.name, staff.email, staff.verified, count(*) OVER () AS total, false AS archived, ''::text AS code, 'active'::text AS status \
+                 FROM user_desks d \
+                 JOIN persons p ON p.tenant_id = d.tenant_id AND p.id = d.person_id \
+                 JOIN LATERAL ( \
+                     SELECT i.email, (i.email_verified_at IS NOT NULL) AS verified \
+                     FROM users u \
+                     JOIN user_identities i ON i.id = u.identity_id \
+                     WHERE u.tenant_id = p.tenant_id AND u.person_id = p.id AND u.kind = 'staff' AND u.deleted_at IS NULL \
+                     ORDER BY u.id LIMIT 1 \
+                 ) staff ON true \
+                 WHERE d.tenant_id = $1 AND d.company_id = $2 AND p.retired_at IS NULL \
+                   AND ($5::text IS NULL OR p.name ILIKE $5 OR staff.email ILIKE $5) \
+                 ORDER BY {order} LIMIT $3 OFFSET $4"
+            )
+        } else {
+            format!(
+                "SELECT c.id, c.name, ''::text AS email, false AS verified, count(*) OVER () AS total, (c.status = 'archived') AS archived, c.code, c.status \
+                 FROM user_desks d \
+                 JOIN companies c ON c.tenant_id = d.tenant_id AND c.id = d.company_id \
+                 WHERE d.tenant_id = $1 AND d.person_id = $2 AND c.deleted_at IS NULL \
+                   AND ($5::text IS NULL OR c.name ILIKE $5 OR c.code ILIKE $5 OR c.legal_name ILIKE $5) \
+                 ORDER BY {order} LIMIT $3 OFFSET $4"
+            )
         };
         let limit = self.list.page_size as i64;
         let offset = self.list.offset() as i64;
         let mut entries = client
-            .query(sql, &[&scope.tenant(), &self.id, &limit, &offset])
+            .query(
+                &sql,
+                &[&scope.tenant(), &self.id, &limit, &offset, &search_pattern],
+            )
             .await?;
         if entries.is_empty() && self.list.page > 1 {
             self.list.page = 1;
             entries = client
-                .query(sql, &[&scope.tenant(), &self.id, &limit, &0_i64])
+                .query(
+                    &sql,
+                    &[&scope.tenant(), &self.id, &limit, &0_i64, &search_pattern],
+                )
                 .await?;
         }
         let total = entries.first().map_or(0, |row| row.get::<_, i64>("total")) as u64;
-        // Which desks on this page the actor may remove: only their companies are asked.
         let manageable_company_ids: HashSet<i64> = if self.company || !can_manage {
             HashSet::new()
         } else {
@@ -195,7 +271,6 @@ impl Desks {
                 .map(|company| company.id.get())
                 .collect()
         };
-        let mut rows = Vec::new();
         let counts =
             bilibi_ui::list_state::PageCounts::new(self.list.page, self.list.page_size, total);
         if self.rows_changed {
@@ -203,22 +278,68 @@ impl Desks {
                 .load(&entries, |row| row.get::<_, i64>(0).to_string());
         }
         self.rows_changed = true;
+
+        let mut rows = Vec::with_capacity(entries.len());
         for row in &entries {
             let id: i64 = row.get(0);
+            let id_str = id.to_string();
             let name: String = row.get(1);
             let archived: bool = row.get("archived");
-            let mut item = FlexRow::new(id.to_string())
-                .slot("name", Html::text(&name))
-                .slot(
-                    "kind",
-                    Html::text(if archived {
-                        "Read-only: the company is archived"
-                    } else {
-                        "Assigned desk"
-                    }),
-                );
-            // An archived company is never selectable, so its desk is
-            // removable wherever the person may administer that company.
+            let mut item = if self.company {
+                let email: String = row.get("email");
+                let verified: bool = row.get("verified");
+                let name_cell = if can_view_person {
+                    let href = format!("/contacts/{id}");
+                    render(&RecordLink {
+                        workspace: self.framed,
+                        kind: "core/person",
+                        record_id: &id_str,
+                        href: &href,
+                        class: "font-medium text-ink-strong hover:underline",
+                        body: Html::text(&name),
+                    })?
+                } else {
+                    Html::text(&name)
+                };
+                FlexRow::new(&id_str)
+                    .slot("name", name_cell)
+                    .cell("email", Cell::text(&email))
+                    .slot(
+                        "verified",
+                        status_badge(
+                            if verified {
+                                BadgeKind::Success
+                            } else {
+                                BadgeKind::Warning
+                            },
+                            if verified { "verified" } else { "unverified" },
+                        ),
+                    )
+            } else {
+                let code: String = row.get("code");
+                let status: String = row.get("status");
+                let kind = match status.as_str() {
+                    "active" => BadgeKind::Success,
+                    "pending" => BadgeKind::Warning,
+                    "suspended" => BadgeKind::Danger,
+                    _ => BadgeKind::Neutral,
+                };
+                let href = format!("/companies/{id}");
+                FlexRow::new(&id_str)
+                    .slot(
+                        "name",
+                        render(&RecordLink {
+                            workspace: self.framed,
+                            kind: "core/company",
+                            record_id: &id_str,
+                            href: &href,
+                            class: "font-medium text-ink-strong hover:underline",
+                            body: Html::text(&name),
+                        })?,
+                    )
+                    .cell("code", Cell::text(&code))
+                    .slot("status", status_badge(kind, &status))
+            };
             let removable = self.company
                 || manageable_company_ids.contains(&id)
                 || (archived
@@ -231,140 +352,43 @@ impl Desks {
                     .await
                     .is_ok());
             if can_manage && removable {
+                let remove_label = if self.company {
+                    format!("Remove {name}")
+                } else {
+                    format!("Remove access to {name}")
+                };
                 item.actions = render(&IconButton {
+                    kind: IconKind::Danger,
                     event: "desk_remove",
                     name: "id",
-                    value: &id.to_string(),
-                    ..IconButton::new("trash", "Remove desk")
+                    value: &id_str,
+                    ..IconButton::new("trash", &remove_label)
                 })?;
             }
             rows.push(item);
         }
-        let table_id = format!("{}-table", self.anchor);
-        let mut table = FlexTable::new(&table_id, self.columns.flex_columns(), rows);
-        if entries.is_empty() {
-            table.empty = Some(TableEmpty::Content(Html::text(if self.company {
-                "Nobody has a desk in this company."
-            } else {
-                "This person has no desks."
-            })));
-        }
-        table.actions = can_manage;
-        table.target = &self.anchor;
-        table.event = "desk_grid";
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
-        let page_id = format!("{}-pages", self.anchor);
-        let mut pagination = Pagination::new(&page_id, counts, &[25, 50, 100, 300]);
-        pagination.page_event = "desk_page";
-        pagination.filters_event = "desk_filters";
-        pagination.target = &self.anchor;
-        let companies = if can_add && !self.company {
-            let assigned: HashSet<i64> = client
-                .query(
-                    "SELECT company_id FROM user_desks WHERE tenant_id=$1 AND person_id=$2",
-                    &[&scope.tenant(), &self.id],
-                )
-                .await?
-                .iter()
-                .map(|row| row.get(0))
-                .collect();
-            bilibi_company::Directory
-                .selectable(
-                    &**client,
-                    scope,
-                    bilibi_company::UPDATE,
-                    OrganisationSearch::text("").limit(usize::MAX),
-                )
-                .await?
-                .into_iter()
-                .filter(|company| !assigned.contains(&company.id.get()))
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
-        let search = if can_add && self.company {
-            let pattern = format!(
-                "%{}%",
-                self.search
-                    .replace('\\', "\\\\")
-                    .replace('%', "\\%")
-                    .replace('_', "\\_")
-            );
-            let available = if self.company {
-                client.query("SELECT DISTINCT p.id,p.name FROM persons p JOIN users u ON u.tenant_id=p.tenant_id AND u.person_id=p.id AND u.kind='staff' AND u.deleted_at IS NULL WHERE p.tenant_id=$1 AND p.retired_at IS NULL AND p.name ILIKE $2 ORDER BY p.name,p.id LIMIT 100",&[&scope.tenant(),&pattern]).await?
-                    .iter()
-                    .map(|r| (r.get::<_, i64>(0), r.get::<_, String>(1)))
-                    .collect::<Vec<_>>()
-            } else {
-                bilibi_company::Directory
-                    .selectable(
-                        &**client,
-                        scope,
-                        bilibi_company::UPDATE,
-                        OrganisationSearch::text(&self.search).limit(100),
-                    )
-                    .await?
-                    .into_iter()
-                    .map(|company| (company.id.get(), company.name))
-                    .collect()
-            };
-            let field = Field::in_form("desk", "id")
-                .label("Person")
-                .kind(InputKind::Select)
-                .options(
-                    std::iter::once(Choice::new("Choose…", ""))
-                        .chain(
-                            available
-                                .iter()
-                                .map(|(id, name)| Choice::new(name, id.to_string())),
-                        )
-                        .collect(),
-                );
-            let mut search = render(&Form {
-                id: &format!("{}-find", self.anchor),
-                event: "desk_search",
-                change: true,
-                body: render(
-                    &Field::in_form("desk_search", "search")
-                        .label("Find a person")
-                        .value(&self.search),
-                )?,
-                ..Form::default()
-            })?;
-            search.push(&render(&Form {
-                id: &format!("{}-add", self.anchor),
-                event: "desk_assign",
-                body: render(&field)?,
-                actions: render(&Button {
-                    button_type: "submit",
-                    body: Html::text("Add desk"),
-                    ..Button::default()
-                })?,
-                ..Form::default()
-            })?);
-            search
-        } else {
-            Html::EMPTY
-        };
-        let heading = render(&SectionHeading {
-            title: if self.company {
-                "People with a desk here"
-            } else {
-                "Desks"
-            },
+
+        let heading_id = format!("{}-heading", self.anchor);
+        let mut card_body = render(&SectionHeading {
+            id: &heading_id,
+            title: "Company access",
             count: Some(total as usize),
             description: if self.company {
-                "A desk lets a person choose this company. Their permissions decide what they can do."
+                "Staff who can work in this company."
             } else {
-                "Select which companies the person can work in."
+                "Companies this person can work in."
             },
-            actions: if !self.company && !companies.is_empty() {
+            actions: if can_add {
                 render(&Button {
+                    id: &format!("{}-open-add", self.anchor),
                     event: "desk_open_add",
                     button_type: "button",
-                    body: Html::text("Add companies"),
+                    variant: ButtonVariant::Primary,
+                    body: Html::text(if self.company {
+                        "Add staff"
+                    } else {
+                        "Add companies"
+                    }),
                     ..Button::default()
                 })?
             } else {
@@ -372,13 +396,98 @@ impl Desks {
             },
             ..SectionHeading::default()
         })?;
+
+        let filters_id = format!("{}-filters", self.anchor);
+        let search_id = format!("{}-search", self.anchor);
+        let mut toolbar = FilterToolbar::new(
+            &filters_id,
+            vec![ToolbarControl::search(
+                &search_id,
+                "search",
+                if self.company {
+                    "Search staff"
+                } else {
+                    "Search companies"
+                },
+                &self.list.search,
+                if self.company {
+                    "Search by name or email…"
+                } else {
+                    "Search by company name or code…"
+                },
+            )],
+        );
+        toolbar.event = "desk_filters";
+        toolbar.target = &self.anchor;
+        if total > 0 || !self.list.search.is_empty() {
+            card_body.push(&render(&toolbar)?);
+        }
+
+        let table_id = format!("{}-table", self.anchor);
+        let mut table = FlexTable::new(&table_id, self.columns.flex_columns(), rows)
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+        if entries.is_empty() {
+            let state = if !self.list.search.is_empty() {
+                EmptyState::missing(
+                    if self.company {
+                        format!("No staff match “{}”.", self.list.search)
+                    } else {
+                        format!("No companies match “{}”.", self.list.search)
+                    },
+                    "Clear the search to see all current access.",
+                )
+                .action(render(&Button {
+                    id: &format!("{}-clear-search", self.anchor),
+                    event: "desk_clear_search",
+                    button_type: "button",
+                    body: Html::text("Clear search"),
+                    ..Button::default()
+                })?)
+            } else if self.company {
+                EmptyState::missing(
+                    "No staff have access to this company.",
+                    if can_add {
+                        "Add staff so they can choose this company and work here."
+                    } else {
+                        "Staff granted access to this company appear here."
+                    },
+                )
+            } else {
+                EmptyState::missing(
+                    "No company access assigned.",
+                    if can_add {
+                        "Add companies so this person can choose them and work there."
+                    } else {
+                        "Companies this person can work in appear here."
+                    },
+                )
+            };
+            table.empty = Some(TableEmpty::State(state));
+        }
+        table.actions = can_manage;
+        table.framed = false;
+        table.caption = "Company access";
+        table.target = &self.anchor;
+        table.event = "desk_grid";
+        table.zoom = self.columns.zoom;
+        table.suggestions = self.columns.flex_suggestions();
+        table.add_query = &self.columns.add_query;
+        card_body.push(&render(&table)?);
+
+        if total > 0 {
+            let page_id = format!("{}-pages", self.anchor);
+            let mut pagination = Pagination::new(&page_id, counts, &[25, 50, 100, 300]);
+            pagination.page_event = "desk_page";
+            pagination.filters_event = "desk_filters";
+            pagination.target = &self.anchor;
+            card_body.push(&render(&pagination)?);
+        }
+
         let card = render(&Card {
-            body: render(&Body {
-                heading,
-                table: render(&table)?,
-                pagination: render(&pagination)?,
-                search,
-            })?,
+            id: &format!("{}-card", self.anchor),
+            role: "region",
+            labelledby: &heading_id,
+            body: card_body,
             ..Card::default()
         })?;
         let notice = self
@@ -388,68 +497,41 @@ impl Desks {
                 render(&PanelNotice {
                     id: &format!("{}-notice", self.anchor),
                     kind: *kind,
+                    dismiss_event: "desk_clear_notice",
+                    class: "mb-3",
                     body: Html::text(message),
-                    ..PanelNotice::default()
                 })
             })
             .transpose()?
             .unwrap_or(Html::EMPTY);
-        let dialog = if self.adding && !self.company {
-            let picker = MultiSelect::new(format!("{}-companies", self.anchor), "company_ids")
-                .label("Companies")
-                .searchable()
-                .placeholder("Select companies")
-                .options(
-                    companies
-                        .iter()
-                        .map(|company| Choice::new(&company.name, company.id.get().to_string()))
-                        .collect(),
-                )
-                .values(self.selected.clone());
-            let mut actions = render(&Button {
-                event: "desk_close_add",
-                button_type: "button",
-                body: Html::text("Cancel"),
-                ..Button::default()
-            })?;
-            actions.push(&render(&Button {
-                button_type: "submit",
-                variant: ButtonVariant::Primary,
-                body: Html::text("Add companies"),
-                ..Button::default()
-            })?);
-            let mut body = Html::EMPTY;
-            if let Some((kind, message)) = &self.notice {
-                body.push(&render(&PanelNotice {
-                    id: &format!("{}-add-notice", self.anchor),
-                    kind: *kind,
-                    body: Html::text(message),
-                    ..PanelNotice::default()
-                })?);
-            }
-            body.push(&render(&picker)?);
-            render(&Modal {
-                id: &format!("{}-add-dialog", self.anchor),
-                title: "Add companies",
-                cancel_event: "desk_close_add",
-                body: render(&Form {
-                    id: &format!("{}-add-form", self.anchor),
-                    event: "desk_assign_many",
-                    body,
-                    actions,
-                    ..Form::default()
-                })?,
-                ..Modal::default()
-            })?
-        } else if self.pending.is_some() {
+        let dialog = if self.adding && can_add {
+            add_dialog(
+                &**client,
+                scope,
+                AddDialog {
+                    anchor: &self.anchor,
+                    company: self.company,
+                    host_id: self.id,
+                    picker_query: &self.picker_query,
+                    selected: &self.selected,
+                    modal_error: self.modal_error.as_deref(),
+                },
+            )
+            .await?
+        } else if let Some(pending) = &self.pending {
+            let consequence = if self.company {
+                format!("Remove {}’s access to this company?", pending.label)
+            } else {
+                format!("Remove access to {}?", pending.label)
+            };
             render(&ConfirmDialog {
                 id: &format!("{}-remove", self.anchor),
-                consequence: "Remove desk?",
-                detail: "This removes the workplace's provider-assigned roles and signs the person out immediately.",
-                confirm: "Remove desk",
+                consequence: &consequence,
+                detail: "They will no longer be able to choose that company, and any active session in it signs out immediately.",
+                confirm: "Remove access",
+                working: "Removing…",
                 confirm_event: "desk_confirm_remove",
                 cancel_event: "desk_cancel_remove",
-                ..ConfirmDialog::default()
             })?
         } else {
             Html::EMPTY
@@ -462,73 +544,211 @@ impl Desks {
                 dialog,
             })?
             .to_string(),
+            query: self.list.to_params(),
             rows: entries.len(),
             ..LiveBody::default()
         })
     }
 }
+
 impl LiveState<Scope, Error> for Desks {
+    fn query_prefix(&self) -> &'static str {
+        "desks_"
+    }
+
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            if let LiveInput::Event(value) = request.input {
-                let key = event(value)?;
-                match key {
-                    "desk_grid" => {
-                        self.rows_changed = false;
-                        if let ColumnsOutcome::Sort(_) = self.columns.handle(
+            match request.input {
+                LiveInput::Refresh => {}
+                LiveInput::Params(values) => {
+                    self.list =
+                        ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
+                }
+                LiveInput::Event(value) => {
+                    let key = event(value)?;
+                    match key {
+                        "desk_grid" => match self.columns.handle(
                             &params::string_values_checked(value, params::FIELD_LIMIT)
                                 .map_err(Error::refused)?,
-                        ) {}
-                    }
-                    "desk_filters" => self.list.apply_filters(
-                        &params::form_values_checked(
-                            value,
-                            bilibi_ui::list_state::FILTERS_FORM,
-                            params::FIELD_LIMIT,
-                        )
-                        .map_err(Error::refused)?,
-                    ),
-                    "desk_page" => self.list.put_page(value["page"].as_str()),
-                    "desk_search" => {
-                        let fields =
-                            params::form_values_checked(value, "desk_search", params::FIELD_LIMIT)
-                                .map_err(Error::refused)?;
-                        self.search = fields
-                            .get("search")
-                            .cloned()
-                            .unwrap_or_default()
-                            .chars()
-                            .take(200)
-                            .collect();
-                    }
-                    "desk_open_add" => {
-                        self.adding = true;
-                        self.selected.clear();
-                        self.notice = None;
-                    }
-                    "desk_close_add" => {
-                        self.adding = false;
-                        self.notice = None;
-                    }
-                    "desk_assign_many" => {
-                        let values = value["company_ids[]"].as_array().ok_or(Error::Invalid)?;
-                        self.selected = values
-                            .iter()
-                            .filter_map(|v| v.as_str())
-                            .filter(|v| !v.is_empty())
-                            .map(str::to_owned)
-                            .collect();
-                        let mut ids = self
-                            .selected
-                            .iter()
-                            .map(|id| params::positive_id(Some(id)).ok_or(Error::Invalid))
-                            .collect::<Result<Vec<_>>>()?;
-                        ids.sort_unstable();
-                        ids.dedup();
-                        if ids.is_empty() {
-                            self.notice =
-                                Some((NoticeKind::Error, "Select at least one company.".into()));
-                        } else {
+                        ) {
+                            ColumnsOutcome::Sort(column) => {
+                                self.list.next_sort(&column);
+                            }
+                            ColumnsOutcome::Update | ColumnsOutcome::Noop => {
+                                self.rows_changed = false;
+                            }
+                        },
+                        "desk_filters" => self.list.apply_filters(
+                            &params::form_values_checked(
+                                value,
+                                bilibi_ui::list_state::FILTERS_FORM,
+                                params::FIELD_LIMIT,
+                            )
+                            .map_err(Error::refused)?,
+                        ),
+                        "desk_clear_search" => {
+                            self.list
+                                .apply_filters(&HashMap::from([("search".into(), "".into())]));
+                        }
+                        "desk_clear_notice" => self.notice = None,
+                        "desk_clear_modal_error" => self.modal_error = None,
+                        "desk_page" => self.list.put_page(value["page"].as_str()),
+                        "desk_open_add" => {
+                            self.adding = true;
+                            self.picker_query.clear();
+                            self.selected.clear();
+                            self.modal_error = None;
+                            self.notice = None;
+                        }
+                        "desk_close_add" => {
+                            self.adding = false;
+                            self.picker_query.clear();
+                            self.selected.clear();
+                            self.modal_error = None;
+                        }
+                        "desk_picker_search" => {
+                            self.picker_query = value["query"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .chars()
+                                .take(200)
+                                .collect();
+                        }
+                        "desk_picker_pick" => {
+                            let target_id = params::positive_id(value["value"].as_str())
+                                .ok_or(Error::Invalid)?;
+                            if let Some(pos) =
+                                self.selected.iter().position(|item| item.id == target_id)
+                            {
+                                self.selected.remove(pos);
+                            } else if self.selected.len() < PICKER_LIMIT {
+                                let client = request.db.get().await?;
+                                if let Some(picked) =
+                                    resolve_pick(&**client, request.scope, self.company, target_id)
+                                        .await?
+                                {
+                                    self.selected.push(picked);
+                                    self.modal_error = None;
+                                }
+                            }
+                        }
+                        "desk_picker_remove" => {
+                            let target_id = params::positive_id(value["value"].as_str())
+                                .ok_or(Error::Invalid)?;
+                            self.selected.retain(|item| item.id != target_id);
+                        }
+                        "desk_assign_many" => {
+                            let mut ids: Vec<i64> =
+                                self.selected.iter().map(|item| item.id).collect();
+                            if let Some(posted) = value["selected_ids[]"].as_array() {
+                                for raw in posted
+                                    .iter()
+                                    .filter_map(|v| v.as_str())
+                                    .filter(|v| !v.is_empty())
+                                {
+                                    ids.push(params::positive_id(Some(raw)).ok_or(Error::Invalid)?);
+                                }
+                            }
+                            ids.sort_unstable();
+                            ids.dedup();
+                            if ids.is_empty() {
+                                self.modal_error = Some(if self.company {
+                                    "Select at least one person.".into()
+                                } else {
+                                    "Select at least one company.".into()
+                                });
+                            } else {
+                                let call = bilibi_agent_api::page::Call {
+                                    scope: request.scope,
+                                    credential: request.credential,
+                                    service: "core/user.pages",
+                                    event: key,
+                                    contract: "core.user.desk.set",
+                                };
+                                let inputs = ids
+                                    .iter()
+                                    .map(|target| {
+                                        if self.company {
+                                            json!({"company_id": self.id, "person_id": target, "assigned": true})
+                                        } else {
+                                            json!({"company_id": target, "person_id": self.id, "assigned": true})
+                                        }
+                                    })
+                                    .collect();
+                                match self
+                                    .pages
+                                    .contracts
+                                    .submit_many(request.db, &call, inputs)
+                                    .await
+                                {
+                                    Ok(_) => {
+                                        let count = ids.len();
+                                        self.adding = false;
+                                        self.picker_query.clear();
+                                        self.selected.clear();
+                                        self.modal_error = None;
+                                        self.notice = Some((
+                                            NoticeKind::Success,
+                                            if self.company {
+                                                if count == 1 {
+                                                    "Company access granted.".into()
+                                                } else {
+                                                    format!(
+                                                        "Company access granted to {count} staff."
+                                                    )
+                                                }
+                                            } else if count == 1 {
+                                                "Company access granted.".into()
+                                            } else {
+                                                format!("Access granted to {count} companies.")
+                                            },
+                                        ));
+                                    }
+                                    Err(bilibi_agent_api::Error::Backend(
+                                        error
+                                        @ (Error::Unauthorized | Error::StepUpRequired { .. }),
+                                    )) => return Err(error),
+                                    Err(error) => self.modal_error = Some(error.to_string()),
+                                }
+                            }
+                        }
+                        "desk_cancel_remove" => self.pending = None,
+                        "desk_remove" => {
+                            let target_id =
+                                params::positive_id(value["id"].as_str()).ok_or(Error::Invalid)?;
+                            let client = request.db.get().await?;
+                            let label = if self.company {
+                                client
+                                    .query_opt(
+                                        "SELECT name FROM persons WHERE tenant_id = $1 AND id = $2",
+                                        &[&request.scope.tenant(), &target_id],
+                                    )
+                                    .await?
+                                    .map(|row| row.get::<_, String>(0))
+                                    .unwrap_or_else(|| "this person".into())
+                            } else {
+                                client
+                                    .query_opt(
+                                        "SELECT name FROM companies WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+                                        &[&request.scope.tenant(), &target_id],
+                                    )
+                                    .await?
+                                    .map(|row| row.get::<_, String>(0))
+                                    .unwrap_or_else(|| "this company".into())
+                            };
+                            let (company_id, person_id) = if self.company {
+                                (self.id, target_id)
+                            } else {
+                                (target_id, self.id)
+                            };
+                            self.pending = Some(PendingRemoval {
+                                company_id,
+                                person_id,
+                                label,
+                            });
+                        }
+                        "desk_confirm_remove" => {
+                            let pending = self.pending.take().ok_or(Error::Invalid)?;
                             let call = bilibi_agent_api::page::Call {
                                 scope: request.scope,
                                 credential: request.credential,
@@ -536,18 +756,25 @@ impl LiveState<Scope, Error> for Desks {
                                 event: key,
                                 contract: "core.user.desk.set",
                             };
-                            let inputs = ids.iter().map(|id| json!({"company_id":id,"person_id":self.id,"assigned":true})).collect();
                             match self
                                 .pages
                                 .contracts
-                                .submit_many(request.db, &call, inputs)
+                                .submit(
+                                    request.db,
+                                    &call,
+                                    json!({
+                                        "company_id": pending.company_id,
+                                        "person_id": pending.person_id,
+                                        "assigned": false,
+                                    }),
+                                )
                                 .await
                             {
                                 Ok(_) => {
-                                    self.adding = false;
-                                    self.selected.clear();
-                                    self.notice =
-                                        Some((NoticeKind::Success, "Desks added.".into()));
+                                    self.notice = Some((
+                                        NoticeKind::Success,
+                                        "Company access removed.".into(),
+                                    ))
                                 }
                                 Err(bilibi_agent_api::Error::Backend(
                                     error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
@@ -557,46 +784,8 @@ impl LiveState<Scope, Error> for Desks {
                                 }
                             }
                         }
+                        _ => return Err(Error::Invalid),
                     }
-                    "desk_cancel_remove" => self.pending = None,
-                    "desk_remove" => {
-                        let id = params::positive_id(value["id"].as_str()).ok_or(Error::Invalid)?;
-                        self.pending = Some(if self.company {
-                            (self.id, id)
-                        } else {
-                            (id, self.id)
-                        });
-                    }
-                    "desk_assign" | "desk_confirm_remove" => {
-                        let assigned = key == "desk_assign";
-                        let (company, person) = if assigned {
-                            let fields =
-                                params::form_values_checked(value, "desk", params::FIELD_LIMIT)
-                                    .map_err(Error::refused)?;
-                            let id = params::positive_id(fields.get("id").map(String::as_str))
-                                .ok_or_else(|| Error::refused("Choose a person first."))?;
-                            if self.company {
-                                (self.id, id)
-                            } else {
-                                (id, self.id)
-                            }
-                        } else {
-                            self.pending.take().ok_or(Error::Invalid)?
-                        };
-                        let call = bilibi_agent_api::page::Call {
-                            scope: request.scope,
-                            credential: request.credential,
-                            service: "core/user.pages",
-                            event: key,
-                            contract: "core.user.desk.set",
-                        };
-                        match self.pages.contracts.submit(request.db, &call,json!({"company_id":company,"person_id":person,"assigned":assigned})).await {
-      Ok(_)=>self.notice=Some((NoticeKind::Success,if assigned {"Desk added."}else{"Desk removed."}.into())),
-      Err(bilibi_agent_api::Error::Backend(error @ (Error::Unauthorized|Error::StepUpRequired{..})))=>return Err(error),
-      Err(error)=>self.notice=Some((NoticeKind::Error,error.to_string())),
-     }
-                    }
-                    _ => return Err(Error::Invalid),
                 }
             }
             self.view(request.db, request.scope).await

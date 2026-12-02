@@ -220,6 +220,30 @@ pub async fn has_delegated_company(
     holds_any_in_companies(client, scope, &company_ids, &keys).await
 }
 
+/// Unlogged check for whether `scope` may open `/system/settings?company={company}`
+/// for an unarchived company: either as a platform operator with
+/// `base.settings.company.manage`, or as a delegated company administrator.
+pub async fn may_open_company(
+    client: &(impl GenericClient + Sync),
+    settings: &Settings,
+    parties: &PartyProofs,
+    scope: &Scope,
+    company: OrganisationId,
+) -> Result<bool> {
+    match parties.organisation(client, scope, company).await {
+        Ok(_) => {}
+        Err(Error::Forbidden | Error::NotFound) => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    if is_operator_manager(client, scope).await? {
+        return holds_proof(client, scope, COMPANY_MANAGE).await;
+    }
+    Ok(delegated_companies(client, settings, parties, scope)
+        .await?
+        .iter()
+        .any(|entry| entry.id == company && !entry.archived))
+}
+
 /// Rechecks target, desk, unarchived company standing and field capabilities
 /// inside the caller's mutation transaction (`tx.sql()`). Returns `Ok(Some(msg))`
 /// when a live revocation or archival refuses the write cleanly.
