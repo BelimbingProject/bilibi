@@ -21,6 +21,8 @@ pub enum NameWriteError {
     Blank,
     #[error("must be on one line")]
     Multiline,
+    #[error("must not contain a NUL character")]
+    Nul,
     #[error("should be at most {0} character(s)")]
     TooLong(usize),
     #[error("Enter a different name.")]
@@ -39,6 +41,9 @@ pub(crate) fn validated(name: &str, current: Option<&str>) -> Result<String, Nam
     }
     if name.contains(['\r', '\n']) {
         return Err(NameWriteError::Multiline);
+    }
+    if name.contains('\0') {
+        return Err(NameWriteError::Nul);
     }
     if name.chars().count() > MAX_NAME {
         return Err(NameWriteError::TooLong(MAX_NAME));

@@ -306,13 +306,17 @@ async fn main() -> Result<()> {
         let proposed =
             |before: &str, name: &str| json!({"id": id, "expected_name": before, "name": name});
         let unchanged = format!(" {initial} ");
-        for name in [unchanged.as_str(), "North\rHarbor"] {
+        for name in [unchanged.as_str(), "North\rHarbor", "North\0Harbor"] {
             let operation = PlannedOperation {
                 key: key.into(),
                 input: proposed(initial, name),
             };
             let preview = plans.preview(db, &connection, &[operation]).await?;
             assert_eq!(preview["valid"], false, "{preview}");
+            assert!(
+                preview["results"][0]["error"]["fields"]["name"].is_array(),
+                "{preview}"
+            );
         }
         let error = if key == COUNTRY {
             geo.update_country_name(db, &browser, id, &unchanged)
@@ -381,7 +385,21 @@ async fn main() -> Result<()> {
 
     assert_eq!(browser_row.accuracy, Some(4));
     assert_eq!(agent_row.accuracy, Some(4));
-    for (field, text) in [("postcode", "104\r75"), ("place_name", "North\nHarbor")] {
+    for dataset in ["countries", "admin1", "postcodes"] {
+        assert!(matches!(
+            registry
+                .read(db, &agent, "core.geonames.index", &json!({"dataset":dataset,"search":"North\0Harbor"}))
+                .await,
+            Err(AgentError::InvalidInput(fields)) if fields.contains_key("search")
+        ));
+    }
+    for (field, text) in [
+        ("postcode", "104\r75"),
+        ("postcode", "104\0"),
+        ("place_name", "North\nHarbor"),
+        ("place_name", "North\0Harbor"),
+        ("admin1_code", "MY.1\0"),
+    ] {
         let mut create = draft.clone();
         create[field] = text.into();
         let mut edit = json!({"id": agent_row.id, "revision": agent_row.revision});
@@ -393,6 +411,10 @@ async fn main() -> Result<()> {
             };
             let preview = plans.preview(db, &connection, &[operation]).await?;
             assert_eq!(preview["valid"], false, "{preview}");
+            assert!(
+                preview["results"][0]["error"]["fields"][field].is_array(),
+                "{preview}"
+            );
         }
     }
     let unknown: PostcodeIndex = serde_json::from_value(

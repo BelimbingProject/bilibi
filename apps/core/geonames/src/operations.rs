@@ -48,6 +48,7 @@ impl From<NameWriteError> for AgentError {
             NameWriteError::NotFound => Self::NotFound,
             NameWriteError::Blank
             | NameWriteError::Multiline
+            | NameWriteError::Nul
             | NameWriteError::TooLong(_)
             | NameWriteError::Unchanged => bilibi_agent_api::invalid("name", error.to_string()),
             NameWriteError::Access(error) => error.into(),
@@ -102,9 +103,9 @@ impl ReadHandler for Index {
             };
             let geonames = geonames()?;
             match input["dataset"].as_str() {
-                Some("countries") => listed(geonames.page_countries(db, &query).await?),
-                Some("admin1") => listed(geonames.page_admin1(db, &query).await?),
-                Some("postcodes") => listed(geonames.page_postcodes(db, &query).await?),
+                Some("countries") => listed(geonames.page_countries(db, &query).await),
+                Some("admin1") => listed(geonames.page_admin1(db, &query).await),
+                Some("postcodes") => listed(geonames.page_postcodes(db, &query).await),
                 _ => Err(bilibi_agent_api::invalid(
                     "dataset",
                     "Choose countries, admin1 or postcodes",
@@ -114,7 +115,13 @@ impl ReadHandler for Index {
     }
 }
 
-fn listed<T: Serialize>(page: crate::Page<T>) -> Result<Output, AgentError> {
+fn listed<T: Serialize>(page: Result<crate::Page<T>, Error>) -> Result<Output, AgentError> {
+    let page = page.map_err(|error| match error {
+        Error::Refused(message) if message == crate::query::INVALID_SEARCH => {
+            bilibi_agent_api::invalid("search", message)
+        }
+        other => other.into(),
+    })?;
     let entries = page
         .entries
         .into_iter()
@@ -289,9 +296,16 @@ fn id(input: &Value) -> Result<i64, AgentError> {
 }
 
 fn required<'a>(input: &'a Value, field: &str) -> Result<&'a str, AgentError> {
-    input[field]
+    let value = input[field]
         .as_str()
-        .ok_or_else(|| bilibi_agent_api::invalid(field, "is required"))
+        .ok_or_else(|| bilibi_agent_api::invalid(field, "is required"))?;
+    if value.contains('\0') {
+        return Err(bilibi_agent_api::invalid(
+            field,
+            "must not contain a NUL character",
+        ));
+    }
+    Ok(value)
 }
 
 fn index_input() -> Value {
@@ -312,13 +326,13 @@ fn rename_input() -> Value {
     }})
 }
 
-fn postcode_input(required: &[&str]) -> Value {
+fn postcode_input(required: &[&str], preserve_empty: &[&str]) -> Value {
     let mut schema =
         json!({"type":"object","required":required,"additionalProperties":false,"properties":{}});
     for field in PostcodeDraft::FIELDS {
         schema["properties"][field] = json!({"type":"string","maxLength":4096});
     }
-    for field in ["admin1_code", "latitude", "longitude", "accuracy"] {
+    for &field in preserve_empty {
         schema["properties"][field]["x-bilibi-review-preserve-empty"] = true.into();
     }
     schema["properties"][EXPECTED_ADMIN1_NAME] = json!({
@@ -331,11 +345,14 @@ fn postcode_input(required: &[&str]) -> Value {
 }
 
 fn create_input() -> Value {
-    postcode_input(&["country_iso", "postcode", "place_name"])
+    postcode_input(&["country_iso", "postcode", "place_name"], &["accuracy"])
 }
 
 fn edit_input() -> Value {
-    let mut schema = postcode_input(&["id", "revision"]);
+    let mut schema = postcode_input(
+        &["id", "revision"],
+        &["admin1_code", "latitude", "longitude", "accuracy"],
+    );
     schema["properties"]["id"] = json!({"type":"integer","minimum":1});
     schema["properties"]["revision"] = json!({"type":"string","maxLength":128,"description":"The postcode revision from core.geonames.index."});
     schema

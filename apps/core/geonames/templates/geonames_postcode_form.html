@@ -2,7 +2,7 @@
     Enter or Save raises save-postcode with the same values (phx-submit). -#}
 {%- import "components.html" as ui -%}
 {%- import "forms.html" as form -%}
-<form id="postcode-form" data-event="validate-postcode" data-change data-submit-event="save-postcode" class="mt-4 space-y-4">
+<form id="postcode-form" data-preserve-newer-draft data-event="validate-postcode" data-change data-submit-event="save-postcode" class="mt-4 space-y-4">
 <div class="grid gap-x-4 sm:grid-cols-2">
 {% call form::combobox(combo=country) %}{% endcall %}
 {% call form::input(field=postcode) %}{% endcall %}

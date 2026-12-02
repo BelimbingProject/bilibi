@@ -655,6 +655,8 @@ async fn validated(
         }
         if slot.is_empty() {
             refuse(field, BLANK.into());
+        } else if slot.contains('\0') {
+            refuse(field, "must not contain a NUL character".into());
         } else if slot.contains(['\r', '\n']) {
             refuse(field, "must be on one line".into());
         } else if let Some(message) = too_long(slot, max) {
@@ -694,6 +696,9 @@ async fn validated(
             {
                 None => clear_admin(&mut record),
                 Some(None) => refuse("admin1_code", ADMIN1_UNAVAILABLE.into()),
+                Some(Some(raw)) if raw.contains('\0') => {
+                    refuse("admin1_code", "must not contain a NUL character".into());
+                }
                 Some(Some(raw)) => {
                     let full = format!("{}.{raw}", record.country_iso);
                     let query = if lock_division {
