@@ -14,7 +14,7 @@ pub use encryption::Encryption;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Catalog, Module, Service};
 use bilibi_party_ids::OrganisationId;
-use bilibi_tenancy::{Authorization, PartyProofs, ReadClient, Scope};
+use bilibi_tenancy::{Authorization, PartyProofs, ProofClient, ReadClient, Scope};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -427,7 +427,7 @@ impl Settings {
     /// refuse, as for [`Settings::get_global`].
     pub async fn get_tenant(
         &self,
-        client: &dyn ReadClient,
+        client: &dyn ProofClient,
         tenant: i64,
         key: &str,
     ) -> Result<Value> {

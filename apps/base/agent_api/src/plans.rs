@@ -317,7 +317,7 @@ impl Plans {
         {
             return Err(Error::InvalidInput(std::collections::BTreeMap::from([(
                 "operations".into(),
-                vec!["Change connection permission or switch tenant in a separate plan.".into()],
+                vec!["Change AI permissions or switch tenant in a separate plan.".into()],
             )])));
         }
         let encoded = canonical(
@@ -562,6 +562,8 @@ impl Plans {
         if let Some(agent) = identity.scope.agent() {
             response["permission"] = json!(agent.permission().code());
             response["permission_label"] = json!(agent.permission().label());
+            response["permission_cap"] = json!(agent.permission_cap().code());
+            response["permission_cap_label"] = json!(agent.permission_cap().label());
             response["settings_url"] = json!(crate::settings_url(&instance));
         }
         tx.commit().await.map_err(bilibi_database::Error::from)?;

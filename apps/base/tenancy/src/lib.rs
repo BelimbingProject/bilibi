@@ -344,6 +344,7 @@ pub struct AgentFacet {
     client_identity: Option<ClientIdentity>,
     browser_session_hash: Option<Vec<u8>>,
     permission: AgentPermission,
+    permission_cap: AgentPermission,
     saved_permission: Option<AgentPermission>,
 }
 
@@ -399,9 +400,13 @@ impl AgentFacet {
     pub fn browser_session_fingerprint(&self) -> Option<&[u8]> {
         self.browser_session_hash.as_deref()
     }
-    /// The live permission sealed from the connection row.
+    /// The live effective permission sealed from the connection row and role cap.
     pub fn permission(&self) -> AgentPermission {
         self.permission
+    }
+    /// The highest permission allowed by the account's live roles in the working tenant.
+    pub fn permission_cap(&self) -> AgentPermission {
+        self.permission_cap
     }
     /// The permission used for a direct AI save. This is audit evidence and
     /// never widens authorization.
@@ -586,6 +591,7 @@ impl Scope {
                 browser_session_hash: browser_session
                     .map(|session| Sha256::digest(session.as_bytes()).to_vec()),
                 permission: AgentPermission::Review,
+                permission_cap: AgentPermission::Full,
                 saved_permission: None,
             }),
             csrf: uuid::Uuid::new_v4().simple().to_string(),
@@ -601,6 +607,22 @@ impl Scope {
             agent.permission = permission;
             if !permission.skips_review() {
                 agent.saved_permission = None;
+            }
+        }
+        self
+    }
+    /// Seals the account's live role-derived permission cap onto an agent scope.
+    pub fn with_agent_permission_cap(mut self, cap: AgentPermission) -> Self {
+        if let Some(operator) = self.setup.take() {
+            self.setup = Some(Box::new(operator.with_agent_permission_cap(cap)));
+        }
+        if let Some(agent) = &mut self.agent {
+            agent.permission_cap = cap;
+            if agent.permission > cap {
+                agent.permission = cap;
+                if !cap.skips_review() {
+                    agent.saved_permission = None;
+                }
             }
         }
         self

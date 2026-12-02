@@ -67,6 +67,29 @@ async fn tenant_name(
 }
 
 impl AgentAccess {
+    pub(crate) async fn apply_acting_company(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: Scope,
+        acting_company: Option<i64>,
+    ) -> std::result::Result<Scope, OAuthError> {
+        let Some(company) = acting_company else {
+            return Ok(scope);
+        };
+        let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
+        match self
+            .authentication
+            .reprove_work_company(client, &scope, company)
+            .await
+        {
+            Ok(chosen) => Ok(chosen),
+            Err(Error::Unauthorized | Error::Forbidden | Error::NotFound | Error::Invalid) => {
+                Ok(scope)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// The scope a request of `connection` works in: its own membership's
     /// `own` scope, or the acting membership Core User proves again, then
     /// the chosen company while the account still works there (else its
@@ -77,7 +100,7 @@ impl AgentAccess {
         connection: &Connection,
         own: Scope,
     ) -> std::result::Result<Scope, OAuthError> {
-        let mut scope = match connection.acting {
+        let scope = match connection.acting {
             Some((tenant, user)) => {
                 let admitted = match connection.enabled_session.as_deref() {
                     Some(session) => self
@@ -100,19 +123,8 @@ impl AgentAccess {
             }
             None => own,
         };
-        if let Some(company) = connection.acting_company {
-            let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
-            match self
-                .authentication
-                .reprove_work_company(tx, &scope, company)
-                .await
-            {
-                Ok(chosen) => scope = chosen,
-                Err(Error::Unauthorized | Error::Forbidden | Error::NotFound | Error::Invalid) => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Ok(scope)
+        self.apply_acting_company(tx, scope, connection.acting_company)
+            .await
     }
 
     /// The live connection of an agent scope, and whether the scope is the

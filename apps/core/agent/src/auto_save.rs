@@ -174,11 +174,22 @@ impl WriteHandler for SetPermission {
             let sql = client.sql_client().await?;
             let connection = calling_connection(access, sql, scope, false).await?;
             let requested = requested_permission(input)?;
+            let cap = crate::role_caps::effective_cap(sql, &access.settings, scope)
+                .await
+                .map_err(AgentError::Backend)?;
+            if requested > cap {
+                return Err(invalid(
+                    "level",
+                    format!("Your role allows up to {}.", cap.label()),
+                ));
+            }
             Ok(Output::from(json!({
                 "summary": format!("Set {} to {}", connection.agent_id, requested.label()),
                 "connection": connection.agent_id,
                 "permission": requested.code(),
                 "permission_label": requested.label(),
+                "permission_cap": cap.code(),
+                "permission_cap_label": cap.label(),
                 "requires_2fa": requested > connection.permission,
                 "effects": [
                     "Raising the level returns a Bilibi link where the person enters 2FA; wait on core.agent.confirm.status.",
@@ -198,7 +209,16 @@ impl WriteHandler for SetPermission {
             let access = access()?;
             let connection = calling_connection(access, tx.sql(), scope, true).await?;
             let requested = requested_permission(input)?;
-            let current = connection.permission;
+            let cap = crate::role_caps::effective_cap(tx.sql(), &access.settings, scope)
+                .await
+                .map_err(AgentError::Backend)?;
+            if requested > cap {
+                return Err(invalid(
+                    "level",
+                    format!("Your role allows up to {}.", cap.label()),
+                ));
+            }
+            let current = connection.permission.min(cap);
             if requested <= connection.permission {
                 access
                     .set_permission_in(tx, &connection, requested)
@@ -211,10 +231,13 @@ impl WriteHandler for SetPermission {
                 })));
             }
             let (created, cancelled) = access
-                .create_permission_confirmation_in(tx.sql(), scope, &connection, requested)
+                .create_permission_confirmation_in(tx.sql(), scope, scope, &connection, requested)
                 .await
                 .map_err(|error| match error {
                     OAuthError::InvalidRequest => invalid("level", "Choose a higher level."),
+                    OAuthError::PermissionCapped(cap) => {
+                        invalid("level", format!("Your role allows up to {}.", cap.label()))
+                    }
                     OAuthError::Other(error) => AgentError::Backend(error),
                     _ => AgentError::Forbidden,
                 })?;

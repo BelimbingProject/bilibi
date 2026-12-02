@@ -23,6 +23,8 @@ pub fn hello(instance: &Instance, scope: Option<&Scope>, message: Option<&str>) 
         if let Some(agent) = scope.and_then(Scope::agent) {
             body["permission"] = json!(agent.permission().code());
             body["permission_label"] = json!(agent.permission().label());
+            body["permission_cap"] = json!(agent.permission_cap().code());
+            body["permission_cap_label"] = json!(agent.permission_cap().label());
             body["settings_url"] = json!(crate::settings_url(instance));
         }
         body

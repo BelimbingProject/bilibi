@@ -881,9 +881,11 @@ struct ConnectionsPage {
     pages: Pages,
     viewer: Option<Scope>,
     columns: ListColumns,
+    role_cap_columns: ListColumns,
     pending: Option<i64>,
     pending_permission: Option<crate::save_without_asking_ui::PendingPermission>,
     pending_rename: Option<(i64, String, Vec<String>)>,
+    pending_role_cap: Option<crate::role_caps_ui::PendingRoleCap>,
     flash: Option<Flash>,
     show_earlier: bool,
 }
@@ -891,6 +893,10 @@ struct ConnectionsPage {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ConnectionsEvent {
     Grid {
+        #[serde(flatten)]
+        fields: BTreeMap<String, Value>,
+    },
+    RoleCapsGrid {
         #[serde(flatten)]
         fields: BTreeMap<String, Value>,
     },
@@ -918,6 +924,13 @@ enum ConnectionsEvent {
     CancelRename,
     ConfirmRename {
         label: String,
+    },
+    RoleCap {
+        role_code: String,
+    },
+    CancelRoleCap,
+    ConfirmRoleCap {
+        level: String,
     },
     ShowEarlier,
     HideEarlier,
@@ -970,6 +983,8 @@ struct ConnectionsView {
     pending: Option<i64>,
     auto_save_modal: Html,
     rename_modal: Html,
+    role_cap_modal: Html,
+    role_caps: Html,
     /// Impersonation and an agent facet see the table's refusal, not the prompt.
     show_setup: bool,
     /// The paste-ready text, shown whole so the person sees what the agent is told.
@@ -1037,6 +1052,8 @@ impl ConnectionsPage {
             pending: None,
             pending_permission: None,
             pending_rename: None,
+            pending_role_cap: None,
+            role_cap_columns: crate::role_caps_ui::columns()?,
             flash: None,
             show_earlier: false,
         })
@@ -1067,15 +1084,30 @@ impl ConnectionsPage {
                 )
             }
         };
-        let client = db.get().await?;
-        let display = self.pages.display(&**client, scope).await?;
-        let last_use = if error.is_none() {
-            self.pages
-                .integration
-                .own_agent_last_use(&**client, scope)
-                .await?
-        } else {
-            Default::default()
+        let (display, last_use, role_caps_entries) = {
+            let client = db.get().await?;
+            let display = self.pages.display(&**client, scope).await?;
+            let last_use = if error.is_none() {
+                self.pages
+                    .integration
+                    .own_agent_last_use(&**client, scope)
+                    .await?
+            } else {
+                Default::default()
+            };
+            let role_caps_entries = if error.is_none()
+                && bilibi_authz::holds_proof(&**client, scope, crate::MANAGE_PERMISSION_CAPS)
+                    .await
+                    .unwrap_or(false)
+            {
+                Some(
+                    crate::role_caps::list_role_caps(&**client, &self.pages.settings, scope)
+                        .await?,
+                )
+            } else {
+                None
+            };
+            (display, last_use, role_caps_entries)
         };
         let mut groups = HashSet::new();
         let mut has_earlier = false;
@@ -1296,6 +1328,16 @@ impl ConnectionsPage {
             }
             None => Html::EMPTY,
         };
+        let role_cap_modal = match &self.pending_role_cap {
+            Some(pending) if role_caps_entries.is_some() => {
+                crate::role_caps_ui::render_modal(pending)?
+            }
+            _ => Html::EMPTY,
+        };
+        let role_caps = match role_caps_entries.as_deref() {
+            Some(entries) => crate::role_caps_ui::render_section(&self.role_cap_columns, entries)?,
+            None => Html::EMPTY,
+        };
         let setup = self.setup(db, scope).await?;
         let prompt = setup.as_ref().map(|setup| setup.prompt.clone());
         let show_setup = prompt.is_some();
@@ -1327,6 +1369,8 @@ impl ConnectionsPage {
             pending: self.pending,
             auto_save_modal,
             rename_modal,
+            role_cap_modal,
+            role_caps,
             show_setup,
             prompt_text: prompt.unwrap_or_default(),
             local_help: setup.as_ref().is_some_and(|setup| setup.local_only),
@@ -1396,6 +1440,13 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                     .map_err(Error::refused)?,
                             );
                         }
+                        ConnectionsEvent::RoleCapsGrid { fields } => {
+                            let value = serde_json::to_value(fields).map_err(|_| Error::Invalid)?;
+                            self.role_cap_columns.handle(
+                                &params::string_values_checked(&value, params::FIELD_LIMIT)
+                                    .map_err(Error::refused)?,
+                            );
+                        }
                         ConnectionsEvent::Revoke { id } => {
                             self.pending = Some(parse_connection_id(&id)?);
                         }
@@ -1431,6 +1482,8 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                     (
                                         row.label,
                                         row.permission,
+                                        row.stored_permission,
+                                        row.permission_cap,
                                         row.working_available,
                                         row.enabled,
                                     )
@@ -1438,7 +1491,7 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                 .ok_or(Error::NotFound)?;
                             self.pending_permission =
                                 Some(crate::save_without_asking_ui::PendingPermission::open(
-                                    id, app.0, app.1, app.2, app.3,
+                                    id, app.0, app.1, app.2, app.3, app.4, app.5,
                                 ));
                         }
                         ConnectionsEvent::CancelPermission => self.pending_permission = None,
@@ -1512,6 +1565,75 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                         kind: StatusKind::Success,
                                         message: "App renamed.",
                                     });
+                                }
+                            }
+                        }
+                        ConnectionsEvent::RoleCap { role_code } => {
+                            let client = request.db.get().await?;
+                            if super::self_service(request.scope).is_ok()
+                                && bilibi_authz::holds_proof(
+                                    &**client,
+                                    request.scope,
+                                    crate::MANAGE_PERMISSION_CAPS,
+                                )
+                                .await
+                                .unwrap_or(false)
+                            {
+                                let entry = crate::role_caps::list_role_caps(
+                                    &**client,
+                                    &self.pages.settings,
+                                    request.scope,
+                                )
+                                .await?
+                                .into_iter()
+                                .find(|role| role.code == role_code);
+                                match entry {
+                                    Some(role) => {
+                                        self.pending_role_cap =
+                                            Some(crate::role_caps_ui::PendingRoleCap::open(&role));
+                                    }
+                                    None => {
+                                        self.flash = Some(Flash {
+                                            kind: StatusKind::Error,
+                                            message: "Role not found.",
+                                        });
+                                    }
+                                }
+                            } else {
+                                self.flash = Some(Flash {
+                                    kind: StatusKind::Error,
+                                    message:
+                                        "You do not have permission to change AI Connect role caps.",
+                                });
+                            }
+                        }
+                        ConnectionsEvent::CancelRoleCap => self.pending_role_cap = None,
+                        ConnectionsEvent::ConfirmRoleCap { level } => {
+                            if let Some(mut pending) = self.pending_role_cap.take() {
+                                match crate::role_caps_ui::confirm(
+                                    request.db,
+                                    request.scope,
+                                    request.credential,
+                                    &mut pending,
+                                    &level,
+                                )
+                                .await?
+                                {
+                                    crate::role_caps_ui::SaveRoleCapOutcome::Saved => {
+                                        self.flash = Some(Flash {
+                                            kind: StatusKind::Success,
+                                            message: "Role cap saved.",
+                                        });
+                                    }
+                                    crate::role_caps_ui::SaveRoleCapOutcome::Retry => {
+                                        self.pending_role_cap = Some(pending);
+                                    }
+                                    crate::role_caps_ui::SaveRoleCapOutcome::Forbidden => {
+                                        self.flash = Some(Flash {
+                                            kind: StatusKind::Error,
+                                            message: "You do not have permission to change AI Connect role caps.",
+                                        });
+                                    }
                                 }
                             }
                         }

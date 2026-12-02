@@ -12,6 +12,8 @@ pub(crate) struct PendingPermission {
     pub app: String,
     pub level: String,
     pub current: AgentPermission,
+    pub stored: AgentPermission,
+    pub cap: AgentPermission,
     pub error: Option<String>,
     pub working_available: bool,
     pub enabled: bool,
@@ -21,6 +23,8 @@ impl PendingPermission {
         id: i64,
         app: String,
         current: AgentPermission,
+        stored: AgentPermission,
+        cap: AgentPermission,
         working_available: bool,
         enabled: bool,
     ) -> Self {
@@ -29,6 +33,8 @@ impl PendingPermission {
             app,
             level: current.code().to_owned(),
             current,
+            stored,
+            cap,
             error: None,
             working_available,
             enabled,
@@ -59,7 +65,7 @@ struct ModalView<'a> {
     id: &'a str,
     form_id: &'a str,
     title: String,
-    description: &'static str,
+    description: String,
     error: Html,
     choices: Html,
     actions: Html,
@@ -76,6 +82,11 @@ pub(crate) fn render_modal(prefix: &str, pending: &PendingPermission) -> Result<
         .map_err(|_| Error::Internal)?,
         None => Html::EMPTY,
     };
+    let max_choice = if pending.enabled && pending.working_available {
+        pending.cap
+    } else {
+        pending.stored.min(pending.cap)
+    };
     let mut group = RadioGroup::new(
         format!("{prefix}-permission"),
         "level",
@@ -85,7 +96,7 @@ pub(crate) fn render_modal(prefix: &str, pending: &PendingPermission) -> Result<
             AgentPermission::Full,
         ]
         .into_iter()
-        .filter(|level| (pending.enabled && pending.working_available) || *level <= pending.current)
+        .filter(|level| *level <= max_choice)
         .map(|level| Choice::new(level.label(), level.code()).detail(consequence(level)))
         .collect(),
     );
@@ -113,15 +124,28 @@ pub(crate) fn render_modal(prefix: &str, pending: &PendingPermission) -> Result<
     );
     let id = format!("{prefix}-dialog");
     let form_id = format!("{prefix}-form");
+    let description = if !pending.enabled {
+        "AI cannot act while this connection is off. You can lower the stored permission now; switch the connection on before raising it.".to_owned()
+    } else if !pending.working_available {
+        UNAVAILABLE.to_owned()
+    } else if pending.cap < AgentPermission::Full {
+        format!(
+            "Your role allows up to {}. Raising the level opens a Bilibi page where you confirm once with 2FA. Lowering needs no 2FA.",
+            pending.cap.label()
+        )
+    } else {
+        "Raising the level opens a Bilibi page where you confirm once with 2FA. Lowering the level needs no 2FA. Actions that always need 2FA still ask for it.".to_owned()
+    };
     Html::render(&ModalView {
         id: &id,
         form_id: &form_id,
         title: format!("Permissions for {}", pending.app),
-        description: if !pending.enabled { "AI cannot act while this connection is off. You can lower the stored permission now; switch the connection on before raising it." } else if !pending.working_available { UNAVAILABLE } else { "Raising the level opens a Bilibi page where you confirm once with 2FA. Lowering the level needs no 2FA. Actions that always need 2FA still ask for it." },
+        description,
         error,
         choices,
         actions,
-    }).map_err(|_| Error::Internal)
+    })
+    .map_err(|_| Error::Internal)
 }
 
 pub(crate) async fn confirm(
@@ -155,6 +179,12 @@ pub(crate) async fn confirm(
                 instance.origin.trim_end_matches('/'),
                 created.id
             )))
+        }
+        Err(OAuthError::PermissionCapped(cap)) => {
+            pending.cap = cap;
+            pending.level = pending.current.min(cap).code().to_owned();
+            pending.error = Some(format!("Your role allows up to {}.", cap.label()));
+            Ok(ConfirmOutcome::Retry)
         }
         Err(OAuthError::InvalidRequest) => {
             pending.error = Some("Switch this AI connection on first, then try again.".to_owned());
