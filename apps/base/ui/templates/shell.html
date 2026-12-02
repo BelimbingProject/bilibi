@@ -7,8 +7,7 @@
 <header id="app-topbar" class="flex h-7 shrink-0 items-center justify-between gap-3 border-b border-line bg-surface px-3 max-sm:h-auto max-sm:gap-1 max-sm:px-2 max-sm:py-0.5">
 <button type="button" id="app-sidebar-toggle" class="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-action transition hover:bg-surface-sunken focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong max-sm:self-start" aria-label="Hide menu" title="Hide menu" aria-controls="app-sidebar" aria-expanded="true">{% call ui::icon(name="text-indent-left", class="app-toggle-hide size-5") %}{% endcall %}{% call ui::icon(name="text-indent-right", class="app-toggle-show size-5") %}{% endcall %}</button>
 <div id="app-topbar-main" class="flex min-w-0 flex-1 items-center justify-between gap-3 max-sm:flex-wrap max-sm:gap-1">
-<div class="flex h-6 w-full min-w-0 items-center gap-1 sm:contents">
-{% call ui::wordmark(href=context.home, brand=context.brand, id="app-brand", label="dashboard") %}{% endcall %}
+<div id="app-topbar-identity" class="flex h-6 w-full min-w-0 items-center gap-1 sm:contents">
 {{ context.instance|safe }}
 {{ context.tenant_bar|safe }}
 {{ context.company_bar|safe }}
@@ -46,6 +45,9 @@
 <div id="app-workspace" class="relative flex min-h-0 flex-1 overflow-hidden">
 <div id="app-sidebar-backdrop" class="app-sidebar-backdrop absolute inset-0 z-30 bg-ink/35 opacity-0 lg:hidden" aria-hidden="true"></div>
 <aside id="app-sidebar" class="app-sidebar app-nav-menu absolute inset-y-0 left-0 z-40 flex w-56 shrink-0 flex-col border-r border-line bg-surface-sidebar lg:static lg:inset-auto lg:top-auto lg:bottom-auto lg:z-auto lg:w-60" tabindex="-1" role="navigation" aria-label="Main navigation">
+<div id="app-sidebar-brand" class="flex shrink-0 items-center border-b border-line px-1 py-0.5">
+{% call ui::wordmark(href=context.home, brand=context.brand, id="app-brand", label="dashboard") %}{% endcall %}
+</div>
 <nav id="app-nav" aria-label="Main navigation" class="app-nav-menu flex-1 overflow-y-auto px-0.5 py-0.5">{% if context.navigation.is_empty() %}<p id="app-nav-empty" class="app-nav-empty px-2 py-3 text-xs leading-snug text-ink-subtle">You have no pages yet. Ask your administrator for access.</p>{% else %}{{ context.navigation|safe }}{% endif %}</nav>
 <div id="app-user" class="relative border-t border-line px-1 py-0.5" data-account-menu>
 <button id="app-user-toggle" type="button" data-account-toggle aria-expanded="false" aria-controls="app-user-panel" aria-label="Account and scope" title="Account and scope" class="flex w-full items-center gap-1.5 rounded-md p-0 text-left text-link hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong">{{ context.user_image|safe }}<span class="app-user-expanded min-w-0 truncate text-xs leading-3.5">{{ context.user }}</span></button>
@@ -64,10 +66,18 @@
 <div id="app-sidebar-drag" class="app-sidebar-drag relative z-20 hidden w-2 shrink-0 cursor-col-resize hover:bg-surface-muted lg:block" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" tabindex="0" aria-valuemin="180" aria-valuemax="360" aria-valuenow="240"></div>
 <main id="app-content" class="min-h-0 min-w-0 flex-1 overflow-y-auto px-1 py-2 sm:px-4 sm:py-1">{{ body|safe }}</main>
 </div>
-<footer id="app-statusbar" class="relative flex h-6 shrink-0 items-center justify-between gap-3 border-t border-line bg-surface px-4 text-xs text-ink-subtle"><div class="flex min-w-0 flex-1 items-center gap-4 overflow-hidden"><span id="app-mode" data-live-ignore hidden role="status" aria-live="polite" class="shrink-0 rounded-sm bg-brand-surface px-1.5 font-medium text-brand-ink"></span>{{ context.instance_status|safe }}{% if let Some(address) = context.listen_address %}<span id="app-listen" class="shrink-0 tabular-nums">{{ address }}</span>{% endif %}{% if context.operator_company_missing %}<a href="/setup/platform-operator" id="app-operator-company-missing" class="inline-flex items-center gap-1 font-medium text-danger hover:underline">{% call ui::icon(name=bilibi_ui::Icons::shell("warning"), class="size-3.5") %}{% endcall %}<span>Operator company not set</span></a>{% endif %}</div>{{ context.ai|safe }}{{ context.diagnostics|safe }}<div id="app-versions" class="flex min-w-max flex-1 items-center justify-end gap-3">
+<footer id="app-statusbar" class="relative flex h-6 shrink-0 items-center justify-between gap-1 border-t border-line bg-surface px-2 text-xs text-ink-subtle sm:gap-3 sm:px-4">
+<div class="flex min-w-0 grow items-center gap-1 sm:flex-1 sm:gap-3">
+{{ context.diagnostics|safe }}
+<div class="flex w-0 min-w-0 grow items-center gap-1 overflow-hidden py-0.5 sm:gap-3">
+<span id="app-mode" data-live-ignore hidden role="status" aria-live="polite" class="min-w-0 truncate rounded-sm bg-brand-surface px-1.5 font-medium text-brand-ink"></span>{{ context.instance_status|safe }}{% if let Some(address) = context.listen_address %}<span id="app-listen" class="min-w-0 truncate tabular-nums">{{ address }}</span>{% endif %}{% if context.operator_company_missing %}<a href="/setup/platform-operator" id="app-operator-company-missing" class="inline-flex min-w-0 items-center gap-1 truncate font-medium text-danger hover:underline">{% call ui::icon(name=bilibi_ui::Icons::shell("warning"), class="size-3.5 shrink-0") %}{% endcall %}<span class="truncate">Operator company not set</span></a>{% endif %}
+</div>
+</div>
+{{ context.ai|safe }}
+<div id="app-versions" class="flex min-w-0 items-center justify-end sm:flex-1">
 {% if let Some(version) = context.version %}
-<span class="group shrink-0 tabular-nums">
-{% if context.can_view_software %}<a id="app-version" href="/system/software" aria-describedby="app-version-tooltip" class="rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong">{% call version_text(version) %}{% endcall %}</a>{% else %}<span id="app-version" tabindex="0" aria-describedby="app-version-tooltip">{% call version_text(version) %}{% endcall %}</span>{% endif %}
+<span class="group min-w-0 tabular-nums">
+{% if context.can_view_software %}<a id="app-version" href="/system/software" aria-describedby="app-version-tooltip" class="block truncate rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong">{% call version_text(version) %}{% endcall %}</a>{% else %}<span id="app-version" tabindex="0" aria-describedby="app-version-tooltip" class="block truncate">{% call version_text(version) %}{% endcall %}</span>{% endif %}
 <span id="app-version-tooltip" role="tooltip" class="invisible absolute right-2 bottom-full z-50 rounded-md border border-line bg-surface px-2 py-1 text-ink shadow-lg group-hover:visible group-focus-within:visible">{{ version.title }}{% if let Some(built) = version.built %}{% call flex::instant(id="app-version-built-at", i=built.instant) %}{% endcall %}{% endif %}</span>
 </span>
 {% endif %}

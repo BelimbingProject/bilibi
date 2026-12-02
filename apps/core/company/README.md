@@ -64,7 +64,7 @@ company reach. The generic field editor never accepts `status`.
 
 ## The current company
 
-**Contacts you trade with, workplaces you work in.** The top bar's **Switch desk** lists the person's explicit desks. Someone who may manage desks (`admin.user.desk.manage`) and manage the company can add or remove desks, including their own, on **People with a desk here** on the company record or **Desks** on the person's record. Managing the company alone (as the Staff role does) shows both lists read-only. Both call `core.user.desk.set`; Core User owns the staff-only assignments and their audit ([Core User: Desks](../user/README.md#desks)). A desk grants no action capabilities.
+**Contacts you trade with, workplaces you work in.** The top bar's **Switch desk** lists the person's explicit desks. Someone who may manage desks (`admin.user.desk.manage`) and manage the company can grant or remove workplace access, including their own, on **Company access** on the company record (`People and access` tab) or **Company access** on the person's record. Managing the company alone (as the Staff role does) shows both lists read-only. Both call `core.user.desk.set`; Core User owns the staff-only assignments and their audit ([Core User: Desks](../user/README.md#desks)). Workplace access grants no action capabilities.
 
 `Scope::current_company()` is the chosen company while the person still has access, else their remembered or first valid desk, or no desk. Tenant-wide management still permits managing company records but adds no desks. Use `authorize_target` for company-record administration, and `authorize_work_target` plus the owner's capability for company-owned operational records. `authorize_work_target` accepts the caller's object-safe `ProofClient`, so owner transactions and proof callbacks keep the same connection; an explicit browser target also satisfies that company's sign-in policy, while trusted nonbrowser callers and captured Queue jobs retain desk proof. Decision: [ADR 19](../../../docs/architecture/decisions/19-company-work-access-and-page-scope.md).
 
@@ -127,7 +127,7 @@ A relationship grants no access. Company facts and relationship reads retain the
 
 **Preview on the connection you already hold, then pass the reviewed input to `create` in your mutation transaction.** `CreatePreview::company` contains trimmed values, the chosen or generated fixed code and initial status; `CreatePreview::matches` contains duplicate suggestions. The Core create page and `core.company.create` agent preview call this same implementation. Uncommitted companies, reference changes, restrictions and settings are visible through the caller's transaction.
 
-Preview does not reserve a code, lock a choice or approve a duplicate override. Duplicate suggestions are advisory, including when `company.duplicates.on_create` is `require_reason`; the page can show candidates before asking for a reason. At save, `create` rechecks authorization, references, code uniqueness and duplicate review under its existing locks. Supply the reviewed candidate ids and reason through `NewCompany::create_anyway` when creating despite matches. A caller without list access supplies a reason without candidate ids. `CompanyService::create_matches` and `CompanyService::duplicates` remain convenient when the caller holds no connection; use the crate-root functions when you already hold one.
+The facade preview returns a proposed code and matching companies. The create page can show suggestions before asking for an override, including when `company.duplicates.on_create` is `require_reason`. At save, `create` rechecks authorization, references, code uniqueness and duplicate review under its existing locks. Supply the reviewed candidate ids and reason through `NewCompany::create_anyway` when creating despite matches. A caller without list access supplies a reason without candidate ids. `CompanyService::create_matches` and `CompanyService::duplicates` remain convenient when the caller holds no connection; use the crate-root functions when you already hold one.
 
 `bilibi_company::create(tx, scope, new)` composes company creation in the caller's `MutationTransaction`. It keeps validation, duplicate review (`NewCompany::create_anyway`), field restrictions, reference checks, locks and audit capture. The caller commits or rolls back the whole operation. There is no second transaction.
 
@@ -313,6 +313,7 @@ Company is a `base/custom_fields` record type (`company`): an administrator adds
 
 - **Kept on erasure.** Structure, status, revenue, jurisdiction, activities, departments and relationships, so the records that name the company stay whole. A company under a legal hold (its own or the person's) is kept. Values an Extension stores for its contributed company fields are that Extension's.
 - **Audit.** Kind `company` declares `email, phone, tax_id, legal_name, registration_number, website, metadata, custom_fields, name, code` (migration `core-company-012-personal-data`); custom values are audited under one nested `custom_fields` key. Erasure clears those fields' earlier values from the confirmed company's history, a business's included, while a business's live identity values stay; amounts, status and Extension fields keep their history.
+- **Imports.** When erasing a confirmed Company outside a legal hold, the Company handler also invalidates Bulk Data copies for `core.company.create`. [Bulk Data erasure](../../base/bulk_data/README.md#a-run) describes what is cleared.
 - **Grid.** `email`, `phone` and `tax_id` are marked personal, so Authz offers mask mode for them.
 - **Walkthrough.** `company-privacy-walkthrough` (`scripts/run-walkthroughs.sh company-privacy`) locates, exports and erases a sole proprietorship and a business holding the person's phone, checks the business keeps its email and identifiers, and leaves an unconfirmed look-alike untouched.
 
@@ -336,6 +337,8 @@ cargo run -p bilibi-web -- platform-provision --company-name "Example Operations
 ```
 
 `provision_tenant` atomically creates a tenant and its primary company. `provision_tenant_in` uses the caller's transaction, which the caller must roll back on a refusal. `provision_platform_operator` resolves or creates the explicitly marked operator tenant and its primary company. A fresh provision records one retained `company.*.provisioned` audit action by the `provision` system principal. PostgreSQL assigns the IDs.
+
+Use `lock_primary_company` when a write must use an active tenant's primary company through commit. Call it before taking any company row locks in the transaction so it follows the same lock order as a primary company transfer.
 
 ## Platform-operator setup and dashboard panels (K17)
 
@@ -591,17 +594,7 @@ status, sort, page and `per_page` live in the URL; the supported sizes are
 zoom URL parameters override the account's saved arrangement; resetting forgets
 it through Grid's `PageViews` service.
 
-Create uses K1 validation and records optional business context on the same
-audited transaction. Detail uses shared read-first inline text, choice and
-long-text controls, activity chips with confirmed removal, per-field commit
-outcomes and version fencing. Legacy activity JSON objects remain editable
-without silently converting their business meaning. Parent
-changes serialize on the tenant and reject a cycle. Lifecycle buttons come
-only from `lifecycle_operations`, hold the record version in server state,
-and confirm with an optional reason; archive remains final. Record pins use
-the shell's existing account pin API, with a resolved record label and URL. The
-header holds Audit History. Child-owned panels appear below Departments and
-Relationships.
+Create uses K1 validation (pre-filling `parent_id` when opened from a parent company's **Add subsidiary** action) and records optional business context on the same audited transaction. Detail (`/companies/{id}`) shows the status badge and a **Primary** pill (`dot: false`) in the header alongside Audit History and Back, keeps the archive warning banner, parent hierarchy breadcrumb and `RecordFacts` strip above addressable `Tab::patch` tabs (`Overview`, `Structure`, `People and access`, `Activity and documents`, and `Administration`), and mounts only the active tab's record panels by their `company.*` slot. **Overview** holds `Company details` (identity, registration and contact facts including `Phone`, searchable `Combobox` choices for legal entity type and jurisdiction, `InlinePicker` for parent company and time zone, contributed fields, and removable business activities), `Custom fields` when active definitions exist, `company.addresses`, and any extra contributed `core/company` record panels. **Structure** holds `Subsidiaries`, `Departments`, and `company.relationships`. **People and access** holds `company.desks` (**Company access**) and `company.affiliations` (**Affiliations**). **Activity and documents** holds `company.activities` and `company.documents`. **Administration** holds `Company settings` (`/system/settings?company={id}` when the viewer may open company settings), `company.administration.sso` (**Sign-in and provisioning**), `Metadata` (read-only unless editable), and `Company status` (when editable) lifecycle transitions (`operations_from`, version-fenced and confirmed in a modal with an optional reason; archive remains final). Record pins use the shell's existing account pin API, with a resolved record label and URL.
 
 **Time zone.** The detail page's Time zone fact is Base Datetime's `localization.timezone` at Company scope. It reads the zone in force as an `InlinePicker` (no separate Change button or second label): clicking the fact opens the searchable `Combobox` in place with the current zone first and up to 20 zones, searching IANA zones on the server as the person types (events `time_zone_search`, `pick_time_zone`), so the page never carries the whole list. A search matches any part of a zone name, spaces standing for underscores ("new york" finds America/New_York), offers at most 20 zones with their current UTC offset, and lists the zones whose city starts with the text first. Pressing Escape or clicking outside cancels (`keep_time_zone`). The picker calls `core.company.time_zone.set`, the same reviewed operation available through AI Connect. Base Settings checks the target and validates the IANA name when saving the change. System Settings edits the same value. The clear icon (`clear_time_zone`) deletes the company's own value, and the fact then reads "Asia/Kuala_Lumpur (tenant default)" for the tenant's value, or "UTC (system default)" for the built-in one. Top-bar search finds it as the page section "Company time zone", which lands on the Companies list, because a page section cannot target a page whose address carries an id.
 
@@ -627,9 +620,7 @@ again, and a refusal is a page flash, never a page-clearing error.
 from `available_department_types`, one event per status change, Set
 Department Head, and Remove behind the confirm dialog. Every persisting event
 passes one gate (`admin.company.update` now, then `require_writable`) before
-the API's own checks, so an archived company gets the API's wording. The
-detail page's Departments card (`views::departments_section`, built-ins
-`department_builtins`, event `departments_grid`) leads here through Manage.
+the API's own checks, so an archived company gets the API's wording. The detail page's Departments card (`detail_tabs::departments_card`, built-ins `department_builtins`, event `departments_grid`) leads here through Manage.
 
 A department's head is an affiliation. Company cannot name one across the
 module boundary, so `HeadDirectory` is the seam: the affiliation
@@ -696,11 +687,15 @@ In `suggest` mode, a create proceeds with or without an override, and a supplied
 
 The create path checks under `admin.company.create`, not `admin.company.list`. `CompanyService::create_matches` returns the scored candidates only to a caller who also holds list; any other caller learns only that likely duplicates exist (`likely`), with no names, IDs or count, and under `require_reason` gives a reason without naming candidates. `core.company.create` previews `duplicate_candidates` (null without list) and `duplicates_likely`; `core.company.duplicates` exposes the list-gated read for agents.
 
+A queued create preview enforces the override requirement using the matches it just found.
+
 ## Company hierarchies
 
 **Use `CompanyService::hierarchy(scope, id)` or `core.company.hierarchy` to read relatives.** Both require `admin.company.view`, use current Company's tenant-wide read visibility, and return id, name, status, level and `parent_id`, so a caller can draw the tree (`None` at the root; outside the list when the limit cut the chain). Ancestors are root first and keep their true depth from the root; when the limit cuts the chain, the nearest ancestors stay with their real levels and `truncated` is set. Descendant levels count the requested company as level 1. The read caps traversal at the tenant's depth limit and the returned relatives at 1,000 nodes, with `truncated` when more exist. The requested company is not repeated in either list. The record page links its parent chain, starting with “… N higher levels” when the limit hid some. The Parent Company fact edits in place with the shared `InlinePicker` (no Change button or second label, Escape or clicking outside cancels, clear icon removes the parent), and the create form chooses a parent with the shared `RecordPicker`. Opening the detail picker resolves the first 20 active companies through Base Records under the reader's permissions; typing searches through the same permission-aware boundary. Picking or clearing saves through `save_fact` at the current version. Neither page loads a list of every company; the owner still authorizes, locks and cycle-checks the chosen parent.
 
 Every ordinary create with a parent and every parent edit shares the tenant lock and the same hierarchy checks. A loop returns `Parent company cannot be one of its own subsidiaries.` The new parent's chain depth plus the moving company's subtree height must fit the limit. The default refusal is `Parent company would make the company tree deeper than 10 levels.` Existing deep trees can remain or become shallower; a move is refused only if it increases depth beyond the limit. `save_fact` returns `WriteError::Invalid` with these field messages. On the record page, a refusal closes the picker and clears the search.
+
+A queued create preview checks the caller's reach over the parent and whether the parent can be used before reading references or hierarchy. An archived parent produces a field error. The create transaction repeats the parent check under lock.
 
 The operator can edit these tenant settings under Companies in the shared Settings editor:
 

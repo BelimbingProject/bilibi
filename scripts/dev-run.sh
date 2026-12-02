@@ -53,9 +53,11 @@ step() {
     fi
 }
 step discovery 'module discovery' python3 scripts/discover-modules.py
-step css 'the CSS build' ./scripts/build-assets.sh
+css="$root/.local/dev/app.css"
+step css 'the CSS build' ./scripts/build-assets.sh --output "$css"
 result=0
-CARGO_TERM_COLOR=$([[ -n ${NO_COLOR-} ]] && echo never || echo always) python3 scripts/dev-status.py run build cargo build -p bilibi-web --timings || result=$?
+BILIBI_DEV_CSS="$css" CARGO_TERM_COLOR=$([[ -n ${NO_COLOR-} ]] && echo never || echo always) \
+    python3 scripts/dev-status.py run build cargo build -p bilibi-web --timings || result=$?
 if [[ $result != 0 ]]; then
     build_failed "the Rust build failed (see above). $retry"
     exit "$result"

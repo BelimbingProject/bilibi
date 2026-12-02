@@ -11,7 +11,9 @@
 //! browser by hand: it opens sessions from allowed and refused origins, chats
 //! over the socket (messages, typing, a clean and an infected file, an
 //! oversize file, a broken chunk, a file of several chunks, the in-transit
-//! budget, one sender's share of it and a stalled file), sees a staff reply
+//! budget, one sender's share of it and a stalled file, a site that takes
+//! no files or only small ones), downloads staff-sent attachments (safe headers,
+//! filename cleaning, scan and cross-conversation isolation, rate limit), sees a staff reply
 //! arrive, hits each rate limit (a frame over its budget costs no session
 //! read), fills a site's and a sender's sockets, sends requests through a
 //! proxy on another machine before and after the operator lists it,
@@ -20,13 +22,17 @@
 //! visitor token to every kind of staff route. Each line says what was sent
 //! and what answered; a line starting `FAIL` makes the run exit non-zero.
 //!
-//! `serve` runs the host for a real browser on BIND_ADDR (APP_ORIGIN must be
-//! its address), a customer's page on another origin on PAGE_ADDR (default
+//! `serve` runs the host for a real browser on BIND_ADDR (PUBLIC_ORIGIN, or
+//! APP_ORIGIN when unset, must be its address; Base Public binds tenant 1's
+//! site to that name only when it is not APP_ORIGIN's), a customer's page on another origin on PAGE_ADDR (default
 //! 127.0.0.1:3992, which embeds the client under a strict Content-Security-
 //! Policy: `/?site=other-desk` embeds the other tenant's site) and a staff
-//! control address on CONTROL_ADDR (default 127.0.0.1:3991): `/reply?subject=…&text=…`, `/revoke?subject=…`,
-//! `/origins?site=…&list=…` (comma-separated; empty closes the site) and
-//! `/state`. VISITOR_ORIGINS (comma-separated) lists the origins the sites
+//! control address on CONTROL_ADDR (default 127.0.0.1:3991): `/reply?subject=…&text=…`,
+//! `/send-file?subject=…&name=…&content=…` (optional `tenant`), `/revoke?subject=…`,
+//! `/origins?site=…&list=…` (comma-separated; empty closes the site),
+//! `/uploads?site=…&max=…` (the site's own file size limit in bytes, `0`
+//! for no files; no `max` removes it) and `/state`. The page's
+//! `?position=left` embeds the client with `data-position="left"`. VISITOR_ORIGINS (comma-separated) lists the origins the sites
 //! allow; the sites are `front-desk` (tenant 1) and `other-desk` (tenant 2).
 //!
 //! Environment: BILIBI_DISPOSABLE_VISITOR_DEMO=yes, DATABASE_URL and
@@ -41,8 +47,8 @@ use bilibi_base::media::{
 };
 use bilibi_base::settings::{Settings, Target};
 use bilibi_base::visitor::{
-    Channel, ChannelFuture, ChannelService, Frame, Hello, Outbox, Site, Upload, VisitorChannel,
-    VisitorScope, Visitors, CHANNELS,
+    Channel, ChannelFuture, ChannelService, Download, Frame, Hello, Outbox, Site, Upload,
+    VisitorChannel, VisitorScope, Visitors, CHANNELS,
 };
 use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::{Contribution, Layer, Module, Provenance, Service, Services};
@@ -90,6 +96,8 @@ inventory::submit! { Module {
 /// The fixture channel's data: sites, conversations and what staff did.
 struct Conversations {
     sites: Mutex<HashMap<String, (i64, Vec<String>)>>,
+    /// A site's own file size limit, where the fixture set one.
+    upload_limits: Mutex<HashMap<String, u64>>,
     chats: Mutex<HashMap<(i64, String), Chat>>,
     next: Mutex<u32>,
     /// The subject the latest visitor was admitted under.
@@ -106,6 +114,7 @@ fn conversations() -> Arc<Conversations> {
         .get_or_init(|| {
             Arc::new(Conversations {
                 sites: Mutex::default(),
+                upload_limits: Mutex::default(),
                 chats: Mutex::default(),
                 next: Mutex::default(),
                 last: Mutex::default(),
@@ -140,16 +149,18 @@ impl Conversations {
     /// scanner its verdict.
     async fn store(&self, db: &mut Db, scope: &VisitorScope, file: Upload) -> Result<Value> {
         let services = self.services.get().ok_or(Error::Internal)?;
-        let client = db.get_mut().await?;
-        let system = SystemScope::rehydrate(&**client, scope.tenant(), Some(PRINCIPAL)).await?;
-        let sealed = services
-            .get::<Authentication>("base/tenancy.authentication")?
-            .for_system(&**client, &system)
-            .await?;
+        let sealed = {
+            let client = db.get().await?;
+            let system = SystemScope::rehydrate(&**client, scope.tenant(), Some(PRINCIPAL)).await?;
+            services
+                .get::<Authentication>("base/tenancy.authentication")?
+                .for_system(&**client, &system)
+                .await?
+        };
         let attachment = services
             .get::<Media>("base/media.store")?
             .upload_attachment(
-                client,
+                db,
                 &sealed,
                 AttachmentSubject {
                     kind: SUBJECT_KIND,
@@ -165,6 +176,90 @@ impl Conversations {
             .map_err(|_| Error::Invalid)?;
         Ok(json!({"attachment": attachment.public_id, "name": file.name}))
     }
+    /// A staff-sent file stored under the conversation through Base Media,
+    /// then announced to the visitor with a downloadable reference.
+    async fn send_staff_file(
+        &self,
+        db: &mut Db,
+        tenant: i64,
+        subject: &str,
+        filename: &str,
+        bytes: Vec<u8>,
+    ) -> Result<String> {
+        let services = self.services.get().ok_or(Error::Internal)?;
+        let sealed = {
+            let client = db.get().await?;
+            let system = SystemScope::rehydrate(&**client, tenant, Some(PRINCIPAL)).await?;
+            services
+                .get::<Authentication>("base/tenancy.authentication")?
+                .for_system(&**client, &system)
+                .await?
+        };
+        let attachment = services
+            .get::<Media>("base/media.store")?
+            .upload_attachment(
+                db,
+                &sealed,
+                AttachmentSubject {
+                    kind: SUBJECT_KIND,
+                    id: subject,
+                },
+                MediaUpload {
+                    filename: filename.to_owned(),
+                    bytes,
+                },
+                Rules::default(),
+            )
+            .await
+            .map_err(|_| Error::Invalid)?;
+        self.push(
+            tenant,
+            subject,
+            json!({
+                "from": "agent",
+                "text": "Here is the file you asked for.",
+                "attachment": { "name": filename, "file": attachment.public_id },
+            }),
+        );
+        Ok(attachment.public_id)
+    }
+    /// Reads one clean attachment belonging to `scope.subject()` in
+    /// `scope.tenant()` through Base Media, releasing the DB connection before
+    /// reading stored bytes (ADR 38).
+    async fn fetch_attachment(
+        &self,
+        db: &mut Db,
+        scope: &VisitorScope,
+        file: &str,
+    ) -> Result<Download> {
+        let services = self.services.get().ok_or(Error::Internal)?;
+        let sealed = {
+            let client = db.get().await?;
+            let owned = client
+                .query_opt(
+                    "SELECT 1 FROM base_media_attachments WHERE tenant_id=$1 AND subject_type=$2 AND subject_id=$3 AND public_id=$4",
+                    &[&scope.tenant(), &SUBJECT_KIND, &scope.subject(), &file],
+                )
+                .await?;
+            if owned.is_none() {
+                return Err(Error::NotFound);
+            }
+            let system = SystemScope::rehydrate(&**client, scope.tenant(), Some(PRINCIPAL)).await?;
+            services
+                .get::<Authentication>("base/tenancy.authentication")?
+                .for_system(&**client, &system)
+                .await?
+        };
+        let file = services
+            .get::<Media>("base/media.store")?
+            .download_attachment(db, &sealed, file)
+            .await
+            .map_err(|_| Error::Forbidden)?;
+        Ok(Download {
+            filename: file.filename,
+            bytes: file.bytes,
+        })
+    }
 }
 impl VisitorChannel for Conversations {
     fn site<'a>(&'a self, _db: &'a mut Db, key: &'a str) -> ChannelFuture<'a, Option<Site>> {
@@ -172,7 +267,11 @@ impl VisitorChannel for Conversations {
             let sites = self.sites.lock().unwrap();
             match sites.get(key) {
                 Some((tenant, origins)) if !origins.is_empty() => {
-                    Ok(Some(Site::new(*tenant, key, origins.clone())?))
+                    let site = Site::new(*tenant, key, origins.clone())?;
+                    Ok(Some(match self.upload_limits.lock().unwrap().get(key) {
+                        Some(max) => site.limit_uploads(*max),
+                        None => site,
+                    }))
                 }
                 _ => Ok(None),
             }
@@ -272,6 +371,14 @@ impl VisitorChannel for Conversations {
                 .subscribe(),
         )
     }
+    fn download<'a>(
+        &'a self,
+        db: &'a mut Db,
+        scope: &'a VisitorScope,
+        file: &'a str,
+    ) -> ChannelFuture<'a, Download> {
+        Box::pin(async move { self.fetch_attachment(db, scope, file).await })
+    }
 }
 /// The conversation's own rule for who may file under it: the declared
 /// principal, for a conversation of the scope's tenant that exists.
@@ -286,7 +393,7 @@ impl SubjectOwner for ChatSubjects {
     ) -> ProofFuture<'a, ()> {
         Box::pin(async move {
             let allowed = scope.principal() == Some(PRINCIPAL)
-                && matches!(action, SubjectAction::Upload)
+                && matches!(action, SubjectAction::Upload | SubjectAction::Download)
                 && conversations().exists(scope.tenant(), subject_id);
             allowed.then_some(()).ok_or(Error::Forbidden)
         })
@@ -439,7 +546,10 @@ async fn main() -> Result<()> {
 }
 
 async fn serve(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
-    let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:3000".into());
+    // Base Public refuses to bind the staff site's own name (APP_ORIGIN), so
+    // the public site, the only router served here, may have a name of its own.
+    let staff = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:3000".into());
+    let origin = std::env::var("PUBLIC_ORIGIN").unwrap_or_else(|_| staff.clone());
     let bind = std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:3000".into());
     let control = std::env::var("CONTROL_ADDR").unwrap_or_else(|_| "127.0.0.1:3991".into());
     let pages: Vec<String> = std::env::var("VISITOR_ORIGINS")
@@ -450,7 +560,7 @@ async fn serve(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
         .collect();
     let page = std::env::var("PAGE_ADDR").unwrap_or_else(|_| "127.0.0.1:3992".into());
     open_sites(&pages, &pages);
-    let app = bilibi_web::App::new(pool, &origin)?.at_public_site(&origin);
+    let app = bilibi_web::App::new(pool, &staff)?.at_public_site(&origin);
     let setup = prepare_host(db, app.services.clone()).await?;
     // The public listener answers for tenant 1's site at the origin's name.
     if let Some(name) = url::Url::parse(&origin)
@@ -514,8 +624,13 @@ async fn page_server(address: String, host: String) {
             async move {
                 let site = q.get("site").map_or("front-desk", String::as_str);
                 let site: String = site.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+                let position = match q.get("position").map(String::as_str) {
+                    Some("left") => " data-position=\"left\"",
+                    Some("right") => " data-position=\"right\"",
+                    _ => "",
+                };
                 let body = format!(
-                    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>A customer's website</title></head><body><h1>A customer's website</h1><p>This page is served from another origin than Bilibi. It embeds the visitor chat with one script tag.</p><script src=\"{host}/visitor/v1/client.js\" data-channel=\"{CHANNEL}\" data-site=\"{site}\" data-title=\"Chat with us\" async></script></body></html>"
+                    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>A customer's website</title></head><body><h1>A customer's website</h1><p>This page is served from another origin than Bilibi. It embeds the visitor chat with one script tag.</p><script src=\"{host}/visitor/v1/client.js\" data-channel=\"{CHANNEL}\" data-site=\"{site}\" data-title=\"Chat with us\"{position} async></script></body></html>"
                 );
                 ([(header::CONTENT_SECURITY_POLICY, policy), (header::CONTENT_TYPE, "text/html; charset=utf-8".into())], body).into_response()
             }
@@ -550,6 +665,7 @@ async fn control_server(
     };
     let revoke = {
         let services = services.clone();
+        let pool = pool.clone();
         get(move |Query(q): Query<HashMap<String, String>>| {
             let services = services.clone();
             // Each staff request is a unit of work of its own (ADR 38).
@@ -599,6 +715,26 @@ async fn control_server(
             }
         })
     };
+    let uploads = {
+        let channel = channel.clone();
+        get(move |Query(q): Query<HashMap<String, String>>| {
+            let channel = channel.clone();
+            async move {
+                let site = q.get("site").cloned().unwrap_or_default();
+                let mut limits = channel.upload_limits.lock().unwrap();
+                match q.get("max").and_then(|max| max.parse::<u64>().ok()) {
+                    Some(max) => {
+                        limits.insert(site.clone(), max);
+                        format!("{site} takes files up to {max} bytes")
+                    }
+                    None => {
+                        limits.remove(&site);
+                        format!("{site} takes files up to the operator's limit")
+                    }
+                }
+            }
+        })
+    };
     let state = {
         let channel = channel.clone();
         get(move || {
@@ -614,10 +750,39 @@ async fn control_server(
             }
         })
     };
+    let send_file = {
+        let channel = channel.clone();
+        let pool = pool.clone();
+        get(move |Query(q): Query<HashMap<String, String>>| {
+            let channel = channel.clone();
+            let mut db = pool.open();
+            async move {
+                let tenant = q.get("tenant").and_then(|t| t.parse().ok()).unwrap_or(1);
+                let subject = q.get("subject").cloned().unwrap_or_default();
+                let name = q
+                    .get("name")
+                    .cloned()
+                    .unwrap_or_else(|| "brochure.txt".into());
+                let content = q
+                    .get("content")
+                    .cloned()
+                    .unwrap_or_else(|| "Staff attachment contents.\n".into());
+                match channel
+                    .send_staff_file(&mut db, tenant, &subject, &name, content.into_bytes())
+                    .await
+                {
+                    Ok(public_id) => format!("sent: {public_id}"),
+                    Err(error) => format!("failed: {error:?}"),
+                }
+            }
+        })
+    };
     let router = Router::new()
         .route("/reply", reply)
+        .route("/send-file", send_file)
         .route("/revoke", revoke)
         .route("/origins", origins)
+        .route("/uploads", uploads)
         .route("/state", state);
     if let Ok(listener) = tokio::net::TcpListener::bind(&address).await {
         let _ = axum::serve(listener, router).await;
@@ -1235,6 +1400,282 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut Db) -> Result<()> {
         "a chunk that skips ahead drops the file",
         ready_upload.is_some() && skipped.as_ref().is_some_and(|f| f["code"] == "invalid"),
         format!("{skipped:?}"),
+    );
+
+    println!("== a site's own file size limit");
+    let fixture = conversations();
+    let site_limit = |max: Option<u64>| {
+        let mut limits = fixture.upload_limits.lock().unwrap();
+        match max {
+            Some(max) => limits.insert("front-desk".into(), max),
+            None => limits.remove("front-desk"),
+        };
+    };
+    site_limit(Some(0));
+    let mut limited = socket(&addr, Some(PAGE)).await.expect("socket");
+    hello(&mut limited, &token, None).await;
+    let none = until(&mut limited, "ready", 5).await;
+    say(
+        &mut limited,
+        json!({"type": "upload", "id": 30, "name": "a.txt", "size": 10}),
+    )
+    .await;
+    let refused_file = until(&mut limited, "error", 5).await;
+    run.expect(
+        "a site that takes no files says so in ready (0) and refuses a file before any byte",
+        none.as_ref().is_some_and(|f| f["upload_max_bytes"] == 0)
+            && refused_file
+                .as_ref()
+                .is_some_and(|f| f["id"] == 30 && f["code"] == "invalid"),
+        format!("{none:?}, then {refused_file:?}"),
+    );
+    site_limit(Some(1_000));
+    say(
+        &mut limited,
+        json!({"type": "upload", "id": 31, "name": "big.txt", "size": 2_000}),
+    )
+    .await;
+    let over_site = until(&mut limited, "error", 5).await;
+    say(
+        &mut limited,
+        json!({"type": "upload", "id": 32, "name": "small.txt", "size": 500}),
+    )
+    .await;
+    let small = until(&mut limited, "upload_ready", 5).await;
+    run.expect(
+        "a site's smaller limit refuses a larger file and takes a smaller one",
+        over_site
+            .as_ref()
+            .is_some_and(|f| f["id"] == 31 && f["code"] == "invalid")
+            && small.as_ref().is_some_and(|f| f["id"] == 32),
+        format!("{over_site:?}, then {small:?}"),
+    );
+    site_limit(Some(0));
+    chunk(&mut limited, 32, 0, &[b's'; 500]).await;
+    let stopped = until(&mut limited, "error", 5).await;
+    run.expect(
+        "a file in flight when the site stops taking files is dropped",
+        stopped
+            .as_ref()
+            .is_some_and(|f| f["id"] == 32 && f["code"] == "invalid"),
+        format!("{stopped:?}"),
+    );
+    site_limit(Some(10_000_000));
+    let _ = limited.close(None).await;
+    let mut lifted = socket(&addr, Some(PAGE)).await.expect("socket");
+    hello(&mut lifted, &token, None).await;
+    let operator = until(&mut lifted, "ready", 5).await;
+    run.expect(
+        "a site's limit above the operator's leaves the operator's",
+        operator
+            .as_ref()
+            .is_some_and(|f| f["upload_max_bytes"] == 5_242_880),
+        format!("{operator:?}"),
+    );
+    let _ = lifted.close(None).await;
+    site_limit(None);
+
+    println!("== downloading staff-sent attachments");
+    let current_subject = conversations().last.lock().unwrap().clone();
+    let staff_bytes = b"Staff brochure content.\n";
+    let staff_file = conversations()
+        .send_staff_file(
+            db,
+            1,
+            &current_subject,
+            "../brochure.html",
+            staff_bytes.to_vec(),
+        )
+        .await?;
+    for _ in 0..300 {
+        let scan: String = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT s.scan_state FROM base_media_assets s JOIN base_media_attachments a ON a.media_asset_id = s.id WHERE a.public_id = $1",
+                &[&staff_file],
+            )
+            .await?
+            .get(0);
+        db.release();
+        if scan != "pending" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let dl_post = |origin: Option<&str>, tok: &str, file: &str| {
+        let body = json!({"token": tok, "file": file}).to_string();
+        let origin = origin.map(str::to_owned);
+        let addr = addr.clone();
+        async move {
+            let mut headers = vec![("Content-Type", "text/plain;charset=UTF-8")];
+            if let Some(origin) = origin.as_deref() {
+                headers.push(("Origin", origin));
+            }
+            http(&addr, "POST", "/visitor/v1/files/download", &headers, &body).await
+        }
+    };
+    let ok_dl = dl_post(Some(PAGE), &token, &staff_file).await;
+    let cd = ok_dl.header("content-disposition").unwrap_or("").to_owned();
+    let cto = ok_dl
+        .header("x-content-type-options")
+        .unwrap_or("")
+        .to_owned();
+    let cc = ok_dl.header("cache-control").unwrap_or("").to_owned();
+    let csp = ok_dl
+        .header("content-security-policy")
+        .unwrap_or("")
+        .to_owned();
+    let ct = ok_dl.header("content-type").unwrap_or("").to_owned();
+    let acao = ok_dl
+        .header("access-control-allow-origin")
+        .unwrap_or("")
+        .to_owned();
+    run.expect(
+        "clean staff-sent attachment downloads with safe headers, cleaned filename and exact bytes",
+        ok_dl.status == 200
+            && ok_dl.body.as_bytes() == staff_bytes
+            && ct == "application/octet-stream"
+            && cd == "attachment; filename*=UTF-8''brochure.html"
+            && cto == "nosniff"
+            && cc == "private, no-store"
+            && csp == "default-src 'none'; sandbox"
+            && acao == PAGE,
+        format!(
+            "status={} ct={ct} cd={cd} cto={cto} cc={cc} csp={csp} acao={acao}",
+            ok_dl.status
+        ),
+    );
+    // Staff-sent attachments stay downloadable even when visitor uploads are disabled.
+    site_limit(Some(0));
+    let dl_when_uploads_off = dl_post(Some(PAGE), &token, &staff_file).await;
+    run.expect(
+        "staff-sent attachment still downloads when site disables visitor uploads (upload_max_bytes=0)",
+        dl_when_uploads_off.status == 200 && dl_when_uploads_off.body.as_bytes() == staff_bytes,
+        format!("status={}", dl_when_uploads_off.status),
+    );
+    site_limit(None);
+    // Quarantined/infected attachment is refused.
+    let infected_id = infected
+        .as_ref()
+        .and_then(|f| f["reply"]["attachment"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    let dl_infected = dl_post(Some(PAGE), &token, &infected_id).await;
+    run.expect(
+        "an infected attachment is refused on download",
+        dl_infected.status == 403 && dl_infected.header("access-control-allow-origin").is_none(),
+        format!("status={} body={}", dl_infected.status, dl_infected.body),
+    );
+    // Another conversation in the same tenant cannot download this visitor's file.
+    let other_conv = open(&addr, "front-desk", Some(PAGE)).await.json();
+    let other_conv_token = other_conv["token"].as_str().unwrap_or_default().to_owned();
+    let dl_other_conv = dl_post(Some(PAGE), &other_conv_token, &staff_file).await;
+    run.expect(
+        "another visitor conversation in the same tenant cannot download this conversation's file",
+        dl_other_conv.status == 403,
+        format!(
+            "status={} body={}",
+            dl_other_conv.status, dl_other_conv.body
+        ),
+    );
+    // Restore `last` to the main conversation subject for later steps.
+    *conversations().last.lock().unwrap() = current_subject.clone();
+    // Wrong or missing origin is refused with no CORS header.
+    let dl_bad_origin = dl_post(Some("https://evil.example"), &token, &staff_file).await;
+    let dl_no_origin = dl_post(None, &token, &staff_file).await;
+    run.expect(
+        "wrong or missing Origin is refused with no ACAO header",
+        dl_bad_origin.status == 403
+            && dl_bad_origin
+                .header("access-control-allow-origin")
+                .is_none()
+            && dl_no_origin.status == 403
+            && dl_no_origin.header("access-control-allow-origin").is_none(),
+        format!(
+            "bad={} missing={}",
+            dl_bad_origin.status, dl_no_origin.status
+        ),
+    );
+    // Invalid file references return 400; GET is never accepted (no token in URL).
+    let dl_empty = dl_post(Some(PAGE), &token, "").await;
+    let dl_ctrl = dl_post(Some(PAGE), &token, "bad\nref").await;
+    let dl_get = http(
+        &addr,
+        "GET",
+        &format!("/visitor/v1/files/download?token={token}&file={staff_file}"),
+        &[("Origin", PAGE)],
+        "",
+    )
+    .await;
+    run.expect(
+        "invalid file references return 400 and GET is refused (no token in URL)",
+        dl_empty.status == 400 && dl_ctrl.status == 400 && dl_get.status == 405,
+        format!(
+            "empty={} ctrl={} get={}",
+            dl_empty.status, dl_ctrl.status, dl_get.status
+        ),
+    );
+    // Per-session download rate limit holds.
+    let limited_session = open(&addr, "front-desk", Some(PAGE)).await.json();
+    let limited_tok = limited_session["token"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let limited_subject = conversations().last.lock().unwrap().clone();
+    let limited_file = conversations()
+        .send_staff_file(db, 1, &limited_subject, "small.txt", b"ok".to_vec())
+        .await?;
+    *conversations().last.lock().unwrap() = current_subject.clone();
+    for _ in 0..300 {
+        let scan: String = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT s.scan_state FROM base_media_assets s JOIN base_media_attachments a ON a.media_asset_id = s.id WHERE a.public_id = $1",
+                &[&limited_file],
+            )
+            .await?
+            .get(0);
+        db.release();
+        if scan != "pending" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    setting(&setup, db, "visitor.messages_per_minute", json!(5)).await?;
+    early_in_minute(45).await;
+    let mut statuses = Vec::new();
+    let mut last_body = String::new();
+    for _ in 0..6 {
+        let reply = dl_post(Some(PAGE), &limited_tok, &limited_file).await;
+        statuses.push(reply.status);
+        last_body = reply.body;
+    }
+    let last_json: Value = serde_json::from_str(&last_body).unwrap_or(Value::Null);
+    run.expect(
+        "per-session download rate limit returns 429 rate_limited",
+        statuses == [200, 200, 200, 200, 200, 429] && last_json["error"] == "rate_limited",
+        format!("statuses={statuses:?} last={last_body}"),
+    );
+    setting(&setup, db, "visitor.messages_per_minute", json!(60)).await?;
+    // Ended session cannot download.
+    let _ = http(
+        &addr,
+        "POST",
+        "/visitor/v1/session/end",
+        &[
+            ("Origin", PAGE),
+            ("Content-Type", "text/plain;charset=UTF-8"),
+        ],
+        &json!({"token": limited_tok}).to_string(),
+    )
+    .await;
+    let dl_ended = dl_post(Some(PAGE), &limited_tok, &limited_file).await;
+    run.expect(
+        "an ended session cannot download files",
+        dl_ended.status == 403,
+        format!("status={}", dl_ended.status),
     );
 
     println!("== files of several chunks, and the memory files in transit may hold");

@@ -22,6 +22,8 @@ pub const RECORD: &str = "core.consent.record";
 pub const CHECK: &str = "core.consent.check";
 /// Lift suppressions.
 pub const MANAGE: &str = "core.consent.manage";
+/// Read and record a signed-in portal customer's own consent preferences.
+pub const PORTAL_MANAGE: &str = "core.consent.portal.manage";
 const CAPABILITIES: &[&str] = &[VIEW, SUPPRESSIONS_VIEW, RECORD, CHECK, MANAGE];
 
 /// The tenant's elective communication purposes.
@@ -43,11 +45,12 @@ macro_rules! provenance {
 // this module's.
 inventory::submit! { Contribution::new(VOCABULARY, MODULE, provenance!(), &VocabularyContribution {
     domains: &["core"], verbs: &["record", "check"],
-    capabilities: &[C::tenant(VIEW), C::tenant(SUPPRESSIONS_VIEW), C::tenant(RECORD), C::tenant(CHECK), C::tenant(MANAGE)],
+    capabilities: &[C::tenant(VIEW), C::tenant(SUPPRESSIONS_VIEW), C::tenant(RECORD), C::tenant(CHECK), C::tenant(MANAGE), C::portal(PORTAL_MANAGE)],
     roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: CAPABILITIES },
         // The Suppressions page (`suppressions.view`) is Administration;
         // `manage` lifts suppressions and edits the Consent setting.
-        RoleDefinition::staff(&[VIEW, RECORD, CHECK])],
+        RoleDefinition::staff(&[VIEW, RECORD, CHECK]),
+        RoleDefinition::extension("portal_customer", &[PORTAL_MANAGE])],
     system_principals: &[],
 }) }
 

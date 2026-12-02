@@ -6,9 +6,13 @@
 //! such step says so. Raw codes and tokens are never printed in full.
 use bilibi_agent::{
     code_challenge, normalize_user_code, AgentAccess, AgentClaims, AuthorizeParams,
-    ClientRegistration, CodeExchange, Decision, OAuthError, Throttle, CLIENT_ID, SEEN_LIMIT,
+    ClientRegistration, CodeExchange, Decision, OAuthError, Throttle, CLIENT_ID, LIST_CONNECTIONS,
+    REVOKE_CONNECTION, SEEN_LIMIT, SWITCH_OFF_CONNECTION,
 };
-use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
+use bilibi_agent_api::{
+    plans::{CommitReview, PlanAuthority, PlanIdentity, PlannedOperation, Plans},
+    Registry,
+};
 use bilibi_audit::RequestInfo;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
@@ -18,6 +22,58 @@ use bilibi_user::UserService;
 use serde_json::json;
 use std::time::{Duration, Instant, SystemTime};
 use tokio_postgres::{Client, Transaction};
+
+struct WalkthroughFactor;
+impl bilibi_step_up::Provider for WalkthroughFactor {
+    fn enrolled<'a>(
+        &'a self,
+        _: &'a dyn bilibi_tenancy::ProofClient,
+        account: bilibi_step_up::FactorAccount,
+    ) -> ProofFuture<'a, bool> {
+        Box::pin(async move { Ok(account.tenant() == 1 && account.user() == 1) })
+    }
+    fn start<'a>(
+        &'a self,
+        _: &'a Scope,
+        _: bilibi_step_up::Purpose<'a>,
+    ) -> ProofFuture<'a, bilibi_step_up::Challenge> {
+        Box::pin(async {
+            Ok(bilibi_step_up::Challenge {
+                availability: bilibi_step_up::Availability::Ready,
+                masked_destination: None,
+                retry_after_seconds: None,
+            })
+        })
+    }
+    fn spend<'a>(
+        &'a self,
+        _: &'a Scope,
+        code: &'a str,
+        _: bilibi_step_up::Purpose<'a>,
+    ) -> ProofFuture<'a, bilibi_step_up::Spent> {
+        Box::pin(async move {
+            Ok(if code == "123456" {
+                bilibi_step_up::Spent::Accepted
+            } else {
+                bilibi_step_up::Spent::Rejected
+            })
+        })
+    }
+    fn prompt<'a>(&'a self, _: &'a Scope, _: &'a str) -> ProofFuture<'a, String> {
+        Box::pin(async { Ok("/walkthrough".into()) })
+    }
+    fn setup<'a>(&'a self, _: &'a Scope, _: &'a str) -> ProofFuture<'a, String> {
+        Box::pin(async { Ok("/walkthrough".into()) })
+    }
+    fn lifecycle<'a>(
+        &'a self,
+        _: &'a Transaction<'_>,
+        _: bilibi_step_up::FactorAccount,
+        _: bilibi_step_up::Lifecycle,
+    ) -> ProofFuture<'a, Vec<bilibi_database::Change>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
 
 struct AgentPlan<'a> {
     grants: &'a AgentAccess,
@@ -126,6 +182,14 @@ async fn sign_in_session(client: &Client, tenant: i64, user: i64) -> Result<()> 
 }
 #[tokio::main]
 async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    if [
+        bilibi_tenancy::AgentPermission::Review.label(),
+        bilibi_tenancy::AgentPermission::SkipReview.label(),
+        bilibi_tenancy::AgentPermission::Full.label(),
+    ] != ["Ask before saving", "Save without asking", "Full access"]
+    {
+        return Err(Error::Internal.into());
+    }
     // The explicit opt-in protects normal development data from fixture writes.
     if std::env::var("BILIBI_DISPOSABLE_AGENT_ACCESS_DEMO").as_deref() != Ok("yes") {
         return Err(Error::Invalid.into());
@@ -154,6 +218,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     )?;
     services.install(&modules)?;
     let grants = services.get::<AgentAccess>("core/agent.grants")?;
+    let registry = services.get::<Registry>("base/agent_api.registry")?;
     let plans = services.get::<Plans>("base/agent_api.plans")?;
     let companies =
         services.get::<bilibi_core::company::CompanyService>(bilibi_core::company::SERVICE)?;
@@ -311,6 +376,856 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "valid token:      connection={} tenant={} user={} organisation={:?} person={:?}",
         claims.connection, claims.tenant, claims.user, claims.organisation, claims.person
     );
+    db.get().await?.batch_execute(
+        "INSERT INTO users(id,tenant_id,identity_id,name) VALUES(9001,2,1,'Ada Manager') ON CONFLICT DO NOTHING;
+         INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(2,9001,5) ON CONFLICT DO NOTHING;
+         UPDATE roles SET code='manager' WHERE tenant_id=1 AND id=1 AND code IS NULL;
+         INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'admin.agent.permission-cap.manage') ON CONFLICT DO NOTHING;
+         INSERT INTO user_two_factor(identity_id,secret,confirmed_at) VALUES(1,'{}',now()) ON CONFLICT (identity_id) DO UPDATE SET confirmed_at=now();
+         INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('step_up.policy',2,'tenant',2,'{\"core.user.sign_in\":\"on\"}',false) ON CONFLICT (key,tenant_id,scope_type,scope_id) DO UPDATE SET value=excluded.value;"
+    ).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "production").await?;
+    db.get().await?.execute(
+        "UPDATE core_agent_connections SET enabled_session_id=$2,permission_level='full' WHERE id=$1",
+        &[&connection_id, &bilibi_base::session::session_id("walkthrough-1-1")],
+    ).await?;
+    let mut full_claims = claims.clone();
+    full_claims.enabled_session = Some(bilibi_base::session::session_id("walkthrough-1-1"));
+    let authority = AgentPlan {
+        grants: &grants,
+        claims: &full_claims,
+    };
+    let full_scope = grants.seal(db, &full_claims, "tenant-factor", None).await?;
+    if full_scope.agent().map(|agent| agent.permission())
+        != Some(bilibi_tenancy::AgentPermission::Full)
+        || full_scope.agent().map(|agent| agent.permission_cap())
+            != Some(bilibi_tenancy::AgentPermission::Full)
+    {
+        return Err(Error::Internal.into());
+    }
+    // Without any active role, the effective cap fails closed to Ask before saving.
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM principal_roles WHERE tenant_id=1 AND user_id=1 AND role_id=1",
+            &[],
+        )
+        .await?;
+    let without_role = grants
+        .seal(db, &full_claims, "no-active-role", None)
+        .await?;
+    if without_role.agent().map(|agent| agent.permission())
+        != Some(bilibi_tenancy::AgentPermission::Review)
+        || without_role.agent().map(|agent| agent.permission_cap())
+            != Some(bilibi_tenancy::AgentPermission::Review)
+    {
+        return Err(Error::Internal.into());
+    }
+    db.get().await?.execute(
+        "INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(1,1,1) ON CONFLICT DO NOTHING",
+        &[],
+    ).await?;
+    // Verify per-role caps via core.agent.role_cap.list/.set (built-in + custom roles,
+    // multi-role highest cap, direct deny on manage capability, immediate lowering,
+    // direct-save refusal, permission.set refusal, and pending confirmation cancellation).
+    let listed_caps = registry
+        .read(db, &full_scope, bilibi_agent::LIST_ROLE_CAPS, &json!({}))
+        .await?;
+    if listed_caps["result"]["default_cap"] != "full"
+        || !listed_caps["result"]["roles"]
+            .as_array()
+            .is_some_and(|roles| {
+                roles
+                    .iter()
+                    .any(|r| r["code"] == "manager" && r["cap"] == "full")
+            })
+    {
+        return Err(Error::Internal.into());
+    }
+    // Lower manager cap to review via core.agent.role_cap.set (single-op commit).
+    plans
+        .commit(
+            db,
+            &full_scope,
+            &authority,
+            &[PlannedOperation {
+                key: bilibi_agent::SET_ROLE_CAP.into(),
+                input: json!({"role_code": "manager", "level": "review"}),
+            }],
+        )
+        .await?;
+    let capped_scope = grants.seal(db, &full_claims, "role-capped", None).await?;
+    if capped_scope.agent().map(|agent| agent.permission())
+        != Some(bilibi_tenancy::AgentPermission::Review)
+        || capped_scope.agent().map(|agent| agent.permission_cap())
+            != Some(bilibi_tenancy::AgentPermission::Review)
+    {
+        return Err(Error::Internal.into());
+    }
+    // Stored permission is still 'full', so direct saves must be refused immediately.
+    if !matches!(
+        plans
+            .commit_with_review(
+                db,
+                &capped_scope,
+                &authority,
+                &[PlannedOperation {
+                    key: "core.agent.connection.rename".into(),
+                    input: json!({"label": "Blocked direct save"}),
+                }],
+                CommitReview::WithoutReview,
+            )
+            .await,
+        Err(bilibi_agent_api::Error::ReviewRequired { .. })
+    ) {
+        return Err(Error::Internal.into());
+    }
+    // Raising above the cap via core.agent.permission.set is rejected in preview and commit.
+    if plans
+        .preview(
+            db,
+            &authority,
+            &[PlannedOperation {
+                key: "core.agent.permission.set".into(),
+                input: json!({"level": "skip_review"}),
+            }],
+        )
+        .await?["valid"]
+        != false
+    {
+        return Err(Error::Internal.into());
+    }
+    // Custom role cap + multi-role highest cap: add a custom role capped at skip_review.
+    let custom_role_id: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "INSERT INTO roles(tenant_id,name,code,is_system,grant_all,description) VALUES(1,'Ops Custom','ops_custom',false,false,'Walkthrough custom role') RETURNING id",
+            &[],
+        )
+        .await?
+        .get(0);
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(1,1,$1)",
+            &[&custom_role_id],
+        )
+        .await?;
+    // Missing cap entry on custom role defaults to Full, so max(review, full) == full.
+    let multi_default = grants.seal(db, &full_claims, "multi-default", None).await?;
+    if multi_default.agent().map(|agent| agent.permission_cap())
+        != Some(bilibi_tenancy::AgentPermission::Full)
+    {
+        return Err(Error::Internal.into());
+    }
+    // Cap custom role to skip_review -> max(review, skip_review) == skip_review.
+    plans
+        .commit(
+            db,
+            &multi_default,
+            &authority,
+            &[PlannedOperation {
+                key: bilibi_agent::SET_ROLE_CAP.into(),
+                input: json!({"role_code": "ops_custom", "level": "skip_review"}),
+            }],
+        )
+        .await?;
+    let multi_capped = grants.seal(db, &full_claims, "multi-capped", None).await?;
+    if multi_capped.agent().map(|agent| agent.permission_cap())
+        != Some(bilibi_tenancy::AgentPermission::SkipReview)
+        || multi_capped.agent().map(|agent| agent.permission())
+            != Some(bilibi_tenancy::AgentPermission::SkipReview)
+    {
+        return Err(Error::Internal.into());
+    }
+    // Direct deny on admin.agent.permission-cap.manage refuses listing and editing caps.
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,1,$1,false) ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=false",
+            &[&bilibi_agent::MANAGE_PERMISSION_CAPS],
+        )
+        .await?;
+    if !matches!(
+        registry
+            .read(db, &multi_capped, bilibi_agent::LIST_ROLE_CAPS, &json!({}))
+            .await,
+        Err(bilibi_agent_api::Error::Forbidden)
+    ) {
+        return Err(Error::Internal.into());
+    }
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id=1 AND capability=$1",
+            &[&bilibi_agent::MANAGE_PERMISSION_CAPS],
+        )
+        .await?;
+    // Pending permission confirmation is cancelled if the role cap drops below requested_permission.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_connections SET permission_level='review' WHERE id=$1",
+            &[&connection_id],
+        )
+        .await?;
+    let review_scope = grants.seal(db, &full_claims, "before-raise", None).await?;
+    let raise_result = plans
+        .commit(
+            db,
+            &review_scope,
+            &authority,
+            &[PlannedOperation {
+                key: "core.agent.permission.set".into(),
+                input: json!({"level": "skip_review"}),
+            }],
+        )
+        .await?;
+    let confirm_id = raise_result["results"][0]["result"]["result"]["confirm_id"]
+        .as_str()
+        .ok_or(Error::Internal)?
+        .to_owned();
+    plans
+        .commit(
+            db,
+            &review_scope,
+            &authority,
+            &[PlannedOperation {
+                key: bilibi_agent::SET_ROLE_CAP.into(),
+                input: json!({"role_code": "ops_custom", "level": "review"}),
+            }],
+        )
+        .await?;
+    let cancelled_status = registry
+        .read(
+            db,
+            &review_scope,
+            "core.agent.confirm.status",
+            &json!({"confirm_id": confirm_id, "wait_seconds": 0}),
+        )
+        .await?;
+    if cancelled_status["result"]["status"] != "cancelled" {
+        return Err(Error::Internal.into());
+    }
+    // Restore core_admin to full, remove temporary custom role, and restore connection permission.
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM principal_roles WHERE tenant_id=1 AND user_id=1 AND role_id=$1",
+            &[&custom_role_id],
+        )
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM roles WHERE tenant_id=1 AND id=$1",
+            &[&custom_role_id],
+        )
+        .await?;
+    plans
+        .commit(
+            db,
+            &review_scope,
+            &authority,
+            &[PlannedOperation {
+                key: bilibi_agent::SET_ROLE_CAP.into(),
+                input: json!({"role_code": "manager", "level": "full"}),
+            }],
+        )
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM base_settings WHERE tenant_id=1 AND key=$1",
+            &[&bilibi_agent::ROLE_PERMISSION_CAPS],
+        )
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_connections SET permission_level='full' WHERE id=$1",
+            &[&connection_id],
+        )
+        .await?;
+    println!("Role permission caps enforced across seal/plan/commit/confirmations: true");
+    db.get().await?.execute(
+        "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'base.agent-api.reference.update'),(1,1,'admin.user.two-factor-reset') ON CONFLICT DO NOTHING",
+        &[],
+    ).await?;
+    let version = db
+        .get()
+        .await?
+        .query_opt(
+            "SELECT version FROM base_agent_api_reference WHERE tenant_id=1",
+            &[],
+        )
+        .await?
+        .map_or(0, |row| row.get(0));
+    let reviewed = [reference_operation(77, version)];
+    if plans.preview(db, &authority, &reviewed).await?["valid"] != true {
+        return Err(Error::Internal.into());
+    }
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_connections SET permission_level='skip_review' WHERE id=$1",
+            &[&connection_id],
+        )
+        .await?;
+    if !matches!(
+        plans
+            .commit_with_review(
+                db,
+                &full_scope,
+                &authority,
+                &reviewed,
+                CommitReview::ReviewedCard
+            )
+            .await,
+        Err(bilibi_agent_api::Error::Backend(Error::Conflict))
+    ) {
+        return Err(Error::Internal.into());
+    }
+    let unchanged = db
+        .get()
+        .await?
+        .query_opt(
+            "SELECT version FROM base_agent_api_reference WHERE tenant_id=1",
+            &[],
+        )
+        .await?
+        .map_or(0, |row| row.get::<_, i64>(0));
+    if unchanged != version {
+        return Err(Error::Internal.into());
+    }
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_connections SET permission_level='full' WHERE id=$1",
+            &[&connection_id],
+        )
+        .await?;
+    plans
+        .commit_with_review(
+            db,
+            &full_scope,
+            &authority,
+            &reviewed,
+            CommitReview::ReviewedCard,
+        )
+        .await?;
+    println!("Reviewed commit rejects a lowered connection permission: true");
+    db.get().await?.execute(
+        "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES('step_up.policy',1,'tenant',1,$1,false) ON CONFLICT (key,tenant_id,scope_type,scope_id) DO UPDATE SET value=excluded.value",
+        &[&json!({(bilibi_user::SIGN_IN): "on"})],
+    ).await?;
+    db.get().await?.execute(
+        "UPDATE sessions SET stepped_up_at=now(),step_up_used_at=now(),step_up_spent_at=NULL WHERE id=$1",
+        &[&bilibi_base::session::session_id("walkthrough-1-1")],
+    ).await?;
+    db.release();
+    let step_up = services.get::<bilibi_step_up::StepUp>(bilibi_step_up::SERVICE)?;
+    step_up
+        .require(&actor, bilibi_user::SIGN_IN, "walkthrough")
+        .await?;
+    step_up
+        .require(&full_scope, bilibi_user::SIGN_IN, "walkthrough")
+        .await?;
+    let limited_scope = full_scope
+        .clone()
+        .with_agent_permission(bilibi_tenancy::AgentPermission::SkipReview);
+    if !matches!(
+        step_up
+            .require(&limited_scope, bilibi_user::SIGN_IN, "walkthrough")
+            .await,
+        Err(Error::StepUpRequired {
+            reason: "code_required",
+            ..
+        })
+    ) {
+        return Err(Error::Internal.into());
+    }
+    db.get().await?.execute(
+        "UPDATE sessions SET stepped_up_at=now()-interval '1 hour',step_up_used_at=now()-interval '1 hour' WHERE id=$1",
+        &[&bilibi_base::session::session_id("walkthrough-1-1")],
+    ).await?;
+    db.release();
+    let browser_refusal = step_up
+        .require(&actor, bilibi_user::SIGN_IN, "walkthrough")
+        .await;
+    let agent_refusal = step_up
+        .require(&full_scope, bilibi_user::SIGN_IN, "walkthrough")
+        .await;
+    if !matches!(
+        browser_refusal,
+        Err(Error::StepUpRequired {
+            reason: "window_expired",
+            ..
+        })
+    ) || !matches!(
+        agent_refusal,
+        Err(Error::StepUpRequired {
+            reason: "window_expired",
+            ..
+        })
+    ) {
+        return Err(Error::Internal.into());
+    }
+    println!("Full access shares the browser's live and expired 2FA window: true");
+    step_up.register(
+        bilibi_step_up::Method::new("walkthrough.factor", "Walkthrough factor"),
+        std::sync::Arc::new(WalkthroughFactor),
+    )?;
+    let direct_code = full_scope
+        .clone()
+        .presenting_step_up("walkthrough.factor:123456");
+    step_up
+        .require(&direct_code, bilibi_user::SIGN_IN, "walkthrough")
+        .await?;
+    step_up
+        .require(&full_scope, bilibi_user::SIGN_IN, "walkthrough")
+        .await?;
+    db.get().await?.execute("DELETE FROM base_step_up_agent_windows WHERE tenant_id=1 AND user_id=1 AND connection_id=$1", &[&connection_id]).await?;
+    db.release();
+    let confirmation = grants
+        .create_step_up_confirmation(db, &full_scope, bilibi_user::SIGN_IN, "window_expired", &[])
+        .await?;
+    let confirmed = grants
+        .submit_confirmation(db, &actor, &confirmation.id, "walkthrough.factor:123456")
+        .await?;
+    if confirmed.status != "confirmed" {
+        return Err(Error::Internal.into());
+    }
+    step_up
+        .require(&full_scope, bilibi_user::SIGN_IN, "walkthrough")
+        .await?;
+    step_up
+        .require(&full_scope, bilibi_user::SIGN_IN, "walkthrough")
+        .await?;
+    db.get().await?.execute("UPDATE base_settings SET value=$1 WHERE key='step_up.policy' AND tenant_id=1 AND scope_type='tenant' AND scope_id=1", &[&json!({(bilibi_user::SIGN_IN): "every_time"})]).await?;
+    db.release();
+    step_up
+        .require(&full_scope, bilibi_user::SIGN_IN, "walkthrough")
+        .await?;
+    if !matches!(
+        step_up
+            .require(&full_scope, bilibi_user::SIGN_IN, "walkthrough")
+            .await,
+        Err(Error::StepUpRequired {
+            reason: "every_time",
+            ..
+        })
+    ) {
+        return Err(Error::Internal.into());
+    }
+    println!("Direct and browser confirmations open a sliding window; every-time proof is single-use: true");
+    let reset_target: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT id FROM users WHERE tenant_id=1 AND id<>$1 ORDER BY id LIMIT 1",
+            &[&actor.user()],
+        )
+        .await?
+        .get(0);
+    let reset = [PlannedOperation {
+        key: "core.user.two_factor.reset".into(),
+        input: json!({"user_id": reset_target}),
+    }];
+    plans.preview(db, &authority, &reset).await?;
+    let reset_outcome = plans.commit(db, &full_scope, &authority, &reset).await;
+    if !matches!(&reset_outcome,
+        Err(bilibi_agent_api::Error::Backend(Error::StepUpRequired { operation, .. })) if *operation == "core.user.two_factor.reset")
+    {
+        return Err(Error::Internal.into());
+    }
+    println!("Full access without a fresh code is refused an always-required 2FA reset: true");
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM base_settings WHERE key='step_up.policy' AND tenant_id=1",
+            &[],
+        )
+        .await?;
+    let switch = [PlannedOperation {
+        key: "core.agent.tenant.switch".into(),
+        input: json!({"tenant_id": 2}),
+    }];
+    plans.preview(db, &authority, &switch).await?;
+    if !matches!(plans.commit(db, &full_scope, &authority, &switch).await,
+        Err(bilibi_agent_api::Error::Backend(Error::StepUpRequired { operation, .. })) if operation == bilibi_user::SIGN_IN)
+    {
+        return Err(Error::Internal.into());
+    }
+    println!("Full access still requires the target tenant's sign-in factor: true");
+    let permission = PlannedOperation {
+        key: "core.agent.permission.set".into(),
+        input: json!({"level": "review"}),
+    };
+    let version = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT version FROM base_agent_api_reference WHERE tenant_id=1",
+            &[],
+        )
+        .await?
+        .get::<_, i64>(0);
+    for context_change in [permission.clone(), switch[0].clone()] {
+        for mixed in [
+            vec![context_change.clone(), reference_operation(88, version)],
+            vec![reference_operation(88, version), context_change.clone()],
+        ] {
+            if !matches!(
+                plans.preview(db, &authority, &mixed).await,
+                Err(bilibi_agent_api::Error::InvalidInput(_))
+            ) || !matches!(
+                plans.commit(db, &full_scope, &authority, &mixed).await,
+                Err(bilibi_agent_api::Error::InvalidInput(_))
+            ) {
+                return Err(Error::Internal.into());
+            }
+        }
+    }
+    let row = db.get().await?.query_one(
+        "SELECT permission_level, acting_tenant_id, (SELECT version FROM base_agent_api_reference WHERE tenant_id=1) FROM core_agent_connections WHERE id=$1",
+        &[&connection_id],
+    ).await?;
+    if row.get::<_, String>(0) != "full"
+        || row.get::<_, Option<i64>>(1).is_some()
+        || row.get::<_, i64>(2) != version
+    {
+        return Err(Error::Internal.into());
+    }
+    plans
+        .commit(db, &full_scope, &authority, &[permission])
+        .await?;
+    let lowered = grants.seal(db, &full_claims, "lowered", None).await?;
+    if lowered.agent().map(|agent| agent.permission())
+        != Some(bilibi_tenancy::AgentPermission::Review)
+    {
+        return Err(Error::Internal.into());
+    }
+    if plans
+        .preview(db, &authority, &[reference_operation(88, version)])
+        .await?["permission"]
+        != "review"
+    {
+        return Err(Error::Internal.into());
+    }
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_connections SET permission_level='full' WHERE id=$1",
+            &[&connection_id],
+        )
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM base_settings WHERE key='step_up.policy' AND tenant_id=2",
+            &[],
+        )
+        .await?;
+    plans.commit(db, &full_scope, &authority, &switch).await?;
+    let switched = grants.seal(db, &full_claims, "switched", None).await?;
+    if switched.tenant() != 2
+        || switched.agent().map(|agent| agent.permission())
+            != Some(bilibi_tenancy::AgentPermission::Review)
+    {
+        return Err(Error::Internal.into());
+    }
+    if plans
+        .preview(
+            db,
+            &authority,
+            &[PlannedOperation {
+                key: "core.agent.permission.set".into(),
+                input: json!({"level": "review"}),
+            }],
+        )
+        .await?["permission"]
+        != "review"
+    {
+        return Err(Error::Internal.into());
+    }
+    db.get()
+        .await?
+        .execute(
+            "UPDATE users SET status='deleted',deleted_at=now() WHERE tenant_id=2 AND id=9001",
+            &[],
+        )
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_connections SET permission_level='full' WHERE id=$1",
+            &[&connection_id],
+        )
+        .await?;
+    let unavailable = grants
+        .list_connections(db, &actor)
+        .await?
+        .into_iter()
+        .find(|row| row.id == connection_id)
+        .ok_or(Error::Internal)?;
+    if unavailable.working_available
+        || unavailable.permission != bilibi_tenancy::AgentPermission::Full
+    {
+        return Err(Error::Internal.into());
+    }
+    for _ in 0..2 {
+        if !matches!(
+            grants.seal(db, &full_claims, "unavailable", None).await,
+            Err(OAuthError::TenantUnavailable)
+        ) {
+            return Err(Error::Internal.into());
+        }
+    }
+    if plans
+        .preview(db, &authority, &[reference_operation(88, version)])
+        .await
+        .is_ok()
+        || plans
+            .commit(
+                db,
+                &full_scope,
+                &authority,
+                &[reference_operation(88, version)],
+            )
+            .await
+            .is_ok()
+    {
+        return Err(Error::Internal.into());
+    }
+    let row = db.get().await?.query_one("SELECT permission_level, acting_tenant_id, acting_user_id, (SELECT version FROM base_agent_api_reference WHERE tenant_id=1) FROM core_agent_connections WHERE id=$1", &[&connection_id]).await?;
+    if row.get::<_, String>(0) != "full"
+        || row.get::<_, Option<i64>>(1) != Some(2)
+        || row.get::<_, Option<i64>>(2) != Some(9001)
+        || row.get::<_, i64>(3) != version
+    {
+        return Err(Error::Internal.into());
+    }
+    db.get()
+        .await?
+        .execute(
+            "UPDATE users SET status='active',deleted_at=NULL WHERE tenant_id=2 AND id=9001",
+            &[],
+        )
+        .await?;
+    let restored = grants
+        .list_connections(db, &actor)
+        .await?
+        .into_iter()
+        .find(|row| row.id == connection_id)
+        .ok_or(Error::Internal)?;
+    if !restored.working_available || restored.permission != bilibi_tenancy::AgentPermission::Full {
+        return Err(Error::Internal.into());
+    }
+    let resumed = grants.seal(db, &full_claims, "restored", None).await?;
+    if resumed.tenant() != 2
+        || resumed.agent().map(|agent| agent.permission())
+            != Some(bilibi_tenancy::AgentPermission::Full)
+    {
+        return Err(Error::Internal.into());
+    }
+    db.get()
+        .await?
+        .execute(
+            "UPDATE users SET status='deleted',deleted_at=now() WHERE tenant_id=2 AND id=9001",
+            &[],
+        )
+        .await?;
+    let pages = services.get::<bilibi_ui::page::PageService<Scope, Error>>("core/agent.pages")?;
+    let empty = std::collections::HashMap::new();
+    let mut status = pages
+        .0
+        .mount(bilibi_ui::page::PageRequest {
+            db,
+            operation: "ai_status",
+            scope: Some(&actor),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    let status_view = status
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Refresh,
+            db,
+        })
+        .await?;
+    if !status_view.html.contains("Full access")
+        || !status_view
+            .html
+            .contains("AI cannot act in this tenant now")
+    {
+        return Err(Error::Internal.into());
+    }
+    let mut page = pages
+        .0
+        .mount(bilibi_ui::page::PageRequest {
+            db,
+            operation: "connections",
+            scope: Some(&actor),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    let open = json!({"type":"permission", "id":connection_id.to_string()});
+    let lower = json!({"type":"confirm_permission", "level":"review"});
+    let raise = json!({"type":"confirm_permission", "level":"full"});
+    let chooser = page
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&open),
+            db,
+        })
+        .await?;
+    if !chooser.html.contains("Full access")
+        || !chooser.html.contains("AI cannot act in this tenant now")
+    {
+        return Err(Error::Internal.into());
+    }
+    page.update(bilibi_ui::page::LiveRequest {
+        scope: &actor,
+        credential: "walkthrough-1-1",
+        input: bilibi_ui::page::LiveInput::Event(&lower),
+        db,
+    })
+    .await?;
+    let row = db.get().await?.query_one("SELECT permission_level, acting_tenant_id, acting_user_id FROM core_agent_connections WHERE id=$1", &[&connection_id]).await?;
+    if row.get::<_, String>(0) != "review"
+        || row.get::<_, Option<i64>>(1) != Some(2)
+        || row.get::<_, Option<i64>>(2) != Some(9001)
+    {
+        return Err(Error::Internal.into());
+    }
+    page.update(bilibi_ui::page::LiveRequest {
+        scope: &actor,
+        credential: "walkthrough-1-1",
+        input: bilibi_ui::page::LiveInput::Event(&open),
+        db,
+    })
+    .await?;
+    if page
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&raise),
+            db,
+        })
+        .await
+        .is_ok()
+    {
+        return Err(Error::Internal.into());
+    }
+    let stored: String = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT permission_level FROM core_agent_connections WHERE id=$1",
+            &[&connection_id],
+        )
+        .await?
+        .get(0);
+    if stored != "review" {
+        return Err(Error::Internal.into());
+    }
+    println!("Unavailable membership permits lowering and refuses raising: true");
+    db.get().await?.execute(
+        "UPDATE core_agent_connections SET acting_tenant_id=NULL, acting_user_id=NULL, acting_company_id=NULL, permission_level='full' WHERE id=$1",
+        &[&connection_id],
+    ).await?;
+    grants.set_enabled(db, &actor, connection_id, false).await?;
+    let disabled = grants
+        .list_connections(db, &actor)
+        .await?
+        .into_iter()
+        .find(|row| row.id == connection_id)
+        .ok_or(Error::Internal)?;
+    if disabled.enabled || disabled.permission != bilibi_tenancy::AgentPermission::Full {
+        return Err(Error::Internal.into());
+    }
+    let shown = status
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Refresh,
+            db,
+        })
+        .await?;
+    if !shown.html.contains("Full access")
+        || !shown
+            .html
+            .contains(&format!("app-ai-permission-{connection_id}"))
+    {
+        return Err(Error::Internal.into());
+    }
+    let chooser = page
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&open),
+            db,
+        })
+        .await?;
+    if !chooser.html.contains("Full access")
+        || !chooser
+            .html
+            .contains("AI cannot act while this connection is off")
+    {
+        return Err(Error::Internal.into());
+    }
+    page.update(bilibi_ui::page::LiveRequest {
+        scope: &actor,
+        credential: "walkthrough-1-1",
+        input: bilibi_ui::page::LiveInput::Event(&lower),
+        db,
+    })
+    .await?;
+    page.update(bilibi_ui::page::LiveRequest {
+        scope: &actor,
+        credential: "walkthrough-1-1",
+        input: bilibi_ui::page::LiveInput::Event(&open),
+        db,
+    })
+    .await?;
+    let chooser = page
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&raise),
+            db,
+        })
+        .await?;
+    let stored: String = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT permission_level FROM core_agent_connections WHERE id=$1",
+            &[&connection_id],
+        )
+        .await?
+        .get(0);
+    if stored != "review" || chooser.redirect.is_some() {
+        return Err(Error::Internal.into());
+    }
+    println!("Disabled connection shows its permission and allows only lowering: true");
+    db.get().await?.execute("UPDATE core_agent_connections SET enabled_session_id=$2,permission_level='full' WHERE id=$1", &[&connection_id, &bilibi_base::session::session_id("walkthrough-1-1")]).await?;
+    println!(
+        "Context changes must be committed alone and take effect on subsequent requests: true"
+    );
+    db.get().await?.batch_execute("DELETE FROM base_settings WHERE key='step_up.policy' AND tenant_id=2; DELETE FROM user_two_factor WHERE identity_id=1; DELETE FROM principal_roles WHERE tenant_id=2 AND user_id=9001; DELETE FROM users WHERE id=9001 AND tenant_id=2;").await?;
     println!(
         "wrong resource:   {}",
         outcome(
@@ -1042,7 +1957,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     println!("refresh with no resource: {}", outcome(&missing_resource));
     println!("refresh for resource: same approved connection");
     if !matches!(foreign, Err(OAuthError::InvalidTarget))
-        || review.agent_id != bilibi_agent::UNNAMED_APP
+        || review.agent_id != bilibi_agent::DEFAULT_APP
         || cloud_tokens.scope.as_deref() != Some("bilibi")
         || !matches!(at_api, Err(OAuthError::InvalidToken))
         || !matches!(missing_resource, Err(OAuthError::InvalidGrant))
@@ -1189,6 +2104,317 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .map(|_| throttle.allow("device:203.0.113.9", 3))
         .collect();
     println!("four requests with limit 3 per minute: {decisions:?}");
+
+    println!("\n== shared AI Connect connection operations ==");
+    sign_in_session(&**db.get().await?, 1, 1).await?;
+    let (conn_a_id, conn_a) = connect(db, &grants, &actor, "Primary MCP").await?;
+    let (conn_b_id, conn_b) = connect(db, &grants, &actor, "Secondary MCP").await?;
+    let (foreign_id, _) = connect(db, &grants, &other, "Foreign tenant MCP").await?;
+    let claims_a = grants.authenticate(db, &conn_a.access_token, None).await?;
+    let agent_scope_a = grants.seal(db, &claims_a, "conn-ops", None).await?;
+    let auth_a = AgentPlan {
+        grants: &grants,
+        claims: &claims_a,
+    };
+
+    let listed_all = registry
+        .read(db, &agent_scope_a, LIST_CONNECTIONS, &json!({}))
+        .await?;
+    let entries = listed_all["result"]["entries"]
+        .as_array()
+        .ok_or(Error::Internal)?;
+    let row_a = entries
+        .iter()
+        .find(|entry| entry["id"] == conn_a_id)
+        .ok_or(Error::Internal)?;
+    let row_b = entries
+        .iter()
+        .find(|entry| entry["id"] == conn_b_id)
+        .ok_or(Error::Internal)?;
+    if row_a["current"] != true
+        || row_a["status"] != "on"
+        || row_b["current"] != false
+        || row_b["status"] != "on"
+        || entries.iter().any(|entry| entry["id"] == foreign_id)
+    {
+        return Err(Error::Internal.into());
+    }
+    let impersonated = authentication
+        .authenticate_session(
+            &**db.get().await?,
+            1,
+            1,
+            Some(3),
+            None,
+            "walkthrough".into(),
+        )
+        .await?;
+    if !matches!(
+        registry
+            .read(db, &impersonated, LIST_CONNECTIONS, &json!({}))
+            .await,
+        Err(bilibi_agent_api::Error::Forbidden)
+    ) {
+        return Err(Error::Internal.into());
+    }
+    println!("list as agent ok (self current=true, other current=false, impersonation forbidden)");
+
+    let self_switch = [PlannedOperation {
+        key: SWITCH_OFF_CONNECTION.into(),
+        input: json!({"id": conn_a_id}),
+    }];
+    let self_switch_plan = plans.preview(db, &auth_a, &self_switch).await?;
+    if self_switch_plan["valid"] != false
+        || self_switch_plan["results"][0]["error"]["fields"]["id"]
+            .as_array()
+            .is_none_or(|arr| arr.is_empty())
+    {
+        return Err(Error::Internal.into());
+    }
+    let foreign_switch = [PlannedOperation {
+        key: SWITCH_OFF_CONNECTION.into(),
+        input: json!({"id": foreign_id}),
+    }];
+    let foreign_switch_plan = plans.preview(db, &auth_a, &foreign_switch).await?;
+    if foreign_switch_plan["valid"] != false
+        || foreign_switch_plan["results"][0]["error"]["code"] != "not_found"
+    {
+        return Err(Error::Internal.into());
+    }
+
+    let switch_b = [PlannedOperation {
+        key: SWITCH_OFF_CONNECTION.into(),
+        input: json!({"id": conn_b_id}),
+    }];
+    let switch_plan = plans.preview(db, &auth_a, &switch_b).await?;
+    if switch_plan["valid"] != true {
+        return Err(Error::Internal.into());
+    }
+    let switch_committed = plans
+        .commit_with_review(
+            db,
+            &agent_scope_a,
+            &auth_a,
+            &switch_b,
+            CommitReview::ReviewedCard,
+        )
+        .await?;
+    let sw_res = &switch_committed["results"][0]["result"]["result"];
+    if sw_res["enabled"] != false || sw_res["status"] != "off" {
+        return Err(Error::Internal.into());
+    }
+    let claims_b = grants.authenticate(db, &conn_b.access_token, None).await?;
+    if !matches!(
+        grants.seal(db, &claims_b, "after-switch-off", None).await,
+        Err(OAuthError::InvalidToken)
+    ) {
+        return Err(Error::Internal.into());
+    }
+    let after_sw = registry
+        .read(db, &agent_scope_a, LIST_CONNECTIONS, &json!({}))
+        .await?;
+    if after_sw["result"]["entries"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r["id"] == conn_b_id))
+        .is_none_or(|r| r["status"] != "off" || r["enabled"] != false)
+    {
+        return Err(Error::Internal.into());
+    }
+    println!("switch_off of other live connection via plan+commit verified");
+
+    let self_revoke = [PlannedOperation {
+        key: REVOKE_CONNECTION.into(),
+        input: json!({"id": conn_a_id}),
+    }];
+    let self_revoke_plan = plans.preview(db, &auth_a, &self_revoke).await?;
+    if self_revoke_plan["valid"] != false
+        || self_revoke_plan["results"][0]["error"]["fields"]["id"]
+            .as_array()
+            .is_none_or(|arr| arr.is_empty())
+    {
+        return Err(Error::Internal.into());
+    }
+    let revoke_b = [PlannedOperation {
+        key: REVOKE_CONNECTION.into(),
+        input: json!({"id": conn_b_id}),
+    }];
+    let revoke_plan = plans.preview(db, &auth_a, &revoke_b).await?;
+    if revoke_plan["valid"] != true {
+        return Err(Error::Internal.into());
+    }
+    let revoke_committed = plans
+        .commit_with_review(
+            db,
+            &agent_scope_a,
+            &auth_a,
+            &revoke_b,
+            CommitReview::ReviewedCard,
+        )
+        .await?;
+    let rev_res = &revoke_committed["results"][0]["result"]["result"];
+    if rev_res["revoked"] != true
+        || rev_res["status"] != "revoked"
+        || rev_res["end_reason"] != "turned_off"
+    {
+        return Err(Error::Internal.into());
+    }
+    if !matches!(
+        grants.authenticate(db, &conn_b.access_token, None).await,
+        Err(OAuthError::InvalidToken)
+    ) {
+        return Err(Error::Internal.into());
+    }
+    let repeat_revoke = plans.preview(db, &auth_a, &revoke_b).await?;
+    if repeat_revoke["valid"] != false
+        || repeat_revoke["results"][0]["error"]["code"] != "not_found"
+    {
+        return Err(Error::Internal.into());
+    }
+    let only_live = registry
+        .read(
+            db,
+            &agent_scope_a,
+            LIST_CONNECTIONS,
+            &json!({"include_revoked": false}),
+        )
+        .await?;
+    if only_live["result"]["entries"]
+        .as_array()
+        .is_none_or(|rows| rows.iter().any(|r| r["id"] == conn_b_id))
+    {
+        return Err(Error::Internal.into());
+    }
+    println!("revoke of switched-off connection via plan+commit verified");
+
+    let (conn_c_id, _) = connect(db, &grants, &actor, "Page contracts MCP").await?;
+    let mut ai_status_live = pages
+        .0
+        .mount(bilibi_ui::page::PageRequest {
+            db,
+            operation: "ai_status",
+            scope: Some(&actor),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    let switch_off_evt = json!({"type": "switch_off", "id": conn_c_id.to_string()});
+    ai_status_live
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&switch_off_evt),
+            db,
+        })
+        .await?;
+    let mut conns_page_live = pages
+        .0
+        .mount(bilibi_ui::page::PageRequest {
+            db,
+            operation: "connections",
+            scope: Some(&actor),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    let switch_on_evt = json!({"type": "switch_on", "id": conn_c_id.to_string()});
+    conns_page_live
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&switch_on_evt),
+            db,
+        })
+        .await?;
+    conns_page_live
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&switch_off_evt),
+            db,
+        })
+        .await?;
+    let revoke_open = json!({"type": "revoke", "id": conn_c_id.to_string()});
+    let revoke_confirm = json!({"type": "confirm_revoke"});
+    conns_page_live
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&revoke_open),
+            db,
+        })
+        .await?;
+    let revoked_view = conns_page_live
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&revoke_confirm),
+            db,
+        })
+        .await?;
+    if !revoked_view.html.contains("Connection revoked.") {
+        return Err(Error::Internal.into());
+    }
+    println!(
+        "browser PageContracts switch_off (ai_status & connections) and confirm_revoke verified"
+    );
+
+    let (replaced_id, _) = connect(db, &grants, &actor, "Replaced MCP").await?;
+    let replacement_start = grants.start_device(db, CLIENT_ID, "Replaced MCP").await?;
+    let mut replace_query = std::collections::HashMap::new();
+    replace_query.insert("user_code".into(), replacement_start.user_code.clone());
+    let mut device_live = pages
+        .0
+        .mount(bilibi_ui::page::PageRequest {
+            db,
+            operation: "device",
+            scope: Some(&actor),
+            path: &empty,
+            query: &replace_query,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    let approve_replace = json!({"type": "approve", "replacement": "replace"});
+    device_live
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&approve_replace),
+            db,
+        })
+        .await?;
+    let replaced_session: Option<String> = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT enabled_session_id FROM core_agent_connections WHERE id=$1",
+            &[&replaced_id],
+        )
+        .await?
+        .get(0);
+    let after_replace = registry
+        .read(db, &agent_scope_a, LIST_CONNECTIONS, &json!({}))
+        .await?;
+    let replaced_entry = after_replace["result"]["entries"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r["id"] == replaced_id))
+        .ok_or(Error::Internal)?;
+    if replaced_session.is_some()
+        || replaced_entry["status"] != "revoked"
+        || replaced_entry["live"] != false
+        || replaced_entry["enabled"] != false
+        || replaced_entry["end_reason"] != "replaced"
+    {
+        return Err(Error::Internal.into());
+    }
+    println!("replaced connection clears enabled_session_id and lists enabled=false");
 
     println!("\n== audit evidence ==");
     for row in db.get().await?

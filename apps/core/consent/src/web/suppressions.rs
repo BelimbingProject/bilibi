@@ -147,7 +147,15 @@ impl Index {
                     ));
                     return Ok(());
                 }
-                let company = scope.current_company().ok_or(Error::Forbidden)?.get();
+                let Some(company) = scope.current_company() else {
+                    self.flash = Some((
+                        StatusKind::Error,
+                        "No current workplace. Choose a desk in the top bar to lift suppressions."
+                            .into(),
+                    ));
+                    return Ok(());
+                };
+                let company = company.get();
                 let suppression = self
                     .pages
                     .consent
@@ -256,42 +264,52 @@ impl Index {
     }
 
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
-        let display = self.pages.display(db, scope).await?;
-        let company = scope.current_company().ok_or(Error::Forbidden)?.get();
-        let mut page = self
-            .pages
-            .consent
-            .suppressions(db, scope, company, &self.filter())
-            .await?;
-        let total_pages = (page.total.max(0) as u64).div_ceil(self.list.page_size);
-        if self.list.clamp_to_last_page(total_pages, true) {
-            page = self
+        let company = scope.current_company().map(|company| company.get());
+        let (rows, total) = if let Some(company) = company {
+            let display = self.pages.display(db, scope).await?;
+            let mut page = self
                 .pages
                 .consent
                 .suppressions(db, scope, company, &self.filter())
                 .await?;
-        }
-        let people: Vec<Reference> = page
-            .entries
-            .iter()
-            .filter_map(|s| s.contact.person)
-            .map(|p| Reference::new("person", p.get().to_string()))
-            .collect();
-        let named = self.pages.records.resolve(db, scope, &people).await?;
-        let mut named = named.iter();
-        let users: Vec<i64> = page.entries.iter().filter_map(|s| s.lifted_by).collect();
-        let names = self.pages.names(db, scope, &users).await?;
-        let manage = self.pages.consent.may(db, scope, MANAGE).await?;
-        let _ = self.columns.load(&page.entries, |s| s.id.to_string());
-        let mut rows = Vec::with_capacity(page.entries.len());
-        for suppression in &page.entries {
-            let person = suppression
-                .contact
-                .person
-                .and_then(|_| named.next())
-                .filter(|r| r.label.is_some());
-            rows.push(self.row(&display, suppression, person, &names, manage)?);
-        }
+            let total_pages = (page.total.max(0) as u64).div_ceil(self.list.page_size);
+            if self.list.clamp_to_last_page(total_pages, true) {
+                page = self
+                    .pages
+                    .consent
+                    .suppressions(db, scope, company, &self.filter())
+                    .await?;
+            }
+            let people: Vec<Reference> = page
+                .entries
+                .iter()
+                .filter_map(|s| s.contact.person)
+                .map(|p| Reference::new("person", p.get().to_string()))
+                .collect();
+            let named = self.pages.records.resolve(db, scope, &people).await?;
+            let mut named = named.iter();
+            let users: Vec<i64> = page.entries.iter().filter_map(|s| s.lifted_by).collect();
+            let names = self.pages.names(db, scope, &users).await?;
+            let manage = self.pages.consent.may(db, scope, MANAGE).await?;
+            let _ = self.columns.load(&page.entries, |s| s.id.to_string());
+            let mut rows = Vec::with_capacity(page.entries.len());
+            for suppression in &page.entries {
+                let person = suppression
+                    .contact
+                    .person
+                    .and_then(|_| named.next())
+                    .filter(|r| r.label.is_some());
+                rows.push(self.row(&display, suppression, person, &names, manage)?);
+            }
+            (rows, page.total.max(0) as u64)
+        } else {
+            self.confirm = None;
+            let _ = self
+                .columns
+                .load(&[] as &[Suppression], |s| s.id.to_string());
+            (Vec::new(), 0)
+        };
+        let row_count = rows.len();
 
         let mut flash = NO_FLASH;
         if let Some((kind, message)) = &self.flash {
@@ -367,30 +385,36 @@ impl Index {
         table.caption = "Suppressions";
         table.actions = true;
         table.framed = false;
-        if page.entries.is_empty() {
-            let clear = render(Button {
-                id: "consent-suppressions-clear",
-                button_type: "button",
-                event: "clear",
-                body: Html::text("Clear filters"),
-                ..Button::default()
-            })?;
-            table.empty = Some(TableEmpty::State(
-                EmptyState::missing(
-                    "No suppressions match",
-                    "Clear the filters to see every suppression, lifted ones included.",
-                )
-                .action(clear),
-            ));
+        if row_count == 0 {
+            if company.is_none() {
+                table.empty = Some(TableEmpty::State(
+                    EmptyState::missing(
+                        "No current workplace.",
+                        "Choose a desk in the top bar to see suppressions here.",
+                    )
+                    .id("consent-suppressions-no-desk"),
+                ));
+            } else {
+                let clear = render(Button {
+                    id: "consent-suppressions-clear",
+                    button_type: "button",
+                    event: "clear",
+                    body: Html::text("Clear filters"),
+                    ..Button::default()
+                })?;
+                table.empty = Some(TableEmpty::State(
+                    EmptyState::missing(
+                        "No suppressions match",
+                        "Clear the filters to see every suppression, lifted ones included.",
+                    )
+                    .action(clear),
+                ));
+            }
         }
         let mut card = render(table)?;
         card.push(&render(Pagination::new(
             "consent-suppressions-pagination",
-            PageCounts::new(
-                self.list.page,
-                self.list.page_size,
-                page.total.max(0) as u64,
-            ),
+            PageCounts::new(self.list.page, self.list.page_size, total),
             &SIZES,
         ))?);
         body.push(&render(Card {
@@ -411,7 +435,7 @@ impl Index {
         Ok(LiveBody {
             html,
             query: self.list.to_params(),
-            rows: page.entries.len(),
+            rows: row_count,
             ..LiveBody::default()
         })
     }

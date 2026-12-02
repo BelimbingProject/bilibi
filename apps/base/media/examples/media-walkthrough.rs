@@ -16,6 +16,9 @@ use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, Scope};
 use serde_json::json;
 use std::{os::unix::fs::PermissionsExt, path::Path};
 
+#[path = "support/slow_work.rs"]
+mod slow_work;
+
 /// Tiny valid 1x1 PNG.
 const PNG: &[u8] = &[
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -105,9 +108,9 @@ async fn main() -> DbResult<()> {
             .ok_or(bilibi_database::Error::Invalid)?;
         show(
             "delete (other tenant)",
-            media.delete_asset(&mut client, &other_tenant, id).await,
+            media.delete_asset(db, &other_tenant, id).await,
         );
-        show("delete", media.delete_asset(&mut client, &actor, id).await);
+        show("delete", media.delete_asset(db, &actor, id).await);
         show(
             "get after delete",
             media.get_asset(&**client, &actor, id).await,
@@ -148,7 +151,7 @@ async fn main() -> DbResult<()> {
     println!("== accepted uploads");
     let png = media
         .put_upload(
-            &mut client,
+            db,
             &actor,
             "local",
             "walkthrough",
@@ -172,7 +175,7 @@ async fn main() -> DbResult<()> {
     );
     let note = media
         .put_upload(
-            &mut client,
+            db,
             &actor,
             "local",
             "walkthrough",
@@ -207,7 +210,7 @@ async fn main() -> DbResult<()> {
     for (label, filename, bytes) in attacks {
         let result = media
             .put_upload(
-                &mut client,
+                db,
                 &actor,
                 "local",
                 "walkthrough",
@@ -224,7 +227,7 @@ async fn main() -> DbResult<()> {
         "unsafe directory",
         media
             .put_upload(
-                &mut client,
+                db,
                 &actor,
                 "local",
                 "../escape",
@@ -241,7 +244,7 @@ async fn main() -> DbResult<()> {
         "unknown disk",
         media
             .put_upload(
-                &mut client,
+                db,
                 &actor,
                 "nowhere",
                 "walkthrough",
@@ -258,7 +261,7 @@ async fn main() -> DbResult<()> {
         "external disk",
         media
             .put_upload(
-                &mut client,
+                db,
                 &actor,
                 "external",
                 "walkthrough",
@@ -293,7 +296,7 @@ async fn main() -> DbResult<()> {
         "over media.max_bytes=16",
         media
             .put_upload(
-                &mut client,
+                db,
                 &actor,
                 "local",
                 "walkthrough",
@@ -330,14 +333,14 @@ async fn main() -> DbResult<()> {
     // libmagic cannot tell script from prose, and a GIF header can front markup.
     // Both are accepted for what libmagic says they are; safety is in delivery.
     println!("== accepted, but only ever served contained");
-    let script_text = media.put_upload(&mut client, &actor, "local", "walkthrough", Upload { filename: "app.js".into(), bytes: b"function go(){ document.cookie; }\nvar x = new XMLHttpRequest();\nwindow.go = go;\n".to_vec() }, None).await;
+    let script_text = media.put_upload(db, &actor, "local", "walkthrough", Upload { filename: "app.js".into(), bytes: b"function go(){ document.cookie; }\nvar x = new XMLHttpRequest();\nwindow.go = go;\n".to_vec() }, None).await;
     show(
         "script-like text",
         script_text.as_ref().map(|a| (a.id, a.mime_type.clone())),
     );
     let polyglot = media
         .put_upload(
-            &mut client,
+            db,
             &actor,
             "local",
             "walkthrough",
@@ -356,7 +359,7 @@ async fn main() -> DbResult<()> {
     println!("== derivative and private-tree rules");
     let thumb = media
         .put_derivative_bytes(
-            &mut client,
+            db,
             &actor,
             Derivative {
                 parent_id: png.id,
@@ -378,7 +381,7 @@ async fn main() -> DbResult<()> {
         "derivative named original",
         media
             .put_derivative_bytes(
-                &mut client,
+                db,
                 &actor,
                 Derivative {
                     parent_id: png.id,
@@ -398,7 +401,7 @@ async fn main() -> DbResult<()> {
         "derivative of other tenant's asset",
         media
             .put_derivative_bytes(
-                &mut client,
+                db,
                 &other_tenant,
                 Derivative {
                     parent_id: png.id,
@@ -491,13 +494,13 @@ async fn main() -> DbResult<()> {
     );
     show(
         "delete private-bound asset",
-        media.delete_asset(&mut client, &actor, private_id).await,
+        media.delete_asset(db, &actor, private_id).await,
     );
     show(
         "derivative of private-bound asset",
         media
             .put_derivative_bytes(
-                &mut client,
+                db,
                 &actor,
                 Derivative {
                     parent_id: private_id,
@@ -594,14 +597,14 @@ async fn main() -> DbResult<()> {
     show(
         "valid token",
         media
-            .read_signed_asset(&**client, png.id, &token)
+            .read_signed_asset(db, png.id, &token)
             .await
             .map(|f| (f.filename.clone(), f.mime_type.clone(), f.bytes.len())),
     );
     show(
         "same token, other asset id",
         media
-            .read_signed_asset(&**client, note.id, &token)
+            .read_signed_asset(db, note.id, &token)
             .await
             .map(|f| f.bytes.len()),
     );
@@ -611,7 +614,7 @@ async fn main() -> DbResult<()> {
     show(
         "tampered token",
         media
-            .read_signed_asset(&**client, png.id, &tampered)
+            .read_signed_asset(db, png.id, &tampered)
             .await
             .map(|f| f.bytes.len()),
     );
@@ -619,7 +622,7 @@ async fn main() -> DbResult<()> {
     show(
         "tenant swapped in token",
         media
-            .read_signed_asset(&**client, png.id, &forged)
+            .read_signed_asset(db, png.id, &forged)
             .await
             .map(|f| f.bytes.len()),
     );
@@ -630,14 +633,14 @@ async fn main() -> DbResult<()> {
     show(
         "expired token",
         media
-            .read_signed_asset(&**client, png.id, &expired)
+            .read_signed_asset(db, png.id, &expired)
             .await
             .map(|f| f.bytes.len()),
     );
     show(
         "no token",
         media
-            .read_signed_asset(&**client, png.id, "")
+            .read_signed_asset(db, png.id, "")
             .await
             .map(|f| f.bytes.len()),
     );
@@ -646,9 +649,7 @@ async fn main() -> DbResult<()> {
         .await
         .map_err(|_| bilibi_database::Error::Internal)?;
     let note_token = note_link.split("token=").nth(1).unwrap_or("");
-    let delivery = media
-        .read_signed_asset(&**client, note.id, note_token)
-        .await;
+    let delivery = media.read_signed_asset(db, note.id, note_token).await;
     if let Ok(file) = delivery {
         let d = file.delivery(false);
         println!(
@@ -661,7 +662,7 @@ async fn main() -> DbResult<()> {
     {
         use tokio::io::AsyncReadExt;
         let whole = media
-            .read_signed_asset(&**client, png.id, &token)
+            .read_signed_asset(db, png.id, &token)
             .await
             .map_err(|_| bilibi_database::Error::Internal)?
             .bytes;
@@ -670,7 +671,7 @@ async fn main() -> DbResult<()> {
             if open.len() > 64 {
                 break None;
             }
-            match media.open_signed_asset(&**client, png.id, &token).await {
+            match media.open_signed_asset(db, png.id, &token).await {
                 Ok(stream) => open.push(stream),
                 Err(error) => break Some(error),
             }
@@ -696,7 +697,7 @@ async fn main() -> DbResult<()> {
             return Err(bilibi_database::Error::Invalid);
         }
         drop(open);
-        let again = media.open_signed_asset(&**client, png.id, &token).await;
+        let again = media.open_signed_asset(db, png.id, &token).await;
         println!(
             "after the readers are dropped a stream opens again: {}",
             again.is_ok()
@@ -797,5 +798,6 @@ async fn main() -> DbResult<()> {
             .sign(private_id, 1, u64::MAX / 2)
             .map_err(|_| bilibi_database::Error::Internal)?
     );
+    slow_work::run(media.clone(), actor.clone(), &root, PNG).await?;
     Ok(())
 }

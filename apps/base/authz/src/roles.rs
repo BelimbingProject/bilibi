@@ -10,7 +10,7 @@
 //! or `.view`), which the host checks on every request and live event.
 use crate::decision_logs::escape_like;
 use bilibi_database::{Error, Result};
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{ProofClient, Scope};
 use tokio_postgres::{types::ToSql, GenericClient};
 
 pub const LIST: &str = "admin.authz.role.list";
@@ -467,4 +467,68 @@ pub fn validate(role: &NewRole) -> RoleErrors {
             .push("should be at most 1000 character(s)".into());
     }
     errors
+}
+
+/// One tenant role with a stable code, for tenant policy settings keyed by role code.
+#[derive(Clone, Debug)]
+pub struct CodedRole {
+    pub id: i64,
+    pub name: String,
+    pub code: String,
+    pub is_system: bool,
+    pub company_id: Option<i64>,
+}
+
+/// Every role in `scope.tenant()` that carries a stable code (built-in and
+/// custom), built-in roles first then alphabetical by label. Callers must
+/// authorize the policy screen or operation that displays or edits them.
+pub async fn coded_roles(client: &impl GenericClient, scope: &Scope) -> Result<Vec<CodedRole>> {
+    let rows = client
+        .query(
+            "SELECT id, name, code, is_system, company_id FROM roles WHERE tenant_id=$1 AND code IS NOT NULL ORDER BY is_system DESC, lower(name), id",
+            &[&scope.tenant()],
+        )
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|row| CodedRole {
+            id: row.get(0),
+            name: row.get(1),
+            code: row.get(2),
+            is_system: row.get(3),
+            company_id: row.get(4),
+        })
+        .collect())
+}
+
+/// Active roles currently held by `scope.user()` in `scope.tenant()` and
+/// `scope.current_company()`, evaluated via `authz_roles_for`.
+#[derive(Clone, Debug, Default)]
+pub struct ActiveRoleCodes {
+    pub codes: Vec<String>,
+    /// True when the account holds at least one active role whose `code` is NULL.
+    pub has_uncoded: bool,
+    /// True when the account holds at least one active role (coded or uncoded).
+    pub any: bool,
+}
+
+/// Reads the live active role codes of `scope.user()` in `scope.tenant()` (both
+/// tenant-wide roles and roles scoped to `scope.current_company()`, including
+/// provider and group roles and respecting engagement/validity bounds).
+pub async fn active_role_codes(client: &dyn ProofClient, scope: &Scope) -> Result<ActiveRoleCodes> {
+    let company = scope.current_company().map(|id| id.get());
+    let Some(row) = client
+        .query_opt(
+            "SELECT COALESCE(array_agg(DISTINCT r.code) FILTER (WHERE r.code IS NOT NULL), '{}'::text[]), COALESCE(bool_or(r.code IS NULL), false), COUNT(*) > 0 FROM authz_roles_for($1, $2, $3) p JOIN roles r ON r.tenant_id = p.tenant_id AND r.id = p.role_id WHERE p.tenant_id = $1 AND p.user_id = $2",
+            &[&scope.tenant(), &scope.user(), &company],
+        )
+        .await?
+    else {
+        return Ok(ActiveRoleCodes::default());
+    };
+    Ok(ActiveRoleCodes {
+        codes: row.get(0),
+        has_uncoded: row.get(1),
+        any: row.get(2),
+    })
 }

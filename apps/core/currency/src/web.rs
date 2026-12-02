@@ -1,7 +1,9 @@
-//! The operator page (`core/currency.pages`): `/currencies`, one page with
-//! two tabs. Base currency (the default) holds the tenant's base currency and
-//! each company's own; Exchange rates (`?tab=rates`, `rates.rs`) holds the
-//! dated rates, edited in place, and the currency conversion calculator.
+//! The operator page and embeds (`core/currency.pages`): `/currencies`, one
+//! page with two tabs, plus the optional Display currency panel contributed to
+//! `/settings/appearance` (`display_panel.rs`). Base currency (the default)
+//! holds the tenant's base currency and each company's own; Exchange rates
+//! (`?tab=rates`, `rates.rs`) holds the dated rates, edited in place, and the
+//! currency conversion calculator.
 //! Nothing is switched on: a currency becomes used the first time it is a
 //! base, in a rate or on a record, and every currency control lists the used
 //! ones first.
@@ -10,6 +12,7 @@
 //! (`PageContracts::submit`), which recheck the capability in their own
 //! transaction. A control the person may not use is hidden; a refused event is
 //! a flash on the page, a refused inline edit an outcome on its field.
+mod display_panel;
 mod rates;
 
 use crate::{
@@ -711,6 +714,7 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let state: Box<dyn LiveState<Scope, Error>> = match request.operation {
                 "currencies" => Box::new(CurrencyPage::new(self.clone(), request.query)?),
+                "appearance_display" => display_panel::mount(self.clone(), &request)?,
                 _ => return Ok(None),
             };
             Ok(Some(state))

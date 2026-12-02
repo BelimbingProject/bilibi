@@ -1,7 +1,9 @@
 //! Disposable proof of the server-side customer-tenant first-owner path.
 //! Exercises the operator command and ordinary invitation acceptance against a fresh database.
-use bilibi_database::Db;
-use bilibi_database::{Error, Result};
+#[path = "support/tenant_owner_slow_work.rs"]
+mod slow_work;
+
+use bilibi_database::{Db, Error, Result};
 use bilibi_mail::Mailbox;
 use bilibi_tenancy::Scope;
 use bilibi_user::{InvitationError, InvitationInput};
@@ -871,6 +873,8 @@ async fn main() -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     assert!(invitation.existing_sign_in);
-    println!("Verified pending owner address recovery, dedicated sign-ins and ordinary invitation protections.");
+    db.release();
+    slow_work::run(&pool, &app, &mailbox, &origin).await?;
+    println!("Verified pending owner address recovery, dedicated sign-ins, ordinary invitation protections and off-connection branding.");
     Ok(())
 }

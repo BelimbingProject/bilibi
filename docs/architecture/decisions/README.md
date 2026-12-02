@@ -56,10 +56,10 @@ Every record carries these header lines: Document Type, Status, Agents, Scope, L
 | --- | --- |
 | [01 Agent-first operations: one contract, four doors](./01-agent-first-operations.md) | Accepted |
 | [33 Pages for business actions and customisations](./33-pages-for-business-actions-and-customisations.md) | Accepted |
-| [21 AI connections need a live browser-session switch](./21-ai-connections-need-live-session-switch.md) | Accepted; implemented |
-| [37 Per-connection "Save without asking me" and browser 2FA links on AI connections](./37-save-without-asking-on-ai-connections.md) | Accepted; implemented |
+| [21 AI Connect needs a live browser-session switch](./21-ai-connections-need-live-session-switch.md) | Accepted; implemented |
+| [37 Per-connection AI Connect permissions and browser 2FA links](./37-save-without-asking-on-ai-connections.md) | Accepted; implemented |
 | [34 One-shot model calls through configured providers](./34-one-shot-model-calls-through-configured-providers.md) | Accepted; implemented |
-| [10 Queued jobs call operation contracts, and modules opt in to CSV import, export and bulk updates](./10-queued-jobs-call-contracts.md) | Proposed |
+| [10 Queued jobs call operation contracts for CSV import, export and bulk updates](./10-queued-jobs-call-contracts.md) | Proposed |
 | [39 Universal contract-driven imports, AI Connect fast load and live run controls](./39-universal-ai-bulk-imports.md) | Accepted |
 
 ### Scheduled work

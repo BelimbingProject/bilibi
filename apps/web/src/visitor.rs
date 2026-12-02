@@ -1,11 +1,12 @@
 //! The public visitor edge (`base/visitor`): a website on another origin opens
-//! a session for someone with no account, renews and ends it, and talks to the
-//! Domain's channel over one socket. Nothing here reads a cookie, a staff or
-//! customer session, or a CSRF secret, and nothing here can reach a staff
-//! route: the token is a different credential in a different store, sent in a
-//! body or a first frame, never a cookie. The Platform proves the browser
-//! origin, the token, the limits and the site on every use; the Domain's
-//! channel decides everything about the conversation.
+//! a session for someone with no account, renews and ends it, downloads files
+//! the channel serves, and talks to the Domain's channel over one socket.
+//! Nothing here reads a cookie, a staff or customer session, or a CSRF secret,
+//! and nothing here can reach a staff route: the token is a different
+//! credential in a different store, sent in a body or a first frame, never a
+//! cookie. The Platform proves the browser origin, the token, the limits and
+//! the site on every use; the Domain's channel decides everything about the
+//! conversation.
 //!
 //! HTTP calls are "simple" cross-origin requests (`POST`, `text/plain`), so a
 //! browser sends no preflight to an address nobody checked: the reply carries
@@ -15,14 +16,14 @@ use crate::{api, App};
 use axum::{
     body::Bytes,
     extract::{ws::Message, ws::WebSocket, ConnectInfo, State, WebSocketUpgrade},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Extension, Router,
 };
 use bilibi_agent::Throttle;
 use bilibi_base::visitor::{
-    Channel, ChannelService, Frame, Hello, Policy, Revoked, Upload, VisitorScope, Visitors,
-    CHANNELS,
+    Channel, ChannelService, Download, Frame, Hello, Policy, Revoked, Site, Upload, VisitorScope,
+    Visitors, CHANNELS,
 };
 use bilibi_database::Db;
 use bilibi_database::Error;
@@ -40,6 +41,7 @@ use tokio::sync::broadcast;
 pub const SESSIONS: &str = "/visitor/v1/sessions";
 pub const RENEW: &str = "/visitor/v1/session/renew";
 pub const END: &str = "/visitor/v1/session/end";
+pub const DOWNLOAD: &str = "/visitor/v1/files/download";
 pub const LIVE: &str = "/visitor/v1/live";
 pub const CLIENT: &str = "/visitor/v1/client.js";
 /// Whether `path` is the visitor edge's: no page or download may claim it.
@@ -70,8 +72,8 @@ const HELLO_WAIT: Duration = Duration::from_secs(10);
 /// so this only finds a session that ran out, or was ended on another
 /// server, while nobody typed.
 const RECHECK: Duration = Duration::from_secs(60);
-/// A sender may renew, end and reconnect this many times for each session it
-/// may start: the budget of the calls that follow an opened session.
+/// A sender may renew, end, download and reconnect this many times for each
+/// session it may start: the budget of the calls that follow an opened session.
 const RECONNECTS: u32 = 6;
 /// Refused frames in a row after which a socket is closed.
 const REFUSALS_BEFORE_CLOSE: u32 = 100;
@@ -288,6 +290,7 @@ pub fn router() -> Router<App> {
         .route(SESSIONS, post(open))
         .route(RENEW, post(renew))
         .route(END, post(end))
+        .route(DOWNLOAD, post(download))
         .route(LIVE, get(upgrade))
         .route(CLIENT, get(client))
 }
@@ -403,6 +406,12 @@ struct OpenRequest {
 struct TokenRequest {
     token: String,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DownloadRequest {
+    token: String,
+    file: String,
+}
 
 async fn open(
     State(app): State<App>,
@@ -476,13 +485,13 @@ async fn open_session(
 
 /// A token proved for the browser origin that presents it, then the site
 /// proved again: the Domain still has it, for the same tenant, and the origin
-/// is still on its allow-list.
+/// is still on its allow-list. The site comes back for its file size limit.
 async fn authenticate(
     db: &mut Db,
     app: &App,
     token: &str,
     origin: Option<&str>,
-) -> Result<(VisitorScope, Arc<ChannelService>), Error> {
+) -> Result<(VisitorScope, Arc<ChannelService>, Site), Error> {
     let scope = {
         let client = db.get().await.map_err(Error::from)?;
         app.visitor.visitors.check(&**client, token, origin).await?
@@ -501,7 +510,7 @@ async fn authenticate(
         return Err(Error::Unauthorized);
     }
     site.admit(origin)?;
-    Ok((scope, channel))
+    Ok((scope, channel, site))
 }
 
 async fn renew(
@@ -551,7 +560,7 @@ async fn with_session(
     }
     let request: TokenRequest = serde_json::from_slice(body).map_err(|_| Error::Invalid)?;
     let origin = origin_of(headers);
-    let (scope, _) = authenticate(db, app, &request.token, origin).await?;
+    let (scope, _, _) = authenticate(db, app, &request.token, origin).await?;
     let client = db.get().await.map_err(Error::from)?;
     let body = if ending {
         boundary.visitors.end(&**client, &scope).await?;
@@ -561,6 +570,101 @@ async fn with_session(
         json!({"expires_in": renewed.expires_in})
     };
     Ok((body, origin.unwrap_or_default().to_owned()))
+}
+
+async fn download(
+    State(app): State<App>,
+    headers: HeaderMap,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    body: Bytes,
+) -> Response {
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    match download_file(db, &app, &headers, &peer, &body).await {
+        Ok((file, origin)) => {
+            db.release();
+            attachment_reply(file, &origin)
+        }
+        Err(refusal) => refused(refusal),
+    }
+}
+async fn download_file(
+    db: &mut Db,
+    app: &App,
+    headers: &HeaderMap,
+    peer: &Option<Extension<ConnectInfo<SocketAddr>>>,
+    body: &[u8],
+) -> Result<(Download, String), Refusal> {
+    let boundary = &app.visitor;
+    let policy = policy(db, app).await?;
+    if !boundary.senders.allow_among(
+        &format!("download:{}", sender(peer, headers)),
+        policy.sessions_per_sender.saturating_mul(RECONNECTS),
+        SENDER_KEYS,
+    ) {
+        return Err(Refusal::LIMITED);
+    }
+    let request: DownloadRequest = serde_json::from_slice(body).map_err(|_| Error::Invalid)?;
+    if !(1..=128).contains(&request.file.chars().count())
+        || request.file.chars().any(char::is_control)
+    {
+        return Err(Error::Invalid.into());
+    }
+    let origin = origin_of(headers);
+    let (scope, channel, _) = authenticate(db, app, &request.token, origin).await?;
+    if !boundary.frames.allow_among(
+        &format!("download:{}", scope.session()),
+        policy.messages_per_minute,
+        frame_keys(&policy),
+    ) {
+        return Err(Refusal::LIMITED);
+    }
+    let file = channel.0.download(db, &scope, &request.file).await?;
+    // A successful download is visitor activity; a refused lookup never extends
+    // the session.
+    let client = db.get().await.map_err(Error::from)?;
+    boundary.visitors.renew(&**client, &scope).await?;
+    Ok((file, origin.unwrap_or_default().to_owned()))
+}
+fn clean_filename(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    let cleaned: String = base.chars().filter(|c| !c.is_control()).take(255).collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        "download".into()
+    } else {
+        trimmed.to_owned()
+    }
+}
+fn attachment_reply(file: Download, origin: &str) -> Response {
+    let stream = bilibi_base::media::StreamFile {
+        bytes: file.bytes,
+        filename: clean_filename(&file.filename),
+        mime_type: None,
+    };
+    let delivery = stream.delivery(true);
+    let len = stream.bytes.len();
+    let mut response = (StatusCode::OK, stream.bytes).into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    if let Ok(value) = HeaderValue::from_str(&delivery.content_type) {
+        headers.insert(header::CONTENT_TYPE, value);
+    }
+    for (name, value) in delivery.headers {
+        if let Ok(value) = HeaderValue::from_str(&value) {
+            headers.insert(HeaderName::from_static(name), value);
+        }
+    }
+    headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+    if let Ok(value) = HeaderValue::from_str(origin) {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
+    }
+    headers.insert(
+        header::ACCESS_CONTROL_EXPOSE_HEADERS,
+        HeaderValue::from_static("Content-Disposition"),
+    );
+    response
 }
 
 async fn upgrade(
@@ -715,7 +819,7 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
     }
     let mut hello = app.pool.open();
     let first = authenticate(&mut hello, &app, &token, Some(&origin)).await;
-    let Ok((mut scope, channel)) = first else {
+    let Ok((mut scope, channel, mut site)) = first else {
         drop(hello);
         return close(&mut socket, "refused").await;
     };
@@ -736,9 +840,11 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
     let mut renewed_at = Instant::now();
     let mut receiving: Option<Receiving> = None;
     let mut refusals = 0u32;
+    // The file size limit at this moment, the site's own if it is smaller:
+    // `0` tells the browser client to offer no attach button.
     if !send(
         &mut socket,
-        json!({"type": "ready", "session": scope.session(), "upload_max_bytes": policy.upload_max_bytes}),
+        json!({"type": "ready", "session": scope.session(), "upload_max_bytes": for_site(policy, &site).upload_max_bytes}),
     )
     .await
         || !deliver(&app, &channel, &scope, &mut cursor, &mut socket).await
@@ -815,7 +921,7 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
                 // before any frame acts.
                 let checked = authenticate(&mut unit, &app, &token, Some(&origin)).await;
                 match checked {
-                    Ok((fresh, _)) => scope = fresh,
+                    Ok((fresh, _, now)) => (scope, site) = (fresh, now),
                     Err(_) => {
                         unit.release();
                         return close(&mut socket, "ended").await;
@@ -847,7 +953,7 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
                     &slot,
                     &channel,
                     &scope,
-                    &policy,
+                    &for_site(policy, &site),
                     &text,
                     &mut receiving,
                 )
@@ -871,12 +977,13 @@ async fn run(app: App, mut socket: WebSocket, origin: String, mut slot: Slot) {
                 }
                 let checked = authenticate(&mut unit, &app, &token, Some(&origin)).await;
                 match checked {
-                    Ok((fresh, _)) => scope = fresh,
+                    Ok((fresh, _, now)) => (scope, site) = (fresh, now),
                     Err(_) => {
                         unit.release();
                         return close(&mut socket, "ended").await;
                     }
                 }
+                let policy = for_site(policy, &site);
                 chunked(&mut unit, &channel, &scope, &policy, &chunk, &mut receiving).await
             }
             Some(Ok(Message::Ping(data))) => {
@@ -937,6 +1044,14 @@ async fn deliver(
     .await
 }
 
+/// The operator's limits with the site's own file size limit applied, which
+/// can only lower it.
+fn for_site(policy: Policy, site: &Site) -> Policy {
+    Policy {
+        upload_max_bytes: site.upload_max_bytes(policy.upload_max_bytes),
+        ..policy
+    }
+}
 /// Keys the per-session counters may hold in one minute: three for each
 /// session the server has room for, twice over for sessions that came and
 /// went, so raising `visitor.sockets_total` never starves a new session.
@@ -963,7 +1078,8 @@ fn ack(id: Option<u64>, reply: Option<Value>) -> Value {
     json!({"type": "ack", "id": id, "reply": reply})
 }
 /// One text frame of an open session. A refusal never closes the socket; the
-/// session check before it does that.
+/// session check before it does that. `policy` carries the site's file size
+/// limit ([`for_site`]).
 async fn frame(
     db: &mut Db,
     slot: &Slot,
@@ -1038,7 +1154,9 @@ async fn frame(
 }
 /// One binary frame: `[entry id u32][offset u32][bytes]`, in order. The file
 /// reaches the channel only when every byte is here; its bytes are counted
-/// against the memory budget as they arrive ([`Reserved`]).
+/// against the memory budget as they arrive ([`Reserved`]). `policy` carries
+/// the site's file size limit ([`for_site`]): a file the site, as just read,
+/// no longer admits is dropped.
 async fn chunked(
     db: &mut Db,
     channel: &ChannelService,
@@ -1063,6 +1181,7 @@ async fn chunked(
         || bytes.is_empty()
         || bytes.len() > CHUNK
         || file.bytes.len() + bytes.len() > file.size
+        || file.size as u64 > policy.upload_max_bytes
     {
         *receiving = None;
         return Some(failure(Some(id.into()), Error::Invalid));

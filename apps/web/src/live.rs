@@ -229,10 +229,11 @@ pub struct Resolved<C: 'static> {
     pub params: HashMap<String, String>,
 }
 /// What a route or embed access concluded for this socket's session: open
-/// (with the proven context, none for a public access), or a step-up owed.
+/// (with the proven context), a step-up owed, or an onboarding redirect.
 pub enum Gate<C> {
     Open(Option<C>),
     StepUp,
+    Reload(String),
 }
 /// The side a live socket serves (ADR 16). The staff side reads `/live`
 /// with the staff session and draws the shell; the portal side reads
@@ -246,8 +247,10 @@ pub trait Side: Send + Sync + 'static {
     fn admit(
         db: &Db,
         app: &App,
-        access: Access,
+        route: &Route,
         token: &str,
+        path: &str,
+        address: &str,
     ) -> impl std::future::Future<Output = Result<Gate<Self::Context>>> + Send;
     /// Checks `access` against an already-proven `context` without re-proving
     /// the session.
@@ -299,9 +302,16 @@ impl Side for Staff {
             params,
         })
     }
-    async fn admit(db: &Db, app: &App, access: Access, token: &str) -> Result<Gate<Scope>> {
+    async fn admit(
+        db: &Db,
+        app: &App,
+        route: &Route,
+        token: &str,
+        _path: &str,
+        _address: &str,
+    ) -> Result<Gate<Scope>> {
         Ok(
-            match routes::admit(db, app, access, Some(token), None).await? {
+            match routes::admit(db, app, route.access, Some(token), None).await? {
                 routes::Admission::Admitted(scope) => Gate::Open(scope),
                 routes::Admission::StepUp(_) => Gate::StepUp,
             },
@@ -453,30 +463,38 @@ fn decode(text: &str) -> (Option<u64>, Result<Event>) {
 /// write started on one company can land on another.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Identity {
+    tenant: i64,
     user: i64,
     impersonator: Option<i64>,
     company: Option<i64>,
     csrf: String,
+    tenant_switched: bool,
 }
 impl Identity {
     pub fn of(scope: &Scope) -> Self {
         Self {
+            tenant: scope.tenant(),
             user: scope.user(),
             impersonator: scope.impersonator().map(|operator| operator.user()),
             company: scope.current_company().map(|company| company.get()),
             csrf: scope.csrf.clone(),
+            tenant_switched: false,
         }
     }
     /// The identity a page was rendered under: the proven session's account,
-    /// operator and secret, with the company the page stamped on its shell
-    /// (`data-company-id`, sent by `live.js` when it opens the socket) in
-    /// place of the session's company now. The stamp narrows, never widens:
-    /// every event still acts on the session's own scope, and a stamp that no
-    /// longer matches it only makes the first event refuse and reload the
-    /// page, which is what a reconnect after a switch needs.
-    pub fn rendered(scope: &Scope, company: Option<i64>) -> Self {
+    /// operator and secret, with the tenant and company the page stamped on
+    /// its shell (`data-tenant-id`, `data-company-id`, sent by `live.js` when
+    /// it opens the socket) in place of the session's current ones. The stamp
+    /// narrows, never widens: every event still acts on the session's own
+    /// scope, a company mismatch reloads the page at the first event, and a
+    /// tenant mismatch resolves the active page against the new tenant (or
+    /// `/dashboard`).
+    pub fn rendered(scope: &Scope, tenant: Option<i64>, company: Option<i64>) -> Self {
+        let tenant_switched = tenant.is_some_and(|rendered| rendered != scope.tenant());
         Self {
+            tenant: tenant.unwrap_or_else(|| scope.tenant()),
             company,
+            tenant_switched,
             ..Self::of(scope)
         }
     }
@@ -843,12 +861,13 @@ impl<S: Side> Session<S> {
         true
     }
     async fn scope(&mut self, db: &Db, app: &App, token: &str) -> Result<S::Context> {
-        let page = self.page.as_ref().ok_or(Error::Invalid)?;
+        let route = self.page_route.ok_or(Error::Invalid)?;
+        let path = self.path.clone();
         let address = self.step_up.as_ref().map_or_else(
             || params::address(&self.path, &self.query),
             |gate| gate.return_to.clone(),
         );
-        let scope = self.admit(db, app, page.access, token, address).await?;
+        let scope = self.admit(db, app, route, token, &path, address).await?;
         self.bound(scope)
     }
     /// A page route's access for this socket. A step-up the session owes
@@ -859,11 +878,12 @@ impl<S: Side> Session<S> {
         &mut self,
         db: &Db,
         app: &App,
-        access: bilibi_module_registry::contributions::Access,
+        route: &Route,
         token: &str,
+        path: &str,
         address: String,
     ) -> Result<S::Context> {
-        let admission = S::admit(db, app, access, token).await;
+        let admission = S::admit(db, app, route, token, path, &address).await;
         match admission {
             Err(Error::Unauthorized) => {
                 // Unlike a page-owned refusal, an ended session must leave the
@@ -875,6 +895,11 @@ impl<S: Side> Session<S> {
             }
             Err(error) => Err(error),
             Ok(Gate::Open(scope)) => scope.ok_or(Error::Forbidden),
+            Ok(Gate::Reload(destination)) => {
+                self.path = destination;
+                self.stale = true;
+                Err(Error::Unauthorized)
+            }
             Ok(Gate::StepUp) => {
                 self.path = address;
                 self.stale = true;
@@ -925,8 +950,9 @@ impl<S: Side> Session<S> {
             .admit(
                 db,
                 app,
-                bound.route.access,
+                bound.route,
                 token,
+                &path,
                 params::address(&path, &query),
             )
             .await?;
@@ -1039,8 +1065,9 @@ impl<S: Side> Session<S> {
             .admit(
                 db,
                 app,
-                bound.route.access,
+                bound.route,
                 token,
+                path,
                 params::address(path, &self.query),
             )
             .await?;
@@ -1048,9 +1075,6 @@ impl<S: Side> Session<S> {
         self.path = path.to_owned();
         self.route = bound.route.path.to_owned();
         self.page_route = Some(bound.route);
-        if let Some(page) = &mut self.page {
-            page.access = bound.route.access;
-        }
         Ok(Some((bound.params, scope)))
     }
     /// Mounts each shell embed the actor may see, once per socket, and drops
@@ -1100,6 +1124,7 @@ impl<S: Side> Session<S> {
             let state = match state {
                 Ok(Some(state)) => state,
                 Ok(None) => continue,
+                Err(Error::Unauthorized) => return Err(Error::Unauthorized),
                 Err(Error::Forbidden) => {
                     self.shell.remove(&slot.id);
                     continue;
@@ -1259,6 +1284,55 @@ impl<S: Side> Session<S> {
         }
         Ok(vec![message])
     }
+    async fn refresh_shell_panel(
+        &mut self,
+        db: &mut Db,
+        app: &App,
+        token: &str,
+        scope: &S::Context,
+        id: &str,
+    ) -> Result<Vec<Value>> {
+        let read = self.update_with_scope(
+            db,
+            app,
+            token,
+            scope,
+            id,
+            LiveInput::Refresh,
+            PageReply::Full,
+        );
+        match crate::shell::read_shell_embed(id, read).await {
+            Ok(fragments) => Ok(fragments),
+            Err(Error::Unauthorized) => Err(Error::Unauthorized),
+            Err(error) if id == crate::shell::DIAGNOSTICS_TARGET => {
+                if matches!(error, Error::Forbidden) {
+                    self.shell.remove(id);
+                }
+                Ok(vec![fragment(
+                    id,
+                    LiveBody {
+                        html: crate::shell::empty_diagnostics().to_string(),
+                        ..LiveBody::default()
+                    },
+                )])
+            }
+            // An embed the account lost stops refreshing; the next drawn
+            // shell leaves it out.
+            Err(Error::Forbidden) => {
+                self.shell.remove(id);
+                Ok(Vec::new())
+            }
+            Err(error) => {
+                if crate::server_fault(&error) {
+                    bilibi_module_registry::server_log!(
+                        Error,
+                        "error: live shell panel {id} failed to refresh: {error:?}"
+                    );
+                }
+                Ok(Vec::new())
+            }
+        }
+    }
     /// The timer's render: the page and its panels, then each shell panel by
     /// itself when no page went out (a sent page carries the shell, drawn
     /// again). So a notification another process wrote still reaches the bell
@@ -1282,41 +1356,10 @@ impl<S: Side> Session<S> {
             }
             let ids: Vec<String> = self.shell.keys().cloned().collect();
             for id in ids {
-                let read = self.update_with_scope(
-                    db,
-                    app,
-                    token,
-                    &scope,
-                    &id,
-                    LiveInput::Refresh,
-                    PageReply::Full,
+                messages.extend(
+                    self.refresh_shell_panel(db, app, token, &scope, &id)
+                        .await?,
                 );
-                match crate::shell::read_shell_embed(&id, read).await {
-                    Ok(fragments) => messages.extend(fragments),
-                    Err(_) if id == crate::shell::DIAGNOSTICS_TARGET => {
-                        messages.push(fragment(
-                            &id,
-                            LiveBody {
-                                html: crate::shell::empty_diagnostics().to_string(),
-                                ..LiveBody::default()
-                            },
-                        ));
-                    }
-                    Err(Error::Unauthorized) => return Err(Error::Unauthorized),
-                    // An embed the account lost stops refreshing; the next drawn
-                    // shell leaves it out.
-                    Err(Error::Forbidden) => {
-                        self.shell.remove(&id);
-                    }
-                    Err(error) => {
-                        if crate::server_fault(&error) {
-                            bilibi_module_registry::server_log!(
-                                Error,
-                                "error: live shell panel {id} failed to refresh: {error:?}"
-                            );
-                        }
-                    }
-                }
             }
             Ok(messages)
         })
@@ -1429,7 +1472,7 @@ impl<S: Side> Session<S> {
         scope: &S::Context,
     ) -> Result<Vec<Value>> {
         let specs = self.page.as_ref().ok_or(Error::Invalid)?.state.panels();
-        if specs.len() > 32 {
+        if specs.len() > PanelSpec::MAX_PER_PAGE {
             return Err(Error::Invalid);
         }
         let mut ids = std::collections::HashSet::new();
@@ -1531,7 +1574,7 @@ impl<S: Side> Session<S> {
                         bilibi_module_registry::server_log!(
                             Error,
                             "error: live panel {id} on {} failed: {error:?}",
-                            self.path
+                            crate::redacted(&app.credential_paths, &self.path)
                         );
                     }
                     self.panels.remove(&id);
@@ -2098,6 +2141,14 @@ async fn reload(socket: &mut WebSocket, path: &str) {
     let _ = socket.send(Message::Text(message.to_string().into())).await;
 }
 
+/// Tells another tab whose session moved to a different tenant to reconnect
+/// once the switching tab's replacement cookie is in place; the new socket
+/// resolves its active page against the new tenant on mount.
+async fn reconnect_tenant_switch(socket: &mut WebSocket) {
+    let message = json!({"type":"tenant_switch"});
+    let _ = socket.send(Message::Text(message.to_string().into())).await;
+}
+
 /// The next frame from the browser, noting when anything (a pong included)
 /// last arrived: that is what tells a live peer from a dead one.
 async fn heard(
@@ -2120,6 +2171,7 @@ pub async fn run<S: Side>(
     slot: Slot,
     policy: Policy,
 ) {
+    let tenant_switched = identity.tenant_switched;
     // Held for the socket's life: its place among the session's sockets.
     let _slot = slot;
     let mut refused = 0u32;
@@ -2213,6 +2265,35 @@ pub async fn run<S: Side>(
                                 session.update(db, &app, &token, "page", LiveInput::Refresh).await
                             }
                         },
+                        Ok(event) if tenant_switched => {
+                            let active = match &event {
+                                Event::Mount {
+                                    path,
+                                    step_up_return,
+                                    ..
+                                } => step_up_return.as_deref().unwrap_or(path.as_str()),
+                                Event::Navigate { path, .. } => path.as_str(),
+                                _ => session.path.as_str(),
+                            };
+                            let destination = if S::SHELL {
+                                match app.security.guard(db, &token).await {
+                                    Ok(scope) => {
+                                        crate::shell::tenant_destination(
+                                            db,
+                                            &app,
+                                            &scope,
+                                            Some(active),
+                                        )
+                                        .await
+                                    }
+                                    Err(_) => crate::shell::DASHBOARD_PATH.to_owned(),
+                                }
+                            } else {
+                                crate::shell::DASHBOARD_PATH.to_owned()
+                            };
+                            reload(&mut socket, &destination).await;
+                            break;
+                        },
                         Ok(event) => {
                             match &event {
                                 Event::Action {target: id, ..} | Event::Upload {target: id, ..} | Event::UploadCancel {target: id, ..} => target = id.clone(),
@@ -2256,7 +2337,11 @@ pub async fn run<S: Side>(
                         let audience = S::scope(&scope);
                         if wake.change.as_ref().is_some_and(|c| c.tenant != audience.tenant() || c.user.is_some_and(|user| user != audience.user())) {continue;}
                         session.background = true;
-                        session.update_with_scope(db, &app, &token, &scope, &target, LiveInput::Refresh, PageReply::Full).await
+                        if session.shell.contains_key(&target) {
+                            session.refresh_shell_panel(db, &app, &token, &scope, &target).await
+                        } else {
+                            session.update_with_scope(db, &app, &token, &scope, &target, LiveInput::Refresh, PageReply::Full).await
+                        }
                     },
                     Err(error) => Err(error),
                 }
@@ -2276,7 +2361,11 @@ pub async fn run<S: Side>(
             terminated = terminations.recv() => {
                 match terminated {
                     Ok(event) if event.id == stored => {
-                        reload(&mut socket, event.redirect.unwrap_or(&session.path)).await;
+                        if event.tenant_switch {
+                            reconnect_tenant_switch(&mut socket).await;
+                        } else {
+                            reload(&mut socket, &session.path).await;
+                        }
                         break;
                     },
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -2293,15 +2382,11 @@ pub async fn run<S: Side>(
         if result.is_err() {
             session.sent.clear();
         }
-        if session.stale || matches!(&result, Err(Error::Unauthorized)) {
-            reload(&mut socket, &session.path).await;
-            break;
-        }
         // An owner's facade asked for step-up during this event: the
         // browser confirms (or enrolls) and comes back to this address, where
         // the person repeats the action. Nothing acted.
         if let Err(Error::StepUpRequired { reason, .. }) = &result {
-            if *reason != "impersonating" {
+            if !session.stale && *reason != "impersonating" {
                 if let Some((destination, return_to)) = session.prompt(db, &app, &token).await {
                     if let Ok((path, query)) = routes::local_address(&destination) {
                         result = session
@@ -2320,6 +2405,11 @@ pub async fn run<S: Side>(
                 }
             }
         }
+        if session.stale || matches!(&result, Err(Error::Unauthorized)) {
+            drop(unit);
+            reload(&mut socket, &session.path).await;
+            break;
+        }
         let (mut messages, close) = match result {
             Ok(messages) => (messages, false),
             Err(error) => {
@@ -2327,15 +2417,19 @@ pub async fn run<S: Side>(
                     bilibi_module_registry::server_log!(
                         Error,
                         "error: live {target} event on {} failed: {error:?}",
-                        session.path
+                        crate::redacted(&app.credential_paths, &session.path)
                     );
                 }
                 let panel = target != "page" && target != "shell";
                 let clear = fatal(&error);
                 let parent_denied =
                     session.page.is_some() && session.scope(db, &app, &token).await.is_err();
-                let close =
-                    clear && (!panel || parent_denied || matches!(error, Error::Unauthorized));
+                if session.stale {
+                    drop(unit);
+                    reload(&mut socket, &session.path).await;
+                    break;
+                }
+                let close = clear && (!panel || parent_denied);
                 if panel && clear {
                     session.panels.remove(&target);
                     session.shell.remove(&target);

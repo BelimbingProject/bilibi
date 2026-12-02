@@ -1,8 +1,8 @@
-//! CSV import for any module that opts in (issue 133).
+//! CSV import through agent operation contracts.
 //!
-//! A module contributes a `RecordType` naming its write contracts; a person
-//! uploads a CSV file, maps its columns to the offered fields,
-//! checks it in a dry run and runs it in the background. Every row is one
+//! Bulk Data discovers eligible create contracts and accepts explicit import
+//! configuration through `RecordType`. A person uploads a CSV file, maps its
+//! columns, checks it in a dry run and runs it in the background. Every row is one
 //! call to the owner's contract as that person, from a queued job
 //! (`bilibi_agent_api::job`, ADR 10), each in its own short transaction with
 //! its result recorded beside it, so the owner's validation, permissions and
@@ -14,6 +14,7 @@ mod agent;
 mod contributions;
 mod csv;
 mod custom;
+mod discovery;
 mod export;
 mod files;
 mod import;
@@ -36,7 +37,7 @@ pub use files::{RunFiles, ARTIFACT_OWNER, FILES};
 pub use load::{LoadRequest, LoadSource, UploadOptions};
 pub use mapping::{FieldMap, Mapping, Policy};
 pub use record::{
-    BulkUpdate, Duplicates, Export, Field, Import, Kind, Lookup, RecordType, Reference,
+    BulkUpdate, Duplicates, Export, Field, Import, Kind, Lookup, RecordType, Reference, Structure,
     RECORD_TYPES,
 };
 pub use result::{ImportOutcome, ImportResult, ImportResults, ResultLink, IMPORT_RESULTS};
@@ -65,6 +66,10 @@ use tokio_postgres::GenericClient;
 pub const SERVICE: &str = "base/bulk_data.imports";
 /// Reach the Imports pages and read one's own runs and the saved mappings.
 pub const VIEW: &str = "admin.import.view";
+/// Opens Export history and the CSV export operations.
+pub const EXPORT_VIEW: &str = "admin.export.view";
+/// Opens Bulk update history and the bulk update operations.
+pub const UPDATE_VIEW: &str = "admin.bulk-update.view";
 /// Start, check and cancel one's own imports and save mappings. Each record
 /// type's own import capability, and each contract's, still apply.
 pub const CREATE: &str = "admin.import.create";
@@ -209,6 +214,7 @@ pub enum Action {
     /// Save a mapping by name for a record type, shared in the company.
     SaveMapping {
         record_type: String,
+        run: Option<i64>,
         name: String,
         mapping: Mapping,
     },
@@ -298,7 +304,17 @@ impl BulkData {
     fn registered(&self, key: &str) -> std::result::Result<&Registered, WriteError> {
         self.types
             .get(key)
-            .ok_or_else(|| refused("record_type", "is not a registered record type"))
+            .ok_or_else(|| refused("record_type", "is not a registered Bulk Data type"))
+    }
+    fn parent_types<'a>(&self, parent: &'a str) -> Vec<&'a str> {
+        std::iter::once(parent)
+            .chain(
+                self.types
+                    .values()
+                    .filter(|registered| registered.enrichment.contains(&parent))
+                    .map(|registered| registered.key),
+            )
+            .collect()
     }
     /// A field's label on a record type: what a bulk update sets.
     pub fn field_label<'a>(&'a self, key: &str, field: &'a str) -> &'a str {
@@ -316,13 +332,14 @@ impl BulkData {
     pub fn record_path(&self, key: &str) -> Option<&'static str> {
         self.types.get(key).and_then(|registered| registered.path)
     }
-    /// A record type's list page (for example `/companies`, `/contacts`, `/products`).
-    pub(crate) fn list_path(&self, key: &str) -> Option<&'static str> {
-        self.types
-            .get(key)?
-            .path
-            .and_then(|path| path.strip_suffix("/{id}"))
-            .filter(|path| path.starts_with('/') && path.len() > 1)
+    /// The list declared by the record's Grid owner.
+    pub(crate) fn record_list(&self, key: &str) -> Option<(&'static str, &'static str)> {
+        let registered = self.types.get(key)?;
+        let table = bilibi_grid::installed().ok()?.table(registered.table?)?;
+        let path = table
+            .list_address()
+            .or_else(|| registered.path?.strip_suffix("/{id}"))?;
+        Some((path, table.label()))
     }
     /// Whether a record type's owner reports business actions.
     pub(crate) fn reports_actions(&self, key: &str) -> bool {
@@ -361,6 +378,16 @@ impl BulkData {
             None => std::collections::HashSet::new(),
         };
         let mut fields = registered.fields.clone();
+        for field in &mut fields {
+            if let Some(properties) = registered.nested_fields.get(&field.name) {
+                field.blocked_properties.extend(
+                    properties
+                        .iter()
+                        .filter(|name| restricted.contains(*name))
+                        .cloned(),
+                );
+            }
+        }
         if let Some(binding) = registered.custom {
             fields.extend(
                 self.custom_fields
@@ -382,6 +409,18 @@ impl BulkData {
     ) -> Result<TypeInfo> {
         let import = registered.import()?;
         let (fields, restricted) = self.offered(client, scope, registered).await?;
+        let restricted: Vec<String> = restricted
+            .into_iter()
+            .map(|field| field.name)
+            .chain(registered.withheld_fields.iter().cloned())
+            .collect();
+        let matches = import
+            .duplicates
+            .iter()
+            .flat_map(|duplicates| duplicates.fields)
+            .filter(|name| !restricted.iter().any(|blocked| blocked == **name))
+            .copied()
+            .collect();
         Ok(TypeInfo {
             key: registered.key,
             label: registered.label.clone(),
@@ -391,11 +430,8 @@ impl BulkData {
             formats: schema::formats_for(registered),
             path: registered.path,
             fields,
-            restricted: restricted.into_iter().map(|field| field.name).collect(),
-            matches: import
-                .duplicates
-                .map(|duplicates| duplicates.fields.to_vec())
-                .unwrap_or_default(),
+            restricted,
+            matches,
             undo: registered.undo.is_some(),
         })
     }
@@ -409,10 +445,34 @@ impl BulkData {
         bilibi_authz::authorize_key(client, scope, VIEW).await?;
         let held = bilibi_authz::effective_capabilities(client, scope).await?;
         let mut types = Vec::new();
-        for registered in self.types.values() {
-            let import = registered.import.as_ref();
-            if import.is_some_and(|import| held.contains(import.capability)) {
-                types.push(self.info(client, scope, registered).await?);
+        let permitted = |registered: &Registered| {
+            registered
+                .import()
+                .is_ok_and(|import| held.contains(import.capability))
+                && registered
+                    .create_capability
+                    .is_none_or(|key| held.contains(key))
+        };
+        for registered in self
+            .types
+            .values()
+            .filter(|registered| permitted(registered))
+        {
+            if registered
+                .enrichment
+                .iter()
+                .filter_map(|key| self.types.get(key))
+                .any(permitted)
+            {
+                continue;
+            }
+            let info = self.info(client, scope, registered).await?;
+            if !registered
+                .fields
+                .iter()
+                .any(|field| field.required && info.restricted.contains(&field.name))
+            {
+                types.push(info);
             }
         }
         types.sort_by(|a, b| a.label.cmp(&b.label).then(a.key.cmp(b.key)));
@@ -426,7 +486,7 @@ impl BulkData {
         key: &str,
     ) -> Result<TypeInfo> {
         let registered = self.types.get(key).ok_or(Error::NotFound)?;
-        bilibi_authz::authorize_key(client, scope, registered.import()?.capability).await?;
+        registered.authorize_import(client, scope).await?;
         self.info(client, scope, registered).await
     }
 
@@ -457,6 +517,7 @@ impl BulkData {
                     source_key: None,
                 },
                 bytes,
+                None,
             )
             .await?
         {
@@ -480,7 +541,10 @@ impl BulkData {
     /// The person's own run.
     pub async fn run(&self, client: &impl GenericClient, scope: &Scope, id: i64) -> Result<Run> {
         bilibi_authz::authorize_key(client, scope, VIEW).await?;
-        store::load(client, scope, id, false).await
+        let mut run = store::load(client, scope, id, false).await?;
+        self.redact_run_mappings(client, scope, std::slice::from_mut(&mut run))
+            .await?;
+        Ok(run)
     }
     /// The person's runs, newest first.
     pub async fn runs(
@@ -491,8 +555,56 @@ impl BulkData {
         limit: i64,
     ) -> Result<(Vec<Run>, i64)> {
         bilibi_authz::authorize_key(client, scope, VIEW).await?;
-        store::list(client, scope, offset, limit.clamp(1, 100)).await
+        let (mut runs, total) = store::list(client, scope, offset, limit.clamp(1, 100)).await?;
+        self.redact_run_mappings(client, scope, &mut runs).await?;
+        Ok((runs, total))
     }
+
+    async fn redact_run_mappings(
+        &self,
+        client: &impl GenericClient,
+        scope: &Scope,
+        runs: &mut [Run],
+    ) -> Result<()> {
+        if !runs.iter().any(|run| {
+            run.mapping
+                .as_ref()
+                .is_some_and(|mapping| mapping.fields.iter().any(|entry| entry.value.is_some()))
+        }) {
+            return Ok(());
+        }
+        let restricted = bilibi_authz::fields::restricted(client, scope).await?;
+        for run in runs {
+            let Some(mapping) = &mut run.mapping else {
+                continue;
+            };
+            let record_type = &run.record_type;
+            if let Some(registered) = self.types.get(record_type.as_str()) {
+                let fields = match registered.table {
+                    Some(table) => bilibi_authz::fields::for_table(table, &restricted)?,
+                    None => Default::default(),
+                };
+                mapping.redact_fixed_values(|field, fixed| {
+                    registered.field_restricted(field, Some(fixed), &fields)
+                });
+            } else {
+                mapping.redact_fixed_values(|_, _| true);
+            }
+        }
+        Ok(())
+    }
+
+    async fn run_reply(
+        &self,
+        client: &impl GenericClient,
+        scope: &Scope,
+        mut run: Run,
+    ) -> Result<Value> {
+        self.redact_run_mappings(client, scope, std::slice::from_mut(&mut run))
+            .await?;
+        Ok(run.json(self.label(&run.record_type)))
+    }
+
     /// One pass's row results of the person's run.
     pub async fn rows(
         &self,
@@ -551,12 +663,41 @@ impl BulkData {
                 row.data = None;
             }
         }
+        if !run.erased && rows.iter().any(|row| row.data.is_some()) {
+            let registered = self.types.get(run.record_type.as_str());
+            let restrictions = if let Some(registered) = registered {
+                match registered.authorize_import(client, scope).await {
+                    Ok(()) => Some(match registered.table {
+                        Some(table) => bilibi_authz::restrictions_for(client, scope, table).await?,
+                        None => Default::default(),
+                    }),
+                    Err(Error::Forbidden | Error::NotFound) => None,
+                    Err(error) => return Err(error),
+                }
+            } else {
+                None
+            };
+            for row in &mut rows {
+                if let (Some(registered), Some(restricted)) = (registered, restrictions.as_ref()) {
+                    if let Some(data) = row.data.as_mut() {
+                        data.retain(|field, _| {
+                            !registered.field_restricted(field, None, restricted)
+                                && !registered.nested_fields.get(field).is_some_and(|names| {
+                                    names.iter().any(|name| restricted.contains(name))
+                                })
+                        });
+                    }
+                } else {
+                    row.data = None;
+                }
+            }
+        }
         Ok((rows, total))
     }
     /// First `limit` parsed rows of the run's uploaded source file for pre-import preview.
     pub(crate) async fn sample_rows(
         &self,
-        client: &mut tokio_postgres::Client,
+        db: &mut Db,
         scope: &Scope,
         run: &Run,
         limit: usize,
@@ -567,27 +708,51 @@ impl BulkData {
         let Some(source) = run.source.as_deref() else {
             return Ok(SampleRows::None);
         };
+        let registered = self
+            .types
+            .get(run.record_type.as_str())
+            .ok_or(Error::NotFound)?;
+        let client = db.get().await?;
+        registered.authorize_import(&**client, scope).await?;
+        let restricted = match registered.table {
+            Some(table) => bilibi_authz::restrictions_for(&**client, scope, table).await?,
+            None => Default::default(),
+        };
         let company = OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
         let document = match self
             .artifacts
             .for_owner(scope, company, &files::FILES)
-            .read(client, source)
+            .read(db, source)
             .await
         {
             Ok(doc) => doc,
             Err(_) => return Ok(SampleRows::None),
         };
         match run.format {
-            Format::Csv => match csv::parse(&document.bytes, usize::MAX) {
-                Ok(parsed) => Ok(SampleRows::Csv(
-                    parsed.rows.into_iter().take(limit).collect(),
-                )),
+            Format::Csv => match csv::sample(&document.bytes, limit) {
+                Ok(parsed) => {
+                    let mut rows = parsed.rows;
+                    for row in &mut rows {
+                        for (key, value) in parsed.header.iter().zip(row) {
+                            if registered.field_restricted(key, Some(value), &restricted) {
+                                value.clear();
+                            }
+                        }
+                    }
+                    Ok(SampleRows::Csv(rows))
+                }
                 Err(_) => Ok(SampleRows::None),
             },
-            Format::Jsonl => match structured::parse_jsonl(&document.bytes, usize::MAX) {
-                Ok(parsed) => Ok(SampleRows::Jsonl(
-                    parsed.rows.into_iter().take(limit).collect(),
-                )),
+            Format::Jsonl => match structured::sample_jsonl(&document.bytes, limit) {
+                Ok(parsed) => {
+                    let mut rows = parsed.rows;
+                    for row in &mut rows {
+                        row.retain(|key, value| {
+                            !registered.value_restricted(key, value, &restricted)
+                        });
+                    }
+                    Ok(SampleRows::Jsonl(rows))
+                }
                 Err(_) => Ok(SampleRows::None),
             },
         }
@@ -603,14 +768,20 @@ impl BulkData {
     ) -> Result<Vec<SavedMapping>> {
         let registered = self.types.get(record_type).ok_or(Error::NotFound)?;
         bilibi_authz::authorize_key(client, scope, VIEW).await?;
-        bilibi_authz::authorize_key(client, scope, registered.import()?.capability).await?;
+        registered.authorize_import(client, scope).await?;
         let Some(company) = scope.current_company() else {
             return Ok(Vec::new());
         };
         let mut saved = store::mappings(client, scope, company.get(), record_type).await?;
-        if let Some(header) = header {
-            saved.retain(|saved| saved.mapping.fits(header));
-        }
+        let restricted = match registered.table {
+            Some(table) => bilibi_authz::restrictions_for(client, scope, table).await?,
+            None => Default::default(),
+        };
+        saved.retain(|saved| {
+            saved.mapping.fields.iter().all(|entry| {
+                !registered.field_restricted(&entry.field, entry.value.as_deref(), &restricted)
+            }) && header.is_none_or(|header| saved.mapping.fits(header))
+        });
         Ok(saved)
     }
     /// The person's completed imports a field of this record type may name
@@ -629,10 +800,11 @@ impl BulkData {
         };
         for reference in import.references {
             if let Some(parent) = reference.parent {
-                parents.insert(
-                    reference.field,
-                    store::completed(client, scope, company.get(), &[parent]).await?,
-                );
+                let mut runs =
+                    store::completed(client, scope, company.get(), &self.parent_types(parent))
+                        .await?;
+                self.redact_run_mappings(client, scope, &mut runs).await?;
+                parents.insert(reference.field, runs);
             }
         }
         Ok(parents)
@@ -647,18 +819,18 @@ impl BulkData {
         id: i64,
         pass: Pass,
     ) -> Result<(String, Vec<u8>, &'static str)> {
-        let object = db.get_mut().await?;
-        let client: &mut tokio_postgres::Client = object;
-        let run = self.run(&*client, scope, id).await?;
+        let run = self.run(&**db.get().await?, scope, id).await?;
         let source = run.source.clone().ok_or(Error::NotFound)?;
         let company = OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
         let document = self
             .artifacts
             .for_owner(scope, company, &FILES)
-            .read(client, &source)
+            .read(db, &source)
             .await
             .map_err(artifact)?;
-        let failed = client
+        let failed = db
+            .get()
+            .await?
             .query(
                 "SELECT row_number,message FROM base_bulk_data_rows WHERE tenant_id=$1 AND run_id=$2 AND pass=$3 AND outcome='error' ORDER BY row_number",
                 &[&scope.tenant(), &run.id, &pass.as_str()],
@@ -884,11 +1056,16 @@ impl BulkData {
             }
             Action::SaveMapping {
                 record_type,
+                run,
                 name,
                 mapping,
             } => {
+                if let Some(id) = run {
+                    let source = store::row(client, scope, *id, false).await?;
+                    Self::check_mapping_source(&source, record_type)?;
+                }
                 let (name, existing) = self
-                    .saveable(client, scope, record_type, name, mapping)
+                    .saveable(client, scope, record_type, name, mapping, false)
                     .await?;
                 Ok(
                     json!({"summary": if existing.is_some() { format!("Replace the saved mapping {name}") } else { format!("Save the mapping {name}") }, "record_type": record_type, "name": name, "columns": mapping.columns(), "replaces": existing.is_some()}),
@@ -1005,7 +1182,6 @@ impl BulkData {
                     Pass::Run => "running",
                 };
                 let id = old.id;
-                let label = self.label(&old.record_type).to_owned();
                 let run = tx.mutate(move |sql| Box::pin(async move {
                     let cleared = sql.execute("DELETE FROM base_bulk_data_rows WHERE tenant_id=$1 AND run_id=$2 AND pass=$3", &[&tenant, &id, &pass.as_str()]).await?;
                     let row = sql.query_one(&format!("UPDATE base_bulk_data_runs SET mapping=$3,state=$4,pass=$5,next_row=0,job_id=$6,trace_id=$7,finished_at=NULL,version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING {}", store::COLUMNS), &[&tenant, &id, &mapping, &state, &pass.as_str(), &job.id(), &trace]).await?;
@@ -1014,7 +1190,7 @@ impl BulkData {
                     new["cleared_rows"] = json!(cleared);
                     Ok((run, vec![Change { kind: "base/bulk_data.run".into(), id, old: evidence(&old), new }]))
                 })).await?;
-                run.json(&label)
+                self.run_reply(tx.sql(), scope, run).await?
             }
             Action::Pause { run, version } => {
                 let old = store::load(tx.sql(), scope, *run, true).await?;
@@ -1103,13 +1279,12 @@ impl BulkData {
                     "cancelled"
                 };
                 let id = old.id;
-                let label = self.label(&old.record_type).to_owned();
                 let run = tx.mutate(move |sql| Box::pin(async move {
                     let row = sql.query_one(&format!("UPDATE base_bulk_data_runs SET state=$3,pass=CASE WHEN $3='draft' THEN NULL ELSE pass END,finished_at=clock_timestamp(),version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING {}", store::COLUMNS), &[&tenant, &id, &state]).await?;
                     let run = Run::from_row(&row)?;
                     Ok((run.clone(), vec![Change { kind: "base/bulk_data.run".into(), id, old: evidence(&old), new: evidence(&run) }]))
                 })).await?;
-                run.json(&label)
+                self.run_reply(tx.sql(), scope, run).await?
             }
             Action::Undo { run, version } => {
                 let old = self.ready_undo(tx.sql(), scope, *run, *version).await?;
@@ -1119,21 +1294,27 @@ impl BulkData {
                     .enqueue_for(tx, scope, undo::WORKER, json!({"run": old.id}))
                     .await?;
                 let id = old.id;
-                let label = self.label(&old.record_type).to_owned();
                 let run = tx.mutate(move |sql| Box::pin(async move {
                     let row = sql.query_one(&format!("UPDATE base_bulk_data_runs SET state='undoing',undo_next_row=CASE WHEN $4 THEN undo_next_row ELSE 0 END,job_id=$3,undo_started_at=CASE WHEN $4 THEN undo_started_at ELSE clock_timestamp() END,undo_finished_at=NULL,version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING {}", store::COLUMNS), &[&tenant, &id, &job.id(), &resuming]).await?;
                     let run = Run::from_row(&row)?;
                     Ok((run.clone(), vec![Change { kind: "base/bulk_data.run".into(), id, old: evidence(&old), new: evidence(&run) }]))
                 })).await?;
-                run.json(&label)
+                self.run_reply(tx.sql(), scope, run).await?
             }
             Action::SaveMapping {
                 record_type,
+                run,
                 name,
                 mapping,
             } => {
+                let registered = self.registered(record_type)?;
+                self.guard_import_copy(tx.sql(), scope, registered).await?;
+                if let Some(id) = run {
+                    let source = store::lock(tx.sql(), scope, *id).await?;
+                    Self::check_mapping_source(&source, record_type)?;
+                }
                 let (name, existing) = self
-                    .saveable(tx.sql(), scope, record_type, name, mapping)
+                    .saveable(tx.sql(), scope, record_type, name, mapping, true)
                     .await?;
                 let company = work_company(scope, "import")?.get();
                 let columns = json!(mapping.columns());
@@ -1198,7 +1379,7 @@ impl BulkData {
         }
         let registered = self.registered(&run.record_type)?;
         let import = registered.import()?;
-        bilibi_authz::authorize_key(client, scope, import.capability).await?;
+        registered.authorize_import(client, scope).await?;
         if run.format == Format::Jsonl {
             if mapping.duplicates == Policy::Update && import.duplicates.is_none() {
                 return Err(refused(
@@ -1228,20 +1409,24 @@ impl BulkData {
             .err()
             .unwrap_or_default();
         for entry in &mapping.fields {
-            let (Some(parent), Some(reference)) = (
+            let (Some(parent), Some(parent_type)) = (
                 entry.parent_run,
                 offered
                     .iter()
                     .find(|field| field.name == entry.field)
-                    .and_then(|field| field.reference),
+                    .and_then(|field| field.reference)
+                    .and_then(|reference| reference.parent),
             ) else {
                 continue;
             };
-            let kinds: Vec<&str> = reference.parent.into_iter().collect();
-            let found = store::completed(client, scope, run.company, &kinds)
-                .await?
-                .iter()
-                .any(|candidate| candidate.id == parent);
+            let found = store::completed_parent(
+                client,
+                scope,
+                run.company,
+                &self.parent_types(parent_type),
+                parent,
+            )
+            .await?;
             if !found {
                 errors
                     .entry(format!("fields.{}", entry.field))
@@ -1303,6 +1488,14 @@ impl BulkData {
         }
         Ok(())
     }
+    fn check_mapping_source(run: &Run, record_type: &str) -> std::result::Result<(), WriteError> {
+        if run.record_type != record_type || run.erased || run.source.is_none() || !run.state.open()
+        {
+            return Err(WriteError::NotFound);
+        }
+        Ok(())
+    }
+
     async fn saveable(
         &self,
         client: &(impl GenericClient + Sync),
@@ -1310,9 +1503,10 @@ impl BulkData {
         record_type: &str,
         name: &str,
         mapping: &Mapping,
+        lock: bool,
     ) -> std::result::Result<(String, Option<SavedMapping>), WriteError> {
         let registered = self.registered(record_type)?;
-        bilibi_authz::authorize_key(client, scope, registered.import()?.capability).await?;
+        registered.authorize_import(client, scope).await?;
         let company = work_company(scope, "import")?.get();
         let name = name.trim().to_owned();
         if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
@@ -1340,7 +1534,7 @@ impl BulkData {
         }
         let existing = client
             .query_opt(
-                "SELECT id,record_type,name,columns,mapping,version FROM base_bulk_data_mappings WHERE tenant_id=$1 AND company_id=$2 AND record_type=$3 AND lower(name)=lower($4) FOR UPDATE",
+                &format!("SELECT id,record_type,name,columns,mapping,version FROM base_bulk_data_mappings WHERE tenant_id=$1 AND company_id=$2 AND record_type=$3 AND lower(name)=lower($4){}", if lock { " FOR UPDATE" } else { "" }),
                 &[&scope.tenant(), &company, &record_type, &name],
             )
             .await
@@ -1370,7 +1564,7 @@ impl BulkData {
             .transpose()?
             .ok_or(WriteError::NotFound)?;
         let registered = self.registered(&saved.record_type)?;
-        bilibi_authz::authorize_key(client, scope, registered.import()?.capability).await?;
+        registered.authorize_import(client, scope).await?;
         if saved.version != version {
             return Err(WriteError::Stale);
         }
@@ -1417,16 +1611,15 @@ inventory::submit! { bilibi_module_registry::Module {
         ("base-bulk-data-005-import-results", include_str!("../migrations/005-import-results.sql")),
         ("base-bulk-data-006-import-erasure", include_str!("../migrations/006-import-erasure.sql")),
         ("base-bulk-data-007-import-undo", include_str!("../migrations/007-import-undo.sql")),
-        ("base-bulk-data-008-universal-ai-imports", include_str!("../migrations/008-universal-ai-imports.sql")),
+        ("base-bulk-data-008-preview-reservations", include_str!("../migrations/008-preview-reservations.sql")),
+        ("base-bulk-data-009-universal-ai-imports", include_str!("../migrations/009-universal-ai-imports.sql")),
     ],
     services: &[
         bilibi_module_registry::Service { id: SERVICE, factory: |services| {
             let jobs = services.get::<JobContracts>(bilibi_agent_api::job::SERVICE)?;
-            let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
             let records = services.get::<bilibi_records::Records>(bilibi_records::SERVICE)?;
             let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?;
-            let mut types = record::register(&catalog, &jobs, &registry, &records)?;
-            custom::register(&catalog, &jobs, &mut types)?;
+            let types = record::register(&catalog, &jobs, &records)?;
             files::bind(services.get::<PartyProofs>("base/tenancy.parties")?)?;
             let bulk = Arc::new(BulkData {
                 boundary: services.get("base/database.mutations")?,

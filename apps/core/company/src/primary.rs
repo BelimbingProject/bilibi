@@ -46,6 +46,27 @@ pub async fn primary_company(
     }))
 }
 
+async fn lock_tenant(sql: &Transaction<'_>, tenant: i64) -> Result<Option<bool>> {
+    Ok(sql
+        .query_opt(
+            "SELECT status='active' FROM tenants WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE",
+            &[&tenant],
+        )
+        .await?
+        .map(|row| row.get(0)))
+}
+
+pub async fn lock_primary_company(
+    tx: &MutationTransaction<'_>,
+    scope: &Scope,
+) -> Result<Option<Identity>> {
+    let tenant = scope.tenant();
+    if lock_tenant(tx.sql(), tenant).await? != Some(true) {
+        return Err(Error::Unauthorized);
+    }
+    primary_company(tx.sql(), tenant).await
+}
+
 /// The platform operator's primary company: platform-level identity, readable
 /// before sign-in for the login card's workspace strip. `None` until an
 /// active operator tenant with a primary company is provisioned
@@ -110,13 +131,9 @@ pub async fn assign(
     transfer: bool,
 ) -> std::result::Result<AssignmentStatus, AssignmentError> {
     let sql = tx.sql();
-    sql.query_opt(
-        "SELECT id FROM tenants WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE",
-        &[&tenant],
-    )
-    .await
-    .map_err(Error::from)?
-    .ok_or(AssignmentError::TenantNotFound)?;
+    if lock_tenant(sql, tenant).await?.is_none() {
+        return Err(AssignmentError::TenantNotFound);
+    }
     let company = sql
         .query_opt(
             "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE",

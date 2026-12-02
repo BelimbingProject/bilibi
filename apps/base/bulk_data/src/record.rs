@@ -1,5 +1,5 @@
-//! The opt-in contribution (issue 133): one entry per record type a module
-//! lets people import, export or update in bulk, naming the contracts that do
+//! The optional contribution: one entry per record type a module
+//! configures for import, export or bulk update, naming the contracts that do
 //! the work. The fields a column can map to are data, not code: the top-level
 //! scalar properties of the create contract's input schema; the fields a bulk
 //! update may set are scalar properties of the update contract's fields that
@@ -7,18 +7,18 @@
 //! cannot call (one that declares step-up or leaves out the job door), an
 //! undeclared or foreign capability, a match field, reference, parent or bulk
 //! field that does not exist, and a list contract a job cannot page through.
-use bilibi_agent_api::{job::JobContracts, Handler, RegisteredOperation, Registry};
+use bilibi_agent_api::{job::JobContracts, RegisteredOperation};
 use bilibi_module_registry::{Catalog, Consumer, Entry, RegistryError};
 use bilibi_records::Records;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 pub const RECORD_TYPES: &str = "base/bulk_data.record_types";
 
 /// A record type people may import, export or update in bulk, contributed with
 /// `Contribution::new(RECORD_TYPES, "<module>.<name>", …)`; that id is the
 /// type's key in runs and saved mappings, so keep it stable.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct RecordType {
     /// What the records are called, plural: "Contacts".
     pub label: &'static str,
@@ -29,7 +29,8 @@ pub struct RecordType {
     pub path: Option<&'static str>,
     /// ID property in list records, create results and duplicate candidates.
     pub id: &'static str,
-    /// Import contracts. Use `None` when the type does not support import.
+    /// Explicit import configuration. Discovery can find the create contract
+    /// independently when this is `None`.
     pub import: Option<Import>,
     /// Taking a list's records out to CSV; `None` when the type offers none.
     pub export: Option<Export>,
@@ -41,7 +42,7 @@ pub struct RecordType {
 /// record a list's filters match (resolved once, when the update starts),
 /// each through the owner's update contract as the person, so a record
 /// changed since then is refused by the owner's version fence.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct BulkUpdate {
     /// The owner's capability to update this type in bulk (verb
     /// `bulk-update`), from its own vocabulary; checked again for every
@@ -68,7 +69,7 @@ pub struct BulkUpdate {
 }
 
 /// Taking a list's filtered records out to CSV, with the columns shown.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Export {
     /// The owner's capability to export this type (verb `export`), from its
     /// own vocabulary; checked again when the export runs.
@@ -80,7 +81,7 @@ pub struct Export {
     pub list: &'static str,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Import {
     /// The owner's capability to import this type, from its own vocabulary;
     /// checked again for every row, beside each contract's own.
@@ -92,7 +93,7 @@ pub struct Import {
 }
 
 /// Matching a row to an existing record, and updating it.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Duplicates {
     /// The owner's read contract answering candidate records (an array).
     pub read: &'static str,
@@ -155,6 +156,13 @@ impl Kind {
     }
 }
 
+/// The JSON value a structured CSV cell supplies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Structure {
+    Object,
+    Array,
+}
+
 /// A field a column (or a fixed value) can fill.
 #[derive(Clone, Debug)]
 pub struct Field {
@@ -164,6 +172,19 @@ pub struct Field {
     pub required: bool,
     pub choices: Vec<String>,
     pub reference: Option<&'static Reference>,
+    pub structure: Option<Structure>,
+    /// Property names withheld from this caller in a structured CSV value.
+    pub blocked_properties: std::collections::BTreeSet<String>,
+}
+
+impl Field {
+    pub fn input_type(&self) -> &'static str {
+        match self.structure {
+            Some(Structure::Object) => "object",
+            Some(Structure::Array) => "array",
+            None => self.kind.as_str(),
+        }
+    }
 }
 
 /// Unified import specification for both explicit `RecordType` contributions
@@ -193,6 +214,11 @@ pub(crate) struct Registered {
     pub fields: Vec<Field>,
     pub supports_csv: bool,
     pub input_schema: Value,
+    /// The create grant remains required on enriched imports.
+    pub create_capability: Option<&'static str>,
+    pub enrichment: Vec<&'static str>,
+    pub withheld_fields: std::collections::BTreeSet<String>,
+    pub nested_fields: BTreeMap<String, std::collections::BTreeSet<String>>,
     pub results: Option<&'static crate::ImportResults>,
     pub undo: Option<&'static crate::ImportUndo>,
     /// The update contract's field properties.
@@ -206,6 +232,37 @@ pub(crate) struct Registered {
 }
 
 impl Registered {
+    pub fn field_restricted(
+        &self,
+        field: &str,
+        fixed: Option<&str>,
+        restrictions: &std::collections::HashSet<String>,
+    ) -> bool {
+        self.withheld_fields.contains(field)
+            || restrictions.contains(field)
+            || fixed.is_some_and(|fixed| {
+                self.nested_fields.get(field).is_some_and(|names| {
+                    let blocked = names.iter().filter(|name| restrictions.contains(*name));
+                    crate::mapping::fixed_contains_restricted(fixed, blocked)
+                })
+            })
+    }
+
+    pub fn value_restricted(
+        &self,
+        field: &str,
+        value: &Value,
+        restrictions: &std::collections::HashSet<String>,
+    ) -> bool {
+        self.withheld_fields.contains(field)
+            || restrictions.contains(field)
+            || self.nested_fields.get(field).is_some_and(|names| {
+                crate::mapping::contains_restricted(value, &|name| {
+                    names.contains(name) && restrictions.contains(name)
+                })
+            })
+    }
+
     pub fn import(&self) -> bilibi_database::Result<&ImportSpec> {
         self.import.as_ref().ok_or(bilibi_database::Error::NotFound)
     }
@@ -214,6 +271,19 @@ impl Registered {
     }
     pub fn id_property(&self) -> &'static str {
         self.definition.map_or("id", |record| record.id)
+    }
+
+    pub async fn authorize_import(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+        scope: &bilibi_tenancy::Scope,
+    ) -> bilibi_database::Result<()> {
+        let import = self.import()?;
+        bilibi_authz::authorize_key(client, scope, import.capability).await?;
+        if let Some(capability) = self.create_capability {
+            bilibi_authz::authorize_key(client, scope, capability).await?;
+        }
+        Ok(())
     }
 }
 
@@ -262,10 +332,10 @@ fn shape(entry: &Entry) -> bilibi_module_registry::Result<()> {
 }
 inventory::submit! { Consumer::new::<RecordType>(RECORD_TYPES, "base/bulk_data", |entries| entries.iter().try_for_each(shape)) }
 
-fn properties(schema: &Value) -> Option<&serde_json::Map<String, Value>> {
+pub(super) fn properties(schema: &Value) -> Option<&serde_json::Map<String, Value>> {
     schema.get("properties")?.as_object()
 }
-fn required(schema: &Value) -> Vec<&str> {
+pub(super) fn required(schema: &Value) -> Vec<&str> {
     schema
         .get("required")
         .and_then(Value::as_array)
@@ -282,14 +352,18 @@ fn label(name: &str) -> String {
         .unwrap_or_default()
 }
 /// A contract property as a field a value can fill.
-fn field(name: &str, schema: &Value, required: bool) -> Option<Field> {
-    Some(Field {
+pub(super) fn field(name: &str, schema: &Value, required: bool) -> Option<Field> {
+    Some(field_with_kind(name, schema, required, kind(schema)?))
+}
+
+pub(super) fn field_with_kind(name: &str, schema: &Value, required: bool, kind: Kind) -> Field {
+    Field {
         name: name.to_owned(),
         label: schema
             .get("title")
             .and_then(Value::as_str)
             .map_or_else(|| label(name), str::to_owned),
-        kind: kind(schema)?,
+        kind,
         required,
         choices: schema
             .get("enum")
@@ -303,7 +377,9 @@ fn field(name: &str, schema: &Value, required: bool) -> Option<Field> {
             })
             .unwrap_or_default(),
         reference: None,
-    })
+        structure: None,
+        blocked_properties: Default::default(),
+    }
 }
 /// Whether a list read takes integer `page` and `page_size`.
 fn paged(list: &RegisteredOperation) -> bool {
@@ -353,52 +429,16 @@ fn kind(schema: &Value) -> Option<Kind> {
     }
 }
 
-/// Whether an unregistered `agent_api` write operation qualifies for automatic
-/// contract-driven import (ADR 39).
-fn auto_importable(
-    registered: &RegisteredOperation,
-    owner: &dyn bilibi_agent_api::WriteHandler,
-) -> bool {
-    let key = registered.definition.key;
-    if registered.provenance.module == "base/bulk_data"
-        || registered.provenance.module == "base/agent_api"
-        || registered.definition.capability == bilibi_agent_api::SIGNED_IN
-    {
-        return false;
-    }
-    if owner.creates().is_some() {
-        return true;
-    }
-    if key.ends_with(".rates.set") {
-        return true;
-    }
-    let Some(verb) = key.rsplit('.').next() else {
-        return false;
-    };
-    verb == "create"
-        || verb.starts_with("create_")
-        || verb.ends_with("_create")
-        || verb == "add"
-        || verb.starts_with("add_")
-        || verb.starts_with("log_")
-        || verb == "assign"
-}
-
-/// Checks every contributed type against the contracts and vocabulary, then
-/// auto-discovers job-callable create/load contracts not already claimed by an
-/// explicit `RecordType` (ADR 39).
+/// Validate explicit contributions and discover the remaining job-callable imports.
 pub(crate) fn register(
     catalog: &Catalog,
     jobs: &JobContracts,
-    registry: &Registry,
     records: &Records,
 ) -> bilibi_module_registry::Result<BTreeMap<&'static str, Registered>> {
     let vocabulary = bilibi_authz::vocabulary::Vocabulary::from_catalog(catalog)?;
     let entries = catalog.entries::<RecordType>(RECORD_TYPES)?;
     let grid = bilibi_grid::installed()?;
     let mut types = BTreeMap::new();
-    let mut claimed_creates = HashSet::new();
-    let mut used_labels = HashSet::new();
     for entry in entries {
         shape(entry)?;
         let record = entry.get::<RecordType>()?;
@@ -473,6 +513,7 @@ pub(crate) fn register(
             }
         }
         let mut fields = Vec::new();
+        let mut create_capability = None;
         let mut update_fields = Vec::new();
         let mut limited = BTreeMap::new();
         let mut input_schema = Value::Null;
@@ -484,7 +525,8 @@ pub(crate) fn register(
             let create = writable(import.create)?;
             own(create, "create contract")?;
             input_schema = create.input.clone();
-            claimed_creates.insert(import.create);
+            create_capability = (create.definition.capability != import.capability)
+                .then_some(create.definition.capability);
             let create_properties = properties(&create.input).ok_or_else(|| {
                 invalid(
                     entry,
@@ -676,7 +718,6 @@ pub(crate) fn register(
             references: import.references,
         });
         let supports_csv = import_spec.is_some();
-        used_labels.insert(record.label.to_ascii_lowercase());
         types.insert(
             entry.id,
             Registered {
@@ -694,6 +735,10 @@ pub(crate) fn register(
                 fields,
                 supports_csv,
                 input_schema,
+                create_capability,
+                enrichment: Vec::new(),
+                withheld_fields: Default::default(),
+                nested_fields: BTreeMap::new(),
                 results: None,
                 undo: None,
                 update_fields,
@@ -703,98 +748,8 @@ pub(crate) fn register(
             },
         );
     }
-    // Auto-discover every job-callable tenant create/load contract not already
-    // claimed by an explicit RecordType (ADR 39).
-    for registered_op in registry.operations.values() {
-        let op = registered_op.definition;
-        if claimed_creates.contains(op.key) || types.contains_key(op.key) {
-            continue;
-        }
-        let Handler::SafeWrite(owner) = op.handler else {
-            continue;
-        };
-        if jobs.writable(op.key).is_err() || !auto_importable(registered_op, owner) {
-            continue;
-        }
-        let Some(cap) = vocabulary.capabilities.get(op.capability) else {
-            continue;
-        };
-        if cap.definition.audience != bilibi_authz::Audience::Tenant {
-            continue;
-        }
-        let Some(create_properties) = properties(&registered_op.input) else {
-            continue;
-        };
-        if create_properties.is_empty() {
-            continue;
-        }
-        let created = owner.creates();
-        let kind = created
-            .and_then(|created| records.kind(created.kind))
-            .or_else(|| records.kind_of_operation(op.key));
-        let table = kind.map(|k| k.table);
-        let company_scoped = table
-            .and_then(|name| grid.table(name))
-            .map(|t| t.source().company_scoped)
-            .unwrap_or(cap.definition.company_scoped);
-        let id_pointer = created
-            .map(|c| c.id_pointer.to_owned())
-            .unwrap_or_else(|| "/id".to_owned());
-        let label = match kind {
-            Some(k) if op.key.ends_with(".create") => {
-                let plural = sentence_case(&records.kind_nouns(k.key).1);
-                if used_labels.insert(plural.to_ascii_lowercase()) {
-                    plural
-                } else {
-                    op.title.to_owned()
-                }
-            }
-            _ => {
-                used_labels.insert(op.title.to_ascii_lowercase());
-                op.title.to_owned()
-            }
-        };
-        let mandatory = required(&registered_op.input);
-        let mut fields: Vec<Field> = create_properties
-            .iter()
-            .filter_map(|(name, schema)| field(name, schema, mandatory.contains(&name.as_str())))
-            .collect();
-        fields.sort_by(|a, b| b.required.cmp(&a.required).then(a.name.cmp(&b.name)));
-        let supports_csv = !fields.is_empty()
-            && mandatory
-                .iter()
-                .all(|name| fields.iter().any(|field| field.name == **name));
-        types.insert(
-            op.key,
-            Registered {
-                custom: None,
-                key: op.key,
-                owner_module: registered_op.provenance.module,
-                label,
-                table,
-                record_kind: kind.map(|k| k.key),
-                path: kind.and_then(|k| k.path),
-                id_pointer,
-                company_scoped,
-                definition: None,
-                import: Some(ImportSpec {
-                    capability: op.capability,
-                    create: op.key,
-                    duplicates: None,
-                    references: &[],
-                }),
-                fields,
-                supports_csv,
-                input_schema: registered_op.input.clone(),
-                results: None,
-                undo: None,
-                update_fields: Vec::new(),
-                bulk_fields: Vec::new(),
-                bulk_update_fields: Vec::new(),
-                limited: BTreeMap::new(),
-            },
-        );
-    }
+    super::custom::register(catalog, jobs, &mut types)?;
+    super::discovery::register(jobs, records, grid, &vocabulary, &mut types);
     for entry in catalog.entries::<crate::ImportResults>(crate::IMPORT_RESULTS)? {
         let registered = types
             .get_mut(entry.id)
@@ -876,13 +831,4 @@ pub(crate) fn register(
         }
     }
     Ok(types)
-}
-
-/// Auto-discovered record labels use sentence case (`DESIGN.md`): `"companies"` -> `"Companies"`.
-fn sentence_case(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-        None => String::new(),
-    }
 }

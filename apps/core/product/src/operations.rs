@@ -157,20 +157,26 @@ impl WriteHandler for Write {
         Box::pin(async move {
             let b = bound()?;
             let p = &b.products;
+            // Use the review's own read-only transaction; never take another pool connection.
+            let sql = client.transaction().ok_or(Error::Internal)?;
             let value = match self {
                 Self::Create => {
-                    let client = client.transaction().ok_or(Error::Internal)?;
-                    let after = checked(
-                        p.preview_create(client, scope, &product_input(input)?)
-                            .await?,
-                    )?;
+                    let after =
+                        checked(p.preview_create(sql, scope, &product_input(input)?).await?)?;
+                    if !after.code.is_empty()
+                        && !client.reserve_explicit_preview_code("core.product.code", &after.code)
+                    {
+                        return Err(bilibi_agent_api::invalid(
+                            "code",
+                            "This code is already in use.",
+                        ));
+                    }
                     json!({"summary":format!("Create product {}",after.name),"after":after})
                 }
                 Self::Update => {
-                    let client = client.transaction().ok_or(Error::Internal)?;
                     let after = checked(
                         p.preview_update(
-                            client,
+                            sql,
                             scope,
                             id(input, "id")?,
                             id(input, "version")?,
@@ -181,43 +187,26 @@ impl WriteHandler for Write {
                     json!({"summary":format!("Update product {}",after.name),"after":after})
                 }
                 Self::Price => {
-                    let client = client.transaction().ok_or(Error::Internal)?;
-                    let after =
-                        checked(p.preview_price(client, scope, &price_input(input)?).await?)?;
+                    let after = checked(p.preview_price(sql, scope, &price_input(input)?).await?)?;
                     json!({"summary":format!("Add {} {} per base unit from {}",after.currency,after.amount,after.effective_on),"after":{"product":after.product,"selling_company":after.selling_company,"currency":after.currency,"amount":after.amount.to_string(),"effective_on":after.effective_on.to_string()}})
                 }
                 Self::ImportUndo => {
                     let run = id(input, "run_id")?;
                     let product_id = id(input, "product_id")?;
                     let version = id(input, "version")?;
-                    let old = if let Some(tx) = client.transaction() {
-                        b.bulk
-                            .preview_undo(
-                                tx,
-                                scope,
-                                "core.product.create",
-                                run,
-                                &product_id.to_string(),
-                                version,
-                            )
-                            .await?;
-                        p.preview_import_undo(tx, scope, product_id, version)
-                            .await?
-                    } else {
-                        let pooled = client.sql_client().await?;
-                        b.bulk
-                            .preview_undo(
-                                pooled,
-                                scope,
-                                "core.product.create",
-                                run,
-                                &product_id.to_string(),
-                                version,
-                            )
-                            .await?;
-                        p.preview_import_undo(pooled, scope, product_id, version)
-                            .await?
-                    };
+                    b.bulk
+                        .preview_undo(
+                            sql,
+                            scope,
+                            "core.product.create",
+                            run,
+                            &product_id.to_string(),
+                            version,
+                        )
+                        .await?;
+                    let old = p
+                        .preview_import_undo(sql, scope, product_id, version)
+                        .await?;
                     json!({"summary":format!("Remove the unchanged product {} created by this import", old.name),"product_id":old.id,"version":old.version})
                 }
             };

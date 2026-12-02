@@ -11,7 +11,7 @@ use crate::{
     csv, files::FILES, mapping::convert, record::Registered, store, structured, BulkData, Field,
     Format, Mapping, Outcome, Pass, Policy, Run, RunState, WORKER,
 };
-use bilibi_agent_api::Error as ContractError;
+use bilibi_agent_api::{Error as ContractError, ReservedValues};
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_notifications::Notice;
@@ -110,6 +110,7 @@ struct Recorded {
     message: Option<String>,
     links: Vec<crate::ResultLink>,
     data: Option<Value>,
+    reservations: ReservedValues,
 }
 
 const MAX_PREVIEW_FIELDS: usize = 8;
@@ -329,19 +330,22 @@ impl Work<'_> {
         }
         structured::clean_tabular_nulls(&mut input, &self.registered.input_schema);
         let mut problems = Vec::new();
-        for key in input.keys() {
-            if self.restricted.contains(key) {
-                problems.push(format!(
-                    "{key}: is restricted for you, so you cannot import it"
-                ));
+        let mut visible = Map::new();
+        for (key, value) in &input {
+            if self
+                .registered
+                .value_restricted(key, value, &self.restricted)
+            {
+                problems.push("The row includes a field you cannot import.".to_owned());
+            } else if self.offered.iter().any(|field| field.name == *key) {
+                visible.insert(key.clone(), value.clone());
+            } else if !self.registered.input_schema["properties"]
+                .as_object()
+                .is_some_and(|properties| properties.contains_key(key))
+            {
+                problems.push("The row includes an unknown import field.".to_owned());
             }
         }
-        // Snapshot excludes restricted fields even on refused rows.
-        let visible: Map<String, Value> = input
-            .iter()
-            .filter(|(k, _)| !self.restricted.contains(k.as_str()))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
         let snapshot = row_snapshot(&visible);
         if !problems.is_empty() {
             return Ok((Planned::Refused(problems.join("; ")), snapshot));
@@ -471,10 +475,15 @@ impl Work<'_> {
         if key.is_empty() {
             return Ok(Ok(None));
         }
+        let parent_type = field
+            .reference
+            .and_then(|reference| reference.parent)
+            .ok_or(Error::Internal)?;
+        let types = self.bulk.parent_types(parent_type);
         let rows = client
             .query(
-                "SELECT r.record_id FROM base_bulk_data_rows r JOIN base_bulk_data_runs p ON p.tenant_id=r.tenant_id AND p.id=r.run_id WHERE r.tenant_id=$1 AND r.run_id=$2 AND r.pass='run' AND r.source_key=$3 AND r.record_id IS NOT NULL AND p.started_by=$4 AND p.company_id=$5 AND p.state='completed' AND cardinality(p.erased_for)=0 LIMIT 2",
-                &[&self.scope.tenant(), &parent, &key, &self.scope.user(), &self.company],
+                &format!("SELECT r.record_id FROM base_bulk_data_rows r JOIN base_bulk_data_runs p ON p.tenant_id=r.tenant_id AND p.id=r.run_id WHERE {} AND p.id=$5 AND r.pass='run' AND r.source_key=$6 AND r.record_id IS NOT NULL LIMIT 2", store::ELIGIBLE_PARENT),
+                &[&self.scope.tenant(), &self.scope.user(), &self.company, &types, &parent, &key],
             )
             .await?;
         Ok(match rows.as_slice() {
@@ -545,6 +554,12 @@ impl Work<'_> {
     fn json_source_key(&self, row: &Map<String, Value>) -> Option<String> {
         let column = self.mapping.source_key.as_deref()?;
         let value = row.get(column)?;
+        if self
+            .registered
+            .value_restricted(column, value, &self.restricted)
+        {
+            return None;
+        }
         let raw = match value {
             Value::String(text) => text.trim().to_owned(),
             Value::Number(number) => number.to_string(),
@@ -623,11 +638,30 @@ async fn record(
 ) -> Result<()> {
     tx.mutate(move |sql| {
         Box::pin(async move {
-            let mut changes = Vec::with_capacity(results.len());
-            for result in results {
-                let id: i64 = sql.query_one("INSERT INTO base_bulk_data_rows(tenant_id,run_id,pass,row_number,outcome,record_id,record_version,source_key,message,links,row_data) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id", &[&tenant, &run, &pass.as_str(), &result.row, &result.outcome.as_str(), &result.record, &result.version, &result.key, &result.message, &json!(result.links), &result.data]).await?.get(0);
-                changes.push(Change { kind: "base/bulk_data.row".into(), id, old: Value::Null, new: json!({"run": run, "pass": pass.as_str(), "row": result.row, "outcome": result.outcome.as_str(), "record_id": result.record}) });
-            }
+            let values: Vec<Value> = results.iter().map(|result| json!({
+                "row_number": result.row,
+                "outcome": result.outcome.as_str(),
+                "record_id": result.record,
+                "record_version": result.version,
+                "source_key": result.key,
+                "message": result.message,
+                "links": result.links,
+                "row_data": result.data,
+                "preview_reservations": (!result.reservations.is_empty()).then_some(&result.reservations),
+            })).collect();
+            let inserted = sql.query(
+                "INSERT INTO base_bulk_data_rows(tenant_id,run_id,pass,row_number,outcome,record_id,record_version,source_key,message,links,row_data,preview_reservations) \
+                 SELECT $1,$2,$3,row_number,outcome,record_id,record_version,source_key,message,links,row_data,preview_reservations \
+                 FROM jsonb_to_recordset($4::jsonb) AS input(row_number integer,outcome text,record_id text,record_version bigint,source_key text,message text,links jsonb,row_data jsonb,preview_reservations jsonb) \
+                 RETURNING id,row_number,outcome,record_id",
+                &[&tenant, &run, &pass.as_str(), &json!(values)],
+            ).await?;
+            let changes = inserted.into_iter().map(|row| Change {
+                kind: "base/bulk_data.row".into(),
+                id: row.get(0),
+                old: Value::Null,
+                new: json!({"run":run,"pass":pass.as_str(),"row":row.get::<_,i32>(1),"outcome":row.get::<_,String>(2),"record_id":row.get::<_,Option<String>>(3)}),
+            }).collect();
             sql.execute("UPDATE base_bulk_data_runs SET next_row=$3,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2", &[&tenant, &run, &next]).await?;
             Ok(((), changes))
         })
@@ -647,9 +681,7 @@ impl BulkData {
         if scope.principal().is_some() {
             return Err(Error::Forbidden);
         }
-        let object = db.get_mut().await?;
-        let client: &mut tokio_postgres::Client = object;
-        let run = store::load(&*client, &scope, id, false).await?;
+        let run = store::load(&**db.get().await?, &scope, id, false).await?;
         if !matches!(run.state, RunState::Previewing | RunState::Running)
             || run.pass != Some(pass)
             || run.job_id != Some(execution.job_id)
@@ -666,7 +698,7 @@ impl BulkData {
         let document = self
             .artifacts
             .for_owner(&scope, company, &FILES)
-            .read(client, &source)
+            .read(db, &source)
             .await
             .map_err(crate::artifact)?;
         let (header, rows) = match run.format {
@@ -681,12 +713,24 @@ impl BulkData {
                 (parsed.header, SourceRows::Jsonl(parsed.rows))
             }
         };
-        let (offered, restricted_fields) = self.offered(&*client, &scope, registered).await?;
+        let client = db.get().await?;
+        registered.authorize_import(&**client, &scope).await?;
+        let (offered, restricted_fields) = self.offered(&**client, &scope, registered).await?;
         let restricted = match registered.table {
-            Some(table) => bilibi_authz::restrictions_for(&*client, &scope, table).await?,
+            Some(table) => bilibi_authz::restrictions_for(&**client, &scope, table).await?,
             None => restricted_fields.into_iter().map(|f| f.name).collect(),
         };
-        db.release();
+        let mut reservations = ReservedValues::new();
+        if pass == Pass::Preview && run.next_row > 0 {
+            for row in client.query(
+                "SELECT preview_reservations FROM base_bulk_data_rows WHERE tenant_id=$1 AND run_id=$2 AND pass='preview' AND row_number<=$3 AND preview_reservations IS NOT NULL",
+                &[&scope.tenant(), &run.id, &run.next_row],
+            ).await? {
+                let stored: ReservedValues =
+                    serde_json::from_value(row.get(0)).map_err(|_| Error::Internal)?;
+                reservations.extend(stored);
+            }
+        }
         let mut work = Work {
             bulk: self,
             execution,
@@ -724,7 +768,11 @@ impl BulkData {
             };
             match pass {
                 Pass::Preview => {
-                    batch.push(work.check(client, planned, row, key, data).await?);
+                    let checked = work
+                        .check(client, planned, row, key, data, &reservations)
+                        .await?;
+                    reservations.extend(checked.reservations.iter().cloned());
+                    batch.push(checked);
                     next += 1;
                     if batch.len() == BATCH
                         && !self
@@ -750,7 +798,6 @@ impl BulkData {
                     next += 1;
                 }
             }
-            db.release();
         }
         let client: &mut tokio_postgres::Client = db.get_mut().await?;
         std::mem::take(&mut work.written).analyze(client).await;
@@ -966,7 +1013,9 @@ impl Work<'_> {
         row: i32,
         key: Option<String>,
         data: Option<Value>,
+        prior: &ReservedValues,
     ) -> Result<Recorded> {
+        let mut reservations = ReservedValues::new();
         let (outcome, record, version, message, links) = match planned {
             Planned::Refused(message) => (Outcome::Error, None, None, Some(message), Vec::new()),
             Planned::Skip(id) => (
@@ -984,10 +1033,13 @@ impl Work<'_> {
                 match self
                     .bulk
                     .jobs
-                    .preview(client, self.execution, contract, &input)
+                    .preview_with_reservations(client, self.execution, contract, &input, prior)
                     .await
                 {
-                    Ok(answer) => self.answer(contract, outcome, &answer, true)?,
+                    Ok((answer, added)) => {
+                        reservations = added;
+                        self.answer(contract, outcome, &answer, true)?
+                    }
                     Err(error) => match refusal(&error, &self.offered) {
                         Some(message) => (Outcome::Error, None, None, Some(message), Vec::new()),
                         None => return Err(error_of(error)),
@@ -1004,6 +1056,7 @@ impl Work<'_> {
             message: message.map(bounded),
             links,
             data,
+            reservations,
         })
     }
 
@@ -1031,12 +1084,10 @@ impl Work<'_> {
         if run.next_row >= row {
             return Ok(true);
         }
-        let permitted = match bilibi_authz::authorize_key(
-            tx.sql(),
-            &self.scope,
-            self.registered.import()?.capability,
-        )
-        .await
+        let permitted = match self
+            .registered
+            .authorize_import(tx.sql(), &self.scope)
+            .await
         {
             Ok(()) => true,
             Err(Error::Forbidden) => false,
@@ -1049,6 +1100,7 @@ impl Work<'_> {
                 record: None,
                 version: None,
                 links: Vec::new(),
+                reservations: ReservedValues::new(),
                 key,
                 message: Some(format!(
                     "You no longer have permission to import {}.",
@@ -1064,6 +1116,7 @@ impl Work<'_> {
                     record: None,
                     version: None,
                     links: Vec::new(),
+                    reservations: ReservedValues::new(),
                     key,
                     message: Some(bounded(message)),
                     data,
@@ -1074,6 +1127,7 @@ impl Work<'_> {
                     record: Some(id),
                     version: None,
                     links: Vec::new(),
+                    reservations: ReservedValues::new(),
                     key,
                     message: Some("Matched an existing record, which was left alone.".into()),
                     data,
@@ -1101,6 +1155,7 @@ impl Work<'_> {
                                 message,
                                 links,
                                 data,
+                                reservations: ReservedValues::new(),
                             }
                         }
                         Err(error) => {
@@ -1134,6 +1189,7 @@ impl Work<'_> {
                                 record: None,
                                 version: None,
                                 links: Vec::new(),
+                                reservations: ReservedValues::new(),
                                 key,
                                 message: Some(bounded(message)),
                                 data,

@@ -90,8 +90,8 @@ pub use preferences::{
 };
 pub use tenant_owner::{FirstTenantOwnerError, TenantOwnerTarget};
 pub use two_factor::{
-    customer_reset_requests, recovery_customer_account, safe_return, Enrollment,
-    RequestOutcome as TwoFactorResetRequest, TwoFactorEmailError, TwoFactorEmailReset,
+    customer_reset_requests, portal_return_path, recovery_customer_account, safe_return,
+    Enrollment, RequestOutcome as TwoFactorResetRequest, TwoFactorEmailError, TwoFactorEmailReset,
     TwoFactorError, TwoFactorStatus, CONFIRM_PATH, PORTAL_CONFIRM_PATH,
     PORTAL_SETTINGS_PATH as PORTAL_TWO_FACTOR_PATH, RESET_OPERATION as RESET_TWO_FACTOR_OPERATION,
     SETTINGS_PATH as TWO_FACTOR_PATH,
@@ -355,7 +355,7 @@ inventory::submit! {
         }},
         bilibi_module_registry::Service{id:"core/user.sso-pages",factory:|services|Ok(std::sync::Arc::new(bilibi_ui::page::PageService(std::sync::Arc::new(sso::web::Pages{users:services.get("core/user.accounts")?,contracts:services.get(bilibi_agent_api::page::SERVICE)?}))))},
         bilibi_module_registry::Service {id:"core/user.pages",factory:|services| {
-            Ok(std::sync::Arc::new(bilibi_ui::page::PageService(std::sync::Arc::new(web::Pages {users:services.get("core/user.accounts")?,display:services.get("base/datetime.display")?,locales:services.get("base/locale.locales")?,grants:services.get("base/authz.grants")?,contracts:services.get(bilibi_agent_api::page::SERVICE)?}))))
+            Ok(std::sync::Arc::new(bilibi_ui::page::PageService(std::sync::Arc::new(web::Pages {users:services.get("core/user.accounts")?,display:services.get("base/datetime.display")?,locales:services.get("base/locale.locales")?,grants:services.get("base/authz.grants")?,contracts:services.get(bilibi_agent_api::page::SERVICE)?,appearance_panels:appearance::panels()?}))))
         }}, bilibi_module_registry::Service {id:account_ui::PROFILE_SERVICE,factory:|services| {
             Ok(services.get::<bilibi_ui::page::PageService<bilibi_security::Scope, Error>>("core/user.pages")?)
         }}, bilibi_module_registry::Service {id:administration::SERVICE,factory:administration::service}],
@@ -473,7 +473,7 @@ impl UserService {
 // through the facade (`base/agent_api` page).
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "core/user.pages", bilibi_module_registry::Provenance { module: "core/user", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "core/user.pages",
-    contracts: &[("invite", crate::invitations_agent::CREATE), ("assign_selected_roles", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("confirm_role_assignments", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("request_remove_role", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("remove_role", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("desk_assign", "core.user.desk.set"), ("desk_assign_many", "core.user.desk.set"), ("desk_confirm_remove", "core.user.desk.set")],
+    contracts: &[("invite", crate::invitations_agent::CREATE), ("assign_selected_roles", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("confirm_role_assignments", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("request_remove_role", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("remove_role", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("desk_assign_many", "core.user.desk.set"), ("desk_confirm_remove", "core.user.desk.set")],
     pending: bilibi_module_registry::contributions::Pending::Multiple(&[
         bilibi_module_registry::contributions::Pending::Temporary {
             events: &["save_field", "send_recovery", "delete", "unlink", "add_selected_capabilities", "deny_capability", "remove_capability", "confirm_offer_ownership", "confirm_accept_ownership", "mark_read", "mark_all_read", "visit"],

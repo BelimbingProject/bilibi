@@ -141,6 +141,11 @@ pub struct PanelSpec {
     pub path: HashMap<String, String>,
     pub query: HashMap<String, String>,
 }
+
+impl PanelSpec {
+    pub const MAX_PER_PAGE: usize = 32;
+}
+
 /// Broadcast after commit. None means tenant-wide; Some(user) means recipient-only.
 #[derive(Clone, Debug)]
 pub struct Change {

@@ -27,6 +27,10 @@ bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+#[path = "support/authenticator.rs"]
+mod authenticator;
+use authenticator::{code, enroll};
+
 #[path = "support/audit_actions.rs"]
 mod audit_actions;
 #[path = "support/case_files.rs"]
@@ -92,54 +96,6 @@ async fn read(
         .services
         .get::<bilibi_base::agent_api::Registry>("base/agent_api.registry")?;
     Ok(registry.read(db, scope, key, &input).await?["result"].clone())
-}
-
-/// The authenticator code for `key` (base32, as enrollment shows it) at
-/// `offset` 30-second steps from now: what the account holder's app shows.
-fn code(key: &str, offset: i64) -> String {
-    use hmac::{Hmac, KeyInit, Mac};
-    let mut secret = Vec::new();
-    let (mut buffer, mut bits) = (0u64, 0u32);
-    for c in key.chars().filter(|c| c.is_ascii_alphanumeric()) {
-        let value = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
-            .find(c.to_ascii_uppercase())
-            .expect("base32") as u64;
-        buffer = buffer << 5 | value;
-        bits += 5;
-        if bits >= 8 {
-            bits -= 8;
-            secret.push((buffer >> bits) as u8);
-        }
-    }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_secs() as i64;
-    let step = (now / 30 + offset) as u64;
-    let mut mac = Hmac::<sha1::Sha1>::new_from_slice(&secret).expect("key");
-    mac.update(&step.to_be_bytes());
-    let digest = mac.finalize().into_bytes();
-    let at = usize::from(digest[digest.len() - 1] & 0x0f);
-    let binary = u32::from_be_bytes([
-        digest[at] & 0x7f,
-        digest[at + 1],
-        digest[at + 2],
-        digest[at + 3],
-    ]);
-    format!("{:06}", binary % 1_000_000)
-}
-/// Enrolls the account in the authenticator and returns its key.
-async fn enroll(db: &mut Db, app: &bilibi_web::App, scope: &Scope) -> Result<String> {
-    let enrollment = app
-        .user
-        .begin_two_factor(db, scope, bilibi_walkthrough_fixture::PASSWORD)
-        .await
-        .map_err(|e| format!("begin two-factor: {e:?}"))?;
-    app.user
-        .confirm_two_factor(db, scope, &code(&enrollment.key, -1))
-        .await
-        .map_err(|e| format!("confirm two-factor: {e:?}"))?;
-    Ok(enrollment.key)
 }
 
 fn show<T: std::fmt::Debug, E: std::fmt::Display>(label: &str, result: std::result::Result<T, E>) {
@@ -448,7 +404,7 @@ async fn main() -> Result<()> {
     };
     let attachment = media
         .upload_attachment(
-            &mut client,
+            db,
             &admin,
             subject,
             Upload {
@@ -473,7 +429,7 @@ async fn main() -> Result<()> {
     let document = artifacts
         .for_owner(&admin, one, &person_files::FILES)
         .put(
-            &mut client,
+            db,
             Reference {
                 subject: "1".into(),
                 kind: "evidence".into(),
@@ -541,7 +497,7 @@ async fn main() -> Result<()> {
         };
         let file = media
             .upload_attachment(
-                &mut client,
+                db,
                 &admin,
                 subject,
                 Upload {
@@ -677,6 +633,26 @@ async fn main() -> Result<()> {
         )
         .await?
         .map_err(|why| format!("affiliations upload refused: {why}"))?;
+    let address_import = bulk
+        .upload(
+            db,
+            &admin,
+            "core.address.create",
+            "ada-addresses.csv",
+            b"Address\r\n\"{\"\"line1\"\":\"\"Detached private street\"\"}\"\r\n",
+        )
+        .await?
+        .map_err(|why| format!("address upload refused: {why}"))?;
+    let racing_address_import = bulk
+        .upload(
+            db,
+            &admin,
+            "core.address.person.create_and_attach",
+            "ada-racing-address.csv",
+            b"Address\r\n\"{\"\"line1\"\":\"\"Concurrent private street\"\"}\"\r\n",
+        )
+        .await?
+        .map_err(|why| format!("attached address upload refused: {why}"))?;
     let keyed: i64 = client
         .query_one(
             "SELECT count(*) FROM base_bulk_data_rows WHERE tenant_id=1 AND run_id=$1 AND source_key='ada@example.test'",
@@ -707,7 +683,7 @@ async fn main() -> Result<()> {
         artifacts
             .for_owner(&admin, one, &bilibi_base::bulk_data::FILES)
             .put(
-                &mut client,
+                db,
                 Reference {
                     subject: format!("export:{saved_export}"),
                     kind: "export".into(),
@@ -723,7 +699,7 @@ async fn main() -> Result<()> {
             artifacts
                 .for_owner(&admin, one, &person_files::FILES)
                 .put(
-                    &mut client,
+                    db,
                     Reference {
                         subject: subject.into(),
                         kind: "evidence".into(),
@@ -760,7 +736,7 @@ async fn main() -> Result<()> {
         let owned = artifacts.for_owner(&admin, one, &person_files::FILES);
         let retained = owned
             .put_retained(
-                &mut client,
+                db,
                 Reference {
                     subject: "1".into(),
                     kind: "evidence".into(),
@@ -819,10 +795,7 @@ async fn main() -> Result<()> {
         .await?;
     let access = settle(&privacy, &client, &admin, access.id, 60).await?;
     summary(&access);
-    match privacy
-        .request_document(&mut client, &admin, access.id, None)
-        .await
-    {
+    match privacy.request_document(db, &admin, access.id, None).await {
         Ok((content_type, bytes, name)) => {
             let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone()))?;
             let entries: Vec<String> = (0..zip.len())
@@ -902,14 +875,14 @@ async fn main() -> Result<()> {
     show(
         "download with no reason",
         privacy
-            .request_document(&mut client, &admin, access.id, None)
+            .request_document(db, &admin, access.id, None)
             .await
             .map(|(_, bytes, _)| bytes.len()),
     );
     show(
         "download with a reason",
         privacy
-            .request_document(&mut client, &admin, access.id, Some("Ticket 9001"))
+            .request_document(db, &admin, access.id, Some("Ticket 9001"))
             .await
             .map(|(_, bytes, _)| bytes.len()),
     );
@@ -951,7 +924,7 @@ async fn main() -> Result<()> {
         .await?;
     let portable = settle(&privacy, &client, &admin, portable.id, 60).await?;
     let (_, bytes, _) = privacy
-        .request_document(&mut client, &admin, portable.id, None)
+        .request_document(db, &admin, portable.id, None)
         .await?;
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
     let bundle: Value = serde_json::from_reader(zip.by_name("export.json")?)?;
@@ -1218,6 +1191,44 @@ async fn main() -> Result<()> {
         )
         .await,
     );
+    client
+        .batch_execute(
+            "SELECT pg_advisory_lock(18203592); \
+        CREATE FUNCTION walkthrough_address_gate() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+        PERFORM pg_advisory_xact_lock(18203592); RETURN NEW; END $$; \
+        CREATE TRIGGER walkthrough_address_gate BEFORE INSERT ON addresses FOR EACH ROW \
+        WHEN (NEW.line1='Concurrent private street') EXECUTE FUNCTION walkthrough_address_gate();",
+        )
+        .await?;
+    let version = bulk
+        .run(&**client, &admin, racing_address_import)
+        .await?
+        .version;
+    write(
+        db,
+        &app,
+        &admin_login.token,
+        &admin,
+        "base.bulk_data.import.start",
+        json!({"run_id": racing_address_import, "version": version, "mapping": {"fields": [
+            {"field": "person_id", "value": ada.get().to_string()},
+            {"field": "attachment", "value": r#"{"kinds":["other"]}"#},
+            {"field": "address", "column": "Address"}
+        ]}}),
+    )
+    .await?;
+    for attempt in 0..120 {
+        let blocked: bool = client.query_one(
+            "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND objid=18203592 AND NOT granted)", &[],
+        ).await?.get(0);
+        if blocked {
+            break;
+        }
+        if attempt == 119 {
+            return Err("address import did not reach its insert gate".into());
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
     erasure_approval::vote(
         db,
         &app,
@@ -1226,13 +1237,28 @@ async fn main() -> Result<()> {
         true,
     )
     .await?;
+    for attempt in 0..120 {
+        let retry: bool = client.query_one(
+            "SELECT EXISTS(SELECT 1 FROM base_privacy_request_stores WHERE tenant_id=1 AND request_id=$1 AND store='core/address.addresses' AND last_error='conflict')",
+            &[&erasure.id],
+        ).await?.get(0);
+        if retry {
+            break;
+        }
+        if attempt == 119 {
+            return Err("address erasure did not give way to the concurrent import".into());
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    client.batch_execute("SELECT pg_advisory_unlock(18203592); \
+        DROP TRIGGER walkthrough_address_gate ON addresses; DROP FUNCTION walkthrough_address_gate();").await?;
     // Issue 572: the erasure asks for its guard for two seconds, then gives
     // way with `conflict` for Queue to retry. It never waits on the export
     // inside its own transaction, where Queue's row for its job is locked.
     for attempt in 0..240 {
         let gave_way: bool = client
             .query_one(
-                "SELECT EXISTS(SELECT 1 FROM base_privacy_request_stores WHERE tenant_id=1 AND request_id=$1 AND last_error='conflict')",
+                "SELECT EXISTS(SELECT 1 FROM base_privacy_request_stores WHERE tenant_id=1 AND request_id=$1 AND store='core/person.people' AND last_error='conflict')",
                 &[&erasure.id],
             )
             .await?
@@ -1338,7 +1364,7 @@ async fn main() -> Result<()> {
     println!("failure removed; waiting for the retry");
     let erasure = settle(&privacy, &client, &admin, erasure.id, 120).await?;
     summary(&erasure);
-    certificate(&privacy, &mut client, &admin, erasure.id).await?;
+    certificate(&privacy, db, &admin, erasure.id).await?;
 
     println!("== state after erasure");
     invitations::erased(&client).await?;
@@ -1354,7 +1380,7 @@ async fn main() -> Result<()> {
         "direct Artifacts read of old Contacts CSV",
         artifacts
             .for_owner(&admin, one, &bilibi_base::bulk_data::FILES)
-            .read(&mut client, &saved_artifact)
+            .read(db, &saved_artifact)
             .await
             .map(|file| file.bytes.len()),
     );
@@ -1383,7 +1409,12 @@ async fn main() -> Result<()> {
     }
 
     println!("== issue 571: the imports hold nothing of Ada after erasure");
-    for id in [ada_import, child_import] {
+    for id in [
+        ada_import,
+        child_import,
+        address_import,
+        racing_address_import,
+    ] {
         let row = client
             .query_one(
                 "SELECT r.state, r.erased_for::text, r.cleaned_at IS NOT NULL, r.source_artifact IS NULL, \
@@ -1426,6 +1457,22 @@ async fn main() -> Result<()> {
         {
             return Err(format!("import {id} still holds data after the erasure").into());
         }
+    }
+    let racing_address_erased: bool = client.query_one(
+        "SELECT EXISTS(SELECT 1 FROM base_bulk_data_rows r \
+         JOIN addresses a ON a.tenant_id=r.tenant_id AND a.id::text=r.record_id \
+         JOIN address_person_subjects s ON s.tenant_id=a.tenant_id AND s.address_id=a.id \
+         WHERE r.tenant_id=1 AND r.run_id=$1 AND r.pass='run' AND r.outcome='create' \
+         AND s.person_id=$2 AND a.line1 IS NULL \
+         AND NOT EXISTS(SELECT 1 FROM base_audit_mutations m WHERE m.tenant_id=a.tenant_id \
+           AND m.auditable_type='address' AND m.auditable_id=a.id::text \
+           AND (m.old_values->>'line1'='Concurrent private street' OR m.new_values->>'line1'='Concurrent private street')))",
+        &[&racing_address_import, &ada.get()],
+    ).await?.get(0);
+    if !racing_address_erased {
+        return Err(
+            "the concurrent import's private address or audit values escaped erasure".into(),
+        );
     }
     let failed_rows = bulk.failed_rows(db, &admin, ada_import, Pass::Run).await;
     let refused = failed_rows.is_err();
@@ -1661,7 +1708,7 @@ async fn main() -> Result<()> {
     .await?;
     let held = settle(&privacy, &client, &admin, held.id, 60).await?;
     summary(&held);
-    certificate(&privacy, &mut client, &admin, held.id).await?;
+    certificate(&privacy, db, &admin, held.id).await?;
     rows(&client, "held identity", "SELECT i.email||' deleted='||(i.deleted_at IS NOT NULL) FROM user_identities i JOIN users u ON u.identity_id=i.id WHERE u.tenant_id=1 AND u.id=7").await?;
     rows(
         &client,
@@ -1795,7 +1842,7 @@ async fn main() -> Result<()> {
     };
     let scan = media
         .upload_attachment(
-            &mut client,
+            db,
             &admin,
             lea_subject,
             Upload {
@@ -2080,7 +2127,17 @@ async fn main() -> Result<()> {
     )
     .await?;
 
-    withheld_and_held(&privacy, &media, &boundary, &mut client, &admin, one, &root).await?;
+    withheld_and_held(
+        &privacy,
+        &media,
+        &boundary,
+        db,
+        &mut client,
+        &admin,
+        one,
+        &root,
+    )
+    .await?;
 
     stop.send(true)?;
     let _ = workers.await;
@@ -2094,6 +2151,7 @@ async fn withheld_and_held(
     privacy: &Privacy,
     media: &Media,
     boundary: &MutationBoundary,
+    db: &mut Db,
     client: &mut Client,
     admin: &Scope,
     one: OrganisationId,
@@ -2121,7 +2179,7 @@ async fn withheld_and_held(
     ] {
         let file = media
             .upload_attachment(
-                client,
+                db,
                 admin,
                 subject,
                 Upload {
@@ -2191,7 +2249,7 @@ async fn withheld_and_held(
     let request = settle(privacy, client, admin, request.id, 60).await?;
     summary(&request);
     let (_, bytes, _) = privacy
-        .request_document(client, admin, request.id, None)
+        .request_document(db, admin, request.id, None)
         .await?;
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
     let bundle: Value = serde_json::from_reader(zip.by_name("export.json")?)?;
@@ -2247,7 +2305,7 @@ async fn withheld_and_held(
         drafts.push(
             media
                 .upload_attachment(
-                    client,
+                    db,
                     admin,
                     subject,
                     Upload {
@@ -2277,17 +2335,13 @@ async fn withheld_and_held(
             "Draft under review",
         )
         .await?;
-    let discarded = media
-        .discard_draft(client, admin, &drafts[0].public_id)
-        .await;
+    let discarded = media.discard_draft(db, admin, &drafts[0].public_id).await;
     println!("discard the held draft: {discarded:?}");
     if !matches!(discarded, Err(bilibi_base::media::Error::Held)) {
         return Err("a held draft was discarded".into());
     }
     tokio::time::sleep(Duration::from_secs(2)).await;
-    let cleaned = media
-        .cleanup_drafts(client, 1, Duration::from_secs(1))
-        .await?;
+    let cleaned = media.cleanup_drafts(db, 1, Duration::from_secs(1)).await?;
     let mut left = Vec::new();
     for draft in &drafts {
         let found: i64 = client
@@ -2307,15 +2361,13 @@ async fn withheld_and_held(
     privacy
         .release_hold(client, admin, draft_hold.id, "Review done")
         .await?;
-    let discarded = media
-        .discard_draft(client, admin, &drafts[0].public_id)
-        .await;
+    let discarded = media.discard_draft(db, admin, &drafts[0].public_id).await;
     println!("after release, discard: {discarded:?}");
     discarded?;
 
     let asset = media
         .put_upload(
-            client,
+            db,
             admin,
             "local",
             "walkthrough",
@@ -2337,7 +2389,7 @@ async fn withheld_and_held(
             "Asset under review",
         )
         .await?;
-    let deleted = media.delete_asset(client, admin, asset.id).await;
+    let deleted = media.delete_asset(db, admin, asset.id).await;
     println!("delete the held asset: {deleted:?}");
     if !matches!(deleted, Err(bilibi_base::media::Error::Held)) {
         return Err("a held asset was deleted".into());
@@ -2345,14 +2397,14 @@ async fn withheld_and_held(
     privacy
         .release_hold(client, admin, asset_hold.id, "Review done")
         .await?;
-    let deleted = media.delete_asset(client, admin, asset.id).await;
+    let deleted = media.delete_asset(db, admin, asset.id).await;
     println!("after release, delete: {deleted:?}");
     deleted?;
     Ok(())
 }
 /// Downloads a certificate and prints the readable lines of its PDF text.
-async fn certificate(privacy: &Privacy, client: &mut Client, scope: &Scope, id: i64) -> Result<()> {
-    match privacy.request_document(client, scope, id, None).await {
+async fn certificate(privacy: &Privacy, db: &mut Db, scope: &Scope, id: i64) -> Result<()> {
+    match privacy.request_document(db, scope, id, None).await {
         Ok((content_type, bytes, name)) => {
             println!("certificate {name} {content_type} {} bytes", bytes.len());
             // The A4 renderer embeds fonts; read the text back with pdftotext.

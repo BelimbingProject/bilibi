@@ -113,6 +113,14 @@ pub(crate) fn from_tabular(
 
 /// Parses UTF-8 newline-delimited JSON objects into canonical JSONL bytes.
 pub(crate) fn parse_jsonl(bytes: &[u8], max_rows: usize) -> Result<Parsed, String> {
+    parse_jsonl_prefix(bytes, max_rows, false)
+}
+
+pub(crate) fn sample_jsonl(bytes: &[u8], limit: usize) -> Result<Parsed, String> {
+    parse_jsonl_prefix(bytes, limit, true)
+}
+
+fn parse_jsonl_prefix(bytes: &[u8], max_rows: usize, sample: bool) -> Result<Parsed, String> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| "The file is not UTF-8 text.".to_owned())?
         .strip_prefix('\u{feff}')
@@ -141,10 +149,15 @@ pub(crate) fn parse_jsonl(bytes: &[u8], max_rows: usize) -> Result<Parsed, Strin
                 header.push(key.clone());
             }
         }
-        serde_json::to_writer(&mut canonical, object)
-            .map_err(|_| "Could not encode row as JSON.".to_owned())?;
-        canonical.push(b'\n');
+        if !sample {
+            serde_json::to_writer(&mut canonical, object)
+                .map_err(|_| "Could not encode row as JSON.".to_owned())?;
+            canonical.push(b'\n');
+        }
         rows.push(object.clone());
+        if sample && rows.len() >= max_rows {
+            break;
+        }
     }
     if rows.is_empty() {
         return Err("The file has no JSON rows.".into());

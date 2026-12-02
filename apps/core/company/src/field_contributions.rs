@@ -440,32 +440,15 @@ pub(crate) async fn effective_restrictions(
     client: &impl tokio_postgres::GenericClient,
     scope: &Scope,
 ) -> Result<std::collections::HashSet<String>> {
-    let restrictions = bilibi_authz::fields::restricted(client, scope).await?;
-    resolve_restrictions(restrictions)
+    bilibi_authz::restrictions(client, scope).await
 }
 
 pub(crate) async fn effective_restrictions_read(
     client: &dyn bilibi_tenancy::ReadClient,
     scope: &Scope,
 ) -> Result<std::collections::HashSet<String>> {
-    resolve_restrictions(bilibi_authz::fields::restricted_read(client, scope).await?)
-}
-
-fn resolve_restrictions(
-    restrictions: BTreeMap<String, std::collections::HashSet<String>>,
-) -> Result<std::collections::HashSet<String>> {
-    let mut company = restrictions.get("companies").cloned().unwrap_or_default();
-    for (_, field) in definitions()? {
-        let (table, target, _) =
-            resolved_grid_alias(field.grid_column).map_err(|_| Error::Internal)?;
-        if restrictions
-            .get(table)
-            .is_some_and(|fields| fields.contains(target))
-        {
-            company.insert(field.id.to_owned());
-        }
-    }
-    Ok(company)
+    let restricted = bilibi_authz::fields::restricted_read(client, scope).await?;
+    bilibi_authz::fields::for_table("companies", &restricted)
 }
 
 pub(crate) async fn read(

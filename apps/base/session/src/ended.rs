@@ -15,7 +15,7 @@ use crate::{
 };
 use bilibi_database::{Change, Context, Db, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_module_registry::RegistryError;
-use bilibi_tenancy::{AccountKind, Scope};
+use bilibi_tenancy::Scope;
 use serde_json::json;
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 use tokio_postgres::GenericClient;
@@ -232,31 +232,32 @@ impl Sessions {
         let sessions = self.terminations.clone();
         tx.after_commit(move || {
             for id in ids {
-                let _ = sessions.send(Terminated { id, redirect: None });
+                let _ = sessions.send(Terminated {
+                    id,
+                    tenant_switch: false,
+                });
             }
         });
     }
 
-    /// An operator ends one listed session. The caller already authorized
-    /// `admin.system.session.manage`; the audit row records whose session ended
-    /// and from where, never the token. Announced after the commit, so a rolled
-    /// back termination signs nobody out. A session of another tenant is
-    /// marked ended rather than deleted; the expiry sweep records its notice.
-    pub async fn terminate(
+    /// Ends one active session by stored digest after the caller authorizes
+    /// operator list and manage access. `current` identifies the session to keep
+    /// when the caller has a browser session.
+    pub async fn terminate_maybe_current(
         &self,
         tx: &mut MutationTransaction<'_>,
         id: &str,
-        current: &str,
+        current: Option<&str>,
     ) -> Result<Termination> {
-        if id.is_empty() || current.is_empty() {
+        if id.is_empty() || current.is_some_and(str::is_empty) {
             return Err(Error::Invalid);
         }
-        if id == current {
+        if current == Some(id) {
             return Ok(Termination::CurrentSession);
         }
         let idle = self.policy(tx.sql()).await?.idle_seconds as f64;
         let Some(row) = tx.sql().query_opt(
-            "SELECT tenant_id,user_id,impersonator_id,ip_address,place,user_agent,last_activity::text,expires_at<=now() OR last_activity<=now()-make_interval(secs => $2::double precision) FROM sessions WHERE id=$1 AND ended_reason IS NULL FOR UPDATE",
+            "SELECT tenant_id,user_id,impersonator_id,ip_address,place,user_agent,last_activity::text FROM sessions WHERE id=$1 AND ended_reason IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $2::double precision) FOR UPDATE",
             &[&id, &idle],
         ).await? else {
             return Ok(Termination::NotFound);
@@ -264,11 +265,6 @@ impl Sessions {
         let tenant: i64 = row.get(0);
         let user: i64 = row.get(1);
         let account = row.get::<_, Option<i64>>(2).unwrap_or(user);
-        let reason = if row.get(7) {
-            Ending::Expired
-        } else {
-            Ending::Terminated
-        };
         let old = json!({
             "tenant_id": tenant, "user_id": user,
             "ip_address": row.get::<_, Option<String>>(3),
@@ -277,7 +273,7 @@ impl Sessions {
             "last_activity": row.get::<_, String>(6), "payload": "[redacted]",
         });
         let now = Self::records_now(tx, tenant);
-        let marked = (reason == Ending::Terminated).then_some(reason.as_str());
+        let marked = Ending::Terminated.as_str();
         let ended = id.to_owned();
         tx.mutate(move |sql| {
             Box::pin(async move {
@@ -304,7 +300,7 @@ impl Sessions {
         })
         .await?;
         if now {
-            self.notify(tx, [(account, reason)]).await?;
+            self.notify(tx, [(account, Ending::Terminated)]).await?;
         }
         self.announce_after(tx, vec![id.to_owned()]);
         Ok(Termination::Terminated)
@@ -377,33 +373,30 @@ impl Sessions {
     }
     /// The account holder ends one of their own other sessions. Ownership is
     /// part of the locked read and delete, not trusted from mounted page state.
-    pub(crate) async fn terminate_own(
+    pub async fn terminate_own(
         &self,
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         id: &str,
-        current: &str,
+        current: Option<&str>,
     ) -> Result<Termination> {
-        if id.is_empty() || current.is_empty() {
+        if id.is_empty() || current.is_some_and(str::is_empty) {
             return Err(Error::Invalid);
         }
-        if id == current {
+        if current == Some(id) {
             return Ok(Termination::CurrentSession);
         }
-        if scope.impersonator().is_some()
-            || scope.agent().is_some()
-            || scope.principal().is_some()
-            || scope.actor().kind() != AccountKind::Staff
-            || !Self::records_now(tx, scope.tenant())
-        {
+        crate::agent::own_access(scope)?;
+        if !Self::records_now(tx, scope.tenant()) {
             return Err(Error::Forbidden);
         }
         let tenant = scope.tenant();
         let user = scope.user();
         let id = id.to_owned();
+        let idle = self.policy(tx.sql()).await?.idle_seconds as f64;
         let Some(row) = tx.sql().query_opt(
-            "SELECT ip_address,place,user_agent,signed_in_at::text,last_activity::text FROM sessions WHERE tenant_id=$1 AND user_id=$2 AND id=$3 AND impersonator_id IS NULL AND ended_reason IS NULL FOR UPDATE",
-            &[&tenant, &user, &id],
+            "SELECT ip_address,place,user_agent,signed_in_at::text,last_activity::text FROM sessions WHERE tenant_id=$1 AND user_id=$2 AND id=$3 AND impersonator_id IS NULL AND ended_reason IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $4::double precision) FOR UPDATE",
+            &[&tenant, &user, &id, &idle],
         ).await? else {
             return Ok(Termination::NotFound);
         };
@@ -429,32 +422,27 @@ impl Sessions {
         Ok(Termination::Terminated)
     }
 
-    /// The account holder ends every own session except the one making the
-    /// request. Each ended session is a separate audited change; the account
-    /// gets one notice for all of them.
-    pub(crate) async fn terminate_others(
+    /// Ends every active session for the account, preserving the session
+    /// named by `current` when supplied. Each ended session is audited
+    /// separately, and the account gets one notice for all of them.
+    pub async fn terminate_others(
         &self,
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
-        current: &str,
+        current: Option<&str>,
     ) -> Result<Vec<String>> {
-        if current.is_empty() {
+        if current.is_some_and(str::is_empty) {
             return Err(Error::Invalid);
         }
-        if scope.impersonator().is_some()
-            || scope.agent().is_some()
-            || scope.principal().is_some()
-            || scope.actor().kind() != AccountKind::Staff
-            || !Self::records_now(tx, scope.tenant())
-        {
+        crate::agent::own_access(scope)?;
+        if !Self::records_now(tx, scope.tenant()) {
             return Err(Error::Forbidden);
         }
         let tenant = scope.tenant();
         let user = scope.user();
-        let current = current.to_owned();
         let policy = self.policy(tx.sql()).await?;
         let rows = tx.sql().query(
-            "SELECT id,ip_address,place,user_agent,signed_in_at::text,last_activity::text FROM sessions WHERE tenant_id=$1 AND user_id=$2 AND id<>$3 AND impersonator_id IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $4::double precision) FOR UPDATE",
+            "SELECT id,ip_address,place,user_agent,signed_in_at::text,last_activity::text FROM sessions WHERE tenant_id=$1 AND user_id=$2 AND ($3::text IS NULL OR id<>$3) AND impersonator_id IS NULL AND ended_reason IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $4::double precision) FOR UPDATE",
             &[&tenant, &user, &current, &(policy.idle_seconds as f64)],
         ).await?;
         if rows.is_empty() {

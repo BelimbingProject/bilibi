@@ -5,8 +5,8 @@
 //! every run for the reader.
 use bilibi_agent_api::schema::FieldErrors;
 use bilibi_grid::{
-    Agg, Bucket, Grouping, Measure, Period, Sort, Test, MAX_CHOICES, MAX_FILTERS, MAX_GROUPINGS,
-    MAX_MEASURES, MAX_SORTS, MAX_TEXT,
+    Agg, Bucket, Grouping, Measure, MinCount, Period, Sort, Test, MAX_CHOICES, MAX_FILTERS,
+    MAX_GROUPINGS, MAX_MEASURES, MAX_MIN_COUNT, MAX_SORTS, MAX_TEXT,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -77,6 +77,14 @@ pub struct Definition {
     /// Summary: one of [`CHARTS`], or none.
     #[serde(default)]
     pub chart: Option<String>,
+    /// Summary: keep only detail groups meeting at least this many records (or
+    /// distinct non-null values of `min_count_column` when set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_count: Option<i64>,
+    /// Summary: optional column whose distinct non-null values `min_count`
+    /// counts instead of rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_count_column: Option<String>,
     /// Rows: a totals line summing each number column over every row.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub totals: bool,
@@ -131,7 +139,7 @@ pub fn schema() -> Value {
         "filters":{"type":"array","items":{"type":"object","required":["column","test"],"properties":{
             "column":column,
             "test":{"type":"string","enum":TESTS},
-            "value":{"type":"string","maxLength":256,"description":"For equals a value; for contains the text; for within a period (today, this_week, last_7_days, last_30_days, this_month, this_quarter, this_year). For one_of and range use values and min/max."},
+            "value":{"type":"string","maxLength":256,"description":"For equals a value; for contains the text; for within a period (today, this_week, last_7_days, last_30_days, last_90_days, this_month, this_quarter, this_year). For one_of and range use values and min/max."},
             "values":{"type":"array","items":{"type":"string","maxLength":256}},
             "min":{"type":"string","maxLength":32},
             "max":{"type":"string","maxLength":32},
@@ -143,13 +151,15 @@ pub fn schema() -> Value {
         }}},
         "measures":{"type":"array","items":{"type":"object","required":["column","agg"],"properties":{
             "column":column,
-            "agg":{"type":"string","enum":["count","sum","avg","min","max"]}
+            "agg":{"type":"string","enum":["count","count_distinct","sum","avg","min","max"]}
         }}},
         "sort":{"type":"array","items":{"type":"object","required":["column"],"properties":{
             "column":column,
             "descending":{"type":"boolean"}
         }}},
         "chart":{"type":"string","enum":CHARTS},
+        "min_count":{"type":"integer","description":"Summary reports with at least one grouping: keep only detail groups meeting this minimum count (1 to 1,000,000)."},
+        "min_count_column":{"type":"string","maxLength":160,"description":"Summary reports with min_count: optional column whose distinct non-null values min_count counts instead of rows."},
         "totals":{"type":"boolean","description":"Rows reports: add a line summing each number column over every row."}
     }})
 }
@@ -217,11 +227,16 @@ impl Definition {
                         "a rows report shows 1 to 32 columns",
                     );
                 }
-                if !self.groupings.is_empty() || !self.measures.is_empty() || self.chart.is_some() {
+                if !self.groupings.is_empty()
+                    || !self.measures.is_empty()
+                    || self.chart.is_some()
+                    || self.min_count.is_some()
+                    || self.min_count_column.is_some()
+                {
                     err(
                         &mut errors,
                         "definition",
-                        "a rows report has no groupings, measures or chart",
+                        "a rows report has no groupings, measures, minimum count or chart",
                     );
                 }
                 if self.sort.len() > MAX_SORTS {
@@ -229,11 +244,16 @@ impl Definition {
                 }
             }
             Kind::Matrix => {
-                if !self.columns.is_empty() || !self.sort.is_empty() || self.totals {
+                if !self.columns.is_empty()
+                    || !self.sort.is_empty()
+                    || self.totals
+                    || self.min_count.is_some()
+                    || self.min_count_column.is_some()
+                {
                     err(
                         &mut errors,
                         "definition",
-                        "a matrix report has no columns, sort or totals line",
+                        "a matrix report has no columns, sort, minimum count or totals line",
                     );
                 }
                 if self.groupings.len() != 2 {
@@ -275,6 +295,37 @@ impl Definition {
                         err(&mut errors, "definition.chart", "is not a chart kind");
                     }
                 }
+                if let Some(min) = self.min_count {
+                    if self.groupings.is_empty() {
+                        err(
+                            &mut errors,
+                            "definition.min_count",
+                            "needs at least one grouping",
+                        );
+                    }
+                    if !(1..=MAX_MIN_COUNT).contains(&min) {
+                        err(
+                            &mut errors,
+                            "definition.min_count",
+                            "must be between 1 and 1,000,000",
+                        );
+                    }
+                }
+                if let Some(col) = &self.min_count_column {
+                    if self.min_count.is_none() {
+                        err(
+                            &mut errors,
+                            "definition.min_count_column",
+                            "needs a minimum per group",
+                        );
+                    } else if col.trim().is_empty() {
+                        err(
+                            &mut errors,
+                            "definition.min_count_column",
+                            "choose a field or leave it blank",
+                        );
+                    }
+                }
             }
         }
         if self.filters.len() > MAX_FILTERS {
@@ -299,12 +350,12 @@ impl Definition {
         for (i, measure) in self.measures.iter().enumerate() {
             if !matches!(
                 measure.agg.as_str(),
-                "count" | "sum" | "avg" | "min" | "max"
+                "count" | "count_distinct" | "sum" | "avg" | "min" | "max"
             ) {
                 err(
                     &mut errors,
                     format!("definition.measures[{i}].agg"),
-                    "is not count, sum, avg, min or max",
+                    "is not count, count_distinct, sum, avg, min or max",
                 );
             }
         }
@@ -324,7 +375,15 @@ impl Definition {
             .chain(self.groupings.iter().map(|g| g.column.as_str()))
             .chain(self.measures.iter().map(|m| m.column.as_str()))
             .chain(self.sort.iter().map(|s| s.column.as_str()))
+            .chain(self.min_count_column.as_deref())
             .collect()
+    }
+
+    pub fn min_count(&self) -> Option<MinCount> {
+        self.min_count.map(|at_least| MinCount {
+            at_least,
+            column: self.min_count_column.clone(),
+        })
     }
 
     pub fn groupings(&self) -> Vec<Grouping> {

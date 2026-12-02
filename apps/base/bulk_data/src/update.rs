@@ -20,7 +20,7 @@ use crate::stats::Written;
 use crate::store::instant;
 use crate::{
     mapping::convert, record::Registered, refused, BulkData, Counts, Field, Outcome, WriteError,
-    UPDATE_MAX_RECORDS, VIEW,
+    EXPORT_VIEW, UPDATE_MAX_RECORDS, UPDATE_VIEW,
 };
 use bilibi_agent_api::Error as ContractError;
 use bilibi_database::Db;
@@ -313,7 +313,7 @@ impl BulkData {
     fn updatable(
         &self,
         key: &str,
-    ) -> std::result::Result<(&Registered, &'static crate::BulkUpdate), WriteError> {
+    ) -> std::result::Result<(&Registered, &crate::BulkUpdate), WriteError> {
         let registered = self.registered(key)?;
         let bulk = registered
             .record_type()
@@ -334,7 +334,7 @@ impl BulkData {
         let held = bilibi_authz::effective_capabilities(client, scope).await?;
         Ok(self
             .updatable(key)
-            .is_ok_and(|(_, bulk)| held.contains(VIEW) && held.contains(bulk.capability)))
+            .is_ok_and(|(_, bulk)| held.contains(UPDATE_VIEW) && held.contains(bulk.capability)))
     }
 
     /// The fields this person may set in bulk on a record type: those the
@@ -372,19 +372,20 @@ impl BulkData {
         let Some(definition) = registered.record_type() else {
             return Ok(Offers::default());
         };
-        let pages = held.contains(VIEW);
-        let export = pages
+        let export = held.contains(EXPORT_VIEW)
             && definition
                 .export
                 .as_ref()
                 .is_some_and(|export| held.contains(export.capability));
         let fields = match &definition.bulk_update {
-            Some(bulk) if pages && held.contains(bulk.capability) => registered
-                .bulk_fields
-                .iter()
-                .filter(|field| !restricted.contains(&field.name))
-                .cloned()
-                .collect(),
+            Some(bulk) if held.contains(UPDATE_VIEW) && held.contains(bulk.capability) => {
+                registered
+                    .bulk_fields
+                    .iter()
+                    .filter(|field| !restricted.contains(&field.name))
+                    .cloned()
+                    .collect()
+            }
             _ => Vec::new(),
         };
         Ok(Offers { export, fields })
@@ -402,7 +403,7 @@ impl BulkData {
         chosen: &Chosen<'_>,
     ) -> std::result::Result<Value, WriteError> {
         let (registered, bulk) = self.updatable(record_type)?;
-        bilibi_authz::authorize_key(client, scope, VIEW).await?;
+        bilibi_authz::authorize_key(client, scope, UPDATE_VIEW).await?;
         bilibi_authz::authorize_key(client, scope, bulk.capability).await?;
         crate::work_company(scope, "update records in bulk")?;
         let table = registered
@@ -583,7 +584,7 @@ impl BulkData {
         version: i64,
         lock: bool,
     ) -> std::result::Result<UpdateRun, WriteError> {
-        bilibi_authz::authorize_key(client, scope, VIEW).await?;
+        bilibi_authz::authorize_key(client, scope, UPDATE_VIEW).await?;
         let run = load(client, scope, id, lock).await?;
         let (_, bulk) = self.updatable(&run.record_type)?;
         bilibi_authz::authorize_key(client, scope, bulk.capability).await?;
@@ -627,7 +628,7 @@ impl BulkData {
         scope: &Scope,
         id: i64,
     ) -> Result<UpdateRun> {
-        bilibi_authz::authorize_key(client, scope, VIEW).await?;
+        bilibi_authz::authorize_key(client, scope, UPDATE_VIEW).await?;
         let mut runs = [load(client, scope, id, false).await?];
         count(client, scope.tenant(), &mut runs).await?;
         mark_stopped(client, scope.tenant(), &mut runs).await?;
@@ -643,12 +644,28 @@ impl BulkData {
         scope: &Scope,
         limit: i64,
     ) -> Result<Vec<UpdateRun>> {
-        bilibi_authz::authorize_key(client, scope, VIEW).await?;
+        self.update_history(client, scope, 0, limit)
+            .await
+            .map(|(runs, _)| runs)
+    }
+
+    pub(crate) async fn update_history(
+        &self,
+        client: &impl GenericClient,
+        scope: &Scope,
+        offset: i64,
+        limit: i64,
+    ) -> Result<(Vec<UpdateRun>, i64)> {
+        bilibi_authz::authorize_key(client, scope, UPDATE_VIEW).await?;
         let company = scope.current_company().ok_or(Error::Forbidden)?.get();
+        let total = client.query_one(
+            "SELECT count(*) FROM base_bulk_data_updates WHERE tenant_id=$1 AND started_by=$2 AND company_id=$3",
+            &[&scope.tenant(), &scope.user(), &company],
+        ).await?.get(0);
         let mut runs = client
             .query(
-                &format!("SELECT {COLUMNS} FROM base_bulk_data_updates WHERE tenant_id=$1 AND started_by=$2 AND company_id=$3 ORDER BY id DESC LIMIT $4"),
-                &[&scope.tenant(), &scope.user(), &company, &limit.clamp(1, 100)],
+                &format!("SELECT {COLUMNS} FROM base_bulk_data_updates WHERE tenant_id=$1 AND started_by=$2 AND company_id=$3 ORDER BY id DESC LIMIT $4 OFFSET $5"),
+                &[&scope.tenant(), &scope.user(), &company, &limit.clamp(1, 100), &offset.max(0)],
             )
             .await?
             .iter()
@@ -656,7 +673,7 @@ impl BulkData {
             .collect::<Result<Vec<_>>>()?;
         count(client, scope.tenant(), &mut runs).await?;
         mark_stopped(client, scope.tenant(), &mut runs).await?;
-        Ok(runs)
+        Ok((runs, total))
     }
 
     /// One page of an update's results in record order, and how many there
@@ -817,7 +834,7 @@ impl BulkData {
         bulk: &crate::BulkUpdate,
         run: &UpdateRun,
     ) -> Result<std::result::Result<Vec<(String, Option<i64>)>, Failed>> {
-        for capability in [VIEW, bulk.capability] {
+        for capability in [UPDATE_VIEW, bulk.capability] {
             match bilibi_authz::authorize_key(client, scope, capability).await {
                 Ok(()) => {}
                 Err(Error::Forbidden | Error::Unauthorized) => {

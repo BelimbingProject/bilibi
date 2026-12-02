@@ -9,14 +9,18 @@ use crate::{PreferenceError, Presentation, UserService};
 use askama::Template;
 use bilibi_database::Db;
 use bilibi_database::Error;
+use bilibi_module_registry::contributions::{Access, Embed, EmbedContext, EMBEDS};
 use bilibi_security::Scope;
 use bilibi_ui::{
-    page::{Change, LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Subscription},
+    page::{
+        Change, LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec, Subscription,
+    },
     Choice, Field, FlashGroup, FlashMap, Header, Html, InputKind,
 };
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 const SAVED: &str = "Settings saved.";
+const APPEARANCE_SLOT: &str = "settings.appearance";
 const THEME_CHOICES: [(&str, &str, &str); 3] = [
     ("light", "Light", "Light background and dark text."),
     ("dark", "Dark", "Dark background and light text."),
@@ -32,6 +36,72 @@ const MODE_CHOICES: [(&str, &str); 3] = [
     ("utc", "UTC (no conversion)"),
 ];
 
+/// An optional panel another module contributes to `/settings/appearance`
+/// (`slot: "settings.appearance"`), discovered so `core/user` imports none of
+/// them.
+#[derive(Clone)]
+pub struct AppearancePanel {
+    anchor: String,
+    embed: &'static str,
+    access: Access,
+}
+
+pub fn panels() -> bilibi_module_registry::Result<Vec<AppearancePanel>> {
+    let mut found = Vec::new();
+    for entry in inventory::iter::<bilibi_module_registry::Contribution>
+        .into_iter()
+        .filter(|entry| entry.consumer == EMBEDS)
+    {
+        let embed = entry.get::<Embed>()?;
+        if embed.slot == APPEARANCE_SLOT
+            && matches!(
+                embed.context,
+                EmbedContext::Record {
+                    kind: APPEARANCE_SLOT
+                }
+            )
+        {
+            found.push(AppearancePanel {
+                anchor: format!("appearance-panel-{}", entry.id.replace(['.', '/'], "-")),
+                embed: entry.id,
+                access: embed.access,
+            });
+        }
+    }
+    found.sort_by(|a, b| a.embed.cmp(b.embed));
+    Ok(found)
+}
+
+async fn allowed_panels(
+    client: &impl tokio_postgres::GenericClient,
+    scope: &Scope,
+    panels: &[AppearancePanel],
+) -> Result<Vec<PanelSpec>, Error> {
+    let mut active = Vec::new();
+    for panel in panels {
+        let allowed = match panel.access {
+            Access::SignedIn => true,
+            Access::Capability(key) => {
+                match bilibi_authz::authorize_key(client, scope, key).await {
+                    Ok(()) => true,
+                    Err(Error::Forbidden) => false,
+                    Err(error) => return Err(error),
+                }
+            }
+            _ => false,
+        };
+        if allowed {
+            active.push(PanelSpec {
+                id: panel.anchor.clone(),
+                embed: panel.embed.into(),
+                path: HashMap::from([("panel".into(), panel.anchor.clone())]),
+                query: HashMap::new(),
+            });
+        }
+    }
+    Ok(active)
+}
+
 struct ThemeChoice {
     value: &'static str,
     label: &'static str,
@@ -41,32 +111,42 @@ struct ThemeChoice {
 
 #[derive(Template)]
 #[template(path = "appearance.html")]
-struct AppearanceView {
+struct AppearanceView<'a> {
     flash: Html,
     header: Html,
     current: bilibi_ui::SettingsTab,
     heading: &'static str,
     subheading: &'static str,
+    parts: &'static [Html],
     themes: Vec<ThemeChoice>,
     locale: Html,
     timezone: Html,
+    panel_ids: Vec<&'a str>,
 }
 
-/// What the page shows: the stored values and the installation default the
-/// locale prompt names.
+/// What the page shows: the stored values, the installation default the
+/// locale prompt names, and any authorized contributed appearance panels.
 pub struct Stored {
     presentation: Presentation,
     installation_locale: &'static str,
+    panels: Vec<PanelSpec>,
 }
 
 impl Stored {
-    pub async fn load(db: &Db, users: &UserService, scope: &Scope) -> Result<Self, Error> {
+    pub async fn load(
+        db: &Db,
+        users: &UserService,
+        scope: &Scope,
+        discovered: &[AppearancePanel],
+    ) -> Result<Self, Error> {
         let client = db.get().await?;
         let presentation = crate::presentation(users, &**client, scope).await?;
         let installation = users.locales.resolve_global(&**client, scope, None).await?;
+        let panels = allowed_panels(&**client, scope, discovered).await?;
         Ok(Self {
             presentation,
             installation_locale: installation.locale,
+            panels,
         })
     }
 }
@@ -93,6 +173,7 @@ pub fn render(stored: &Stored, flash: FlashMap<'_>) -> Result<String, Error> {
         current: bilibi_ui::SettingsTab::Appearance,
         heading: "Theme",
         subheading: "Choose your theme, language, region and time display.",
+        parts: &[],
         themes: THEME_CHOICES
             .map(|(value, label, detail)| ThemeChoice {
                 value,
@@ -132,6 +213,11 @@ pub fn render(stored: &Stored, flash: FlashMap<'_>) -> Result<String, Error> {
                 .hint("Choose which time zone to use for dates and times.")
                 .wrapper_class("mb-0"),
         ))?,
+        panel_ids: stored
+            .panels
+            .iter()
+            .map(|panel| panel.id.as_str())
+            .collect(),
     };
     view.render().map_err(|_| Error::Internal)
 }
@@ -155,6 +241,7 @@ enum Event {
 
 pub struct AppearancePage {
     pub users: Arc<UserService>,
+    discovered: Vec<AppearancePanel>,
     pub stored: Stored,
     notice: Notice,
     recipient: Change,
@@ -168,9 +255,15 @@ struct Notice {
 }
 
 impl AppearancePage {
-    pub fn new(users: Arc<UserService>, stored: Stored, scope: &Scope) -> Self {
+    pub fn new(
+        users: Arc<UserService>,
+        discovered: Vec<AppearancePanel>,
+        stored: Stored,
+        scope: &Scope,
+    ) -> Self {
         Self {
             users,
+            discovered,
             stored,
             notice: Notice::default(),
             recipient: Change {
@@ -216,7 +309,8 @@ impl AppearancePage {
                 Err(error) => refused.push((field, error)),
             }
         }
-        self.stored = Stored::load(request.db, &self.users, request.scope).await?;
+        self.stored =
+            Stored::load(request.db, &self.users, request.scope, &self.discovered).await?;
         self.notice = Notice::default();
         if saved.is_empty() && refused.is_empty() {
             return Ok(());
@@ -274,6 +368,10 @@ impl Drop for AppearancePage {
 }
 
 impl LiveState<Scope, Error> for AppearancePage {
+    fn panels(&self) -> Vec<PanelSpec> {
+        self.stored.panels.clone()
+    }
+
     fn subscriptions(&mut self) -> Vec<Subscription> {
         let mut source = self.users.settings.subscribe();
         let (sender, receiver) = tokio::sync::broadcast::channel(16);
@@ -287,7 +385,8 @@ impl LiveState<Scope, Error> for AppearancePage {
                 match source.recv().await {
                     Ok(change)
                         if (change.key == crate::THEME_KEY
-                            || change.key == bilibi_datetime::MODE_KEY)
+                            || change.key == bilibi_datetime::MODE_KEY
+                            || change.key == bilibi_locale::LOCALE_KEY)
                             && change.scope.kind == bilibi_settings::ScopeKind::User
                             && change.scope.tenant == recipient.tenant
                             && Some(change.scope.id) == recipient.user => {}
@@ -307,7 +406,9 @@ impl LiveState<Scope, Error> for AppearancePage {
         Box::pin(async move {
             match request.input {
                 LiveInput::Refresh => {
-                    self.stored = Stored::load(request.db, &self.users, request.scope).await?;
+                    self.stored =
+                        Stored::load(request.db, &self.users, request.scope, &self.discovered)
+                            .await?;
                 }
                 LiveInput::Params(_) => return Err(Error::Invalid),
                 LiveInput::Event(value) => {

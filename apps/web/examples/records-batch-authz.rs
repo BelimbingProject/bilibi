@@ -932,6 +932,7 @@ async fn main() -> Result<(), Failure> {
                 filters: Vec::new(),
                 groupings: Vec::new(),
                 measures: Vec::new(),
+                min_count: None,
                 timezone: "UTC".into(),
                 max_groups: 1,
             },

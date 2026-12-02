@@ -118,12 +118,20 @@ pub struct TenantChoice {
 }
 
 /// The tenant switcher is shown only when an ordinary session has more than
-/// one live membership. Impersonated sessions receive an empty list.
-pub fn tenant_bar(current: &str, tenants: &[TenantChoice], csrf: &str) -> askama::Result<Html> {
+/// one live membership. Impersonated sessions receive an empty list. The host
+/// supplies `csrf` for the form and `path` as the active page address to carry
+/// across the switch.
+pub fn tenant_bar(
+    current: &str,
+    tenants: &[TenantChoice],
+    csrf: &str,
+    path: &str,
+) -> askama::Result<Html> {
     Html::render(&TenantBar {
         current,
         tenants,
         csrf,
+        path,
     })
 }
 
@@ -133,18 +141,7 @@ struct TenantBar<'a> {
     current: &'a str,
     tenants: &'a [TenantChoice],
     csrf: &'a str,
-}
-
-/// A stale tab lands here after another tab moved the browser session. The
-/// old record address is deliberately discarded across the tenant boundary.
-pub fn tenant_changed(tenant: &str) -> askama::Result<Html> {
-    Html::render(&TenantChanged { tenant })
-}
-
-#[derive(Template)]
-#[template(path = "tenant_changed.html")]
-struct TenantChanged<'a> {
-    tenant: &'a str,
+    path: &'a str,
 }
 
 /// Past this many companies the switcher adds a type-to-find box.
@@ -152,8 +149,9 @@ const COMPANY_FILTER_FROM: usize = 8;
 
 /// The top bar's company switcher (`templates/company_bar.html`): the
 /// company the session works in (`current`, `None` for no desk) and the
-/// person's desks. With one desk, none, or a
-/// tenant-wide page (`tenant_wide`), it is a plain label. An archived company
+/// person's desks. With one desk or on a tenant-wide page (`tenant_wide`) when
+/// a desk is active, it is a plain label; when `current` is `None` and no
+/// switcher is shown, nothing is rendered. An archived company
 /// (`current_archived`, `CompanyChoice::archived`) carries an "Archived"
 /// badge: its records read, and nothing in it can be changed. The host
 /// supplies `csrf` for the form and `path` as the address to return to after
@@ -227,7 +225,7 @@ struct RenderedCompanyChoice<'a> {
 /// Display-only scope. The host must obtain operator standing from an explicit
 /// proof; a tenant ID or administrator role never implies it.
 pub struct ShellContext<'a> {
-    /// Whose name the top bar carries: the installation's own, or Bilibi's.
+    /// Whose name the sidebar header carries: the installation's own, or Bilibi's.
     pub brand: &'a crate::Brand,
     pub user: &'a str,
     pub email: &'a str,
@@ -235,7 +233,7 @@ pub struct ShellContext<'a> {
     pub tenant_id: i64,
     pub user_id: i64,
     /// The company the session works in (`Scope::current_company`): the chosen,
-    /// remembered or first live desk; `None` reads "No desk".
+    /// remembered or first live desk; `None` when no desk is selected.
     pub current_company: Option<String>,
     /// Its id, stamped on the shell root as `data-company-id` so the live
     /// socket binds to the company this page was rendered under

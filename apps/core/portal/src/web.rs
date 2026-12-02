@@ -15,6 +15,10 @@ use crate::{
     facade::{Invitation, PortalService, Site, Status},
     operations::{ACCOUNT_RESTORE, ACCOUNT_REVOKE, APPROVE, INVITE, OPTIONS_SET, REJECT, REVOKE},
     registration::RegistrationStatus,
+    roles_ui::{
+        account_builtins, builtins, contract_error, load_modal as load_roles_modal, optional_id,
+        request_builtins, role_badges, role_event_spec, status_badge_kind, summary,
+    },
     MANAGE, PAGES,
 };
 use askama::Template;
@@ -33,9 +37,9 @@ use bilibi_ui::page::{
 };
 use bilibi_ui::{
     flex_table::{Cell, Instant, InstantView},
-    params, Badge, BadgeKind, BuiltinColumn, Button, Choice, CreateButton, ErrorSummary, Fact,
-    Facts, Field, FlashMap, FlexRow, FlexTable, Html, IconButton, InputKind, ListColumns, ListSpec,
-    ListState, PageCounts, Pagination, StatusKind, TableEmpty, NO_FLASH,
+    params, Badge, BadgeKind, Button, Choice, CreateButton, ErrorSummary, Fact, Facts, Field,
+    FlashMap, FlexRow, FlexTable, Html, IconButton, InputKind, ListColumns, ListSpec, ListState,
+    PageCounts, Pagination, StatusKind, TableEmpty, NO_FLASH,
 };
 use serde_json::{json, Value};
 use std::{
@@ -100,43 +104,11 @@ bilibi_ui::record_fields! { "core/portal", pub(crate) mod fields {
     PERSON: bilibi_ui::RecordField::new("person_id", "Person", bilibi_ui::RecordFieldType::Integer).excluded("Chosen in the invite dialog; the list names the invitation"),
     AFFILIATION: bilibi_ui::RecordField::new("affiliation_id", "Signs in under", bilibi_ui::RecordFieldType::Integer).excluded("Shown as the company column"),
     ACCESS: bilibi_ui::RecordField::new("access", "Portal access", bilibi_ui::RecordFieldType::String),
+    ROLES: bilibi_ui::RecordField::new("roles", "Portal roles", bilibi_ui::RecordFieldType::String),
     REGISTRATION: bilibi_ui::RecordField::new("registration", "Customers may request an account", bilibi_ui::RecordFieldType::Boolean).excluded("A fact of the portal site, not of an invitation"),
     COMPANY_NAME: bilibi_ui::RecordField::new("company_name", "Company (as typed)", bilibi_ui::RecordFieldType::String),
     REQUESTED: bilibi_ui::RecordField::new("requested", "Request", bilibi_ui::RecordFieldType::String),
 } }
-
-fn request_builtins() -> Vec<BuiltinColumn> {
-    let column = |field: bilibi_ui::RecordField| field.builtin().expect("request column");
-    vec![
-        column(fields::NAME),
-        column(fields::EMAIL),
-        column(fields::COMPANY_NAME),
-        column(fields::REQUESTED),
-    ]
-}
-
-fn account_builtins() -> Vec<BuiltinColumn> {
-    let column = |field: bilibi_ui::RecordField| field.builtin().expect("account column");
-    vec![
-        column(fields::NAME),
-        column(fields::EMAIL),
-        column(fields::COMPANY),
-        column(fields::ACCESS),
-    ]
-}
-
-fn builtins() -> Vec<BuiltinColumn> {
-    let column = |field: bilibi_ui::RecordField| field.builtin().expect("invitation column");
-    let mut expires = column(fields::EXPIRES);
-    expires.kind = bilibi_ui::ColumnType::Datetime;
-    vec![
-        column(fields::NAME),
-        column(fields::EMAIL),
-        column(fields::COMPANY),
-        column(fields::STATUS),
-        expires,
-    ]
-}
 
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
@@ -198,6 +170,7 @@ struct View<'a> {
     site_facts: Html,
     table: Html,
     accounts: Html,
+    roles_modal: Html,
     reset_dialog: Html,
     requests: Html,
     invite: Option<InviteForm>,
@@ -226,30 +199,11 @@ struct PortalPage {
     revoke: Option<i64>,
     /// The customer account a revoke of access waits to confirm.
     revoke_access: Option<i64>,
+    /// The customer account whose portal roles modal is open.
+    roles_account: Option<i64>,
     flash: Option<(StatusKind, String)>,
 }
 
-fn summary(
-    id: &str,
-    errors: &BTreeMap<String, Vec<String>>,
-    labels: &[(&str, &str, &str)],
-) -> ErrorSummary {
-    let mut summary = ErrorSummary::new(id);
-    for (key, target, label) in labels {
-        for error in errors.get(*key).into_iter().flatten() {
-            summary.push(*target, bilibi_ui::error_sentence(label, error));
-        }
-    }
-    summary
-}
-fn status_badge(status: Status) -> BadgeKind {
-    match status {
-        Status::Pending => BadgeKind::Warning,
-        Status::Accepted => BadgeKind::Success,
-        Status::Revoked | Status::Expired => BadgeKind::Neutral,
-        Status::Undelivered | Status::Bounced => BadgeKind::Danger,
-    }
-}
 /// An approval's name and address are the request's own: shown, not edited.
 fn approval(field: Field, draft: &InviteDraft) -> Field {
     if draft.registration.is_some() {
@@ -258,17 +212,6 @@ fn approval(field: Field, draft: &InviteDraft) -> Field {
             .hint("From the request; the invitation goes to this confirmed address.")
     } else {
         field
-    }
-}
-fn optional_id<T>(value: Option<&String>, make: impl Fn(i64) -> Option<T>) -> Result<Option<T>> {
-    match value.map(String::as_str).filter(|v| !v.is_empty()) {
-        None => Ok(None),
-        Some(text) => text
-            .parse::<i64>()
-            .ok()
-            .and_then(make)
-            .map(Some)
-            .ok_or(Error::Invalid),
     }
 }
 
@@ -302,6 +245,7 @@ impl PortalPage {
             invite: None,
             revoke: None,
             revoke_access: None,
+            roles_account: None,
             flash: None,
         })
     }
@@ -388,7 +332,7 @@ impl PortalPage {
                 .slot(
                     "status",
                     render(Badge {
-                        kind: status_badge(row.status),
+                        kind: status_badge_kind(row.status),
                         dot: true,
                         class: "",
                         body: Html::text(row.status.label()),
@@ -507,12 +451,22 @@ impl PortalPage {
             }
         };
         let display = self.display(db, scope).await?;
+        let cross_tenant = self
+            .linked_recovery
+            .is_some_and(|(tenant, _)| tenant != scope.tenant());
+        let account_roles = if cross_tenant || rows.is_empty() {
+            BTreeMap::new()
+        } else {
+            let client = db.get().await?;
+            let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
+            self.pages
+                .access
+                .account_roles(&**client, scope, &ids)
+                .await?
+        };
         let companies = {
             let client = db.get().await?;
             let mut names = HashMap::new();
-            let cross_tenant = self
-                .linked_recovery
-                .is_some_and(|(tenant, _)| tenant != scope.tenant());
             for id in rows
                 .iter()
                 .filter_map(|row| (!cross_tenant).then_some(row.organisation).flatten())
@@ -528,6 +482,7 @@ impl PortalPage {
         self.account_columns.load(&rows, |row| row.id.to_string());
         let mut flex_rows = Vec::with_capacity(rows.len());
         for row in &rows {
+            let assigned = account_roles.get(&row.id).map(Vec::as_slice).unwrap_or(&[]);
             let mut flex = FlexRow::new(row.id.to_string())
                 .slot("name", Html::text(&row.name))
                 .slot("email", Html::text(&row.email))
@@ -539,6 +494,7 @@ impl PortalPage {
                             .map_or("—", String::as_str),
                     ),
                 )
+                .slot("roles", role_badges(assigned)?)
                 .slot(
                     "access",
                     render(Badge {
@@ -555,8 +511,18 @@ impl PortalPage {
             flex.dom_id = Some(format!("customer-account-{}", row.id));
             if can_manage {
                 let id = row.id.to_string();
+                if !cross_tenant {
+                    let roles_button_id = format!("customer-account-roles-{}", row.id);
+                    flex.actions.push(&render(IconButton {
+                        id: &roles_button_id,
+                        event: "open_roles",
+                        name: "id",
+                        value: &id,
+                        ..IconButton::new("key", "Manage portal roles")
+                    })?);
+                }
                 let button_id = format!("customer-account-access-{}", row.id);
-                flex.actions = render(IconButton {
+                flex.actions.push(&render(IconButton {
                     id: &button_id,
                     event: if row.active {
                         "revoke_access"
@@ -570,7 +536,7 @@ impl PortalPage {
                     } else {
                         IconButton::new("arrow-uturn-left", "Restore portal access")
                     }
-                })?;
+                })?);
             }
             if let Some(at) = reset_requests.get(&row.id) {
                 let at = jiff::Timestamp::try_from(*at).map_err(|_| Error::Internal)?;
@@ -988,6 +954,15 @@ impl PortalPage {
             }
             None => Html::EMPTY,
         };
+        let roles_modal = load_roles_modal(
+            &self.pages.access,
+            db,
+            scope,
+            flash,
+            &mut self.roles_account,
+            can_manage,
+        )
+        .await?;
         let html = render(View {
             flash,
             actions,
@@ -997,6 +972,7 @@ impl PortalPage {
                 .await?,
             table,
             accounts,
+            roles_modal,
             reset_dialog,
             requests,
             invite,
@@ -1593,6 +1569,30 @@ impl PortalPage {
                     Err(error) => return Err(error),
                 }
             }
+            "open_roles" => {
+                if !self.can_manage(db, scope).await? {
+                    self.flash(StatusKind::Error, DENIED);
+                    return Ok(());
+                }
+                self.roles_account = Some(params::positive_id(get("id")).ok_or(Error::Invalid)?);
+            }
+            "close_roles" => self.roles_account = None,
+            action @ ("grant_portal_role" | "revoke_portal_role") => {
+                let Some(id) = self.roles_account else {
+                    return Ok(());
+                };
+                let role = get("role").unwrap_or("").trim().to_owned();
+                if role.is_empty() {
+                    return Err(Error::Invalid);
+                }
+                let (event, contract, done) = role_event_spec(action, &role);
+                match self.submit(db, scope, credential, event, contract, json!({"id": id, "role": role})).await {
+                    Ok(Some(Ok(()))) => self.flash(StatusKind::Success, done),
+                    Ok(Some(Err(_))) | Err(Error::NotFound) => self.flash(StatusKind::Error, "Nothing changed. The account or role may have changed already; reload to see it."),
+                    Ok(None) => {}
+                    Err(error) => return Err(error),
+                }
+            }
             _ => return Err(Error::Invalid),
         }
         Ok(())
@@ -1683,15 +1683,5 @@ impl LiveState<Scope, Error> for PortalPage {
                 ..LiveBody::default()
             })
         })
-    }
-}
-
-fn contract_error(error: ContractError) -> Error {
-    match error {
-        ContractError::Backend(error) => error,
-        ContractError::Forbidden => Error::Forbidden,
-        ContractError::NotFound => Error::NotFound,
-        ContractError::InvalidInput(_) => Error::Invalid,
-        _ => Error::Internal,
     }
 }

@@ -1,16 +1,16 @@
 //! Short-lived browser 2FA confirmations for an AI connection:
-//! - Turning on "Save without asking me" requested by the AI
+//! - Raising a connection permission requested by the AI
 //! - Any Base Step-up check the AI hits during work
 //!
 //! No credential enters the URL (`/ai/confirm/{32-char hex}`). Opening or
 //! confirming requires the signed-in human owner in the browser while the
 //! originating connection's browser-session switch stays live.
 use crate::{
-    change, self_service, working, AgentAccess, Connection, OAuthError, STEP_UP_SAVE_WITHOUT_ASKING,
+    change, self_service, working, AgentAccess, Connection, OAuthError, STEP_UP_PERMISSION,
 };
 use bilibi_agent_api::plans::PlannedOperation;
 use bilibi_database::{Db, Error};
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{AgentPermission, Scope};
 use serde_json::{json, Value};
 use std::time::{Duration, SystemTime};
 use tokio::sync::broadcast::error::RecvError;
@@ -36,7 +36,7 @@ pub struct Confirmation {
     pub step_up_tenant: i64,
     pub step_up_user: i64,
     pub step_up_tenant_name: Option<String>,
-    pub save_without_asking_until: Option<SystemTime>,
+    pub requested_permission: Option<AgentPermission>,
     pub status: String,
     pub expires_at: SystemTime,
 }
@@ -126,45 +126,52 @@ impl AgentAccess {
         }
     }
 
-    /// Records a pending "Save without asking me" confirmation inside an open
-    /// write transaction (`core.agent.save_without_asking.enable`), cancelling
-    /// any superseded pending request for the same connection.
-    pub(crate) async fn create_save_without_asking_confirmation_in(
+    /// Records a pending permission raise inside an open write transaction,
+    /// cancelling any superseded request for the same connection.
+    pub(crate) async fn create_permission_confirmation_in(
         &self,
         sql: &Transaction<'_>,
         scope: &Scope,
+        cap_scope: &Scope,
         connection: &Connection,
-        until: Option<SystemTime>,
+        requested: AgentPermission,
     ) -> std::result::Result<(CreatedConfirmation, Vec<String>), OAuthError> {
-        let agent = scope.agent().ok_or(OAuthError::AccessDenied)?;
-        let session = agent
-            .browser_session_fingerprint()
+        let enabled_session = connection
+            .enabled_session
+            .as_deref()
             .ok_or(OAuthError::AccessDenied)?;
-        if let Some(ts) = until {
-            let future: bool = sql
-                .query_one("SELECT $1::timestamptz > now()", &[&ts])
-                .await?
-                .get(0);
-            if !future {
-                return Err(OAuthError::InvalidRequest);
-            }
+        let session = crate::secrets::digest(enabled_session);
+        if scope
+            .agent()
+            .is_some_and(|agent| agent.browser_session_fingerprint() != Some(session.as_slice()))
+        {
+            return Err(OAuthError::AccessDenied);
         }
-        let cancelled =
-            cancel_pending_kind_in(sql, connection.id, "save_without_asking", None).await?;
+        if requested <= connection.permission || requested == AgentPermission::Review {
+            return Err(OAuthError::InvalidRequest);
+        }
+        let cap = crate::role_caps::effective_cap(sql, &self.settings, cap_scope).await?;
+        if requested > cap {
+            return Err(OAuthError::PermissionCapped(cap));
+        }
+        let cancelled = cancel_pending_kind_in(sql, connection.id, "permission", None).await?;
         let id = uuid::Uuid::new_v4().simple().to_string();
+        let (working_tenant, working_user) = connection
+            .acting
+            .unwrap_or((connection.tenant, connection.user));
         let row = sql
             .query_one(
-                "INSERT INTO core_agent_confirmations(id,tenant_id,user_id,step_up_tenant_id,step_up_user_id,connection_id,connection_tenant_id,connection_user_id,browser_session_hash,kind,operation,reason,save_without_asking_until,expires_at) VALUES($1,$2,$3,$2,$3,$4,$5,$6,$7,'save_without_asking',$8,'code_required',$9,CASE WHEN $9::timestamptz IS NOT NULL THEN LEAST(now()+make_interval(secs => $10::double precision),$9::timestamptz) ELSE now()+make_interval(secs => $10::double precision) END) RETURNING expires_at",
+                "INSERT INTO core_agent_confirmations(id,tenant_id,user_id,step_up_tenant_id,step_up_user_id,connection_id,connection_tenant_id,connection_user_id,browser_session_hash,kind,operation,reason,requested_permission,expires_at) VALUES($1,$2,$3,$4,$5,$6,$2,$3,$7,'permission',$8,'code_required',$9,now()+make_interval(secs => $10::double precision)) RETURNING expires_at",
                 &[
                     &id,
-                    &scope.tenant(),
-                    &scope.user(),
-                    &connection.id,
                     &connection.tenant,
                     &connection.user,
+                    &working_tenant,
+                    &working_user,
+                    &connection.id,
                     &session,
-                    &STEP_UP_SAVE_WITHOUT_ASKING,
-                    &until,
+                    &STEP_UP_PERMISSION,
+                    &requested.code(),
                     &CONFIRM_LIFETIME_SECONDS,
                 ],
             )
@@ -197,7 +204,7 @@ impl AgentAccess {
             || operation.len() > 255
             || reason.is_empty()
             || reason.len() > 100
-            || operation == STEP_UP_SAVE_WITHOUT_ASKING
+            || operation == STEP_UP_PERMISSION
         {
             return Err(OAuthError::InvalidRequest);
         }
@@ -231,7 +238,7 @@ impl AgentAccess {
             {
                 match self.entry(&**client, scope, &connection, target).await {
                     Ok(Some(entering)) => (entering.tenant(), entering.user()),
-                    Ok(None) => (scope.tenant(), scope.user()),
+                    Ok(None) => (connection.tenant, connection.user),
                     Err(_) => return Err(OAuthError::AccessDenied),
                 }
             } else {
@@ -287,7 +294,7 @@ impl AgentAccess {
             let client = db.get().await?;
             let row = client
                 .query_opt(
-                    "SELECT c.kind,c.operation,c.status,(c.expires_at<=now() OR (c.save_without_asking_until IS NOT NULL AND c.save_without_asking_until<=now())) AS expired,c.browser_session_hash=$5 AS same_session,c.save_without_asking_until,c.expires_at,(conn.save_without_asking AND (conn.save_without_asking_until IS NULL OR conn.save_without_asking_until>now())) AS active_auto_save,conn.save_without_asking_until AS live_until,conn.revoked_at IS NULL AS live,conn.enabled_session_id,c.connection_tenant_id,c.connection_user_id FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id WHERE c.id=$1 AND c.tenant_id=$2 AND c.user_id=$3 AND c.connection_id=$4",
+                    "SELECT c.kind,c.operation,c.status,c.expires_at<=now() AS expired,c.browser_session_hash=$5 AS same_session,c.requested_permission,c.expires_at,conn.permission_level,conn.revoked_at IS NULL AS live,conn.enabled_session_id,c.connection_tenant_id,c.connection_user_id,conn.acting_tenant_id,conn.acting_user_id,conn.acting_company_id FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id WHERE c.id=$1 AND ((c.tenant_id=$2 AND c.user_id=$3) OR (c.kind='permission' AND c.tenant_id=c.connection_tenant_id AND c.user_id=c.connection_user_id)) AND c.connection_id=$4",
                     &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session],
                 )
                 .await?
@@ -299,15 +306,25 @@ impl AgentAccess {
             let operation: String = row.get(1);
             let mut status: String = row.get(2);
             let expired: bool = row.get(3);
-            let live: bool = row.get(9);
-            let enabled_session: Option<String> = row.get(10);
-            let conn_tenant: i64 = row.get(11);
-            let conn_user: i64 = row.get(12);
+            let live: bool = row.get(8);
+            let enabled_session: Option<String> = row.get(9);
+            let conn_tenant: i64 = row.get(10);
+            let conn_user: i64 = row.get(11);
+            let working_target = working::WorkingTarget {
+                connection_id: agent.connection(),
+                tenant: conn_tenant,
+                user: conn_user,
+                enabled_session: enabled_session.as_deref(),
+                acting: row
+                    .get::<_, Option<i64>>(12)
+                    .zip(row.get::<_, Option<i64>>(13)),
+                acting_company: row.get(14),
+            };
             if status == "pending" {
                 if expired {
                     let _ = client
                         .execute(
-                            "UPDATE core_agent_confirmations SET status='expired',ended_at=now() WHERE id=$1 AND status='pending' AND (expires_at<=now() OR (save_without_asking_until IS NOT NULL AND save_without_asking_until<=now()))",
+                            "UPDATE core_agent_confirmations SET status='expired',ended_at=now() WHERE id=$1 AND status='pending' AND expires_at<=now()",
                             &[&id],
                         )
                         .await;
@@ -332,6 +349,35 @@ impl AgentAccess {
                             )
                             .await;
                         status = "cancelled".to_owned();
+                    } else if kind == "permission" {
+                        let requested = row
+                            .get::<_, Option<String>>(5)
+                            .as_deref()
+                            .map(crate::permission_from_code)
+                            .transpose()?;
+                        let cap_ok = match self.working_scope_for(&**client, &working_target).await
+                        {
+                            Ok(cap_scope) => {
+                                let cap = crate::role_caps::effective_cap(
+                                    &**client,
+                                    &self.settings,
+                                    &cap_scope,
+                                )
+                                .await?;
+                                requested.is_some_and(|req| req <= cap)
+                            }
+                            Err(OAuthError::TenantUnavailable | OAuthError::InvalidGrant) => false,
+                            Err(error) => return Err(error),
+                        };
+                        if !cap_ok {
+                            let _ = client
+                                .execute(
+                                    "UPDATE core_agent_confirmations SET status='cancelled',ended_at=now() WHERE id=$1 AND status='pending'",
+                                    &[&id],
+                                )
+                                .await;
+                            status = "cancelled".to_owned();
+                        }
                     }
                 }
             }
@@ -343,16 +389,23 @@ impl AgentAccess {
                 "expires_at": utc_rfc3339(row.get(6)),
             });
             if status == "confirmed" {
+                let stored = crate::permission_from_code(&row.get::<_, String>(7))?;
+                let cap = match self.working_scope_for(&**client, &working_target).await {
+                    Ok(cap_scope) => {
+                        crate::role_caps::effective_cap(&**client, &self.settings, &cap_scope)
+                            .await?
+                    }
+                    Err(OAuthError::TenantUnavailable | OAuthError::InvalidGrant) => {
+                        AgentPermission::Review
+                    }
+                    Err(error) => return Err(error),
+                };
+                let effective = stored.min(cap);
                 body["step_up_window_opened"] = json!(true);
-                let active: bool = row.get(7);
-                let live_until: Option<SystemTime> = active
-                    .then(|| row.get::<_, Option<SystemTime>>(8))
-                    .flatten();
-                body["save_without_asking"] = json!(active);
-                body["save_without_asking_until"] = json!(live_until.and_then(utc_rfc3339));
-            } else if kind == "save_without_asking" {
-                let requested_until: Option<SystemTime> = row.get(5);
-                body["requested_until"] = json!(requested_until.and_then(utc_rfc3339));
+                body["permission"] = json!(effective.code());
+                body["permission_cap"] = json!(cap.code());
+            } else if kind == "permission" {
+                body["requested_permission"] = json!(row.get::<_, Option<String>>(5));
             }
             Ok::<Value, OAuthError>(body)
         };
@@ -393,7 +446,7 @@ impl AgentAccess {
         let client = db.get().await?;
         let row = client
             .query_opt(
-                "SELECT c.connection_id,c.connection_tenant_id,c.connection_user_id,c.browser_session_hash,c.kind,c.operation,c.reason,c.save_without_asking_until,c.status,c.expires_at,(c.expires_at<=now() OR (c.save_without_asking_until IS NOT NULL AND c.save_without_asking_until<=now())) AS expired,conn.agent_id,conn.revoked_at IS NULL AS live,conn.enabled_session_id,c.step_up_tenant_id,c.step_up_user_id,t.name FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id LEFT JOIN tenants t ON t.id=c.step_up_tenant_id AND c.step_up_tenant_id<>c.tenant_id WHERE c.id=$1 AND c.tenant_id=$2 AND c.user_id=$3",
+                "SELECT c.connection_id,c.connection_tenant_id,c.connection_user_id,c.browser_session_hash,c.kind,c.operation,c.reason,c.requested_permission,c.status,c.expires_at,c.expires_at<=now() AS expired,COALESCE(conn.display_label,conn.agent_id),conn.revoked_at IS NULL AS live,conn.enabled_session_id,c.step_up_tenant_id,c.step_up_user_id,t.name FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id LEFT JOIN tenants t ON t.id=c.step_up_tenant_id AND c.step_up_tenant_id<>c.tenant_id WHERE c.id=$1 AND c.tenant_id=$2 AND c.user_id=$3",
                 &[&id, &scope.tenant(), &scope.user()],
             )
             .await?
@@ -405,7 +458,7 @@ impl AgentAccess {
         let kind: String = row.get(4);
         let operation: String = row.get(5);
         let reason: String = row.get(6);
-        let until: Option<SystemTime> = row.get(7);
+        let requested: Option<String> = row.get(7);
         let mut status: String = row.get(8);
         let expires_at: SystemTime = row.get(9);
         let expired: bool = row.get(10);
@@ -415,6 +468,10 @@ impl AgentAccess {
         let step_up_tenant: i64 = row.get(14);
         let step_up_user: i64 = row.get(15);
         let step_up_tenant_name: Option<String> = row.get(16);
+        let requested_permission = requested
+            .as_deref()
+            .map(crate::permission_from_code)
+            .transpose()?;
 
         if status == "pending" {
             if expired {
@@ -448,6 +505,47 @@ impl AgentAccess {
                         .await;
                     let _ = self.confirmations.send(id.to_owned());
                     status = "cancelled".to_owned();
+                } else if kind == "permission" {
+                    let cap_scope = match self.connection(&**client, connection_id, false).await {
+                        Ok(connection)
+                            if connection.live
+                                && connection
+                                    .acting
+                                    .unwrap_or((connection.tenant, connection.user))
+                                    == (step_up_tenant, step_up_user) =>
+                        {
+                            match self.working_for_connection(&**client, &connection).await {
+                                Ok(target) => Some(target),
+                                Err(OAuthError::TenantUnavailable | OAuthError::InvalidGrant) => {
+                                    None
+                                }
+                                Err(error) => return Err(error),
+                            }
+                        }
+                        Ok(_) | Err(OAuthError::InvalidGrant) => None,
+                        Err(error) => return Err(error),
+                    };
+                    let cap_ok = match (cap_scope.as_ref(), requested_permission) {
+                        (Some(cap_scope), Some(req)) => {
+                            req <= crate::role_caps::effective_cap(
+                                &**client,
+                                &self.settings,
+                                cap_scope,
+                            )
+                            .await?
+                        }
+                        _ => false,
+                    };
+                    if !cap_ok {
+                        let _ = client
+                            .execute(
+                                "UPDATE core_agent_confirmations SET status='cancelled',ended_at=now() WHERE id=$1 AND status='pending'",
+                                &[&id],
+                            )
+                            .await;
+                        let _ = self.confirmations.send(id.to_owned());
+                        status = "cancelled".to_owned();
+                    }
                 }
             }
         }
@@ -461,7 +559,7 @@ impl AgentAccess {
             step_up_tenant,
             step_up_user,
             step_up_tenant_name,
-            save_without_asking_until: until,
+            requested_permission,
             status,
             expires_at,
         })
@@ -495,9 +593,8 @@ impl AgentAccess {
     }
 
     /// Confirms a pending `/ai/confirm/{id}` request after locking its
-    /// connection and confirmation rows and verifying a fresh 2FA code: enables
-    /// "Save without asking me" when requested, opens the connection's sliding
-    /// 2FA window, and wakes `core.agent.confirm.status`.
+    /// connection and confirmation rows and verifying a fresh 2FA code. A
+    /// permission raise is rechecked before it is applied.
     pub async fn submit_confirmation(
         &self,
         db: &mut Db,
@@ -535,23 +632,23 @@ impl AgentAccess {
         let conn_tenant: i64 = locator.get(1);
         let conn_user: i64 = locator.get(2);
 
-        let conn = tx
-            .sql()
-            .query_opt(
-                "SELECT enabled_session_id,save_without_asking,save_without_asking_until::text,acting_tenant_id,acting_user_id FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL FOR UPDATE",
-                &[&connection_id, &conn_tenant, &conn_user],
-            )
-            .await?;
-        let Some(conn) = conn else {
-            tx.rollback().await?;
+        let connection = match self.connection(tx.sql(), connection_id, true).await {
+            Ok(conn) if conn.live && (conn.tenant, conn.user) == (conn_tenant, conn_user) => conn,
+            Ok(_) | Err(OAuthError::InvalidGrant) => {
+                tx.rollback().await?;
 
-            return self.load_confirmation(db, scope, id).await;
+                return self.load_confirmation(db, scope, id).await;
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                return Err(error);
+            }
         };
 
         let row = tx
             .sql()
             .query_opt(
-                "SELECT browser_session_hash,kind,operation,step_up_tenant_id,step_up_user_id,save_without_asking_until,status,(expires_at<=now() OR (save_without_asking_until IS NOT NULL AND save_without_asking_until<=now())) AS expired FROM core_agent_confirmations WHERE id=$1 AND tenant_id=$2 AND user_id=$3 FOR UPDATE",
+                "SELECT browser_session_hash,kind,operation,step_up_tenant_id,step_up_user_id,requested_permission,status,expires_at<=now() AS expired FROM core_agent_confirmations WHERE id=$1 AND tenant_id=$2 AND user_id=$3 FOR UPDATE",
                 &[&id, &tenant, &user],
             )
             .await?;
@@ -564,7 +661,11 @@ impl AgentAccess {
         let operation: String = row.get(2);
         let step_up_tenant: i64 = row.get(3);
         let step_up_user: i64 = row.get(4);
-        let until: Option<SystemTime> = row.get(5);
+        let requested_code: Option<String> = row.get(5);
+        let requested = requested_code
+            .as_deref()
+            .map(crate::permission_from_code)
+            .transpose()?;
         let status: String = row.get(6);
         let expired: bool = row.get(7);
         if status != "pending" || expired {
@@ -573,8 +674,7 @@ impl AgentAccess {
             return self.load_confirmation(db, scope, id).await;
         }
 
-        let enabled_session: Option<String> = conn.get(0);
-        let live_session = match enabled_session.as_deref() {
+        let live_session = match connection.enabled_session.as_deref() {
             Some(session)
                 if crate::secrets::digest(session).as_slice() == stored_hash.as_slice()
                     && self
@@ -592,9 +692,11 @@ impl AgentAccess {
             return self.load_confirmation(db, scope, id).await;
         };
 
-        let working_tenant: i64 = conn.get::<_, Option<i64>>(3).unwrap_or(conn_tenant);
-        let working_user: i64 = conn.get::<_, Option<i64>>(4).unwrap_or(conn_user);
-        let working_admitted = (working_tenant, working_user) == (tenant, user)
+        let (working_tenant, working_user) = connection.acting.unwrap_or((conn_tenant, conn_user));
+        let working_admitted = (kind != "permission"
+            || (working_tenant, working_user) == (step_up_tenant, step_up_user))
+            && ((working_tenant, working_user) == (tenant, user)
+                || (conn_tenant, conn_user) == (tenant, user))
             && (working_tenant == conn_tenant
                 || self
                     .sessions
@@ -614,19 +716,21 @@ impl AgentAccess {
             return self.load_confirmation(db, scope, id).await;
         }
 
-        let presenting = if kind == "step_up" && (step_up_tenant, step_up_user) != (tenant, user) {
-            let admitted = if step_up_tenant == conn_tenant {
+        let proof_account = (step_up_tenant, step_up_user);
+        let presenting = if proof_account != (tenant, user) {
+            let (proof_tenant, proof_user) = proof_account;
+            let admitted = if proof_tenant == conn_tenant {
                 true
             } else {
                 self.sessions
                     .authority_of(tx.sql(), conn_tenant, conn_user, live_session)
                     .await?
-                    .is_some_and(|authority| authority.admits_tenant(step_up_tenant))
+                    .is_some_and(|authority| authority.admits_tenant(proof_tenant))
             };
             let target_scope = if admitted {
                 match self
                     .users
-                    .acting_scope(tx.sql(), scope, step_up_tenant, step_up_user)
+                    .acting_scope(tx.sql(), scope, proof_tenant, proof_user)
                     .await
                 {
                     Ok(target_scope) => Some(target_scope),
@@ -657,14 +761,42 @@ impl AgentAccess {
         } else {
             scope.clone().presenting_step_up(code)
         };
+        if kind == "permission" {
+            let cap_scope = match self.working_for_connection(tx.sql(), &connection).await {
+                Ok(cap_scope) => Some(cap_scope),
+                Err(OAuthError::TenantUnavailable | OAuthError::InvalidGrant) => None,
+                Err(error) => {
+                    let _ = tx.rollback().await;
+                    return Err(error);
+                }
+            };
+            let cap_ok = match (cap_scope.as_ref(), requested) {
+                (Some(cap_scope), Some(req)) => {
+                    req <= crate::role_caps::effective_cap(tx.sql(), &self.settings, cap_scope)
+                        .await?
+                }
+                _ => false,
+            };
+            if !cap_ok {
+                tx.rollback().await?;
+                let _ = client
+                    .execute(
+                        "UPDATE core_agent_confirmations SET status='cancelled',ended_at=now() WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND status='pending'",
+                        &[&id, &tenant, &user],
+                    )
+                    .await;
+                let _ = self.confirmations.send(id.to_owned());
+                return self.load_confirmation(db, scope, id).await;
+            }
+        }
 
         let target = format!("agent_connection:{connection_id}");
-        let step_up_result = if kind == "save_without_asking" {
+        let step_up_result = if kind == "permission" {
             self.step_up
                 .require_code_for_connection(
                     &presenting,
                     connection_id,
-                    STEP_UP_SAVE_WITHOUT_ASKING,
+                    STEP_UP_PERMISSION,
                     &target,
                 )
                 .await
@@ -678,33 +810,32 @@ impl AgentAccess {
             return Err(error.into());
         }
 
-        let old_enabled: bool = conn.get(1);
-        let old_until: Option<String> = conn.get(2);
+        let old_permission = connection.permission.code().to_owned();
         let confirm_id = id.to_owned();
-        let is_auto_save = kind == "save_without_asking";
+        let is_permission = kind == "permission";
+        let requested_code = requested.map(AgentPermission::code).map(str::to_owned);
         let cancelled = tx
             .mutate(move |sql| {
                 Box::pin(async move {
                     let mut changes = Vec::new();
                     let mut cancelled = Vec::new();
-                    if is_auto_save {
-                        let after = sql
-                            .query_one(
-                                "UPDATE core_agent_connections SET save_without_asking=true,save_without_asking_until=$4,updated_at=now() WHERE id=$1 AND tenant_id=$2 AND user_id=$3 RETURNING save_without_asking_until::text",
-                                &[&connection_id, &conn_tenant, &conn_user, &until],
-                            )
-                            .await?;
-                        let new_until: Option<String> = after.get(0);
+                    if is_permission {
+                        let requested = requested_code.ok_or(Error::Internal)?;
+                        sql.execute(
+                            "UPDATE core_agent_connections SET permission_level=$4,updated_at=now() WHERE id=$1 AND tenant_id=$2 AND user_id=$3",
+                            &[&connection_id, &conn_tenant, &conn_user, &requested],
+                        )
+                        .await?;
                         changes.push(change(
                             "agent_connection",
                             connection_id,
-                            json!({"save_without_asking":old_enabled,"save_without_asking_until":old_until}),
-                            json!({"save_without_asking":true,"save_without_asking_until":new_until,"via":"confirm_link"}),
+                            json!({"permission":old_permission}),
+                            json!({"permission":requested,"via":"confirm_link"}),
                         ));
                         cancelled = cancel_pending_kind_in(
                             sql,
                             connection_id,
-                            "save_without_asking",
+                            "permission",
                             Some(&confirm_id),
                         )
                         .await?;
@@ -716,7 +847,7 @@ impl AgentAccess {
                     .await?;
                     // Every confirmation is evidence on its connection, even one that
                     // only satisfied a step-up check and changed no setting.
-                    if !is_auto_save {
+                    if !is_permission {
                         changes.push(change(
                             "agent_connection",
                             connection_id,
@@ -731,7 +862,7 @@ impl AgentAccess {
         tx.commit().await?;
         let _ = self.confirmations.send(id.to_owned());
         self.notify_confirmations(cancelled);
-        if is_auto_save {
+        if is_permission {
             self.connections_changed_for(conn_tenant, conn_user);
         }
         // Release this connection before the reload takes its own.

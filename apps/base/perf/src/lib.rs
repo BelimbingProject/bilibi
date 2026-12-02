@@ -14,8 +14,13 @@ mod web;
 
 pub use bilibi_database::timing;
 pub use diagnostics::{
-    Provider as DiagnosticProvider, ReadFuture as DiagnosticReadFuture, Row as DiagnosticRow,
-    PROVIDERS as DIAGNOSTIC_PROVIDERS,
+    Cleared as ClearedDiagnostics, Provider as DiagnosticProvider,
+    ReadFuture as DiagnosticReadFuture, Row as DiagnosticRow, PROVIDERS as DIAGNOSTIC_PROVIDERS,
+    ROW_LIMIT as DIAGNOSTICS_ROW_LIMIT,
+};
+pub use diagnostics_web::{
+    diagnostic_providers, DiagnosticsPages, DiagnosticsWrite, DiagnosticsWriter, DIAGNOSTICS_CLEAR,
+    DIAGNOSTICS_PATH,
 };
 pub use observe::{Finish, Measured};
 pub use read::{
@@ -134,17 +139,6 @@ inventory::submit! {
         dependencies: &["base/module_registry", "base/database", "base/authz", "base/queue", "base/schedule", "base/settings", "base/dashboard", "base/tenancy", "base/datetime", "base/locale", "base/menu", "base/ui"],
         migrations: &[("base-perf-001", include_str!("../migrations/001-perf.sql")), ("base-perf-002-diagnostics", include_str!("../migrations/002-diagnostics.sql")), ("base-perf-003-diagnostic-kind", include_str!("../migrations/003-diagnostic-kind.sql"))],
         services: &[
-            Service { id: "base/perf.diagnostics-pages", factory: |services| {
-                let modules = bilibi_module_registry::discover()?;
-                let catalog = bilibi_module_registry::Catalog::discover(&modules)?;
-                Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(diagnostics_web::Pages {
-
-                    settings: services.get("base/settings.store")?,
-                    display: services.get("base/datetime.display")?,
-                    locales: services.get("base/locale.locales")?,
-                    providers: Arc::new(diagnostics_web::providers(&catalog)?),
-                }))))
-            } },
             Service { id: "base/perf.recorder", factory: |services| {
                 let recorder = Recorder::new(
                     services.get::<Settings>("base/settings.store")?,

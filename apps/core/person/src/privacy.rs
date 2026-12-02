@@ -32,6 +32,35 @@ const FIELDS: [&str; 5] = ["name", "code", "email", "phone", "custom"];
 /// The kind a kept document is listed under.
 const DOCUMENT_KIND: &str = "core.person document";
 
+/// Shares the Person row lock with writes that attach records to the subject.
+/// On contention, let the erasure job retry without holding other locks.
+pub async fn lock_erasure_subject(
+    tx: &MutationTransaction<'_>,
+    scope: &Scope,
+    grant: &Erasure,
+) -> Result<()> {
+    grant.check(scope)?;
+    if tx.context().tenant != scope.tenant() {
+        return Err(Error::Forbidden);
+    }
+    let person = grant.person().ok_or(Error::Forbidden)?;
+    tx.sql()
+        .query(
+            "SELECT id FROM persons WHERE tenant_id=$1 AND id=$2 FOR UPDATE NOWAIT",
+            &[&scope.tenant(), &person.get()],
+        )
+        .await
+        .map_err(|error| {
+            let error = Error::from(error);
+            if error.is_retryable_lock_contention() {
+                Error::Conflict
+            } else {
+                error
+            }
+        })?;
+    Ok(())
+}
+
 struct Files {
     media: Arc<Media>,
     artifacts: Arc<Artifacts>,
@@ -268,7 +297,7 @@ impl Handler for People {
     }
     fn file<'a>(
         &'a self,
-        client: &'a mut Client,
+        db: &'a mut bilibi_database::Db,
         scope: &'a Scope,
         grant: &'a Disclosure,
         reference: &'a str,
@@ -281,7 +310,7 @@ impl Handler for People {
                 return files
                     .media
                     .disclosed_attachment(
-                        &*client,
+                        db,
                         scope,
                         grant,
                         AttachmentSubject {
@@ -305,7 +334,7 @@ impl Handler for People {
             let read = files
                 .artifacts
                 .for_disclosure(scope, company, &FILES, grant, &id)
-                .read(client, document)
+                .read(db, document)
                 .await
                 .map_err(artifact_error)?;
             Ok(File::Read {
@@ -422,7 +451,7 @@ impl Handler for People {
     }
     fn after_erase<'a>(
         &'a self,
-        client: &'a mut Client,
+        db: &'a mut bilibi_database::Db,
         scope: &'a Scope,
         subject: &'a Subject,
         grant: &'a Erasure,
@@ -434,14 +463,14 @@ impl Handler for People {
             let files = services()?;
             files
                 .bulk
-                .remove_erased_exports(client, scope, grant, "core/person.contacts", progress)
+                .remove_erased_exports(db, scope, grant, "core/person.contacts", progress)
                 .await?;
             let id = files_of(subject);
             loop {
                 let removal = files
                     .media
                     .remove_erased_bytes(
-                        client,
+                        db.get_mut().await?,
                         scope,
                         grant,
                         AttachmentSubject {
@@ -459,12 +488,16 @@ impl Handler for People {
                     return Err(Error::Conflict);
                 }
             }
-            let documents = files
-                .artifacts
-                .erasable_documents(client, scope, grant, &FILES, &id)
-                .await
-                .map_err(artifact_error)?;
-            let person_hold = holds.person_hold(&*client, grant).await?;
+            let (documents, person_hold) = {
+                let client = db.get().await?;
+                let documents = files
+                    .artifacts
+                    .erasable_documents(client, scope, grant, &FILES, &id)
+                    .await
+                    .map_err(artifact_error)?;
+                let person_hold = holds.person_hold(&**client, grant).await?;
+                (documents, person_hold)
+            };
             for (company, document) in documents {
                 let kept = |reason, until, hold| Kept {
                     kind: DOCUMENT_KIND.into(),
@@ -477,13 +510,13 @@ impl Handler for People {
                 if let Some(hold) = person_hold {
                     step.kept
                         .push(kept(KeptReason::LegalHold, None, Some(hold)));
-                    progress.record(client, step).await?;
+                    progress.record(db, step).await?;
                     continue;
                 }
                 match files
                     .artifacts
                     .for_erasure(scope, company, &FILES, grant, &id)
-                    .delete(client, &document.id)
+                    .delete(db, &document.id)
                     .await
                 {
                     Ok(()) => step.count(DOCUMENT_KIND, Action::Deleted, 1),
@@ -498,7 +531,7 @@ impl Handler for People {
                     Err(error) => return Err(artifact_error(error)),
                 }
                 // Saved now: a failure on the next document keeps this one counted.
-                progress.record(client, step).await?;
+                progress.record(db, step).await?;
             }
             Ok(())
         })

@@ -318,6 +318,12 @@ impl Db {
     pub fn mark_session_state(&mut self) {
         self.session_state = true;
     }
+    /// Whether the held connection carries caller-owned session state (such as
+    /// a session advisory lock) that a callee must not discard by releasing the
+    /// unit.
+    pub fn has_session_state(&self) -> bool {
+        self.session_state
+    }
     /// Runs `work` on this unit and catches a panic in it, for a caller that
     /// must survive an owner's panic (a sweep over many owners' records).
     /// Never spawn a task for that: it would need a unit of its own while

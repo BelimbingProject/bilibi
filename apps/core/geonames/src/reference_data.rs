@@ -1,18 +1,9 @@
 //! Download-and-import of the GeoNames reference datasets.
 //!
-//! Datasets run in dependency order (countries, Admin1, cities), then the
-//! opted-in countries' postcodes, each atomic on its own; the first failure
-//! stops the run and earlier targets stay committed. Before a target
-//! downloads, its cached payload and ETag are copied aside. If the download,
-//! extraction or import then fails, the known-good cache is restored and any
-//! extracted entry deleted, so the next run neither trusts a payload that
-//! failed to import nor revalidates it.
-//!
-//! Postcodes are opt-in per country (`--postcodes MY,SG`): their size varies
-//! from a few rows to millions, so nothing imports them unasked.
+//! See the import section of `README.md` for the import and cache contract.
 use crate::{
-    download::{self, DownloadFailure, DownloadStatus, Downloaded, Request},
-    importer::{self, ImportFailure},
+    download::{self, DownloadFailure, DownloadStatus, Request},
+    importer::{self, ImportFailure, ImporterError},
     normalize_iso, UPDATE,
 };
 use bilibi_database::Db;
@@ -90,12 +81,12 @@ impl Target {
             Self::Postcodes(iso) => (format!("{iso}.zip"), Some(format!("{iso}.txt"))),
         }
     }
-    fn url(&self, options: &ImportOptions) -> String {
+    fn url(&self, options: &ImportOptions, filename: &str) -> String {
         let base = match self {
             Self::Dataset(_) => &options.base_url,
             Self::Postcodes(_) => &options.postcodes_url,
         };
-        format!("{}/{}", base.trim_end_matches('/'), self.file().0)
+        format!("{}/{filename}", base.trim_end_matches('/'))
     }
 }
 impl fmt::Display for Target {
@@ -264,36 +255,40 @@ impl ReferenceImport {
         db: &mut Db,
         options: &ImportOptions,
     ) -> Result<Vec<DatasetReport>, ImportError> {
-        let mut reports = Vec::new();
-        for dataset in Dataset::ALL {
-            if options.datasets.contains(&dataset) {
-                reports.push(
-                    self.download_and_import(db, Target::Dataset(dataset), options)
-                        .await?,
-                );
-            }
-        }
-        for iso in &options.postcodes {
-            let iso =
-                normalize_iso(iso).ok_or_else(|| ImportError::InvalidCountryIso(iso.clone()))?;
-            reports.push(
-                self.download_and_import(db, Target::Postcodes(iso), options)
-                    .await?,
-            );
-        }
-        Ok(reports)
+        self.run_with(db, None, options).await
     }
 
     /// A screen's import: the actor must hold `admin.geonames.update` (a
-    /// platform capability) at the moment of the call.
+    /// platform capability) before each target downloads and again inside each
+    /// target's write transaction.
     pub async fn run_as(
         &self,
         db: &mut Db,
         scope: &Scope,
         options: &ImportOptions,
     ) -> Result<Vec<DatasetReport>, ImportError> {
-        self.authorize(db, scope).await?;
-        self.run(db, options).await
+        self.run_with(db, Some(scope), options).await
+    }
+
+    async fn run_with(
+        &self,
+        db: &mut Db,
+        scope: Option<&Scope>,
+        options: &ImportOptions,
+    ) -> Result<Vec<DatasetReport>, ImportError> {
+        let datasets = Dataset::ALL
+            .into_iter()
+            .filter(|dataset| options.datasets.contains(dataset))
+            .map(Target::Dataset);
+        let postcodes = options.postcodes.iter().cloned().map(Target::Postcodes);
+        let mut reports = Vec::new();
+        for target in datasets.chain(postcodes) {
+            reports.push(self.download_and_import(db, scope, target, options).await?);
+        }
+        if reports.is_empty() {
+            self.preflight(db, scope).await?;
+        }
+        Ok(reports)
     }
 
     /// One target of a screen's import, checked like `run_as`. A screen that
@@ -308,84 +303,110 @@ impl ReferenceImport {
         target: Target,
         options: &ImportOptions,
     ) -> Result<DatasetReport, ImportError> {
-        self.authorize(db, scope).await?;
-        self.download_and_import(db, target, options).await
+        self.download_and_import(db, Some(scope), target, options)
+            .await
     }
 
-    async fn authorize(&self, db: &Db, scope: &Scope) -> Result<(), ImportError> {
-        let client = db.get().await.map_err(bilibi_database::Error::from)?;
-        bilibi_authz::authorize_key(&**client, scope, UPDATE).await?;
-        Ok(())
+    async fn preflight(&self, db: &mut Db, scope: Option<&Scope>) -> Result<(), ImportError> {
+        let result = if let Some(scope) = scope {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            bilibi_authz::authorize_key(&**client, scope, UPDATE).await
+        } else {
+            Ok(())
+        };
+        db.release();
+        Ok(result?)
     }
 
     async fn download_and_import(
         &self,
         db: &mut Db,
+        scope: Option<&Scope>,
         target: Target,
         options: &ImportOptions,
     ) -> Result<DatasetReport, ImportError> {
-        let (filename, entry) = target.file();
-        let destination = options.cache_dir.join(filename);
-        let extracted = entry.as_ref().map(|entry| options.cache_dir.join(entry));
-        db.release();
-        let backup = Backup::take(&destination)
-            .await
-            .map_err(|error| ImportError::Download(target.clone(), error))?;
-        let result = self
-            .attempt(db, &target, options, &destination, extracted.as_deref())
-            .await;
-        db.release();
-        match &result {
-            Ok(_) => backup.discard().await,
-            Err(_) => {
-                backup.restore().await;
-                if let Some(extracted) = &extracted {
-                    let _ = tokio::fs::remove_file(extracted).await;
-                }
+        self.preflight(db, scope).await?;
+        let target = match target {
+            Target::Postcodes(iso) => {
+                Target::Postcodes(normalize_iso(&iso).ok_or(ImportError::InvalidCountryIso(iso))?)
             }
-        }
-        result
-    }
-
-    async fn attempt(
-        &self,
-        db: &mut Db,
-        target: &Target,
-        options: &ImportOptions,
-        destination: &Path,
-        extracted: Option<&Path>,
-    ) -> Result<DatasetReport, ImportError> {
-        let url = target.url(options);
+            target => target,
+        };
+        let (filename, entry) = target.file();
+        let destination = options.cache_dir.join(&filename);
+        let cache_error = |error: std::io::Error| {
+            ImportError::Download(target.clone(), DownloadFailure::Io(error.to_string()))
+        };
+        tokio::fs::create_dir_all(&options.cache_dir)
+            .await
+            .map_err(cache_error)?;
+        let lock = lock_cache(&destination).await.map_err(cache_error)?;
+        let staging = Staging::create(&destination).await.map_err(cache_error)?;
+        let url = target.url(options, &filename);
+        let candidate = staging.0.join(filename);
         let downloaded = download::download(
             &self.integration,
             Request {
                 url: &url,
-                destination,
+                destination: &destination,
                 force: options.force,
                 ttl_days: options.ttl_days,
                 timeout: options.timeout,
             },
+            &candidate,
         )
         .await
         .map_err(|error| ImportError::Download(target.clone(), error))?;
-        let path = match (extracted, target.file().1) {
-            (Some(extracted), Some(entry)) => {
-                extract(destination, entry, extracted, &downloaded)
+
+        let fetched = !downloaded.cached();
+        let archive = if fetched { &candidate } else { &destination };
+        let extracted = entry.as_ref().map(|entry| options.cache_dir.join(entry));
+        let staged_entry = match (entry, extracted.as_deref()) {
+            (Some(entry), Some(extracted)) if fetched || !is_file(extracted).await => {
+                let staged = staging.0.join(&entry);
+                extract(archive, entry, &staged)
                     .await
                     .map_err(|error| ImportError::Extract(target.clone(), error))?;
-                extracted.to_path_buf()
+                Some(staged)
             }
-            _ => destination.to_path_buf(),
+            _ => None,
         };
-        let counts = match target {
-            Target::Dataset(Dataset::Countries) => importer::countries(db, &path).await,
-            Target::Dataset(Dataset::Admin1) => importer::admin1(db, &path).await,
-            Target::Dataset(Dataset::Cities) => importer::cities(db, &path).await,
-            Target::Postcodes(iso) => importer::postcodes(db, iso, &path).await,
+        let path = staged_entry
+            .as_deref()
+            .or(extracted.as_deref())
+            .unwrap_or(archive);
+
+        let result = match &target {
+            Target::Dataset(Dataset::Countries) => importer::countries(db, scope, path).await,
+            Target::Dataset(Dataset::Admin1) => importer::admin1(db, scope, path).await,
+            Target::Dataset(Dataset::Cities) => importer::cities(db, scope, path).await,
+            Target::Postcodes(iso) => importer::postcodes(db, scope, iso, path).await,
+        };
+        db.release();
+        let counts = result.map_err(|error| match error {
+            ImporterError::Import(failure) => ImportError::Import(target.clone(), failure),
+            ImporterError::Access(error) => ImportError::Access(error),
+        })?;
+
+        let published = tokio::task::spawn_blocking(move || {
+            let _lock = lock;
+            let _staging = staging;
+            publish_cache(
+                fetched.then_some(candidate.as_path()),
+                &destination,
+                staged_entry.as_deref().zip(extracted.as_deref()),
+            )
+        })
+        .await
+        .map_err(std::io::Error::other)
+        .and_then(|result| result);
+        if let Err(error) = published {
+            eprintln!(
+                "{target} import committed, but the GeoNames cache could not be saved: {error}"
+            );
         }
-        .map_err(|error| ImportError::Import(target.clone(), error))?;
         Ok(DatasetReport {
-            target: target.clone(),
+            target,
             imported: counts.imported,
             skipped: counts.skipped,
             download: downloaded.status,
@@ -394,86 +415,95 @@ impl ReferenceImport {
     }
 }
 
-/// Reuses an extraction only when the archive itself came from cache; a new
-/// archive is always extracted afresh. The entry is copied out in a stream,
-/// written beside its target and renamed into place.
-async fn extract(
-    archive: &Path,
-    entry: String,
-    target: &Path,
-    downloaded: &Downloaded,
-) -> Result<(), String> {
-    if downloaded.cached() && target.is_file() {
-        return Ok(());
+async fn is_file(path: &Path) -> bool {
+    tokio::fs::metadata(path)
+        .await
+        .is_ok_and(|metadata| metadata.is_file())
+}
+
+async fn lock_cache(destination: &Path) -> std::io::Result<std::fs::File> {
+    let path = download::sibling(destination, ".lock");
+    tokio::task::spawn_blocking(move || {
+        let file = std::fs::File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        file.lock()?;
+        Ok(file)
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
+
+struct Staging(PathBuf);
+
+impl Staging {
+    async fn create(destination: &Path) -> std::io::Result<Self> {
+        let path = download::sibling(destination, &format!(".import-{}", download::unique()));
+        tokio::fs::create_dir(&path).await?;
+        Ok(Self(path))
     }
-    let _ = tokio::fs::remove_file(target).await;
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// An empty ETag sidecar during the swap disables both conditional validation
+/// and ETag-less freshness if publication stops before the swap completes.
+fn publish_cache(
+    candidate: Option<&Path>,
+    destination: &Path,
+    extracted: Option<(&Path, &Path)>,
+) -> std::io::Result<()> {
+    let etag = download::etag_path(destination);
+    if let Some(candidate) = candidate {
+        let pending_etag = download::sibling(candidate, ".etag-pending");
+        std::fs::File::create(&pending_etag)?;
+        std::fs::rename(pending_etag, &etag)?;
+        if let Some((_, path)) = extracted {
+            remove_cached_file(path)?;
+        }
+        std::fs::rename(candidate, destination)?;
+    }
+    if let Some((staged, path)) = extracted {
+        std::fs::rename(staged, path)?;
+    }
+    if let Some(candidate) = candidate {
+        let candidate_etag = download::etag_path(candidate);
+        if candidate_etag.is_file() {
+            std::fs::rename(candidate_etag, etag)?;
+        } else {
+            remove_cached_file(&etag)?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_cached_file(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+async fn extract(archive: &Path, entry: String, target: &Path) -> Result<(), String> {
     let (archive, target) = (archive.to_path_buf(), target.to_path_buf());
     tokio::task::spawn_blocking(move || {
         let file = std::fs::File::open(&archive).map_err(|error| error.to_string())?;
         let mut zip = zip::ZipArchive::new(file).map_err(|error| error.to_string())?;
         let source = zip.by_name(&entry).map_err(|error| error.to_string())?;
-        let partial = download::sibling(&target, &format!(".extract-{}", download::unique()));
-        let copied = (|| {
-            let mut output = std::fs::File::create(&partial)?;
-            let copied = std::io::copy(&mut source.take(MAX_EXTRACTED_BYTES + 1), &mut output)?;
-            output.flush()?;
-            Ok::<_, std::io::Error>(copied)
-        })();
-        let outcome = match copied {
-            Err(error) => Err(error.to_string()),
-            Ok(copied) if copied > MAX_EXTRACTED_BYTES => Err(format!("{entry} is too large")),
-            Ok(_) => std::fs::rename(&partial, &target).map_err(|error| error.to_string()),
-        };
-        if outcome.is_err() {
-            let _ = std::fs::remove_file(&partial);
+        let mut output = std::fs::File::create(target).map_err(|error| error.to_string())?;
+        let copied = std::io::copy(&mut source.take(MAX_EXTRACTED_BYTES + 1), &mut output)
+            .map_err(|error| error.to_string())?;
+        if copied > MAX_EXTRACTED_BYTES {
+            return Err(format!("{entry} is too large"));
         }
-        outcome
+        output.flush().map_err(|error| error.to_string())
     })
     .await
     .map_err(|_| "extraction task failed".to_string())?
-}
-
-/// A copy of the cached payload and its ETag, taken before a download.
-struct Backup {
-    pairs: [(PathBuf, PathBuf); 2],
-}
-impl Backup {
-    async fn take(destination: &Path) -> Result<Self, DownloadFailure> {
-        let backup = download::sibling(destination, &format!(".good-{}", download::unique()));
-        let pairs = [
-            (destination.to_path_buf(), backup.clone()),
-            (
-                download::etag_path(destination),
-                download::etag_path(&backup),
-            ),
-        ];
-        if let Some(parent) = destination.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .map_err(|error| DownloadFailure::Io(error.to_string()))?;
-        }
-        for (path, copy) in &pairs {
-            if path.is_file() {
-                tokio::fs::copy(path, copy)
-                    .await
-                    .map_err(|error| DownloadFailure::Io(error.to_string()))?;
-            }
-        }
-        Ok(Self { pairs })
-    }
-    /// Puts the known-good files back; a file that had no copy is removed.
-    async fn restore(self) {
-        for (path, copy) in &self.pairs {
-            if copy.is_file() {
-                let _ = tokio::fs::rename(copy, path).await;
-            } else {
-                let _ = tokio::fs::remove_file(path).await;
-            }
-        }
-    }
-    async fn discard(self) {
-        for (_, copy) in &self.pairs {
-            let _ = tokio::fs::remove_file(copy).await;
-        }
-    }
 }

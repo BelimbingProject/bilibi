@@ -240,7 +240,7 @@ bilibi_menu::contribute!(
 // panel any record page renders for its own kind. The hosts discover them by
 // kind and pass the record's ID; they never import this module.
 inventory::submit! { Contribution::new(EMBEDS, "core/activity.company", provenance!(), &Embed {
-    slot: "core/activity.company", context: EmbedContext::Record { kind: "core/company" },
+    slot: "company.activities", context: EmbedContext::Record { kind: "core/company" },
     service: crate::web::SERVICE, operation: "company",
     access: Access::Capability(VIEW),
 }) }

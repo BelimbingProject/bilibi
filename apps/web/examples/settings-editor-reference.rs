@@ -66,6 +66,16 @@ inventory::submit! { Contribution::new(DEFINITIONS, "reference.settings.restrict
     minimum: Some(1.0), maximum: Some(100.0), validator: None,
     editor: editor!("Reference restricted limit", "Only people who manage reference settings see this.", Some(MANAGE)),
 })) }
+inventory::submit! { Contribution::new(DEFINITIONS, "reference.company.endpoint", provenance!(), &Definition {
+    value_type: ValueType::String, scopes: &[ScopeKind::Company], default: || json!("https://sandbox.example.invalid"), nullable: false, encrypted: false,
+    minimum: None, maximum: None, validator: None,
+    editor: editor!("Company gateway endpoint", "Endpoint URL for this company's reference integration.", None),
+}.manage_capability(MANAGE)) }
+inventory::submit! { Contribution::new(DEFINITIONS, "reference.company.client_secret", provenance!(), &Definition {
+    value_type: ValueType::String, scopes: &[ScopeKind::Company], default: || Value::Null, nullable: true, encrypted: true,
+    minimum: None, maximum: None, validator: None,
+    editor: editor!("Company client secret", "Write-only secret for this company's reference integration.", None),
+}.manage_capability(MANAGE)) }
 
 #[tokio::main]
 async fn main() -> Result<()> {

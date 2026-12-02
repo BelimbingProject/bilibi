@@ -6,6 +6,7 @@
 /.local/
 # Local runtime data is not source.
 /data/
+/.test-pg/
 /.oversight-review.*/
 # Python bytecode caches are generated locally.
 __pycache__/

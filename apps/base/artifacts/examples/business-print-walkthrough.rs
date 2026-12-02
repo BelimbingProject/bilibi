@@ -270,9 +270,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let pdf = documents
             .render_inline_document(db, reference, document, &options)
             .await?;
-        let read = documents
-            .read(db.get_mut().await?, &pdf.document.id)
-            .await?;
+        let read = documents.read(db, &pdf.document.id).await?;
         assert!(read.bytes.starts_with(b"%PDF-"));
         std::fs::write(out.join(name), read.bytes)?;
     }

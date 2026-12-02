@@ -24,6 +24,7 @@ pub const MAX_SEGMENTS: usize = 8;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Agg {
     Count,
+    CountDistinct,
     Sum,
     Avg,
     Min,
@@ -32,8 +33,9 @@ pub enum Agg {
     List,
 }
 impl Agg {
-    pub const ALL: [Agg; 7] = [
+    pub const ALL: [Agg; 8] = [
         Self::Count,
+        Self::CountDistinct,
         Self::Sum,
         Self::Avg,
         Self::Min,
@@ -44,6 +46,7 @@ impl Agg {
     pub fn key(self) -> &'static str {
         match self {
             Self::Count => "count",
+            Self::CountDistinct => "count_distinct",
             Self::Sum => "sum",
             Self::Avg => "avg",
             Self::Min => "min",
@@ -59,6 +62,7 @@ impl Agg {
     pub fn label(self) -> &'static str {
         match self {
             Self::Count => "Count",
+            Self::CountDistinct => "Distinct count",
             Self::Sum => "Sum",
             Self::Avg => "Average",
             Self::Min => "Min",
@@ -137,7 +141,11 @@ pub fn parse(spec: &str) -> Result<Parsed<'_>, ColumnError> {
     let (path, agg) = match spec.split_once(':') {
         Some((path, agg)) => (
             path,
-            Some(Agg::from_key(agg).ok_or(ColumnError::Malformed)?),
+            Some(
+                Agg::from_key(agg)
+                    .filter(|a| *a != Agg::CountDistinct)
+                    .ok_or(ColumnError::Malformed)?,
+            ),
         ),
         None => (spec, None),
     };
@@ -294,6 +302,7 @@ fn build(
     match (agg, field) {
         (Agg::Count, Some(_)) => return Err(ColumnError::CountTakesNoField),
         (Agg::Count, None) => {}
+        (Agg::CountDistinct, _) => return Err(ColumnError::Malformed),
         (_, None) => return Err(ColumnError::AggregateNeedsField),
         (Agg::Sum | Agg::Avg, Some(f)) if !f.ty.number() => {
             return Err(ColumnError::AggregateNeedsNumber);

@@ -1,7 +1,7 @@
 //! Tenant-setting operation contracts. A module opts one exact setting in
 //! through `bilibi_settings::TENANT_ADMIN`; no scope, tenant or actor comes
 //! from input. Reads stay masked and writes use Settings' audited mutation.
-use crate::{form, TENANT_MANAGE, TENANT_SECRET_CHANGE, TENANT_VIEW};
+use crate::{form, ImageSetting, TENANT_MANAGE, TENANT_SECRET_CHANGE, TENANT_VIEW};
 use bilibi_agent_api::{
     json::Output, Channels, Definitions, Error as AgentError, Guide, Handler, Operation,
     OperationClient, OperationFuture, ReadHandler, WriteHandler, DEFINITIONS,
@@ -11,25 +11,39 @@ use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_settings::{Definition, Editor, ScopeKind, Settings, Target, ValueType};
 use bilibi_step_up::StepUp;
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{PartyProofs, Scope};
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     future::Future,
     pin::Pin,
     sync::{Arc, OnceLock},
 };
 
-struct Core {
-    settings: Arc<Settings>,
-    step_up: Arc<StepUp>,
+pub(super) struct Core {
+    pub(super) settings: Arc<Settings>,
+    pub(super) parties: Arc<PartyProofs>,
+    pub(super) step_up: Arc<StepUp>,
+    pub(super) images: HashMap<&'static str, &'static ImageSetting>,
 }
 static CORE: OnceLock<Core> = OnceLock::new();
 
-pub(crate) fn bind(settings: Arc<Settings>, step_up: Arc<StepUp>) -> bool {
-    CORE.set(Core { settings, step_up }).is_ok()
+pub(crate) fn bind(
+    settings: Arc<Settings>,
+    parties: Arc<PartyProofs>,
+    step_up: Arc<StepUp>,
+    images: HashMap<&'static str, &'static ImageSetting>,
+) -> bool {
+    CORE.set(Core {
+        settings,
+        parties,
+        step_up,
+        images,
+    })
+    .is_ok()
 }
 
-fn core() -> bilibi_agent_api::Result<&'static Core> {
+pub(super) fn core() -> bilibi_agent_api::Result<&'static Core> {
     CORE.get().ok_or(Error::Internal.into())
 }
 
@@ -77,7 +91,7 @@ async fn authorize_field(
     Ok(())
 }
 
-fn source(scope: Option<ScopeKind>) -> &'static str {
+pub(super) fn source(scope: Option<ScopeKind>) -> &'static str {
     match scope {
         Some(ScopeKind::Tenant) => "tenant",
         Some(ScopeKind::Global) => "global",
@@ -87,7 +101,7 @@ fn source(scope: Option<ScopeKind>) -> &'static str {
     }
 }
 
-fn shown(definition: &Definition, value: &Value) -> Value {
+pub(super) fn shown(definition: &Definition, value: &Value) -> Value {
     if definition.encrypted {
         Value::Null
     } else {
@@ -95,11 +109,11 @@ fn shown(definition: &Definition, value: &Value) -> Value {
     }
 }
 
-fn present(value: &Value) -> bool {
+pub(super) fn present(value: &Value) -> bool {
     !(value.is_null() || value.as_str() == Some(""))
 }
 
-fn limits(definition: &Definition) -> Value {
+pub(super) fn limits(definition: &Definition) -> Value {
     let value_type = match definition.value_type {
         ValueType::Array => "array_or_object",
         ValueType::Boolean => "boolean",

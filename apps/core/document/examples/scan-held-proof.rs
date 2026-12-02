@@ -2,7 +2,7 @@
 //! A fixture scanner is bound only in this executable, never in production.
 //! Run after migrate, fixture and seed-production with a dedicated database.
 use bilibi_document::{Documents, Draft, ScanStatus, Source, Upload, WriteError, SERVICE};
-use bilibi_media::{Media, ScanFacts, ScanFuture, Scanner, Verdict};
+use bilibi_media::{Media, ScanFacts, ScanFuture, Scanner, Verdict, QUARANTINE_PATH};
 use bilibi_queue::{Config, Executor};
 use bilibi_tenancy::Scope;
 use serde_json::json;
@@ -60,6 +60,28 @@ macro_rules! create {
             .await?;
         tx.commit().await?;
         document
+    }};
+}
+/// The links of the `core.document.scan` notices user `$user` holds, after
+/// checking none names a file or a document.
+macro_rules! told {
+    ($db:expr, $user:expr) => {{
+        let rows = $db.get().await?.query(
+            "SELECT title,body,url FROM notifications WHERE tenant_id=1 AND user_id=$1 AND type='core.document.scan' ORDER BY id",
+            &[&$user],
+        ).await?;
+        let mut links = Vec::new();
+        for row in &rows {
+            let text = format!("{} {}", row.get::<_, &str>(0), row.get::<_, &str>(1));
+            assert!(
+                !text.contains(".txt")
+                    && !text.contains("Quarantined document")
+                    && !text.contains("scan document"),
+                "a scan notice names the file or document: {text}"
+            );
+            links.push(row.get::<_, Option<String>>(2));
+        }
+        links
     }};
 }
 #[tokio::main]
@@ -135,6 +157,18 @@ async fn main() -> Result<()> {
         )
         .await?;
     let scope: Scope = app.security.guard(db, &login.token).await?;
+    // Sam Staff (user 3) manages the tenant's quarantine but neither uploads
+    // nor manages the documents below; Kim Contractor (user 7) holds no
+    // quarantine grant. The uploader, Alex Admin, also manages quarantine
+    // (grant-all role) and must still be told only once.
+    db.get()
+        .await?
+        .batch_execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
+         VALUES(1,3,'admin.media.quarantine.manage',true) ON CONFLICT DO NOTHING;
+         DELETE FROM notifications WHERE tenant_id=1 AND type='core.document.scan'",
+        )
+        .await?;
 
     let infected = documents
         .store_file(
@@ -171,6 +205,22 @@ async fn main() -> Result<()> {
     println!(
         "infected revision held without Artifact: document {}",
         held.id
+    );
+    assert_eq!(
+        told!(db, scope.user()),
+        [Some(format!("/documents/{}", held.id))],
+        "the uploader is told once, with the document link"
+    );
+    assert!(
+        told!(db, 3_i64).is_empty(),
+        "Media's media.quarantined notice covers the quarantine manager"
+    );
+    assert!(
+        told!(db, 7_i64).is_empty(),
+        "staff without the quarantine grant are not told"
+    );
+    println!(
+        "quarantine notice: uploader once with link, quarantine manager left to Media, others none"
     );
 
     db.get()
@@ -220,6 +270,76 @@ async fn main() -> Result<()> {
     println!(
         "pending revision queued without Artifact: document {}",
         pending.id
+    );
+    let stuck = documents
+        .store_file(
+            db,
+            &scope,
+            Upload {
+                file_name: "stuck.txt",
+                bytes: b"slow cancelled fixture bytes",
+            },
+        )
+        .await?;
+    assert_eq!(stuck.scan_status, ScanStatus::Pending);
+    let cancelled = create!(
+        db,
+        app,
+        documents,
+        scope,
+        "Cancelled scan document",
+        stuck.artifact_id
+    );
+    let job: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT scan_job_id FROM core_document_revisions WHERE tenant_id=$1 AND document_id=$2",
+            &[&scope.tenant(), &cancelled.id],
+        )
+        .await?
+        .get(0);
+    {
+        let client = db.get_mut().await?;
+        let mut tx = app
+            .mutations
+            .begin(client, scope.mutation_context("core.document.scan_proof"))
+            .await?;
+        bilibi_queue::cancel_for(&mut tx, &scope, job).await?;
+        tx.commit().await?;
+    }
+    let mut failed = false;
+    for _ in 0..60 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let status = documents
+            .revisions(db, &scope, cancelled.id)
+            .await?
+            .remove(0)
+            .scan_status;
+        if status == ScanStatus::Failed {
+            failed = true;
+            break;
+        }
+        assert_eq!(status, ScanStatus::Pending);
+    }
+    assert!(failed, "the cancelled scan job did not settle as failed");
+    assert_eq!(
+        told!(db, 3_i64),
+        [Some(QUARANTINE_PATH.to_string())],
+        "a failed verdict tells the quarantine manager once, linked to the Malware scan page"
+    );
+    let uploader = told!(db, scope.user());
+    assert!(
+        uploader.contains(&Some(format!("/documents/{}", cancelled.id)))
+            && !uploader.contains(&Some(QUARANTINE_PATH.to_string())),
+        "the uploader, also a quarantine manager, is told only as uploader: {uploader:?}"
+    );
+    assert!(
+        told!(db, 7_i64).is_empty(),
+        "staff without the quarantine grant are not told"
+    );
+    println!(
+        "failed notice: quarantine manager once on the Malware scan page, uploader once with link"
     );
     std::fs::write(&release, "scan may complete")?;
 
@@ -289,6 +409,11 @@ async fn main() -> Result<()> {
     assert!(
         notices >= 3,
         "expected held and settled notices, got {notices}"
+    );
+    assert_eq!(
+        told!(db, 3_i64).len(),
+        1,
+        "a pending or clean scan does not tell quarantine managers"
     );
     println!("clean promotion, file read, and {notices} scan notices passed");
     stop.send(true)?;

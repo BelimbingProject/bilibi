@@ -48,8 +48,8 @@ pub struct Context {
     /// records it as the row's `actor_tenant_id`; `None` for an actor of this
     /// tenant. Evidence only, never authority.
     pub actor_tenant: Option<i64>,
-    /// Whether this AI write ran under "Save without asking me", without a review card. Evidence only, never authority.
-    pub saved_without_review: bool,
+    /// The AI Connect permission used for a direct save. Evidence only, never authority.
+    pub agent_permission: Option<String>,
 }
 impl Context {
     pub fn user(tenant: i64, user: i64, action: impl Into<String>) -> Self {
@@ -64,7 +64,7 @@ impl Context {
             client_identity: None,
             agent_connection: None,
             actor_tenant: None,
-            saved_without_review: false,
+            agent_permission: None,
         }
     }
     /// A deployment command acting in one tenant as a named system principal
@@ -85,7 +85,7 @@ impl Context {
             client_identity: None,
             agent_connection: None,
             actor_tenant: None,
-            saved_without_review: false,
+            agent_permission: None,
         }
     }
     fn validate(&self) -> Result<()> {
@@ -93,7 +93,11 @@ impl Context {
             || self.actor_tenant.is_some_and(|tenant| {
                 tenant <= 0 || tenant == self.tenant || self.actor.kind != "user"
             })
-            || (self.saved_without_review && self.agent_connection.is_none())
+            || (self.agent_permission.is_some() && self.agent_connection.is_none())
+            || self
+                .agent_permission
+                .as_deref()
+                .is_some_and(|permission| !matches!(permission, "skip_review" | "full"))
             || self.tenant <= 0
             || self.actor.kind.is_empty()
             || self.actor.id.is_empty()
@@ -182,6 +186,16 @@ impl MutationBoundary {
         crate::page_write::check(&context.action)?;
         self.begin_view_state(client, context).await
     }
+    pub fn adopt<'a>(
+        &self,
+        tx: Transaction<'a>,
+        context: Context,
+    ) -> Result<MutationTransaction<'a>> {
+        crate::page_write::check(&context.action)?;
+        let capture = self.capture.get().cloned().ok_or(Error::Internal)?;
+        context.validate()?;
+        Ok(MutationTransaction::from_transaction(tx, context, capture))
+    }
     pub fn adopt_deployment<'a>(
         &self,
         tx: Transaction<'a>,
@@ -190,10 +204,7 @@ impl MutationBoundary {
         if context.actor.kind != "system" {
             return Err(Error::Forbidden);
         }
-        crate::page_write::check(&context.action)?;
-        let capture = self.capture.get().cloned().ok_or(Error::Internal)?;
-        context.validate()?;
-        Ok(MutationTransaction::from_transaction(tx, context, capture))
+        self.adopt(tx, context)
     }
     /// A person's own view state (list columns, layouts), not business data:
     /// a page may write it without an operation contract (`page_write`).

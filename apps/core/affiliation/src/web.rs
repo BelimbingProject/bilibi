@@ -25,10 +25,10 @@ use bilibi_ui::{
     lists::RecordLink,
     page::*,
     params, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice, ColumnsOutcome,
-    Combobox, CommitStates, CommitStatus, ConfirmDialog, CreateButton, Field, Filter,
-    FilterToolbar, FlexRow, FlexTable, Html, IconButton, IconKind, InlineEdit, InlineField,
-    InputKind, ListColumns, ListSpec, ListState, Modal, Pagination, Restricted, RestrictedField,
-    SectionHeading, SortDir, TableEmpty, ToolbarControl,
+    Combobox, CommitStates, CommitStatus, ConfirmDialog, Field, Filter, FilterToolbar, FlexRow,
+    FlexTable, Html, IconButton, IconKind, InlineEdit, InlineField, InputKind, ListColumns,
+    ListSpec, ListState, Modal, Pagination, Restricted, RestrictedField, SectionHeading, SortDir,
+    TableEmpty, ToolbarControl,
 };
 use serde_json::{json, Value};
 use std::{
@@ -236,23 +236,6 @@ struct View<'a> {
     anchor: &'a str,
     card: Html,
     dialog: Html,
-}
-#[derive(Template)]
-#[template(path = "affiliation_form.html")]
-struct AddForm<'a> {
-    id: &'a str,
-    controls: Vec<Html>,
-    notice: &'a str,
-    cancel: Html,
-    submit: Html,
-}
-#[derive(Template)]
-#[template(path = "affiliation_end_form.html")]
-struct EndForm<'a> {
-    id: &'a str,
-    date: Html,
-    cancel: Html,
-    confirm: Html,
 }
 impl Panel {
     fn new(pages: Pages, request: &PageRequest<'_, Scope>) -> Result<Self> {
@@ -577,31 +560,23 @@ impl Panel {
             ("title", words.get(&fields::TITLE), InputKind::Text),
             (
                 "work_email",
-                words.get(&fields::get("work_email")),
+                words.get(&fields::WORK_EMAIL),
                 InputKind::Email,
             ),
-            (
-                "work_phone",
-                words.get(&fields::get("work_phone")),
-                InputKind::Tel,
-            ),
+            ("work_phone", words.get(&fields::WORK_PHONE), InputKind::Tel),
             ("effective_from", "From", InputKind::Date),
             ("effective_to", "To", InputKind::Date),
         ] {
+            let id = self.dom(&format!("add-{}", key.replace('_', "-")));
+            let grid = format!("person_affiliations.{key}");
             if restricted.contains(key) {
-                controls.push(render(
-                    RestrictedField::new(
-                        self.dom(&format!("add-{}", key.replace('_', "-"))),
-                        label,
-                    )
-                    .grid_field(format!("person_affiliations.{key}")),
-                )?);
+                controls.push(render(RestrictedField::new(id, label).grid_field(grid))?);
                 continue;
             }
             let mut field = Field::in_form("affiliation", key)
-                .id(self.dom(&format!("add-{}", key.replace('_', "-"))))
+                .id(id)
                 .label(label)
-                .grid_field(format!("person_affiliations.{key}"))
+                .grid_field(grid)
                 .kind(kind)
                 .value(value(key))
                 .errors(errors(key));
@@ -612,25 +587,45 @@ impl Panel {
             }
             controls.push(render(field)?);
         }
-        render(AddForm {
-            id: &self.dom("add"),
-            controls,
-            notice: &self.form_notice,
-            cancel: render(Button {
-                id: &self.dom("add-cancel"),
-                button_type: "button",
-                event: "cancel_add",
-                body: Html::text("Cancel"),
-                ..Button::default()
+        let mut body = Html::EMPTY;
+        if !self.form_notice.is_empty() {
+            body.push(&render(bilibi_ui::Alert {
+                id: &self.dom("add-notice"),
+                kind: bilibi_ui::StatusKind::Error,
+                class: "mb-3",
+                body: Html::text(&self.form_notice),
+            })?);
+        }
+        for control in controls {
+            body.push(&control);
+        }
+        let mut actions = render(Button {
+            id: &self.dom("add-cancel"),
+            button_type: "button",
+            event: "cancel_add",
+            body: Html::text("Cancel"),
+            ..Button::default()
+        })?;
+        actions.push(&render(Button {
+            id: &self.dom("add-submit"),
+            button_type: "submit",
+            variant: ButtonVariant::Primary,
+            working: "Adding…",
+            body: Html::text("Add affiliation"),
+            ..Button::default()
+        })?);
+        render(Modal {
+            id: &self.dom("add-modal"),
+            title: "Add affiliation",
+            cancel_event: "cancel_add",
+            body: render(bilibi_ui::Form {
+                id: &self.dom("add"),
+                event: "add_affiliation",
+                body,
+                actions,
+                ..bilibi_ui::Form::default()
             })?,
-            submit: render(Button {
-                id: &self.dom("add-submit"),
-                button_type: "submit",
-                variant: ButtonVariant::Primary,
-                working: "Adding…",
-                body: Html::text("Add affiliation"),
-                ..Button::default()
-            })?,
+            ..Modal::default()
         })
     }
     async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
@@ -757,25 +752,31 @@ impl Panel {
             })));
         }
         let mut actions = Html::EMPTY;
-        if can_create && !self.adding {
-            actions.push(&render(CreateButton {
-                noun: "Affiliation",
+        if can_create {
+            actions.push(&render(Button {
                 id: &self.dom("add-toggle"),
                 event: "toggle_add",
                 button_type: "button",
-                ..CreateButton::default()
+                variant: ButtonVariant::Primary,
+                body: Html::text("Add affiliation"),
+                ..Button::default()
             })?);
         }
-        let mut head = render(SectionHeading {
+        let mut body = render(SectionHeading {
             id: &self.dom("heading"),
             title: "Affiliations",
             count: Some(total as usize),
+            description: match self.host {
+                Host::Organisation(_) => {
+                    "People linked to this company and their work contact details."
+                }
+                Host::Person(_) => {
+                    "Companies linked to this person and their work contact details."
+                }
+            },
             actions,
             ..SectionHeading::default()
         })?;
-        if self.adding {
-            head.push(&self.add_form(db, scope, &today, &words).await?);
-        }
         let form = self.list.filters_form();
         let filters_id = self.dom("filters");
         let mut toolbar = FilterToolbar::new(
@@ -786,7 +787,7 @@ impl Panel {
                     "search",
                     "Search affiliations",
                     &form["search"],
-                    "Search by name, title, work email or phone...",
+                    "Search by name, title, work email or phone…",
                 ),
                 ToolbarControl::select(
                     &self.dom("history"),
@@ -801,8 +802,7 @@ impl Panel {
             ],
         );
         toolbar.target = &self.anchor;
-        head.push(&render(toolbar)?);
-        let mut body = Html::raw(format!("<div class=\"p-4 pb-2\">{}</div>", head.as_str()));
+        body.push(&render(toolbar)?);
         body.push(&render(table)?);
         let pagination_id = self.dom("pagination");
         let mut pagination = Pagination::new(&pagination_id, counts, &SIZES);
@@ -810,13 +810,14 @@ impl Panel {
         body.push(&render(pagination)?);
         let card = render(Card {
             id: &self.dom("card"),
-            inner_class: "p-0",
             role: "region",
             labelledby: &self.dom("heading"),
             body,
             ..Card::default()
         })?;
-        let dialog = if let Some(pending) = &self.pending_unlink {
+        let dialog = if self.adding && can_create {
+            self.add_form(db, scope, &today, &words).await?
+        } else if let Some(pending) = &self.pending_unlink {
             render(ConfirmDialog {
                 id: &self.dom("unlink-confirm"),
                 consequence: &format!("The affiliation with {} will be unlinked.", pending.label),
@@ -835,36 +836,40 @@ impl Panel {
                 .value(&pending.date)
                 .hint("The affiliation ends after this day; its history is kept.")
                 .required()
-                .errors(if pending.error.is_empty() {
-                    vec![]
-                } else {
-                    vec![pending.error.clone()]
-                });
+                .errors(
+                    pending
+                        .error
+                        .is_empty()
+                        .then(Vec::new)
+                        .unwrap_or_else(|| vec![pending.error.clone()]),
+                );
             date.attrs.autofocus = true;
-            let body = render(EndForm {
-                id: &self.dom("end-form"),
-                date: render(date)?,
-                cancel: render(Button {
-                    id: &self.dom("end-cancel"),
-                    button_type: "button",
-                    event: "cancel_end",
-                    body: Html::text("Cancel"),
-                    ..Button::default()
-                })?,
-                confirm: render(Button {
-                    id: &self.dom("end-confirm"),
-                    button_type: "submit",
-                    variant: ButtonVariant::Primary,
-                    working: "Ending…",
-                    body: Html::text("End affiliation"),
-                    ..Button::default()
-                })?,
+            let mut actions = render(Button {
+                id: &self.dom("end-cancel"),
+                button_type: "button",
+                event: "cancel_end",
+                body: Html::text("Cancel"),
+                ..Button::default()
             })?;
+            actions.push(&render(Button {
+                id: &self.dom("end-confirm"),
+                button_type: "submit",
+                variant: ButtonVariant::Primary,
+                working: "Ending…",
+                body: Html::text("End affiliation"),
+                ..Button::default()
+            })?);
             render(Modal {
                 id: &self.dom("end-modal"),
                 title: &format!("End the affiliation with {}", pending.label),
                 cancel_event: "cancel_end",
-                body,
+                body: render(bilibi_ui::Form {
+                    id: &self.dom("end-form"),
+                    event: "end_affiliation",
+                    body: render(date)?,
+                    actions,
+                    ..bilibi_ui::Form::default()
+                })?,
                 ..Modal::default()
             })?
         } else {
@@ -987,14 +992,8 @@ impl Panel {
                 }
                 ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
             },
-            "toggle_add" => {
-                self.adding = !self.adding;
-                self.form.clear();
-                self.errors.clear();
-                self.form_notice.clear();
-            }
-            "cancel_add" => {
-                self.adding = false;
+            "toggle_add" | "cancel_add" => {
+                self.adding = event(value)? == "toggle_add" && !self.adding;
                 self.form.clear();
                 self.errors.clear();
                 self.form_notice.clear();

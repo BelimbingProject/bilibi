@@ -9,9 +9,12 @@ license.workspace = true
 bilibi-database.workspace = true
 bilibi-module-registry.workspace = true
 bilibi-audit.workspace = true
+bilibi-mail.workspace = true
 bilibi-notifications.workspace = true
+bilibi-party-ids.workspace = true
 bilibi-principal-directory.workspace = true
 bilibi-step-up.workspace = true
+bilibi-templates.workspace = true
 bilibi-agent-api.workspace = true
 bilibi-authz = { path = "../authz" }
 bilibi-tenancy = { path = "../tenancy" }

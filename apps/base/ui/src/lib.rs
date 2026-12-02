@@ -79,9 +79,9 @@ pub use portal::{
     PortalCard, PortalCardLink, PortalDocument, PortalForm, PortalLayout, PortalLink,
 };
 pub use shell::{
-    company_bar, navigation, navigation_unpinned, tenant_bar, tenant_changed, AppShell, BuildTime,
-    CompanyChoice, DisplayPreferences, Framed, NavNode, ShellContext, StandaloneReview,
-    TenantChoice, VersionBadge,
+    company_bar, navigation, navigation_unpinned, tenant_bar, AppShell, BuildTime, CompanyChoice,
+    DisplayPreferences, Framed, NavNode, ShellContext, StandaloneReview, TenantChoice,
+    VersionBadge,
 };
 
 pub use auth::{
@@ -97,10 +97,10 @@ pub use components::{
 };
 pub use components::{
     ActionLink, AppFrame, BackLink, Badge, BadgeKind, Button, ButtonVariant, Card, Chrome, Cluster,
-    CreateButton, DayKind, DayMonth, DayTile, Fact, Facts, Fold, Header, Icon, IconButton,
-    IconContext, IconKind, IdentityImage, IdentityImageKind, IdentityImageSize, LivePanelAnchor,
-    LivePanelStack, Page, PageVariant, ProgressBar, RecordFacts, SectionHeading, StatItem,
-    StatKind, StatStrip, Toggle, DEMOTED_ACTION_CLASS, NO_COUNT, WEEKDAYS,
+    CopyTextButton, CreateButton, DayKind, DayMonth, DayTile, Fact, Facts, Fold, Header, Icon,
+    IconButton, IconContext, IconKind, IdentityImage, IdentityImageKind, IdentityImageSize,
+    LivePanelAnchor, LivePanelStack, Page, PageVariant, ProgressBar, RecordFacts, SectionHeading,
+    StatItem, StatKind, StatStrip, Toggle, DEMOTED_ACTION_CLASS, NO_COUNT, WEEKDAYS,
 };
 pub use error_page::{
     copy_for, debug_document, error_document, portal_copy_for, portal_error_document, DebugFrame,

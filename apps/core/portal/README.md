@@ -9,7 +9,7 @@ A tenant's customers sign in to its portal (`/portal/...`), never to the staff a
 | Facade | `PortalService`, service `core/portal.access` |
 | Staff page | **Administration → Customer portal** at `/customer-portal` (`admin.portal.view`; writes need `admin.portal.manage`). The site itself is **Administration → Public site** |
 | Portal pages | `/portal` and `/portal/account` (`portal.account.view`) |
-| Portal role | `portal_customer`, given to every customer an invitation admits: `portal.account.view` and Core Person's `core.person.portal.manage` (the customer's own contact details, [Person](../person/README.md#the-customers-own-details-on-the-portal)) |
+| Portal role | `portal_customer`, given to every customer an invitation admits: `portal.account.view`, Core Person's `core.person.portal.manage` (the customer's own contact details, [Person](../person/README.md#the-customers-own-details-on-the-portal)), Core Consent's `core.consent.portal.manage` (the customer's own consent decisions, [Consent](../consent/README.md)) and Privacy's `privacy.request.portal.manage` (the customer's own personal-data requests, [Privacy](../../base/privacy/README.md#portal-self-service-requests)) |
 | Settings | `customer_portal.invitation_days` (tenant, default 7), the installation-wide `customer_portal.registration_*` lifetime and abuse limits, and the company retention classes `core/portal.registration_requests` and `core/portal.invitations` |
 | Events | `core/portal.registration_approved` (see Events) |
 | Tables | `customer_portal_options`, `customer_invitations`, `customer_registrations`, `customer_registration_limits`; the site is `base/public`'s `public_sites`; customer accounts stay in Core User's `users` |
@@ -25,9 +25,15 @@ The [capability rename migration](migrations/009-capability-rename.sql) updates 
 
 The walkthrough opens the staff page, saves and reopens the setup form, and verifies that public sign-in remains reachable on the configured hostname. [Site-boundary walkthrough](../../web/examples/site-boundary-walkthrough.rs)
 
-## Welcome notice
+## Welcome notice and home embeds
 
-The signed-in home page renders `core.portal.welcome_notice` through [Base Templates](../../base/templates/README.md#word-a-portal-notice). The customer's own company or tenant can choose the language and publish wording through the template operations. The text can name the portal and the customer's sign-in address. Administrators inspect, preview and restore published wording on **Administration → Customisations**.
+The signed-in home page (`/portal`) is a live page that renders `core.portal.welcome_notice` through [Base Templates](../../base/templates/README.md#word-a-portal-notice) alongside contributed `portal.home` embeds. The customer's own company or tenant can choose the language and publish wording through the template operations. The text can name the portal and the customer's sign-in address. Administrators inspect, preview and restore published wording on **Administration → Customisations**.
+
+- To add a panel to Core Portal’s `/portal` route, contribute an `Embed` with `EmbedContext::Portal`, the `portal.home` slot and an `Access::Portal(...)` capability. Core Portal shows only panels the signed-in customer can access and orders them by contribution ID.
+- Startup rejects a composition if the total number of `portal.home` contributions exceeds the [live page panel limit](../../../docs/live-pages.md#server-declared-panels-and-background-updates). The limit applies before any customer access checks.
+- Admitted embeds mount as live panels inside `LivePanelStack` below the welcome card. Use the anchor ID supplied as `panel` in `PanelSpec.path` for the root element of the fragment.
+
+See the [portal home walkthrough](../../web/examples/portal-reference.rs) for a working provider.
 
 ## Invitations
 
@@ -75,6 +81,13 @@ The signed-in home page renders `core.portal.welcome_notice` through [Base Templ
 - **Step-up on a portal page.** A portal route wrapped in `Access::StepUp`, or a portal owner's facade that calls `StepUp::require` with the customer's scope, works as on the staff side: the host sends a customer who owes the check to `/portal/account/two-factor/confirm?return=<address>` (`bilibi_user::PortalConfirm`: "Confirm it is you", a code from the authenticator app), which opens the portal session's step-up window and returns to the page. A customer with no authenticator goes to `/portal/account/two-factor?return=<address>` instead, and setting it up returns the same way. `return` is kept only when it is a portal address: a dot segment or an encoded slash is dropped, since it could resolve outside the portal. Whether an operation asks is the tenant's policy on its Step-up 2FA page; a Domain declares the operation and returns `Error::StepUpRequired` unchanged.
 - A customer sets up the authenticator app on `/portal/account/two-factor` (linked from My account): the staff page's stages (password, QR code and key, first code, move to a new phone) drawn without the settings shell (`bilibi_user::PortalTwoFactor`). A customer who never set one up cannot finish a sign-in while the tenant asks for it; after a lost phone, the customer should contact their portal administrator for help.
 
+## Pre-route onboarding gates
+
+- A mounted Domain can require signed-in portal customers to finish a mandatory step (such as first-sign-in consent capture or re-acceptance after a policy update) before visiting other `/portal/...` routes — including `/portal`, `/portal/account`, and `/portal/documents` — by contributing a `bilibi_portal::PortalGate` under `bilibi_portal::PORTAL_GATES`.
+- Boot validates that each gate's `path` is a static `/portal/...` route outside reserved host paths and `/portal/account/...`, is unique, and resolves to a registered GET `Route` using the standard customer capability `portal.account.view`.
+- The host (`apps/web`) evaluates gates in deterministic `(order, contribution id)` order on signed-in `PortalScope` HTTP page requests, portal downloads, and `/portal/live` socket mounts, navigation and refreshes. The host checks the session and route capability before onboarding and applies route step-up after onboarding. Staff routes never run portal gates.
+- When a gate returns `Ok(true)`, the host redirects GET requests (and reloads live sockets) to `<gate.path>?return=<encoded>` where `return` is validated through `bilibi_portal::safe_portal_return` for both pages and downloads. The host omits `return` for bearer credential links. Non-GET requests are refused with 403. Sign-out (`POST /portal/sign-out`), host credential recovery routes, 2FA setup and confirmation pages declared by their factor providers and the built-in account pages, and the gate's exact route stay reachable without redirect loops. Earlier gates still run before a later gate's route. Descendants are evaluated independently.
+
 ## Delivery of the invitation email
 
 - A relay that refuses the message when it is sent (an unreachable server, a refused recipient) marks the open invitation **Not delivered**; a bounce an Extension reports through `base/mail`'s delivery reports (`DeliveryReports`, the message's `X-Bilibi-Reference` is `portal.invitation:<id>`) marks it **Bounced**. Either way the invitation stays open, the inviter gets one notification (`portal.invitation_failed`, linking to the contact) and the row is audited as `system · portal`.
@@ -83,7 +96,8 @@ The signed-in home page renders `core.portal.welcome_notice` through [Base Templ
 
 ## Customer accounts
 
-- The staff page lists the tenant's customer accounts (`bilibi_user::customer_accounts`, the canonical read of customer accounts). The installation owner can review and reset eligible customer accounts with an open 2FA reset request from **Customer accounts**.
+- The staff page lists the tenant's customer accounts (`bilibi_user::customer_accounts`, the canonical read of customer accounts) together with each account's assigned portal roles. The installation owner can review and reset eligible customer accounts with an open 2FA reset request from **Customer accounts**.
+- **Portal roles** (`admin.portal.view` to read, `admin.portal.manage` to change): staff open the **Portal roles** dialog on any customer account to give or remove contributed, reconciled all-portal roles beyond `portal_customer` (`PortalService::portal_roles`, `account_roles`, `preview_account_role`, `set_account_role_in`), audited as the staff member through `bilibi_authz::grants::Grants::set_customer_portal_role_in`. `portal_customer` stays managed by invitation redemption and portal access revoke/restore; staff roles, grant-all roles, and non-portal capabilities are always refused.
 - **Revoke access** suspends the account through Core User (`set_customer_active_in`): it cannot sign in, fails its standing, and every session it holds ends at once. **Restore** lets it sign in again; no session comes back.
 
 ## Events
@@ -110,6 +124,9 @@ The signed-in home page renders `core.portal.welcome_notice` through [Base Templ
 | `core.portal.invitation.create` | safe write | manage |
 | `core.portal.invitation.revoke` | safe write | manage |
 | `core.portal.account.list` | read | view |
+| `core.portal.role.list` | read | view |
+| `core.portal.account.role.grant` | safe write | manage |
+| `core.portal.account.role.revoke` | safe write | manage |
 | `core.portal.account.revoke` | safe write | manage |
 | `core.portal.account.restore` | safe write | manage |
 | `core.portal.registration.list` | read | view |

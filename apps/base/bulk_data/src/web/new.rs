@@ -73,7 +73,7 @@ impl Upload {
             let mut fields = render(
                 Combobox::new("import-record-type", "import[record_type]")
                     .label("Records")
-                    .placeholder("Choose a record type")
+                    .placeholder("Find a record type")
                     .options(options)
                     .value(self.record_type.clone())
                     .errors(self.error.iter().cloned().collect()),
@@ -187,6 +187,7 @@ impl Upload {
                     source_key: None,
                 },
                 &file.bytes,
+                None,
             )
             .await
         {

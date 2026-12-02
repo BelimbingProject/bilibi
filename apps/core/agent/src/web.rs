@@ -1,5 +1,5 @@
 //! The person-facing pages (E4): device consent at `/oauth/device`, client
-//! consent at `/oauth/authorize` and AI connections at
+//! consent at `/oauth/authorize` and AI Connect at
 //! `/settings/ai-connections`.
 //! Opening a link never approves anything: only an explicit submit decides,
 //! approval records a non-expiring connection. The host proves the session before any adapter call and
@@ -26,9 +26,9 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageChrome, PageFuture, PageRequest,
     },
-    params, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Choice, EmptyState, FlashMap,
-    FlexRow, FlexTable, Html, IconButton, ListColumns, RadioGroup, StatusKind, TableEmpty, Toggle,
-    NO_FLASH,
+    params, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Choice, EmptyState, Field,
+    FlashMap, FlexRow, FlexTable, Html, IconButton, ListColumns, RadioGroup, StatusKind,
+    TableEmpty, Toggle, NO_FLASH,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -737,7 +737,7 @@ impl AuthorizePage {
             connections: Html::render(&Button {
                 id: "oauth-connections",
                 href: "/settings/ai-connections",
-                body: Html::text("Your connections"),
+                body: Html::text("AI Connect"),
                 ..Button::default()
             })
             .map_err(|_| Error::Internal)?,
@@ -881,8 +881,11 @@ struct ConnectionsPage {
     pages: Pages,
     viewer: Option<Scope>,
     columns: ListColumns,
+    role_cap_columns: ListColumns,
     pending: Option<i64>,
-    pending_auto_save: Option<crate::save_without_asking_ui::PendingAutoSave>,
+    pending_permission: Option<crate::save_without_asking_ui::PendingPermission>,
+    pending_rename: Option<(i64, String, Vec<String>)>,
+    pending_role_cap: Option<crate::role_caps_ui::PendingRoleCap>,
     flash: Option<Flash>,
     show_earlier: bool,
 }
@@ -890,6 +893,10 @@ struct ConnectionsPage {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ConnectionsEvent {
     Grid {
+        #[serde(flatten)]
+        fields: BTreeMap<String, Value>,
+    },
+    RoleCapsGrid {
         #[serde(flatten)]
         fields: BTreeMap<String, Value>,
     },
@@ -904,18 +911,26 @@ enum ConnectionsEvent {
     SwitchOff {
         id: String,
     },
-    AutoSaveOn {
+    Permission {
         id: String,
     },
-    AutoSaveOff {
+    CancelPermission,
+    ConfirmPermission {
+        level: String,
+    },
+    Rename {
         id: String,
     },
-    CancelAutoSave,
-    ConfirmAutoSave {
-        #[serde(default)]
-        duration: String,
-        #[serde(default)]
-        code: String,
+    CancelRename,
+    ConfirmRename {
+        label: String,
+    },
+    RoleCap {
+        role_code: String,
+    },
+    CancelRoleCap,
+    ConfirmRoleCap {
+        level: String,
     },
     ShowEarlier,
     HideEarlier,
@@ -932,7 +947,7 @@ pub struct ConnectionRow {
     pub agent_id: String,
     pub approved_client: String,
     pub enabled: bool,
-    pub save_without_asking: Html,
+    pub permission: Html,
     pub status: String,
     /// Other stated IDs, sorted, comma-separated; empty when none.
     pub seen: String,
@@ -946,10 +961,8 @@ pub struct ConnectionRow {
 #[derive(Template)]
 #[template(path = "auto_save_cell.html")]
 struct AutoSaveCell {
-    enabled: bool,
-    active: bool,
-    until: Option<Instant>,
-    toggle: Html,
+    label: &'static str,
+    control: Html,
 }
 #[derive(Template)]
 #[template(
@@ -969,6 +982,9 @@ struct ConnectionsView {
     history: Html,
     pending: Option<i64>,
     auto_save_modal: Html,
+    rename_modal: Html,
+    role_cap_modal: Html,
+    role_caps: Html,
     /// Impersonation and an agent facet see the table's refusal, not the prompt.
     show_setup: bool,
     /// The paste-ready text, shown whole so the person sees what the agent is told.
@@ -984,6 +1000,12 @@ struct ConnectionsView {
     /// The MCP address and the name a tool saves it under, for the manual steps.
     address: String,
     server_name: String,
+}
+#[derive(Template)]
+#[template(path = "rename_connection_modal.html")]
+struct RenameConnectionView {
+    field: Html,
+    actions: Html,
 }
 /// What a person on their own account sees below the table.
 struct Setup {
@@ -1006,7 +1028,7 @@ impl ConnectionsPage {
                     BuiltinColumn::new("approved_client", "Approved from"),
                     BuiltinColumn::new("last_used", "Last used"),
                     BuiltinColumn::new("status", "Status"),
-                    BuiltinColumn::new("save_without_asking", "Save without asking me"),
+                    BuiltinColumn::new("permission", "Permissions"),
                 ],
             )
             .map_err(|_| Error::Internal)?
@@ -1028,7 +1050,10 @@ impl ConnectionsPage {
                 ),
             ]),
             pending: None,
-            pending_auto_save: None,
+            pending_permission: None,
+            pending_rename: None,
+            pending_role_cap: None,
+            role_cap_columns: crate::role_caps_ui::columns()?,
             flash: None,
             show_earlier: false,
         })
@@ -1059,15 +1084,30 @@ impl ConnectionsPage {
                 )
             }
         };
-        let client = db.get().await?;
-        let display = self.pages.display(&**client, scope).await?;
-        let last_use = if error.is_none() {
-            self.pages
-                .integration
-                .own_agent_last_use(&**client, scope)
-                .await?
-        } else {
-            Default::default()
+        let (display, last_use, role_caps_entries) = {
+            let client = db.get().await?;
+            let display = self.pages.display(&**client, scope).await?;
+            let last_use = if error.is_none() {
+                self.pages
+                    .integration
+                    .own_agent_last_use(&**client, scope)
+                    .await?
+            } else {
+                Default::default()
+            };
+            let role_caps_entries = if error.is_none()
+                && bilibi_authz::holds_proof(&**client, scope, crate::MANAGE_PERMISSION_CAPS)
+                    .await
+                    .unwrap_or(false)
+            {
+                Some(
+                    crate::role_caps::list_role_caps(&**client, &self.pages.settings, scope)
+                        .await?,
+                )
+            } else {
+                None
+            };
+            (display, last_use, role_caps_entries)
         };
         let mut groups = HashSet::new();
         let mut has_earlier = false;
@@ -1099,40 +1139,22 @@ impl ConnectionsPage {
                     revoke_id: format!("revoke-{}", row.id),
                     approved_client: row.approved_client,
                     enabled: row.enabled,
-                    save_without_asking: if row.revoked_at.is_some() {
+                    permission: if row.revoked_at.is_some() {
                         Html::EMPTY
                     } else {
                         let id_text = row.id.to_string();
-                        let toggle_id = format!("connection-auto-save-{}-toggle", row.id);
-                        let toggle = Html::render(&Toggle {
-                            on: row.save_without_asking,
-                            label: &format!("Save without asking me for {}", row.agent_id),
-                            id: &toggle_id,
-                            event: if row.save_without_asking {
-                                "auto_save_off"
-                            } else {
-                                "auto_save_on"
-                            },
+                        let control = Html::render(&Button {
+                            id: &format!("connection-permission-{}", row.id),
+                            event: "permission",
                             name: "id",
                             value: &id_text,
-                            ..Toggle::default()
+                            body: Html::text("Change"),
+                            ..Button::default()
                         })
                         .map_err(|_| Error::Internal)?;
-                        let until = row
-                            .save_without_asking_until
-                            .map(|at| {
-                                instant(
-                                    &display,
-                                    format!("connection-{}-auto-save-until", row.id),
-                                    at,
-                                )
-                            })
-                            .transpose()?;
                         Html::render(&AutoSaveCell {
-                            enabled: row.enabled,
-                            active: row.save_without_asking,
-                            until,
-                            toggle,
+                            label: row.permission.label(),
+                            control,
                         })
                         .map_err(|_| Error::Internal)?
                     },
@@ -1155,9 +1177,16 @@ impl ConnectionsPage {
                         let state = if row.enabled { "On" } else { "Off" };
                         // A connection moved by `core.agent.tenant.switch`
                         // still answers to this page's switch and Revoke.
-                        match &row.working_in {
-                            Some(tenant) => format!("{state} · Working in {tenant}"),
-                            None => state.to_owned(),
+                        if !row.working_available && row.enabled {
+                            format!(
+                                "Unavailable · {}",
+                                crate::save_without_asking_ui::UNAVAILABLE
+                            )
+                        } else {
+                            match &row.working_in {
+                                Some(tenant) => format!("{state} · Working in {tenant}"),
+                                None => state.to_owned(),
+                            }
                         }
                     },
                     seen: row
@@ -1182,7 +1211,7 @@ impl ConnectionsPage {
                             .join(", ")
                     },
                     revoked: row.revoked_at.is_some(),
-                    agent_id: row.agent_id,
+                    agent_id: row.label,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -1194,7 +1223,7 @@ impl ConnectionsPage {
                     .slot("approved_client", Html::text(&row.approved_client))
                     .slot("last_used", row.last_used)
                     .slot("status", Html::text(&row.status))
-                    .slot("save_without_asking", row.save_without_asking)
+                    .slot("permission", row.permission)
                     .slot(
                         "seen",
                         if row.seen.is_empty() {
@@ -1224,6 +1253,16 @@ impl ConnectionsPage {
                     .map_err(|_| Error::Internal)?;
                     actions.push(
                         &Html::render(&IconButton {
+                            id: &format!("rename-{}", row.id),
+                            event: "rename",
+                            name: "id",
+                            value: &row.id,
+                            ..IconButton::new("pencil", "Rename app")
+                        })
+                        .map_err(|_| Error::Internal)?,
+                    );
+                    actions.push(
+                        &Html::render(&IconButton {
                             id: &row.revoke_id,
                             event: "revoke",
                             name: "id",
@@ -1249,17 +1288,54 @@ impl ConnectionsPage {
             EmptyState::missing("No AI apps connected", "").id("connections-empty")
         }));
         let render = |rendered: askama::Result<Html>| rendered.map_err(|_| Error::Internal);
-        let auto_save_modal = match &self.pending_auto_save {
+        let auto_save_modal = match &self.pending_permission {
             Some(pending) => {
-                crate::save_without_asking_ui::render_modal(
-                    &self.pages,
-                    db,
-                    scope,
-                    "connections-auto-save",
-                    pending,
-                )
-                .await?
+                crate::save_without_asking_ui::render_modal("connections-permission", pending)?
             }
+            None => Html::EMPTY,
+        };
+        let rename_modal = match &self.pending_rename {
+            Some((_, label, errors)) => {
+                let field = Html::render(
+                    &Field::named("label")
+                        .id("rename-connection-label")
+                        .label("Label")
+                        .value(label)
+                        .errors(errors.clone()),
+                )
+                .map_err(|_| Error::Internal)?;
+                let mut actions = Html::render(&Button {
+                    id: "rename-connection-save",
+                    button_type: "submit",
+                    variant: ButtonVariant::Primary,
+                    working: "Saving…",
+                    body: Html::text("Save"),
+                    ..Button::default()
+                })
+                .map_err(|_| Error::Internal)?;
+                actions.push(
+                    &Html::render(&Button {
+                        id: "rename-connection-cancel",
+                        button_type: "button",
+                        event: "cancel_rename",
+                        body: Html::text("Cancel"),
+                        ..Button::default()
+                    })
+                    .map_err(|_| Error::Internal)?,
+                );
+                Html::render(&RenameConnectionView { field, actions })
+                    .map_err(|_| Error::Internal)?
+            }
+            None => Html::EMPTY,
+        };
+        let role_cap_modal = match &self.pending_role_cap {
+            Some(pending) if role_caps_entries.is_some() => {
+                crate::role_caps_ui::render_modal(pending)?
+            }
+            _ => Html::EMPTY,
+        };
+        let role_caps = match role_caps_entries.as_deref() {
+            Some(entries) => crate::role_caps_ui::render_section(&self.role_cap_columns, entries)?,
             None => Html::EMPTY,
         };
         let setup = self.setup(db, scope).await?;
@@ -1292,6 +1368,9 @@ impl ConnectionsPage {
             },
             pending: self.pending,
             auto_save_modal,
+            rename_modal,
+            role_cap_modal,
+            role_caps,
             show_setup,
             prompt_text: prompt.unwrap_or_default(),
             local_help: setup.as_ref().is_some_and(|setup| setup.local_only),
@@ -1305,39 +1384,40 @@ impl ConnectionsPage {
             server_name: setup.map(|setup| setup.server_name).unwrap_or_default(),
         })
     }
-    async fn confirm(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+    async fn confirm(&mut self, db: &mut Db, scope: &Scope, credential: &str) -> Result<()> {
         let Some(id) = self.pending.take() else {
             return Ok(());
         };
-        self.flash = Some(match self.pages.access.revoke(db, scope, id).await {
-            Ok(()) => Flash {
-                kind: StatusKind::Success,
-                message: "Connection revoked.",
-            },
-            Err(error) => {
-                refusal(error)?;
-                Flash {
+        self.flash = Some(
+            match crate::connections_ops::revoke_from_page(db, scope, credential, id).await {
+                Ok(()) => Flash {
+                    kind: StatusKind::Success,
+                    message: "Connection revoked.",
+                },
+                Err(Error::NotFound) => Flash {
                     kind: StatusKind::Error,
                     message: "Connection was not revoked. It may already be revoked.",
-                }
-            }
-        });
+                },
+                Err(error) => return Err(error),
+            },
+        );
         Ok(())
     }
 }
+fn parse_connection_id(id: &str) -> Result<i64> {
+    id.parse::<i64>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or(Error::Invalid)
+}
 impl ConnectionsPage {
-    async fn switch(&self, db: &mut Db, scope: &Scope, id: &str, enable: bool) -> Result<()> {
-        let id = id
-            .parse::<i64>()
-            .ok()
-            .filter(|id| *id > 0)
-            .ok_or(Error::Invalid)?;
+    async fn switch_on(&self, db: &mut Db, scope: &Scope, id: &str) -> Result<()> {
         self.pages
             .access
-            .set_enabled(db, scope, id, enable)
+            .set_enabled(db, scope, parse_connection_id(id)?, true)
             .await
-            .map_err(|error| match error {
-                OAuthError::Other(error) => error,
+            .map_err(|e| match e {
+                OAuthError::Other(e) => e,
                 _ => Error::Forbidden,
             })
     }
@@ -1345,6 +1425,7 @@ impl ConnectionsPage {
 impl LiveState<Scope, Error> for ConnectionsPage {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut redirect = None;
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(_) => {}
@@ -1359,30 +1440,36 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                     .map_err(Error::refused)?,
                             );
                         }
-                        ConnectionsEvent::Revoke { id } => {
-                            self.pending = Some(
-                                id.parse::<i64>()
-                                    .ok()
-                                    .filter(|id| *id > 0)
-                                    .ok_or(Error::Invalid)?,
+                        ConnectionsEvent::RoleCapsGrid { fields } => {
+                            let value = serde_json::to_value(fields).map_err(|_| Error::Invalid)?;
+                            self.role_cap_columns.handle(
+                                &params::string_values_checked(&value, params::FIELD_LIMIT)
+                                    .map_err(Error::refused)?,
                             );
+                        }
+                        ConnectionsEvent::Revoke { id } => {
+                            self.pending = Some(parse_connection_id(&id)?);
                         }
                         ConnectionsEvent::CancelRevoke => self.pending = None,
                         ConnectionsEvent::ConfirmRevoke => {
-                            self.confirm(request.db, request.scope).await?
+                            self.confirm(request.db, request.scope, request.credential)
+                                .await?
                         }
                         ConnectionsEvent::SwitchOn { id } => {
-                            self.switch(request.db, request.scope, &id, true).await?;
+                            self.switch_on(request.db, request.scope, &id).await?;
                         }
                         ConnectionsEvent::SwitchOff { id } => {
-                            self.switch(request.db, request.scope, &id, false).await?;
+                            let id = parse_connection_id(&id)?;
+                            crate::connections_ops::switch_off_from_page(
+                                request.db,
+                                request.scope,
+                                request.credential,
+                                id,
+                            )
+                            .await?;
                         }
-                        ConnectionsEvent::AutoSaveOn { id } => {
-                            let id = id
-                                .parse::<i64>()
-                                .ok()
-                                .filter(|id| *id > 0)
-                                .ok_or(Error::Invalid)?;
+                        ConnectionsEvent::Permission { id } => {
+                            let id = parse_connection_id(&id)?;
                             let app = self
                                 .pages
                                 .access
@@ -1391,58 +1478,160 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                 .map_err(oauth_error)?
                                 .into_iter()
                                 .find(|row| row.id == id && row.revoked_at.is_none())
-                                .map(|row| row.agent_id)
+                                .map(|row| {
+                                    (
+                                        row.label,
+                                        row.permission,
+                                        row.stored_permission,
+                                        row.permission_cap,
+                                        row.working_available,
+                                        row.enabled,
+                                    )
+                                })
                                 .ok_or(Error::NotFound)?;
-                            self.pending_auto_save = Some(
-                                crate::save_without_asking_ui::PendingAutoSave::open(id, app),
-                            );
+                            self.pending_permission =
+                                Some(crate::save_without_asking_ui::PendingPermission::open(
+                                    id, app.0, app.1, app.2, app.3, app.4, app.5,
+                                ));
                         }
-                        ConnectionsEvent::AutoSaveOff { id } => {
-                            let id = id
-                                .parse::<i64>()
-                                .ok()
-                                .filter(|id| *id > 0)
-                                .ok_or(Error::Invalid)?;
-                            if crate::save_without_asking_ui::turn_off(
-                                &self.pages,
-                                request.db,
-                                request.scope,
-                                id,
-                            )
-                            .await?
-                            {
-                                self.flash = Some(Flash {
-                                    kind: StatusKind::Success,
-                                    message: "Save without asking me turned off.",
-                                });
-                            }
-                        }
-                        ConnectionsEvent::CancelAutoSave => self.pending_auto_save = None,
-                        ConnectionsEvent::ConfirmAutoSave { duration, code } => {
-                            if let Some(mut pending) = self.pending_auto_save.take() {
+                        ConnectionsEvent::CancelPermission => self.pending_permission = None,
+                        ConnectionsEvent::ConfirmPermission { level } => {
+                            if let Some(mut pending) = self.pending_permission.take() {
                                 match crate::save_without_asking_ui::confirm(
                                     &self.pages,
                                     request.db,
                                     request.scope,
                                     &mut pending,
-                                    &duration,
-                                    &code,
+                                    &level,
                                 )
                                 .await?
                                 {
-                                    crate::save_without_asking_ui::ConfirmOutcome::Saved => {
+                                    crate::save_without_asking_ui::ConfirmOutcome::Applied => {
                                         self.flash = Some(Flash {
                                             kind: StatusKind::Success,
-                                            message: "Save without asking me turned on.",
+                                            message: "Permission changed.",
                                         });
                                     }
+                                    crate::save_without_asking_ui::ConfirmOutcome::Confirm(url) => {
+                                        redirect = Some(url)
+                                    }
                                     crate::save_without_asking_ui::ConfirmOutcome::Retry => {
-                                        self.pending_auto_save = Some(pending);
+                                        self.pending_permission = Some(pending);
                                     }
                                     crate::save_without_asking_ui::ConfirmOutcome::Gone => {
                                         self.flash = Some(Flash {
                                             kind: StatusKind::Error,
                                             message: "That connection is no longer active.",
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        ConnectionsEvent::Rename { id } => {
+                            let id = id
+                                .parse::<i64>()
+                                .ok()
+                                .filter(|id| *id > 0)
+                                .ok_or(Error::Invalid)?;
+                            let label = self
+                                .pages
+                                .access
+                                .list_connections(request.db, request.scope)
+                                .await
+                                .map_err(oauth_error)?
+                                .into_iter()
+                                .find(|row| row.id == id && row.revoked_at.is_none())
+                                .map(|row| row.label)
+                                .ok_or(Error::NotFound)?;
+                            self.pending_rename = Some((id, label, Vec::new()));
+                        }
+                        ConnectionsEvent::CancelRename => self.pending_rename = None,
+                        ConnectionsEvent::ConfirmRename { label } => {
+                            if let Some((id, _, _)) = self.pending_rename.take() {
+                                let label = label.trim().to_owned();
+                                if !crate::valid_label(&label) {
+                                    self.pending_rename = Some((
+                                        id,
+                                        label,
+                                        vec!["Use 1 to 255 printable characters.".to_owned()],
+                                    ));
+                                } else {
+                                    self.pages
+                                        .access
+                                        .rename_connection(request.db, request.scope, id, &label)
+                                        .await
+                                        .map_err(oauth_error)?;
+                                    self.flash = Some(Flash {
+                                        kind: StatusKind::Success,
+                                        message: "App renamed.",
+                                    });
+                                }
+                            }
+                        }
+                        ConnectionsEvent::RoleCap { role_code } => {
+                            let client = request.db.get().await?;
+                            if super::self_service(request.scope).is_ok()
+                                && bilibi_authz::holds_proof(
+                                    &**client,
+                                    request.scope,
+                                    crate::MANAGE_PERMISSION_CAPS,
+                                )
+                                .await
+                                .unwrap_or(false)
+                            {
+                                let entry = crate::role_caps::list_role_caps(
+                                    &**client,
+                                    &self.pages.settings,
+                                    request.scope,
+                                )
+                                .await?
+                                .into_iter()
+                                .find(|role| role.code == role_code);
+                                match entry {
+                                    Some(role) => {
+                                        self.pending_role_cap =
+                                            Some(crate::role_caps_ui::PendingRoleCap::open(&role));
+                                    }
+                                    None => {
+                                        self.flash = Some(Flash {
+                                            kind: StatusKind::Error,
+                                            message: "Role not found.",
+                                        });
+                                    }
+                                }
+                            } else {
+                                self.flash = Some(Flash {
+                                    kind: StatusKind::Error,
+                                    message:
+                                        "You do not have permission to change AI Connect role caps.",
+                                });
+                            }
+                        }
+                        ConnectionsEvent::CancelRoleCap => self.pending_role_cap = None,
+                        ConnectionsEvent::ConfirmRoleCap { level } => {
+                            if let Some(mut pending) = self.pending_role_cap.take() {
+                                match crate::role_caps_ui::confirm(
+                                    request.db,
+                                    request.scope,
+                                    request.credential,
+                                    &mut pending,
+                                    &level,
+                                )
+                                .await?
+                                {
+                                    crate::role_caps_ui::SaveRoleCapOutcome::Saved => {
+                                        self.flash = Some(Flash {
+                                            kind: StatusKind::Success,
+                                            message: "Role cap saved.",
+                                        });
+                                    }
+                                    crate::role_caps_ui::SaveRoleCapOutcome::Retry => {
+                                        self.pending_role_cap = Some(pending);
+                                    }
+                                    crate::role_caps_ui::SaveRoleCapOutcome::Forbidden => {
+                                        self.flash = Some(Flash {
+                                            kind: StatusKind::Error,
+                                            message: "You do not have permission to change AI Connect role caps.",
                                         });
                                     }
                                 }
@@ -1456,6 +1645,7 @@ impl LiveState<Scope, Error> for ConnectionsPage {
             }
             Ok(LiveBody {
                 html: self.view(request.db, request.scope).await?,
+                redirect,
                 ..LiveBody::default()
             })
         })

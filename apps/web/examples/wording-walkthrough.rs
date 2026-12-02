@@ -134,7 +134,7 @@ impl Walkthrough {
         let media: Arc<Media> = self.app.services.get(bilibi_base::media::SERVICE)?;
         let logo = media
             .put_public_raster_image(
-                client,
+                db,
                 &self.scope,
                 "branding",
                 Upload {

@@ -23,7 +23,7 @@
 use crate::store::instant;
 use crate::{
     csv, files::FILES, record::Registered, refused, BulkData, WriteError, EXPORT_MAX_ROWS,
-    FILE_DAYS, VIEW,
+    EXPORT_VIEW, FILE_DAYS,
 };
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, Result};
@@ -256,7 +256,7 @@ impl BulkData {
     fn exportable(
         &self,
         key: &str,
-    ) -> std::result::Result<(&Registered, &'static crate::Export), WriteError> {
+    ) -> std::result::Result<(&Registered, &crate::Export), WriteError> {
         let registered = self.registered(key)?;
         let export = registered
             .record_type()
@@ -277,7 +277,7 @@ impl BulkData {
             return Ok(false);
         };
         let held = bilibi_authz::effective_capabilities(client, scope).await?;
-        Ok(held.contains(VIEW) && held.contains(export.capability))
+        Ok(held.contains(EXPORT_VIEW) && held.contains(export.capability))
     }
 
     /// Checks an export request before it starts: the capabilities, a
@@ -297,7 +297,7 @@ impl BulkData {
             columns,
         } = *request;
         let (registered, export) = self.exportable(record_type)?;
-        bilibi_authz::authorize_key(client, scope, VIEW).await?;
+        bilibi_authz::authorize_key(client, scope, EXPORT_VIEW).await?;
         bilibi_authz::authorize_key(client, scope, export.capability).await?;
         crate::work_company(scope, "export")?;
         if !except.is_empty() {
@@ -555,7 +555,7 @@ impl BulkData {
         scope: &Scope,
         id: i64,
     ) -> Result<ExportRun> {
-        bilibi_authz::authorize_key(client, scope, VIEW).await?;
+        bilibi_authz::authorize_key(client, scope, EXPORT_VIEW).await?;
         let mut runs = [load(client, scope, id, false).await?];
         self.mark(client, scope, &mut runs).await?;
         let [run] = runs;
@@ -631,7 +631,7 @@ impl BulkData {
         let (registered, export) = self.exportable(&run.record_type).ok()?;
         let list = self.jobs.readable(export.list).ok()?.definition;
         let held = &seeing.held;
-        if !(held.contains(VIEW)
+        if !(held.contains(EXPORT_VIEW)
             && held.contains(export.capability)
             && held.contains(list.capability))
         {
@@ -730,32 +730,25 @@ impl BulkData {
         scope: &Scope,
         id: i64,
     ) -> Result<(String, Vec<u8>)> {
-        let object = db.get_mut().await?;
-        let client: &mut tokio_postgres::Client = object;
-        let run = load(client, scope, id, false).await?;
+        let run = load(&**db.get().await?, scope, id, false).await?;
         let artifact = run.artifact.as_deref().ok_or(Error::NotFound)?;
         let company = OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
         let document = self
             .artifacts
             .for_owner(scope, company, &FILES)
-            .read_checked(
-                client,
-                artifact,
-                &(self, scope, id, artifact),
-                |context, tx| {
-                    Box::pin(async move {
-                        let &(bulk, scope, id, artifact) = context;
-                        let run = bulk.export_in(tx, scope, id).await?;
-                        if run.expired || run.artifact.as_deref() != Some(artifact) {
-                            return Err(Error::NotFound);
-                        }
-                        if !run.downloadable {
-                            return Err(Error::Forbidden);
-                        }
-                        Ok(())
-                    })
-                },
-            )
+            .read_checked(db, artifact, &(self, scope, id, artifact), |context, tx| {
+                Box::pin(async move {
+                    let &(bulk, scope, id, artifact) = context;
+                    let run = bulk.export_in(tx, scope, id).await?;
+                    if run.expired || run.artifact.as_deref() != Some(artifact) {
+                        return Err(Error::NotFound);
+                    }
+                    if !run.downloadable {
+                        return Err(Error::Forbidden);
+                    }
+                    Ok(())
+                })
+            })
             .await
             .map_err(crate::artifact)?;
         let stem: String = self
@@ -775,29 +768,32 @@ impl BulkData {
         id: i64,
     ) -> Result<()> {
         let scope = execution.scope().ok_or(Error::Forbidden)?.clone();
-        // The job's connection owns the session guard and is closed on every
-        // exit, including cancellation: a session lock never goes back to
-        // the pool.
+        let initial = load(&**db.get().await?, &scope, id, false).await?;
+        let company = OrganisationId::new(initial.company).map_err(|_| Error::Internal)?;
+        self.purge(db, &scope, company).await;
+        // The job's connection owns the session guard across reading and
+        // publishing and is closed on every exit, including cancellation: a
+        // session lock never goes back to the pool.
         db.mark_session_state();
-        let client: &mut tokio_postgres::Client = db.get_mut().await?;
-        let run = load(&*client, &scope, id, false).await?;
-        client
-            .query_one(
-                crate::privacy::EXPORT_GUARD,
-                &[&scope.tenant(), &run.record_type],
-            )
-            .await?;
-        let run = load(&*client, &scope, id, false).await?;
-        if run.state != ExportState::Running {
-            return Ok(());
-        }
-        let company = OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
-        self.purge(client, &scope, company).await;
-        match self.build(execution, client, &scope, &run).await? {
+        let built = {
+            let client: &mut tokio_postgres::Client = db.get_mut().await?;
+            client
+                .query_one(
+                    crate::privacy::EXPORT_GUARD,
+                    &[&scope.tenant(), &initial.record_type],
+                )
+                .await?;
+            let run = load(&*client, &scope, id, false).await?;
+            if run.state != ExportState::Running {
+                return Ok(());
+            }
+            self.build(execution, client, &scope, &run).await?
+        };
+        match built {
             Ok((rows, bytes, access)) => {
                 let days = self
                     .settings
-                    .get_global(&*client, FILE_DAYS)
+                    .get_global(&**db.get().await?, FILE_DAYS)
                     .await?
                     .as_i64()
                     .ok_or(Error::Internal)?;
@@ -805,7 +801,7 @@ impl BulkData {
                     .artifacts
                     .for_owner(&scope, company, &FILES)
                     .put_expiring(
-                        client,
+                        db,
                         bilibi_artifacts::Reference {
                             subject: format!("export:{id}"),
                             kind: EXPORTED.into(),
@@ -821,7 +817,7 @@ impl BulkData {
                         let finished = self
                             .finish_export(
                                 execution,
-                                client,
+                                db.get_mut().await?,
                                 &scope,
                                 id,
                                 Ok(Made {
@@ -840,36 +836,48 @@ impl BulkData {
                             let _ = self
                                 .artifacts
                                 .for_owner(&scope, company, &FILES)
-                                .delete(client, &stored)
+                                .delete(db, &stored)
                                 .await;
                         }
                         finished.map(|_| ())
                     }
-                    Err(bilibi_artifacts::Error::Invalid) => {
-                        self.finish_export(execution, client, &scope, id, Err(Failed(
-                            "The file is larger than private documents may be. Narrow the list or show fewer columns.".into(),
-                        )))
+                    Err(bilibi_artifacts::Error::Invalid) => self
+                        .finish_export(
+                            execution,
+                            db.get_mut().await?,
+                            &scope,
+                            id,
+                            Err(Failed(
+                                "The file is larger than private documents may be. Narrow the list or show fewer columns.".into(),
+                            )),
+                        )
                         .await
-                        .map(|_| ())
-                    }
+                        .map(|_| ()),
                     Err(bilibi_artifacts::Error::Database(error)) => Err(error),
                     Err(error) => {
                         // A content-free code: the folder is missing or unsafe,
                         // or the disk refused the write.
-                        bilibi_module_registry::server_log!(Error,
+                        bilibi_module_registry::server_log!(
+                            Error,
                             "error: an export could not be stored as a private document: {}",
                             error.code()
                         );
-                        self.finish_export(execution, client, &scope, id, Err(Failed(
-                            "The file could not be stored: private documents are not available on this server. Ask your administrator.".into(),
-                        )))
+                        self.finish_export(
+                            execution,
+                            db.get_mut().await?,
+                            &scope,
+                            id,
+                            Err(Failed(
+                                "The file could not be stored: private documents are not available on this server. Ask your administrator.".into(),
+                            )),
+                        )
                         .await
                         .map(|_| ())
                     }
                 }
             }
             Err(failed) => self
-                .finish_export(execution, client, &scope, id, Err(failed))
+                .finish_export(execution, db.get_mut().await?, &scope, id, Err(failed))
                 .await
                 .map(|_| ()),
         }
@@ -1204,34 +1212,60 @@ impl BulkData {
         scope: &Scope,
         limit: i64,
     ) -> Result<Vec<ExportRun>> {
+        self.export_history(client, scope, 0, limit)
+            .await
+            .map(|(runs, _)| runs)
+    }
+
+    pub(crate) async fn export_history(
+        &self,
+        client: &mut tokio_postgres::Client,
+        scope: &Scope,
+        offset: i64,
+        limit: i64,
+    ) -> Result<(Vec<ExportRun>, i64)> {
         let tx = client
             .build_transaction()
             .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
             .start()
             .await?;
-        let runs = self.exports_in(&tx, scope, limit).await;
+        let runs = self.export_history_in(&tx, scope, offset, limit).await;
         end_read(tx, runs).await
     }
-    /// [`BulkData::exports`] on the caller's `REPEATABLE READ` transaction.
+
+    /// Recent exports on the caller's `REPEATABLE READ` transaction.
     pub(crate) async fn exports_in(
         &self,
         tx: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
         limit: i64,
     ) -> Result<Vec<ExportRun>> {
-        bilibi_authz::authorize_key(tx, scope, VIEW).await?;
+        self.export_history_in(tx, scope, 0, limit)
+            .await
+            .map(|(runs, _)| runs)
+    }
+
+    async fn export_history_in(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        offset: i64,
+        limit: i64,
+    ) -> Result<(Vec<ExportRun>, i64)> {
+        bilibi_authz::authorize_key(tx, scope, EXPORT_VIEW).await?;
+        let tenant = scope.tenant();
+        let user = scope.user();
         let company = scope.current_company().ok_or(Error::Forbidden)?.get();
-        let mut runs = tx
-            .query(
-                &format!("SELECT {COLUMNS} FROM base_bulk_data_exports WHERE tenant_id=$1 AND started_by=$2 AND company_id=$3 ORDER BY id DESC LIMIT $4"),
-                &[&scope.tenant(), &scope.user(), &company, &limit.clamp(1, 100)],
-            )
-            .await?
-            .iter()
-            .map(ExportRun::from_row)
-            .collect::<Result<Vec<_>>>()?;
+        let total = tx.query_one(
+            "SELECT count(*) FROM base_bulk_data_exports WHERE tenant_id=$1 AND started_by=$2 AND company_id=$3",
+            &[&tenant, &user, &company],
+        ).await?.get(0);
+        let mut runs = tx.query(
+            &format!("SELECT {COLUMNS} FROM base_bulk_data_exports WHERE tenant_id=$1 AND started_by=$2 AND company_id=$3 ORDER BY id DESC LIMIT $4 OFFSET $5"),
+            &[&tenant, &user, &company, &limit.clamp(1,100), &offset.max(0)],
+        ).await?.iter().map(ExportRun::from_row).collect::<Result<Vec<_>>>()?;
         self.mark(tx, scope, &mut runs).await?;
-        Ok(runs)
+        Ok((runs, total))
     }
 }
 

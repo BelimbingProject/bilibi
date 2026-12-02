@@ -211,7 +211,6 @@ impl Panel {
         table.target = anchor;
         table.caption = "Documents";
         table.framed = false;
-        table.class = "mt-4";
         table.empty = Some(TableEmpty::Content(Html::text(
             "No documents you may see relate to this record yet.",
         )));
@@ -236,7 +235,6 @@ impl Panel {
         }
         card.push(&render(Card {
             id: &format!("{anchor}-card"),
-            inner_class: "p-5 sm:p-6",
             role: "region",
             labelledby: &heading_id,
             body,

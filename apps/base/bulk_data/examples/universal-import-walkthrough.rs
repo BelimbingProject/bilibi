@@ -521,6 +521,7 @@ async fn main() -> Result<(), Failure> {
                 source_key: None,
             },
             raw_jsonl.as_bytes(),
+            None,
         )
         .await?
         .map_err(|why| format!("raw upload refused: {why}"))?;
@@ -533,6 +534,52 @@ async fn main() -> Result<(), Failure> {
     );
     if raw_done.state != RunState::Completed || raw_done.run.create != 1 {
         return Err("raw JSONL upload did not create expected product".into());
+    }
+
+    println!("\n== 8. Each Bulk data history requires its own capability");
+    let histories = [
+        ("admin.import.view", "base.bulk_data.import.list"),
+        ("admin.export.view", "base.bulk_data.export.list"),
+        ("admin.bulk-update.view", "base.bulk_data.update.list"),
+    ];
+    for (capability, denied) in histories {
+        let removed = sql
+            .execute(
+                "DELETE FROM role_capabilities WHERE tenant_id=1 AND role_id=1 AND capability=$1",
+                &[&capability],
+            )
+            .await?;
+        if removed != 1 {
+            return Err(format!("fixture does not grant {capability}").into());
+        }
+        for (_, key) in histories {
+            let readable = admin.read(db, key, json!({})).await.is_ok();
+            if readable != (key != denied) {
+                return Err(format!("{key} access was wrong when {capability} was removed").into());
+            }
+        }
+        let client = db.get().await?;
+        let offers = bulk
+            .offers(
+                &**client,
+                &admin.scope,
+                "core/person.contacts",
+                &Default::default(),
+            )
+            .await?;
+        db.release();
+        if offers.export != (capability != "admin.export.view")
+            || offers.fields.is_empty() != (capability == "admin.bulk-update.view")
+        {
+            return Err(
+                format!("record list actions were wrong when {capability} was removed").into(),
+            );
+        }
+        sql.execute(
+            "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,$1)",
+            &[&capability],
+        )
+        .await?;
     }
 
     let _ = stop.send(true);

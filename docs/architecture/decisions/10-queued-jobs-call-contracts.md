@@ -1,4 +1,4 @@
-# ADR 10: Queued jobs call operation contracts, and modules opt in to CSV import, export and bulk updates
+# ADR 10: Queued jobs call operation contracts for CSV import, export and bulk updates
 
 **Document Type:** Architecture Decision Record
 **Status:** Proposed
@@ -26,9 +26,9 @@
 
 No agent approval round-trip occurs: the person reviewed the job when they started it, as a page form is reviewed before `Plans::submit`. A contract that declares step-up is not callable from a job (no person is present to give a code), and a system principal's job calls only the contracts whose owner admits that principal by name (`PrincipalWrite`, [ADR 31](./31-tenant-watchers-run-after-commit-as-one-bounded-principal.md)), under the principal's own grants.
 
-**2. A module opts a record type in with one contribution.** See [the Bulk Data record type contract](../../../apps/base/bulk_data/README.md#opting-a-record-type-in) for supported operations, fields and boot validation.
+**2. Bulk Data discovers job-callable create operations from their declared record kind.** A module may contribute extra import options, an export or a bulk update. The record type contract defines discovery, fields and boot validation. [Bulk Data record types](../../../apps/base/bulk_data/README.md#discovered-imports)
 
-**3. Each row is its own short transaction**, with its result recorded in the same transaction, keyed by run, pass and row. A row's failure never rolls back another, and a retried attempt never writes a row twice. A pass works in time-bounded slices and queues its own continuation, so a long file fits Queue's attempt timeout. The dry run calls the owner's preview and writes nothing.
+**3. Each row is its own short transaction**, with its result recorded in the same transaction, keyed by run, pass and row. A row's failure never rolls back another, and a retried attempt never writes a row twice. A pass works in time-bounded slices and queues its own continuation, so a long file fits Queue's attempt timeout. The dry run calls the owner's preview and records the check results without changing business records.
 
 **4. Runs, saved mappings and row results belong to `base/bulk_data`**, written through `MutationBoundary`. Its contracts (map and check, start, cancel, save and delete mappings, and the reads) serve pages and agents alike. The uploaded file is a private artifact owned by the run, and the file of failed rows is written from it on every download.
 

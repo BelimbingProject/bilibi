@@ -4,8 +4,12 @@
 //! relationship-role catalog, relationship page and panel in `relationships`
 //! the platform-operator setup page in `setup` and the two dashboard entries
 //! in `dashboard`.
+mod create;
 mod dashboard;
 mod departments;
+mod detail;
+mod detail_facts;
+mod detail_tabs;
 mod reference_types;
 pub(super) mod relationships;
 mod setup;
@@ -82,6 +86,7 @@ pub struct Pages {
 #[derive(Clone)]
 pub struct RecordPanel {
     anchor: String,
+    slot: &'static str,
     embed: &'static str,
     access: bilibi_module_registry::contributions::Access,
 }
@@ -104,6 +109,7 @@ pub fn record_panels() -> bilibi_module_registry::Result<Vec<RecordPanel>> {
         ) {
             panels.push(RecordPanel {
                 anchor: format!("company-panel-{}", entry.id.replace(['.', '/'], "-")),
+                slot: embed.slot,
                 embed: entry.id,
                 access: embed.access,
             });
@@ -169,6 +175,13 @@ impl Pages {
             .collect();
         let mut columns = views::columns(self.views.clone(), &masked, &custom)?;
         columns.from_params(db, scope, request.query).await?;
+        let parent_chosen = request
+            .query
+            .get("parent_id")
+            .filter(|_| request.operation == "create")
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|id| *id > 0)
+            .map(|parent_id| (parent_id, String::new()));
         Ok(CompanyPage {
             company: self.company.clone(),
             contracts: self.contracts.clone(),
@@ -179,6 +192,7 @@ impl Pages {
             records: self.records.clone(),
             operation: request.operation,
             id,
+            tab: detail::parse_tab(request.query),
             params: list_state(request.query, &custom_sorts)?,
             custom_sorts,
             field_filters: filter_drafts(request.query),
@@ -204,7 +218,7 @@ impl Pages {
             duplicate_candidates: Vec::new(),
             duplicate_columns: ListColumns::mount(
                 "company-duplicates",
-                views::duplicate_builtins(),
+                create::duplicate_builtins(),
             )
             .map_err(|_| Error::Internal)?,
             duplicate_reason: String::new(),
@@ -214,12 +228,12 @@ impl Pages {
             pending_activity: None,
             history: false,
             record_panels: self.record_panels.clone(),
-            active_panels: Vec::new(),
+            mounted_panels: Vec::new(),
             notice: String::new(),
             landing: Flash::default(),
             parent_query: String::new(),
             parent_hits: Vec::new(),
-            parent_chosen: None,
+            parent_chosen,
             parent_changing: false,
             zone_query: String::new(),
             zone_changing: false,
@@ -238,7 +252,7 @@ impl Page<Scope, Error> for Pages {
     }
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
-            "create" => "Create Company",
+            "create" => "Create company",
             "detail" => "Company",
             "legal_entity_types" => "Legal Entity Types",
             "department_types" => "Department Types",
@@ -450,6 +464,7 @@ struct CompanyPage {
     records: Arc<bilibi_records::Records>,
     operation: &'static str,
     id: Option<i64>,
+    tab: String,
     params: ListState,
     field_filters: Vec<crate::FieldFilter>,
     filter_notice: String,
@@ -474,7 +489,7 @@ struct CompanyPage {
     pending_activity: Option<(String, i64)>,
     history: bool,
     record_panels: Vec<RecordPanel>,
-    active_panels: Vec<PanelSpec>,
+    mounted_panels: Vec<PanelSpec>,
     notice: String,
     /// What the page a create redirects to shows.
     landing: Flash,
@@ -796,44 +811,6 @@ impl CompanyPage {
         self.statuses.put(name, status);
         Ok(())
     }
-    /// The contributed record panels this reader may mount.
-    async fn allowed_panels(
-        &self,
-        client: &impl tokio_postgres::GenericClient,
-        scope: &Scope,
-        id: i64,
-    ) -> Result<Vec<PanelSpec>> {
-        use bilibi_module_registry::contributions::Access;
-        let mut active = Vec::new();
-        for panel in &self.record_panels {
-            let allowed = match panel.access {
-                Access::Capability(key) => {
-                    match bilibi_authz::authorize_key(client, scope, key).await {
-                        Ok(()) => true,
-                        Err(Error::Forbidden) => false,
-                        Err(error) => return Err(error),
-                    }
-                }
-                Access::SignedIn => true,
-                _ => false,
-            };
-            if allowed {
-                active.push(PanelSpec {
-                    id: panel.anchor.clone(),
-                    embed: panel.embed.into(),
-                    path: [
-                        ("panel".into(), panel.anchor.clone()),
-                        ("id".into(), id.to_string()),
-                        ("company_id".into(), id.to_string()),
-                        ("kinds".into(), "company".into()),
-                    ]
-                    .into(),
-                    query: HashMap::new(),
-                });
-            }
-        }
-        Ok(active)
-    }
     fn query(&self) -> HashMap<String, String> {
         let mut values = self.params.to_params();
         values.extend(self.columns.params());
@@ -889,7 +866,7 @@ impl CompanyPage {
                 **held = resolved;
             }
         }
-        if let Some((id, label)) = &mut self.parent_chosen {
+        if let Some((id, label)) = self.parent_chosen.clone() {
             let current = self
                 .records
                 .resolve(
@@ -898,11 +875,11 @@ impl CompanyPage {
                     &[bilibi_records::Reference::new("company", id.to_string())],
                 )
                 .await?;
-            *label = current
-                .into_iter()
-                .next()
-                .and_then(|r| r.label)
-                .unwrap_or_else(|| "Restricted".into());
+            match current.into_iter().next().and_then(|r| r.label) {
+                Some(resolved) => self.parent_chosen = Some((id, resolved)),
+                None if label.is_empty() => self.parent_chosen = None,
+                None => self.parent_chosen = Some((id, "Restricted".into())),
+            }
         }
         let client = db.get_mut().await?;
         let masked = crate::field_contributions::effective_restrictions(&**client, scope).await?;
@@ -1035,21 +1012,23 @@ impl CompanyPage {
                 } else {
                     Vec::new()
                 };
-                self.active_panels = self.allowed_panels(&**client, scope, id).await?;
-                let anchors: Vec<_> = std::iter::once("company-relationships")
-                    .chain(self.active_panels.iter().map(|panel| panel.id.as_str()))
-                    .collect();
+                let allowed_panels =
+                    detail_tabs::allowed_panels(&self.record_panels, &**client, scope, id).await?;
                 db.release();
                 let facts = self
                     .facts
                     .record_facts(db, scope, "core/company", &id.to_string())
                     .await;
-                views::detail(
+                let out = detail::detail(
                     db,
                     scope,
                     id,
                     &self.picklists,
-                    views::DetailState {
+                    detail::DetailState {
+                        service: &self.company,
+                        tab: &self.tab,
+                        history: self.history,
+                        allowed_panels: &allowed_panels,
                         facts: &facts,
                         statuses: &self.statuses,
                         pending: self.pending.as_ref(),
@@ -1065,7 +1044,6 @@ impl CompanyPage {
                             hits: &zone_hits,
                             changing: self.zone_changing,
                         },
-                        panels: &anchors,
                         parent: views::ParentPicker {
                             query: &self.parent_query,
                             hits: self.records.picker_hits(&self.parent_hits),
@@ -1075,14 +1053,17 @@ impl CompanyPage {
                         custom: &self.custom_pickers,
                     },
                 )
-                .await?
+                .await?;
+                self.tab = out.active_tab;
+                self.mounted_panels = out.mounted_panels;
+                out.html
             }
             "create" => {
-                views::create(
+                create::create(
                     &**client,
                     scope,
                     &self.picklists,
-                    views::CreateState {
+                    create::CreateState {
                         values: &self.form,
                         errors: &self.errors,
                         candidates: &self.duplicate_candidates,
@@ -1100,10 +1081,12 @@ impl CompanyPage {
         };
         Ok(LiveBody {
             html,
-            query: if self.operation == "list" {
-                self.query()
-            } else {
-                HashMap::new()
+            query: match self.operation {
+                "list" => self.query(),
+                "detail" if self.tab != detail::DEFAULT_TAB => {
+                    HashMap::from([("tab".into(), self.tab.clone())])
+                }
+                _ => HashMap::new(),
             },
             notice: self.notice.clone(),
             rows: 1,
@@ -1540,6 +1523,7 @@ impl CompanyPage {
                 }
             }
             "cancel_remove_activity" => self.pending_activity = None,
+            "clear-flash" => self.notice.clear(),
             "request_lifecycle" if self.operation == "detail" => {
                 let op: Operation = serde_json::from_value(Value::String(get("operation").into()))
                     .map_err(|_| Error::Invalid)?;
@@ -1652,7 +1636,7 @@ impl CompanyPage {
                     .cloned()
                     .unwrap_or_default();
                 self.form = values;
-                self.errors = views::new_company(&self.form).4;
+                self.errors = create::new_company(&self.form).4;
                 self.parent_query = query.chars().take(100).collect();
                 self.read_reference_queries(db, scope, value).await?;
                 if name != old_name && !self.code_edited {
@@ -1720,7 +1704,7 @@ impl CompanyPage {
                     self.form.insert(name.clone(), chosen.id.clone());
                 }
                 let (mut new, company_fields, activities, metadata, errors) =
-                    views::new_company(&self.form);
+                    create::new_company(&self.form);
                 if !self.code_edited {
                     new.code = None;
                 }
@@ -1788,12 +1772,17 @@ impl LiveState<Scope, Error> for CompanyPage {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
-                    self.params = list_state(values, &self.custom_sorts)?;
-                    self.field_filters = filter_drafts(values);
-                    self.filter_notice = filter_notice(values);
-                    self.columns
-                        .from_params(request.db, request.scope, values)
-                        .await?;
+                    if self.operation == "detail" {
+                        self.tab = detail::parse_tab(values);
+                        self.notice.clear();
+                    } else {
+                        self.params = list_state(values, &self.custom_sorts)?;
+                        self.field_filters = filter_drafts(values);
+                        self.filter_notice = filter_notice(values);
+                        self.columns
+                            .from_params(request.db, request.scope, values)
+                            .await?;
+                    }
                 }
                 LiveInput::Event(value) => {
                     if let Some(url) = self
@@ -1812,37 +1801,10 @@ impl LiveState<Scope, Error> for CompanyPage {
         })
     }
     fn panels(&self) -> Vec<PanelSpec> {
-        let Some(id) = self.id else {
+        if self.operation != "detail" {
             return Vec::new();
-        };
-        let mut panels = self.active_panels.clone();
-        if self.history {
-            panels.push(PanelSpec {
-                id: "company-record-history".into(),
-                embed: "audit.record-history".into(),
-                path: [
-                    ("panel".into(), "company-record-history".into()),
-                    ("kinds".into(), "company".into()),
-                    ("id".into(), id.to_string()),
-                ]
-                .into(),
-                query: HashMap::new(),
-            });
         }
-        // The Relationships section is Company's own panel (K6), the same
-        // embed a Person page mounts with `kind: person`.
-        panels.push(PanelSpec {
-            id: "company-relationships".into(),
-            embed: "company.relationships".into(),
-            path: [
-                ("panel".into(), "company-relationships".into()),
-                ("kind".into(), "organisation".into()),
-                ("id".into(), id.to_string()),
-            ]
-            .into(),
-            query: HashMap::new(),
-        });
-        panels
+        self.mounted_panels.clone()
     }
 }
 
@@ -1850,22 +1812,23 @@ impl LiveState<Scope, Error> for CompanyPage {
 bilibi_ui::record_fields! { "core/company", pub(crate) mod fields {
     NAME: bilibi_ui::RecordField::new("name", "Name", bilibi_ui::RecordFieldType::String),
     CODE: bilibi_ui::RecordField::new("code", "Code", bilibi_ui::RecordFieldType::String),
-    LEGAL_NAME: bilibi_ui::RecordField::new("legal_name", "Legal Name", bilibi_ui::RecordFieldType::String),
+    LEGAL_NAME: bilibi_ui::RecordField::new("legal_name", "Legal name", bilibi_ui::RecordFieldType::String),
     STATUS: bilibi_ui::RecordField::new("status", "Status", bilibi_ui::RecordFieldType::Enum).choices(&crate::organisation::STATUSES),
-    LEGAL_ENTITY_TYPE_ID: bilibi_ui::RecordField::new("legal_entity_type_id", "Legal Entity Type", bilibi_ui::RecordFieldType::Integer).path("legal_entity_type.name"),
-    REGISTRATION_NUMBER: bilibi_ui::RecordField::new("registration_number", "Registration Number", bilibi_ui::RecordFieldType::String),
+    LEGAL_ENTITY_TYPE_ID: bilibi_ui::RecordField::new("legal_entity_type_id", "Legal entity type", bilibi_ui::RecordFieldType::Integer).path("legal_entity_type.name"),
+    REGISTRATION_NUMBER: bilibi_ui::RecordField::new("registration_number", "Registration number", bilibi_ui::RecordFieldType::String),
     TAX_ID: bilibi_ui::RecordField::new("tax_id", "Tax ID", bilibi_ui::RecordFieldType::String).personal(bilibi_ui::PersonalDataClass::Identifier),
     JURISDICTION: bilibi_ui::RecordField::new("jurisdiction", "Jurisdiction", bilibi_ui::RecordFieldType::String),
     EMAIL: bilibi_ui::RecordField::new("email", "Email", bilibi_ui::RecordFieldType::String).personal(bilibi_ui::PersonalDataClass::Email),
+    PHONE: bilibi_ui::RecordField::new("phone", "Phone", bilibi_ui::RecordFieldType::String).personal(bilibi_ui::PersonalDataClass::Phone),
     WEBSITE: bilibi_ui::RecordField::new("website", "Website", bilibi_ui::RecordFieldType::String),
-    PARENT_ID: bilibi_ui::RecordField::new("parent_id", "Parent Company", bilibi_ui::RecordFieldType::Integer).path("parent.name").slot("parent_name"),
-    ACTIVITIES: bilibi_ui::RecordField::new("scope_activities", "Business Activities", bilibi_ui::RecordFieldType::Array).excluded("Nested collection"),
+    PARENT_ID: bilibi_ui::RecordField::new("parent_id", "Parent company", bilibi_ui::RecordFieldType::Integer).path("parent.name").slot("parent_name"),
+    ACTIVITIES: bilibi_ui::RecordField::new("scope_activities", "Business activities", bilibi_ui::RecordFieldType::Array).excluded("Nested collection"),
     METADATA: bilibi_ui::RecordField::new("metadata", "Metadata", bilibi_ui::RecordFieldType::Object).excluded("Long structured text"),
 } }
 
 bilibi_ui::record_fields! { "core/company", pub(crate) mod link_fields {
-    EFFECTIVE_FROM: bilibi_ui::RecordField::new("effective_from", "Effective From", bilibi_ui::RecordFieldType::Date),
-    EFFECTIVE_TO: bilibi_ui::RecordField::new("effective_to", "Effective To", bilibi_ui::RecordFieldType::Date),
+    EFFECTIVE_FROM: bilibi_ui::RecordField::new("effective_from", "Effective from", bilibi_ui::RecordFieldType::Date),
+    EFFECTIVE_TO: bilibi_ui::RecordField::new("effective_to", "Effective to", bilibi_ui::RecordFieldType::Date),
 } }
 
 fn agent_filter_details<'a>(

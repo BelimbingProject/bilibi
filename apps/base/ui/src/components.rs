@@ -579,6 +579,17 @@ pub struct Button<'a> {
     pub body: Html,
 }
 
+#[derive(Template, Debug)]
+#[template(
+    source = r#"{% import "components.html" as ui %}{% call ui::copy_text_button(id=id, text=text, label=label) %}{% endcall %}"#,
+    ext = "html"
+)]
+pub struct CopyTextButton<'a> {
+    pub id: &'a str,
+    pub text: &'a str,
+    pub label: &'a str,
+}
+
 /// A pill toggle switch (`role="switch"`) for an on/off setting; see the
 /// `toggle` macro. `label` is the accessible name, `event` the browser
 /// adapter's event posted with `name`=`value`.

@@ -6,6 +6,7 @@
 //! `README.md`.
 mod delivery;
 mod facade;
+mod gates;
 mod invitation_privacy;
 mod operations;
 mod panel;
@@ -13,6 +14,8 @@ mod portal;
 mod privacy;
 mod registration;
 mod registration_limits;
+mod roles;
+mod roles_ui;
 mod web;
 mod wording;
 
@@ -21,7 +24,12 @@ pub use facade::{
     AcceptError, Checked, FieldError, Invitation, InvitationInput, OpenInvitation, OptionsInput,
     PortalService, Site, Status,
 };
+pub use gates::{
+    evaluate_portal_gates, portal_gates, safe_portal_return, with_portal_return, GateFuture,
+    PortalGate, PortalGateCheck, RegisteredPortalGate, PORTAL_GATES,
+};
 pub use registration::{RegisterError, Registration, RegistrationStatus, COMPANY_MAX};
+pub use roles::AccountRoleChange;
 
 use bilibi_authz::{CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_menu::{MenuItem, Requirement, PORTAL_ROOT};
@@ -175,6 +183,7 @@ inventory::submit! {
             Service { id: PORTAL_PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<PortalScope, bilibi_database::Error>(Arc::new(portal::Pages {
                 access: services.get(SERVICE)?,
                 users: services.get("core/user.accounts")?,
+                home_panels: portal::home_panels()?,
             })))) },
         ],
     }
@@ -195,7 +204,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/portal", provenance!(),
     ],
     roles: &[
         RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[VIEW, MANAGE] },
-        RoleDefinition { code: PORTAL_ROLE, name: "Portal customer", description: "Every customer an invitation admits: its own portal home and account, and its own contact details", grant_all: false, capabilities: &[PORTAL_ACCOUNT, bilibi_person::PORTAL] },
+        RoleDefinition { code: PORTAL_ROLE, name: "Portal customer", description: "Every customer an invitation admits: its own portal home and account, and its own contact details", grant_all: false, capabilities: &[PORTAL_ACCOUNT, bilibi_person::PORTAL, bilibi_privacy::PORTAL_REQUEST] },
     ],
     system_principals: &[],
 }) }
@@ -268,6 +277,8 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageW
         ("resend", operations::INVITE),
         ("confirm_revoke_access", operations::ACCOUNT_REVOKE),
         ("restore_access", operations::ACCOUNT_RESTORE),
+        ("grant_portal_role", operations::ACCOUNT_ROLE_GRANT),
+        ("revoke_portal_role", operations::ACCOUNT_ROLE_REVOKE),
         ("invite", operations::APPROVE),
         ("confirm_reject", operations::REJECT),
         ("reset_two_factor", bilibi_user::RESET_TWO_FACTOR_OPERATION),

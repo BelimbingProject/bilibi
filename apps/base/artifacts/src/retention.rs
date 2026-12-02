@@ -29,6 +29,11 @@ impl Retention {
             reason: None,
         }
     }
+    /// Latest deadline the retention API accepts at the given instant.
+    pub fn latest_deadline(now: SystemTime) -> SystemTime {
+        now + MAX_HORIZON
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         future(self.retain_until)?;
         reason(self.reason.as_deref())
@@ -36,7 +41,7 @@ impl Retention {
 }
 fn future(time: SystemTime) -> Result<()> {
     let now = SystemTime::now();
-    if time > now && time <= now + MAX_HORIZON {
+    if time > now && time <= Retention::latest_deadline(now) {
         Ok(())
     } else {
         Err(Error::InvalidRetention)
@@ -385,47 +390,52 @@ impl<O: Owner> Owned<'_, O> {
     /// refused purge records its attempt and is skipped until the retry interval
     /// passes; after the maximum attempts an operator must `retry_purge` or
     /// `resolve_purge` it. Callers own scheduling and alerting.
-    pub async fn purge_expired(&self, client: &mut Client) -> Result<Recovery> {
-        self.authorize(&*client, Operation::Purge, None).await?;
-        let batch = self.number(&*client, "artifacts.purge_batch_size").await?;
-        let retry = self
-            .number(&*client, "artifacts.purge_retry_minutes")
-            .await?;
-        let max = self
-            .number(&*client, "artifacts.purge_max_attempts")
-            .await?;
-        let rows = client.query("SELECT public_id FROM base_artifacts WHERE tenant_id=$1 AND company_id=$2 AND owner_id=$3 AND owner_adapter=$4 AND purged_at IS NULL AND purge_held_at IS NULL AND (expires_at <= clock_timestamp() OR deleted_at IS NOT NULL) AND (purge_attempted_at IS NULL OR purge_attempted_at <= clock_timestamp() - $5::bigint * interval '1 minute') ORDER BY expires_at,id LIMIT $6",
-            &[&self.scope.tenant(),&self.company.get(),&self.owner.owner_id(),&std::any::type_name::<O>(),&retry,&batch]).await?;
+    pub async fn purge_expired(&self, db: &mut bilibi_database::Db) -> Result<Recovery> {
+        let (max, ids): (i64, Vec<String>) = {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            self.authorize(&**client, Operation::Purge, None).await?;
+            let batch = self.number(&**client, "artifacts.purge_batch_size").await?;
+            let retry = self
+                .number(&**client, "artifacts.purge_retry_minutes")
+                .await?;
+            let max = self
+                .number(&**client, "artifacts.purge_max_attempts")
+                .await?;
+            let rows = client.query("SELECT public_id FROM base_artifacts WHERE tenant_id=$1 AND company_id=$2 AND owner_id=$3 AND owner_adapter=$4 AND purged_at IS NULL AND purge_held_at IS NULL AND (expires_at <= clock_timestamp() OR deleted_at IS NOT NULL) AND (purge_attempted_at IS NULL OR purge_attempted_at <= clock_timestamp() - $5::bigint * interval '1 minute') ORDER BY expires_at,id LIMIT $6",
+                &[&self.scope.tenant(),&self.company.get(),&self.owner.owner_id(),&std::any::type_name::<O>(),&retry,&batch]).await?;
+            (max, rows.into_iter().map(|row| row.get(0)).collect())
+        };
         let mut report = Recovery::default();
-        for candidate in rows {
-            let id: String = candidate.get(0);
-            match self.purge_one(client, &id, max).await {
+        for id in ids {
+            match self.purge_one(db, &id, max).await {
                 Ok(()) => report.purged.push(id),
                 Err(error) => report.failed.push((id, error)),
             }
         }
         Ok(report)
     }
-    async fn purge_one(&self, client: &mut Client, id: &str, max: i64) -> Result<()> {
-        let error = match self.delete(client, id).await {
+    async fn purge_one(&self, db: &mut bilibi_database::Db, id: &str, max: i64) -> Result<()> {
+        let error = match self.delete(db, id).await {
             Ok(()) => return Ok(()),
             Err(error) => error,
         };
         // Unrecorded attempts would never reach the hold: surface that instead.
-        self.record_purge_failure(client, id, &error, max).await?;
+        self.record_purge_failure(db, id, &error, max).await?;
         Err(error)
     }
     async fn record_purge_failure(
         &self,
-        client: &mut Client,
+        db: &mut bilibi_database::Db,
         id: &str,
         error: &Error,
         max: i64,
     ) -> Result<()> {
+        let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
         let mut tx = self.begin(client, "artifacts.purge_failed").await?;
         let row = self.fetch(&tx, id).await?;
         self.authorize(tx.sql(), Operation::Purge, None).await?;
         if row.purged {
+            tx.rollback().await?;
             return Ok(());
         }
         let attempts = i64::from(row.attempts) + 1;
@@ -475,59 +485,86 @@ impl<O: Owner> Owned<'_, O> {
         }
     }
     /// Releases the hold and purges now, rechecking delete authority.
-    pub async fn retry_purge(&self, client: &mut Client, id: &str) -> Result<()> {
-        self.authorize(&*client, Operation::Purge, None).await?;
-        let max = self
-            .number(&*client, "artifacts.purge_max_attempts")
+    pub async fn retry_purge(&self, db: &mut bilibi_database::Db, id: &str) -> Result<()> {
+        let max = {
+            let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+            self.authorize(&**client, Operation::Purge, None).await?;
+            let max = self
+                .number(&**client, "artifacts.purge_max_attempts")
+                .await?;
+            let mut tx = self.begin(client, "artifacts.purge_released").await?;
+            let row = self.held(&tx, id).await?;
+            tx.sql().execute("UPDATE base_artifacts SET purge_attempts=0,purge_last_error=NULL,purge_attempted_at=NULL,purge_held_at=NULL WHERE id=$1", &[&row.key]).await?;
+            let next = self.fetch(&tx, id).await?;
+            tx.record(Change {
+                kind: "base/artifacts.document".into(),
+                id: row.key,
+                old: evidence(&row),
+                new: evidence(&next),
+            })
             .await?;
-        let mut tx = self.begin(client, "artifacts.purge_released").await?;
-        let row = self.held(&tx, id).await?;
-        tx.sql().execute("UPDATE base_artifacts SET purge_attempts=0,purge_last_error=NULL,purge_attempted_at=NULL,purge_held_at=NULL WHERE id=$1", &[&row.key]).await?;
-        let next = self.fetch(&tx, id).await?;
-        tx.record(Change {
-            kind: "base/artifacts.document".into(),
-            id: row.key,
-            old: evidence(&row),
-            new: evidence(&next),
-        })
-        .await?;
-        self.audit_with(
-            &tx,
-            &row,
-            "artifacts.purge_released",
-            json!({"attempts":row.attempts,"reason":row.last_error}),
-        )
-        .await?;
-        tx.commit().await?;
-        self.purge_one(client, id, max).await
+            self.audit_with(
+                &tx,
+                &row,
+                "artifacts.purge_released",
+                json!({"attempts":row.attempts,"reason":row.last_error}),
+            )
+            .await?;
+            tx.commit().await?;
+            max
+        };
+        self.purge_one(db, id, max).await
     }
     /// Records bytes an operator removed out of band. Refused while the private
     /// file exists, and while a hold or retain-until still protects the document.
-    pub async fn resolve_purge(&self, client: &mut Client, id: &str) -> Result<()> {
-        self.authorize(&*client, Operation::Purge, None).await?;
-        let mut tx = self.begin(client, "artifacts.purge_resolved").await?;
-        let row = self.held(&tx, id).await?;
-        if let Some(refusal) = row.refusal() {
-            return Err(refusal);
+    pub async fn resolve_purge(&self, db: &mut bilibi_database::Db, id: &str) -> Result<()> {
+        // Phase 1: check Purge authority and held status before touching disk.
+        let root = {
+            let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+            let tx = self.begin(client, "artifacts.purge_resolved").await?;
+            self.authorize(tx.sql(), Operation::Purge, None).await?;
+            let row = self.held(&tx, id).await?;
+            if let Some(refusal) = row.refusal() {
+                tx.rollback().await?;
+                return Err(refusal);
+            }
+            tx.rollback().await?;
+            row.root
+        };
+        crate::lifecycle::release_if_idle(db);
+
+        // Phase 2: confirm private bytes are absent outside the checkout.
+        crate::storage::absent(root, id.to_owned()).await?;
+
+        // Phase 3: lock row, reauthorize Purge, recheck hold/refusal and commit.
+        {
+            let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+            let mut tx = self.begin(client, "artifacts.purge_resolved").await?;
+            self.authorize(tx.sql(), Operation::Purge, None).await?;
+            let row = self.held(&tx, id).await?;
+            if let Some(refusal) = row.refusal() {
+                tx.rollback().await?;
+                return Err(refusal);
+            }
+            tx.sql().execute("UPDATE base_artifacts SET deleted_at=COALESCE(deleted_at,clock_timestamp()),purged_at=clock_timestamp(),purge_held_at=NULL WHERE id=$1", &[&row.key]).await?;
+            let next = self.fetch(&tx, id).await?;
+            tx.record(Change {
+                kind: "base/artifacts.document".into(),
+                id: row.key,
+                old: evidence(&row),
+                new: evidence(&next),
+            })
+            .await?;
+            self.audit_with(
+                &tx,
+                &row,
+                "artifacts.purge_resolved",
+                json!({"attempts":row.attempts,"reason":row.last_error}),
+            )
+            .await?;
+            tx.commit().await?;
         }
-        crate::storage::io(|| crate::storage::absent(&row.root, id))?;
-        tx.sql().execute("UPDATE base_artifacts SET deleted_at=COALESCE(deleted_at,clock_timestamp()),purged_at=clock_timestamp(),purge_held_at=NULL WHERE id=$1", &[&row.key]).await?;
-        let next = self.fetch(&tx, id).await?;
-        tx.record(Change {
-            kind: "base/artifacts.document".into(),
-            id: row.key,
-            old: evidence(&row),
-            new: evidence(&next),
-        })
-        .await?;
-        self.audit_with(
-            &tx,
-            &row,
-            "artifacts.purge_resolved",
-            json!({"attempts":row.attempts,"reason":row.last_error}),
-        )
-        .await?;
-        tx.commit().await?;
+        crate::lifecycle::release_if_idle(db);
         Ok(())
     }
 }

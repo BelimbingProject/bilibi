@@ -32,6 +32,7 @@ pub struct Start {
     /// Module code names this value, so the operator may relabel, translate
     /// and reorder it but not retire it.
     pub locked: bool,
+    pub skip_if_full_on_reconcile: bool,
     /// In a dependent list, the parent codes this value belongs to.
     pub parents: &'static [&'static str],
 }
@@ -42,6 +43,7 @@ impl Start {
             label,
             hint: None,
             locked: false,
+            skip_if_full_on_reconcile: false,
             parents: &[],
         }
     }
@@ -54,6 +56,12 @@ impl Start {
     pub const fn locked(self) -> Self {
         Self {
             locked: true,
+            ..self
+        }
+    }
+    pub const fn skip_if_full_on_reconcile(self) -> Self {
+        Self {
+            skip_if_full_on_reconcile: true,
             ..self
         }
     }

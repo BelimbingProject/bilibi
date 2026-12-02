@@ -425,6 +425,7 @@ async fn main() -> Result<()> {
                         column: "score".into(),
                         agg: bilibi_grid::Agg::Sum,
                     }],
+                    min_count: None,
                     timezone: "UTC".into(),
                     max_groups: 10,
                     bounds: Default::default(),

@@ -43,6 +43,7 @@ pub use bilibi_schedule_agent as schedule_agent;
 pub use bilibi_search as search;
 pub use bilibi_security as security;
 pub use bilibi_session as session;
+pub use bilibi_session_agent as session_agent;
 pub use bilibi_settings as settings;
 pub use bilibi_settings_editor as settings_editor;
 pub use bilibi_setup_packs as setup_packs;

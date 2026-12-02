@@ -1,0 +1,240 @@
+//! Add-access modal (`Add staff` / `Add companies`) and bounded picker queries
+//! for the `Company access` panel.
+use super::desks::escape_like;
+use super::render;
+use bilibi_database::Result;
+use bilibi_party_ids::OrganisationId;
+use bilibi_security::Scope;
+use bilibi_tenancy::{OrganisationDirectory, OrganisationSearch};
+use bilibi_ui::{
+    Button, ButtonVariant, Form, Html, Modal, NoticeKind, PanelNotice, SearchMultiOption,
+    SearchMultiSelect,
+};
+use std::collections::HashSet;
+use tokio_postgres::GenericClient;
+
+pub(super) const PICKER_LIMIT: usize = 50;
+
+#[derive(Clone)]
+pub(super) struct PickedItem {
+    pub id: i64,
+    pub label: String,
+    pub detail: String,
+}
+
+pub(super) struct AddDialog<'a> {
+    pub anchor: &'a str,
+    pub company: bool,
+    pub host_id: i64,
+    pub picker_query: &'a str,
+    pub selected: &'a [PickedItem],
+    pub modal_error: Option<&'a str>,
+}
+
+pub(super) async fn add_dialog(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    dialog: AddDialog<'_>,
+) -> Result<Html> {
+    let AddDialog {
+        anchor,
+        company,
+        host_id,
+        picker_query,
+        selected,
+        modal_error,
+    } = dialog;
+    let hits = search_candidates(client, scope, company, host_id, picker_query).await?;
+    let picker = SearchMultiSelect::new(
+        format!("{anchor}-picker"),
+        "selected_ids",
+        if company { "Staff" } else { "Companies" },
+        "desk_picker_search",
+        "desk_picker_pick",
+        "desk_picker_remove",
+    )
+    .query(picker_query)
+    .selected(
+        selected
+            .iter()
+            .map(|item| {
+                SearchMultiOption::new(item.id.to_string(), &item.label).detail(&item.detail)
+            })
+            .collect(),
+    )
+    .results(
+        hits.into_iter()
+            .map(|item| SearchMultiOption::new(item.id.to_string(), item.label).detail(item.detail))
+            .collect(),
+    )
+    .wrap_chips();
+
+    let mut body = Html::EMPTY;
+    if let Some(message) = modal_error {
+        body.push(&render(&PanelNotice {
+            id: &format!("{anchor}-add-notice"),
+            kind: NoticeKind::Error,
+            dismiss_event: "desk_clear_modal_error",
+            class: "mb-3",
+            body: Html::text(message),
+        })?);
+    }
+    body.push(&render(&picker)?);
+
+    let submit_label = if company {
+        "Add staff"
+    } else {
+        "Add companies"
+    };
+    let mut actions = render(&Button {
+        id: &format!("{anchor}-add-cancel"),
+        event: "desk_close_add",
+        button_type: "button",
+        body: Html::text("Cancel"),
+        ..Button::default()
+    })?;
+    actions.push(&render(&Button {
+        id: &format!("{anchor}-add-submit"),
+        button_type: "submit",
+        variant: ButtonVariant::Primary,
+        working: "Adding…",
+        body: Html::text(submit_label),
+        ..Button::default()
+    })?);
+
+    render(&Modal {
+        id: &format!("{anchor}-add-dialog"),
+        title: submit_label,
+        description: if company {
+            "Grant staff access to work in this company. Their roles and permissions decide what they can do."
+        } else {
+            "Grant this person access to work in the selected companies."
+        },
+        cancel_event: "desk_close_add",
+        body: render(&Form {
+            id: &format!("{anchor}-add-form"),
+            event: "desk_assign_many",
+            body,
+            actions,
+            ..Form::default()
+        })?,
+        ..Modal::default()
+    })
+}
+
+async fn search_candidates(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: bool,
+    host_id: i64,
+    picker_query: &str,
+) -> Result<Vec<PickedItem>> {
+    if company {
+        let trimmed = picker_query.trim();
+        let pattern = (!trimmed.is_empty()).then(|| format!("%{}%", escape_like(trimmed)));
+        let limit = PICKER_LIMIT as i64;
+        let rows = client
+            .query(
+                "SELECT p.id, p.name, staff.email \
+                 FROM persons p \
+                 JOIN LATERAL ( \
+                     SELECT i.email \
+                     FROM users u \
+                     JOIN user_identities i ON i.id = u.identity_id \
+                     WHERE u.tenant_id = p.tenant_id AND u.person_id = p.id AND u.kind = 'staff' AND u.deleted_at IS NULL \
+                     ORDER BY u.id LIMIT 1 \
+                 ) staff ON true \
+                 WHERE p.tenant_id = $1 AND p.retired_at IS NULL \
+                   AND NOT EXISTS (SELECT 1 FROM user_desks d WHERE d.tenant_id = p.tenant_id AND d.company_id = $2 AND d.person_id = p.id) \
+                   AND ($3::text IS NULL OR p.name ILIKE $3 OR staff.email ILIKE $3) \
+                 ORDER BY lower(p.name), p.id \
+                 LIMIT $4",
+                &[&scope.tenant(), &host_id, &pattern, &limit],
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| PickedItem {
+                id: row.get(0),
+                label: row.get(1),
+                detail: row.get(2),
+            })
+            .collect())
+    } else {
+        let assigned: HashSet<i64> = client
+            .query(
+                "SELECT company_id FROM user_desks WHERE tenant_id = $1 AND person_id = $2",
+                &[&scope.tenant(), &host_id],
+            )
+            .await?
+            .into_iter()
+            .map(|row| row.get(0))
+            .collect();
+        Ok(bilibi_company::Directory
+            .selectable(
+                client,
+                scope,
+                bilibi_company::UPDATE,
+                OrganisationSearch::text(picker_query).limit(PICKER_LIMIT + assigned.len()),
+            )
+            .await?
+            .into_iter()
+            .filter(|entry| !assigned.contains(&entry.id.get()))
+            .take(PICKER_LIMIT)
+            .map(|entry| PickedItem {
+                id: entry.id.get(),
+                label: entry.name,
+                detail: String::new(),
+            })
+            .collect())
+    }
+}
+
+pub(super) async fn resolve_pick(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: bool,
+    target_id: i64,
+) -> Result<Option<PickedItem>> {
+    if company {
+        let row = client
+            .query_opt(
+                "SELECT p.id, p.name, staff.email \
+                 FROM persons p \
+                 JOIN LATERAL ( \
+                     SELECT i.email \
+                     FROM users u \
+                     JOIN user_identities i ON i.id = u.identity_id \
+                     WHERE u.tenant_id = p.tenant_id AND u.person_id = p.id AND u.kind = 'staff' AND u.deleted_at IS NULL \
+                     ORDER BY u.id LIMIT 1 \
+                 ) staff ON true \
+                 WHERE p.tenant_id = $1 AND p.id = $2 AND p.retired_at IS NULL",
+                &[&scope.tenant(), &target_id],
+            )
+            .await?;
+        Ok(row.map(|row| PickedItem {
+            id: row.get(0),
+            label: row.get(1),
+            detail: row.get(2),
+        }))
+    } else {
+        let Ok(org_id) = OrganisationId::new(target_id) else {
+            return Ok(None);
+        };
+        Ok(bilibi_company::Directory
+            .selectable(
+                client,
+                scope,
+                bilibi_company::UPDATE,
+                OrganisationSearch::among(&[org_id]),
+            )
+            .await?
+            .into_iter()
+            .next()
+            .map(|entry| PickedItem {
+                id: entry.id.get(),
+                label: entry.name,
+                detail: String::new(),
+            }))
+    }
+}

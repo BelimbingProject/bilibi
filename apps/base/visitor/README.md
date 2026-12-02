@@ -29,7 +29,7 @@ inventory::submit! { Contribution::new(CHANNELS, "cx/chat", provenance!(), &Chan
 // service "cx/chat.visitor" resolves to bilibi_visitor::ChannelService(Arc<dyn VisitorChannel>)
 ```
 
-`VisitorChannel` has five methods. The host calls them only after it has proved the origin, the token and the limits. Each of the first four gets `db`, the unit of work the host opened for that step (ADR 38): read and write your own records through it.
+`VisitorChannel` has six methods (`download` defaults to `NotFound`). The host calls them only after it has proved the origin, the token and the limits. Each of the first four and `download` gets `db`, the unit of work the host opened for that step (ADR 38): read and write your own records through it.
 
 | Method | The Domain decides |
 | --- | --- |
@@ -38,11 +38,13 @@ inventory::submit! { Contribution::new(CHANNELS, "cx/chat", provenance!(), &Chan
 | `receive(db, scope, frame)` | A message (JSON, at most 16 KiB), a typing signal (1 KiB) or a complete file (`Upload`, bytes). The reply, if any, is the acknowledgement. |
 | `since(db, scope, cursor)` | What the visitor has not seen. The browser returns the last cursor, so a dropped connection loses nothing; with no cursor, return the whole conversation, because a new page asks without one. The cursor is the browser's text, not something to trust: read it as a position within `scope.subject()` only. |
 | `watch(scope)` | A wake-up when `since` has something new. No I/O. |
+| `download(db, scope, file)` | Optional (defaults to `NotFound`). One file (`Download { filename, bytes }`) the visitor may download for `scope.subject()` in `scope.tenant()`, read through Base Media so scan state and tenant isolation still hold. |
 
 Rules a channel keeps:
 
 - **Scope everything to `scope.subject()` and `scope.tenant()`.** A visitor reads and writes the records its subject names and nothing else. Never take a record id, tenant or party from a frame.
 - **Take the site from your own record.** `Site::new(tenant, key, origins)` rejects any origin that is not `scheme://host[:port]` exactly as a browser sends it, and an empty list. `Site::admit(origin)` is the only way to an `Admission`.
+- **A site that takes no files, or only small ones:** `Site::new(…)?.limit_uploads(max_bytes)`, from your own record. It can only lower `visitor.upload_max_bytes`; `0` means no files. The host sends the smaller limit in `ready`, refuses a larger file at its announcement, and drops a file in flight that the site, read again for each chunk, no longer admits. The browser client hides its attach button when the limit is `0`.
 - **Files go to Base Media.** `Upload` carries the bytes; the Platform has bounded their size. Store them through Media's attachment path with a declared system principal (`apps/base/media/README.md`, "Stored by a system principal"), so the type check and the malware scan apply and your `SubjectOwner` decides who may read them. Never write bytes yourself.
 - **Never trust the name.** `Upload.name` is the browser's text.
 - **Return `Forbidden`, `Unauthorized` or `NotFound` to refuse**, `Invalid` for a bad value. They reach the visitor as one `refused` or `invalid`; anything else is `unavailable` and is logged.
@@ -56,6 +58,7 @@ All HTTP calls are `POST` with `Content-Type: text/plain` and a JSON body, so a 
 | `/visitor/v1/sessions` | `{channel, site, details?}` | `{token, session, expires_in}` once the site lists the `Origin` and the channel admits the visitor |
 | `/visitor/v1/session/renew` | `{token}` | `{expires_in}` |
 | `/visitor/v1/session/end` | `{token}` | `{ended: true}` |
+| `/visitor/v1/files/download` | `{token, file}` | File bytes as a non-cacheable, non-sniffable, sandboxed `Content-Disposition: attachment` (`application/octet-stream`, `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`, `Content-Security-Policy: default-src 'none'; sandbox`), renewing the session on success |
 | `/visitor/v1/live` | WebSocket, `Origin` required | below |
 
 **The socket.** The first frame must be `{"type":"hello","token":"…","cursor":"…"}` within 10 seconds, or the socket closes. The token never travels in a URL or cookie. Then:
@@ -69,7 +72,7 @@ All HTTP calls are `POST` with `Content-Type: text/plain` and a JSON body, so a 
 
 | From the server | Meaning |
 | --- | --- |
-| `ready` | The session proved (`session`, and `upload_max_bytes`, the file size limit at that moment); `since` follows |
+| `ready` | The session proved (`session`, and `upload_max_bytes`, the file size limit at that moment: the operator's, or the site's own if smaller; `0` when the site takes no files); `since` follows |
 | `items` | `{items:[…], cursor}` from the channel |
 | `renewed` | The session was renewed by use (`expires_in`) |
 | `error` | A refused frame (`refused`, `invalid`, `rate_limited`, `unavailable`), with the `id` of the message or file announcement it refuses; the socket stays open |
@@ -92,13 +95,16 @@ One script, `GET /visitor/v1/client.js` (`CLIENT_V1`, `assets/client-v1.js`). A 
 | `data-channel`, `data-site` | Required: the Domain's channel key and the site key its `site` lookup knows |
 | `data-details` | JSON sent as `hello.details` when a session opens (at most 4 KiB) |
 | `data-title` | The window's title, default "Chat with us" |
+| `data-position` | The corner the launcher and window open in: `right` (default) or `left`. Any other value is `right` |
+
+Whether the window offers file attachment is not an attribute: the server decides it per site (`Site::limit_uploads`), so a page cannot offer what the site refuses. The attach button appears only once `ready` reports an `upload_max_bytes` above `0`.
 
 - **Strict Content-Security-Policy.** The page needs `script-src` and `connect-src` for the Bilibi host (and its `wss://` address) and nothing else. The client sets no inline style or script, uses no `eval`, loads no font, image or stylesheet, and styles its shadow DOM with a constructed stylesheet. It uses a system font, so a customer's page makes no font request.
 - **A session starts when the visitor opens the window**, not on page load. The token lives in `sessionStorage` (a blocked store only means the chat lasts for the page); it is renewed on the next open and by use. Only a refusal on renewal (`403`) starts a new session; the Domain decides whether that is the same conversation. A busy or unavailable answer keeps the session.
 - **Any script on the embedding page can read the token.** `sessionStorage` belongs to the customer's page, so the token is as safe as that page's own scripts. It opens one visitor conversation from that one origin and nothing else.
 - **A new page shows the conversation again.** The cursor is kept for the page only: the first `hello` of a page sends none, so `since` returns the whole conversation; a reconnect on the same page sends the last cursor.
-- **Items.** The client renders each item `{from: "visitor" | "agent" | "system", text?, attachment?: {name}, seq?}` as a message and shows "Typing…" for `{from: "agent", typing: true}` until a message or `typing: false`. `seq` de-duplicates. Anything else is ignored; the transport carries any JSON.
-- **It sends** `{text}` messages (at most 4,000 characters), throttled typing signals and files in 64 KiB chunks. A refused message goes back to the message box. A file over `upload_max_bytes` or an empty one is refused before it is announced.
+- **Items.** The client renders each item `{from: "visitor" | "agent" | "system", text?, attachment?: {name, file?}, seq?}` as a message and shows "Typing…" for `{from: "agent", typing: true}` until a message or `typing: false`. When `attachment.file` is a non-empty reference, the client renders a download button that calls `POST /visitor/v1/files/download` with `{token, file}` (never placing `vst_` in a URL or cookie) and saves the returned `Blob`; an attachment without `file` renders as static text. `seq` de-duplicates. Anything else is ignored; the transport carries any JSON.
+- **It sends** `{text}` messages (at most 4,000 characters), throttled typing signals and files in 64 KiB chunks. A refused message goes back to the message box. A file over `upload_max_bytes` or an empty one is refused before it is announced; with `0` there is no attach button.
 - **A dropped connection gives up the file being sent** and says so; the visitor attaches it again. A message not yet confirmed goes back to the message box.
 - **It reconnects** with backoff while the window is open, and on `closed` with `ended` or `refused` says the chat has ended and offers a new one.
 
@@ -110,9 +116,9 @@ Platform capability `admin.system.visitor.manage`; group Visitor in the settings
 | --- | --- | --- |
 | `visitor.session_minutes` | 15 | A session's lifetime from its last use |
 | `visitor.session_max_hours` | 12 | Its longest life, however often renewed |
-| `visitor.sessions_per_sender_per_minute` | 10 | New sessions per network address, per server; renewals, endings and socket upgrades from one address get six times as many |
+| `visitor.sessions_per_sender_per_minute` | 10 | New sessions per network address, per server; renewals, endings, downloads and socket upgrades from one address get six times as many |
 | `visitor.sessions_per_site_per_minute` | 120 | New sessions per site, per server |
-| `visitor.messages_per_minute` | 60 | Frames per session; the 100th refusal in a row closes the socket |
+| `visitor.messages_per_minute` | 60 | Frames per session (and file downloads per session, in their own bucket); the 100th socket refusal in a row closes the socket |
 | `visitor.sockets_per_session` | 3 | Open sockets per session, per server |
 | `visitor.sockets_per_sender` | 20 | Open sockets per network address, per server, whatever the session, so one address cannot hold every place of `visitor.sockets_total`; an upgrade over it is refused `429` |
 | `visitor.sockets_per_site` | 500 | Open sockets per site, per server, counted from the socket's `hello`; keep it below `visitor.sockets_total`, so one site cannot hold every place. A `hello` over it closes the socket with `rate_limited` |
@@ -134,4 +140,4 @@ Counts are per server, as the HTTP throttles' are. A sender is its IPv4 address,
     cargo run -p bilibi-web --example visitor-walkthrough           # prepare: every case, exits non-zero on a FAIL
     cargo run -p bilibi-web --example visitor-walkthrough -- serve  # the host for a browser, with a staff control address
 
-`prepare` plays a browser by hand against the real host: each refused origin, a session over the socket with messages, typing, a clean and an infected file (stored through Media by a declared principal and settled by the scan), a file of several 64 KiB chunks, an oversize file and a broken chunk, the in-transit budget (an announcement holds nothing, one sender's share) and a stalled file, rate limits (a frame over its budget reads no session; an idle socket is not rechecked every 10 seconds), open sockets per sender (an IPv6 /64 counts as one) and per site, senders behind a proxy on another machine before and after it is listed, renewal, expiry, a revoked session and its socket, an origin removed from a site, another tenant's visitor, and a visitor token sent as a cookie, a bearer and over every live socket to staff, portal and agent routes. The file's header lists `serve`'s addresses.
+`prepare` plays a browser by hand against the real host: each refused origin, a session over the socket with messages, typing, a clean and an infected file (stored through Media by a declared principal and settled by the scan), a file of several 64 KiB chunks, an oversize file and a broken chunk, the in-transit budget (an announcement holds nothing, one sender's share) and a stalled file, a site's own file size limit (none, smaller, lifted, and a file in flight when it drops to none), visitor-scoped downloads of staff-sent attachments (safe attachment headers, filename cleaning, working while visitor uploads are disabled, quarantined/infected refusal, cross-conversation refusal, origin checks, GET/URL-token refusal, per-session rate limit and ended-session refusal), rate limits (a frame over its budget reads no session; an idle socket is not rechecked every 10 seconds), open sockets per sender (an IPv6 /64 counts as one) and per site, senders behind a proxy on another machine before and after it is listed, renewal, expiry, a revoked session and its socket, an origin removed from a site, another tenant's visitor, and a visitor token sent as a cookie, a bearer and over every live socket to staff, portal and agent routes. The file's header lists `serve`'s addresses.

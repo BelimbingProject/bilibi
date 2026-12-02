@@ -52,6 +52,7 @@ mailer.deliver_linked_for(tenant, &message, Some(&link)).await?;
 | `core/activity` | `core.activity.invitation`, `core.activity.guest_reminder`, `core.activity.reminder` |
 | `core/document` | `core.document.share` |
 | `base/reports` | `base.reports.scheduled_report` |
+| `base/workflow` | `base.workflow.approval_requested` |
 
 ## Word a portal notice
 

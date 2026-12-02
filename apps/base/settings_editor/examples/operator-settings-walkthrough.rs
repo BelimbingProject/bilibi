@@ -290,21 +290,18 @@ async fn main() -> Result<()> {
     assert_eq!(restored["results"][0]["result"]["result"]["restored"], 1);
 
     println!("== 4. image.set & image.remove (branding.logo panel)");
-    let asset = {
-        let client = db.get_mut().await?;
-        media
-            .put_public_raster_image(
-                &mut *client,
-                &ai_scope,
-                "branding",
-                bilibi_base::media::Upload {
-                    filename: "logo.png".into(),
-                    bytes: TINY_PNG.to_vec(),
-                },
-                1024 * 1024,
-            )
-            .await?
-    };
+    let asset = media
+        .put_public_raster_image(
+            db,
+            &ai_scope,
+            "branding",
+            bilibi_base::media::Upload {
+                filename: "logo.png".into(),
+                bytes: TINY_PNG.to_vec(),
+            },
+            1024 * 1024,
+        )
+        .await?;
     db.release();
     let img_set = ai
         .write(

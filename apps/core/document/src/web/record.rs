@@ -53,6 +53,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("expires_on", "Expires"),
     ("sync_id", "Integration sync ID"),
     ("related_document_id", "Related document"),
+    ("related_revision_id", "Related revision"),
     ("relation", "Relation"),
 ];
 fn label(field: &str) -> &'static str {
@@ -124,7 +125,6 @@ impl Detail {
         })
     }
 
-    /// One field's save: the patch for that field alone.
     async fn save_field(
         &mut self,
         db: &mut Db,
@@ -144,8 +144,9 @@ impl Detail {
             .and_then(|v| v.parse::<i64>().ok())
             .ok_or(Error::Invalid)?;
         let mut patch = json!({});
-        patch[field] = if field == "related_document_id" && !submitted.trim().is_empty() {
-            match submitted.trim().parse::<i64>() {
+        patch[field] = match (field, submitted.trim()) {
+            ("related_document_id" | "related_revision_id", "") => Value::Null,
+            ("related_document_id", id) => match id.parse::<i64>() {
                 Ok(id) if id > 0 => json!(id),
                 _ => {
                     self.statuses.put(
@@ -156,22 +157,17 @@ impl Detail {
                     );
                     return Ok(());
                 }
+            },
+            ("related_revision_id", id) => {
+                id.parse::<i64>().map_or_else(|_| json!(id), |id| json!(id))
             }
-        } else if field == "related_document_id" && submitted.trim().is_empty() {
-            Value::Null
-        } else {
-            json!(submitted)
+            _ => json!(submitted),
         };
-        if field == "related_document_id" {
+        if field == "related_document_id" && !patch[field].is_null() {
             let current = self.pages.documents.get(db, scope, self.id).await?;
-            patch["relation"] = if submitted.trim().is_empty() {
-                json!("")
-            } else {
-                json!(current.relation.as_deref().unwrap_or("supersedes"))
-            };
-        }
-        if field == "relation" && submitted.trim().is_empty() {
-            patch["related_document_id"] = Value::Null;
+            if current.related_document_id.is_none() {
+                patch["relation"] = json!("supersedes");
+            }
         }
         let status = match self
             .pages
@@ -1305,14 +1301,10 @@ impl Detail {
             .related_document_id
             .map(|id| id.to_string())
             .unwrap_or_default();
-        let related_visible = if let Some(id) = d.related_document_id {
-            match pages.documents.get(db, scope, id).await {
-                Ok(_) => true,
-                Err(Error::NotFound | Error::Forbidden) => false,
-                Err(error) => return Err(error),
-            }
+        let revisions = if let Some(id) = d.related_document_id {
+            pages.related_revision_choices(db, scope, id).await?
         } else {
-            false
+            None
         };
         let mut related = render(InlineEdit {
             field: self
@@ -1320,15 +1312,45 @@ impl Detail {
                 .allow_empty()
                 .input_type("number"),
         })?;
-        if related_visible {
+        if let (Some(id), Some(_)) = (d.related_document_id, &revisions) {
             related.push(&render(ActionLink {
                 id: "document-related-document-link",
-                href: &super::path(d.related_document_id.unwrap_or_default()),
+                href: &super::path(id),
                 body: Html::text("Open"),
                 ..ActionLink::default()
             })?);
         }
         items.push(("Related document", "related-document", related));
+        let related_visible = revisions.is_some();
+        let rev_choices = revisions.unwrap_or_default();
+        let selected_revision = d.related_revision_id.map(|id| id.to_string());
+        let selected = rev_choices
+            .iter()
+            .find(|choice| Some(choice.value.as_str()) == selected_revision.as_deref())
+            .cloned();
+        let current = selected.as_ref().map_or(
+            (
+                "",
+                if selected_revision.is_some() {
+                    "Unavailable"
+                } else {
+                    ""
+                },
+            ),
+            |choice| (choice.value.as_str(), choice.label.as_str()),
+        );
+        items.push((
+            "Related revision",
+            "related-revision",
+            self.choice(
+                words,
+                d,
+                "related_revision_id",
+                current,
+                rev_choices,
+                editable && related_visible,
+            )?,
+        ));
         items.push((
             "Relation",
             "relation",
@@ -1389,6 +1411,7 @@ impl Detail {
                             "expires-on" => "expires_on",
                             "sync-id" => "sync_id",
                             "related-document" => "related_document_id",
+                            "related-revision" => "related_revision_id",
                             _ => key,
                         },
                         title,
@@ -1455,11 +1478,11 @@ impl Detail {
                         "Legal hold"
                     }
                 } else if state.due {
-                    "Due since "
+                    "Retention window ended "
                 } else if at.is_some() {
                     "Keep until "
                 } else {
-                    "No tenant retention"
+                    "No retention lock"
                 };
                 let mut value = Html::text(label);
                 if let Some(at) = at {

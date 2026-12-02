@@ -10,7 +10,7 @@
 
 ## Context
 
-**Opt-in `RecordType` left almost every object out of Admin › Imports.** Under ADR 10, a module had to contribute a `RecordType` and a separate `*.import` capability before people could import its records, so only Contacts and Affiliations appeared in Imports even though every Core and Domain module already declares reviewed create contracts with JSON Schemas, capabilities, channels and record kinds.
+**Opt-in `RecordType` left almost every object out of Administration › Bulk data › Imports.** Under ADR 10, a module had to contribute a `RecordType` and a separate `*.import` capability before people could import its records, so only Contacts and Affiliations appeared in Imports even though every Core and Domain module already declares reviewed create contracts with JSON Schemas, capabilities, channels and record kinds.
 
 **AI Connect had no way to load data into Bulk Data.** Staging and reviewing extracted data naturally happens in the AI harness, yet agents could neither read live tenant schemas (with restricted fields removed, tenant pick-lists resolved and custom fields included) nor submit prepared batches directly into a background import run. Forcing AI-extracted structured objects (nested addresses, line items, arrays) through flat CSV also loses structure and forces an unnecessary mapping step.
 
@@ -18,7 +18,7 @@
 
 ## Decision
 
-**1. Auto-discover importable objects from `base/agent_api` contracts.** At boot, `base/bulk_data` registers every job-callable reviewed write (`Channel::Job`, `step_up` empty, excluding `SIGNED_IN` personal preferences and `base/bulk_data` itself) that declares `WriteHandler::creates()` or matches creation/load operations (`*.create`, `*.create_*`, `*.add`, `*.add_*`, `*.log_*`, `*.assign`, `*.rates.set`). When a module also contributes `RecordType { import: Some(...) }` for the same create operation, that explicit contribution enriches and supersedes the auto-discovered entry under its stable key without duplicating it.
+**1. Auto-discover importable objects from `base/agent_api` contracts.** At boot, `base/bulk_data` registers every job-callable reviewed write (`Channel::Job`, `step_up` empty, excluding `SIGNED_IN` personal preferences and `base/bulk_data` itself) that declares `WriteHandler::creates()` or represents creation of a known record kind or exchange-rate loading. When a module also contributes `RecordType { import: Some(...) }` for the same create operation, that explicit contribution enriches the target under its stable key. A person with only the create grant can use the basic target.
 
 - **Authorization and scope:** Auto-discovered targets require `admin.import.create` (or `VIEW` for discovery) plus the create contract's own capability, decided live per row through `JobContracts`. Company scoping follows the target's `RecordKind` Grid table when present, else its capability's `company_scoped` flag in `base/authz`. Field restrictions come from the Grid table whenever one exists.
 - **No friction on privacy:** Auto-discovered targets are never refused for lacking an explicit `erase_exports_in` call. Uploaded files remain private `Artifacts` expiring after `bulk_data.file_days` (swept hourly), and `erase_exports_in` also matches runs whose target creates the erased `RecordKind` or Grid table.
@@ -37,6 +37,6 @@
 
 ## Consequences
 
-- Every Core and Domain create contract becomes importable in Admin › Imports and via AI Connect as soon as the user holds its capability, with zero module boilerplate.
+- Every Core and Domain create contract becomes importable in Administration › Bulk data › Imports and via AI Connect as soon as the user holds its capability, with zero module boilerplate.
 - Modules still contribute `RecordType.import` only when they want duplicate matching/updating, parent-import references, custom business-action outcomes, a separate import capability, or `ImportUndo`.
 - `base/bulk_data` adds dependencies on `base/records` and `base/picklists` (both lower Base modules with no cycle).

@@ -2,6 +2,7 @@
 //! Core Tenant composes its pages.
 mod admin;
 mod oversight;
+mod parties;
 mod party_identity;
 mod setup;
 pub use admin::{
@@ -15,6 +16,10 @@ use bilibi_party_ids::{AffiliationId, OrganisationId, PersonId};
 pub use oversight::{
     ChildGrant, Oversight, OversightScope, MAX_OVERSIGHT_CHILDREN, OVERSIGHT, OVERSIGHT_GRANT,
     OVERSIGHT_MANAGE, OVERSIGHT_READ, OVERSIGHT_VIEW,
+};
+pub use parties::{
+    prove_organisation, prove_person, NamedOrganisation, OrganisationDirectory, OrganisationProof,
+    OrganisationProvider, OrganisationSearch, PartyProofs, PersonProof, PersonProvider,
 };
 pub use party_identity::{PartyIdentity, PartyIdentityProvider, PARTY_CODE_LOOKUP_LIMIT};
 pub use setup::SUSPENDED_SETUP;
@@ -115,6 +120,14 @@ pub trait ActorVerifier: Send + Sync {
         tenant: i64,
         user: i64,
     ) -> ProofFuture<'a, AccountIdentity>;
+    fn hold_customer<'a>(
+        &'a self,
+        _tx: &'a tokio_postgres::Transaction<'_>,
+        _tenant: i64,
+        _user: i64,
+    ) -> ProofFuture<'a, ()> {
+        Box::pin(async { Err(Error::Unauthorized) })
+    }
     fn lock_owner<'a>(
         &'a self,
         _client: &'a dyn ProofClient,
@@ -330,9 +343,40 @@ pub struct AgentFacet {
     self_report: Option<SelfReport>,
     client_identity: Option<ClientIdentity>,
     browser_session_hash: Option<Vec<u8>>,
-    save_without_asking: bool,
-    save_without_asking_until: Option<std::time::SystemTime>,
-    saved_without_review: bool,
+    permission: AgentPermission,
+    permission_cap: AgentPermission,
+    saved_permission: Option<AgentPermission>,
+}
+
+/// The person's permission for one AI connection, ordered from least to most permissive.
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub enum AgentPermission {
+    #[default]
+    Review,
+    SkipReview,
+    Full,
+}
+impl AgentPermission {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Review => "review",
+            Self::SkipReview => "skip_review",
+            Self::Full => "full",
+        }
+    }
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Review => "Ask before saving",
+            Self::SkipReview => "Save without asking",
+            Self::Full => "Full access",
+        }
+    }
+    pub const fn skips_review(self) -> bool {
+        matches!(self, Self::SkipReview | Self::Full)
+    }
+    pub const fn skips_extra_two_factor(self) -> bool {
+        matches!(self, Self::Full)
+    }
 }
 impl AgentFacet {
     pub fn connection(&self) -> i64 {
@@ -356,20 +400,18 @@ impl AgentFacet {
     pub fn browser_session_fingerprint(&self) -> Option<&[u8]> {
         self.browser_session_hash.as_deref()
     }
-    /// Whether the person currently allows this connection to save writes
-    /// without a review card, sealed from the live connection row.
-    pub fn save_without_asking(&self) -> bool {
-        self.save_without_asking
+    /// The live effective permission sealed from the connection row and role cap.
+    pub fn permission(&self) -> AgentPermission {
+        self.permission
     }
-    /// Optional wall-clock end time for "Save without asking me" on this
-    /// connection; `None` means either off or until turned off.
-    pub fn save_without_asking_until(&self) -> Option<std::time::SystemTime> {
-        self.save_without_asking_until
+    /// The highest permission allowed by the account's live roles in the working tenant and company.
+    pub fn permission_cap(&self) -> AgentPermission {
+        self.permission_cap
     }
-    /// Whether this commit ran without a review card under "Save without
-    /// asking me". Recorded as an audit facet; never widens authorization.
-    pub fn saved_without_review(&self) -> bool {
-        self.saved_without_review
+    /// The permission used for a direct AI save. This is audit evidence and
+    /// never widens authorization.
+    pub fn saved_permission(&self) -> Option<AgentPermission> {
+        self.saved_permission
     }
 }
 /// An agent's self-reported `harness/model-version-effort` (ADR 01, "Agent
@@ -548,44 +590,52 @@ impl Scope {
                 client_identity: None,
                 browser_session_hash: browser_session
                     .map(|session| Sha256::digest(session.as_bytes()).to_vec()),
-                save_without_asking: false,
-                save_without_asking_until: None,
-                saved_without_review: false,
+                permission: AgentPermission::Review,
+                permission_cap: AgentPermission::Full,
+                saved_permission: None,
             }),
             csrf: uuid::Uuid::new_v4().simple().to_string(),
             ..self
         }
     }
-    /// Seals the connection's live "Save without asking me" standing onto an
-    /// agent scope. Calling with `enabled = false` also clears any
-    /// `saved_without_review` mark. No-op on non-agent scopes.
-    pub fn with_save_without_asking(
-        mut self,
-        enabled: bool,
-        until: Option<std::time::SystemTime>,
-    ) -> Self {
+    /// Seals the connection's live permission onto an agent scope.
+    pub fn with_agent_permission(mut self, permission: AgentPermission) -> Self {
         if let Some(operator) = self.setup.take() {
-            self.setup = Some(Box::new(operator.with_save_without_asking(enabled, until)));
+            self.setup = Some(Box::new(operator.with_agent_permission(permission)));
         }
         if let Some(agent) = &mut self.agent {
-            agent.save_without_asking = enabled;
-            agent.save_without_asking_until = enabled.then_some(until).flatten();
-            if !enabled {
-                agent.saved_without_review = false;
+            agent.permission = permission;
+            if !permission.skips_review() {
+                agent.saved_permission = None;
             }
         }
         self
     }
-    /// Marks this agent commit scope as saving without a review card. Only
-    /// takes effect when the connection's live `save_without_asking` standing
-    /// is active; never grants authority.
+    /// Seals the account's live role-derived permission cap onto an agent scope.
+    pub fn with_agent_permission_cap(mut self, cap: AgentPermission) -> Self {
+        if let Some(operator) = self.setup.take() {
+            self.setup = Some(Box::new(operator.with_agent_permission_cap(cap)));
+        }
+        if let Some(agent) = &mut self.agent {
+            agent.permission_cap = cap;
+            if agent.permission > cap {
+                agent.permission = cap;
+                if !cap.skips_review() {
+                    agent.saved_permission = None;
+                }
+            }
+        }
+        self
+    }
+    /// Marks this agent commit scope as a direct save at the connection's live
+    /// permission. Review mode leaves no direct-save mark.
     pub fn saving_without_review(mut self) -> Self {
         if let Some(operator) = self.setup.take() {
             self.setup = Some(Box::new(operator.saving_without_review()));
         }
         if let Some(agent) = &mut self.agent {
-            if agent.save_without_asking {
-                agent.saved_without_review = true;
+            if agent.permission.skips_review() {
+                agent.saved_permission = Some(agent.permission);
             }
         }
         self
@@ -688,7 +738,9 @@ impl Scope {
                 .map(|client| client.0.clone());
             context.agent_connection = Some(agent.connection);
             context.agent_self_report = agent.self_report.as_ref().map(|report| report.0.clone());
-            context.saved_without_review = agent.saved_without_review;
+            context.agent_permission = agent
+                .saved_permission
+                .map(|permission| permission.code().into());
         }
         context
     }
@@ -752,10 +804,22 @@ impl PortalScope {
     }
 }
 
+/// Live permission standing re-proved by the agent credential owner for the
+/// scope's current tenant and workplace.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AgentStanding {
+    pub permission: AgentPermission,
+    pub permission_cap: AgentPermission,
+}
+
 /// The credential owner rechecks an agent's live grant, bound by Core Agent
 /// Access. Missing bindings refuse agent reproofs, never confer standing.
 pub trait AgentVerifier: Send + Sync {
-    fn verify<'a>(&'a self, client: &'a dyn ProofClient, scope: &'a Scope) -> ProofFuture<'a, ()>;
+    fn verify<'a>(
+        &'a self,
+        client: &'a dyn ProofClient,
+        scope: &'a Scope,
+    ) -> ProofFuture<'a, AgentStanding>;
 }
 /// The longest principal name a sealed scope carries: Audit's
 /// `system_principal` column width.
@@ -903,15 +967,7 @@ impl Authentication {
         scope: &Scope,
         company: OrganisationId,
     ) -> Result<Scope> {
-        let mut live = self.reprove(client, scope).await?;
-        if live.principal().is_some() {
-            return Err(Error::Forbidden);
-        }
-        if !reaches_work_company(client, &live, company).await? {
-            return Err(Error::Forbidden);
-        }
-        live.company = Some(company);
-        Ok(live)
+        self.reprove_inner(client, scope, Some(company)).await
     }
     /// The durable session edge: `impersonator` is the operator the session
     /// row names, never a value from the browser. Both accounts are re-proved
@@ -1089,18 +1145,58 @@ impl Authentication {
             setup: None,
         })
     }
+    /// Holds the portal account against suspension and revocation of its
+    /// identity until the transaction ends. Re-prove the scope and hold its
+    /// browser session separately.
+    pub async fn hold_customer(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        portal: &PortalScope,
+    ) -> Result<()> {
+        let scope = portal.scope();
+        let verifier = self.verifier.get().ok_or(Error::Unauthorized)?;
+        tx.query_opt(
+            "SELECT id FROM tenants WHERE id=$1 AND deleted_at IS NULL AND status='active' FOR SHARE",
+            &[&scope.tenant()],
+        )
+        .await?
+        .ok_or(Error::Unauthorized)?;
+        verifier
+            .hold_customer(tx, scope.tenant(), scope.user())
+            .await
+    }
+
     /// Re-proves a scope an edge already sealed, keeping its impersonator,
     /// agent facet and presented step-up code: owners refresh eligibility with this rather than
     /// `authenticate`, which would drop the operator from the audit pair.
     pub async fn reprove(&self, client: &dyn ProofClient, scope: &Scope) -> Result<Scope> {
+        self.reprove_inner(client, scope, None).await
+    }
+
+    async fn reprove_inner(
+        &self,
+        client: &dyn ProofClient,
+        scope: &Scope,
+        target_company: Option<OrganisationId>,
+    ) -> Result<Scope> {
         // A tenant-setup scope is the operator's: prove the operator and the
         // target tenant again, keeping the operator's facts.
         if let Some(operator) = &scope.setup {
-            return Box::pin(self.for_tenant_setup(client, operator, scope.tenant)).await;
+            let mut live = Box::pin(self.for_tenant_setup(client, operator, scope.tenant)).await?;
+            if let Some(company) = target_company {
+                if !reaches_work_company(client, &live, company).await? {
+                    return Err(Error::Forbidden);
+                }
+                live.company = Some(company);
+            }
+            return Ok(live);
         }
         // A principal scope is re-sealed against the live tenant; it carries
         // no agent facet or step-up code to keep.
         if let Some(principal) = scope.principal() {
+            if target_company.is_some() {
+                return Err(Error::Forbidden);
+            }
             return self.for_principal(client, scope.tenant(), principal).await;
         }
         let session_hash = if scope.job {
@@ -1124,19 +1220,30 @@ impl Authentication {
         if scope.job && fresh.current_company() != scope.current_company() {
             return Err(Error::Unauthorized);
         }
+        fresh.step_up.clone_from(&scope.step_up);
+        fresh.job = scope.job;
+        if let Some(company) = target_company {
+            if !reaches_work_company(client, &fresh, company).await? {
+                return Err(Error::Forbidden);
+            }
+            fresh.company = Some(company);
+        }
         // The request's own facts stay: its agent grant and channel, and a
         // step-up code it presented. The CSRF value is the scope's already;
-        // the chosen company was re-proved with the identity above.
+        // the chosen or target company is proved before verifying the agent's
+        // live grant and company-scoped role cap.
         fresh.agent.clone_from(&scope.agent);
         if fresh.agent().is_some() {
-            self.agents
+            let standing = self
+                .agents
                 .get()
                 .ok_or(Error::Unauthorized)?
                 .verify(client, &fresh)
                 .await?;
+            fresh = fresh
+                .with_agent_permission(standing.permission)
+                .with_agent_permission_cap(standing.permission_cap);
         }
-        fresh.step_up.clone_from(&scope.step_up);
-        fresh.job = scope.job;
         Ok(fresh)
     }
 }
@@ -1331,202 +1438,6 @@ pub async fn prove_owner(client: &dyn ProofClient, scope: &Scope) -> Result<Owne
     Ok(OwnerProof { scope: fresh })
 }
 
-/// Core providers prove live, eligible targets in this exact actor scope. They
-/// must reject deleted, archived, cross-tenant and inaccessible identities.
-pub trait OrganisationProvider: Send + Sync {
-    fn prove<'a>(
-        &'a self,
-        client: &'a dyn ProofClient,
-        scope: &'a Scope,
-        id: OrganisationId,
-    ) -> ProofFuture<'a, ()>;
-}
-pub trait PersonProvider: Send + Sync {
-    fn prove<'a>(
-        &'a self,
-        client: &'a dyn ProofClient,
-        scope: &'a Scope,
-        id: PersonId,
-    ) -> ProofFuture<'a, ()>;
-}
-/// One organisation of the actor's tenant, named as the actor may see it.
-/// `status` carries the full company lifecycle state; `archived` is retained
-/// for callers that only need the read-only flag. An id here is still a
-/// request: every write reproves it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NamedOrganisation {
-    pub id: OrganisationId,
-    pub name: String,
-    /// Core Company's stored status: active, pending, suspended or archived.
-    pub status: String,
-    /// Equivalent to `status == "archived"` for summaries from Core Company.
-    pub archived: bool,
-}
-/// What a company picker asks the directory for, so it never reads every
-/// company of the tenant: part of a name, legal name or code (case-insensitive,
-/// `%` and `_` taken literally; empty matches every company), optionally only
-/// among `among`, and at most `limit` companies, sorted by the displayed name.
-#[derive(Clone, Copy, Debug)]
-pub struct OrganisationSearch<'a> {
-    pub text: &'a str,
-    pub among: Option<&'a [OrganisationId]>,
-    pub limit: usize,
-}
-impl<'a> OrganisationSearch<'a> {
-    /// The hits a picker shows for typed text.
-    pub const HITS: usize = 20;
-    /// At most `HITS` companies matching `text`.
-    pub fn text(text: &'a str) -> Self {
-        Self {
-            text,
-            among: None,
-            limit: Self::HITS,
-        }
-    }
-    /// At most `limit` instead of `HITS`.
-    pub fn limit(mut self, limit: usize) -> Self {
-        self.limit = limit;
-        self
-    }
-    /// Which of `ids` qualify, whatever their names.
-    pub fn among(ids: &'a [OrganisationId]) -> Self {
-        Self {
-            text: "",
-            among: Some(ids),
-            limit: ids.len(),
-        }
-    }
-}
-/// Core Company's naming half of the organisation seam, bound beside `OrganisationProvider` so Base
-/// pickers and binders never query the `companies` table. Every method keeps
-/// to the actor's own tenant; a missing or cross-tenant id is `NotFound` and
-/// never confirms that a company exists elsewhere.
-pub trait OrganisationDirectory: Send + Sync {
-    /// Every live company of the tenant, sorted case-insensitively by the
-    /// displayed name, archived ones flagged.
-    fn in_scope<'a>(
-        &'a self,
-        client: &'a dyn ProofClient,
-        scope: &'a Scope,
-    ) -> ProofFuture<'a, Vec<NamedOrganisation>>;
-    /// The live companies among `ids`, named and sorted like `in_scope`,
-    /// archived ones flagged; a missing or cross-tenant id is left out. For a
-    /// caller that holds company ids (a role's owner) and needs to know which
-    /// are live, without reading every company of the tenant.
-    fn named<'a>(
-        &'a self,
-        client: &'a dyn ProofClient,
-        scope: &'a Scope,
-        ids: &'a [OrganisationId],
-    ) -> ProofFuture<'a, Vec<NamedOrganisation>>;
-    /// The unarchived companies this actor may target with `capability` that
-    /// `search` matches: none without the capability, the current company, or
-    /// any company of the tenant with Company's tenant-wide management reach.
-    fn selectable<'a>(
-        &'a self,
-        client: &'a dyn ProofClient,
-        scope: &'a Scope,
-        capability: &'a str,
-        search: OrganisationSearch<'a>,
-    ) -> ProofFuture<'a, Vec<NamedOrganisation>>;
-    /// The live, unarchived companies of the tenant that `search` matches,
-    /// whatever the actor's reach: for a caller whose write proves the chosen
-    /// company itself (a role's owner company).
-    fn find<'a>(
-        &'a self,
-        client: &'a dyn ProofClient,
-        scope: &'a Scope,
-        search: OrganisationSearch<'a>,
-    ) -> ProofFuture<'a, Vec<NamedOrganisation>>;
-    /// One company as the target of `capability`: `Forbidden` without the
-    /// capability or the reach, `NotFound` when missing or in another tenant.
-    /// An archived company is returned flagged; the caller decides whether
-    /// the operation is a read.
-    fn target<'a>(
-        &'a self,
-        client: &'a dyn ProofClient,
-        scope: &'a Scope,
-        id: OrganisationId,
-        capability: &'a str,
-    ) -> ProofFuture<'a, NamedOrganisation>;
-    /// A live company's name for display, `None` when missing or elsewhere.
-    fn lookup<'a>(
-        &'a self,
-        client: &'a dyn ProofClient,
-        scope: &'a Scope,
-        id: OrganisationId,
-    ) -> ProofFuture<'a, Option<NamedOrganisation>>;
-    /// The tenant's live primary company, `None` when none is assigned: the
-    /// company whose settings govern records that belong to no one company.
-    fn primary<'a>(
-        &'a self,
-        _client: &'a dyn ProofClient,
-        _scope: &'a Scope,
-    ) -> ProofFuture<'a, Option<OrganisationId>> {
-        Box::pin(async { Ok(None) })
-    }
-    /// The companies this staff actor may work in: its explicit desks, an
-    /// archived one flagged (`NamedOrganisation::archived`) because it stays
-    /// readable while every write into it is refused. No capability is asked,
-    /// because the list is work access alone; each operation still proves its
-    /// target with its own capability.
-    fn reachable<'a>(
-        &'a self,
-        client: &'a dyn ProofClient,
-        scope: &'a Scope,
-    ) -> ProofFuture<'a, Vec<NamedOrganisation>>;
-}
-#[derive(Clone, Debug)]
-pub struct OrganisationProof {
-    scope: Scope,
-    id: OrganisationId,
-}
-impl OrganisationProof {
-    pub fn scope(&self) -> &Scope {
-        &self.scope
-    }
-    pub fn id(&self) -> OrganisationId {
-        self.id
-    }
-}
-#[derive(Clone, Debug)]
-pub struct PersonProof {
-    scope: Scope,
-    id: PersonId,
-}
-impl PersonProof {
-    pub fn scope(&self) -> &Scope {
-        &self.scope
-    }
-    pub fn id(&self) -> PersonId {
-        self.id
-    }
-}
-pub async fn prove_organisation(
-    provider: &dyn OrganisationProvider,
-    client: &dyn ProofClient,
-    scope: &Scope,
-    id: OrganisationId,
-) -> Result<OrganisationProof> {
-    provider.prove(client, scope, id).await?;
-    Ok(OrganisationProof {
-        scope: scope.clone(),
-        id,
-    })
-}
-pub async fn prove_person(
-    provider: &dyn PersonProvider,
-    client: &dyn ProofClient,
-    scope: &Scope,
-    id: PersonId,
-) -> Result<PersonProof> {
-    provider.prove(client, scope, id).await?;
-    Ok(PersonProof {
-        scope: scope.clone(),
-        id,
-    })
-}
-
 inventory::submit! {
     bilibi_module_registry::Module {
         id: "base/tenancy", layer: bilibi_module_registry::Layer::Base,
@@ -1554,175 +1465,4 @@ inventory::submit! {
         services.get::<Authentication>("base/tenancy.authentication")?.ready()?;
         services.get::<Authorization>("base/tenancy.authorization")?.ready()
     } }
-}
-/// Optional owner bindings. Missing Company/Person adapters always refuse proof
-/// and name nothing; installing unrelated Core modules never implicitly makes
-/// targets trusted.
-#[derive(Default)]
-pub struct PartyProofs {
-    company_identities: OnceLock<Arc<dyn PartyIdentityProvider>>,
-    person_identities: OnceLock<Arc<dyn PartyIdentityProvider>>,
-    organisations: OnceLock<Arc<dyn OrganisationProvider>>,
-    persons: OnceLock<Arc<dyn PersonProvider>>,
-    directory: OnceLock<Arc<dyn OrganisationDirectory>>,
-}
-impl PartyProofs {
-    pub fn bind_directory(
-        &self,
-        directory: Arc<dyn OrganisationDirectory>,
-    ) -> bilibi_module_registry::Result<()> {
-        self.directory.set(directory).map_err(|_| {
-            bilibi_module_registry::RegistryError::Service(
-                "duplicate organisation directory".into(),
-            )
-        })
-    }
-    /// Listings are empty, not refused, when no Company owner is installed:
-    /// a picker then says no company is available, and nothing is trusted.
-    pub async fn organisations_in_scope(
-        &self,
-        client: &dyn ProofClient,
-        scope: &Scope,
-    ) -> Result<Vec<NamedOrganisation>> {
-        match self.directory.get() {
-            Some(directory) => directory.in_scope(client, scope).await,
-            None => Ok(Vec::new()),
-        }
-    }
-    /// The live companies among `ids` (`OrganisationDirectory::named`); none
-    /// when no Company owner is installed.
-    pub async fn organisations_named(
-        &self,
-        client: &dyn ProofClient,
-        scope: &Scope,
-        ids: &[OrganisationId],
-    ) -> Result<Vec<NamedOrganisation>> {
-        match self.directory.get() {
-            Some(directory) => directory.named(client, scope, ids).await,
-            None => Ok(Vec::new()),
-        }
-    }
-    pub async fn selectable_organisations(
-        &self,
-        client: &dyn ProofClient,
-        scope: &Scope,
-        capability: &str,
-        search: OrganisationSearch<'_>,
-    ) -> Result<Vec<NamedOrganisation>> {
-        match self.directory.get() {
-            Some(directory) => {
-                directory
-                    .selectable(client, scope, capability, search)
-                    .await
-            }
-            None => Ok(Vec::new()),
-        }
-    }
-    /// The live, unarchived companies `search` matches
-    /// (`OrganisationDirectory::find`); none when no Company owner is installed.
-    pub async fn find_organisations(
-        &self,
-        client: &dyn ProofClient,
-        scope: &Scope,
-        search: OrganisationSearch<'_>,
-    ) -> Result<Vec<NamedOrganisation>> {
-        match self.directory.get() {
-            Some(directory) => directory.find(client, scope, search).await,
-            None => Ok(Vec::new()),
-        }
-    }
-    /// The companies the actor may work in (`OrganisationDirectory::reachable`);
-    /// none when no Company owner is installed.
-    pub async fn reachable_organisations(
-        &self,
-        client: &dyn ProofClient,
-        scope: &Scope,
-    ) -> Result<Vec<NamedOrganisation>> {
-        match self.directory.get() {
-            Some(directory) => directory.reachable(client, scope).await,
-            None => Ok(Vec::new()),
-        }
-    }
-    /// A target with no directory bound is refused, like a missing provider.
-    pub async fn organisation_target(
-        &self,
-        client: &dyn ProofClient,
-        scope: &Scope,
-        id: OrganisationId,
-        capability: &str,
-    ) -> Result<NamedOrganisation> {
-        self.directory
-            .get()
-            .ok_or(Error::Forbidden)?
-            .target(client, scope, id, capability)
-            .await
-    }
-    pub async fn organisation_name(
-        &self,
-        client: &dyn ProofClient,
-        scope: &Scope,
-        id: OrganisationId,
-    ) -> Result<Option<NamedOrganisation>> {
-        match self.directory.get() {
-            Some(directory) => directory.lookup(client, scope, id).await,
-            None => Ok(None),
-        }
-    }
-    /// The tenant's primary company; `None` with no directory bound.
-    pub async fn primary_organisation(
-        &self,
-        client: &dyn ProofClient,
-        scope: &Scope,
-    ) -> Result<Option<OrganisationId>> {
-        match self.directory.get() {
-            Some(directory) => directory.primary(client, scope).await,
-            None => Ok(None),
-        }
-    }
-    pub fn bind_organisations(
-        &self,
-        provider: Arc<dyn OrganisationProvider>,
-    ) -> bilibi_module_registry::Result<()> {
-        self.organisations.set(provider).map_err(|_| {
-            bilibi_module_registry::RegistryError::Service(
-                "duplicate organisation proof provider".into(),
-            )
-        })
-    }
-    pub fn bind_persons(
-        &self,
-        provider: Arc<dyn PersonProvider>,
-    ) -> bilibi_module_registry::Result<()> {
-        self.persons.set(provider).map_err(|_| {
-            bilibi_module_registry::RegistryError::Service("duplicate person proof provider".into())
-        })
-    }
-    pub async fn organisation(
-        &self,
-        client: &dyn ProofClient,
-        scope: &Scope,
-        id: OrganisationId,
-    ) -> Result<OrganisationProof> {
-        prove_organisation(
-            self.organisations.get().ok_or(Error::Forbidden)?.as_ref(),
-            client,
-            scope,
-            id,
-        )
-        .await
-    }
-    pub async fn person(
-        &self,
-        client: &dyn ProofClient,
-        scope: &Scope,
-        id: PersonId,
-    ) -> Result<PersonProof> {
-        prove_person(
-            self.persons.get().ok_or(Error::Forbidden)?.as_ref(),
-            client,
-            scope,
-            id,
-        )
-        .await
-    }
 }

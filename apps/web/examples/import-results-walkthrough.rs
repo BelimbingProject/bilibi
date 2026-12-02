@@ -198,7 +198,7 @@ async fn company_scope_proof(
          UPDATE users SET person_id=(SELECT id FROM persons WHERE tenant_id=1 AND code='grid_company_staff') WHERE tenant_id=1 AND id=3;
          INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,company FROM users CROSS JOIN (VALUES(1),(2)) c(company) WHERE tenant_id=1 AND id=3 ON CONFLICT DO NOTHING;
          INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES
-           (1,3,'admin.import.view'),(1,3,'admin.import.create'),
+           (1,3,'admin.import.view'),(1,3,'admin.import.create'),(1,3,'admin.export.view'),(1,3,'admin.bulk-update.view'),
            (1,3,'admin.person.import'),(1,3,'admin.person.export') ON CONFLICT DO NOTHING;
          INSERT INTO reference_import_records(tenant_id,company_id,code) VALUES
            (1,1,'Company A seed'),(1,2,'Company B seed') ON CONFLICT DO NOTHING;",

@@ -852,7 +852,7 @@ pub(crate) async fn authenticate(
             StatusCode::CONFLICT,
             json!({
                 "error": "tenant_unavailable",
-                "error_description": "The tenant this AI connection was working in is no longer available to your person, so the connection is back in its own tenant. Nothing was done; check where you are with core.agent.tenant.list and repeat the request if it is meant for that tenant.",
+                "error_description": "The tenant this AI connection works in is unavailable to your person. Nothing was done; the connection remains in that tenant. Ask the person to restore access before retrying.",
             }),
         ),
         _ => refused(),
@@ -1052,7 +1052,7 @@ fn api_error(error: bilibi_base::agent_api::Error) -> Refusal {
             StatusCode::FORBIDDEN,
             json!({
                 "error": "review_required",
-                "message": format!("Save without asking me is off for this AI connection. Show a review to the person, or point them to {settings_url} to switch it on."),
+                "message": format!("This AI Connect app uses Ask before saving. Show the review to the person, or point them to {settings_url} to choose Save without asking."),
                 "settings_url": settings_url,
             }),
         ),
@@ -1471,7 +1471,7 @@ async fn bulk_upload(State(app): State<App>, request: Request) -> Response {
             let auto_save = agent
                 .scope
                 .agent()
-                .is_some_and(|facet| facet.save_without_asking());
+                .is_some_and(|facet| facet.permission().skips_review());
             if !auto_save {
                 return Err(refusal(
                     StatusCode::FORBIDDEN,
@@ -1509,6 +1509,11 @@ async fn bulk_upload(State(app): State<App>, request: Request) -> Response {
                     json!({"error": "payload_too_large"}),
                 )
             })?;
+        let authority = Grant {
+            access: &app.api.access,
+            claims: &agent.claims,
+            trace: &agent.trace,
+        };
         let uploaded = app
             .api
             .bulk_data
@@ -1525,6 +1530,7 @@ async fn bulk_upload(State(app): State<App>, request: Request) -> Response {
                     source_key,
                 },
                 &bytes,
+                Some(&authority),
             )
             .await
             .map_err(|err| match err {

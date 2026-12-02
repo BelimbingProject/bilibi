@@ -24,11 +24,59 @@ const OPERATOR_SETUP: &str = "/setup/platform-operator";
 /// redirects is listed under its title when the person may also open where it
 /// leads (Create Contact opens the Contacts list's dialog), so an old address
 /// that redirects returns no title.
+#[derive(Clone, Copy)]
+pub(crate) struct SpecialAccess {
+    pub manage_instance: bool,
+    pub manage_settings: bool,
+}
+
+/// Unlogged page-search standing for routes whose access extends beyond static
+/// capability membership (`INSTANCE_MANAGE` and delegated `/system/settings`).
+pub(crate) async fn special_access(
+    db: &Db,
+    app: &App,
+    scope: &Scope,
+    operator: bool,
+    capabilities: &std::collections::BTreeSet<&'static str>,
+) -> Result<SpecialAccess> {
+    let manage_instance = operator
+        && capabilities.contains(bilibi_base::system::INSTANCE_MANAGE)
+        && app
+            .services
+            .get::<bilibi_base::system::Instances>(bilibi_base::system::SERVICE)?
+            .is_core_administrator(db, scope)
+            .await?;
+    let manage_settings =
+        if operator && capabilities.contains(bilibi_base::settings_editor::GLOBAL_MANAGE) {
+            true
+        } else {
+            let settings = app
+                .services
+                .get::<bilibi_base::settings::Settings>("base/settings.store")?;
+            if settings.definitions().delegated_capabilities().is_empty() {
+                false
+            } else {
+                let client = db.get().await?;
+                let parties = app
+                    .services
+                    .get::<tenancy::PartyProofs>("base/tenancy.parties")?;
+                bilibi_base::settings_editor::has_delegated_company(
+                    &**client, &settings, &parties, scope,
+                )
+                .await?
+            }
+        };
+    Ok(SpecialAccess {
+        manage_instance,
+        manage_settings,
+    })
+}
+
 pub(crate) fn pages(
     app: &App,
     tree: &[menu::Node],
     viewer: Viewer<'_>,
-    manage_instance: bool,
+    special: SpecialAccess,
     operator_company_missing: bool,
 ) -> Vec<SearchPage> {
     let may = |route: &Route| {
@@ -36,7 +84,12 @@ pub(crate) fn pages(
             return false;
         }
         match route.access.base() {
-            Access::OperatorCapability(bilibi_base::system::INSTANCE_MANAGE) => manage_instance,
+            Access::OperatorCapability(bilibi_base::system::INSTANCE_MANAGE) => {
+                special.manage_instance
+            }
+            Access::OperatorCapability(bilibi_base::settings_editor::GLOBAL_MANAGE) => {
+                special.manage_settings
+            }
             access => access.admits(&viewer),
         }
     };
@@ -297,13 +350,7 @@ pub(crate) async fn hits(
             bilibi_company::platform_operator_company(&**client).await,
             Ok(None)
         );
-    let manage_instance = operator
-        && capabilities.contains(bilibi_base::system::INSTANCE_MANAGE)
-        && app
-            .services
-            .get::<bilibi_base::system::Instances>(bilibi_base::system::SERVICE)?
-            .is_core_administrator(db, scope)
-            .await?;
+    let special = special_access(db, app, scope, operator, &capabilities).await?;
     let tree = app.menu.visible_staff_tree(&capabilities, owner);
     let viewer = Viewer {
         capabilities: &capabilities,
@@ -312,19 +359,13 @@ pub(crate) async fn hits(
     };
     let origin = crate::api::origin(app);
     let words: Vec<_> = search_word_parts(&query).collect();
-    let mut matches: Vec<_> = pages(
-        app,
-        &tree,
-        viewer,
-        manage_instance,
-        operator_company_missing,
-    )
-    .into_iter()
-    .filter_map(|page| {
-        let rank = page_match(&page, &query, &words)?;
-        Some(((rank == PageMatch::Close, page.account, rank), page))
-    })
-    .collect();
+    let mut matches: Vec<_> = pages(app, &tree, viewer, special, operator_company_missing)
+        .into_iter()
+        .filter_map(|page| {
+            let rank = page_match(&page, &query, &words)?;
+            Some(((rank == PageMatch::Close, page.account, rank), page))
+        })
+        .collect();
     matches.sort_by_key(|(rank, _)| *rank);
     Ok(matches
         .into_iter()

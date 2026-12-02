@@ -339,6 +339,12 @@ async fn reset_in(
     tenant: i64,
     user: i64,
 ) -> Result<Value> {
+    // Declared `.always()`: every caller (browser, MCP, /api/v1) needs a fresh
+    // proof for this exact target before anything is changed or audited.
+    service
+        .step_up
+        .require(scope, RESET, &format!("{tenant}:{user}"))
+        .await?;
     lock_reset_target(tx, tenant, user).await?;
     let (account, owner) = account(tx.sql(), scope, tenant, user).await?;
     let (ended, rows) = clear_confirmed(service, tx, &account, json!({"reset_by":if owner {"installation_owner"} else {"tenant_administrator"},"reset_by_user_id":scope.user()}), Some(scope.user())).await?;

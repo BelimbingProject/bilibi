@@ -85,7 +85,7 @@ Other options: `.installation()` (one list for the installation, see below) and 
 
 ## Starting values
 
-Starting values go in by code: a missing code is inserted, an existing one is left exactly as the operator keeps it. The declared default becomes the default only when it is inserted and the list has none. Nothing seeds on boot.
+Starting values go in by code. Ordinary reconciliation leaves an existing value exactly as the operator keeps it; targeted locked-code reconciliation can also restore it. The declared default becomes the default only when it is inserted and the list has none. Nothing seeds on boot.
 
 | When | How |
 | --- | --- |
@@ -93,8 +93,10 @@ Starting values go in by code: a missing code is inserted, an existing one is le
 | A new tenant | `core/company` provisioning calls `bilibi_picklists::provision`, which returns one `Change` per inserted value: Core Tenant records each on its `MutationTransaction`, attributed to the person or agent; the deployment helpers (`tenant-provision`, the platform operator) use `provision_deployment`, which lists every value in one retained system action, as their company rows are recorded. |
 | A module adds values later | It contributes the next seed version. |
 
-- Each seed inserts the missing codes of every linked list, so running one module's seed never harms another's lists.
-- Each list is reconciled under its list lock and within the 500-value cap: a run that would pass the cap is refused whole and changes nothing, naming the tenant, the list and the codes it could not add. Values are never deleted and retired ones count, so a full list cannot take new starting values: the release that declares them drops those codes or reuses existing ones, then `seed-production` runs again.
+- Ordinary reconciliation inserts missing codes across the linked lists, subject to the capacity rule below. Targeted locked-code reconciliation changes only its named list.
+- Each list is reconciled under its list lock and within the 500-value cap: except for the opted-in value below, a run that would pass the cap is refused whole and changes nothing, naming the tenant, the list and the codes it could not add. Values are never deleted and retired ones count, so a full list cannot take new starting values: the release that declares them drops those codes or reuses existing ones, then `seed-production` runs again.
+- An explicitly opted-in starting value may be skipped with a warning when an existing tenant's list is already full. Provisioning still refuses a full list. The document status `expired` value is the only opted-in value.
+- A targeted `reconcile-locked:<list key>` production seed restores retired locked codes and adds missing locked codes under the same cap rule. It preserves labels and ordering.
 - `base/picklists` contributes no seed of its own: it declares no list.
 
 ## Curating values

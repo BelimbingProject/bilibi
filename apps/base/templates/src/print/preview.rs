@@ -122,9 +122,8 @@ impl Previews {
             .await
             .map_err(render_error)?;
         unit.try_get().await?;
-        let client = unit.get_mut().await?;
         let stored = owned
-            .persist_unprotected_pdf(client, reference, &bytes, &options)
+            .persist_unprotected_pdf(&mut unit, reference, &bytes, &options)
             .await
             .map_err(render_error)?;
         Ok(StagedPreview {
@@ -176,11 +175,10 @@ impl Previews {
         company: OrganisationId,
         id: &str,
     ) -> Result<FileBody> {
-        let client = db.get_mut().await?;
         let document = self
             .artifacts
             .for_owner(scope, company, &OWNER)
-            .read(&mut *client, id)
+            .read(db, id)
             .await
             .map_err(|_| Error::NotFound)?;
         Ok(pdf(document.bytes))

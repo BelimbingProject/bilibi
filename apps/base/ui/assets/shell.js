@@ -60,10 +60,17 @@
       this.onClick = (event) => this.click(event);
       this.onKey = (event) => this.key(event);
       this.onInput = (event) => { if (event.target.matches('[data-company-filter]')) this.filterCompanies(event.target); };
-      this.onSubmit = (event) => { if (event.target.matches('#app-company-form')) this.submitCompany(event.target); };
+      this.onChange = (event) => {
+        if (event.target.matches('#app-tenant-choice')) event.target.form?.requestSubmit();
+      };
+      this.onSubmit = (event) => {
+        if (event.target.matches('#app-company-form')) this.submitCompany(event.target);
+        else if (event.target.matches('#app-tenant')) this.updateTenantReturn(event.target);
+      };
       document.addEventListener('click', this.onClick);
       document.addEventListener('keydown', this.onKey);
       this.root.addEventListener('input', this.onInput);
+      this.root.addEventListener('change', this.onChange);
       this.root.addEventListener('submit', this.onSubmit);
       this.apply();
     }
@@ -74,6 +81,7 @@
       document.removeEventListener('click', this.onClick);
       document.removeEventListener('keydown', this.onKey);
       this.root.removeEventListener('input', this.onInput);
+      this.root.removeEventListener('change', this.onChange);
       this.root.removeEventListener('submit', this.onSubmit);
     }
 
@@ -123,6 +131,10 @@
     }
     submitCompany(form) {
       const back = form.querySelector('[data-company-return]');
+      if (back) back.value = `${window.location.pathname}${window.location.search}`;
+    }
+    updateTenantReturn(form) {
+      const back = form.querySelector('[data-tenant-return]');
       if (back) back.value = `${window.location.pathname}${window.location.search}`;
     }
     click(event) {
@@ -697,6 +709,19 @@
       this.pagePins = new PagePins(this.root, this);
       this.controls = new ShellControls(this);
       this.search = new PageSearch(this);
+      this.tenantChannel = window.parent === window && typeof BroadcastChannel === 'function'
+        ? new BroadcastChannel('bilibi-tenant')
+        : null;
+      if (this.tenantChannel) {
+        this.tenantChannel.onmessage = ({data}) => {
+          if (!data?.tenantId || data.tenantId === this.root.dataset.tenantId) return;
+          window.dispatchEvent(new CustomEvent('bilibi:tenant-switched', {detail: {tenantId: data.tenantId}}));
+          if (!document.querySelector('[data-live]')) window.location.assign('/dashboard');
+        };
+        if (this.root.dataset.tenantId) {
+          this.tenantChannel.postMessage({tenantId: this.root.dataset.tenantId});
+        }
+      }
       this.apply();
     },
 
@@ -710,6 +735,7 @@
     },
 
     destroyed() {
+      this.tenantChannel?.close();
       this.pagePins?.destroy();
       this.controls?.destroy();
       this.search?.destroy();

@@ -42,6 +42,59 @@ impl Owner for RunFiles {
     fn owner_id(&self) -> &'static str {
         ARTIFACT_OWNER
     }
+    fn lock_for<'a>(
+        &'a self,
+        tx: &'a bilibi_database::MutationTransaction<'_>,
+        scope: &'a Scope,
+        company: OrganisationId,
+        _operation: Operation,
+        references: &'a [Reference],
+    ) -> ProofFuture<'a, ()> {
+        Box::pin(async move {
+            let mut runs = Vec::new();
+            let mut exports = Vec::new();
+            for reference in references {
+                match reference.kind.as_str() {
+                    SOURCE => {
+                        if let Ok(id) = reference.subject.parse::<i64>() {
+                            runs.push(id);
+                        }
+                    }
+                    EXPORTED => {
+                        if let Some(id) = reference
+                            .subject
+                            .strip_prefix("export:")
+                            .and_then(|s| s.parse::<i64>().ok())
+                        {
+                            exports.push(id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            runs.sort_unstable();
+            runs.dedup();
+            if !runs.is_empty() {
+                tx.sql()
+                    .query(
+                        "SELECT 1 FROM base_bulk_data_runs WHERE tenant_id=$1 AND company_id=$2 AND id=ANY($3) ORDER BY id FOR SHARE",
+                        &[&scope.tenant(), &company.get(), &runs],
+                    )
+                    .await?;
+            }
+            exports.sort_unstable();
+            exports.dedup();
+            if !exports.is_empty() {
+                tx.sql()
+                    .query(
+                        "SELECT 1 FROM base_bulk_data_exports WHERE tenant_id=$1 AND company_id=$2 AND id=ANY($3) ORDER BY id FOR SHARE",
+                        &[&scope.tenant(), &company.get(), &exports],
+                    )
+                    .await?;
+            }
+            Ok(())
+        })
+    }
     fn authorize<'a>(
         &'a self,
         client: &'a dyn bilibi_tenancy::ReadClient,
@@ -96,10 +149,12 @@ impl Owner for RunFiles {
             };
             authorize_proof(client, scope, capability).await?;
             let id = id.map_err(|_| Error::NotFound)?;
+            let live = operation == Operation::Read
+                || (reference.kind == SOURCE && operation == Operation::Create);
             client
                 .query_opt(
                     &format!("SELECT 1 FROM {table} WHERE tenant_id=$1 AND id=$2 AND started_by=$3 AND company_id=$4{}",
-                        if operation == Operation::Read { " AND cardinality(erased_for)=0" } else { "" }),
+                        if live { " AND cardinality(erased_for)=0" } else { "" }),
                     &[&scope.tenant(), &id, &scope.user(), &company.get()],
                 )
                 .await?
@@ -209,16 +264,11 @@ impl BulkData {
     /// a backlog drains over the next uploads and exports. A file that
     /// cannot be purged is logged by its content-free code, and Artifacts
     /// records the attempt and holds it for an operator after its limit.
-    pub(crate) async fn purge(
-        &self,
-        client: &mut tokio_postgres::Client,
-        scope: &Scope,
-        company: OrganisationId,
-    ) {
+    pub(crate) async fn purge(&self, db: &mut Db, scope: &Scope, company: OrganisationId) {
         match self
             .artifacts
             .for_owner(scope, company, &FILES)
-            .purge_expired(client)
+            .purge_expired(db)
             .await
         {
             Ok(report) => {
@@ -272,15 +322,7 @@ impl bilibi_queue::Handler for Sweep {
         args: serde_json::Value,
     ) -> bilibi_queue::HandlerFuture<'a> {
         Box::pin(self.schedule.run(db, execution, args, async |db, _| {
-            let swept = async {
-                let object = db
-                    .get_mut()
-                    .await
-                    .map_err(|_| bilibi_artifacts::Error::Invalid)?;
-                let client: &mut tokio_postgres::Client = object;
-                self.artifacts.sweep_expired(client, &FILES).await
-            }
-            .await;
+            let swept = self.artifacts.sweep_expired(db, &FILES).await;
             match swept {
                 Ok(report) => {
                     for (_, error) in &report.failed {

@@ -2081,26 +2081,27 @@ impl Panel {
         let heading = format!("{}-heading", self.id);
         let card = format!("{}-card", self.id);
         let manage_id = format!("{}-manage", self.id);
-        let actions = match self.party {
-            PartyId::Organisation(company) => render(&ActionLink {
-                id: &manage_id,
-                icon: "manage",
-                title: "Manage relationships",
-                href: &format!("/companies/{}/relationships", company.get()),
-                body: Html::text("Manage"),
-                ..ActionLink::default()
-            })?,
-            PartyId::Person(_) => Html::EMPTY,
+        let (actions, description) = match self.party {
+            PartyId::Organisation(company) => (
+                render(&ActionLink {
+                    id: &manage_id,
+                    icon: "manage",
+                    title: "Manage relationships",
+                    href: &format!("/companies/{}/relationships", company.get()),
+                    body: Html::text("Manage"),
+                    ..ActionLink::default()
+                })?,
+                "Related companies and people, such as customers, vendors and partners.",
+            ),
+            PartyId::Person(_) => (Html::EMPTY, "Companies linked to this person."),
         };
-        let mut body = render(&Wrap {
-            class: "px-5 pb-4 pt-5 sm:px-6",
-            body: render(&SectionHeading {
-                id: &heading,
-                title: "Relationships",
-                count: Some(links.total as usize),
-                actions,
-                ..SectionHeading::default()
-            })?,
+        let mut body = render(&SectionHeading {
+            id: &heading,
+            title: "Relationships",
+            count: Some(links.total as usize),
+            description,
+            actions,
+            ..SectionHeading::default()
         })?;
         let rows = entries
             .iter()
@@ -2125,7 +2126,6 @@ impl Panel {
         body.push(&render(&pagination)?);
         let card = render(&Card {
             id: &card,
-            inner_class: "p-0",
             role: "region",
             labelledby: &heading,
             body,

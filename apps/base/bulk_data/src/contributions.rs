@@ -1,7 +1,7 @@
-//! Bulk Data's vocabulary, settings, worker and menu entry.
+//! Bulk Data's vocabulary, settings, workers and menu entries.
 use crate::{
-    export, import, provenance, update, CREATE, EXPORT_MAX_ROWS, FILE_DAYS, MAX_BYTES, MAX_ROWS,
-    UNDO_DAYS, UPDATE_MAX_RECORDS, VIEW, WORKER,
+    export, import, provenance, update, CREATE, EXPORT_MAX_ROWS, EXPORT_VIEW, FILE_DAYS, MAX_BYTES,
+    MAX_ROWS, UNDO_DAYS, UPDATE_MAX_RECORDS, UPDATE_VIEW, VIEW, WORKER,
 };
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_module_registry::Contribution;
@@ -15,8 +15,8 @@ inventory::submit! { Contribution::new(VOCABULARY, "base/bulk_data", provenance!
     // them (`admin.person.import`, `admin.person.export`,
     // `admin.person.bulk-update`).
     verbs: &["import", "export", "bulk-update"],
-    capabilities: &[C::tenant(VIEW), C::tenant(CREATE)],
-    roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[VIEW, CREATE] }],
+    capabilities: &[C::tenant(VIEW), C::tenant(CREATE), C::tenant(EXPORT_VIEW), C::tenant(UPDATE_VIEW)],
+    roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[VIEW, CREATE, EXPORT_VIEW, UPDATE_VIEW] }],
     system_principals: &[],
 }) }
 
@@ -58,16 +58,43 @@ inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &Handler
 inventory::submit! { Contribution::new(WORKERS, crate::undo::WORKER, provenance!(), &Worker { max_attempts: 10, validate: crate::undo::arguments }) }
 inventory::submit! { Contribution::new(HANDLERS, crate::undo::WORKER, provenance!(), &HandlerBinding { service: crate::undo::SERVICE, capability: CREATE }) }
 inventory::submit! { Contribution::new(WORKERS, export::WORKER, provenance!(), &Worker { max_attempts: 5, validate: export::arguments }) }
-inventory::submit! { Contribution::new(HANDLERS, export::WORKER, provenance!(), &HandlerBinding { service: export::SERVICE, capability: VIEW }) }
+inventory::submit! { Contribution::new(HANDLERS, export::WORKER, provenance!(), &HandlerBinding { service: export::SERVICE, capability: EXPORT_VIEW }) }
 inventory::submit! { Contribution::new(WORKERS, update::WORKER, provenance!(), &Worker { max_attempts: 10, validate: update::arguments }) }
-inventory::submit! { Contribution::new(HANDLERS, update::WORKER, provenance!(), &HandlerBinding { service: update::SERVICE, capability: VIEW }) }
+inventory::submit! { Contribution::new(HANDLERS, update::WORKER, provenance!(), &HandlerBinding { service: update::SERVICE, capability: UPDATE_VIEW }) }
+
+bilibi_menu::contribute!(
+    "base/bulk_data",
+    bilibi_menu::MenuItem::container("admin.bulk_data", "Bulk data")
+        .icon("circle-stack")
+        .under(bilibi_menu::ADMIN_ROOT)
+        .order(70)
+);
 
 bilibi_menu::contribute!(
     "base/bulk_data",
     bilibi_menu::MenuItem::page("admin.imports", "Imports", crate::web::INDEX)
         .company_scoped()
-        .under("admin")
+        .under("admin.bulk_data")
         .icon("arrow-up-tray")
         .requires(bilibi_menu::Requirement::Capability(VIEW))
-        .order(90)
+        .order(10)
+);
+
+bilibi_menu::contribute!(
+    "base/bulk_data",
+    bilibi_menu::MenuItem::page("admin.exports", "Exports", crate::web::EXPORTS)
+        .company_scoped()
+        .under("admin.bulk_data")
+        .icon("arrow-down-tray")
+        .requires(bilibi_menu::Requirement::Capability(EXPORT_VIEW))
+        .order(20)
+);
+bilibi_menu::contribute!(
+    "base/bulk_data",
+    bilibi_menu::MenuItem::page("admin.bulk_updates", "Bulk updates", crate::web::UPDATES)
+        .company_scoped()
+        .under("admin.bulk_data")
+        .icon("pencil-square")
+        .requires(bilibi_menu::Requirement::Capability(UPDATE_VIEW))
+        .order(30)
 );

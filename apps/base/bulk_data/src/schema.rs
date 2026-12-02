@@ -7,7 +7,7 @@
 use crate::{record::Registered, BulkData, Field};
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use tokio_postgres::GenericClient;
 
@@ -31,59 +31,45 @@ fn collect_picklists(schema: &Value, keys: &mut HashSet<String>) {
     }
 }
 
-/// Removes restricted top-level properties and attaches resolved pick-list
-/// choices onto properties carrying `x-bilibi-picklist`.
-fn materialize_schema(
-    schema: &Value,
-    restricted: &HashSet<String>,
-    picklists: &BTreeMap<String, Vec<Value>>,
-    root: bool,
-) -> Value {
-    let Some(map) = schema.as_object() else {
-        return schema.clone();
-    };
-    let mut out = Map::new();
-    for (key, value) in map {
-        if root && key == "properties" {
-            if let Some(props) = value.as_object() {
-                let mut filtered = Map::new();
-                for (name, prop_schema) in props {
-                    if !restricted.contains(name) {
-                        filtered.insert(
-                            name.clone(),
-                            materialize_schema(prop_schema, restricted, picklists, false),
-                        );
-                    }
-                }
-                out.insert(key.clone(), Value::Object(filtered));
-                continue;
-            }
-        }
-        if root && key == "required" {
-            if let Some(items) = value.as_array() {
-                let filtered: Vec<Value> = items
-                    .iter()
-                    .filter(|item| item.as_str().is_none_or(|name| !restricted.contains(name)))
-                    .cloned()
-                    .collect();
-                out.insert(key.clone(), Value::Array(filtered));
-                continue;
-            }
-        }
-        out.insert(
-            key.clone(),
-            materialize_schema(value, restricted, picklists, false),
-        );
-    }
-    if let Some(list_key) = map.get("x-bilibi-picklist").and_then(Value::as_str) {
-        if let Some(values) = picklists.get(list_key) {
-            out.insert(
-                "x-bilibi-picklist-values".into(),
-                Value::Array(values.clone()),
-            );
+/// Remove names and required entries before reading any tenant choices.
+fn redact_schema(schema: &mut Value, restricted: &HashSet<String>) {
+    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        properties
+            .retain(|name, property| !restricted.contains(name) && property["writeOnly"] != true);
+        for property in properties.values_mut() {
+            redact_schema(property, restricted);
         }
     }
-    Value::Object(out)
+    if let Some(items) = schema.get_mut("items") {
+        redact_schema(items, restricted);
+    }
+    let names: HashSet<String> = schema["properties"]
+        .as_object()
+        .into_iter()
+        .flat_map(|properties| properties.keys().cloned())
+        .collect();
+    if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
+        required.retain(|value| value.as_str().is_some_and(|name| names.contains(name)));
+    }
+}
+
+fn materialize_picklists(schema: &mut Value, picklists: &BTreeMap<String, Value>) {
+    if let Some(object) = schema.as_object_mut() {
+        for value in object.values_mut() {
+            materialize_picklists(value, picklists);
+        }
+        if let Some(values) = object
+            .get("x-bilibi-picklist")
+            .and_then(Value::as_str)
+            .and_then(|key| picklists.get(key))
+        {
+            object.insert("x-bilibi-picklist-values".into(), values.clone());
+        }
+    } else if let Some(items) = schema.as_array_mut() {
+        for value in items {
+            materialize_picklists(value, picklists);
+        }
+    }
 }
 
 impl BulkData {
@@ -97,72 +83,80 @@ impl BulkData {
         bilibi_authz::authorize_key(client, scope, crate::VIEW).await?;
         let registered = self.types.get(key).ok_or(Error::NotFound)?;
         let import = registered.import()?;
-        bilibi_authz::authorize_key(client, scope, import.capability).await?;
-
-        let restricted = match registered.table {
+        registered.authorize_import(client, scope).await?;
+        let (offered_fields, restricted_fields) = self.offered(client, scope, registered).await?;
+        if restricted_fields.iter().any(|field| field.required) {
+            return Err(Error::Forbidden);
+        }
+        let mut restricted = match registered.table {
             Some(table) => bilibi_authz::restrictions_for(client, scope, table).await?,
             None => HashSet::new(),
         };
-
-        let mut picklist_keys = HashSet::new();
-        collect_picklists(&registered.input_schema, &mut picklist_keys);
-        let mut resolved_picklists = BTreeMap::new();
-        for list_key in picklist_keys {
-            if let Ok(choices) = self.picklists.choices(client, scope, &list_key, None).await {
-                let values: Vec<Value> = choices
-                    .into_iter()
-                    .map(|choice| json!({"code": choice.value, "label": choice.label}))
-                    .collect();
-                resolved_picklists.insert(list_key, values);
-            }
-        }
-
-        let input_schema = materialize_schema(
-            &registered.input_schema,
-            &restricted,
-            &resolved_picklists,
-            true,
-        );
-
-        // Include live tenant custom fields when the type has a CustomImport
-        // binding or its RecordKind matches a registered custom-fields type.
-        let custom_record_type = registered
-            .custom
-            .map(|binding| binding.record_type)
-            .or_else(|| {
-                registered
-                    .record_kind
-                    .filter(|kind| self.custom_fields.record_type(kind).is_ok())
-            });
+        restricted.extend(registered.withheld_fields.iter().cloned());
+        let mut input_schema = registered.input_schema.clone();
+        redact_schema(&mut input_schema, &restricted);
         let mut custom_fields_json = Vec::new();
-        if let Some(record_type) = custom_record_type {
+        if let Some(binding) = registered.custom {
             for def in self
                 .custom_fields
-                .active(client, scope, record_type)
+                .active(client, scope, binding.record_type)
                 .await?
             {
-                let mut entry = json!({
-                    "key": def.key,
-                    "csv_field": format!("cf_{}", def.key),
-                    "label": def.label,
-                    "kind": def.kind.as_str(),
-                    "help": def.help,
-                });
-                if let Some(picklist) = def.picklist.as_deref() {
-                    entry["picklist"] = json!(picklist);
-                    if let Ok(choices) = self.picklists.choices(client, scope, picklist, None).await
-                    {
-                        entry["choices"] = json!(choices
-                            .into_iter()
-                            .map(|c| json!({"code": c.value, "label": c.label}))
-                            .collect::<Vec<_>>());
-                    }
+                let field = format!("cf_{}", def.key);
+                if !offered_fields.iter().any(|offered| offered.name == field) {
+                    continue;
                 }
-                custom_fields_json.push(entry);
+                let mut property = match def.kind {
+                    bilibi_custom_fields::Kind::Choices => {
+                        json!({"type":"array","items":{"type":"string"}})
+                    }
+                    _ => json!({"type":"string","nullable":true}),
+                };
+                property["title"] = json!(def.label);
+                if let Some(target) = def.target.as_deref() {
+                    property["x-bilibi-reference"] = json!(target);
+                }
+                if let Some(picklist) = def.picklist.as_deref() {
+                    property["x-bilibi-picklist"] = json!(picklist);
+                }
+                input_schema["properties"][&field] = property;
+                custom_fields_json.push(json!({
+                    "key": def.key, "csv_field": field, "label": def.label,
+                    "kind": def.kind.as_str(), "help":def.help, "picklist": def.picklist,
+                }));
+            }
+        }
+        let mut picklist_keys = HashSet::new();
+        collect_picklists(&input_schema, &mut picklist_keys);
+        let mut resolved_picklists = BTreeMap::new();
+        for list_key in picklist_keys {
+            let Ok(list) = self.picklists.list(&list_key) else {
+                continue;
+            };
+            let values = self
+                .picklists
+                .choices(client, scope, &list_key, None)
+                .await?;
+            let choices: Vec<Value> = values
+                .into_iter()
+                .map(|choice| json!({"code":choice.value,"label":choice.label}))
+                .collect();
+            let resolved = match list.parent {
+                Some(parent) => json!({"parent_list":parent,"choices":choices}),
+                None => json!(choices),
+            };
+            resolved_picklists.insert(list_key, resolved);
+        }
+        materialize_picklists(&mut input_schema, &resolved_picklists);
+        for field in &mut custom_fields_json {
+            if let Some(choices) = field["picklist"]
+                .as_str()
+                .and_then(|key| resolved_picklists.get(key))
+            {
+                field["choices"] = choices.clone();
             }
         }
 
-        let (offered_fields, restricted_fields) = self.offered(client, scope, registered).await?;
         let (max_bytes, max_rows) = self.limits(client).await?;
         let formats = formats_for(registered);
         let template_columns: Vec<&str> = offered_fields
@@ -181,8 +175,7 @@ impl BulkData {
             "csv_fields": offered_fields.iter().map(field_json).collect::<Vec<_>>(),
             "csv_template_columns": if registered.supports_csv { json!(template_columns) } else { Value::Null },
             "custom_fields": custom_fields_json,
-            "restricted": restricted_fields.into_iter().map(|f| f.name).collect::<Vec<_>>(),
-            "matches": import.duplicates.map(|d| d.fields).unwrap_or(&[]),
+            "matches": import.duplicates.iter().flat_map(|d| d.fields).filter(|field| !restricted.contains(**field)).collect::<Vec<_>>(),
             "undo": registered.undo.is_some(),
             "limits": {
                 "max_bytes": max_bytes,
@@ -201,8 +194,7 @@ impl BulkData {
     ) -> Result<(String, Vec<u8>)> {
         bilibi_authz::authorize_key(client, scope, crate::VIEW).await?;
         let registered = self.types.get(key).ok_or(Error::NotFound)?;
-        let import = registered.import()?;
-        bilibi_authz::authorize_key(client, scope, import.capability).await?;
+        registered.authorize_import(client, scope).await?;
         if !registered.supports_csv {
             return Err(Error::NotFound);
         }
@@ -238,7 +230,7 @@ pub(crate) fn field_json(field: &Field) -> Value {
     json!({
         "name": field.name,
         "label": field.label,
-        "type": field.kind.as_str(),
+        "type": field.input_type(),
         "required": field.required,
         "choices": field.choices,
         "parent": field.reference.and_then(|r| r.parent),

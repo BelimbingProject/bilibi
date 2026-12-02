@@ -10,6 +10,7 @@ use crate::{Revision, ScanStatus, WriteResult, REVISION_RECORD};
 use bilibi_authz::SystemScope;
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
+use bilibi_media::QUARANTINE_PATH;
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_notifications::Notice;
 use bilibi_queue::{EndingBinding, HandlerBinding, Worker, ENDINGS, HANDLERS, WORKERS};
@@ -143,7 +144,12 @@ impl Store<'_> {
             ).await?.iter().map(|row| row.get::<_, i64>(0))
         );
         let recipients = self.notifications.eligible(tx, &recipients).await?;
-        if recipients.is_empty() {
+        let administrators = if matches!(state, ScanStatus::Failed | ScanStatus::Unscanned) {
+            self.quarantine_managers(tx, tenant, &recipients).await?
+        } else {
+            Vec::new()
+        };
+        if recipients.is_empty() && administrators.is_empty() {
             return Ok(());
         }
         let (title, body) = match state {
@@ -172,11 +178,40 @@ impl Store<'_> {
         let notice = Notice::new(title)
             .kind("core.document.scan")
             .body(body)
-            .url(crate::web::path(revision.document_id))
             .icon("document-text");
-        self.notifications
-            .notify(tx, scope, &recipients, &notice)
-            .await
+        if !recipients.is_empty() {
+            let notice = notice.clone().url(crate::web::path(revision.document_id));
+            self.notifications
+                .notify(tx, scope, &recipients, &notice)
+                .await?;
+        }
+        if !administrators.is_empty() {
+            let notice = notice
+                .body(format!("{body} Review it on the Malware scan page."))
+                .url(QUARANTINE_PATH);
+            self.notifications
+                .notify(tx, scope, &administrators, &notice)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// The tenant's live staff quarantine managers (Media's rule), less
+    /// those already told as uploader or document manager (`told`). Reads on
+    /// the settlement's own connection.
+    async fn quarantine_managers(
+        &self,
+        tx: &MutationTransaction<'_>,
+        tenant: i64,
+        told: &[i64],
+    ) -> Result<Vec<i64>> {
+        let mut staff = match self.media.quarantine_managers(tx, tenant).await {
+            Ok(staff) => staff,
+            Err(bilibi_media::Error::Database(error)) => return Err(error),
+            Err(error) => return Err(Error::Refused(format!("Media managers: {error}"))),
+        };
+        staff.retain(|user| !told.contains(user));
+        self.notifications.eligible(tx, &staff).await
     }
 }
 pub(crate) struct ScanJob {
@@ -224,7 +259,7 @@ impl ScanJob {
         let tenant = scope.tenant();
         let client = db.get_mut().await?;
         let Some(row) = client.query_opt(
-            "SELECT f.id,f.company_id,f.subject::text,f.media_public_id,f.content_type FROM core_document_revisions r JOIN core_document_files f ON f.tenant_id=r.tenant_id AND f.id=r.file_id WHERE r.tenant_id=$1 AND r.id=$2 AND r.scan_job_id=$3 AND r.scan_status='pending' AND f.state='attached'",
+            "SELECT f.id,d.company_id,f.subject::text,f.media_public_id,f.content_type FROM core_document_revisions r JOIN core_documents d ON d.tenant_id=r.tenant_id AND d.id=r.document_id JOIN core_document_files f ON f.tenant_id=r.tenant_id AND f.id=r.file_id WHERE r.tenant_id=$1 AND r.id=$2 AND r.scan_job_id=$3 AND r.scan_status='pending' AND f.state='attached'",
             &[&tenant,&id,&execution.job_id],
         ).await? else { return Ok(true); };
         let file: i64 = row.get(0);
@@ -265,7 +300,7 @@ impl ScanJob {
                 let clean = self
                     .documents
                     .media
-                    .download_attachment(&**client, scope, &media_id)
+                    .download_attachment(db, scope, &media_id)
                     .await
                     .map_err(|error| Error::Refused(format!("Media download failed: {error}")))?;
                 let metadata = self
@@ -273,7 +308,7 @@ impl ScanJob {
                     .artifacts
                     .for_owner(scope, company, &crate::files::FILES)
                     .put(
-                        &mut *client,
+                        db,
                         bilibi_artifacts::Reference {
                             subject: subject.clone(),
                             kind: crate::files::FILE_KIND.into(),
@@ -288,13 +323,49 @@ impl ScanJob {
         } else {
             None
         };
+        let client = db.get_mut().await?;
         let mut tx = execution
             .begin(&mut *client, "core.document.scan_settle")
             .await?;
-        if status == ScanStatus::Clean {
-            self.documents
-                .store()
-                .retain_new_file(&mut tx, scope, company.get(), artifact.as_deref())
+        if let Some(artifact_id) = artifact.as_deref() {
+            let Some(row) = tx
+                .sql()
+                .query_opt(
+                    "SELECT d.company_id,d.expires_on::text AS expires_on,r.created_at
+                     FROM core_documents d
+                     JOIN core_document_revisions r ON r.tenant_id=d.tenant_id AND r.document_id=d.id
+                     WHERE r.tenant_id=$1 AND r.id=$2 AND r.scan_job_id=$3 AND r.scan_status='pending'
+                     FOR SHARE OF d",
+                    &[&tenant, &id, &execution.job_id],
+                )
+                .await?
+            else {
+                return Ok(true);
+            };
+            let company = bilibi_party_ids::OrganisationId::new(row.get::<_, i64>("company_id"))
+                .map_err(|_| Error::Internal)?;
+            let expires_on: Option<String> = row.get("expires_on");
+            let expires_on = crate::store::date(expires_on.as_deref())?;
+            let store = self.documents.store();
+            let retention = store
+                .file_retention(
+                    tx.sql(),
+                    scope,
+                    company,
+                    expires_on,
+                    crate::retention::ExpiryHorizon::ClampAfterScan,
+                )
+                .await
+                .map_err(|error| Error::Refused(error.to_string()))?;
+            store
+                .retain_new_file(
+                    &mut tx,
+                    scope,
+                    company.get(),
+                    Some(artifact_id),
+                    retention,
+                    row.get("created_at"),
+                )
                 .await
                 .map_err(|error| Error::Refused(error.to_string()))?;
         }

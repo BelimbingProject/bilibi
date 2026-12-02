@@ -25,7 +25,7 @@ use bilibi_agent_api::{
 };
 use bilibi_database::{Db, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
-use bilibi_tenancy::{OrganisationDirectory, Scope};
+use bilibi_tenancy::{Channel, OrganisationDirectory, Scope};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -397,7 +397,17 @@ impl WriteHandler for Create {
                 .await?
                 .map_err(invalid)?;
             let company = preview.company;
-            if !generated && !client.reserve_preview_value("core.company.code", &company.code) {
+            if scope.channel() == Channel::Job {
+                let errors =
+                    crate::duplicates::check_create(client, scope, &new, Some(&preview.matches))
+                        .await?;
+                if !errors.is_empty() {
+                    return Err(invalid(errors));
+                }
+            }
+            if !generated
+                && !client.reserve_explicit_preview_code("core.company.code", &company.code)
+            {
                 return Err(invalid(vec![FieldError::new(
                     "code",
                     "has already been taken",
@@ -821,7 +831,7 @@ fn create_schema() -> Value {
         "tax_id":crate::web::fields::TAX_ID.input(json!({"maxLength":64})),
         "jurisdiction":crate::web::fields::JURISDICTION.input(json!({"maxLength":2})),
         "email":crate::web::fields::EMAIL.input(json!({"maxLength":254})),
-        "phone":{"type":"string","maxLength":64},
+        "phone":crate::web::fields::PHONE.input(json!({"maxLength":64})),
         "website":crate::web::fields::WEBSITE.input(json!({"maxLength":255})),
         "status":crate::web::fields::STATUS.input(json!({"enum":INITIAL_STATUSES})),
         "parent_id":crate::web::fields::PARENT_ID.input(json!({"minimum":1,"x-bilibi-reference":"company"})),
@@ -916,7 +926,7 @@ fn update_schema() -> Value {
         ),
         (
             "phone",
-            json!({"type":"string","maxLength":64,"nullable":true}),
+            crate::web::fields::PHONE.input(json!({"maxLength":64,"nullable":true})),
         ),
         (
             "website",

@@ -20,20 +20,15 @@ and scanning policy; `content_type` is descriptive metadata only.
 
 ```rust,ignore
 let documents = artifacts.for_owner(&scope, company_id, &DocumentOwner);
-let metadata = documents.put(&mut client,
+let metadata = documents.put(db,
     Reference { subject: record_id, kind: "evidence".into() },
     &bytes, "application/pdf").await?;
-let document = documents.read(&mut client, &metadata.id).await?;
-documents.delete(&mut client, &metadata.id).await?;
-let report = documents.recover(&mut client, 100).await?;
+let document = documents.read(db, &metadata.id).await?;
+documents.delete(db, &metadata.id).await?;
+let report = documents.recover(db, 100).await?;
 ```
 
-These methods require a plain PostgreSQL `Client`, outside any business
-transaction. Reservations and tombstones must commit before filesystem work.
-No file path, filename or content enters audit payloads. Metadata returned to an
-owner contains no storage path. Reads hold a row lock, recheck permission and
-expiry, validate 0600 regular-file mode, byte count and SHA-256, and commit audit
-evidence before bytes escape. Owners' authenticated download routes must call `read` or `read_checked` every time and return attachments with `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`. Use `read_checked` when file eligibility also depends on owner-specific checks. Its callback runs before loading bytes, in the same repeatable-read transaction as Artifacts' own authorization and row checks. Expiry is judged again on the live clock after the callback returns, immediately before bytes load, so a slow callback cannot carry a read past the deadline. A read the owner refuses rolls back, then the owner decides again outside it, so the decision log keeps the denial. A1 adds no public download route or screen.
+Storage-facing methods (`put`, `put_expiring`, `put_retained`, `store_pdf`, `persist_unprotected_pdf`, `read`, `read_checked`, `delete`, `delete_batch`, `recover`, `purge_expired`, `retry_purge`, `resolve_purge` and `Artifacts::sweep_expired`) take `&mut bilibi_database::Db`, outside any business transaction. Each releases the pooled connection (unless the caller marked session state) before running blocking filesystem or digest work on Tokio's blocking pool (`spawn_blocking`), then reacquires a connection to revalidate and commit. Reservations and tombstones must commit before filesystem work. No file path, filename or content enters audit payloads. Metadata returned to an owner contains no storage path. Reads authorize before loading bytes, read and verify 0600 regular-file mode, byte count and SHA-256 outside the checkout, then lock affected owner records (`Owner::lock_for`) before locking the artifact row, recheck permission and expiry, and commit audit evidence before bytes escape. Owners whose authorization depends on mutable records (such as prepared report exports or privacy requests) override `Owner::lock_for` to lock those records `FOR SHARE` in deterministic order before `base_artifacts` rows are locked. Owners' authenticated download routes must call `read` or `read_checked` every time and return attachments with `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`. Use `read_checked` when file eligibility also depends on owner-specific checks. Its callback runs in a repeatable-read transaction both before loading bytes and in the final read transaction after loading bytes. Expiry is judged again on the live clock after the callback returns, immediately before committing, so a slow callback cannot carry a read past the deadline. A read the owner refuses rolls back, then the owner decides again outside it, so the decision log keeps the denial. A1 adds no public download route or screen.
 
 Keep the eligibility callback read-only. On a serialization failure, Artifacts can repeat the entire checked read, including the callback, in a fresh transaction up to twice.
 
@@ -53,23 +48,11 @@ operators; never expose them through a proxy/static server. Root changes affect
 new artifacts only. Keep old roots accessible until their records are purged.
 Back up metadata and the durable private volume together.
 
-Publication commits an audited reservation, locks it, writes/syncs bytes and the
-directory, rechecks authority, then publishes. If writing, permission, SQL or
-audit fails, the inaccessible reservation remains tracked. An ambiguous commit
-may have published: never blindly remove bytes after a database error.
+Publication prepares the storage root and hashes bytes outside the checkout, commits an audited reservation, writes and syncs bytes to a private per-attempt staging file (`.staging-<id>-<attempt>`) outside the checkout, then opens the publication transaction: it locks affected owner records (`Owner::lock_for`) before locking the reservation row `FOR UPDATE`, rechecks authority and reservation state (`!deleted && !ready && !expired && !purged`), links the synced staged file into `<root>/<id>` via non-following, non-overwriting `linkat`, and commits `ready` and `artifacts.publish`. After commit, it releases the checkout, unlinks the staging name and syncs the root directory off-connection. Because `<root>/<id>` is linked only under the reservation row lock while live, a delayed or cancelled writer can never recreate a purged path. If writing, permission, SQL or audit fails, the inaccessible reservation remains tracked. An ambiguous commit may have published: never blindly remove bytes after a database error.
 
-Deletion commits a tombstone first. Owners deleting one logical record with several artifacts use `delete_batch`, which checks every file's retention and legal hold before tombstoning any of them.  An owner about to move or rewrite protected documents (a merge) first calls `ensure_unprotected(client, ids, lock)` on its own connection: `Retained` or `LegalHold` refuses, and on its transaction `lock` holds the rows so a new hold waits for the owner's commit. Physical cleanup then holds the row lock, unlinks/syncs the directory and marks the tombstone purged in an audited commit. A failed unlink leaves a retryable tombstone. If the purge commit fails after unlink, retry accepts an absent file and commits the evidence. Purged metadata remains; database guards forbid hard deletion, authority substitution and lifecycle reversal.
+Deletion commits a tombstone first. Owners deleting one logical record with several artifacts use `delete_batch`, which checks every file's retention and legal hold before tombstoning any of them. An owner about to move or rewrite protected documents (a merge) first calls `ensure_unprotected(client, ids, lock)` on its own connection: `Retained` or `LegalHold` refuses, and on its transaction `lock` holds the rows so a new hold waits for the owner's commit. Physical cleanup verifies delete authority and tombstone state, releases the checkout to unlink `<root>/<id>` (plus any leftover `.staging-<id>-*` files) and sync the directory off-connection, then rechecks authority under the row lock and marks the tombstone purged in an audited commit. A failed unlink leaves a retryable tombstone. If the purge commit fails after unlink, retry accepts an absent file and commits the evidence. Purged metadata remains; database guards forbid hard deletion, authority substitution and lifecycle reversal.
 
-`recover` authorizes maintenance before selecting an ordered bounded batch for
-this tenant/company/concrete owner, then reauthorizes deletion per candidate.
-It reconciles pending tombstones and unpublished reservations older than one
-hour. Rechecking under the row lock protects a writer that published after
-candidate selection. Filesystem operations are synchronous and bounded while
-that lock is held: cancellation cannot leave a background writer creating bytes
-after recovery releases the reservation. Tokio multithread runtimes use `block_in_place` to let other tasks run; use
-a dedicated worker/runtime thread when using a single-thread runtime. Recovery reports individual errors and keeps failed
-rows eligible; callers own retry pacing and operational alerts. `recover` skips
-documents held for an operator (see Retention purge).
+`recover` authorizes maintenance before selecting an ordered bounded batch for this tenant/company/concrete owner, then reauthorizes deletion per candidate. It reconciles pending tombstones and unpublished reservations older than one hour. Rechecking under the row lock protects a writer that published after candidate selection, and staging plus locked `linkat` ensures a cancelled or paused background write never recreates a purged path. Recovery reports individual errors and keeps failed rows eligible; callers own retry pacing and operational alerts. `recover` skips documents held for an operator (see Retention purge).
 
 ## Simple PDFs (A3)
 
@@ -133,7 +116,7 @@ needs an owner `Operation::Retain` grant, except `retention_history`, which need
 commitment.
 
 ```rust,ignore
-let metadata = documents.put_retained(&mut client, reference, &bytes, "application/pdf",
+let metadata = documents.put_retained(db, reference, &bytes, "application/pdf",
     Retention { retain_until, legal_hold: false, reason: Some("Income Tax Act 1967 s.82".into()) }).await?;
 documents.retain(&mut client, &id, later, Some("contract renewed")).await?;
 documents.place_hold(&mut client, &id, Some("case 12")).await?;
@@ -154,7 +137,7 @@ and desk once for the batch and asks `Owner::authorize_all` for the whole set;
 its default asks `authorize` for each, and an owner whose rule is a set query
 overrides it so a batch costs a few statements instead of a few per file.
 
-An owner whose record lists an ordinary Artifact as its file for as long as the record keeps it (Core Document's library revisions) calls `keep_in(tx, id)` in the same mutation, after the attachment row is written. It clears the expiry, so neither `artifacts.retention_days` nor `purge_expired` ever removes the document, and writes an `artifacts.kept` audit action. It needs the owner's `Retain` grant, because the installation setting no longer bounds the document's life, but it is not retention: nothing becomes irreversible, the document has no retain-until, and an explicit `Delete` removes it as before. A records-grade document is left as it is; an already expired one is `NotFound`.
+An owner can call `keep_in(tx, id)` to keep an ordinary Artifact for as long as the record needs the file. Call it in the same mutation, after writing the attachment row. Clearing a temporary expiry writes an `artifacts.kept` audit action. The owner's `Retain` grant is required because the Artifact is exempt from `artifacts.retention_days` and `purge_expired`. The Artifact has no retain-until and can be removed by an explicit `Delete`. For a records-grade Artifact the call leaves the existing retention in place. An already expired ordinary Artifact returns `NotFound`. See [when Documents keeps or locks a file](../../core/document/README.md#tenant-retention-and-due-documents).
 
 A records-grade document has `expires_at: None`; reads keep working before and
 after retain-until, and `purge_expired` never selects it. `delete` answers
@@ -164,12 +147,13 @@ retain-until an explicit, `Delete`-authorized call deletes it and nothing delete
 it automatically. `retain` makes an ordinary document records-grade (its expiry is
 gone for good, even if already expired but not yet purged) or moves retain-until
 later: equal or earlier is `RetentionNotExtended`. Retain-until is a `SystemTime`
-that must lie in the future (at most 200 years) and a reason is at most 255
-characters and never document content, else `InvalidRetention`. A hold needs a
-retained document (`NotRetained`); placing one twice is `AlreadyOnHold` and
-releasing a missing one is `NotOnHold`. Retention at creation is applied in the
-publication transaction, so a failed upload stays an ordinary reservation that
-`recover` can tombstone.
+that must lie in the future (at most 200 years). Call `Retention::latest_deadline(now)`
+to get the upper bound for a given instant. A reason is at most 255 characters
+and must exclude document content. Invalid deadlines or reasons return
+`InvalidRetention`. A hold needs a retained document (`NotRetained`). Placing a
+hold twice returns `AlreadyOnHold`. Releasing a missing hold returns `NotOnHold`.
+Retention at creation is applied in the publication transaction, so a failed
+upload stays an ordinary reservation that `recover` can tombstone.
 
 The database guards the same rules for any client (`base_artifacts_retention_guard`,
 `migrations/002-retention.sql`): retain-until cannot be cleared or moved earlier, a
@@ -212,7 +196,7 @@ alerting on `failed`; Base enumerates no companies.
 `purge_expired` needs a person in the document's tenant and company, so the
 expired bytes of a company nobody works in again would stay. An owner's
 scheduled job (Schedule's `scheduler` principal) calls
-`Artifacts::sweep_expired(client, &owner)` instead: one bounded batch of that
+`Artifacts::sweep_expired(db, &owner)` instead: one bounded batch of that
 owner's expired or deleted ordinary documents in every tenant, with the same
 batch size, retry interval and attempt limit. Each document is purged in its
 own tenant's audited transaction as the `artifacts-sweeper` system principal,

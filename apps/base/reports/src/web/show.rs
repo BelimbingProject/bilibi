@@ -402,11 +402,17 @@ impl Show {
                     }
                 }
             }
-            "drill" => self.drill_line(get("line")),
+            "drill" => self.drill_line(get("line"), report.definition.min_count.is_some()),
             "undrill" => {
                 match params::positive_integer(get("index")) {
                     Some(n) if (n as usize) <= self.drill.len() => {
                         self.drill.remove(n as usize - 1);
+                        if report.definition.min_count.is_some()
+                            && self.drill.len() < report.definition.groupings.len()
+                        {
+                            self.drill.clear();
+                            self.as_rows = false;
+                        }
                     }
                     _ => {
                         self.drill.clear();
@@ -682,8 +688,11 @@ impl Show {
     /// Shows the records behind a drawn line (or, for `total`, behind the
     /// whole result), narrowed by that line's own groups: equals for a value,
     /// the period's first and last day for a date bucket.
-    fn drill_line(&mut self, line: Option<&str>) {
+    fn drill_line(&mut self, line: Option<&str>, leaf_only: bool) {
         if line == Some("total") {
+            if leaf_only {
+                return;
+            }
             self.as_rows = true;
             self.page = 0;
             return;
@@ -694,6 +703,9 @@ impl Show {
         else {
             return;
         };
+        if leaf_only && line.subtotal {
+            return;
+        }
         let depth = if line.subtotal {
             line.keys.len().saturating_sub(1)
         } else {
@@ -1211,7 +1223,13 @@ impl Show {
                     None => {
                         let builtins = result::summary_columns(summary);
                         let host = self.host("summary", &builtins)?;
-                        result::summary(&report.name, host, summary, !report.definition.oversight)?
+                        result::summary(
+                            &report.name,
+                            host,
+                            summary,
+                            !report.definition.oversight,
+                            report.definition.min_count.is_some(),
+                        )?
                     }
                 };
                 self.drillable = drillable;
@@ -1445,6 +1463,7 @@ impl Show {
                             ("This week", "this_week"),
                             ("Last 7 days", "last_7_days"),
                             ("Last 30 days", "last_30_days"),
+                            ("Last 90 days", "last_90_days"),
                             ("This month", "this_month"),
                             ("This quarter", "this_quarter"),
                             ("This year", "this_year"),

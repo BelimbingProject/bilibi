@@ -165,6 +165,26 @@ impl ActorVerifier for AccountVerifier {
             }
         })
     }
+    fn hold_customer<'a>(
+        &'a self,
+        tx: &'a tokio_postgres::Transaction<'_>,
+        tenant: i64,
+        user: i64,
+    ) -> ProofFuture<'a, ()> {
+        Box::pin(async move {
+            tx.query_opt(
+                "SELECT u.id FROM users u JOIN user_identities i ON i.id=u.identity_id
+                 WHERE u.tenant_id=$1 AND u.id=$2
+                   AND u.kind='customer' AND u.status='active' AND u.deleted_at IS NULL
+                   AND i.kind='customer' AND i.status='active' AND i.deleted_at IS NULL
+                 FOR SHARE OF u,i",
+                &[&tenant, &user],
+            )
+            .await?
+            .ok_or(Error::Unauthorized)?;
+            Ok(())
+        })
+    }
     fn lock_owner<'a>(
         &'a self,
         client: &'a dyn ProofClient,

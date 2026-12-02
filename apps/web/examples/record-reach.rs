@@ -117,6 +117,7 @@ impl Proof {
                     column: "hours".into(),
                     agg: Agg::Sum,
                 }],
+                min_count: None,
                 timezone: "UTC".into(),
                 max_groups: 10,
                 bounds: Bounds::default(),

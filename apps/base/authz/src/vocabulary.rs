@@ -151,6 +151,16 @@ pub struct RoleDefinition {
 /// Domain and the shared business records, and nothing under Administration.
 pub const STAFF_ROLE: &str = "staff";
 impl RoleDefinition {
+    pub const fn extension(code: &'static str, capabilities: &'static [&'static str]) -> Self {
+        Self {
+            code,
+            name: "",
+            description: "",
+            grant_all: false,
+            capabilities,
+        }
+    }
+
     /// Extends the Staff role with a module's everyday capabilities. A key
     /// that opens a page under Administration refuses boot
     /// (`Vocabulary::validate_references`).
@@ -262,6 +272,7 @@ pub(crate) fn invalid(reason: impl Into<String>) -> RegistryError {
 impl Vocabulary {
     pub fn from_entries(entries: &[Entry]) -> Result<Self> {
         let mut result = Self::default();
+        let mut extensions = Vec::new();
         for entry in entries {
             let v = entry.get::<VocabularyContribution>()?;
             for (values, target) in [
@@ -292,11 +303,21 @@ impl Vocabulary {
                 }
             }
             for role in v.roles {
-                if !segment(&role.code.replace('_', "-"))
-                    || role.name.is_empty()
-                    || role.name.len() > 200
-                {
+                if !segment(&role.code.replace('_', "-")) || role.name.len() > 200 {
                     return Err(invalid(format!("invalid system role {}", role.code)));
+                }
+                if role.name.is_empty() {
+                    if role.grant_all
+                        || !role.description.is_empty()
+                        || role.capabilities.is_empty()
+                    {
+                        return Err(invalid(format!(
+                            "invalid system role extension {}",
+                            role.code
+                        )));
+                    }
+                    extensions.push((role, entry.provenance));
+                    continue;
                 }
                 let existing = result.roles.entry(role.code).or_insert_with(|| SystemRole {
                     definition: *role,
@@ -334,6 +355,18 @@ impl Vocabulary {
                 result
                     .principal_modules
                     .insert(principal.name, entry.provenance.module);
+            }
+        }
+        for (extension, provenance) in extensions {
+            for key in extension.capabilities {
+                if !result.capabilities.contains_key(key) {
+                    return Err(invalid(format!("undeclared grant {key}")));
+                }
+            }
+            if let Some(role) = result.roles.get_mut(extension.code) {
+                role.sources.push(provenance);
+                role.capabilities
+                    .extend(extension.capabilities.iter().copied());
             }
         }
         for cap in result.capabilities.values() {
@@ -644,78 +677,6 @@ impl Vocabulary {
         let vocabulary = Self::from_catalog(&catalog)?;
         vocabulary.validate_references(&catalog)?;
         Ok(vocabulary)
-    }
-    /// Validate capability references without importing their owners. A typo in
-    /// navigation/route/settings metadata must fail at boot, not hide a page.
-    pub fn validate_references(&self, catalog: &bilibi_module_registry::Catalog) -> Result<()> {
-        use bilibi_module_registry::contributions::{
-            Access, Download, Embed, Route, DOWNLOADS, EMBEDS, ROUTES,
-        };
-        let check = |key: &str| {
-            if self.capabilities.contains_key(key) {
-                Ok(())
-            } else {
-                Err(invalid(format!("undeclared capability reference {key}")))
-            }
-        };
-        // A portal access names a portal capability and a staff access never
-        // does (ADR 16), so a typo cannot open a portal page to staff or a
-        // staff page to customers.
-        let audience = |entry: &Entry, key: &str, portal: bool| {
-            check(key)?;
-            if (self.capabilities[key].definition.audience == Audience::Portal) == portal {
-                Ok(())
-            } else {
-                Err(invalid(format!(
-                    "{} at {}:{} names {key}, which is {} capability",
-                    entry.id,
-                    entry.provenance.source,
-                    entry.provenance.line,
-                    if portal { "not a portal" } else { "a portal" }
-                )))
-            }
-        };
-        let access = |entry: &Entry, value: Access| match value.base() {
-            Access::Capability(key) | Access::OperatorCapability(key) => {
-                audience(entry, key, false)
-            }
-            Access::AnyOf(keys) => keys.iter().try_for_each(|key| audience(entry, key, false)),
-            Access::Portal(key) => audience(entry, key, true),
-            _ => Ok(()),
-        };
-        for entry in catalog.entries::<Route>(ROUTES)? {
-            access(entry, entry.get::<Route>()?.access)?;
-        }
-        for entry in catalog.entries::<Embed>(EMBEDS)? {
-            access(entry, entry.get::<Embed>()?.access)?;
-        }
-        for entry in catalog.entries::<Download>(DOWNLOADS)? {
-            access(entry, entry.get::<Download>()?.access)?;
-        }
-        let menu = bilibi_menu::Menu::from_catalog(catalog)?;
-        for entry in catalog.entries::<bilibi_menu::MenuItem>(bilibi_menu::ITEMS)? {
-            let item = entry.get::<bilibi_menu::MenuItem>()?;
-            let portal = menu.in_portal(item.id);
-            for key in item.requirement.keys() {
-                audience(entry, key, portal)?;
-            }
-        }
-        for entry in catalog.entries::<bilibi_settings::Setting>(bilibi_settings::DEFINITIONS)? {
-            let setting = entry.get::<bilibi_settings::Setting>()?;
-            if let Some(definition) = setting.definition() {
-                if let Some(key) = definition
-                    .editor
-                    .as_ref()
-                    .and_then(|editor| editor.capability)
-                {
-                    check(key)?;
-                }
-            }
-            if let Some(key) = setting.principal_read_capability() {
-                check(key)?;
-            }
-        }
-        self.validate_staff(catalog, &menu)
     }
 }
 inventory::submit! { Consumer::new::<VocabularyContribution>(VOCABULARY,"base/authz",|entries| Vocabulary::from_entries(entries).map(|_|())) }

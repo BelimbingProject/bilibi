@@ -1,4 +1,4 @@
-# AI connections need a live browser-session switch
+# AI Connect needs a live browser-session switch
 
 **Document Type:** Architecture decision record
 **Status:** Accepted; implemented
@@ -14,7 +14,7 @@ Every AI request checks the connection, account, permissions and the recorded se
 
 An editable AI review may open as a Bilibi browser page when the AI host cannot render MCP Apps. That page opens only in the exact session holding the connection's switch and uses the same Agent API card and operation contracts as the inline frame. Its URL contains an unguessable one-review id but no credential. A transfer, switch-off, sign-out or session expiry refuses it.
 
-The status-bar AI tag is grey when every connection is off and green when at least one is on. Its panel and the AI connections page show one switch per connection. Changes use the existing live connection-update channel, so the account's other open pages update too. A session's end (sign-out, termination or pruned expiry) wakes only the holders' panels, and an open panel re-checks once a minute for a session that lapsed unpruned.
+The status-bar AI panel and the AI Connect page show one switch per connection. [DESIGN.md](../../../DESIGN.md#shell) describes the tag's states. Changes use the existing live connection-update channel, so the account's other open pages update too. A session's end (sign-out, termination or pruned expiry) wakes only the holders' panels, and an open panel re-checks once a minute for a session that lapsed unpruned.
 
 Approval is the first switch-on because it is already an explicit, guarded decision by the signed-in owner. Refusal does not change AI access. This chooses security over the convenience of a connection that stays active away from the browser. We rejected a fixed connection expiry because it leaves unattended access until an arbitrary date. We also rejected a device cookie because pairing a browser and AI client is harder to explain and cannot prove that the person still has a live signed-in session.
 

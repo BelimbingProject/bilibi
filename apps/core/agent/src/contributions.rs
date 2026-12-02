@@ -1,12 +1,12 @@
 //! Operator settings (Administration → Settings → Operator, P3), the platform
 //! capability that edits them, and audit redaction for the stored digests.
 use bilibi_audit::{Redaction, REDACTIONS};
-use bilibi_authz::{CapabilityDefinition, VocabularyContribution, VOCABULARY};
+use bilibi_authz::{CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_module_registry::{
     contributions::{Access, Embed, EmbedContext, Method, Moved, Route, EMBEDS, MOVED, ROUTES},
     Contribution, Provenance,
 };
-use bilibi_settings::{Definition, Editor, ScopeKind, Setting, ValueType, DEFINITIONS};
+use bilibi_settings::{Definition, Editor, ScopeKind, Setting, Validator, ValueType, DEFINITIONS};
 use serde_json::json;
 
 /// Operator settings are platform-only: a grant alone is not enough, the
@@ -22,10 +22,38 @@ macro_rules! provenance {
     };
 }
 const GLOBAL: &[ScopeKind] = &[ScopeKind::Global];
+const TENANT: &[ScopeKind] = &[ScopeKind::Tenant];
 
 inventory::submit! { Contribution::new(VOCABULARY, "core/agent", provenance!(), &VocabularyContribution {
-    capabilities: &[CapabilityDefinition::platform(MANAGE)], domains: &[], verbs: &[], roles: &[], system_principals: &[],
+    capabilities: &[
+        CapabilityDefinition::platform(MANAGE),
+        CapabilityDefinition::tenant(crate::MANAGE_PERMISSION_CAPS),
+    ],
+    domains: &[], verbs: &[],
+    roles: &[RoleDefinition {
+        code: "tenant_owner",
+        name: "Tenant Owner",
+        description: "Contributed system role; reconciled explicitly",
+        grant_all: false,
+        capabilities: &[crate::MANAGE_PERMISSION_CAPS],
+    }],
+    system_principals: &[],
 }) }
+
+inventory::submit! { Contribution::new(DEFINITIONS, crate::ROLE_PERMISSION_CAPS, provenance!(), &Setting::Definition(Definition {
+    value_type: ValueType::Mixed,
+    scopes: TENANT,
+    default: || json!({}),
+    nullable: false,
+    encrypted: false,
+    minimum: None,
+    maximum: None,
+    validator: Some(Validator {
+        accepts: crate::role_caps::setting_accepts,
+        message: "must map role codes to review, skip_review or full",
+    }),
+    editor: None,
+})) }
 
 inventory::submit! { Contribution::new(DEFINITIONS, crate::AUTHORIZATION_CODE_SECONDS, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: GLOBAL, default: || json!(120), nullable: false, encrypted: false, minimum: Some(30.0), maximum: Some(600.0), validator: None,

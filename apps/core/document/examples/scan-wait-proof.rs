@@ -268,11 +268,7 @@ async fn main() -> Result<()> {
         tx.commit().await?;
     }
     let swept = media
-        .cleanup_drafts(
-            &mut **db.get_mut().await?,
-            tenant,
-            Duration::from_secs(24 * 3600),
-        )
+        .cleanup_drafts(db, tenant, Duration::from_secs(24 * 3600))
         .await?;
     println!("draft cleanup removed {} draft(s)", swept.removed);
     proof.check(
@@ -316,11 +312,7 @@ async fn main() -> Result<()> {
         "settling each scan releases its draft to Media's cleanup",
     );
     let swept = media
-        .cleanup_drafts(
-            &mut *bilibi_walkthrough_fixture::checking().await?,
-            tenant,
-            Duration::from_secs(24 * 3600),
-        )
+        .cleanup_drafts(db, tenant, Duration::from_secs(24 * 3600))
         .await?;
     proof.check(
         swept.removed >= 2

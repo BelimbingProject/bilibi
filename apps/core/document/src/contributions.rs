@@ -46,7 +46,11 @@ pub const LIST_SUB_CATEGORY: &str = "core.document.sub_category";
 pub const LIST_TYPE: &str = "core.document.type";
 pub const LIST_STATUS: &str = "core.document.status";
 /// The status a new document takes when the tenant's list has no default.
-pub(crate) const ACTIVE: &str = "active";
+pub const ACTIVE: &str = "active";
+/// The reserved status code written by the expiry sweep when `expires_on` has
+/// passed; locked on `core.document.status` so operators may relabel or
+/// reorder it without retiring the code.
+pub const EXPIRED: &str = "expired";
 
 /// The tenant's upload limit in bytes, never above `artifacts.max_bytes`.
 pub const MAX_UPLOAD_BYTES: &str = "core.document.max_upload_bytes";
@@ -54,6 +58,8 @@ pub const MAX_UPLOAD_BYTES: &str = "core.document.max_upload_bytes";
 pub const ALLOWED_TYPES: &str = "core.document.allowed_types";
 /// Minimum number of days to keep each newly attached private revision.
 pub const RETENTION_DAYS: &str = "core.document.retention_days";
+/// Tenant setting that enables expiry-based file retention.
+pub const RETENTION_FROM_EXPIRY: &str = "core.document.retention_from_expiry";
 
 macro_rules! provenance {
     () => {
@@ -78,7 +84,7 @@ inventory::submit! { Contribution::new(VOCABULARY, MODULE, provenance!(), &Vocab
         RoleDefinition::staff(CAPABILITIES),
         // Every invited customer may read what staff shared with them; the
         // share, never the role, decides which documents that is.
-        RoleDefinition { code: bilibi_portal::PORTAL_ROLE, name: "Portal customer", description: "Every customer an invitation admits: the documents shared with them", grant_all: false, capabilities: &[crate::PORTAL_VIEW] },
+        RoleDefinition::extension(bilibi_portal::PORTAL_ROLE, &[crate::PORTAL_VIEW]),
     ],
     system_principals: &[
         SystemPrincipalDefinition { name: crate::email::MONITOR, capabilities: &[EMAIL_FAIL] },
@@ -134,7 +140,8 @@ panel!(
     "record_panel"
 );
 
-// Operators curate these on the pick-lists page.
+// Operators curate these on the pick-lists page; `active` and `expired` are
+// locked because `core/document.expiry` relies on those stable codes.
 bilibi_picklists::declare!(
     "core/document",
     PickList::new(
@@ -142,7 +149,10 @@ bilibi_picklists::declare!(
         "Document status",
         &[
             Start::new("draft", "Draft"),
-            Start::new(ACTIVE, "Active"),
+            Start::new(ACTIVE, "Active").locked(),
+            Start::new(EXPIRED, "Expired")
+                .locked()
+                .skip_if_full_on_reconcile(),
             Start::new("archived", "Archived"),
         ]
     )
@@ -199,6 +209,10 @@ inventory::submit! { Contribution::new(SEEDS, "core/document.picklists", provena
     version: "core-document-picklists-v1", mode: SeedMode::Production,
     action: SeedAction::Service { service: bilibi_picklists::SEEDS_SERVICE, operation: "reconcile" },
 }) }
+inventory::submit! { Contribution::new(SEEDS, "core/document.picklists-v2", provenance!(), &Seed {
+    version: "core-document-picklists-v2", mode: SeedMode::Production,
+    action: SeedAction::Service { service: bilibi_picklists::SEEDS_SERVICE, operation: "reconcile-locked:core.document.status" },
+}) }
 
 fn allowed_types() -> Value {
     let mut types: Vec<&str> = crate::FILE_TYPES.iter().map(|(_, t)| *t).collect();
@@ -243,7 +257,18 @@ inventory::submit! { Contribution::new(DEFINITIONS, RETENTION_DAYS, provenance!(
     editor: Some(Editor {
         group: "Documents",
         label: "Keep new document files for (days)",
-        help: "Zero keeps each file until its document is deleted. A positive period protects each new private revision from deletion for that many days. Existing retention can only be extended, even if this setting is lowered later.",
+        help: "Zero keeps each file until its document is deleted. A positive period protects each new private revision from deletion for that many days from attachment, or from the document's expiry date when expiry-anchored retention is enabled. Existing retention can only be extended, even if this setting is lowered later.",
+        capability: None,
+        reveal_duration_ms: 5_000,
+    }),
+})) }
+inventory::submit! { Contribution::new(DEFINITIONS, RETENTION_FROM_EXPIRY, provenance!(), &Setting::Definition(Definition {
+    value_type: ValueType::Boolean, scopes: &[ScopeKind::Tenant], default: || json!(false),
+    nullable: false, encrypted: false, minimum: None, maximum: None, validator: None,
+    editor: Some(Editor {
+        group: "Documents",
+        label: "Count file retention from expiry date",
+        help: "When enabled and a document has an expiry date, file retention runs for the configured number of days after that expiry date instead of from attachment. Documents without an expiry date still count from attachment. Existing irreversible retention bounds are never shortened.",
         capability: None,
         reveal_duration_ms: 5_000,
     }),
@@ -276,7 +301,7 @@ static GRID: GridContribution = GridContribution {
             "documents",
             "Documents",
             VIEW,
-            Source::tenant("SELECT d.id,d.company_id,d.name,d.publish_date,d.source,d.external_url,d.category,d.sub_category,d.document_type,d.status,d.expires_on,d.sync_id,d.related_document_id,d.relation,d.revision,d.last_revision_at,d.created_by,d.created_at,d.updated_at,d.search_vector,d.custom_fields,d.custom_search_vector FROM core_documents d WHERE d.tenant_id=$1 AND d.deleting_at IS NULL AND EXISTS (SELECT 1 FROM core_document_access a WHERE a.tenant_id=d.tenant_id AND a.document_id=d.id AND a.user_id=$2 AND a.can_view AND (a.expires_at IS NULL OR a.expires_at > now()))"),
+            Source::tenant("SELECT d.id,d.company_id,d.name,d.publish_date,d.source,d.external_url,d.category,d.sub_category,d.document_type,d.status,d.expires_on,d.sync_id,d.related_document_id,d.related_revision_id,d.relation,d.revision,d.last_revision_at,d.created_by,d.created_at,d.updated_at,d.search_vector,d.custom_fields,d.custom_search_vector FROM core_documents d WHERE d.tenant_id=$1 AND d.deleting_at IS NULL AND EXISTS (SELECT 1 FROM core_document_access a WHERE a.tenant_id=d.tenant_id AND a.document_id=d.id AND a.user_id=$2 AND a.can_view AND (a.expires_at IS NULL OR a.expires_at > now()))"),
             "id",
             &[
                 Field::new("id", "ID", FieldType::Integer).protected(),
@@ -296,6 +321,7 @@ static GRID: GridContribution = GridContribution {
                 Field::new("expires_on", "Expiry date", FieldType::Date).protected(),
                 Field::new("sync_id", "Integration sync ID", FieldType::String).protected(),
                 Field::new("related_document_id", "Related document ID", FieldType::Integer).protected(),
+                Field::new("related_revision_id", "Related revision ID", FieldType::Integer).protected(),
                 Field::choice("relation", "Relation", &["supersedes", "replaces"]).protected(),
                 Field::new("revision", "Revision", FieldType::Integer).protected(),
                 Field::new("last_revision_at", "Last revision", FieldType::DateTime).protected(),

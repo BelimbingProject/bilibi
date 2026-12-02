@@ -324,6 +324,7 @@ dependencies = [
  "bilibi-agent-api",
  "bilibi-audit",
  "bilibi-authz",
+ "bilibi-bulk-data",
  "bilibi-company",
  "bilibi-database",
  "bilibi-database-pool",
@@ -692,6 +693,7 @@ dependencies = [
  "bilibi-search",
  "bilibi-security",
  "bilibi-session",
+ "bilibi-session-agent",
  "bilibi-settings",
  "bilibi-settings-editor",
  "bilibi-setup-packs",
@@ -907,6 +909,7 @@ dependencies = [
  "bilibi-database",
  "bilibi-database-pool",
  "bilibi-datetime",
+ "bilibi-labels",
  "bilibi-locale",
  "bilibi-menu",
  "bilibi-module-registry",
@@ -921,6 +924,7 @@ dependencies = [
  "rust_decimal",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tokio",
  "tokio-postgres",
 ]
@@ -1089,6 +1093,7 @@ dependencies = [
  "bilibi-privacy",
  "bilibi-queue",
  "bilibi-records",
+ "bilibi-schedule",
  "bilibi-search",
  "bilibi-settings",
  "bilibi-step-up",
@@ -1655,6 +1660,7 @@ dependencies = [
  "bilibi-personal-data",
  "bilibi-queue",
  "bilibi-schedule",
+ "bilibi-session",
  "bilibi-settings",
  "bilibi-step-up",
  "bilibi-tenancy",
@@ -1953,6 +1959,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "bilibi-session-agent"
+version = "0.2.1"
+dependencies = [
+ "bilibi-agent-api",
+ "bilibi-authz",
+ "bilibi-base",
+ "bilibi-core",
+ "bilibi-database",
+ "bilibi-database-pool",
+ "bilibi-datetime",
+ "bilibi-locale",
+ "bilibi-module-registry",
+ "bilibi-principal-directory",
+ "bilibi-session",
+ "bilibi-tenancy",
+ "bilibi-ui",
+ "bilibi-walkthrough-fixture",
+ "bilibi-web",
+ "inventory",
+ "jiff",
+ "serde_json",
+ "tokio",
+ "tokio-postgres",
+]
+
+[[package]]
 name = "bilibi-settings"
 version = "0.2.1"
 dependencies = [
@@ -2113,6 +2145,7 @@ dependencies = [
  "bilibi-core",
  "bilibi-database",
  "bilibi-database-pool",
+ "bilibi-datetime",
  "bilibi-locale",
  "bilibi-mail",
  "bilibi-module-registry",
@@ -2518,14 +2551,17 @@ dependencies = [
  "bilibi-database-pool",
  "bilibi-datetime",
  "bilibi-locale",
+ "bilibi-mail",
  "bilibi-module-registry",
  "bilibi-notifications",
+ "bilibi-party-ids",
  "bilibi-principal-directory",
  "bilibi-queue",
  "bilibi-schedule",
  "bilibi-settings",
  "bilibi-step-up",
  "bilibi-system",
+ "bilibi-templates",
  "bilibi-tenancy",
  "bilibi-ui",
  "bilibi-walkthrough-fixture",

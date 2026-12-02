@@ -10,10 +10,11 @@
 //! never a retained or held one, with the same batch, retry interval and
 //! attempt limit, so an operator resolves a stuck purge as for any other.
 use crate::{
-    evidence, storage, stored, Artifacts, Error, Owner, Recovery, Result, Stored, COLUMNS,
+    evidence, lifecycle::release_if_idle, storage, stored, Artifacts, Error, Owner, Recovery,
+    Result, Stored, COLUMNS,
 };
 use bilibi_authz::SystemScope;
-use bilibi_database::{Change, MutationTransaction};
+use bilibi_database::{Change, Db, MutationTransaction};
 use serde_json::json;
 use std::any::type_name;
 use tokio_postgres::Client;
@@ -28,14 +29,15 @@ impl Artifacts {
     /// tenants, purged as [`SWEEPER`]. The owner calls this from its own
     /// scheduled job (Schedule's `scheduler` principal); it answers which
     /// documents went and which failed, for the job to report by code.
-    pub async fn sweep_expired<O: Owner>(
-        &self,
-        client: &mut Client,
-        owner: &O,
-    ) -> Result<Recovery> {
-        let batch = self.number(client, "artifacts.purge_batch_size").await?;
-        let retry = self.number(client, "artifacts.purge_retry_minutes").await?;
-        let max = self.number(client, "artifacts.purge_max_attempts").await?;
+    pub async fn sweep_expired<O: Owner>(&self, db: &mut Db, owner: &O) -> Result<Recovery> {
+        let (batch, retry, max) = {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            (
+                self.number(client, "artifacts.purge_batch_size").await?,
+                self.number(client, "artifacts.purge_retry_minutes").await?,
+                self.number(client, "artifacts.purge_max_attempts").await?,
+            )
+        };
         // A tenant that refuses the sweeper (it denies the grant, or is
         // closed) is left out for the rest of the run after its first
         // refusal, so its documents never fill the batch and starve another
@@ -45,18 +47,33 @@ impl Artifacts {
         let mut report = Recovery::default();
         let mut taken = 0_i64;
         while taken < batch {
-            let rows = client.query("SELECT public_id, tenant_id FROM base_artifacts WHERE owner_id=$1 AND owner_adapter=$2 AND purged_at IS NULL AND purge_held_at IS NULL AND (expires_at <= clock_timestamp() OR deleted_at IS NOT NULL) AND (purge_attempted_at IS NULL OR purge_attempted_at <= clock_timestamp() - $3::bigint * interval '1 minute') AND tenant_id <> ALL($5) ORDER BY expires_at, id LIMIT $4",
-                &[&owner.owner_id(), &type_name::<O>(), &retry, &(batch - taken), &refused]).await?;
-            if rows.is_empty() {
+            let candidates: Vec<(String, i64)> = {
+                let client = db.get().await.map_err(bilibi_database::Error::from)?;
+                client
+                    .query(
+                        "SELECT public_id, tenant_id FROM base_artifacts WHERE owner_id=$1 AND owner_adapter=$2 AND purged_at IS NULL AND purge_held_at IS NULL AND (expires_at <= clock_timestamp() OR deleted_at IS NOT NULL) AND (purge_attempted_at IS NULL OR purge_attempted_at <= clock_timestamp() - $3::bigint * interval '1 minute') AND tenant_id <> ALL($5) ORDER BY expires_at, id LIMIT $4",
+                        &[
+                            &owner.owner_id(),
+                            &type_name::<O>(),
+                            &retry,
+                            &(batch - taken),
+                            &refused,
+                        ],
+                    )
+                    .await?
+                    .into_iter()
+                    .map(|row| (row.get(0), row.get(1)))
+                    .collect()
+            };
+            if candidates.is_empty() {
                 break;
             }
             let before = refused.len();
-            for candidate in rows {
-                let (id, tenant): (String, i64) = (candidate.get(0), candidate.get(1));
+            for (id, tenant) in candidates {
                 if refused.contains(&tenant) {
                     continue;
                 }
-                match self.sweep_one(client, owner, tenant, &id).await {
+                match self.sweep_one(db, owner, tenant, &id).await {
                     Ok(true) => {
                         taken += 1;
                         report.purged.push(id);
@@ -75,7 +92,7 @@ impl Artifacts {
                             refused.push(tenant);
                         } else {
                             taken += 1;
-                            self.sweep_failed(client, owner, tenant, &id, &error, max)
+                            self.sweep_failed(db, owner, tenant, &id, &error, max)
                                 .await?;
                         }
                         report.failed.push((id, error));
@@ -94,42 +111,61 @@ impl Artifacts {
     /// longer qualifies (purged, held, retained or not yet expired).
     async fn sweep_one<O: Owner>(
         &self,
-        client: &mut Client,
+        db: &mut Db,
         owner: &O,
         tenant: i64,
         id: &str,
     ) -> Result<bool> {
-        let system = SystemScope::rehydrate(&*client, tenant, Some(SWEEPER)).await?;
-        bilibi_authz::authorize_system(&*client, &system, PURGE).await?;
-        let mut tx = self
-            .boundary
-            .begin(client, system.mutation_context("artifacts.sweep"))
-            .await?;
-        let Some(row) = lock(&tx, owner, tenant, id).await? else {
-            return Ok(false);
+        // Phase 1: authorize sweeper and commit tombstone if not yet deleted.
+        let root = {
+            let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+            let system = SystemScope::rehydrate(&**client, tenant, Some(SWEEPER)).await?;
+            bilibi_authz::authorize_system(&**client, &system, PURGE).await?;
+            let mut tx = self
+                .boundary
+                .begin(client, system.mutation_context("artifacts.sweep"))
+                .await?;
+            let Some(row) = lock(&tx, owner, tenant, id).await? else {
+                tx.rollback().await?;
+                return Ok(false);
+            };
+            if row.purged || row.refusal().is_some() || !(row.expired || row.deleted) {
+                tx.rollback().await?;
+                return Ok(false);
+            }
+            let root = row.root.clone();
+            if !row.deleted {
+                let row = mark(&mut tx, owner, tenant, &row, "deleted").await?;
+                audit(&tx, owner, tenant, &row, "artifacts.delete").await?;
+            }
+            tx.commit().await?;
+            root
         };
-        if row.purged || row.refusal().is_some() || !(row.expired || row.deleted) {
-            return Ok(false);
+        release_if_idle(db);
+
+        // Phase 2: remove private bytes and sync root outside the checkout.
+        storage::delete(root, id.to_owned()).await?;
+
+        // Phase 3: reauthorize sweeper, lock row and commit purge evidence.
+        {
+            let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+            let system = SystemScope::rehydrate(&**client, tenant, Some(SWEEPER)).await?;
+            bilibi_authz::authorize_system(&**client, &system, PURGE).await?;
+            let mut tx = self
+                .boundary
+                .begin(client, system.mutation_context("artifacts.sweep"))
+                .await?;
+            let Some(row) = lock(&tx, owner, tenant, id).await? else {
+                tx.rollback().await?;
+                return Ok(false);
+            };
+            if !row.purged {
+                let row = mark(&mut tx, owner, tenant, &row, "purged").await?;
+                audit(&tx, owner, tenant, &row, "artifacts.purge").await?;
+            }
+            tx.commit().await?;
         }
-        if !row.deleted {
-            let row = mark(&mut tx, owner, tenant, &row, "deleted").await?;
-            audit(&tx, owner, tenant, &row, "artifacts.delete").await?;
-        }
-        tx.commit().await?;
-        let root = root_of(client, owner, tenant, id).await?;
-        storage::io(|| storage::delete(&root, id))?;
-        let mut tx = self
-            .boundary
-            .begin(client, system.mutation_context("artifacts.sweep"))
-            .await?;
-        let Some(row) = lock(&tx, owner, tenant, id).await? else {
-            return Ok(false);
-        };
-        if !row.purged {
-            let row = mark(&mut tx, owner, tenant, &row, "purged").await?;
-            audit(&tx, owner, tenant, &row, "artifacts.purge").await?;
-        }
-        tx.commit().await?;
+        release_if_idle(db);
         Ok(true)
     }
 
@@ -137,22 +173,25 @@ impl Artifacts {
     /// its code, and a hold for an operator once the limit is reached.
     async fn sweep_failed<O: Owner>(
         &self,
-        client: &mut Client,
+        db: &mut Db,
         owner: &O,
         tenant: i64,
         id: &str,
         error: &Error,
         max: i64,
     ) -> Result<()> {
-        let system = SystemScope::rehydrate(&*client, tenant, Some(SWEEPER)).await?;
+        let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+        let system = SystemScope::rehydrate(&**client, tenant, Some(SWEEPER)).await?;
         let mut tx = self
             .boundary
             .begin(client, system.mutation_context("artifacts.purge_failed"))
             .await?;
         let Some(row) = lock(&tx, owner, tenant, id).await? else {
+            tx.rollback().await?;
             return Ok(());
         };
         if row.purged {
+            tx.rollback().await?;
             return Ok(());
         }
         let attempts = row.attempts + 1;
@@ -208,17 +247,6 @@ async fn lock<O: Owner>(
         )
         .await?
         .map(stored))
-}
-
-/// Where the document's bytes are, read outside a transaction for the unlink.
-async fn root_of<O: Owner>(client: &Client, owner: &O, tenant: i64, id: &str) -> Result<String> {
-    Ok(client
-        .query_one(
-            "SELECT storage_root FROM base_artifacts WHERE public_id=$1 AND tenant_id=$2 AND owner_id=$3 AND owner_adapter=$4",
-            &[&id, &tenant, &owner.owner_id(), &type_name::<O>()],
-        )
-        .await?
-        .get(0))
 }
 
 /// Stamps `deleted` or `purged` (chosen here, never by a caller) and records

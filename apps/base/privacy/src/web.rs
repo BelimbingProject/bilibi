@@ -2504,11 +2504,10 @@ impl Download<Scope, Error> for Documents {
                 .and_then(|id| id.parse::<i64>().ok())
                 .filter(|id| *id > 0)
                 .ok_or(Error::NotFound)?;
-            let client = request.db.get_mut().await?;
             let reason = request.query.get("reason").map(String::as_str);
             let (content_type, bytes, name) = self
                 .privacy
-                .request_document(&mut *client, request.scope, id, reason)
+                .request_document(request.db, request.scope, id, reason)
                 .await?;
             Ok(FileBody::attachment(bytes, &content_type, &name))
         })

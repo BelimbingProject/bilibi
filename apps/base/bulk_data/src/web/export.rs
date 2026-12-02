@@ -1,7 +1,7 @@
 //! `/exports/{id}`: one CSV export as its person reads it (issue 133): what it
 //! reads, its state, how many records it holds or why it failed, and the
 //! download once ready. Live, so it turns ready when the job finishes. It reads like an import run.
-use super::{render, view, when, Pages, INDEX};
+use super::{render, view, when, Pages, EXPORTS};
 use crate::{ExportRun, ExportState};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
@@ -51,9 +51,9 @@ impl ExportPage {
             subtitle: "",
             title_actions: status(&run)?,
             actions: render(BackLink {
-                href: INDEX,
+                href: EXPORTS,
                 id: "export-back",
-                title: "Back to imports",
+                title: "Back to exports",
                 class: "",
             })?,
         })?];

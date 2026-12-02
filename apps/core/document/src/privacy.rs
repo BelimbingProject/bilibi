@@ -375,14 +375,16 @@ impl Handler for DocumentData {
 
     fn file<'a>(
         &'a self,
-        client: &'a mut Client,
+        db: &'a mut bilibi_database::Db,
         scope: &'a Scope,
         grant: &'a Disclosure,
         reference: &'a str,
     ) -> HandlerFuture<'a, File> {
         Box::pin(async move {
             grant.check(scope)?;
-            let row = client
+            let row = db
+                .get()
+                .await?
                 .query_opt(
                     "SELECT f.company_id,f.subject::text FROM core_document_files f WHERE f.tenant_id=$1 AND f.artifact_id=$2 AND f.state='attached'",
                     &[&scope.tenant(), &reference],
@@ -400,7 +402,7 @@ impl Handler for DocumentData {
             match bound()?
                 .artifacts
                 .for_disclosure(scope, company, &FILES, grant, &subject)
-                .read(client, reference)
+                .read(db, reference)
                 .await
             {
                 Ok(document) => Ok(File::Read {
@@ -535,7 +537,7 @@ impl Handler for DocumentData {
     /// again: the certificate says kept, with the reason.
     fn after_erase<'a>(
         &'a self,
-        client: &'a mut Client,
+        db: &'a mut bilibi_database::Db,
         scope: &'a Scope,
         subject: &'a Subject,
         grant: &'a Erasure,
@@ -545,17 +547,20 @@ impl Handler for DocumentData {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
             let (tenant, person) = (scope.tenant(), subject.person.get());
-            let phase = client.transaction().await?;
-            let rows = phase
-                .query(
-                    &format!("SELECT d.id,d.company_id,d.erased_at IS NOT NULL FROM core_documents d WHERE d.tenant_id=$1 AND d.id IN ({LINKED}) ORDER BY d.id FOR UPDATE OF d"),
-                    &[&tenant, &person],
-                )
-                .await?;
-            let ids: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
-            let protected_ids = protected_documents(&phase, tenant, &ids).await?;
-            let files = files_of(&phase, tenant, &ids).await?;
-            phase.commit().await?;
+            let (rows, protected_ids, files) = {
+                let phase = db.get_mut().await?.transaction().await?;
+                let rows = phase
+                    .query(
+                        &format!("SELECT d.id,d.company_id,d.erased_at IS NOT NULL FROM core_documents d WHERE d.tenant_id=$1 AND d.id IN ({LINKED}) ORDER BY d.id FOR UPDATE OF d"),
+                        &[&tenant, &person],
+                    )
+                    .await?;
+                let ids: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
+                let protected_ids = protected_documents(&*phase, tenant, &ids).await?;
+                let files = files_of(&*phase, tenant, &ids).await?;
+                phase.commit().await?;
+                (rows, protected_ids, files)
+            };
             // First, while the person link still vouches for them. Only
             // marked, unprotected documents can have their bytes removed.
             for row in &rows {
@@ -565,10 +570,10 @@ impl Handler for DocumentData {
                 }
                 let document = &files[&id];
                 for file in &document.subjects {
-                    remove_bytes(client, scope, grant, file).await?;
+                    remove_bytes(db.get_mut().await?, scope, grant, file).await?;
                 }
             }
-            let held = held(&*client, holds, grant, &files).await?;
+            let held = held(&**db.get().await?, holds, grant, &files).await?;
             let bound = bound()?;
             for row in rows {
                 let (id, company, marked): (i64, i64, bool) = (row.get(0), row.get(1), row.get(2));
@@ -586,11 +591,14 @@ impl Handler for DocumentData {
                     });
                     let mut tx = bound
                         .boundary
-                        .begin(client, scope.mutation_context("core.document.erase_finish"))
+                        .begin(
+                            db.get_mut().await?,
+                            scope.mutation_context("core.document.erase_finish"),
+                        )
                         .await?;
                     crate::deletion::restore(&mut tx, tenant, id).await?;
                     tx.commit().await?;
-                    progress.record(client, step).await?;
+                    progress.record(db, step).await?;
                     continue;
                 }
                 let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
@@ -598,13 +606,14 @@ impl Handler for DocumentData {
                 let artifacts = document.artifact_ids();
                 let mut kept = held.get(&id).map(|hold| Kept::held(RECORD, id, *hold));
                 if kept.is_none() {
+                    let client = db.get().await?;
                     if let Err(error) = bound
                         .artifacts
                         .for_owner(scope, company, &FILES)
-                        .ensure_unprotected(&*client, &artifacts, false)
+                        .ensure_unprotected(&**client, &artifacts, false)
                         .await
                     {
-                        kept = protected(&*client, tenant, id, &artifacts, &error).await?;
+                        kept = protected(&**client, tenant, id, &artifacts, &error).await?;
                         if kept.is_none() {
                             return Err(artifact_error(error));
                         }
@@ -615,10 +624,11 @@ impl Handler for DocumentData {
                         if let Err(error) = bound
                             .artifacts
                             .for_erasure(scope, company, &FILES, grant, file)
-                            .delete(client, artifact)
+                            .delete(db, artifact)
                             .await
                         {
-                            kept = protected(&*client, tenant, id, &artifacts, &error).await?;
+                            kept = protected(&**db.get().await?, tenant, id, &artifacts, &error)
+                                .await?;
                             if kept.is_none() {
                                 return Err(artifact_error(error));
                             }
@@ -629,7 +639,10 @@ impl Handler for DocumentData {
                 let mut step = Erased::default();
                 let mut tx = bound
                     .boundary
-                    .begin(client, scope.mutation_context("core.document.erase_finish"))
+                    .begin(
+                        db.get_mut().await?,
+                        scope.mutation_context("core.document.erase_finish"),
+                    )
                     .await?;
                 match kept {
                     Some(kept) => {
@@ -642,7 +655,7 @@ impl Handler for DocumentData {
                     }
                 }
                 tx.commit().await?;
-                progress.record(client, step).await?;
+                progress.record(db, step).await?;
             }
             Ok(())
         })

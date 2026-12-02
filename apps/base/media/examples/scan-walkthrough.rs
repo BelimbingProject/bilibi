@@ -418,7 +418,6 @@ async fn serve(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db) 
     let bind = std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:3000".into());
     let app = bilibi_web::App::new(pool, &origin)?;
     let setup = setup(pool, db, Some(app.services.clone())).await?;
-    let client = db.get_mut().await?;
     if std::env::var("BILIBI_SCAN_FIXTURE").as_deref() != Ok("none") {
         let scanner = FixtureScanner::new(&setup.root);
         println!(
@@ -432,7 +431,10 @@ async fn serve(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db) 
         println!("No scanner bound");
     }
     // Prepared files for the page: one infected draft, one clean draft.
-    let manager = actor(&setup, client, 1, 1).await?;
+    let manager = {
+        let client = db.get().await?;
+        actor(&setup, client, 1, 1).await?
+    };
     let media = app.services.get::<Media>("base/media.store")?;
     for (name, bytes) in [
         ("served-eicar.txt", eicar()),
@@ -442,7 +444,7 @@ async fn serve(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db) 
             name,
             media
                 .upload_attachment(
-                    client,
+                    db,
                     &manager,
                     ticket("1"),
                     upload(name, &bytes),
@@ -469,13 +471,14 @@ async fn no_scanner(
     db: &mut bilibi_database::Db,
 ) -> DbResult<()> {
     let setup = setup(pool, db, None).await?;
-    let client = db.get_mut().await?;
+    let mut check = bilibi_walkthrough_fixture::checking().await?;
+    let client: &mut Client = &mut check;
     let media = setup.services.get::<Media>("base/media.store")?;
     let manager = actor(&setup, client, 1, 1).await?;
     println!("== no scanner, policy when_available");
     let note = media
         .upload_attachment(
-            client,
+            db,
             &manager,
             ticket("1"),
             upload("unscanned.txt", b"Stored without a scanner.\n"),
@@ -487,7 +490,7 @@ async fn no_scanner(
     show(
         "download unscanned",
         media
-            .download_attachment(&**client, &manager, &note.public_id)
+            .download_attachment(db, &manager, &note.public_id)
             .await
             .map(|file| file.bytes.len()),
     );
@@ -497,7 +500,7 @@ async fn no_scanner(
         "upload",
         media
             .upload_attachment(
-                client,
+                db,
                 &manager,
                 ticket("1"),
                 upload("refused.txt", b"Refused without a scanner.\n"),
@@ -509,7 +512,7 @@ async fn no_scanner(
     show(
         "download the earlier unscanned file",
         media
-            .download_attachment(&**client, &manager, &note.public_id)
+            .download_attachment(db, &manager, &note.public_id)
             .await
             .map(|file| file.bytes.len()),
     );
@@ -538,17 +541,17 @@ async fn no_scanner(
         limit: 1_000,
     };
     let first = media
-        .quarantine(&**client, &admin, window(None, 0))
+        .quarantine(&*client, &admin, window(None, 0))
         .await
         .map_err(internal)?;
     let past = media
-        .quarantine(&**client, &admin, window(None, QUARANTINE_LIST_CAP))
+        .quarantine(&*client, &admin, window(None, QUARANTINE_LIST_CAP))
         .await
         .map_err(internal)?;
     let (mut reached, mut before) = (0, None);
     loop {
         let page = media
-            .quarantine(&**client, &admin, window(before, 0))
+            .quarantine(&*client, &admin, window(before, 0))
             .await
             .map_err(internal)?;
         let Some(last) = page.files.last() else { break };
@@ -557,7 +560,7 @@ async fn no_scanner(
     }
     let searched = media
         .quarantine(
-            &**client,
+            &*client,
             &admin,
             QuarantineQuery {
                 search: "UNSCANNED",
@@ -588,7 +591,8 @@ async fn no_scanner(
 
 async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db) -> DbResult<()> {
     let setup = setup(pool, db, None).await?;
-    let client = db.get_mut().await?;
+    let mut check = bilibi_walkthrough_fixture::checking().await?;
+    let client: &mut Client = &mut check;
     let scanner = Arc::new(FixtureScanner::new(&setup.root));
     for path in [&scanner.down, &scanner.slow, &scanner.stale] {
         let _ = std::fs::remove_file(path);
@@ -612,7 +616,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
     println!("== uploads start pending");
     let clean = media
         .upload_attachment(
-            client,
+            db,
             &manager,
             ticket("1"),
             upload("receipt.txt", b"A clean receipt.\n"),
@@ -622,7 +626,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
         .map_err(internal)?;
     let infected = media
         .upload_attachment(
-            client,
+            db,
             &manager,
             ticket("1"),
             upload("invoice.txt", &eicar()),
@@ -632,7 +636,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
         .map_err(internal)?;
     let logo = media
         .put_upload(
-            client,
+            db,
             &manager,
             "local",
             "walkthrough",
@@ -648,12 +652,12 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
         logo.scan_state.as_str()
     );
     let pending = media
-        .inspect_attachment(&**client, &manager, &infected.public_id)
+        .inspect_attachment(&*client, &manager, &infected.public_id)
         .await
         .map_err(internal)?;
     assert_eq!(pending.scan_state, ScanState::Pending);
     assert!(media
-        .inspect_attachment(&**client, &other, &infected.public_id)
+        .inspect_attachment(&*client, &other, &infected.public_id)
         .await
         .is_err());
     println!(
@@ -662,13 +666,13 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
     show(
         "download receipt.txt while pending",
         media
-            .download_attachment(&**client, &manager, &clean.public_id)
+            .download_attachment(db, &manager, &clean.public_id)
             .await
             .map(|file| file.bytes.len()),
     );
     show(
         "stream link for logo.png while pending",
-        media.stream_url(&**client, &manager, logo.id).await,
+        media.stream_url(&*client, &manager, logo.id).await,
     );
 
     println!("== the scanner answers");
@@ -684,7 +688,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
     );
     assert_eq!(
         media
-            .inspect_attachment(&**client, &manager, &clean.public_id)
+            .inspect_attachment(&*client, &manager, &clean.public_id)
             .await
             .map_err(internal)?
             .scan_state,
@@ -692,7 +696,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
     );
     assert_eq!(
         media
-            .inspect_attachment(&**client, &manager, &infected.public_id)
+            .inspect_attachment(&*client, &manager, &infected.public_id)
             .await
             .map_err(internal)?
             .scan_state,
@@ -705,7 +709,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
         )
         .await?;
     assert!(media
-        .inspect_attachment(&**client, &manager, &infected.public_id)
+        .inspect_attachment(&*client, &manager, &infected.public_id)
         .await
         .is_err());
     client
@@ -718,21 +722,21 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
     show(
         "download receipt.txt",
         media
-            .download_attachment(&**client, &manager, &clean.public_id)
+            .download_attachment(db, &manager, &clean.public_id)
             .await
             .map(|file| file.bytes.len()),
     );
     show(
         "download invoice.txt",
         media
-            .download_attachment(&**client, &manager, &infected.public_id)
+            .download_attachment(db, &manager, &infected.public_id)
             .await
             .map(|file| file.bytes.len()),
     );
     show(
         "stream link for logo.png",
         media
-            .stream_url(&**client, &manager, logo.id)
+            .stream_url(&*client, &manager, logo.id)
             .await
             .map(|url| url.split('?').next().unwrap_or_default().to_owned()),
     );
@@ -793,7 +797,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
     show(
         "tenant 1 quarantine manager",
         media
-            .quarantine(&**client, &admin, newest)
+            .quarantine(&*client, &admin, newest)
             .await
             .map(|page| {
                 page.files
@@ -806,7 +810,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
         "tenant 1 searching \"INVOICE\"",
         media
             .quarantine(
-                &**client,
+                &*client,
                 &admin,
                 QuarantineQuery {
                     search: "INVOICE",
@@ -819,7 +823,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
     show(
         "tenant 1 uploader without the capability",
         media
-            .quarantine(&**client, &manager, newest)
+            .quarantine(&*client, &manager, newest)
             .await
             .map(|page| page.total),
     );
@@ -828,14 +832,14 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
     show(
         "tenant 2 with the view capability",
         media
-            .quarantine(&**client, &other, newest)
+            .quarantine(&*client, &other, newest)
             .await
             .map(|page| page.total),
     );
     show(
         "tenant 2 reading tenant 1's file",
         media
-            .quarantined_file(&**client, &other, infected_id)
+            .quarantined_file(&*client, &other, infected_id)
             .await
             .map(|file| file.id),
     );
@@ -844,7 +848,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
     std::fs::write(&flag, b"").map_err(internal)?;
     let stalled = media
         .upload_attachment(
-            client,
+            db,
             &manager,
             ticket("1"),
             upload("statement.txt", b"Uploaded while the scanner is down.\n"),
@@ -868,7 +872,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
     show(
         "download statement.txt",
         media
-            .download_attachment(&**client, &manager, &stalled.public_id)
+            .download_attachment(db, &manager, &stalled.public_id)
             .await
             .map(|file| file.bytes.len()),
     );
@@ -894,7 +898,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
     show(
         "download statement.txt",
         media
-            .download_attachment(&**client, &manager, &stalled.public_id)
+            .download_attachment(db, &manager, &stalled.public_id)
             .await
             .map(|file| file.bytes.len()),
     );
@@ -906,7 +910,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
     std::fs::write(&scanner.stale, b"").map_err(internal)?;
     let report = media
         .upload_attachment(
-            client,
+            db,
             &manager,
             ticket("1"),
             upload("report.txt", b"A clean report.\n"),
@@ -996,7 +1000,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
     client.batch_execute("CREATE OR REPLACE FUNCTION walkthrough_refuse_verdict() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.original_filename='ledger.txt' AND NEW.scan_state='clean' THEN RAISE EXCEPTION 'walkthrough: the verdict cannot be stored'; END IF; RETURN NEW; END $$; DROP TRIGGER IF EXISTS walkthrough_refuse_verdict ON base_media_assets; CREATE TRIGGER walkthrough_refuse_verdict BEFORE UPDATE OF scan_state ON base_media_assets FOR EACH ROW EXECUTE FUNCTION walkthrough_refuse_verdict()").await?;
     let ledger = media
         .upload_attachment(
-            client,
+            db,
             &manager,
             ticket("1"),
             upload("ledger.txt", b"A ledger whose verdict cannot be stored.\n"),
@@ -1027,7 +1031,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
     show(
         "download ledger.txt",
         media
-            .download_attachment(&**client, &manager, &ledger.public_id)
+            .download_attachment(db, &manager, &ledger.public_id)
             .await
             .map(|file| file.bytes.len()),
     );
@@ -1098,7 +1102,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
     client.execute("INSERT INTO authz_system_grants(tenant_id,principal,capability,is_allowed) VALUES(2,'media-scanner','media.file.scan',false) ON CONFLICT (tenant_id,principal,capability) DO UPDATE SET is_allowed=false", &[]).await?;
     let denied = media
         .upload_attachment(
-            client,
+            db,
             &other,
             ticket("9"),
             upload("other.txt", b"Tenant two's file.\n"),
@@ -1125,7 +1129,7 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
         )
         .await?;
 
-    system_principal(&setup, &media, &boundary, client).await?;
+    system_principal(&setup, &media, &boundary, db, client).await?;
     println!("== audit evidence");
     for row in client.query("SELECT auditable_id,actor_type,coalesce(system_principal,actor_id::text),new_values->>'scan_state',coalesce(new_values->>'signature',''),coalesce(new_values->>'reason',''),CASE WHEN new_values->>'purged'='true' THEN 'bytes removed' WHEN new_values->>'purge_requested'='true' THEN 'purge requested' ELSE '' END FROM base_audit_mutations WHERE auditable_type='base/media/asset' AND new_values ? 'scanner' ORDER BY id", &[]).await? {
         println!("asset {} by {} {}: {} {} {} {}", row.get::<_, String>(0), row.get::<_, String>(1), row.get::<_, String>(2), row.get::<_, Option<String>>(3).unwrap_or_default(), row.get::<_, String>(4), row.get::<_, String>(5), row.get::<_, String>(6));
@@ -1185,6 +1189,7 @@ async fn system_principal(
     setup: &Setup,
     media: &Media,
     boundary: &MutationBoundary,
+    db: &mut bilibi_database::Db,
     client: &mut Client,
 ) -> DbResult<()> {
     println!("== a declared system principal stores attachments");
@@ -1219,7 +1224,7 @@ async fn system_principal(
 
     let mail = media
         .upload_attachment(
-            client,
+            db,
             &mailbox,
             ticket("1"),
             upload("mail-receipt.txt", b"A receipt that arrived by mail.\n"),
@@ -1236,7 +1241,7 @@ async fn system_principal(
     show(
         "manager downloads it while pending",
         media
-            .download_attachment(&*client, &manager, &mail.public_id)
+            .download_attachment(db, &manager, &mail.public_id)
             .await
             .map(|file| file.bytes.len()),
     );
@@ -1245,14 +1250,14 @@ async fn system_principal(
     show(
         "manager downloads it through the ticket owner",
         media
-            .download_attachment(&*client, &manager, &mail.public_id)
+            .download_attachment(db, &manager, &mail.public_id)
             .await
             .map(|file| (file.filename.clone(), file.bytes.len())),
     );
     show(
         "tenant 2 user asks for it",
         media
-            .download_attachment(&*client, &other, &mail.public_id)
+            .download_attachment(db, &other, &mail.public_id)
             .await
             .map(|file| file.bytes.len()),
     );
@@ -1286,7 +1291,7 @@ async fn system_principal(
             label,
             media
                 .upload_attachment(
-                    client,
+                    db,
                     scope,
                     ticket("1"),
                     upload(name, bytes),
@@ -1300,7 +1305,7 @@ async fn system_principal(
         "owner rule: only PDF",
         media
             .upload_attachment(
-                client,
+                db,
                 &mailbox,
                 ticket("1"),
                 upload("mail.txt", b"Plain text.\n"),
@@ -1316,7 +1321,7 @@ async fn system_principal(
         "a public asset (a person's only)",
         media
             .put_upload(
-                client,
+                db,
                 &mailbox,
                 "local",
                 "walkthrough",
@@ -1336,7 +1341,7 @@ async fn system_principal(
         .get(0);
     let infected = media
         .upload_attachment(
-            client,
+            db,
             &mailbox,
             ticket("1"),
             upload("mail-invoice.txt", &eicar()),
@@ -1349,7 +1354,7 @@ async fn system_principal(
     show(
         "manager downloads it",
         media
-            .download_attachment(&*client, &manager, &infected.public_id)
+            .download_attachment(db, &manager, &infected.public_id)
             .await
             .map(|file| file.bytes.len()),
     );
@@ -1429,7 +1434,7 @@ async fn system_principal(
     }
     let scratch = media
         .upload_attachment(
-            client,
+            db,
             &mailbox,
             ticket("1"),
             upload("mail-scratch.txt", b"A duplicate the import drops.\n"),
@@ -1446,14 +1451,14 @@ async fn system_principal(
     ] {
         show(
             label,
-            media.discard_draft(client, scope, &scratch.public_id).await,
+            media.discard_draft(db, scope, &scratch.public_id).await,
         );
     }
 
     println!("== cleanup treats the principal's abandoned draft like a person's");
     let abandoned = media
         .upload_attachment(
-            client,
+            db,
             &mailbox,
             ticket("1"),
             upload("mail-abandoned.txt", b"Never submitted.\n"),
@@ -1478,7 +1483,7 @@ async fn system_principal(
     show(
         "cleanup_drafts(tenant 1, 1 day)",
         media
-            .cleanup_drafts(client, 1, Duration::from_secs(86_400))
+            .cleanup_drafts(db, 1, Duration::from_secs(86_400))
             .await
             .map(|report| report.removed),
     );

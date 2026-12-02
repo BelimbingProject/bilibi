@@ -127,14 +127,14 @@ async fn main() -> Result<()> {
     services.install(&modules)?;
     let store = services.get::<Artifacts>("base/artifacts.store")?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
-    let client = db.get_mut().await?;
     if std::env::args().nth(1).as_deref() == Some("report") {
+        let client = db.get().await?;
         println!("== separate-process report: durable ledger and retention events");
         ledger(client, &root).await?;
         return events(client).await;
     }
     let actor = authentication
-        .authenticate(&**client, 1, 1, "walkthrough".into())
+        .authenticate(&**db.get().await?, 1, 1, "walkthrough".into())
         .await?;
     let company = OrganisationId::new(1).map_err(|_| "invalid company")?;
     let owner = Records {
@@ -143,7 +143,7 @@ async fn main() -> Result<()> {
     let docs = store.for_owner(&actor, company, &owner);
     std::fs::create_dir_all(&root)?;
     chmod(&root, 0o700)?;
-    client.batch_execute("CREATE TABLE IF NOT EXISTS walkthrough_artifact_tickets(subject text PRIMARY KEY,tenant_id bigint,company_id bigint,account_id bigint,open boolean); INSERT INTO walkthrough_artifact_tickets VALUES('record-1',1,1,1,true) ON CONFLICT(subject) DO UPDATE SET open=true; INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,1) ON CONFLICT DO NOTHING;").await?;
+    db.get().await?.batch_execute("CREATE TABLE IF NOT EXISTS walkthrough_artifact_tickets(subject text PRIMARY KEY,tenant_id bigint,company_id bigint,account_id bigint,open boolean); INSERT INTO walkthrough_artifact_tickets VALUES('record-1',1,1,1,true) ON CONFLICT(subject) DO UPDATE SET open=true; INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,1) ON CONFLICT DO NOTHING;").await?;
     let settings = services.get::<Settings>("base/settings.store")?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
     for (key, value) in [
@@ -153,7 +153,7 @@ async fn main() -> Result<()> {
     ] {
         let mut tx = boundary
             .begin(
-                client,
+                db.get_mut().await?,
                 actor.mutation_context("artifacts.walkthrough.configure"),
             )
             .await?;
@@ -167,7 +167,7 @@ async fn main() -> Result<()> {
     println!("== records-grade creation: retain-until instead of expiry");
     let statutory = docs
         .put_retained(
-            client,
+            db,
             reference("statement"),
             b"bank statement",
             "application/pdf",
@@ -182,7 +182,7 @@ async fn main() -> Result<()> {
     // Short enough to watch pass at the end of the walkthrough.
     let short = docs
         .put_retained(
-            client,
+            db,
             reference("short"),
             b"short retention",
             "text/plain",
@@ -194,19 +194,17 @@ async fn main() -> Result<()> {
         short.id, short.retain_until
     );
     let ordinary = docs
-        .put(client, reference("ordinary"), b"ordinary", "text/plain")
+        .put(db, reference("ordinary"), b"ordinary", "text/plain")
         .await?;
     println!("ordinary document {ordinary:?}");
     show(
         "read records-grade",
-        docs.read(client, &statutory.id)
-            .await
-            .map(|d| d.bytes.len()),
+        docs.read(db, &statutory.id).await.map(|d| d.bytes.len()),
     );
     show(
         "retain-until in the past",
         docs.put_retained(
-            client,
+            db,
             reference("bad"),
             b"x",
             "text/plain",
@@ -217,7 +215,7 @@ async fn main() -> Result<()> {
     show(
         "reason longer than 255 characters",
         docs.put_retained(
-            client,
+            db,
             reference("bad"),
             b"x",
             "text/plain",
@@ -232,7 +230,7 @@ async fn main() -> Result<()> {
     show(
         "owner withholds Retain at creation",
         docs.put_retained(
-            client,
+            db,
             reference("bad"),
             b"x",
             "text/plain",
@@ -243,7 +241,7 @@ async fn main() -> Result<()> {
     show(
         "owner withholds Retain on an existing document",
         docs.retain(
-            client,
+            db.get_mut().await?,
             &ordinary.id,
             SystemTime::now() + hour,
             Some("no grant"),
@@ -255,35 +253,36 @@ async fn main() -> Result<()> {
     println!("== deletion and hold refusals");
     show(
         "delete before retain-until",
-        docs.delete(client, &statutory.id).await,
+        docs.delete(db, &statutory.id).await,
     );
     show(
         "hold on an ordinary document",
-        docs.place_hold(client, &ordinary.id, None).await,
+        docs.place_hold(db.get_mut().await?, &ordinary.id, None)
+            .await,
     );
     show(
         "place hold",
-        docs.place_hold(client, &statutory.id, Some("case 12"))
+        docs.place_hold(db.get_mut().await?, &statutory.id, Some("case 12"))
             .await
             .map(|m| m.legal_hold_at.is_some()),
     );
     show(
         "place hold again",
-        docs.place_hold(client, &statutory.id, None).await,
+        docs.place_hold(db.get_mut().await?, &statutory.id, None)
+            .await,
     );
-    show(
-        "delete under hold",
-        docs.delete(client, &statutory.id).await,
-    );
-    client.batch_execute("CREATE FUNCTION walkthrough_hold_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event='artifacts.hold_released' THEN RAISE EXCEPTION 'fixture audit outage'; END IF; RETURN NEW; END $$; CREATE TRIGGER walkthrough_hold_fail BEFORE INSERT ON base_audit_actions FOR EACH ROW EXECUTE FUNCTION walkthrough_hold_fail();").await?;
+    show("delete under hold", docs.delete(db, &statutory.id).await);
+    db.get().await?.batch_execute("CREATE FUNCTION walkthrough_hold_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event='artifacts.hold_released' THEN RAISE EXCEPTION 'fixture audit outage'; END IF; RETURN NEW; END $$; CREATE TRIGGER walkthrough_hold_fail BEFORE INSERT ON base_audit_actions FOR EACH ROW EXECUTE FUNCTION walkthrough_hold_fail();").await?;
     show(
         "release hold with unavailable audit log",
-        docs.release_hold(client, &statutory.id, None).await,
+        docs.release_hold(db.get_mut().await?, &statutory.id, None)
+            .await,
     );
-    client.batch_execute("DROP TRIGGER walkthrough_hold_fail ON base_audit_actions; DROP FUNCTION walkthrough_hold_fail();").await?;
+    db.get().await?.batch_execute("DROP TRIGGER walkthrough_hold_fail ON base_audit_actions; DROP FUNCTION walkthrough_hold_fail();").await?;
     println!(
         "hold still stands after the refused release: {}",
-        client
+        db.get()
+            .await?
             .query_one(
                 "SELECT legal_hold_at IS NOT NULL FROM base_artifacts WHERE public_id=$1",
                 &[&statutory.id]
@@ -293,23 +292,29 @@ async fn main() -> Result<()> {
     );
     show(
         "release hold",
-        docs.release_hold(client, &statutory.id, Some("case closed"))
+        docs.release_hold(db.get_mut().await?, &statutory.id, Some("case closed"))
             .await
             .map(|m| m.legal_hold_at.is_none()),
     );
     show(
         "release hold again",
-        docs.release_hold(client, &statutory.id, None).await,
+        docs.release_hold(db.get_mut().await?, &statutory.id, None)
+            .await,
     );
     show(
         "retain-until moved earlier",
-        docs.retain(client, &statutory.id, SystemTime::now() + hour / 2, None)
-            .await,
+        docs.retain(
+            db.get_mut().await?,
+            &statutory.id,
+            SystemTime::now() + hour / 2,
+            None,
+        )
+        .await,
     );
     show(
         "retain-until extended",
         docs.retain(
-            client,
+            db.get_mut().await?,
             &statutory.id,
             SystemTime::now() + hour * 2,
             Some("contract renewed"),
@@ -320,7 +325,7 @@ async fn main() -> Result<()> {
     show(
         "ordinary document becomes records-grade",
         docs.retain(
-            client,
+            db.get_mut().await?,
             &ordinary.id,
             SystemTime::now() + hour,
             Some("moved to legal"),
@@ -331,6 +336,7 @@ async fn main() -> Result<()> {
 
     println!("== database guards behind the facade (raw SQL, no facade)");
     let sid = &statutory.id;
+    let client = db.get().await?;
     raw(
         client,
         "shorten retain-until",
@@ -364,8 +370,9 @@ async fn main() -> Result<()> {
     )
     .await;
     let plain = docs
-        .put(client, reference("plain"), b"plain", "text/plain")
+        .put(db, reference("plain"), b"plain", "text/plain")
         .await?;
+    let client = db.get().await?;
     raw(
         client,
         "hold on an ordinary row",
@@ -395,23 +402,26 @@ async fn main() -> Result<()> {
     .await;
     // Raw INSERT is open to a privileged client, but the database stamps the
     // time; rolled back here so the walkthrough's ledger stays honest.
-    let forged = client.transaction().await?;
+    let forged = db.get_mut().await?.transaction().await?;
     let stamped: String = forged.query_one(&format!("INSERT INTO base_artifact_retention_events(artifact_id,tenant_id,company_id,owner_id,event,retain_until,legal_hold,actor_type,actor_id,recorded_at) SELECT id,tenant_id,company_id,owner_id,'hold_placed',retain_until,false,'system',0,'2001-01-01' FROM base_artifacts WHERE public_id='{sid}' RETURNING recorded_at::text"), &[]).await?.get(0);
     forged.rollback().await?;
     println!("supplied recorded_at 2001-01-01; the database stamped {stamped} (rolled back)");
 
     println!("== retention history for the statutory document");
-    for event in docs.retention_history(client, &statutory.id).await? {
+    for event in docs
+        .retention_history(db.get().await?, &statutory.id)
+        .await?
+    {
         println!("  {event:?}");
     }
 
     println!("== retention applied at publication, not at reservation");
-    client.batch_execute("CREATE FUNCTION walkthrough_artifact_age() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.created_at=clock_timestamp()-interval '2 hours'; RETURN NEW; END $$; CREATE TRIGGER walkthrough_artifact_age BEFORE INSERT ON base_artifacts FOR EACH ROW EXECUTE FUNCTION walkthrough_artifact_age();
+    db.get().await?.batch_execute("CREATE FUNCTION walkthrough_artifact_age() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.created_at=clock_timestamp()-interval '2 hours'; RETURN NEW; END $$; CREATE TRIGGER walkthrough_artifact_age BEFORE INSERT ON base_artifacts FOR EACH ROW EXECUTE FUNCTION walkthrough_artifact_age();
         CREATE FUNCTION walkthrough_publish_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event='artifacts.publish' THEN RAISE EXCEPTION 'fixture publication outage'; END IF; RETURN NEW; END $$; CREATE TRIGGER walkthrough_publish_fail BEFORE INSERT ON base_audit_actions FOR EACH ROW EXECUTE FUNCTION walkthrough_publish_fail();").await?;
     show(
         "retained upload with unavailable publication audit",
         docs.put_retained(
-            client,
+            db,
             reference("failed"),
             b"failed retained upload",
             "text/plain",
@@ -419,47 +429,42 @@ async fn main() -> Result<()> {
         )
         .await,
     );
-    client.batch_execute("DROP TRIGGER walkthrough_publish_fail ON base_audit_actions; DROP FUNCTION walkthrough_publish_fail(); DROP TRIGGER walkthrough_artifact_age ON base_artifacts; DROP FUNCTION walkthrough_artifact_age();").await?;
+    db.get().await?.batch_execute("DROP TRIGGER walkthrough_publish_fail ON base_audit_actions; DROP FUNCTION walkthrough_publish_fail(); DROP TRIGGER walkthrough_artifact_age ON base_artifacts; DROP FUNCTION walkthrough_artifact_age();").await?;
     show(
         "recovery tombstones the unretained reservation",
-        docs.recover(client, 100).await,
+        docs.recover(db, 100).await,
     );
 
     println!("== retention-driven purge: expiry never reaches records-grade documents");
     let expired = docs
-        .put(
-            client,
-            reference("expired"),
-            b"expired ordinary",
-            "text/plain",
-        )
+        .put(db, reference("expired"), b"expired ordinary", "text/plain")
         .await?;
     let stuck = [
-        docs.put(client, reference("stuck-1"), b"stuck one", "text/plain")
+        docs.put(db, reference("stuck-1"), b"stuck one", "text/plain")
             .await?,
-        docs.put(client, reference("stuck-2"), b"stuck two", "text/plain")
+        docs.put(db, reference("stuck-2"), b"stuck two", "text/plain")
             .await?,
     ];
     // Fixture clock: only ordinary documents carry an expiry to move.
-    client.execute("UPDATE base_artifacts SET expires_at=created_at+interval '1 microsecond' WHERE public_id=$1", &[&expired.id]).await?;
+    db.get().await?.execute("UPDATE base_artifacts SET expires_at=created_at+interval '1 microsecond' WHERE public_id=$1", &[&expired.id]).await?;
     show(
         "read an expired ordinary document",
-        docs.read(client, &expired.id).await.map(|d| d.bytes.len()),
+        docs.read(db, &expired.id).await.map(|d| d.bytes.len()),
     );
     show(
         "purge_expired reaches only the expired ordinary document",
-        docs.purge_expired(client)
+        docs.purge_expired(db)
             .await
             .map(|r| (r.purged.len(), r.failed.len())),
     );
-    ledger(client, &root).await?;
+    ledger(db.get().await?, &root).await?;
 
     println!("== purge failure, retry pacing, operator hold and recovery");
-    client.execute("UPDATE base_artifacts SET expires_at=created_at+interval '1 microsecond' WHERE public_id=ANY($1)", &[&stuck.iter().map(|m| m.id.clone()).collect::<Vec<_>>()]).await?;
+    db.get().await?.execute("UPDATE base_artifacts SET expires_at=created_at+interval '1 microsecond' WHERE public_id=ANY($1)", &[&stuck.iter().map(|m| m.id.clone()).collect::<Vec<_>>()]).await?;
     chmod(&root, 0o500)?;
     macro_rules! round {
         ($label:expr) => {{
-            let report = docs.purge_expired(client).await?;
+            let report = docs.purge_expired(db).await?;
             println!(
                 "{}: purged={} failed={:?}",
                 $label,
@@ -474,15 +479,15 @@ async fn main() -> Result<()> {
     }
     round!("round 1, storage unavailable");
     round!("round 2 immediately (inside retry interval)");
-    client.batch_execute("UPDATE base_artifacts SET purge_attempted_at=purge_attempted_at-interval '2 hours' WHERE purge_attempts>0 AND purged_at IS NULL").await?;
+    db.get().await?.batch_execute("UPDATE base_artifacts SET purge_attempted_at=purge_attempted_at-interval '2 hours' WHERE purge_attempts>0 AND purged_at IS NULL").await?;
     round!("round 3 after the interval (second failure reaches the maximum)");
     chmod(&root, 0o700)?;
     round!("round 4, storage restored: held documents are not selected");
     show(
         "recover skips held documents",
-        docs.recover(client, 100).await.map(|r| r.purged.len()),
+        docs.recover(db, 100).await.map(|r| r.purged.len()),
     );
-    for hold in docs.list_purge_holds(client).await? {
+    for hold in docs.list_purge_holds(db.get().await?).await? {
         println!(
             "held {} attempts={} last_error={:?} held_at={}",
             &hold.metadata.id[..8],
@@ -493,35 +498,37 @@ async fn main() -> Result<()> {
     }
     show(
         "retry_purge releases the hold and purges",
-        docs.retry_purge(client, &stuck[0].id).await,
+        docs.retry_purge(db, &stuck[0].id).await,
     );
     show(
         "resolve_purge while the file still exists",
-        docs.resolve_purge(client, &stuck[1].id).await,
+        docs.resolve_purge(db, &stuck[1].id).await,
     );
     std::fs::remove_file(std::path::Path::new(&root).join(&stuck[1].id))?;
     show(
         "resolve_purge after out-of-band removal",
-        docs.resolve_purge(client, &stuck[1].id).await,
+        docs.resolve_purge(db, &stuck[1].id).await,
     );
     show(
         "resolve_purge again",
-        docs.resolve_purge(client, &stuck[1].id).await,
+        docs.resolve_purge(db, &stuck[1].id).await,
     );
     *owner.denied.lock().map_err(|_| "poisoned")? = vec![Operation::Purge];
     show(
         "purge maintenance without owner authority",
-        docs.purge_expired(client).await.map(|r| r.purged.len()),
+        docs.purge_expired(db).await.map(|r| r.purged.len()),
     );
     owner.denied.lock().map_err(|_| "poisoned")?.clear();
 
     println!("== retain-until passes: an explicit permitted delete, never maintenance");
     show(
         "delete short-lived retention early",
-        docs.delete(client, &short.id).await,
+        docs.delete(db, &short.id).await,
     );
     loop {
-        let reached: bool = client
+        let reached: bool = db
+            .get()
+            .await?
             .query_one(
                 "SELECT retain_until <= clock_timestamp() FROM base_artifacts WHERE public_id=$1",
                 &[&short.id],
@@ -535,25 +542,26 @@ async fn main() -> Result<()> {
     }
     show(
         "read after retain-until",
-        docs.read(client, &short.id).await.map(|d| d.bytes.len()),
+        docs.read(db, &short.id).await.map(|d| d.bytes.len()),
     );
     show(
         "purge_expired after retain-until selects nothing",
-        docs.purge_expired(client)
+        docs.purge_expired(db)
             .await
             .map(|r| (r.purged.len(), r.failed.len())),
     );
     show(
         "explicit delete after retain-until",
-        docs.delete(client, &short.id).await,
+        docs.delete(db, &short.id).await,
     );
     show(
         "history of the deleted document",
-        docs.retention_history(client, &short.id)
+        docs.retention_history(db.get().await?, &short.id)
             .await
             .map(|h| h.len()),
     );
     println!("== final durable state; run again with `report` from a fresh process");
+    let client = db.get().await?;
     ledger(client, &root).await?;
     events(client).await
 }

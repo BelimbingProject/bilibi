@@ -33,7 +33,9 @@ pub struct InstanceBanner<'a> {
     pub id: &'a str,
     pub tone: StatusKind,
     pub role: &'a str,
+    pub role_label: &'a str,
     pub label: &'a str,
+    pub origin: &'a str,
     pub message: &'a str,
     pub class: &'a str,
 }

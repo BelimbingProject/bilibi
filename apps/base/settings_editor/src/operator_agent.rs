@@ -81,6 +81,7 @@ pub(crate) fn scope_input(target: Target, mut fields: Value) -> Value {
 }
 
 pub(crate) fn map_page_error(error: AgentError) -> Error {
+    const DEFAULT_REFUSED: &str = "The value was refused; nothing was changed.";
     match error {
         AgentError::Backend(error) => error,
         AgentError::Forbidden => Error::Forbidden,
@@ -91,8 +92,37 @@ pub(crate) fn map_page_error(error: AgentError) -> Error {
                 .flatten()
                 .next()
                 .cloned()
-                .unwrap_or_else(|| "The value was refused; nothing was changed.".into());
+                .unwrap_or_else(|| DEFAULT_REFUSED.into());
             Error::refused(message)
+        }
+        AgentError::PlanRejected(results) => {
+            let rejected = results
+                .as_array()
+                .and_then(|rows| rows.iter().find_map(|row| row.get("error")));
+            match rejected.and_then(|error| error["code"].as_str()) {
+                Some("missing_capability") => Error::Forbidden,
+                Some("not_found") => Error::NotFound,
+                Some("invalid_input") => {
+                    let message = rejected
+                        .and_then(|error| error["fields"].as_object())
+                        .and_then(|fields| {
+                            fields
+                                .values()
+                                .filter_map(Value::as_array)
+                                .flatten()
+                                .find_map(Value::as_str)
+                        })
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| DEFAULT_REFUSED.into());
+                    Error::refused(message)
+                }
+                Some("rejected")
+                    if rejected.is_some_and(|error| error["reason"] == "record_changed") =>
+                {
+                    Error::Conflict
+                }
+                _ => Error::Internal,
+            }
         }
         _ => Error::Internal,
     }

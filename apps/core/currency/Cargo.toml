@@ -13,6 +13,7 @@ bilibi-authz.workspace = true
 bilibi-company = { path = "../company" }
 bilibi-database.workspace = true
 bilibi-datetime.workspace = true
+bilibi-labels.workspace = true
 bilibi-locale.workspace = true
 bilibi-menu.workspace = true
 bilibi-module-registry.workspace = true
@@ -25,6 +26,8 @@ jiff.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
 tokio-postgres.workspace = true
 
 [dev-dependencies]
@@ -33,7 +36,6 @@ bilibi-walkthrough-fixture = { path = "../../../fixtures/walkthrough" }
 bilibi-web = { path = "../../web" }
 bilibi-base = { path = "../../base" }
 bilibi-core = { path = ".." }
-tokio.workspace = true
 
 [lints]
 workspace = true

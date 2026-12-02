@@ -13,8 +13,11 @@ use crate::{
     store, structured, work_company, BulkData, Field, Format, Pass, Run, RunState, WriteError,
     CREATE, FILE_DAYS, WORKER,
 };
+use bilibi_agent_api::plans::PlanAuthority;
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
+use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::Scope;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio_postgres::GenericClient;
 
@@ -60,6 +63,21 @@ struct PreparedBytes {
     row_count: i32,
     bytes: Vec<u8>,
     mapping: Mapping,
+}
+
+struct SourceFile<'a> {
+    format: Format,
+    file_name: &'a str,
+    header: &'a [String],
+    row_count: i32,
+    bytes: &'a [u8],
+}
+
+#[derive(Serialize, Deserialize)]
+struct StagedLoad {
+    run_id: i64,
+    artifact: String,
+    mapping: Option<Mapping>,
 }
 
 fn sanitize_name(raw: Option<&str>, format: Format, record_type: &str) -> String {
@@ -147,7 +165,7 @@ impl BulkData {
         bilibi_authz::authorize_key(client, scope, CREATE).await?;
         let registered = self.registered(&request.record_type)?;
         let import = registered.import()?;
-        bilibi_authz::authorize_key(client, scope, import.capability).await?;
+        registered.authorize_import(client, scope).await?;
         work_company(scope, "import")?;
         if request.duplicates == Policy::Update && import.duplicates.is_none() {
             return Err(crate::refused(
@@ -346,47 +364,42 @@ impl BulkData {
         }))
     }
 
-    /// Stages the run row and private artifact outside the commit transaction
-    /// (`WriteHandler::prepare`, ADR 38).
-    pub(crate) async fn prepare_load(
+    async fn stage_source(
         &self,
         db: &mut Db,
         scope: &Scope,
-        request: &LoadRequest,
-    ) -> std::result::Result<Value, WriteError> {
-        let object = db
-            .get_mut()
-            .await
-            .map_err(|error| WriteError::from(Error::from(error)))?;
-        let client: &mut tokio_postgres::Client = object;
-        let (registered, prepared) = self.validate_load(&*client, scope, request).await?;
-        let company = work_company(scope, "import")?;
+        registered: &Registered,
+        company: OrganisationId,
+        source: SourceFile<'_>,
+    ) -> Result<std::result::Result<(i64, String), String>> {
         let (tenant, user, kind) = (scope.tenant(), scope.user(), registered.key);
-        let name = prepared.file_name.clone();
-        let format_str = prepared.format.as_str();
-        let header = json!(prepared.header);
-        let rows = prepared.row_count;
+        let name = source.file_name.to_owned();
+        let format = source.format.as_str();
+        let header = json!(source.header);
+        let rows = source.row_count;
         let mut tx = self
             .boundary
             .begin(
-                client,
+                db.get_mut().await?,
                 scope.mutation_context("base.bulk_data.import.upload"),
             )
             .await?;
-        let id = tx
-            .mutate(move |sql| {
-                Box::pin(async move {
-                    let row = sql.query_one(&format!("INSERT INTO base_bulk_data_runs(tenant_id,company_id,record_type,started_by,file_name,format,header,row_count) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING {}", store::COLUMNS), &[&tenant, &company.get(), &kind, &user, &name, &format_str, &header, &rows]).await?;
-                    let run = Run::from_row(&row)?;
-                    Ok((run.id, vec![Change { kind: "base/bulk_data.run".into(), id: run.id, old: Value::Null, new: crate::evidence(&run) }]))
-                })
-            })
-            .await?;
+        bilibi_authz::authorize_key(tx.sql(), scope, CREATE).await?;
+        registered.authorize_import(tx.sql(), scope).await?;
+        self.guard_import_copy(tx.sql(), scope, registered).await?;
+        let id = tx.mutate(move |sql| Box::pin(async move {
+            let row = sql.query_one(
+                &format!("INSERT INTO base_bulk_data_runs(tenant_id,company_id,record_type,started_by,file_name,format,header,row_count) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING {}", store::COLUMNS),
+                &[&tenant, &company.get(), &kind, &user, &name, &format, &header, &rows],
+            ).await?;
+            let run = Run::from_row(&row)?;
+            Ok((run.id, vec![Change { kind: "base/bulk_data.run".into(), id: run.id, old: Value::Null, new: crate::evidence(&run) }]))
+        })).await?;
         tx.commit().await?;
-        self.purge(client, scope, company).await;
+        self.purge(db, scope, company).await;
         let days = self
             .settings
-            .get_global(&*client, FILE_DAYS)
+            .get_global(&**db.get().await?, FILE_DAYS)
             .await?
             .as_i64()
             .ok_or(Error::Internal)?;
@@ -394,41 +407,71 @@ impl BulkData {
             .artifacts
             .for_owner(scope, company, &FILES)
             .put_expiring(
-                client,
+                db,
                 bilibi_artifacts::Reference {
                     subject: id.to_string(),
                     kind: crate::files::SOURCE.into(),
                 },
-                &prepared.bytes,
-                prepared.format.media_type(),
+                source.bytes,
+                source.format.media_type(),
                 days,
             )
             .await;
-        let artifact = match stored {
-            Ok(metadata) => metadata.id,
-            Err(bilibi_artifacts::Error::Invalid) => return Err(crate::refused(
-                "rows",
-                "The file is larger than private documents may be. Split it into smaller batches.",
+        match stored {
+            Ok(metadata) => Ok(Ok((id, metadata.id))),
+            Err(bilibi_artifacts::Error::NotFound) => Err(Error::NotFound),
+            Err(bilibi_artifacts::Error::Invalid) => Ok(Err(
+                "The file is larger than private documents may be. Split it into smaller files."
+                    .into(),
             )),
-            Err(bilibi_artifacts::Error::Database(error)) => return Err(error.into()),
+            Err(bilibi_artifacts::Error::Database(error)) => Err(error),
             Err(error) => {
                 bilibi_module_registry::server_log!(
                     Error,
-                    "error: an AI import file could not be stored as a private document: {}",
+                    "error: an import file could not be stored as a private document: {}",
                     error.code()
                 );
-                return Err(WriteError::Backend(Error::Internal));
+                Ok(Err("The file could not be stored: private documents are not available on this server. Ask your administrator.".into()))
             }
-        };
-        Ok(json!({
-            "run_id": id,
-            "artifact": artifact,
-            "mapping": prepared.mapping,
-        }))
+        }
     }
 
-    /// Binds the staged artifact to the reserved run and immediately enqueues
-    /// the background import (or preview) job inside the caller's transaction.
+    /// Reserves an owned import run and stages its private file before commit.
+    pub(crate) async fn prepare_load(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        request: &LoadRequest,
+    ) -> std::result::Result<Value, WriteError> {
+        let (registered, prepared) = self
+            .validate_load(&**db.get().await.map_err(Error::from)?, scope, request)
+            .await?;
+        let company = work_company(scope, "import")?;
+        let (run_id, artifact) = self
+            .stage_source(
+                db,
+                scope,
+                registered,
+                company,
+                SourceFile {
+                    format: prepared.format,
+                    file_name: &prepared.file_name,
+                    header: &prepared.header,
+                    row_count: prepared.row_count,
+                    bytes: &prepared.bytes,
+                },
+            )
+            .await?
+            .map_err(|message| crate::refused("rows", &message))?;
+        serde_json::to_value(StagedLoad {
+            run_id,
+            artifact,
+            mapping: Some(prepared.mapping),
+        })
+        .map_err(|_| Error::Internal.into())
+    }
+
+    /// Publishes a staged file and starts the run inside the caller's transaction.
     pub(crate) async fn commit_load(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -436,76 +479,77 @@ impl BulkData {
         request: &LoadRequest,
         prepared: Option<&Value>,
     ) -> std::result::Result<Value, WriteError> {
-        bilibi_authz::authorize_key(tx.sql(), scope, CREATE).await?;
         let registered = self.registered(&request.record_type)?;
-        let import = registered.import()?;
-        bilibi_authz::authorize_key(tx.sql(), scope, import.capability).await?;
-        work_company(scope, "import")?;
-        let Some(staged) = prepared else {
-            return Err(WriteError::Backend(Error::Invalid));
-        };
-        let run_id = staged["run_id"]
-            .as_i64()
-            .filter(|id| *id > 0)
-            .ok_or(WriteError::Backend(Error::Internal))?;
-        let artifact = staged["artifact"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .ok_or(WriteError::Backend(Error::Internal))?
-            .to_owned();
-        let mapping = staged["mapping"].clone();
-        let old = store::load(tx.sql(), scope, run_id, true).await?;
-        if old.state != RunState::Draft || old.source.is_some() || old.record_type != registered.key
-        {
-            return Err(WriteError::Stale);
-        }
+        let staged = serde_json::from_value(prepared.cloned().ok_or(Error::Invalid)?)
+            .map_err(|_| Error::Internal)?;
         let pass = if request.dry_run {
             Pass::Preview
         } else {
             Pass::Run
         };
-        let state = match pass {
-            Pass::Preview => "previewing",
-            Pass::Run => "running",
-        };
-        let job = self
-            .queue
-            .enqueue_for(
-                tx,
-                scope,
-                WORKER,
-                json!({"run": old.id, "pass": pass.as_str()}),
-            )
+        let run = self
+            .publish_source(tx, scope, registered, staged, Some(pass))
             .await?;
-        let trace = tx.context().trace_id.clone();
+        let mut answer = run.json(&registered.label);
+        answer["undo_available"] = json!(registered.undo.is_some());
+        Ok(answer)
+    }
+
+    async fn publish_source(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        registered: &Registered,
+        staged: StagedLoad,
+        pass: Option<Pass>,
+    ) -> Result<Run> {
+        bilibi_authz::authorize_key(tx.sql(), scope, CREATE).await?;
+        registered.authorize_import(tx.sql(), scope).await?;
+        self.guard_import_copy(tx.sql(), scope, registered).await?;
+        let StagedLoad {
+            run_id: id,
+            artifact,
+            mapping,
+        } = staged;
+        let old = store::load(tx.sql(), scope, id, true).await?;
+        if old.erased
+            || old.state != RunState::Draft
+            || old.source.is_some()
+            || old.record_type != registered.key
+        {
+            return Err(Error::NotFound);
+        }
+        let mapping = mapping
+            .map(|mapping| serde_json::to_value(mapping).map_err(|_| Error::Internal))
+            .transpose()?;
+        let job = if let Some(pass) = pass {
+            Some(
+                self.queue
+                    .enqueue_for(tx, scope, WORKER, json!({"run": id, "pass": pass.as_str()}))
+                    .await?
+                    .id(),
+            )
+        } else {
+            None
+        };
+        let state = match pass {
+            Some(Pass::Preview) => "previewing",
+            Some(Pass::Run) => "running",
+            None => "draft",
+        };
+        let pass = pass.map(Pass::as_str);
+        let trace = job.map(|_| tx.context().trace_id.clone());
         let tenant = scope.tenant();
         let user = scope.user();
-        let id = old.id;
-        let label = registered.label.clone();
-        let undo_supported = registered.undo.is_some();
-        let run = tx
-            .mutate(move |sql| {
-                Box::pin(async move {
-                    let row = sql.query_one(
-                        &format!(
-                            "UPDATE base_bulk_data_runs SET source_artifact=$3,mapping=$4,state=$5,pass=$6,next_row=0,job_id=$7,trace_id=$8,finished_at=NULL,version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND source_artifact IS NULL RETURNING {}",
-                            store::COLUMNS
-                        ),
-                        &[&tenant, &id, &artifact, &mapping, &state, &pass.as_str(), &job.id(), &trace],
-                    ).await?;
-                    let run = Run::from_row(&row)?;
-                    Ok((
-                        run.clone(),
-                        vec![Change {
-                            kind: "base/bulk_data.run".into(),
-                            id,
-                            old: crate::evidence(&old),
-                            new: crate::evidence(&run),
-                        }],
-                    ))
-                })
-            })
-            .await?;
+        let run = tx.mutate(move |sql| Box::pin(async move {
+            let row = sql.query_opt(&format!(
+                "UPDATE base_bulk_data_runs SET source_artifact=$3,mapping=$4,state=$5,pass=$6,job_id=$7,trace_id=$8,version=version+CASE WHEN $7::bigint IS NULL THEN 0 ELSE 1 END,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND source_artifact IS NULL AND cardinality(erased_for)=0 RETURNING {}",
+                store::COLUMNS,
+            ), &[&tenant, &id, &artifact, &mapping, &state, &pass, &job, &trace]).await?.ok_or(Error::NotFound)?;
+            let run = Run::from_row(&row)?;
+            let change = Change { kind: "base/bulk_data.run".into(), id, old: crate::evidence(&old), new: crate::evidence(&run) };
+            Ok((run, vec![change]))
+        })).await?;
         let changes = self.changes.clone();
         tx.after_commit(move || {
             let _ = changes.send(bilibi_ui::page::Change {
@@ -513,9 +557,7 @@ impl BulkData {
                 user: Some(user),
             });
         });
-        let mut answer = run.json(&label);
-        answer["undo_available"] = json!(undo_supported);
-        Ok(answer)
+        Ok(run)
     }
 
     /// Uploads a raw CSV or JSONL file (up to `bulk_data.import_max_bytes`),
@@ -527,7 +569,11 @@ impl BulkData {
         scope: &Scope,
         options: UploadOptions<'_>,
         bytes: &[u8],
+        authority: Option<&dyn PlanAuthority>,
     ) -> Result<std::result::Result<Run, String>> {
+        if scope.agent().is_some() != authority.is_some() {
+            return Err(Error::Unauthorized);
+        }
         let UploadOptions {
             record_type,
             format,
@@ -542,7 +588,7 @@ impl BulkData {
         let object = db.get_mut().await?;
         let client: &mut tokio_postgres::Client = object;
         bilibi_authz::authorize_key(&*client, scope, CREATE).await?;
-        bilibi_authz::authorize_key(&*client, scope, import.capability).await?;
+        registered.authorize_import(&*client, scope).await?;
         let company = match work_company(scope, "import") {
             Ok(company) => company,
             Err(WriteError::Invalid(fields)) => {
@@ -635,124 +681,74 @@ impl BulkData {
                 )
             }
         };
-        let name = sanitize_name(Some(file_name), format, registered.key);
-        let format_str = format.as_str();
-        let header_json = json!(header);
-        let (tenant, user, kind) = (scope.tenant(), scope.user(), registered.key);
-        let mut tx = self
-            .boundary
-            .begin(
-                client,
-                scope.mutation_context("base.bulk_data.import.upload"),
-            )
-            .await?;
-        let id = tx
-            .mutate(move |sql| {
-                Box::pin(async move {
-                    let row = sql.query_one(&format!("INSERT INTO base_bulk_data_runs(tenant_id,company_id,record_type,started_by,file_name,format,header,row_count) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING {}", store::COLUMNS), &[&tenant, &company.get(), &kind, &user, &name, &format_str, &header_json, &row_count]).await?;
-                    let run = Run::from_row(&row)?;
-                    Ok((run.id, vec![Change { kind: "base/bulk_data.run".into(), id: run.id, old: Value::Null, new: crate::evidence(&run) }]))
-                })
-            })
-            .await?;
-        tx.commit().await?;
-        self.purge(client, scope, company).await;
-        let days = self
-            .settings
-            .get_global(&*client, FILE_DAYS)
-            .await?
-            .as_i64()
-            .ok_or(Error::Internal)?;
-        let stored = self
-            .artifacts
-            .for_owner(scope, company, &FILES)
-            .put_expiring(
-                client,
-                bilibi_artifacts::Reference {
-                    subject: id.to_string(),
-                    kind: crate::files::SOURCE.into(),
+        let file_name = sanitize_name(Some(file_name), format, registered.key);
+        let staged = self
+            .stage_source(
+                db,
+                scope,
+                registered,
+                company,
+                SourceFile {
+                    format,
+                    file_name: &file_name,
+                    header: &header,
+                    row_count,
+                    bytes: &stored_bytes,
                 },
-                &stored_bytes,
-                format.media_type(),
-                days,
             )
-            .await;
-        let artifact = match stored {
-            Ok(metadata) => metadata.id,
-            Err(bilibi_artifacts::Error::Invalid) => return Ok(Err(
-                "The file is larger than private documents may be. Split it into smaller files."
-                    .into(),
-            )),
-            Err(bilibi_artifacts::Error::Database(error)) => return Err(error),
-            Err(error) => {
-                bilibi_module_registry::server_log!(
-                    Error,
-                    "error: an import file could not be stored as a private document: {}",
-                    error.code()
-                );
-                return Ok(Err(
-                    "The file could not be stored: private documents are not available on this server. Ask your administrator."
-                        .into(),
-                ));
-            }
+            .await?;
+        let (run_id, artifact) = match staged {
+            Ok(staged) => staged,
+            Err(message) => return Ok(Err(message)),
+        };
+        let pass = start_immediately.then_some(if dry_run { Pass::Preview } else { Pass::Run });
+        let audit_scope = if matches!(pass, Some(Pass::Run)) {
+            scope.clone().saving_without_review()
+        } else {
+            scope.clone()
         };
         let mut tx = self
             .boundary
             .begin(
-                client,
-                scope.mutation_context("base.bulk_data.import.upload"),
+                db.get_mut().await?,
+                audit_scope.mutation_context("base.bulk_data.import.upload"),
             )
             .await?;
-        let run = if start_immediately {
-            let pass = if dry_run { Pass::Preview } else { Pass::Run };
-            let state = if dry_run { "previewing" } else { "running" };
-            let job = self
-                .queue
-                .enqueue_for(
-                    &mut tx,
-                    scope,
-                    WORKER,
-                    json!({"run": id, "pass": pass.as_str()}),
-                )
-                .await?;
-            let trace = tx.context().trace_id.clone();
-            let mapping_json =
-                serde_json::to_value(mapping.unwrap_or_default()).map_err(|_| Error::Internal)?;
-            tx.mutate(move |sql| {
-                Box::pin(async move {
-                    let row = sql.query_one(
-                        &format!(
-                            "UPDATE base_bulk_data_runs SET source_artifact=$3,mapping=$4,state=$5,pass=$6,next_row=0,job_id=$7,trace_id=$8,version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND source_artifact IS NULL RETURNING {}",
-                            store::COLUMNS
-                        ),
-                        &[&tenant, &id, &artifact, &mapping_json, &state, &pass.as_str(), &job.id(), &trace],
-                    ).await?;
-                    let run = Run::from_row(&row)?;
-                    Ok((run.clone(), vec![Change { kind: "base/bulk_data.run".into(), id, old: Value::Null, new: crate::evidence(&run) }]))
-                })
-            })
-            .await?
+        let live_scope = if let Some(authority) = authority {
+            let verified = authority.verify(tx.sql()).await?.scope;
+            let connection = |scope: &Scope| scope.agent().map(|agent| agent.connection());
+            if verified.tenant() != scope.tenant()
+                || verified.user() != scope.user()
+                || verified.current_company() != scope.current_company()
+                || connection(&verified) != connection(scope)
+            {
+                return Err(Error::Unauthorized);
+            }
+            if matches!(pass, Some(Pass::Run))
+                && !verified
+                    .agent()
+                    .is_some_and(|agent| agent.permission().skips_review())
+            {
+                return Err(Error::Forbidden);
+            }
+            verified
         } else {
-            let mapping_json = mapping
-                .map(|m| serde_json::to_value(m).map_err(|_| Error::Internal))
-                .transpose()?;
-            tx.mutate(move |sql| {
-                Box::pin(async move {
-                    let row = sql.query_one(
-                        &format!(
-                            "UPDATE base_bulk_data_runs SET source_artifact=$3,mapping=COALESCE($4,mapping),updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND source_artifact IS NULL RETURNING {}",
-                            store::COLUMNS
-                        ),
-                        &[&tenant, &id, &artifact, &mapping_json],
-                    ).await?;
-                    let run = Run::from_row(&row)?;
-                    Ok((run.clone(), vec![Change { kind: "base/bulk_data.run".into(), id, old: Value::Null, new: json!({"source": "stored", "version": run.version}) }]))
-                })
-            })
-            .await?
+            scope.clone()
         };
+        let run = self
+            .publish_source(
+                &mut tx,
+                &live_scope,
+                registered,
+                StagedLoad {
+                    run_id,
+                    artifact,
+                    mapping,
+                },
+                pass,
+            )
+            .await?;
         tx.commit().await?;
-        self.wake(tenant, user);
         Ok(Ok(run))
     }
 }

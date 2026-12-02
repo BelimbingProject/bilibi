@@ -64,6 +64,7 @@
   const editedDrafts = new WeakSet();
   let reconnecting = false;
   let stopped = false; // the server cleared the page: no reconnect
+  let tenantReconnectTimer = null;
   let unconfirmed = 0; // in-flight intents lost to a dropped socket
   const holders = new Set(); // hooks holding work only this page carries across a drop (BilibiLive.hold)
   let retryDelay = 500;
@@ -114,10 +115,12 @@
     // layout's `/portal/live`, where the customer's cookie is sent.
     const url = new URL(document.querySelector('[data-live]').dataset.liveSocket || '/live', location.href);
     if (document.querySelector('[data-framed=true]')) url.searchParams.set('framed', 'true');
-    // The company this page was rendered under (the shell's `data-company-id`,
-    // empty for none): the socket binds to it, so a reconnect after the
-    // session switched company reloads the page instead of re-rendering the
-    // live region under a top bar that still names the old company.
+    // The tenant and company this page was rendered under (the shell's
+    // `data-tenant-id` and `data-company-id`): the socket binds to them so a
+    // reconnect after another tab switched tenant resolves the active page
+    // against the new tenant (or /dashboard), and a company switch reloads
+    // instead of re-rendering under a stale top bar.
+    url.searchParams.set('tenant', document.getElementById('app-shell')?.dataset.tenantId ?? '');
     url.searchParams.set('company', document.getElementById('app-shell')?.dataset.companyId ?? '');
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     socket = new WebSocket(url);
@@ -211,6 +214,27 @@
   for (const name of ['online', 'focus']) {
     window.addEventListener(name, () => { if (reconnecting && !socket && retryTimer) connect(); });
   }
+
+  // Another tab finished loading under a new tenant, so the replacement
+  // session cookie is now committed in this browser profile.
+  function dropSocket() {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+    if (socket) {
+      socket.onmessage = null;
+      socket.onclose = null;
+      socket.close();
+      socket = null;
+    }
+  }
+  function reconnectTenant() {
+    clearTimeout(tenantReconnectTimer);
+    tenantReconnectTimer = null;
+    if (stopped || !document.querySelector('[data-live]')) return;
+    dropSocket();
+    connect();
+  }
+  window.addEventListener('bilibi:tenant-switched', reconnectTenant);
 
   function enqueue(intent, meta = {}) {
     const entry = {intent, source: meta.source || null, form: meta.form || null,
@@ -379,6 +403,15 @@
         loading();
         return;
       }
+    }
+    if (message.type === 'tenant_switch') {
+      // This tab's session moved to another tenant. Reconnect once the
+      // switching tab's replacement cookie is in place; the new socket
+      // resolves the active page against the new tenant.
+      dropSocket();
+      clearTimeout(tenantReconnectTimer);
+      tenantReconnectTimer = setTimeout(reconnectTenant, 400);
+      return;
     }
     if (message.type === 'page') {
       // Consent replies can hand the browser back to an OAuth client.
@@ -788,9 +821,13 @@
   }
   document.addEventListener('submit', (event) => {
     const form = event.target;
-    // The native logout response owns the next navigation, including optional
-    // provider sign-out. Its session-termination wake must not race that reply.
-    if (!form.dataset.event && new URL(form.getAttribute('action') || location.href, location.href).pathname === '/logout') {
+    // The native logout and tenant-switch responses own the next navigation,
+    // including optional provider sign-out and cookie rotation. Their
+    // session-termination wake must not race that reply.
+    const actionPath = !form.dataset.event
+      ? new URL(form.getAttribute('action') || location.href, location.href).pathname
+      : null;
+    if (actionPath === '/logout' || actionPath === '/session/tenant') {
       stopped = true;
       clearTimeout(retryTimer);
       if (socket) { socket.onmessage = null; socket.close(); }

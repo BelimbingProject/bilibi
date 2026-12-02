@@ -20,9 +20,10 @@ mod web;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, Scope};
 pub use effective::{
-    effective_capabilities, effective_capabilities_in_company, effective_capabilities_of,
-    effective_grants, effective_system, has_effective_role, holder_page, holders,
-    holds_everything_of, role_page, Effective, RoleChoice,
+    companies_holding_any, effective_capabilities, effective_capabilities_in_company,
+    effective_capabilities_of, effective_grants, effective_grants_in_company, effective_system,
+    has_effective_role, holder_page, holders, holds_any_in_companies, holds_everything_of,
+    role_page, Effective, RoleChoice,
 };
 pub use reach::{reach_admits, reach_proof, Reach, TEAM_SOURCE};
 pub use setup::{BUSINESS_DATA, OPERATOR_SETUP};
@@ -746,15 +747,7 @@ pub async fn restrictions_for(
     if table.is_empty() || table.len() > 200 {
         return Err(Error::Invalid);
     }
-    // A principal or a tenant-setup operator holds no roles, so no role's
-    // restriction can be shown not to bind it: every field any role in the
-    // tenant is restricted from stays withheld.
-    if fields::holds_no_roles(scope) {
-        return Ok(client.query("SELECT DISTINCT field_id FROM field_restrictions WHERE tenant_id=$1 AND table_id=$2",&[&scope.tenant(),&table]).await?.iter().map(|row|row.get(0)).collect());
-    }
-    let mut users = vec![scope.user()];
-    users.extend(scope.impersonator().map(|operator| operator.user()));
-    Ok(client.query("SELECT DISTINCT f.field_id FROM field_restrictions f JOIN effective_principal_roles p ON p.tenant_id=f.tenant_id AND p.role_id=f.role_id WHERE f.tenant_id=$1 AND p.user_id=ANY($2) AND f.table_id=$3",&[&scope.tenant(),&users,&table]).await?.iter().map(|row|row.get(0)).collect())
+    fields::for_table(table, &fields::restricted(client, scope).await?)
 }
 inventory::submit! { bilibi_module_registry::Module {
     id:"base/authz",layer:bilibi_module_registry::Layer::Base,

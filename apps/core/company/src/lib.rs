@@ -68,9 +68,9 @@ pub use organisation::{
     SearchPage, SearchQuery, ValidCompany, RESTRICTABLE,
 };
 pub use primary::{
-    assign, is_primary, platform_operator_company, primary_company, provision_platform_operator,
-    provision_platform_operator_in, provision_tenant, provision_tenant_in, AssignmentError,
-    AssignmentStatus, ProvisionOutcome, Provisioned,
+    assign, is_primary, lock_primary_company, platform_operator_company, primary_company,
+    provision_platform_operator, provision_platform_operator_in, provision_tenant,
+    provision_tenant_in, AssignmentError, AssignmentStatus, ProvisionOutcome, Provisioned,
 };
 pub use reference_types::{
     list_legal_entity_types, DepartmentType, Direction as SortDirection, LegalEntityType, NewType,
@@ -512,9 +512,9 @@ pub(crate) async fn edit_in(
 pub struct CompanyService {
     sessions: Arc<Sessions>,
     mutations: Arc<MutationBoundary>,
-    proofs: Arc<bilibi_tenancy::PartyProofs>,
+    pub(crate) proofs: Arc<bilibi_tenancy::PartyProofs>,
     directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
-    settings: Arc<bilibi_settings::Settings>,
+    pub(crate) settings: Arc<bilibi_settings::Settings>,
     media: Arc<bilibi_media::Media>,
 }
 impl CompanyService {
@@ -902,7 +902,7 @@ async fn finish(tx: bilibi_database::MutationTransaction<'_>, saved: bool) -> Re
 inventory::submit! {
     bilibi_module_registry::Module {
         id:"core/company",layer:bilibi_module_registry::Layer::Core,
-        dependencies:&["base/database","base/security","base/ui","base/party_ids","base/session","base/menu","base/grid","base/search","base/dashboard","base/reports","base/authz","base/bulk_data","base/tenancy","base/audit","base/agent_api","base/datetime","base/locale","base/principal_directory","base/media","base/artifacts","base/picklists","base/custom_fields","base/settings","base/settings_editor","base/records","base/ports","base/personal_data","base/watchers","core/party","core/geonames","core/person"],
+        dependencies:&["base/database","base/security","base/ui","base/party_ids","base/session","base/menu","base/grid","base/search","base/dashboard","base/reports","base/authz","base/tenancy","base/audit","base/agent_api","base/datetime","base/locale","base/principal_directory","base/media","base/artifacts","base/picklists","base/custom_fields","base/settings","base/settings_editor","base/records","base/ports","base/personal_data","base/bulk_data","base/watchers","core/party","core/geonames","core/person"],
         migrations:&[MIGRATION, MIGRATION_ORGANISATION, MIGRATION_RELATIONSHIPS, MIGRATION_ROLE_OWNER, MIGRATION_SEARCH, ("core-company-008-match-keys", include_str!("../migrations/008-match-keys.sql")), MIGRATION_SESSION_COMPANY, ("core-company-010-assignment-scope",include_str!("../migrations/010-assignment-scope.sql")), ("core-company-011-custom-fields",include_str!("../migrations/011-custom-fields.sql")), ("core-company-012-personal-data",include_str!("../migrations/012-personal-data.sql")), ("core-company-013-search-trigram",include_str!("../migrations/013-search-trigram.sql")), ("core-company-014-custom-search",include_str!("../migrations/014-custom-search.sql"))],
         services: &[
             bilibi_module_registry::Service { id: SERVICE, factory: |services| {
@@ -916,6 +916,7 @@ inventory::submit! {
                 proofs.bind_company_identities(Arc::new(identity_directory::Provider))?;
                 let directory = services.get::<bilibi_principal_directory::PrincipalDirectory>("base/principal_directory.directory")?;
                 let settings: Arc<bilibi_settings::Settings> = services.get("base/settings.store")?;
+                privacy::bind(services.get(bilibi_bulk_data::SERVICE)?)?;
                 policy::bind(settings.clone())?;
                 time_zone::bind(settings.clone())?;
                 agent_operations::bind_bulk(services.get(bilibi_bulk_data::SERVICE)?)?;

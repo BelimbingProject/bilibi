@@ -19,7 +19,7 @@
     then "bilibi" in lowercase in its own face, on one line. `href` is the way
     home and `label` says where it goes, after the name ("Bilibi home"). The
     look is `.ui-wordmark` in assets/css/app.css. -#}
-{% macro wordmark(href, brand, size=bilibi_ui::WordmarkSize::Bar, id="", label="home") %}
+{% macro wordmark(href, brand, size=bilibi_ui::WordmarkSize::Sidebar, id="", label="home") %}
 <a href="{{ href }}"{% if !id.is_empty() %} id="{{ id }}"{% endif %} aria-label="{{ brand.product() }} {{ label }}"{% if brand.custom() %} data-brand="own"{% if !brand.name.is_empty() %} title="{{ brand.name }}"{% endif %}{% endif %} class="ui-wordmark {{ size.class() }}{% if brand.custom() %} ui-wordmark-own{% endif %} rounded-sm transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong">{% if brand.custom() %}{% if let Some(logo) = brand.logo %}<img src="{{ logo }}" alt="" height="{{ size.mark_pixels() }}" decoding="async" loading="eager" aria-hidden="true">{% endif %}{% if !brand.name.is_empty() %}<span aria-hidden="true">{{ brand.name }}</span>{% endif %}{% else %}<img src="{{ bilibi_ui::Assets::url("/favicon.svg") }}" alt="" width="{{ size.mark_pixels() }}" height="{{ size.mark_pixels() }}" decoding="async" loading="eager" aria-hidden="true"><span aria-hidden="true">bilibi</span>{% endif %}</a>
 {% endmacro %}
 
@@ -144,7 +144,7 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
 
 {#- Labelled clipboard action, using the same hook and feedback as copy_button. -#}
 {% macro copy_text_button(id, text, label="Copy") %}
-<span data-copy-text="{{ text }}" class="group inline-flex"><button type="button" id="{{ id }}" data-copy-button data-copy-label="{{ label }}" aria-label="{{ label }}" title="{{ label }}" class="ui-button inline-flex items-center justify-center gap-1.5 rounded-md border px-2 py-0.5 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas disabled:cursor-not-allowed disabled:opacity-50 {{ bilibi_ui::ButtonVariant::Secondary.class() }}"><span class="group-data-[copied]:hidden">{{ label }}</span><span class="hidden group-data-[copied]:inline">Copied</span></button></span>
+<span data-hook="ClipboardCopy" data-copy-text="{{ text }}" class="group inline-flex shrink-0"><button type="button" id="{{ id }}" data-copy-button data-copy-label="{{ label }}" aria-label="{{ label }}" title="{{ label }}" class="ui-button inline-flex items-center justify-center gap-1.5 rounded-md border px-2 py-0.5 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas disabled:cursor-not-allowed disabled:opacity-50 {{ bilibi_ui::ButtonVariant::Secondary.class() }}"><span class="group-data-[copied]:hidden">{{ label }}</span><span class="hidden group-data-[copied]:inline">Copied</span></button></span>
 {% endmacro %}
 
 {#- A read-only text the person copies whole, in the field look at body size

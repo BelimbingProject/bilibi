@@ -56,11 +56,20 @@ impl CsvError {
 
 /// Reads a whole file. `max_rows` bounds the data rows.
 pub fn parse(bytes: &[u8], max_rows: usize) -> Result<Csv, CsvError> {
+    parse_prefix(bytes, max_rows, false)
+}
+
+pub(crate) fn sample(bytes: &[u8], limit: usize) -> Result<Csv, CsvError> {
+    parse_prefix(bytes, limit, true)
+}
+
+fn parse_prefix(bytes: &[u8], max_rows: usize, sample: bool) -> Result<Csv, CsvError> {
     let bytes = bytes.strip_prefix(BOM).unwrap_or(bytes);
     let text = std::str::from_utf8(bytes).map_err(|_| CsvError::NotUtf8)?;
-    if text
-        .chars()
-        .any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
+    if !sample
+        && text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
     {
         return Err(CsvError::Binary);
     }
@@ -109,6 +118,9 @@ pub fn parse(bytes: &[u8], max_rows: usize) -> Result<Csv, CsvError> {
         }
         cells.resize(header.len(), String::new());
         rows.push(cells);
+        if sample && rows.len() >= max_rows {
+            break;
+        }
     }
     Ok(Csv { header, rows })
 }

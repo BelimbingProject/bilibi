@@ -1,5 +1,9 @@
 //! Discovered HTTP pages and downloads: validate/bind once, authorize before
 //! owner dispatch, on every request.
+#[path = "routes/moved.rs"]
+mod moved;
+pub use moved::{bind_moved, install_moved, MovedRoutes};
+
 use crate::{origin, token, App, HttpError};
 use axum::{
     body::Bytes,
@@ -13,8 +17,7 @@ use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_module_registry::{
     contributions::{
-        Access, Download, Method, Moved, PageSection, Route, DOWNLOADS, MOVED, PAGE_SECTIONS,
-        ROUTES,
+        Access, Download, Method, PageSection, Route, DOWNLOADS, PAGE_SECTIONS, ROUTES,
     },
     RegistryError, Services,
 };
@@ -64,10 +67,6 @@ pub struct Downloads {
     pub staff: Vec<BoundDownload>,
     pub portal: Vec<BoundPortalDownload>,
 }
-pub struct MovedRoutes {
-    pub staff: Vec<&'static Moved>,
-    pub public: Vec<&'static Moved>,
-}
 impl Pages {
     pub(crate) fn patterns(&self) -> impl Iterator<Item = (Method, &'static str)> + '_ {
         self.staff
@@ -94,7 +93,7 @@ impl Downloads {
 pub const PORTAL_SIGN_IN: &str = "/portal/sign-in";
 
 /// The host paths no discovered route, download or moved path may overlap.
-const HOST_PATHS: [&str; 23] = [
+const HOST_PATHS: [&str; 24] = [
     "/",
     "/login",
     "/login/challenge",
@@ -104,6 +103,7 @@ const HOST_PATHS: [&str; 23] = [
     "/login/sso/backchannel/{provider}",
     "/preferences",
     crate::shell::COMPANY_PATH,
+    crate::shell::TENANT_PATH,
     "/forgot-password",
     "/reset-password/{token}",
     "/accept/{token}",
@@ -294,13 +294,13 @@ fn validate_access(
     }
     Ok(())
 }
-fn invalid(message: String) -> Error {
+pub(crate) fn invalid(message: String) -> Error {
     RegistryError::Contribution(message).into()
 }
-fn parameter(segment: &str) -> bool {
+pub(crate) fn parameter(segment: &str) -> bool {
     segment.starts_with('{')
 }
-fn validate_pattern(path: &str) -> Result<()> {
+pub(crate) fn validate_pattern(path: &str) -> Result<()> {
     let mut names = std::collections::HashSet::new();
     if !path.starts_with('/')
         || path.contains(['?', '#', '%', '\\'])
@@ -465,102 +465,6 @@ pub(crate) fn method_filter(method: Method) -> MethodFilter {
     }
 }
 
-/// Retired page paths, bound after the pages, downloads and public routes:
-/// each claims no host path, collides with none of them, and lands on a GET page whose
-/// pattern is exactly its `to`, so a rename that drops the new page fails boot
-/// instead of redirecting into a 404.
-pub fn bind_moved(
-    services: &Services,
-    pages: &Pages,
-    downloads: &Downloads,
-    public: &crate::public::PublicRoutes,
-) -> Result<MovedRoutes> {
-    let mut bound: Vec<&'static Moved> = Vec::new();
-    for entry in services.catalog()?.entries::<Moved>(MOVED)? {
-        let moved = entry.get::<Moved>()?;
-        validate_host_free(entry, moved.from)?;
-        validate_pattern(moved.to)?;
-        let taken = pages
-            .patterns()
-            .chain(downloads.patterns())
-            .chain(public.patterns())
-            .chain(bound.iter().map(|other| (Method::Get, other.from)));
-        for other in taken {
-            validate_pair(other, (Method::Get, moved.from))?;
-        }
-        if !public.serves(moved.to)
-            && !pages
-                .patterns()
-                .any(|(method, path)| method == Method::Get && path == moved.to)
-        {
-            return Err(invalid(format!(
-                "{} at {}:{} moves to {}, which no page serves",
-                entry.id, entry.provenance.source, entry.provenance.line, moved.to
-            )));
-        }
-        bound.push(moved);
-    }
-    let mut routes = MovedRoutes {
-        staff: Vec::new(),
-        public: Vec::new(),
-    };
-    for moved in bound {
-        let is_public = public.serves(moved.to)
-            || pages
-                .portal
-                .iter()
-                .any(|page| page.route.method == Method::Get && page.route.path == moved.to);
-        if is_public {
-            routes.public.push(moved);
-        } else {
-            routes.staff.push(moved);
-        }
-    }
-    Ok(routes)
-}
-
-/// Each moved path answers a GET with a permanent redirect to its page,
-/// carrying the parameters' raw segments and the query string unchanged.
-/// No access check: the destination page applies its own.
-pub fn install_moved(mut router: Router<App>, moved: &[&'static Moved]) -> Router<App> {
-    for moved in moved {
-        let moved = *moved;
-        router = router.route(
-            moved.from,
-            get(move |uri: Uri| async move {
-                axum::response::Redirect::permanent(&moved_destination(moved, &uri))
-            }),
-        );
-    }
-    router
-}
-
-fn moved_destination(moved: &Moved, uri: &Uri) -> String {
-    let values: HashMap<&str, &str> = moved
-        .from
-        .split('/')
-        .zip(uri.path().split('/'))
-        .filter(|(pattern, _)| parameter(pattern))
-        .collect();
-    let mut destination = moved
-        .to
-        .split('/')
-        .map(|segment| {
-            if parameter(segment) {
-                values.get(segment).copied().unwrap_or_default()
-            } else {
-                segment
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("/");
-    if let Some(query) = uri.query() {
-        destination.push('?');
-        destination.push_str(query);
-    }
-    destination
-}
-
 /// What a request's access check concluded.
 pub enum Admission {
     /// Through, with the proven scope.
@@ -615,7 +519,7 @@ pub async fn admit_scope(
 
 async fn check_access(
     db: &Db,
-    _app: &App,
+    app: &App,
     access: Access,
     scope: &bilibi_security::Scope,
 ) -> Result<()> {
@@ -627,6 +531,15 @@ async fn check_access(
         Access::Capability(key) => bilibi_authz::authorize_key(&**client, scope, key).await?,
         Access::Operator => {
             bilibi_tenancy::prove_operator(&**client, scope).await?;
+        }
+        Access::OperatorCapability(bilibi_base::settings_editor::GLOBAL_MANAGE) => {
+            let settings = app
+                .services
+                .get::<bilibi_base::settings::Settings>("base/settings.store")?;
+            let parties = app
+                .services
+                .get::<bilibi_tenancy::PartyProofs>("base/tenancy.parties")?;
+            bilibi_base::settings_editor::admit_page(&**client, &settings, &parties, scope).await?;
         }
         Access::OperatorCapability(key) => {
             bilibi_authz::authorize_operator(&**client, scope, key).await?;
@@ -1119,7 +1032,7 @@ fn resolve_in<T: Clone>(
         .ok_or(Error::NotFound)
 }
 
-fn decode_segment(segment: &str) -> Result<String> {
+pub(crate) fn decode_segment(segment: &str) -> Result<String> {
     let mut bytes = Vec::with_capacity(segment.len());
     let mut input = segment.bytes();
     while let Some(byte) = input.next() {

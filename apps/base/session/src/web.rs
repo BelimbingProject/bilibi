@@ -6,21 +6,19 @@
 //! their name, one outside it keeps `User <id>` rather than leaking a name
 //! across the boundary. Sorting the user column sorts `user_id`, not names.
 //!
-//! Terminating confirms through the shared dialog: the request holds the
-//! listed session whose consequence the dialog states, and `terminate` acts on
-//! that held session, never on a client-supplied id. Rows are keyed by a
-//! digest of the session id, so the bearer token never reaches the operator's
-//! DOM. The caller's own session is refused before any dialog opens; its
-//! control is never rendered, so only a forged event gets there. Every command
-//! re-asks Authz (`authorize_operator`, logged) before it acts; a refusal is a
-//! flash, never a page-clearing error.
+//! The shared dialog holds the listed session it describes. On confirmation,
+//! the page passes that session's key to `SessionWriter`, which re-authorizes
+//! the write and resolves the target. The key is a digest of the stored ID,
+//! so the bearer token stays out of the operator's DOM. The page refuses the
+//! caller's own session before opening a dialog.
 use crate::{
-    client_name, contributions::PATH, ListQuery, OwnSummary, Sessions, SortBy, Summary,
-    Termination, LIST, MANAGE, PAGE_SIZES,
+    client_name, contributions::PATH, ListQuery, OwnSummary, SessionWriteError, SessionWriter,
+    Sessions, SortBy, Summary, LIST, MANAGE, OWN_SIGN_OUT, OWN_SIGN_OUT_OTHERS, PAGE_SIZES,
+    TERMINATE,
 };
 use askama::Template;
 use bilibi_authz::{authorize_operator, effective_capabilities};
-use bilibi_database::{Db, Error, MutationBoundary, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
 use bilibi_locale::Locales;
 use bilibi_principal_directory::{PrincipalDirectory, PrincipalKind, PrincipalRef, Query};
@@ -37,7 +35,7 @@ use bilibi_ui::{
     SettingsTab, SortDir, StatItem, StatStrip, StatusKind, TableEmpty, ToolbarControl, NO_FLASH,
 };
 use jiff::Timestamp;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, HashMap},
@@ -156,26 +154,26 @@ fn own_builtins() -> Vec<BuiltinColumn> {
 
 struct Core {
     sessions: Arc<Sessions>,
-    mutations: Arc<MutationBoundary>,
     directory: Arc<PrincipalDirectory>,
     display: Arc<DisplayPolicy>,
     locales: Arc<Locales>,
+    writer: Arc<dyn SessionWriter>,
 }
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
     pub fn new(
         sessions: Arc<Sessions>,
-        mutations: Arc<MutationBoundary>,
         directory: Arc<PrincipalDirectory>,
         display: Arc<DisplayPolicy>,
         locales: Arc<Locales>,
+        writer: Arc<dyn SessionWriter>,
     ) -> Self {
         Self(Arc::new(Core {
             sessions,
-            mutations,
             directory,
             display,
             locales,
+            writer,
         }))
     }
 }
@@ -294,7 +292,13 @@ impl Index {
             Err(error) => Err(error),
         }
     }
-    async fn event(&mut self, db: &mut Db, scope: &Scope, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
             "filters" => self.state.apply_filters(
@@ -357,30 +361,31 @@ impl Index {
                 let Some(session) = self.pending.take() else {
                     return Ok(());
                 };
-                let client = db.get_mut().await?;
-                let mut tx = self
+                match self
                     .core
-                    .mutations
-                    .begin(&mut *client, scope.mutation_context("session.terminate"))
-                    .await?;
-                let current = self.core.sessions.identify(tx.sql(), scope).await?;
-                let outcome = self
-                    .core
-                    .sessions
-                    .terminate(&mut tx, &session.id, &current)
-                    .await;
-                match outcome {
-                    Ok(Termination::Terminated) => {
-                        tx.commit().await?;
-                        self.flash(StatusKind::Success, "Session terminated.");
+                    .writer
+                    .submit(
+                        db,
+                        scope,
+                        credential,
+                        "terminate",
+                        TERMINATE,
+                        json!({ "session_key": session.key() }),
+                    )
+                    .await
+                {
+                    Ok(_) => self.flash(StatusKind::Success, "Session terminated."),
+                    Err(SessionWriteError::NotFound) => {
+                        self.flash(StatusKind::Info, "That session had already ended.")
                     }
-                    Ok(Termination::NotFound) => {
-                        tx.commit().await?;
-                        self.flash(StatusKind::Info, "That session had already ended.");
+                    Err(SessionWriteError::CurrentSession) => {
+                        self.flash(StatusKind::Error, CURRENT)
                     }
-                    Ok(Termination::CurrentSession) => self.flash(StatusKind::Error, CURRENT),
-                    Err(Error::Unauthorized) => return Err(Error::Unauthorized),
-                    Err(_) => self.flash(
+                    Err(SessionWriteError::Forbidden) => self.flash(StatusKind::Error, DENIED),
+                    Err(SessionWriteError::Database(Error::Unauthorized)) => {
+                        return Err(Error::Unauthorized)
+                    }
+                    Err(SessionWriteError::Database(_)) => self.flash(
                         StatusKind::Error,
                         "The session store is unavailable; nothing was terminated.",
                     ),
@@ -587,7 +592,10 @@ impl LiveState<Scope, Error> for Index {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => self.state = parse(values)?,
-                LiveInput::Event(value) => self.event(db, request.scope, value).await?,
+                LiveInput::Event(value) => {
+                    self.event(db, request.scope, request.credential, value)
+                        .await?
+                }
             }
             let html = self.render(db, request.scope).await?;
             Ok(LiveBody {
@@ -645,7 +653,13 @@ impl Own {
         self.flash = Some((kind, message.into()));
     }
 
-    async fn event(&mut self, db: &mut Db, scope: &Scope, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
             "filters" => self.state.apply_filters(
@@ -697,61 +711,68 @@ impl Own {
             }
             "cancel_sign_out" => self.pending = None,
             "sign_out" => {
-                let Some(pending) = self.pending.take() else {
+                let Some(OwnPending::One(session)) = self.pending.take() else {
                     return Ok(());
                 };
-                let client = db.get_mut().await?;
-                let action = match pending {
-                    OwnPending::One(_) => "session.sign_out",
-                    OwnPending::Others(_) => "session.sign_out_others",
-                };
-                let mut tx = self
+                match self
                     .core
-                    .mutations
-                    .begin(&mut *client, scope.mutation_context(action))
-                    .await?;
-                let current = self.core.sessions.identify(tx.sql(), scope).await?;
-                match pending {
-                    OwnPending::One(session) => {
-                        match self
-                            .core
-                            .sessions
-                            .terminate_own(&mut tx, scope, &session.id, &current)
-                            .await?
-                        {
-                            Termination::Terminated => {
-                                tx.commit().await?;
-                                self.flash(StatusKind::Success, "Session signed out.");
-                            }
-                            Termination::NotFound => {
-                                tx.commit().await?;
-                                self.flash(StatusKind::Info, "That session had already ended.");
-                            }
-                            Termination::CurrentSession => {
-                                tx.rollback().await?;
-                                self.flash(
-                                    StatusKind::Error,
-                                    "This device stays signed in from this page.",
-                                );
-                            }
-                        }
+                    .writer
+                    .submit(
+                        db,
+                        scope,
+                        credential,
+                        "sign_out",
+                        OWN_SIGN_OUT,
+                        json!({ "session_key": session.key() }),
+                    )
+                    .await
+                {
+                    Ok(_) => self.flash(StatusKind::Success, "Session signed out."),
+                    Err(SessionWriteError::NotFound) => {
+                        self.flash(StatusKind::Info, "That session had already ended.")
                     }
-                    OwnPending::Others(_) => {
-                        let ended = self
-                            .core
-                            .sessions
-                            .terminate_others(&mut tx, scope, &current)
-                            .await?;
-                        tx.commit().await?;
+                    Err(SessionWriteError::CurrentSession) => self.flash(
+                        StatusKind::Error,
+                        "This device stays signed in from this page.",
+                    ),
+                    Err(SessionWriteError::Forbidden) => return Err(Error::Forbidden),
+                    Err(SessionWriteError::Database(error)) => return Err(error),
+                }
+            }
+            "sign_out_others" => {
+                let Some(OwnPending::Others(_)) = self.pending.take() else {
+                    return Ok(());
+                };
+                match self
+                    .core
+                    .writer
+                    .submit(
+                        db,
+                        scope,
+                        credential,
+                        "sign_out_others",
+                        OWN_SIGN_OUT_OTHERS,
+                        json!({}),
+                    )
+                    .await
+                {
+                    Ok(value) => {
+                        let count = value
+                            .get("signed_out_count")
+                            .and_then(Value::as_u64)
+                            .ok_or(Error::Internal)?;
                         self.flash(
                             StatusKind::Success,
-                            if ended.len() == 1 {
+                            if count == 1 {
                                 "1 other session signed out.".to_owned()
                             } else {
-                                format!("{} other sessions signed out.", ended.len())
+                                format!("{count} other sessions signed out.")
                             },
                         );
                     }
+                    Err(SessionWriteError::Forbidden) => return Err(Error::Forbidden),
+                    Err(SessionWriteError::Database(error)) => return Err(error),
+                    Err(_) => return Err(Error::Internal),
                 }
             }
             _ => return Err(Error::Invalid),
@@ -970,7 +991,7 @@ impl Own {
                     detail: "This device stays signed in. Every other device will need to sign in again.",
                     confirm: "Sign out everywhere else",
                     working: "Signing out…",
-                    confirm_event: "sign_out",
+                    confirm_event: "sign_out_others",
                     cancel_event: "cancel_sign_out",
                 })?
             }
@@ -1012,7 +1033,10 @@ impl LiveState<Scope, Error> for Own {
                     self.state =
                         ListState::parse(values, OWN_SPEC.clone()).map_err(|_| Error::Internal)?
                 }
-                LiveInput::Event(value) => self.event(db, request.scope, value).await?,
+                LiveInput::Event(value) => {
+                    self.event(db, request.scope, request.credential, value)
+                        .await?
+                }
             }
             let html = self.render(db, request.scope).await?;
             Ok(LiveBody {

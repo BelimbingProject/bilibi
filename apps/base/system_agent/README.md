@@ -1,10 +1,10 @@
 # System agent operations
 
-**Use it for:** operation contracts for installation locale, server instance identity, and installation policy, plus hosting `/system/*` page routes over `base/agent_api`.
+**Use it for:** operation contracts for installation locale, server instance identity, installation policy, and server diagnostics, plus hosting `/system/*` page routes and the `shell.diagnostics` embed over `base/agent_api`.
 
-**Not for:** instance storage, database tables, menu inspector, or system info probes (use `base/system`).
+**Not for:** instance storage, database tables, menu inspector, system info probes (`base/system`), or diagnostics recording and storage (`base/perf`).
 
-[`base/system`](../system/README.md) sits below `base/agent_api` (`base/agent_api` depends on `base/system` for `Instance` identity), so these contracts and `/system/*` page routes live one module above both, mirroring `base/schedule_agent`. Both the `/system/*` browser forms and AI Connect (`/mcp`, `/api/v1`) invoke the same `Locales` and `Instances` owner methods inside a single `PageContracts` / `Plans` mutation transaction.
+[`base/system`](../system/README.md) and [`base/perf`](../perf/README.md) sit below `base/agent_api` (`base/agent_api` depends on `base/system` for `Instance` identity, and `base/system` depends on `base/perf`), so these contracts and `/system/*` page routes live one module above them, mirroring `base/schedule_agent`. Both the `/system/*` browser forms and AI Connect (`/mcp`, `/api/v1`) invoke the same `Locales`, `Instances`, and `Recorder` owner methods inside a single `PageContracts` / `Plans` mutation transaction.
 
 | Operation | Capability | Owner call | Step-up |
 |---|---|---|---|
@@ -14,6 +14,8 @@
 | `base.system_agent.instance.save` | `admin.system.instance.manage` (+ Core Administrator) | `Instances::save_in` | Fresh `base.system.instance.role.change` confirmation when changing `role` |
 | `base.system_agent.installation_mode.read` (read) | Installation owner | `Instances::installation_mode_in` | None |
 | `base.system_agent.installation_mode.set` | Installation owner | `Instances::change_installation_mode_in` | Fresh `base.system.installation.mode.change` confirmation when changing `mode` |
+| `base.system_agent.diagnostics.list` (read) | `admin.system.perf.view` | `Recorder::list_diagnostics` | None |
+| `base.system_agent.diagnostics.clear` | `admin.system.perf.manage` | `Recorder::clear_diagnostics_in` | None |
 
 ## Running proof
 

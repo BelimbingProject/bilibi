@@ -1,5 +1,4 @@
-//! `/imports`: the person's import runs, newest first, then their newest
-//! exports and bulk updates, each linked to its own page.
+//! The person's import, export and bulk update histories.
 use super::{banner, dismiss, render, status, view, when, Confirmation, Pages, NEW};
 use crate::{ExportRun, Pass, Run, RunState, UpdateRun, CREATE};
 use bilibi_agent_api::{page::Call, Error as ContractError};
@@ -11,8 +10,8 @@ use bilibi_ui::{
     list_state::{ListState, PageCounts},
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Subscription},
     params, BuiltinColumn, Card, ColumnType, ColumnsOutcome, CreateButton, FlexRow, FlexTable,
-    Header, Html, IconButton, IconKind, ListColumns, ListSpec, Pagination, RecordLink,
-    SectionHeading, StatusKind, TableEmpty,
+    Header, Html, IconButton, IconKind, ListColumns, ListSpec, Pagination, RecordLink, StatusKind,
+    TableEmpty,
 };
 use serde_json::{json, Value};
 use std::{
@@ -20,11 +19,57 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-/// The line under the page title, shared with `Page::description` so page search matches it.
-pub(super) const DESCRIPTION: &str = "Recent imports, exports, and bulk updates.";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
-/// The newest exports and bulk updates shown.
-const RECENT: i64 = 25;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum History {
+    Imports,
+    Exports,
+    Updates,
+}
+
+impl History {
+    pub(super) fn operation(operation: &str) -> Option<Self> {
+        match operation {
+            "index" => Some(Self::Imports),
+            "exports" => Some(Self::Exports),
+            "updates" => Some(Self::Updates),
+            _ => None,
+        }
+    }
+
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Self::Imports => "Imports",
+            Self::Exports => "Exports",
+            Self::Updates => "Bulk updates",
+        }
+    }
+
+    pub(super) fn description(self) -> &'static str {
+        match self {
+            Self::Imports => "Upload a file or check the results of a previous import.",
+            Self::Exports => "Download CSV files you exported from record lists.",
+            Self::Updates => "See which records changed when you updated them together.",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Imports => "imports",
+            Self::Exports => "exports",
+            Self::Updates => "bulk-updates",
+        }
+    }
+
+    fn columns(self, reports_actions: bool) -> Vec<BuiltinColumn> {
+        match self {
+            Self::Imports => builtins(reports_actions),
+            Self::Exports => export_builtins(),
+            Self::Updates => update_builtins(),
+        }
+    }
+}
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -107,8 +152,7 @@ pub(super) struct Index {
     pages: Pages,
     state: ListState,
     columns: ListColumns,
-    export_columns: ListColumns,
-    update_columns: ListColumns,
+    history: History,
     framed: bool,
     rows_changed: bool,
     runs: Vec<Run>,
@@ -117,17 +161,19 @@ pub(super) struct Index {
 }
 
 impl Index {
-    pub(super) fn new(pages: Pages, query: &HashMap<String, String>, framed: bool) -> Result<Self> {
+    pub(super) fn new(
+        pages: Pages,
+        history: History,
+        query: &HashMap<String, String>,
+        framed: bool,
+    ) -> Result<Self> {
         let actions = pages.bulk.any_reports_actions();
         Ok(Self {
             pages,
             state: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
-            columns: ListColumns::mount("imports", builtins(actions))
+            columns: ListColumns::mount(history.id(), history.columns(actions))
                 .map_err(|_| Error::Internal)?,
-            export_columns: ListColumns::mount("exports", export_builtins())
-                .map_err(|_| Error::Internal)?,
-            update_columns: ListColumns::mount("bulk-updates", update_builtins())
-                .map_err(|_| Error::Internal)?,
+            history,
             framed,
             rows_changed: true,
             runs: Vec::new(),
@@ -272,6 +318,9 @@ impl Index {
         let pages = self.pages.clone();
         let object = db.get_mut().await?;
         let client: &tokio_postgres::Client = object;
+        if self.history != History::Imports {
+            return self.render_history(object, scope).await;
+        }
         let display = pages.display(client, scope).await?;
         let may_create = effective_capabilities(client, scope)
             .await?
@@ -281,20 +330,14 @@ impl Index {
             .bulk
             .runs(client, scope, self.state.offset() as i64, size)
             .await?;
-        let updates = pages.bulk.updates(client, scope, RECENT).await?;
-        let exports = pages.bulk.exports(object, scope, RECENT).await?;
         db.release();
         self.runs = runs.clone();
         if self.rows_changed {
             self.columns.load(&runs, |run: &Run| run.id.to_string());
-            self.export_columns
-                .load(&exports, |run: &ExportRun| run.id.to_string());
-            self.update_columns
-                .load(&updates, |run: &UpdateRun| run.id.to_string());
         }
         let header = render(Header {
             title: Html::text("Imports"),
-            subtitle: DESCRIPTION,
+            subtitle: self.history.description(),
             actions: if may_create {
                 render(CreateButton {
                     noun: "Import",
@@ -378,8 +421,6 @@ impl Index {
             ..Card::default()
         })?;
         let mut parts = vec![header, card];
-        parts.push(self.exports(&exports, &display)?);
-        parts.push(self.updates(&updates, &display)?);
         if let Some((confirm, id)) = self.confirm {
             if let Some(run) = runs.iter().find(|run| run.id == id) {
                 let banner = banner(db, &pages, "imports-confirm-instance").await?;
@@ -423,11 +464,85 @@ impl Index {
         view("imports-index", &self.flash, parts)
     }
 
+    async fn render_history(
+        &mut self,
+        client: &mut tokio_postgres::Client,
+        scope: &Scope,
+    ) -> Result<String> {
+        let display = self.pages.display(client, scope).await?;
+        let offset = self.state.offset() as i64;
+        let limit = self.state.page_size as i64;
+        let (rows, total, empty) = match self.history {
+            History::Exports => {
+                let (runs, total) = self
+                    .pages
+                    .bulk
+                    .export_history(client, scope, offset, limit)
+                    .await?;
+                if self.rows_changed {
+                    self.columns
+                        .load(&runs, |run: &ExportRun| run.id.to_string());
+                }
+                (
+                    self.exports(&runs, &display)?,
+                    total,
+                    "No exports yet. Use Export CSV on a record list.",
+                )
+            }
+            History::Updates => {
+                let (runs, total) = self
+                    .pages
+                    .bulk
+                    .update_history(client, scope, offset, limit)
+                    .await?;
+                if self.rows_changed {
+                    self.columns
+                        .load(&runs, |run: &UpdateRun| run.id.to_string());
+                }
+                (
+                    self.updates(&runs, &display)?,
+                    total,
+                    "No bulk updates yet. Select records on a list and choose a bulk action.",
+                )
+            }
+            History::Imports => return Err(Error::Internal),
+        };
+        let id = self.history.id();
+        let mut table = FlexTable::new(id, self.columns.flex_columns(), rows);
+        table.zoom = self.columns.zoom;
+        table.suggestions = self.columns.flex_suggestions();
+        table.add_query = &self.columns.add_query;
+        table.caption = self.history.title();
+        table.framed = false;
+        if total == 0 {
+            table.empty = Some(TableEmpty::Content(Html::text(empty)));
+        }
+        let counts = PageCounts::new(self.state.page, self.state.page_size, total as u64);
+        let mut body = render(table)?;
+        body.push(&render(Pagination::new(
+            &format!("{id}-pagination"),
+            counts,
+            &PAGE_SIZES,
+        ))?);
+        let header = render(Header {
+            title: Html::text(self.history.title()),
+            subtitle: self.history.description(),
+            ..Header::default()
+        })?;
+        let card = render(Card {
+            id: &format!("{id}-card"),
+            inner_class: "p-0",
+            body,
+            ..Card::default()
+        })?;
+        view(&format!("{id}-index"), &self.flash, vec![header, card])
+    }
+
     fn exports(
         &self,
         exports: &[ExportRun],
         display: &bilibi_datetime::DisplayContext,
-    ) -> Result<Html> {
+    ) -> Result<Vec<FlexRow>> {
         let mut rows = Vec::with_capacity(exports.len());
         for run in exports {
             let key = run.id.to_string();
@@ -458,38 +573,14 @@ impl Index {
             row.dom_id = Some(format!("exports-{key}"));
             rows.push(row);
         }
-        let mut table = FlexTable::new("exports", self.export_columns.flex_columns(), rows);
-        table.event = "exports-grid";
-        table.zoom = self.export_columns.zoom;
-        table.suggestions = self.export_columns.flex_suggestions();
-        table.add_query = &self.export_columns.add_query;
-        table.caption = "Exports";
-        table.framed = false;
-        if exports.is_empty() {
-            table.empty = Some(TableEmpty::Content(Html::text(
-                "No exports yet. Export a list from its page.",
-            )));
-        }
-        let mut html = render(SectionHeading {
-            title: "Exports",
-            id: "exports-heading",
-            description: "Recent CSV exports.",
-            ..SectionHeading::default()
-        })?;
-        html.push(&render(Card {
-            id: "exports-card",
-            inner_class: "p-0",
-            body: render(table)?,
-            ..Card::default()
-        })?);
-        Ok(html)
+        Ok(rows)
     }
 
     fn updates(
         &self,
         updates: &[UpdateRun],
         display: &bilibi_datetime::DisplayContext,
-    ) -> Result<Html> {
+    ) -> Result<Vec<FlexRow>> {
         let mut rows = Vec::with_capacity(updates.len());
         for run in updates {
             let key = run.id.to_string();
@@ -526,31 +617,7 @@ impl Index {
             row.dom_id = Some(format!("bulk-updates-{key}"));
             rows.push(row);
         }
-        let mut table = FlexTable::new("bulk-updates", self.update_columns.flex_columns(), rows);
-        table.event = "updates-grid";
-        table.zoom = self.update_columns.zoom;
-        table.suggestions = self.update_columns.flex_suggestions();
-        table.add_query = &self.update_columns.add_query;
-        table.caption = "Bulk updates";
-        table.framed = false;
-        if updates.is_empty() {
-            table.empty = Some(TableEmpty::Content(Html::text(
-                "No bulk updates yet. Tick records on a list to change them together.",
-            )));
-        }
-        let mut html = render(SectionHeading {
-            title: "Bulk updates",
-            id: "bulk-updates-heading",
-            description: "Recent bulk updates.",
-            ..SectionHeading::default()
-        })?;
-        html.push(&render(Card {
-            id: "bulk-updates-card",
-            inner_class: "p-0",
-            body: render(table)?,
-            ..Card::default()
-        })?);
-        Ok(html)
+        Ok(rows)
     }
 }
 
@@ -577,28 +644,6 @@ impl LiveState<Scope, Error> for Index {
                                 self.rows_changed = false
                             }
                         },
-                        "exports-grid" => {
-                            match self.export_columns.handle(
-                                &params::string_values_checked(value, params::FIELD_LIMIT)
-                                    .map_err(Error::refused)?,
-                            ) {
-                                ColumnsOutcome::Sort(_) => return Err(Error::Invalid),
-                                ColumnsOutcome::Update | ColumnsOutcome::Noop => {
-                                    self.rows_changed = false
-                                }
-                            }
-                        }
-                        "updates-grid" => {
-                            match self.update_columns.handle(
-                                &params::string_values_checked(value, params::FIELD_LIMIT)
-                                    .map_err(Error::refused)?,
-                            ) {
-                                ColumnsOutcome::Sort(_) => return Err(Error::Invalid),
-                                ColumnsOutcome::Update | ColumnsOutcome::Noop => {
-                                    self.rows_changed = false
-                                }
-                            }
-                        }
                         "clear-flash" => dismiss(&mut self.flash, get("key")),
                         "dismiss_confirm" => {
                             self.confirm = None;

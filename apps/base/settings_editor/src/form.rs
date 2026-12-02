@@ -9,8 +9,8 @@
 //! the screen shows it. An encrypted value never reaches the browser: a stored
 //! secret renders the keep-current mask, and a submission still equal to that
 //! mask means "unchanged".
-use bilibi_authz::effective_capabilities;
-use bilibi_database::Result;
+use bilibi_authz::effective_grants_in_company;
+use bilibi_database::{Error, Result};
 use bilibi_settings::{Definition, Editor, ScopeKind, Settings, Target, ValueType};
 use bilibi_tenancy::Scope;
 use bilibi_ui::SECRET_MASK;
@@ -26,6 +26,7 @@ pub struct Field {
     pub module: &'static str,
     pub definition: &'static Definition,
     pub editor: &'static Editor,
+    pub manage_capability: Option<&'static str>,
     pub value: Value,
     pub overridden: bool,
     pub stored_secret: bool,
@@ -63,6 +64,16 @@ impl Plan {
     }
 }
 
+/// Who is building the field plan.
+pub enum Mode {
+    /// Platform operator with `base.settings.global.manage`.
+    Operator,
+    /// Company administrator without `base.settings.global.manage`: only
+    /// company-scoped settings whose `manage_capability` (and any
+    /// `editor.capability`) are in this proved set for the target company.
+    Delegated(BTreeSet<&'static str>),
+}
+
 /// One fresh read: capabilities without decision-log rows (a hidden field is
 /// not an access attempt) and every value in one masked storage snapshot.
 pub async fn plan(
@@ -70,6 +81,7 @@ pub async fn plan(
     settings: &Settings,
     scope: &Scope,
     target: Target,
+    mode: Mode,
 ) -> Result<Plan> {
     // The company target shows company-scoped definitions only, the tenant target tenant-scoped ones, and the
     // global page global ones.
@@ -78,39 +90,86 @@ pub async fn plan(
         Target::Tenant => ScopeKind::Tenant,
         _ => ScopeKind::Global,
     };
-    let capabilities = effective_capabilities(client, scope).await?;
+    let company = match target {
+        Target::Company(id) => Some(id.get()),
+        _ => scope.current_company().map(|id| id.get()),
+    };
+    let capabilities = effective_grants_in_company(client, scope, company)
+        .await?
+        .allowed;
     let mut visible = Vec::new();
     let mut withheld = BTreeSet::new();
-    for owned in settings.definitions().all() {
-        let Some(definition) = owned.setting.definition() else {
-            continue;
-        };
-        let Some(editor) = definition.editor.as_ref() else {
-            continue;
-        };
-        if owned.pattern.contains('*') || !definition.scopes.contains(&wanted) {
-            continue;
-        }
-        match editor.capability {
-            Some(capability) if !capabilities.contains(capability) => {
-                withheld.insert(capability);
+    match &mode {
+        Mode::Operator => {
+            for owned in settings.definitions().all() {
+                let Some(definition) = owned.setting.definition() else {
+                    continue;
+                };
+                let Some(editor) = definition.editor.as_ref() else {
+                    continue;
+                };
+                if owned.pattern.contains('*') || !definition.scopes.contains(&wanted) {
+                    continue;
+                }
+                match editor.capability {
+                    Some(capability) if !capabilities.contains(capability) => {
+                        withheld.insert(capability);
+                    }
+                    _ => visible.push((
+                        owned.pattern,
+                        owned.owner,
+                        definition,
+                        editor,
+                        owned.setting.manage_capability(),
+                    )),
+                }
             }
-            _ => visible.push((owned.pattern, owned.owner, definition, editor)),
+        }
+        Mode::Delegated(proved) => {
+            if !matches!(target, Target::Company(_)) || proved.is_empty() {
+                return Err(Error::Forbidden);
+            }
+            for owned in settings.definitions().company_delegated() {
+                let Some(manage) = owned.setting.manage_capability() else {
+                    continue;
+                };
+                if !proved.contains(manage) {
+                    continue;
+                }
+                let Some(definition) = owned.setting.definition() else {
+                    continue;
+                };
+                let Some(editor) = definition.editor.as_ref() else {
+                    continue;
+                };
+                if !definition.scopes.contains(&ScopeKind::Company) {
+                    continue;
+                }
+                match editor.capability {
+                    Some(capability) if !proved.contains(capability) => {
+                        withheld.insert(capability);
+                    }
+                    _ => {
+                        visible.push((owned.pattern, owned.owner, definition, editor, Some(manage)))
+                    }
+                }
+            }
         }
     }
-    let keys: Vec<&str> = visible.iter().map(|(key, _, _, _)| *key).collect();
+    let keys: Vec<&str> = visible.iter().map(|(key, _, _, _, _)| *key).collect();
     let mut resolved = settings
         .resolve_masked(client, scope, target, &keys)
         .await?;
     let fields = visible
         .into_iter()
-        .filter_map(|(key, module, definition, editor)| {
+        .filter_map(|(key, module, definition, editor, manage_capability)| {
             let resolved = resolved.remove(key)?;
             Some(Field {
                 key,
                 module,
                 definition,
                 editor,
+                manage_capability,
                 stored_secret: definition.encrypted
                     && (resolved.source.is_some() || present(&resolved.value)),
                 value: if definition.encrypted {

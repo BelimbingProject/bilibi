@@ -12,11 +12,13 @@ mod deletion;
 mod discard;
 mod email;
 mod events;
+mod expiry;
 mod files;
 mod library;
 mod model;
 mod privacy;
 mod reminders;
+mod retention;
 mod scan;
 mod store;
 mod web;
@@ -38,14 +40,15 @@ use store::On;
 
 pub use bilibi_records::Reference;
 pub use contributions::{
-    ALLOWED_TYPES, DOWNLOAD, LIST_CATEGORY, LIST_STATUS, LIST_SUB_CATEGORY, LIST_TYPE, MANAGE,
-    MAX_UPLOAD_BYTES, MERGE, RETENTION_DAYS, VIEW,
+    ACTIVE, ALLOWED_TYPES, DOWNLOAD, EXPIRED, LIST_CATEGORY, LIST_STATUS, LIST_SUB_CATEGORY,
+    LIST_TYPE, MANAGE, MAX_UPLOAD_BYTES, MERGE, RETENTION_DAYS, RETENTION_FROM_EXPIRY, VIEW,
 };
 pub use customer::{
     CustomerShare, CustomerShareInput, PortalFilter, Recipient, SharedDocument, SharedPage,
     CUSTOMER_SHARE_RECORD, PORTAL_INDEX, PORTAL_VIEW,
 };
 pub use email::{ACTOR_PER_HOUR, EMAIL_RECORD, RECIPIENT_PER_DAY, TENANT_PER_HOUR};
+pub use expiry::SCHEDULE as EXPIRY_SCHEDULE;
 pub use model::{
     Custom, Draft, FieldError, Patch, RevisionInput, ScanStatus, Source, Upload, FILE_TYPES,
     FIRST_CHANGE_LOG,
@@ -99,6 +102,7 @@ pub struct Document {
     pub custom: Custom,
     pub sync_id: Option<String>,
     pub related_document_id: Option<i64>,
+    pub related_revision_id: Option<i64>,
     pub relation: Option<String>,
     /// The latest revision's number.
     pub revision: i32,
@@ -478,6 +482,7 @@ impl Documents {
     }
     fn store(&self) -> store::Store<'_> {
         store::Store {
+            authentication: &self.authentication,
             records: &self.records,
             picklists: &self.picklists,
             display: &self.display,
@@ -661,31 +666,46 @@ impl Documents {
         scope: &Scope,
         artifact_ids: &[String],
     ) -> Result<Vec<(String, WriteError)>> {
-        let client = db.get_mut().await?;
-        let scope = self.fresh(&**client, scope).await?;
-        Ok(files::discard(
-            client,
-            &scope,
-            &self.boundary,
-            &self.artifacts,
-            artifact_ids,
-        )
-        .await)
+        let scope = self.fresh(&**db.get().await?, scope).await?;
+        Ok(files::discard(db, &scope, &self.boundary, &self.artifacts, artifact_ids).await)
     }
 
     /// One document the reader may see through an explicit user
     /// grant. Links never grant access.
     pub async fn get(&self, db: &Db, scope: &Scope, id: i64) -> Result<Document> {
         let client = db.get().await?;
-        let scope = self.fresh(&**client, scope).await?;
-        self.store().get(&**client, &scope, id).await
+        self.get_on(&**client, scope, id).await
+    }
+    /// [`Documents::get`] on the caller's connection or transaction, for a
+    /// caller that already holds one (ADR 38): the same live-scope check,
+    /// explicit-grant access rule and answer, taking no pooled connection.
+    pub async fn get_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        id: i64,
+    ) -> Result<Document> {
+        let scope = self.fresh(client, scope).await?;
+        self.store().get(client, &scope, id).await
     }
     /// The document's revisions, newest number first.
     pub async fn revisions(&self, db: &Db, scope: &Scope, id: i64) -> Result<Vec<Revision>> {
         let client = db.get().await?;
-        let scope = self.fresh(&**client, scope).await?;
-        self.store().get(&**client, &scope, id).await?;
-        store::revisions(&**client, &scope, id).await
+        self.revisions_on(&**client, scope, id).await
+    }
+    /// [`Documents::revisions`] on the caller's connection or transaction,
+    /// for a caller that already holds one (ADR 38): the same live-scope
+    /// check, explicit-grant access rule and newest-first revision list,
+    /// taking no pooled connection.
+    pub async fn revisions_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        id: i64,
+    ) -> Result<Vec<Revision>> {
+        let scope = self.fresh(client, scope).await?;
+        self.store().get(client, &scope, id).await?;
+        store::revisions(client, &scope, id).await
     }
     /// Base retention and legal hold for each private revision this manager
     /// may change. A viewer without the document's manage grant learns none.
@@ -863,17 +883,27 @@ impl Documents {
         id: i64,
         revision: i32,
     ) -> WriteResult<File> {
-        let client = db.get_mut().await.map_err(Error::from)?;
-        let scope = self.fresh(&**client, scope).await?;
-        let read = match self.store().get(&**client, &scope, id).await {
-            Ok(document) => files::read(client, &scope, &self.artifacts, &document, revision).await,
+        let (scope, document) = {
+            let client = db.get().await.map_err(Error::from)?;
+            let scope = self.fresh(&**client, scope).await?;
+            let document = self.store().get(&**client, &scope, id).await;
+            (scope, document)
+        };
+        let read = match document {
+            Ok(document) => files::read(db, &scope, &self.artifacts, &document, revision).await,
             Err(error) => Err(error.into()),
         };
         if matches!(
             read,
             Err(WriteError::Forbidden | WriteError::Access(Error::Forbidden))
         ) {
-            files::record_refused(client, &scope, id, revision).await?;
+            files::record_refused(
+                &**db.get().await.map_err(Error::from)?,
+                &scope,
+                id,
+                revision,
+            )
+            .await?;
         }
         read
     }
@@ -903,9 +933,11 @@ impl Documents {
         version: i64,
         patch: &Patch,
     ) -> WriteResult<(Document, Document)> {
-        self.store()
+        let (before, after, _) = self
+            .store()
             .prepare_update(On::Preview(client), scope, id, version, patch)
-            .await
+            .await?;
+        Ok((before, after))
     }
     /// What `add_revision` would add, with no write.
     pub async fn preview_revision(
@@ -1036,17 +1068,13 @@ impl Documents {
     /// removes the file if it is not attached within a day. Needs `core.document.manage`
     /// and the download grant on the source. A link has no file to copy.
     pub async fn copy_file(&self, db: &mut Db, scope: &Scope, id: i64) -> WriteResult<StoredFile> {
-        let client = db.get_mut().await.map_err(Error::from)?;
-        let scope = self.fresh(&**client, scope).await?;
-        let document = self.store().copyable(&**client, &scope, id).await?;
-        let file = files::read(
-            &mut *client,
-            &scope,
-            &self.artifacts,
-            &document,
-            document.revision,
-        )
-        .await?;
+        let (scope, document) = {
+            let client = db.get().await.map_err(Error::from)?;
+            let scope = self.fresh(&**client, scope).await?;
+            let document = self.store().copyable(&**client, &scope, id).await?;
+            (scope, document)
+        };
+        let file = files::read(db, &scope, &self.artifacts, &document, document.revision).await?;
         db.release();
         files::store(
             db,
@@ -1182,7 +1210,17 @@ impl Documents {
     /// Whether the reader may download files.
     pub async fn may_download(&self, db: &Db, scope: &Scope) -> Result<bool> {
         let client = db.get().await?;
-        bilibi_authz::holds_proof(&**client, scope, DOWNLOAD).await
+        self.may_download_on(&**client, scope).await
+    }
+    /// [`Documents::may_download`] on the caller's connection or transaction,
+    /// for a caller that already holds one (ADR 38): the same
+    /// `core.document.download` check and answer, taking no pooled connection.
+    pub async fn may_download_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+    ) -> Result<bool> {
+        bilibi_authz::holds_proof(client, scope, DOWNLOAD).await
     }
 
     /// The explicit grants, visible only to someone allowed to share this document.
@@ -1359,14 +1397,13 @@ impl Documents {
             .unverified_portal_rules(portal)
             .await
             .map_err(WriteError::from)?;
-        let client = db.get_mut().await.map_err(Error::from)?;
-        customer::read(client, &self.artifacts, portal, id, &rules).await
+        customer::read(db, &self.artifacts, portal, id, &rules).await
     }
 }
 
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Core,
-    dependencies: &["base/agent_api", "base/artifacts", "base/audit", "base/authz", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/grid", "base/locale", "base/mail", "base/templates", "base/media", "base/menu", "base/notifications", "base/party_ids", "base/personal_data", "base/picklists", "base/principal_directory", "base/queue", "base/records", "base/search", "base/settings", "base/step_up", "base/tenancy", "base/ui", "core/activity", "core/company", "core/portal", "core/user"],
+    dependencies: &["base/agent_api", "base/artifacts", "base/audit", "base/authz", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/grid", "base/locale", "base/mail", "base/templates", "base/media", "base/menu", "base/notifications", "base/party_ids", "base/personal_data", "base/picklists", "base/principal_directory", "base/queue", "base/records", "base/schedule", "base/search", "base/settings", "base/step_up", "base/tenancy", "base/ui", "core/activity", "core/company", "core/portal", "core/user"],
     migrations: &[
         ("core-document-001-documents", include_str!("../migrations/001-documents.sql")),
         ("core-document-002-marks", include_str!("../migrations/002-marks.sql")),
@@ -1384,6 +1421,7 @@ inventory::submit! { Module {
         ("core-document-014-custom-search", include_str!("../migrations/014-custom-search.sql")),
         ("core-document-015-title-trigrams", include_str!("../migrations/015-title-trigrams.sql")),
         ("core-document-016-revision-protections", include_str!("../migrations/016-revision-protections.sql")),
+        ("core-document-017-related-revision", include_str!("../migrations/017-related-revision.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| {
         files::bind(s.get("base/tenancy.parties")?)?;
@@ -1439,6 +1477,11 @@ inventory::submit! { Module {
     }}, Service { id: deletion::ENDED, factory: |s| {
         Ok(Arc::new(bilibi_queue::EndingService(Arc::new(deletion::DeleteEnded {
             documents: s.get(SERVICE)?,
+        }))))
+    }}, Service { id: expiry::HANDLER, factory: |s| {
+        Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(expiry::Sweep {
+            schedule: s.get("base/schedule.store")?,
+            settings: s.get("base/settings.store")?,
         }))))
     }}, Service { id: web::SERVICE, factory: |s| {
         Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages::new(s)?))))
