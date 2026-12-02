@@ -678,8 +678,8 @@ async fn main() -> Result<(), Failure> {
         "next_row fence prevents repeating an already committed enquiry task",
     )?;
 
-    // Block current() after Execution::begin has fenced the lease. Queue's
-    // heartbeat cannot renew the locked job, so the attempt is dropped.
+    // Hold the import before its first row. Stop the worker with a claimed
+    // job so its heartbeat stops and the next worker must recover the lease.
     stop.send(true)?;
     worker.await?;
     let leased = admin.upload_case(db, &cases, "lease", owner::TYPE).await?;
@@ -695,8 +695,28 @@ async fn main() -> Result<(), Failure> {
         &format!("SELECT id FROM base_bulk_data_runs WHERE tenant_id=1 AND id={leased} FOR UPDATE"),
     )
     .await?;
+    let job = admin.run(db, leased).await.job_id.ok_or("missing job")?;
     let (stop, worker) = start(&pool, &app, 3)?;
+    let mut claimed = false;
+    for _ in 0..200 {
+        claimed = db.get().await?.query_one(
+            "SELECT state='executing' AND attempt=1 FROM base_queue_jobs WHERE tenant_id=1 AND id=$1",
+            &[&job],
+        ).await?.get(0);
+        if claimed {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    require(claimed, "the first worker claimed the held import")?;
+    stop.send(true)?;
+    worker.await?;
     tokio::time::sleep(Duration::from_secs(4)).await;
+    let expired = db.get().await?.query_one(
+        "SELECT state='executing' AND lease_expires_at<=clock_timestamp() FROM base_queue_jobs WHERE tenant_id=1 AND id=$1",
+        &[&job],
+    ).await?.get(0);
+    require(expired, "the stopped worker's lease expired")?;
     require(
         db.get()
             .await?
@@ -710,6 +730,7 @@ async fn main() -> Result<(), Failure> {
         "lease contention commits no owner mutation",
     )?;
     held.release().await?;
+    let (stop, worker) = start(&pool, &app, 3)?;
     let result = admin.settle(db, leased).await;
     let attempts: i32 = db
         .get()

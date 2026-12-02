@@ -430,7 +430,11 @@ impl<O: Owner> Owned<'_, O> {
         let reference_hint = self.lookup_reference(db, id).await?;
         let (root, expected) = {
             let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
-            let tx = self.begin(client, "artifacts.read").await?;
+            let tx = self
+                .store
+                .boundary
+                .begin_audited_read(client, self.scope.mutation_context("artifacts.read"))
+                .await?;
             if repeatable {
                 tx.sql()
                     .batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -502,7 +506,11 @@ impl<O: Owner> Owned<'_, O> {
         // state/expiry/callback and commit read evidence before returning bytes.
         let metadata = {
             let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
-            let tx = self.begin(client, "artifacts.read").await?;
+            let tx = self
+                .store
+                .boundary
+                .begin_audited_read(client, self.scope.mutation_context("artifacts.read"))
+                .await?;
             if repeatable {
                 tx.sql()
                     .batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
