@@ -120,6 +120,7 @@ impl SavedQuery {
     pub(super) fn sql_for_update<'a>(&'a self, actor: &Scope, proposed: &'a str) -> &'a str {
         if actor.channel() == Channel::Web
             && actor.agent().is_none()
+            && self.ai_sql().is_some()
             && self.sql_query.contains('\r')
             && self.sql_query.replace("\r\n", "\n").replace('\r', "\n") == proposed
         {

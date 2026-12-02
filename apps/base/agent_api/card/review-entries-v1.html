@@ -84,7 +84,7 @@ main { padding:12px; display:grid; gap:12px; border-top:3px solid var(--brand); 
 .step-heading { padding:12px 12px 0; }
 .field-group { grid-column:1/-1; }
 .field-group>fieldset { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); gap:8px; }
-.value-line { padding:3px 0; overflow-wrap:anywhere; }
+.value-line { padding:3px 0; overflow-wrap:anywhere; white-space:pre-wrap; }
 .error { color:var(--danger); font-size:11px; overflow-wrap:anywhere; }
 .grid-scroll { overflow:auto; max-height:60vh; }
 table { border-collapse:separate; border-spacing:0; width:100%; font-variant-numeric:tabular-nums; }
@@ -460,6 +460,26 @@ function effectiveChoice(row,path) {return path.length===1?findField(previewFor(
 function labelledChoices(row) {
   return Object.entries(schemaFor(row).properties||{}).filter(([,schema])=>schema.type==='boolean'&&schema['x-bilibi-boolean-labels']);
 }
+function textareaText(text) {return text.replace(/\r\n?/g,'\n');}
+function replaceTextareaRange(raw,start,end,replacement) {
+  function offset(position) {
+    for(const match of raw.matchAll(/\r\n/g)) {
+      if(match.index>=position)break;
+      position++;
+    }
+    return position;
+  }
+  const join=(left,right)=>left+(left.endsWith('\r')&&right.startsWith('\n')?'\r':'')+right;
+  return join(join(raw.slice(0,offset(start)),replacement),raw.slice(offset(end)));
+}
+function textareaEdit(raw,next) {
+  if(!raw.includes('\r'))return next;
+  const previous=textareaText(raw);
+  let start=0,end=previous.length,nextEnd=next.length;
+  while(start<end&&start<nextEnd&&previous[start]===next[start])start++;
+  while(end>start&&nextEnd>start&&previous[end-1]===next[nextEnd-1]){end--;nextEnd--;}
+  return replaceTextareaRange(raw,start,end,next.slice(start,nextEnd));
+}
 function control(row,schema,path,required=false,position={}) {
   const key=path.join('.');
   const root=schemaFor(row);
@@ -536,6 +556,7 @@ function control(row,schema,path,required=false,position={}) {
     box.classList.add('field-group');box.replaceChildren(group,errors);return box;
   }
   let input;
+  const multiline=schema['x-bilibi-multiline']===true;
   const picklist=schema['x-bilibi-picklist'];
   let values=schema.enum?.map(value=>({value,label:String(value)}));
   if(picklist) {
@@ -554,6 +575,25 @@ function control(row,schema,path,required=false,position={}) {
       else if(input.value==='')change(required?'':undefined);
       else if(values[Number(input.value)])change(values[Number(input.value)].value);
     });
+  } else if(multiline) {
+    box.classList.add('field-group');
+    input=el('textarea',{rows:5,maxlength:schema.maxLength});
+    let raw=value??'';
+    input.value=raw;
+    function update(text) {
+      raw=text;
+      change(raw);
+      const message=input.validationMessage;errors.textContent=message;input.setAttribute('aria-invalid',String(!!message));
+    }
+    input.addEventListener('input',()=>update(textareaEdit(raw,input.value)));
+    input.addEventListener('paste',event=>{
+      const text=event.clipboardData?.getData('text/plain');
+      if(!text?.includes('\r'))return;
+      event.preventDefault();
+      const start=input.selectionStart,end=input.selectionEnd;
+      input.setRangeText(textareaText(text),start,end,'end');
+      update(replaceTextareaRange(raw,start,end,text));
+    });
   } else {
     let type=schema.writeOnly?'password':schema.type==='integer'||schema.type==='number'?'number':schema.format==='date'?'date':schema.format==='email'?'email':'text';
     input=el('input',{type,value:value===undefined||value===null?'':String(value),min:schema.minimum,max:schema.maximum,step:schema.type==='integer'?'1':'any',maxlength:schema.maxLength,inputmode:schema['x-bilibi-money']?'decimal':undefined,placeholder:schema.format==='date-time'?'YYYY-MM-DDThh:mm:ss+00:00':undefined});
@@ -569,7 +609,7 @@ function control(row,schema,path,required=false,position={}) {
   input.required=required;input.dataset.locked=String(!!locked);input.disabled=locked;
   input.setAttribute('aria-invalid',String(!!row.fields[key]?.length));
   input.dataset.row=position.row;input.dataset.col=position.col;input.dataset.path=JSON.stringify(path);
-  input.addEventListener('paste',event=>paste(event,position.row,position.col));
+  if(!multiline)input.addEventListener('paste',event=>paste(event,position.row,position.col));
   input.addEventListener('keydown',event=>navigate(event,position));
   box.append(input,errors);
   if(schema.description&&path.at(-1)!=='code')box.append(el('span',{class:'muted',text:schema.description}));

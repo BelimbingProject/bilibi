@@ -231,7 +231,7 @@ fn list_input() -> Value {
 fn create_input() -> Value {
     json!({"type":"object","required":["name","sql_query"],"properties":{
         "name":crate::query_ui::fields::NAME.input(json!({"maxLength":150})),
-        "sql_query":crate::query_ui::fields::SQL.input(json!({"maxLength":100000})),
+        "sql_query":crate::query_ui::fields::SQL.input(json!({"maxLength":100000,"x-bilibi-multiline":true})),
         "description":crate::query_ui::fields::DESCRIPTION.input(json!({"maxLength":100000}))
     }})
 }

@@ -594,6 +594,15 @@ async fn main() -> Result<()> {
         history(db, &browser, &agent_copy).await?,
         history_before_refusals
     );
+    let mut browser_edit = update(&browser_copy);
+    browser_edit["sql_query"] = json!("SELECT 2, 'one\rtwo' AS message");
+    let browser_copy = doors.browser(db, "save", UPDATE, browser_edit).await?;
+    let mut browser_edit = update(&browser_copy);
+    let browser_sql = "SELECT 2, 'one\ntwo' AS message";
+    browser_edit["sql_query"] = json!(browser_sql);
+    let browser_copy = doors.browser(db, "save", UPDATE, browser_edit).await?;
+    assert_eq!(browser_copy["draft"]["sql_query"], browser_sql);
+
     remove_fixture_query_history(db, &browser).await?;
     assert!(history(db, &browser, &browser_copy).await?.is_empty());
     assert!(history(db, &browser, &renamed).await?.is_empty());

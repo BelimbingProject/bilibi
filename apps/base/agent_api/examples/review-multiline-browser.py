@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Exercise the shared review card's SQL preview, editing, plan and approval in Chromium."""
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import subprocess
+import tempfile
+from threading import Thread
+
+
+CARD = Path(__file__).parent.parent / "card/review-entries-v1.html"
+HOST = r"""<!doctype html>
+<meta charset="utf-8">
+<title>Multiline review walkthrough</title>
+<output id="result">Waiting for the review card</output>
+<script>
+const result = document.querySelector('output');
+const frame = document.createElement('iframe');
+const key = 'core.user.database_query.create';
+const original = "\nSELECT 'first\r\n second\rthird\nfourth' AS message,\n  2 AS marker  ";
+const edited = "\nSELECT 'first\r\n second\rthird\nfourth' AS message,\n  7 AS marker  ";
+const instance = {label:'Browser walkthrough', origin:location.origin, role:'development'};
+let plans = 0;
+
+function expect(value, message) {
+  if (!value) throw new Error(message);
+}
+function send(message) {
+  frame.contentWindow.postMessage({jsonrpc:'2.0', ...message}, location.origin);
+}
+function previewAndControl(expected) {
+  const doc = frame.contentDocument;
+  const line = [...doc.querySelectorAll('#reviews .value-line')]
+    .find(node => node.textContent.endsWith(expected));
+  expect(line, 'The preview lost or changed SQL whitespace.');
+  expect(frame.contentWindow.getComputedStyle(line).whiteSpace === 'pre-wrap',
+    'The visible preview collapses SQL whitespace.');
+  const editor = doc.querySelector('#field-0-sql_query');
+  expect(editor?.tagName === 'TEXTAREA', 'SQL needs a multiline editor.');
+  expect(editor.value === expected.replace(/\r\n?/g, '\n'), 'The editor lost SQL whitespace.');
+  return editor;
+}
+function ready(callback) {
+  const button = frame.contentDocument.querySelector('#approve');
+  if (button.getAttribute('aria-disabled') !== 'false') {
+    setTimeout(() => ready(callback), 20);
+    return;
+  }
+  try { callback(button); } catch (error) { result.textContent = 'FAIL: ' + error.message; }
+}
+addEventListener('message', event => {
+  if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+  const {id, method, params} = event.data;
+  const reply = value => send({id, result:value});
+  try {
+    if (method === 'ui/initialize') {
+      reply({hostContext:{}});
+    } else if (method === 'ui/notifications/initialized') {
+      send({method:'ui/notifications/tool-result',params:{structuredContent:{
+        key, operation:{title:'Save a database query', input:{type:'object',
+          required:['sql_query'], properties:{
+            sql_query:{type:'string',title:'SQL Query','x-bilibi-multiline':true}
+          }}}, entries:[{sql_query:original}], instance,
+        plan_max_operations:10, mcp_requests_per_minute:600, review_max_entries:100
+      }}});
+    } else if (method === 'tools/call' && params.name === 'plan') {
+      const expected = plans++ === 0 ? original : edited;
+      const [operation] = params.arguments.operations;
+      expect(operation.input.sql_query === expected, 'The dry run got different SQL.');
+      reply({structuredContent:{valid:true,instance,results:[
+        {index:0,valid:true,preview:{new:operation.input}}
+      ]}});
+      ready(button => {
+        const editor = previewAndControl(expected);
+        if (expected === original) {
+          const marker = editor.value.indexOf('2 AS marker');
+          editor.setRangeText('7', marker, marker + 1, 'end');
+          editor.dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
+        } else {
+          button.click();
+        }
+      });
+    } else if (method === 'tools/call' && params.name === 'commit') {
+      expect(params.arguments.operations[0].input.sql_query === edited,
+        'Approve got SQL different from the reviewed edit.');
+      reply({structuredContent:{instance,results:[{result:{id:1}}]}});
+      result.textContent = 'PASS: multiline SQL review';
+    } else if (id) {
+      reply({});
+    }
+  } catch (error) {
+    result.textContent = 'FAIL: ' + error.message;
+  }
+});
+frame.src = '/card';
+document.body.append(frame);
+</script>
+"""
+
+
+class Walkthrough(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path not in ("/", "/card"):
+            self.send_error(404)
+            return
+        try:
+            page = HOST.encode() if self.path == "/" else CARD.read_bytes()
+        except OSError as error:
+            self.send_error(500, str(error))
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(page)
+
+    def log_message(self, *_args):
+        pass
+
+
+@contextmanager
+def serve():
+    with ThreadingHTTPServer(("127.0.0.1", 0), Walkthrough) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+if __name__ == "__main__":
+    with serve() as origin, tempfile.TemporaryDirectory(dir=".") as profile:
+        run = subprocess.run(
+            ["chromium", "--headless", "--no-sandbox", "--disable-dev-shm-usage",
+             f"--user-data-dir={profile}", "--dump-dom", "--virtual-time-budget=8000", origin],
+            text=True, capture_output=True, timeout=40, check=True,
+        )
+    expected = '<output id="result">PASS: multiline SQL review</output>'
+    if expected not in run.stdout:
+        raise SystemExit(run.stdout.partition('<output id="result">')[2].partition("</output>")[0]
+                         or run.stderr)
+    print("PASS: multiline SQL review")
