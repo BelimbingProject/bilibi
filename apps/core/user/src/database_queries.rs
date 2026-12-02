@@ -346,7 +346,7 @@ impl QueryService {
         self.write_gate(tx.sql(), actor).await?;
         input.validate()?;
         owner_lock(tx.sql(), actor).await?;
-        insert(tx, actor, input, "").await
+        insert(tx, actor, input, "", Some(&SqlProvenance::for_save(actor))).await
     }
     pub async fn update(
         &self,
@@ -381,13 +381,17 @@ impl QueryService {
         owner_lock(tx.sql(), actor).await?;
         let old = versioned(tx.sql(), actor, key, Some(version), true).await?;
         let sql_query = canonical_sql(&input.sql_query);
+        let sql_changed = canonical_sql(&old.sql_query) != sql_query;
         let origin = SqlProvenance::for_save(actor);
         let row = tx.sql().query_one(
             "UPDATE user_database_queries SET name=$4,sql_query=$5,description=$6,version=version+1,updated_at=now(),
-             sql_saved_by=$7,sql_saved_at=now(),sql_saved_via_ai=$8,sql_saved_client=$9
+             sql_saved_by=CASE WHEN $7 THEN $8 ELSE sql_saved_by END,
+             sql_saved_at=CASE WHEN $7 THEN now() ELSE sql_saved_at END,
+             sql_saved_via_ai=CASE WHEN $7 THEN $9 ELSE sql_saved_via_ai END,
+             sql_saved_client=CASE WHEN $7 THEN $10 ELSE sql_saved_client END
              WHERE tenant_id=$1 AND user_id=$2 AND id=$3 RETURNING *",
             &[&actor.tenant(), &actor.user(), &old.id, &input.name.trim(), &sql_query.as_ref(), &input.description,
-              &origin.by, &origin.via_ai, &origin.client],
+              &sql_changed, &origin.by, &origin.via_ai, &origin.client],
         ).await?;
         let updated = saved(&row);
         tx.record(Change {
@@ -472,7 +476,7 @@ impl QueryService {
         owner_lock(tx.sql(), actor).await?;
         let old = versioned(tx.sql(), actor, key, version, false).await?;
         let input = old.copy_input();
-        insert(tx, actor, &input, &old.icon).await
+        insert(tx, actor, &input, &old.icon, old.sql_provenance.as_ref()).await
     }
     /// Runs the editor's SQL, including unsaved edits. Saved-query pagination
     /// must keep the draft instead of silently loading the stored SQL again.
@@ -549,6 +553,7 @@ async fn insert(
     actor: &Scope,
     input: &QueryInput,
     icon: &str,
+    origin: Option<&SqlProvenance>,
 ) -> Result<SavedQuery> {
     let base = slug_base(&input.name);
     let mut slug = base.clone();
@@ -566,13 +571,16 @@ async fn insert(
         suffix += 1;
     }
     let sql_query = canonical_sql(&input.sql_query);
-    let origin = SqlProvenance::for_save(actor);
+    let by = origin.map(|origin| origin.by);
+    let at = origin.and_then(|origin| origin.at);
+    let via_ai = origin.is_some_and(|origin| origin.via_ai);
+    let client = origin.and_then(|origin| origin.client.as_deref());
     let row = tx.sql().query_one(
         "INSERT INTO user_database_queries(tenant_id,user_id,name,slug,sql_query,description,icon,
              sql_saved_by,sql_saved_at,sql_saved_via_ai,sql_saved_client)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,now(),$9,$10) RETURNING *",
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $8::bigint IS NOT NULL THEN coalesce($9,now()) END,$10,$11) RETURNING *",
         &[&actor.tenant(), &actor.user(), &input.name.trim(), &slug, &sql_query.as_ref(), &input.description, &icon,
-          &origin.by, &origin.via_ai, &origin.client],
+          &by, &at, &via_ai, &client],
     ).await?;
     let result = saved(&row);
     tx.record(Change {

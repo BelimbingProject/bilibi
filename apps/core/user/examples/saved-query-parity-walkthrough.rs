@@ -251,6 +251,7 @@ async fn check_multiline_metadata(
             .into(),
     )]);
     let empty = HashMap::new();
+    let before = executions(db, doors.browser).await?;
     let mut detail = editor
         .0
         .mount(PageRequest {
@@ -317,7 +318,7 @@ async fn check_multiline_metadata(
         }
         let key = format!("{}:{}", query["id"], query["version"]);
         let save = json!({"type":"save","query":key});
-        detail
+        let reply = detail
             .update(LiveRequest {
                 db,
                 scope: doors.browser,
@@ -325,12 +326,33 @@ async fn check_multiline_metadata(
                 input: LiveInput::Event(&save),
             })
             .await?;
+        assert!(reply.html.contains("Saved by AI Agent through AI Connect"));
+        let navigation = detail
+            .update(LiveRequest {
+                db,
+                scope: doors.browser,
+                credential: doors.credential,
+                input: LiveInput::Params(&empty),
+            })
+            .await?;
+        assert_eq!(navigation.rows, 0);
+        assert_eq!(executions(db, doors.browser).await?, before);
         let trail = history(db, doors.browser, &query).await?;
         let (_, _, saved) = trail.last().ok_or("missing browser save history")?;
         assert_eq!(saved["name"], label);
         assert_eq!(saved["description"], expected_description);
         query["version"] = saved["version"].clone();
     }
+    let run = detail
+        .update(LiveRequest {
+            db,
+            scope: doors.browser,
+            credential: doors.credential,
+            input: LiveInput::Event(&json!({"type":"run_query"})),
+        })
+        .await?;
+    assert_eq!(run.rows, 1);
+    assert_eq!(executions(db, doors.browser).await?, before + 1);
     doors.browser(db, "delete", DELETE, target(&query)).await?;
     Ok(())
 }
@@ -689,7 +711,7 @@ async fn main() -> Result<()> {
             .await?["result"]["total"],
         1
     );
-    check_editor(db, &editor, &doors, &renamed, false).await?;
+    check_editor(db, &editor, &doors, &renamed, true).await?;
     let id = renamed["id"].as_i64().ok_or("missing query ID")?;
     db.get().await?.execute(
         "UPDATE user_database_queries SET sql_query=$4 WHERE tenant_id=$1 AND user_id=$2 AND id=$3",
@@ -732,7 +754,7 @@ async fn main() -> Result<()> {
         history(db, &browser, &copied).await?[0].2["sql_query"],
         saved_sql
     );
-    check_editor(db, &editor, &doors, &copied, false).await?;
+    check_editor(db, &editor, &doors, &copied, true).await?;
     let ai_copy = doors.agent(db, DUPLICATE, target(&renamed)).await?;
     assert_eq!(
         history(db, &browser, &ai_copy).await?[0].2["sql_query"],
@@ -834,7 +856,11 @@ async fn main() -> Result<()> {
     assert!(history(db, &browser, &browser_copy).await?.is_empty());
     assert!(history(db, &browser, &renamed).await?.is_empty());
     check_editor(db, &editor, &doors, &browser_copy, false).await?;
-    check_editor(db, &editor, &doors, &renamed, false).await?;
+    check_editor(db, &editor, &doors, &renamed, true).await?;
+    let mut changed_sql = update(&renamed);
+    changed_sql["sql_query"] = json!("SELECT 3");
+    let changed = doors.browser(db, "save", UPDATE, changed_sql).await?;
+    check_editor(db, &editor, &doors, &changed, false).await?;
     println!("PASS: both callers save, edit, duplicate and delete with matching history and refuse writes after a live permission denial");
     Ok(())
 }

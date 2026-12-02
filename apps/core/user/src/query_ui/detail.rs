@@ -357,8 +357,13 @@ impl Detail {
                         };
                         let saved: SavedDraft =
                             serde_json::from_value(result).map_err(|_| Error::Internal)?;
-                        self.review_notice.clear();
-                        self.awaiting_run = false;
+                        if self.saved.as_ref().is_some_and(|previous| {
+                            queries::canonical_sql(&previous.draft.sql_query)
+                                != saved.draft.sql_query.as_str()
+                        }) {
+                            self.review_notice.clear();
+                            self.awaiting_run = false;
+                        }
                         self.draft = saved.draft.clone();
                         self.saved = Some(saved);
                         self.dirty = false;
