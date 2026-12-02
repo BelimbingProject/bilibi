@@ -64,7 +64,7 @@ company reach. The generic field editor never accepts `status`.
 
 ## The current company
 
-**Contacts you trade with, workplaces you work in.** The top bar's **Switch desk** lists the person's explicit desks. Someone who may manage desks (`admin.user.desk.manage`) and manage the company can add or remove desks, including their own, on **People with a desk here** on the company record or **Desks** on the person's record. Managing the company alone (as the Staff role does) shows both lists read-only. Both call `core.user.desk.set`; Core User owns the staff-only assignments and their audit ([Core User: Desks](../user/README.md#desks)). A desk grants no action capabilities.
+**Contacts you trade with, workplaces you work in.** The top bar's **Switch desk** lists the person's explicit desks. Someone who may manage desks (`admin.user.desk.manage`) and manage the company can grant or remove workplace access, including their own, on **Company access** on the company record (`People and access` tab) or **Company access** on the person's record. Managing the company alone (as the Staff role does) shows both lists read-only. Both call `core.user.desk.set`; Core User owns the staff-only assignments and their audit ([Core User: Desks](../user/README.md#desks)). Workplace access grants no action capabilities.
 
 `Scope::current_company()` is the chosen company while the person still has access, else their remembered or first valid desk, or no desk. Tenant-wide management still permits managing company records but adds no desks. Use `authorize_target` for company-record administration, and `authorize_work_target` plus the owner's capability for company-owned operational records. `authorize_work_target` accepts the caller's object-safe `ProofClient`, so owner transactions and proof callbacks keep the same connection; an explicit browser target also satisfies that company's sign-in policy, while trusted nonbrowser callers and captured Queue jobs retain desk proof. Decision: [ADR 19](../../../docs/architecture/decisions/19-company-work-access-and-page-scope.md).
 
@@ -593,17 +593,7 @@ status, sort, page and `per_page` live in the URL; the supported sizes are
 zoom URL parameters override the account's saved arrangement; resetting forgets
 it through Grid's `PageViews` service.
 
-Create uses K1 validation and records optional business context on the same
-audited transaction. Detail uses shared read-first inline text, choice and
-long-text controls, activity chips with confirmed removal, per-field commit
-outcomes and version fencing. Legacy activity JSON objects remain editable
-without silently converting their business meaning. Parent
-changes serialize on the tenant and reject a cycle. Lifecycle buttons come
-only from `lifecycle_operations`, hold the record version in server state,
-and confirm with an optional reason; archive remains final. Record pins use
-the shell's existing account pin API, with a resolved record label and URL. The
-header holds Audit History. Child-owned panels appear below Departments and
-Relationships.
+Create uses K1 validation (pre-filling `parent_id` when opened from a parent company's **Add subsidiary** action) and records optional business context on the same audited transaction. Detail (`/companies/{id}`) shows the status badge and a **Primary** pill (`dot: false`) in the header alongside Audit History and Back, keeps the archive warning banner, parent hierarchy breadcrumb and `RecordFacts` strip above addressable `Tab::patch` tabs (`Overview`, `Structure`, `People and access`, `Activity and documents`, and `Administration` when permitted), and mounts only the active tab's record panels by their `company.*` slot. **Overview** holds `Company details` (identity, registration and contact facts including `Phone`, searchable `Combobox` choices for legal entity type and jurisdiction, `InlinePicker` for parent company and time zone, contributed fields, and removable business activities), `Custom fields` when active definitions exist, `company.addresses`, and any extra contributed `core/company` record panels. **Structure** holds `Subsidiaries`, `Departments`, and `company.relationships`. **People and access** holds `company.desks` (**Company access**) and `company.affiliations` (**Affiliations**). **Activity and documents** holds `company.activities` and `company.documents`. **Administration** holds `Company settings` (`/system/settings?company={id}` when the viewer may open company settings), `company.administration.sso` (**Sign-in and provisioning**), `Metadata`, and `Company status` lifecycle transitions (`operations_from`, version-fenced and confirmed in a modal with an optional reason; archive remains final). Record pins use the shell's existing account pin API, with a resolved record label and URL.
 
 **Time zone.** The detail page's Time zone fact is Base Datetime's `localization.timezone` at Company scope. It reads the zone in force as an `InlinePicker` (no separate Change button or second label): clicking the fact opens the searchable `Combobox` in place with the current zone first and up to 20 zones, searching IANA zones on the server as the person types (events `time_zone_search`, `pick_time_zone`), so the page never carries the whole list. A search matches any part of a zone name, spaces standing for underscores ("new york" finds America/New_York), offers at most 20 zones with their current UTC offset, and lists the zones whose city starts with the text first. Pressing Escape or clicking outside cancels (`keep_time_zone`). The picker calls `core.company.time_zone.set`, the same reviewed operation available through AI Connect. Base Settings checks the target and validates the IANA name when saving the change. System Settings edits the same value. The clear icon (`clear_time_zone`) deletes the company's own value, and the fact then reads "Asia/Kuala_Lumpur (tenant default)" for the tenant's value, or "UTC (system default)" for the built-in one. Top-bar search finds it as the page section "Company time zone", which lands on the Companies list, because a page section cannot target a page whose address carries an id.
 
@@ -629,9 +619,7 @@ again, and a refusal is a page flash, never a page-clearing error.
 from `available_department_types`, one event per status change, Set
 Department Head, and Remove behind the confirm dialog. Every persisting event
 passes one gate (`admin.company.update` now, then `require_writable`) before
-the API's own checks, so an archived company gets the API's wording. The
-detail page's Departments card (`views::departments_section`, built-ins
-`department_builtins`, event `departments_grid`) leads here through Manage.
+the API's own checks, so an archived company gets the API's wording. The detail page's Departments card (`detail_tabs::departments_card`, built-ins `department_builtins`, event `departments_grid`) leads here through Manage.
 
 A department's head is an affiliation. Company cannot name one across the
 module boundary, so `HeadDirectory` is the seam: the affiliation

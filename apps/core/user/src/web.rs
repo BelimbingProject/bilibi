@@ -181,7 +181,7 @@ impl Pages {
             "company_desks" | "person_desks" => {
                 Box::new(crate::panels::Desks::new(self.clone(), request)?)
             }
-            "company_users" => Box::new(crate::panels::CompanyUsers::new(self.clone(), request)?),
+            "company_sso" => Box::new(crate::panels::CompanySso::new(self.clone(), request)?),
             "person_accounts" => {
                 Box::new(crate::panels::PersonAccounts::new(self.clone(), request)?)
             }

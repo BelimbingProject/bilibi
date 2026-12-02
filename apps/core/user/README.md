@@ -261,18 +261,12 @@ The toolbar contains search, Membership and the first 100 roles by name. Invite 
 
 Each row can offer impersonation, invitation revocation or membership removal. Impersonation needs `admin.user.impersonate` and posts to `/admin/impersonate/{id}`; the current account is disabled with an explanation, and an account holding more than the operator is refused with a flash. Remove needs `admin.user.delete`, confirms the listed account and calls `remove_membership`, which repeats authorization, refuses the current account and one holding more than the actor, retires the row and ends its sessions. An invitation instead offers Revoke under `admin.user.invite`; the page passes the invitation ID to `core.user.invitation.revoke`. When a page of another module accepts a staff account (Teams' "Add to team"), each account row is draggable and offers it under "Non-local actions" (`Records::add_to`, kind `user`). Someone who may take none of these actions sees no actions column.
 
-## Account panels (K13; `src/panels/`)
+## Account and company-access panels (K13; `src/panels/`)
 
-Core User mounts four embeds by id on other owners' pages (`company.users`,
-`employee.accounts`, `dashboard.users` and `dashboard.people`); the host page never names this module. Each read is one tenant-owned
-statement over `users` and proves the embed's capability again. Dashboard
-summaries filter to the current workplace; record panels keep their explicit
-company, Person or tenant target.
+Core User mounts embeds by id on other owners' pages (`user.company-desks`, `user.person-desks`, `user.company-sso`, `user.person-accounts`, `user.dashboard-users` and `user.dashboard-people`); the host page never names this module. Each read is tenant-scoped and proves the embed's capability again. Dashboard summaries filter to the current workplace; record panels keep their explicit company, Person or tenant target.
 
-- `company.users` (record panel, kind `core/company`, `admin.company.view`):
-  the accounts whose Person has a desk in the company on the shared FlexTable
-  (name, email, verified), searched, sorted and paged in the panel's own
-  state. Read-only.
+- `user.company-desks` and `user.person-desks` (`company.desks` on `core/company`, `person.desks` on `core/person`, `admin.company.view`): the **Company access** panel (`Staff who can work in this company.` on a company, showing name, sign-in email and verification status; `Companies this person can work in.` on a person, showing company, code and status), with search above the `FlexTable` (`desks_` URL prefix) and an **Add staff** / **Add companies** modal backed by a bounded `SearchMultiSelect` picker.
+- `user.company-sso` (`company.administration.sso` on `core/company`, `admin.user.sso.manage`): the **Sign-in and provisioning** summary card on a company's `Administration` tab, linking to `/companies/{id}/sso` when `sso_company` admits the target.
 - `person.accounts` (record panel, kind `core/person`, `admin.user.view`):
   the accounts that sign in as the Person, their live desks
   and email verification. Under `admin.user.update` and while the Person is
@@ -530,8 +524,8 @@ Saved notification, pin and database-query icons use the bare names in the [UI i
 
 **A desk lets a staff person choose a workplace; their capabilities decide what they can do there.** Every desk is explicit; there is no own-company exception. `user_desks` stores assignments, with tenant-scoped keys to Person and Company; no grants are converted into desks. Giving or removing a desk is workplace access, so it needs `admin.user.desk.manage` (a tenant-setup capability under [ADR 36](../../../docs/architecture/decisions/36-operator-runs-tenant-setup-not-business-data.md), held by `tenant_owner` and `user_editor`) and management of that company (`bilibi_company::authorize_target` with `admin.company.update`). The contributed Staff role holds the second and not the first, so staff keep company records and never give or take a desk. Someone who holds both can assign themselves, audited in the same way as any assignment.
 
-`core.user.desk.set` is the one reviewed operation behind **People with a desk here** on company records and **Desks** on person records. Its input is `company_id`, `person_id` and `assigned`. Preview checks `admin.user.desk.manage`, company management and a live person with a staff account; commit repeats those checks and locks the company and person before writing a `user.desk` Change. An archived company takes no new desk, on this or any other path (a new account's first desk, provider provisioning), and its existing desks can still be removed, so access to it only narrows. Customer accounts never acquire staff access.
+`core.user.desk.set` is the one reviewed operation behind **Company access** on company records and **Company access** on person records. Its input is `company_id`, `person_id` and `assigned`. Preview checks `admin.user.desk.manage`, company management and a live person with a staff account; commit repeats those checks and locks the company and person before writing a `user.desk` Change. An archived company takes no new desk, on this or any other path (a new account's first desk, provider provisioning), and its existing desks can still be removed, so access to it only narrows. Customer accounts never acquire staff access.
 
-The person panel adds several companies through the same `core.user.desk.set` operation in one atomic plan, bounded by the configured plan limit.
+Both the company panel (**Add staff**) and the person panel (**Add companies**) add one or several assignments through the same `core.user.desk.set` operation in one atomic plan, bounded by the configured plan limit.
 
 Core User binds Company's `WorkAccess` provider at boot. The switcher and every session choice check use the same desk proof. Removing a desk revokes that company's provider-sourced roles and ends the person's sessions in the same transaction; provider-authorized SCIM updates and deactivation remain available without the desk. Archiving a company keeps its desks, provider-sourced roles and sessions; the company becomes read-only ([Core Company: Archived companies](../company/README.md#archived-companies)). Company sign-in policy still applies to it. Company-record administration still requires its action capability and either the current desk company or the tenant-wide management capability; extra desks do not widen it. See [ADR 19](../../../docs/architecture/decisions/19-company-work-access-and-page-scope.md).

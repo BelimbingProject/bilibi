@@ -143,20 +143,11 @@ impl Panel {
     fn card(&self) -> Result<Html> {
         let mut actions = Html::EMPTY;
         if self.can_manage {
-            let label = |text: &str| -> Result<Html> {
-                Ok(Html::raw(format!(
-                    "{}<span>{text}</span>",
-                    render(bilibi_ui::Icon {
-                        name: "create",
-                        class: "size-3.5"
-                    })?
-                )))
-            };
             actions.push(&render(Button {
                 id: "btn-open-attach-address",
                 button_type: "button",
                 event: "open_attach_modal",
-                body: label("Attach Address")?,
+                body: Html::text("Attach address"),
                 ..Button::default()
             })?);
             actions.push(&render(Button {
@@ -164,15 +155,22 @@ impl Panel {
                 button_type: "button",
                 event: "open_create_modal",
                 variant: ButtonVariant::Primary,
-                body: label("Create &amp; Attach")?,
+                body: Html::text("New address"),
                 ..Button::default()
             })?);
         }
         let heading_id = format!("{}-addresses-heading", self.profile.prefix);
-        let heading = render(SectionHeading {
+        let description = match self.owner {
+            PartyId::Organisation(_) => {
+                "Postal, billing and operational addresses linked to this company."
+            }
+            PartyId::Person(_) => "Addresses linked to this person.",
+        };
+        let mut body = render(SectionHeading {
             id: &heading_id,
             title: "Addresses",
             count: Some(self.attached.len()),
+            description,
             actions,
             ..SectionHeading::default()
         })?;
@@ -202,13 +200,9 @@ impl Panel {
                 reason,
             )));
         }
-        let mut body = Html::raw(format!(
-            "<div class=\"px-5 pb-4 pt-5 sm:px-6\">{heading}</div>"
-        ));
         body.push(&render(table)?);
         render(Card {
             id: "addresses-card",
-            inner_class: "p-0",
             role: "region",
             labelledby: &heading_id,
             body,

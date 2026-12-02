@@ -211,13 +211,13 @@ macro_rules! embed {
     };
 }
 embed!(
-    "user.company-users",
-    "company.users",
+    "user.company-sso",
+    "company.administration.sso",
     EmbedContext::Record {
         kind: "core/company"
     },
-    "company_users",
-    Access::Capability(bilibi_company::VIEW)
+    "company_sso",
+    Access::Capability(crate::sso::config::MANAGE)
 );
 embed!(
     "user.person-accounts",

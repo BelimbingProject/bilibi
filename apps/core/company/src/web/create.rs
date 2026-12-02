@@ -1,0 +1,641 @@
+//! The Create company page (`/companies/create`) and its form parsing.
+use super::fields;
+use super::views::{
+    back, badge, card, custom_picker, options, page, parent_picker, parent_pill, render,
+    CustomPickers, ParentPicker,
+};
+use crate::{FieldError, NewCompany};
+use askama::Template;
+use bilibi_database::{Error, Result};
+use bilibi_tenancy::Scope;
+use bilibi_ui::*;
+use serde_json::Value;
+use std::{collections::HashMap, sync::Arc};
+use tokio_postgres::GenericClient;
+
+#[derive(Template)]
+#[template(path = "create.html")]
+struct CreateBody {
+    header: Html,
+    summary: Html,
+    form: Html,
+    candidates: Html,
+    confirmation: Html,
+}
+
+#[derive(Template)]
+#[template(path = "duplicate_confirm.html")]
+struct DuplicateConfirm {
+    body: Html,
+}
+
+pub(super) struct CreateState<'a> {
+    pub values: &'a HashMap<String, String>,
+    pub errors: &'a [FieldError],
+    pub candidates: &'a [crate::DuplicateCandidate],
+    pub columns: &'a ListColumns,
+    pub confirming: bool,
+    pub likely: bool,
+    pub reason: &'a str,
+    pub parent: ParentPicker<'a>,
+    pub custom: &'a CustomPickers,
+}
+
+pub(super) fn duplicate_builtins() -> Vec<BuiltinColumn> {
+    [
+        ("name", "Company"),
+        ("status", "Status"),
+        ("score", "Score"),
+        ("facts", "Matched facts"),
+    ]
+    .into_iter()
+    .map(|(id, label)| {
+        let column = BuiltinColumn::new(id, label);
+        match id {
+            "name" | "status" => column.grid_field(format!("companies.{id}")),
+            _ => column,
+        }
+    })
+    .collect()
+}
+
+pub(super) async fn create(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    picklists: &bilibi_picklists::PickLists,
+    state: CreateState<'_>,
+) -> Result<String> {
+    let CreateState {
+        values,
+        errors,
+        candidates,
+        columns,
+        confirming,
+        likely,
+        reason,
+        parent,
+        custom,
+    } = state;
+    bilibi_authz::authorize_key(client, scope, crate::CREATE).await?;
+    let masked = crate::field_contributions::effective_restrictions(client, scope).await?;
+    let words = bilibi_grid::RecordWords::load(client, scope, "companies").await?;
+    let opts = options(client, true).await?;
+    let mut fields = Vec::new();
+    for (name, kind, placeholder) in [
+        ("parent_id", InputKind::Select, ""),
+        ("status", InputKind::Select, ""),
+        ("name", InputKind::Text, "Company display name"),
+        ("code", InputKind::Text, ""),
+        (
+            "legal_name",
+            InputKind::Text,
+            "Registered legal entity name",
+        ),
+        ("legal_entity_type_id", InputKind::Select, ""),
+        ("registration_number", InputKind::Text, ""),
+        ("tax_id", InputKind::Text, ""),
+        ("jurisdiction", InputKind::Select, ""),
+        ("email", InputKind::Email, ""),
+        ("phone", InputKind::Tel, ""),
+        ("website", InputKind::Url, "https://example.com"),
+    ] {
+        let label = words.get(&fields::get(name));
+        let id = format!("company-{}", name.replace('_', "-"));
+        if masked.contains(name) {
+            fields.push(render(&RestrictedField::new(&id, label))?);
+            continue;
+        }
+        let field_errors: Vec<String> = errors
+            .iter()
+            .filter(|e| e.field == name)
+            .map(|e| e.message.clone())
+            .collect();
+        if name == "parent_id" {
+            let selected = parent
+                .chosen
+                .map(|(id, label)| (id, parent_pill(id, label, false, false)));
+            fields.push(parent_picker(
+                &parent,
+                label,
+                selected,
+                ("pick_parent", "clear_parent"),
+                field_errors,
+            )?);
+            continue;
+        }
+        let current = values.get(name).cloned().unwrap_or_default();
+        if name == "legal_entity_type_id" {
+            fields.push(render(
+                &Combobox::new(&id, name)
+                    .label(label)
+                    .value(&current)
+                    .options(opts.types.clone())
+                    .placeholder("Select legal entity type…")
+                    .errors(field_errors),
+            )?);
+            continue;
+        }
+        if name == "jurisdiction" {
+            fields.push(render(
+                &Combobox::new(&id, name)
+                    .label(label)
+                    .value(&current)
+                    .options(opts.countries.clone())
+                    .placeholder("Select country…")
+                    .errors(field_errors),
+            )?);
+            continue;
+        }
+        let mut field = Field::named(name)
+            .id(id)
+            .kind(kind)
+            .label(label)
+            .value(current)
+            .placeholder(placeholder)
+            .errors(field_errors);
+        if ["name", "status"].contains(&name) {
+            field = field.required();
+        }
+        field = match name {
+            "status" => field.options(choices(&[("Active", "active"), ("Pending", "pending")])),
+            "code" => field
+                .hint("Clear the code to generate one automatically.")
+                .attr("maxlength", "255")
+                .attr("data-edited-marker", "code_edited"),
+            "phone" | "tax_id" => field.attr("maxlength", "64"),
+            "email" => field.attr("maxlength", "254"),
+            "name" => field.attr("maxlength", "160"),
+            _ => field.attr("maxlength", "255"),
+        };
+        fields.push(render(&field)?);
+    }
+    let custom_definitions =
+        crate::field_contributions::definitions().map_err(|_| Error::Internal)?;
+    let mut extension_fields = Vec::new();
+    for (_, definition) in custom_definitions {
+        if masked.contains(definition.id) {
+            extension_fields.push(render(&RestrictedField::new(
+                format!("company-{}", definition.id),
+                words.field(definition.id, definition.label),
+            ))?);
+            continue;
+        }
+        let field_errors: Vec<String> = errors
+            .iter()
+            .filter(|error| error.field == definition.id)
+            .map(|error| error.message.clone())
+            .collect();
+        let mut field = Field::named(definition.id)
+            .id(format!("company-{}", definition.id))
+            .label(words.field(definition.id, definition.label))
+            .value(values.get(definition.id).cloned().unwrap_or_default())
+            .errors(field_errors.clone());
+        match definition.kind {
+            crate::CompanyFieldKind::Text { max_length } => {
+                field = field.kind(InputKind::Text).attr(
+                    "maxlength",
+                    &max_length
+                        .min(crate::field_contributions::MAX_TEXT_FIELD_LENGTH)
+                        .to_string(),
+                );
+            }
+            crate::CompanyFieldKind::Date => field = field.kind(InputKind::Date),
+            crate::CompanyFieldKind::Choice { picklist } => {
+                let choices = picklists.choices(client, scope, picklist, None).await?;
+                let value = match values.get(definition.id) {
+                    Some(value) => value.clone(),
+                    None => picklists
+                        .default(client, scope, picklist)
+                        .await?
+                        .unwrap_or_default(),
+                };
+                extension_fields.push(render(
+                    &Combobox::new(format!("company-{}", definition.id), definition.id)
+                        .label(words.field(definition.id, definition.label))
+                        .value(value)
+                        .options(choices)
+                        .errors(field_errors),
+                )?);
+                continue;
+            }
+        }
+        extension_fields.push(render(&field)?);
+    }
+    let mut additional_fields = Html::EMPTY;
+    if !extension_fields.is_empty() {
+        additional_fields.push(&render(&SectionHeading {
+            title: "Additional fields",
+            description: "Fields provided by installed Extensions.",
+            ..SectionHeading::default()
+        })?);
+        for field in &extension_fields {
+            additional_fields.push(field);
+        }
+    }
+    let custom_defs = crate::field_contributions::custom_fields()
+        .map_err(|_| Error::Internal)?
+        .active(
+            client,
+            scope,
+            crate::field_contributions::CUSTOM_RECORD_TYPE,
+        )
+        .await?;
+    if !custom_defs.is_empty() {
+        additional_fields.push(&render(&SectionHeading {
+            title: "Custom fields",
+            description: "Fields your organisation added to its companies.",
+            ..SectionHeading::default()
+        })?);
+        for definition in &custom_defs {
+            let name = crate::field_contributions::custom_name(&definition.key);
+            let field_errors: Vec<String> = errors
+                .iter()
+                .filter(|error| error.field == name.as_str())
+                .map(|error| error.message.clone())
+                .collect();
+            let value = values.get(&name).cloned().unwrap_or_default();
+            match definition.kind {
+                bilibi_custom_fields::Kind::Choices => {
+                    let posted = values
+                        .get(&format!("{name}[]"))
+                        .cloned()
+                        .unwrap_or_default();
+                    let codes: Vec<String> =
+                        bilibi_custom_fields::codes_of(Some(&bilibi_custom_fields::codes_value([
+                            posted.as_str(),
+                        ])))
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect();
+                    let held: Vec<&str> = codes.iter().map(String::as_str).collect();
+                    let mut select =
+                        MultiSelect::new(format!("company-{}", name.replace('_', "-")), &name)
+                            .label(&definition.label)
+                            .options(
+                                crate::field_contributions::custom_fields()
+                                    .map_err(|_| Error::Internal)?
+                                    .choice_options(client, scope, definition, &held)
+                                    .await?,
+                            )
+                            .values(codes)
+                            .errors(field_errors);
+                    if let Some(help) = &definition.help {
+                        select = select.hint(help);
+                    }
+                    additional_fields.push(&render(&select)?);
+                    continue;
+                }
+                bilibi_custom_fields::Kind::Reference => {
+                    let selected = custom.chosen.get(&name).map(|chosen| {
+                        (
+                            format!("{}:{}", chosen.reference.kind, chosen.id),
+                            chosen.pill(format!("company-{}-pill", name.replace('_', "-")), false),
+                        )
+                    });
+                    additional_fields.push(&custom_picker(
+                        custom,
+                        definition,
+                        &name,
+                        selected,
+                        field_errors,
+                        false,
+                    )?);
+                    continue;
+                }
+                _ => {}
+            }
+            if let (bilibi_custom_fields::Kind::Choice, Some(list)) =
+                (definition.kind, definition.picklist.as_deref())
+            {
+                let value = if values.contains_key(&name) {
+                    value
+                } else {
+                    picklists
+                        .default(client, scope, list)
+                        .await?
+                        .unwrap_or_default()
+                };
+                additional_fields.push(&render(
+                    &Combobox::new(format!("company-{}", name.replace('_', "-")), &name)
+                        .label(&definition.label)
+                        .value(value)
+                        .options(picklists.choices(client, scope, list, None).await?)
+                        .errors(field_errors),
+                )?);
+                continue;
+            }
+            let mut field = Field::named(&name)
+                .id(format!("company-{}", name.replace('_', "-")))
+                .label(&definition.label)
+                .value(value)
+                .errors(field_errors);
+            if let Some(help) = &definition.help {
+                field = field.hint(help);
+            }
+            field = match definition.kind {
+                bilibi_custom_fields::Kind::Date => field.kind(InputKind::Date),
+                bilibi_custom_fields::Kind::Number => {
+                    field.kind(InputKind::Text).attr("inputmode", "decimal")
+                }
+                bilibi_custom_fields::Kind::LongText => {
+                    field.kind(InputKind::Textarea).attr("rows", "5")
+                }
+                bilibi_custom_fields::Kind::Boolean => field.kind(InputKind::Switch),
+                bilibi_custom_fields::Kind::Email => field.kind(InputKind::Email),
+                bilibi_custom_fields::Kind::Phone => field.kind(InputKind::Tel),
+                bilibi_custom_fields::Kind::Link => field.kind(InputKind::Url),
+                bilibi_custom_fields::Kind::Text
+                | bilibi_custom_fields::Kind::Choice
+                | bilibi_custom_fields::Kind::Choices
+                | bilibi_custom_fields::Kind::Reference => field.kind(InputKind::Text),
+            };
+            additional_fields.push(&render(&field)?);
+        }
+    }
+    let context = ["scope_activities", "metadata"]
+        .into_iter()
+        .map(|name| {
+            let label = words.get(&fields::get(name));
+            render(
+                &Field::named(name)
+                    .id(format!("company-{name}"))
+                    .label(label)
+                    .kind(InputKind::Textarea)
+                    .placeholder(if name == "metadata" {
+                        r#"{"employee_count":120}"#
+                    } else {
+                        r#"{"industry":"Manufacturing"}"#
+                    })
+                    .value(values.get(name).cloned().unwrap_or_default())
+                    .errors(
+                        errors
+                            .iter()
+                            .filter(|e| e.field == name)
+                            .map(|e| e.message.clone())
+                            .collect(),
+                    ),
+            )
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let header = render(&Header {
+        title: Html::text("Create company"),
+        subtitle: "",
+        actions: back("company-create-back")?,
+        ..Header::default()
+    })?;
+    let submit = render(&Button {
+        id: "company-save",
+        button_type: "submit",
+        variant: ButtonVariant::Primary,
+        working: "Creating…",
+        body: Html::text("Create company"),
+        ..Button::default()
+    })?;
+    let mut body = Html::EMPTY;
+    for field in fields
+        .into_iter()
+        .chain(std::iter::once(additional_fields))
+        .chain(context)
+    {
+        body.push(&field);
+    }
+    let mut actions = submit;
+    if likely {
+        actions.push(&render(&Button {
+            id: "company-create-anyway",
+            button_type: "submit",
+            name: "intent",
+            value: "anyway",
+            body: Html::text("Create anyway"),
+            ..Button::default()
+        })?);
+    }
+    actions.push(&render(&BackLink {
+        id: "company-cancel",
+        href: "/companies",
+        title: "Cancel",
+        ..BackLink::default()
+    })?);
+    let form = Form {
+        id: "company-form",
+        event: "validate_company",
+        change: true,
+        class: "",
+        body: card("company-create-fields", body, false)?,
+        actions,
+    };
+    let form = form
+        .submit_event("create_company")
+        .map_err(|_| Error::Internal)?;
+    let mut summary = ErrorSummary::new("company-create-errors");
+    for error in errors {
+        summary.push(
+            if error.field == "create_anyway" {
+                "company-create-anyway".into()
+            } else {
+                format!("company-{}", error.field.replace('_', "-"))
+            },
+            &error.message,
+        );
+    }
+    let mut candidate_body = Html::EMPTY;
+    if likely {
+        candidate_body.push(&render(&SectionHeading {
+            title: "Possible duplicates",
+            description: if candidates.is_empty() {
+                "Likely duplicate companies exist that you cannot see. Give a reason to create another one."
+            } else {
+                "Use an existing company, or give a reason to create another one."
+            },
+            ..SectionHeading::default()
+        })?);
+    }
+    if !candidates.is_empty() {
+        let state = ListState::parse(
+            &HashMap::new(),
+            Arc::new(ListSpec {
+                page_sizes: vec![100],
+                default_page_size: 100,
+                ..ListSpec::default()
+            }),
+        )
+        .map_err(|_| Error::Internal)?;
+        let rows = candidates
+            .iter()
+            .take(state.page_size as usize)
+            .map(|c| {
+                let mut row = FlexRow::new(c.id.to_string())
+                    .slot("name", Html::text(&c.name))
+                    .slot("status", badge(&c.status)?)
+                    .slot("score", Html::text(&format!("{:.2}", c.score)))
+                    .slot(
+                        "facts",
+                        Html::text(
+                            &c.matched_facts
+                                .iter()
+                                .map(|s| match s.as_str() {
+                                    "registration_number" => "Registration number",
+                                    "website" => "Website host",
+                                    "email" => "Email domain",
+                                    "phone" => "Phone",
+                                    _ => "Name",
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                        ),
+                    );
+                row.actions = render(&ActionLink {
+                    id: &format!("company-use-{}", c.id),
+                    href: &format!("/companies/{}", c.id),
+                    title: "Use existing",
+                    body: Html::text("Use existing"),
+                    ..ActionLink::default()
+                })?;
+                Ok(row)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut table = FlexTable::new(&columns.id, columns.flex_columns(), rows);
+        table.event = "duplicate_grid";
+        table.zoom = columns.zoom;
+        table.suggestions = columns.flex_suggestions();
+        table.add_query = &columns.add_query;
+        table.actions = true;
+        table.caption = "Possible duplicate companies";
+        candidate_body.push(&render(&table)?);
+    }
+    let confirmation = if confirming {
+        let field = render(
+            &Field::named("reason")
+                .id("company-duplicate-reason")
+                .label("Reason for creating another company")
+                .kind(InputKind::Textarea)
+                .value(reason)
+                .required()
+                .attr("maxlength", "500")
+                .errors(
+                    errors
+                        .iter()
+                        .filter(|e| e.field == "create_anyway")
+                        .map(|e| e.message.clone())
+                        .collect(),
+                ),
+        )?;
+        let body = render(&Form {
+            id: "company-duplicate-reason-form",
+            event: "duplicate_reason",
+            change: true,
+            class: "",
+            body: field,
+            actions: Html::EMPTY,
+        })?;
+        render(&DuplicateConfirm { body })?
+    } else {
+        Html::EMPTY
+    };
+    page(
+        "company-create-page",
+        PageVariant::Form,
+        render(&CreateBody {
+            header,
+            summary: render(&summary)?,
+            form,
+            candidates: candidate_body,
+            confirmation,
+        })?,
+    )
+}
+
+pub(super) fn new_company(
+    values: &HashMap<String, String>,
+) -> (
+    NewCompany,
+    crate::CompanyFieldValues,
+    Option<Value>,
+    Option<Value>,
+    Vec<FieldError>,
+) {
+    let text = |name| values.get(name).filter(|s| !s.trim().is_empty()).cloned();
+    let mut errors = Vec::new();
+    let mut id = |name: &'static str| match text(name) {
+        None => None,
+        Some(v) => match v.parse::<i64>() {
+            Ok(v) if v > 0 => Some(v),
+            _ => {
+                errors.push(FieldError::new(name, "is invalid"));
+                None
+            }
+        },
+    };
+    let new = NewCompany {
+        name: text("name").unwrap_or_default(),
+        code: text("code"),
+        status: text("status"),
+        parent_id: id("parent_id"),
+        legal_name: text("legal_name"),
+        registration_number: text("registration_number"),
+        tax_id: text("tax_id"),
+        legal_entity_type_id: id("legal_entity_type_id"),
+        jurisdiction: text("jurisdiction"),
+        email: text("email"),
+        phone: text("phone"),
+        website: text("website"),
+        ..NewCompany::default()
+    };
+    let mut company_fields = crate::CompanyFieldValues::new();
+    if let Ok(definitions) = crate::field_contributions::definitions() {
+        for (_, definition) in definitions {
+            if let Some(value) = text(definition.id) {
+                company_fields.insert(definition.id.into(), Value::String(value));
+            }
+        }
+    }
+    let custom: serde_json::Map<String, Value> = values
+        .iter()
+        .filter_map(|(name, value)| {
+            let key = name.strip_prefix("cf_")?;
+            match key.strip_suffix("[]") {
+                Some(key) => Some((key, bilibi_custom_fields::codes_value([value.as_str()]))),
+                None => Some((key, Value::String(value.trim().to_owned())))
+                    .filter(|(_, value)| value.as_str() != Some("")),
+            }
+        })
+        .filter(|(_, value)| !value.is_null())
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect();
+    if !custom.is_empty() {
+        company_fields.insert(
+            crate::field_contributions::CUSTOM.into(),
+            Value::Object(custom),
+        );
+    }
+    let mut object = |name: &'static str| {
+        text(name).and_then(|value| match serde_json::from_str::<Value>(&value) {
+            Ok(v) if v.is_object() => Some(v),
+            _ => {
+                errors.push(FieldError::new(name, "must be a valid JSON object"));
+                None
+            }
+        })
+    };
+    let activities = object("scope_activities");
+    let metadata = object("metadata");
+    for (name, value) in values {
+        if let Some(field) = name
+            .strip_suffix("[]")
+            .filter(|field| field.starts_with("cf_"))
+        {
+            if value
+                .split(',')
+                .filter(|code| !code.trim().is_empty())
+                .count()
+                > bilibi_picklists::VALUES_MAX
+            {
+                errors.push(FieldError::new_owned(
+                    field.to_owned(),
+                    format!("must have at most {} choices", bilibi_picklists::VALUES_MAX),
+                ));
+            }
+        }
+    }
+    (new, company_fields, activities, metadata, errors)
+}

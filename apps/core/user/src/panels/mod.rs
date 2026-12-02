@@ -1,21 +1,18 @@
-//! The account panels Core User contributes to other owners' pages
-//! (`company.users`, `employee.accounts`, `dashboard.users` and
-//! `dashboard.people` embeds): the host page renders each by its embed id and
-//! never names this module. Every read here is one tenant-owned statement over
-//! `users`; dashboard summaries filter by the current workplace, while record
-//! panels retain their explicit company, Person or tenant target. The host
-//! reauthorizes the embed's access on mount, event and refresh, and each read
-//! proves the same capability again.
+//! The account and company-access panels Core User contributes to other
+//! owners' pages (`user.company-desks`, `user.person-desks`, `user.company-sso`,
+//! `user.person-accounts`, `user.dashboard-users` and `user.dashboard-people`):
+//! the host page renders each by its embed id and never names this module.
 use bilibi_database::Db;
-mod company;
-mod desks;
-pub(crate) use desks::Desks;
 mod dashboard;
+mod desks;
+mod desks_dialog;
 mod person;
+mod sso;
 
-pub(crate) use company::CompanyUsers;
 pub(crate) use dashboard::{People, Stats};
+pub(crate) use desks::Desks;
 pub(crate) use person::PersonAccounts;
+pub(crate) use sso::CompanySso;
 
 use crate::web::Pages;
 use askama::Template;
@@ -53,21 +50,6 @@ impl Listed {
 
 const COLUMNS: &str = "u.id, u.name, i.email, i.email_verified_at, NULL::bigint, (SELECT string_agg(c.name || CASE WHEN c.status='archived' THEN ' (archived)' ELSE '' END,', ' ORDER BY c.name) FROM user_desks d JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id WHERE d.tenant_id=u.tenant_id AND d.person_id=u.person_id AND c.deleted_at IS NULL)";
 const FROM: &str = "FROM users u JOIN user_identities i ON i.id=u.identity_id";
-
-/// The live staff accounts whose Person has a desk in one company, by id.
-pub(crate) async fn company_accounts(
-    client: &(impl GenericClient + Sync),
-    scope: &Scope,
-    company: i64,
-) -> Result<Vec<Listed>> {
-    let rows = client
-        .query(
-            &format!("SELECT {COLUMNS} {FROM} WHERE u.tenant_id = $1 AND EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.person_id=u.person_id AND d.company_id=$2) AND u.kind = 'staff' AND u.deleted_at IS NULL ORDER BY u.id"),
-            &[&scope.tenant(), &company],
-        )
-        .await?;
-    Ok(rows.iter().map(Listed::from_row).collect())
-}
 
 /// The live accounts that name one Person of the tenant, by id.
 pub(crate) async fn person_accounts(

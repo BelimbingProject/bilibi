@@ -12,7 +12,7 @@ mod operator_schemas;
 mod reveal;
 mod web;
 
-pub use access::{admit_page, has_delegated_company};
+pub use access::{admit_page, has_delegated_company, may_open_company};
 pub use company_agent::{COMPANY_LIST, COMPANY_RESTORE, COMPANY_SET};
 pub use image_panel::EMBED as IMAGE_EMBED;
 pub use operator_agent::{
