@@ -1,6 +1,10 @@
 //! Manual inspection of real lifecycle services on a disposable migrated
 //! database. No assertions or unit tests. Includes deliberate audit failure and
 //! two concurrent connections; never run against a shared database.
+use bilibi_agent_api::{
+    page::{Call, PageContracts},
+    plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
+};
 use bilibi_company::{
     account_eligibility, lifecycle_operations, lock_account_company, CompanyService, CreateOutcome,
     Edit, LifecycleOperation, NewCompany, SERVICE,
@@ -9,11 +13,31 @@ use bilibi_database::Db;
 use bilibi_database::MutationBoundary;
 use bilibi_party_ids::OrganisationId;
 use bilibi_person::{PersonInput, PersonKind, PersonService};
+use bilibi_tenancy::ProofFuture;
+use serde_json::{json, Value};
 use std::time::Duration;
+use tokio_postgres::Transaction;
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 type Error = Box<dyn std::error::Error>;
+
+struct Browser<'a> {
+    app: &'a bilibi_web::App,
+    token: &'a str,
+}
+impl PlanAuthority for Browser<'_> {
+    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        Box::pin(async move {
+            let scope = self.app.security.sessions.hold(tx, self.token).await?;
+            Ok(PlanIdentity {
+                scope,
+                credential_binding: format!("browser:{}", self.token),
+            })
+        })
+    }
+}
+
 fn show(label: &str, value: impl std::fmt::Debug) {
     println!("{label}: {value:?}");
 }
@@ -62,6 +86,10 @@ async fn main() -> Result<(), Error> {
     let mutations = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
+    let plans = app.services.get::<Plans>("base/agent_api.plans")?;
+    let page_contracts = app
+        .services
+        .get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
     let password = bilibi_walkthrough_fixture::PASSWORD;
     let manager_login = app.user.login(db, "manager@example.test", password).await?;
     let unassigned_staff_login = app.user.login(db, "staff@example.test", password).await?;
@@ -112,6 +140,107 @@ async fn main() -> Result<(), Error> {
         .get(0);
     assert_eq!(before, after, "a company edit must not notify its editor");
     println!("company edit does not notify its editor");
+
+    println!("== AI Connect and browser lifecycle parity");
+    let ai_id = create(
+        db,
+        &companies,
+        &manager,
+        "K2 AI lifecycle parity",
+        "pending",
+    )
+    .await?;
+    let browser_id = create(
+        db,
+        &companies,
+        &manager,
+        "K2 browser lifecycle parity",
+        "pending",
+    )
+    .await?;
+    let ai_version: i64 = client
+        .query_one(
+            "SELECT version FROM companies WHERE tenant_id=1 AND id=$1",
+            &[&ai_id],
+        )
+        .await?
+        .get(0);
+    let browser_version: i64 = client
+        .query_one(
+            "SELECT version FROM companies WHERE tenant_id=1 AND id=$1",
+            &[&browser_id],
+        )
+        .await?
+        .get(0);
+    let lifecycle_input = |company_id, version| {
+        json!({
+            "company_id": company_id,
+            "version": version,
+            "operation": "activate",
+            "reason": "Lifecycle parity proof",
+        })
+    };
+    let agent = Browser {
+        app: &app,
+        token: &manager_login.token,
+    };
+    let ai_operation = [PlannedOperation {
+        key: "core.company.lifecycle.apply".into(),
+        input: lifecycle_input(ai_id, ai_version),
+    }];
+    let review = plans.preview(db, &agent, &ai_operation).await?;
+    if review["valid"] != true {
+        return Err(format!("lifecycle AI preview was refused: {review}").into());
+    }
+    plans.commit(db, &manager, &agent, &ai_operation).await?;
+    page_contracts
+        .submit(
+            db,
+            &Call {
+                scope: &manager,
+                credential: &manager_login.token,
+                service: "core/company.pages",
+                event: "apply_lifecycle",
+                contract: "core.company.lifecycle.apply",
+            },
+            lifecycle_input(browser_id, browser_version),
+        )
+        .await?;
+    let denied = Browser {
+        app: &app,
+        token: &unassigned_staff_login.token,
+    };
+    let denied_review = plans.preview(db, &denied, &ai_operation).await?;
+    if denied_review["valid"] != false {
+        return Err("unassigned staff could preview another company's lifecycle change".into());
+    }
+    let evidence = client
+        .query(
+            "SELECT auditable_id,new_values FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='company' AND auditable_id=ANY($1) AND new_values->>'status'='active' ORDER BY auditable_id",
+            &[&vec![ai_id.to_string(), browser_id.to_string()]],
+        )
+        .await?;
+    if evidence.len() != 2
+        || evidence
+            .iter()
+            .any(|row| row.get::<_, Value>(1) != json!({"status":"active"}))
+    {
+        return Err("AI and browser lifecycle mutations did not produce the same history".into());
+    }
+    let actions: i64 = client
+        .query_one(
+            "SELECT count(*) FROM base_audit_actions WHERE tenant_id=1 AND event='company.activated' AND payload->'context'->>'reason'='Lifecycle parity proof' AND payload->'subject'->>'id'=ANY($1)",
+            &[&vec![ai_id.to_string(), browser_id.to_string()]],
+        )
+        .await?
+        .get(0);
+    if actions != 2 {
+        return Err(
+            "AI and browser lifecycle calls did not produce the same semantic history".into(),
+        );
+    }
+    println!("AI Connect and browser lifecycle paths, history and permission refusal verified");
+
     let id = create(db, &companies, &manager, "K2 lifecycle specimen", "pending").await?;
     let org = OrganisationId::new(id)?;
     for status in ["pending", "active", "suspended", "archived"] {

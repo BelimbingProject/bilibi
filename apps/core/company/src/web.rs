@@ -1545,25 +1545,35 @@ impl CompanyPage {
             "apply_lifecycle" if self.operation == "detail" => {
                 let pending = self.pending.as_mut().ok_or(Error::Invalid)?;
                 pending.reason = get("reason").into();
-                match self
-                    .company
-                    .transition_company(
-                        db,
-                        scope,
-                        self.id.ok_or(Error::Invalid)?,
-                        pending.operation,
-                        Some(&pending.reason),
-                        Some(pending.version),
-                    )
-                    .await
-                {
+                let input = serde_json::json!({
+                    "company_id": self.id.ok_or(Error::Invalid)?,
+                    "version": pending.version,
+                    "operation": pending.operation,
+                    "reason": pending.reason,
+                });
+                let call = Call {
+                    scope,
+                    credential,
+                    service: "core/company.pages",
+                    event: "apply_lifecycle",
+                    contract: "core.company.lifecycle.apply",
+                };
+                match self.contracts.submit(db, &call, input).await {
                     Ok(_) => {
                         self.pending = None;
                         self.notice = "Company status changed.".into();
                     }
-                    Err(crate::lifecycle::LifecycleError::Write(crate::WriteError::Access(
-                        Error::Unauthorized,
-                    ))) => return Err(Error::Unauthorized),
+                    Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => {
+                        return Err(Error::Unauthorized);
+                    }
+                    Err(bilibi_agent_api::Error::InvalidInput(errors)) => {
+                        pending.error =
+                            errors.into_values().flatten().collect::<Vec<_>>().join(" ");
+                    }
+                    Err(bilibi_agent_api::Error::Forbidden) => {
+                        pending.error =
+                            "You no longer have permission to change this company.".into();
+                    }
                     Err(error) => pending.error = error.to_string(),
                 }
             }

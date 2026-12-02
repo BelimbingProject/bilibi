@@ -212,6 +212,8 @@ the result returns the Company ID, new version and path for Get readback. The
 field arrives as `{"restricted": true}`. The handlers read through a pool
 bound once by the service factory.
 
+`core.company.lifecycle.apply` is the reviewed activate, reactivate, suspend and archive operation. The Company record page calls this same contract through `PageContracts`; preview and commit both check the live update capability, company reach, current version, transition, primary-company rule and current-workplace rule, and commit calls `apply_lifecycle` for the status mutation and retained semantic action.
+
 `core.company.list` reads the search text as Base Search does (`bilibi_search::terms`): each word as a prefix of a word in the name, code or legal name, all words required, `"a phrase"` in order and `-word` excluded, and a plain lookup also as PostgreSQL parses the whole text, so `Amazon.com` or `PO-2024-001` typed in full is found. It matches through the indexed `search_vector` (`core-company-007-search`); email and jurisdiction are not searched. It reads in one read-only transaction under Grid's `BOUNDS` (2 s per statement, 500 ms lock wait), so a search the server cannot finish in time is refused as temporarily unavailable instead of holding a pooled connection. `bilibi_company::search` is the same read on the caller's connection, which sets its own bounds.
 
 ## Static Extension-owned fields
@@ -247,8 +249,7 @@ restrictions. Grid prunes the corresponding dotted path from each fresh scoped
 catalog.
 
 Contributed inline saves call `core.company.update` through `PageContracts`,
-the same operation agents use. Only the remaining built-in fact, activity,
-lifecycle and create events retain the page's pending write allowance. Empty
+the same operation agents use. Lifecycle confirmation calls `core.company.lifecycle.apply`. Only the remaining built-in fact, activity and create events retain the page's pending write allowance. Empty
 controls send `null` to clear an optional field; agent text and choice inputs
 also normalize an empty string to `null`. The page and agent therefore share
 the operation's value semantics.
@@ -582,7 +583,7 @@ For manual runtime inspection (fresh disposable migrated database):
 BILIBI_COMPANY_DEMO=disposable cargo run -p bilibi-company --example k2-lifecycle-walkthrough --locked
 ```
 
-The walkthrough prints lifecycle transitions and refusals, Unicode reason validation, stale versions, a deliberate PostgreSQL audit failure/rollback, two connections contending for a customer-account/company lock, customer account-eligibility changes and the retained-action count. It creates a disposable staff Person link and desk through Core User to prove current-workplace lifecycle behavior; the direct customer account-eligibility checks remain separate.
+The walkthrough proves AI Connect and browser `PageContracts` lifecycle calls produce the same mutation and semantic history, checks a live permission refusal, and prints lifecycle transitions and refusals, Unicode reason validation, stale versions, a deliberate PostgreSQL audit failure/rollback, two connections contending for a customer-account/company lock, customer account-eligibility changes and the retained-action count. It creates a disposable staff Person link and desk through Core User to prove current-workplace lifecycle behavior; the direct customer account-eligibility checks remain separate.
 
 ## Company pages (K3)
 
