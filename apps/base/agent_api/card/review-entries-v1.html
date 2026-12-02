@@ -592,7 +592,7 @@ function control(row,schema,path,required=false,position={}) {
   } else if(multiline) {
     box.classList.add('field-group');
     input=el('textarea',{rows:5});
-    let raw=value??'',range;
+    let raw=value==null||typeof value==='string'?value??'':JSON.stringify(value),range;
     let mixedHistory=raw.includes('\r');
     input.value=raw;
     function refuseHistory(event) {

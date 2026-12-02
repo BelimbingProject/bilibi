@@ -27,7 +27,7 @@ const limit = 100000;
 const sqlPrefix = "SELECT 2\n-- ";
 drafts.push(sqlPrefix + "😀".repeat(limit - sqlPrefix.length));
 const instance = {label:'Browser walkthrough', origin:location.origin, role:'development'};
-let plans = 0;
+let plans = 0, checkedInvalid = false;
 
 function expect(value, message) {
   if (!value) throw new Error(message);
@@ -96,13 +96,34 @@ addEventListener('message', event => {
         key, operation:{title:'Save a database query', input:{type:'object',
           required:['sql_query'], properties:{
             sql_query:{type:'string',title:'SQL Query',maxLength:limit,'x-bilibi-multiline':true}
-          }}}, entries:[{sql_query:drafts[0]}], instance,
+          }}}, entries:[{sql_query:123}], instance,
         plan_max_operations:10, mcp_requests_per_minute:600, review_max_entries:100
       }}});
     } else if (method === 'tools/call' && params.name === 'plan') {
+      const [operation] = params.arguments.operations;
+      if (!checkedInvalid) {
+        expect(operation.input.sql_query === 123, 'The untouched invalid value was changed before validation.');
+        checkedInvalid = true;
+        reply({structuredContent:{valid:false,instance,results:[{
+          index:0,valid:false,error:{code:'invalid_input',fields:{sql_query:['Expected a string.']}}
+        }]}});
+        const correctInvalid = () => {
+          const doc = frame.contentDocument;
+          if (!doc.querySelector('#field-0-sql_query-error')?.textContent.includes('Expected a string.')) {
+            setTimeout(correctInvalid, 20);
+            return;
+          }
+          try {
+            const editor = doc.querySelector('#field-0-sql_query');
+            expect(editor.value === '123', 'The invalid value is unavailable for correction.');
+            paste(editor, 0, editor.value.length, drafts[0]);
+          } catch (error) { result.textContent = 'FAIL: ' + error.message; }
+        };
+        setTimeout(correctInvalid, 20);
+        return;
+      }
       const step = plans++;
       const expected = drafts[step];
-      const [operation] = params.arguments.operations;
       expect(operation.input.sql_query === expected, 'The dry run got different SQL.');
       reply({structuredContent:{valid:true,instance,results:[
         {index:0,valid:true,preview:{before:{description:"Previous description"},after:{...operation.input,description:""}}}

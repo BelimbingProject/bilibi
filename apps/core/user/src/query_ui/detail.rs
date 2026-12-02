@@ -227,16 +227,18 @@ impl Detail {
                 if value.len() > max || value.contains('\0') {
                     return Err(Error::Invalid);
                 }
+                if target.as_str() == value
+                    || (target.contains('\r')
+                        && target.replace("\r\n", "\n").replace('\r', "\n") == value)
+                {
+                    continue;
+                }
                 if key == "sql_query" {
                     if target.contains('\r') {
-                        if target.as_str() != value
-                            && target.replace("\r\n", "\n").replace('\r', "\n") != value
-                        {
-                            self.error = SQL_EDIT_NOTICE.into();
-                        }
+                        self.error = SQL_EDIT_NOTICE.into();
                         continue;
                     }
-                    sql_changed = target.as_str() != value;
+                    sql_changed = true;
                 }
                 *target = value.into();
             }

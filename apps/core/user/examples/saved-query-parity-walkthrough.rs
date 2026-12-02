@@ -271,6 +271,100 @@ async fn check_editor(
     Ok(())
 }
 
+async fn check_multiline_metadata(
+    db: &mut Db,
+    editor: &PageService<Scope, Error>,
+    doors: &Doors<'_>,
+) -> Result<()> {
+    let description = "First line\r\nSecond line";
+    let mut input = draft("SELECT 1");
+    input["name"] = json!("First label\nSecond label");
+    input["description"] = json!(description);
+    let mut query = doors.agent(db, CREATE, input).await?;
+    let path = HashMap::from([(
+        "slug".into(),
+        query["path"]
+            .as_str()
+            .and_then(|path| path.strip_prefix("/admin/system/database-queries/"))
+            .ok_or("missing saved query path")?
+            .into(),
+    )]);
+    let empty = HashMap::new();
+    let mut detail = editor
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "detail",
+            scope: Some(doors.browser),
+            path: &path,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("missing live query editor")?;
+    let initial = detail
+        .update(LiveRequest {
+            db,
+            scope: doors.browser,
+            credential: doors.credential,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    for (form, field, value) in [
+        (
+            "query-label-form",
+            "query-name-input",
+            "First label\nSecond label",
+        ),
+        ("query-details-form", "query-description-input", description),
+    ] {
+        let controls = initial
+            .html
+            .split_once(&format!("<form id=\"{form}\""))
+            .and_then(|(_, rest)| rest.split_once("</form>"))
+            .ok_or("missing metadata form")?
+            .0;
+        assert_eq!(controls.matches("<textarea ").count(), 1);
+        assert!(controls.contains(&format!("<textarea id=\"{field}\"")));
+        assert!(controls.contains(value));
+    }
+    let label = "Renamed first line\nRenamed second line";
+    for (change, expected_description) in [
+        (json!({"type":"change_field","name":label}), description),
+        (
+            json!({"type":"change_field","description":"Edited first line\nEdited second line"}),
+            "Edited first line\nEdited second line",
+        ),
+    ] {
+        detail
+            .update(LiveRequest {
+                db,
+                scope: doors.browser,
+                credential: doors.credential,
+                input: LiveInput::Event(&change),
+            })
+            .await?;
+        let key = format!("{}:{}", query["id"], query["version"]);
+        let save = json!({"type":"save","query":key});
+        detail
+            .update(LiveRequest {
+                db,
+                scope: doors.browser,
+                credential: doors.credential,
+                input: LiveInput::Event(&save),
+            })
+            .await?;
+        let trail = history(db, doors.browser, &query).await?;
+        let (_, _, saved) = trail.last().ok_or("missing browser save history")?;
+        assert_eq!(saved["name"], label);
+        assert_eq!(saved["description"], expected_description);
+        query["version"] = saved["version"].clone();
+    }
+    doors.browser(db, "delete", DELETE, target(&query)).await?;
+    Ok(())
+}
+
 async fn check_overlapping_delete_reviews(
     db: &mut Db,
     pages: &PageService<Scope, Error>,
@@ -662,6 +756,7 @@ async fn main() -> Result<()> {
     let browser_copy = doors.browser(db, "save", UPDATE, browser_edit).await?;
     assert_eq!(browser_copy["draft"]["sql_query"], browser_sql);
 
+    check_multiline_metadata(db, &editor, &doors).await?;
     remove_fixture_query_history(db, &browser).await?;
     assert!(history(db, &browser, &browser_copy).await?.is_empty());
     assert!(history(db, &browser, &renamed).await?.is_empty());

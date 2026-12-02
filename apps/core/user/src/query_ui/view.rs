@@ -344,29 +344,39 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
             target.as_deref().unwrap_or_default(),
         )?);
     }
-    let mut fields = fragment(
-        &Field::named("name")
-            .id("query-name-input")
-            .label("Label")
-            .hint("Example: Active customers")
-            .value(&state.draft.name)
-            .attr("data-debounce", "150"),
-    )?;
-    fields.push(&fragment(
-        &Field::named("description")
-            .id("query-description-input")
-            .label("Description")
-            .value(&state.draft.description)
-            .attr("data-debounce", "150"),
-    )?);
-    let details = fragment(&Form {
+    let mut details = fragment(&Form {
+        id: "query-label-form",
+        event: "change_field",
+        change: true,
+        body: fragment(
+            &Field::named("name")
+                .id("query-name-input")
+                .label("Label")
+                .hint("Example: Active customers")
+                .kind(InputKind::Textarea)
+                .attr("rows", "2")
+                .value(&state.draft.name)
+                .attr("data-debounce", "150"),
+        )?,
+        ..Default::default()
+    })?;
+    details.push(&fragment(&Form {
         id: "query-details-form",
         event: "change_field",
         change: true,
-        body: fields,
+        class: "mt-3",
+        body: fragment(
+            &Field::named("description")
+                .id("query-description-input")
+                .label("Description")
+                .kind(InputKind::Textarea)
+                .attr("rows", "3")
+                .value(&state.draft.description)
+                .attr("data-debounce", "150"),
+        )?,
         actions,
         ..Default::default()
-    })?;
+    })?);
     let dirty = if state.dirty {
         fragment(&Badge {
             kind: BadgeKind::Warning,
