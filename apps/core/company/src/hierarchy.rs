@@ -80,10 +80,6 @@ impl ParentChanges {
     pub(super) fn record_create(client: &dyn bilibi_agent_api::OperationClient, parent: i64) {
         client.set_preview_link(NEW_CHILDREN, 0, parent, true);
     }
-
-    pub(super) fn parent_of(&self, id: i64, stored: Option<i64>) -> Option<i64> {
-        self.moves.get(&id).copied().unwrap_or(stored)
-    }
 }
 
 pub(super) async fn check_parent(

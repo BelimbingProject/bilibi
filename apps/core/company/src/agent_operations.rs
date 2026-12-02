@@ -767,8 +767,7 @@ impl WriteHandler for Parent {
                 )
                 .await
                 .map_err(bilibi_database::Error::from)?;
-            let hierarchy = ParentChanges::preview(client);
-            let before = hierarchy.parent_of(company_id, row.get(1));
+            let before: Option<i64> = row.get(1);
             let parent_name = if let Some(parent) = parent {
                 organisation::authorize_target(sql, scope, parent, UPDATE).await?;
                 organisation::require_writable(sql, scope, parent, false)
@@ -779,7 +778,7 @@ impl WriteHandler for Parent {
                     scope,
                     Some(company_id),
                     Some(parent),
-                    &hierarchy,
+                    &ParentChanges::preview(client),
                 )
                 .await?;
                 if !errors.is_empty() {

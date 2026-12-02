@@ -148,7 +148,13 @@ pub(crate) async fn save_parent_in(
     crate::setup::refuse(scope)?;
     crate::hierarchy::lock(tx.sql(), scope).await?;
     organisation::authorize_target(tx.sql(), scope, id, UPDATE).await?;
-    organisation::require_writable(tx.sql(), scope, id, true)
+    if let Some(parent) = parent {
+        organisation::authorize_target(tx.sql(), scope, parent, UPDATE).await?;
+    }
+    let mut companies = vec![id];
+    companies.extend(parent);
+    crate::eligibility::lock_company_rows(tx.sql(), scope, &companies).await?;
+    organisation::require_writable(tx.sql(), scope, id, false)
         .await
         .map_err(write_error)?;
     let row = tx
@@ -162,8 +168,7 @@ pub(crate) async fn save_parent_in(
         return Err(Error::Conflict.into());
     }
     if let Some(parent) = parent {
-        organisation::authorize_target(tx.sql(), scope, parent, UPDATE).await?;
-        organisation::require_writable(tx.sql(), scope, parent, true)
+        organisation::require_writable(tx.sql(), scope, parent, false)
             .await
             .map_err(write_error)?;
         let errors = crate::hierarchy::check_parent(
