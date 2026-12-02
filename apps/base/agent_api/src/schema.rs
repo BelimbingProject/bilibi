@@ -73,6 +73,11 @@ fn check_node(node: &Value, depth: usize) -> Result<(), String> {
         return Err("schema is too deeply nested".into());
     }
     let object = node.as_object().ok_or("schema must be an object")?;
+    if depth > 0 && object.is_empty() {
+        // An empty schema `{}` inside an array (`items: {}`) accepts any JSON
+        // value, validated by the receiving contract (e.g. tabular cells).
+        return Ok(());
+    }
     let kind = node
         .get("type")
         .and_then(Value::as_str)
@@ -316,6 +321,9 @@ fn errors_at(
         if !matches!(schema["type"].as_str(), Some("integer" | "string")) {
             add(errors, path, "a record reference needs an ID field".into());
         }
+        return;
+    }
+    if schema.as_object().is_some_and(|map| map.is_empty()) {
         return;
     }
     let kind = schema["type"].as_str().unwrap_or("");

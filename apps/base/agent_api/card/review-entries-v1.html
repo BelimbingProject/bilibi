@@ -350,8 +350,11 @@ function newRow(input={},operation=state.data.operation) {
 }
 function banner(instance) {
   state.data.instance=clone(instance);
-  $('instance').textContent=instance.label;$('role').textContent=instance.role;$('origin').textContent=instance.origin;$('notice').textContent=instance.notice;
-  $('banner').className=instance.production||instance.environment==='production'?'production':instance.environment==='staging'?'staging':'';
+  const isProd=!!(instance.production||instance.environment==='production');
+  const isStaging=instance.environment==='staging';
+  $('banner').hidden=!isProd&&!isStaging;
+  $('instance').textContent=instance.label;$('role').textContent=instance.role;$('origin').textContent=instance.origin;$('notice').textContent=instance.notice||'';
+  $('banner').className=isProd?'production':isStaging?'staging':'';
 }
 async function opened(answer) {
   if(state.data||state.cancelled)return; // A host replay must never reset a completed or cancelled review.

@@ -64,7 +64,7 @@ pub(crate) fn register(
                     && schema["items"]["properties"]["values"]["items"]["type"] == "string"
             })
         };
-        let Some(import) = &registered.definition.import else {
+        let Some(import) = &registered.import else {
             return Err(invalid(entry));
         };
         if !accepts(import.create, binding.create_field)

@@ -230,10 +230,14 @@ function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many || one + 
 // ---------------------------------------------------------------------------
 const ROLE_WORD = { development: 'Dev', staging: 'Staging', production: 'Production' };
 const ROLE_MESSAGE = {
-  development: 'Development server. Test updates on your computer before installing them here.',
-  staging: 'Test copy. Changes here do not affect production.',
+  development: '',
+  staging: '',
 };
 function banner(instance) {
+  if (instance.role === 'development') {
+    document.getElementById('banner').replaceChildren();
+    return;
+  }
   const tone = instance.colour || 'info';
   document.getElementById('banner').replaceChildren(el('div', { class: 'banner', data: { tone }, id: 'instance-banner' }, [
     el('span', { class: 'role', text: ROLE_WORD[instance.role] || instance.role }),

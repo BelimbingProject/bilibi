@@ -36,6 +36,7 @@ use std::sync::Arc;
 
 pub(crate) const PAGES: &str = "base/bulk_data.pages";
 pub(crate) const FILES: &str = "base/bulk_data.files";
+pub(crate) const TEMPLATES: &str = "base/bulk_data.templates";
 pub(crate) const EXPORT_FILES: &str = "base/bulk_data.export-files";
 pub(crate) const INDEX: &str = "/imports";
 const NEW: &str = "/imports/new";
@@ -172,6 +173,7 @@ fn status(run: &Run) -> Result<Html> {
         (RunState::Previewing, _) => Badge::status(BadgeKind::Plain, "Checking"),
         (RunState::Previewed, _) => Badge::status(BadgeKind::Neutral, "Checked"),
         (RunState::Running, _) => Badge::status(BadgeKind::Plain, "Importing"),
+        (RunState::Paused, _) => Badge::status(BadgeKind::Warning, "Paused"),
         (RunState::Completed, _) => Badge::status(BadgeKind::Success, "Imported"),
         (RunState::Undoing, _) => Badge::status(BadgeKind::Plain, "Undoing"),
         (RunState::Undone, _) => Badge::status(BadgeKind::Neutral, "Undo finished"),
@@ -286,6 +288,9 @@ inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.detail", provenan
 inventory::submit! { Contribution::new(DOWNLOADS, "base/bulk_data.failed-rows", provenance!(), &Download {
     path: "/imports/{id}/failed-rows", service: FILES, operation: "failed-rows", access: Access::Capability(VIEW),
 }) }
+inventory::submit! { Contribution::new(DOWNLOADS, "base/bulk_data.template", provenance!(), &Download {
+    path: "/imports/template", service: TEMPLATES, operation: "template", access: Access::Capability(VIEW),
+}) }
 inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.export", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
     method: Method::Get, path: "/exports/{id}", service: PAGES, operation: "export",
     access: Access::Capability(VIEW), framed: true,
@@ -302,6 +307,8 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageW
     contracts: &[
         ("preview", "base.bulk_data.import.preview"),
         ("start", "base.bulk_data.import.start"),
+        ("pause", "base.bulk_data.import.pause"),
+        ("resume", "base.bulk_data.import.resume"),
         ("cancel", "base.bulk_data.import.cancel"),
         ("undo", "base.bulk_data.import.undo"),
         ("save_mapping", "base.bulk_data.mapping.save"),

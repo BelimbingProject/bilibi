@@ -77,6 +77,7 @@ pub struct Edge {
     pub(crate) reviews: Arc<bilibi_base::agent_api::Reviews>,
     /// Names the record kind an operation acts on, for the exchange row.
     pub(crate) records: Arc<bilibi_base::records::Records>,
+    bulk_data: Arc<bilibi_base::bulk_data::BulkData>,
     integration: Arc<Integration>,
     pub(crate) settings: Arc<Settings>,
     /// Per-sender minutes of the machine edges: OAuth, MCP, SCIM and the SSO
@@ -96,6 +97,7 @@ impl Edge {
             plans: services.get("base/agent_api.plans")?,
             reviews: services.get("base/agent_api.reviews")?,
             records: services.get(bilibi_base::records::SERVICE)?,
+            bulk_data: services.get(bilibi_base::bulk_data::SERVICE)?,
             integration: services.get(bilibi_base::integration::SERVICE)?,
             settings: services.get("base/settings.store")?,
             machines: Throttle::default(),
@@ -141,6 +143,7 @@ pub fn router(app: App) -> Router<App> {
         .route("/api/v1/operations/{key}/call", post(call))
         .route("/api/v1/plans", post(plan))
         .route("/api/v1/plans/commit", post(commit))
+        .route("/api/v1/bulk-data/uploads", post(bulk_upload))
         .route("/api/v1", any(not_found))
         .route("/api/v1/{*rest}", any(not_found));
     Router::new()
@@ -1410,4 +1413,147 @@ async fn commit(State(app): State<App>, request: Request) -> Response {
     .await;
     let result = with_record_urls(&app, result);
     agent.answer(Some("agent_api.commit".into()), targets, result)
+}
+
+/// Bearer-authenticated raw CSV or JSONL upload for large imports above the
+/// 1 MiB plan payload bound (ADR 39). Respects ADR 37: `start=true` (real
+/// write) requires **Save without asking me**, whereas draft uploads and
+/// `dry_run=true` checks write zero business records.
+async fn bulk_upload(State(app): State<App>, request: Request) -> Response {
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    let trace = trace(&request);
+    let uri = request.uri().clone();
+    let headers = request.headers().clone();
+    let agent = match authenticate(db, &app, &headers, &trace, None).await {
+        Ok(agent) => agent,
+        Err(refusal) => return refusal.into_response(),
+    };
+    let result = async {
+        let Query(query) =
+            Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid_request())?;
+        let record_type = query
+            .get("record_type")
+            .map(String::as_str)
+            .filter(|v| !v.is_empty())
+            .ok_or_else(invalid_request)?;
+        let file_name = query
+            .get("file_name")
+            .map(String::as_str)
+            .filter(|v| !v.is_empty());
+        let content_type = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        let format = match query.get("format").map(String::as_str) {
+            Some("csv") => bilibi_base::bulk_data::Format::Csv,
+            Some("jsonl") => bilibi_base::bulk_data::Format::Jsonl,
+            Some(_) => return Err(invalid_request()),
+            None if content_type.contains("ndjson")
+                || content_type.contains("jsonl")
+                || file_name.is_some_and(|n| n.to_ascii_lowercase().ends_with(".jsonl")) =>
+            {
+                bilibi_base::bulk_data::Format::Jsonl
+            }
+            None => bilibi_base::bulk_data::Format::Csv,
+        };
+        let flag = |key: &str| -> std::result::Result<bool, Refusal> {
+            match query.get(key).map(String::as_str) {
+                None | Some("false") => Ok(false),
+                Some("true") => Ok(true),
+                Some(_) => Err(invalid_request()),
+            }
+        };
+        let start = flag("start")?;
+        let dry_run = flag("dry_run")?;
+        let start_immediately = start || dry_run;
+        if start && !dry_run {
+            let auto_save = agent
+                .scope
+                .agent()
+                .is_some_and(|facet| facet.save_without_asking());
+            if !auto_save {
+                return Err(refusal(
+                    StatusCode::FORBIDDEN,
+                    json!({
+                        "error": "review_required",
+                        "message": "Starting an import directly requires Save without asking me. Upload as a draft (omit start=true) and plan base.bulk_data.import.start, or turn on Save without asking me.",
+                        "settings_url": format!("{}/settings/ai-connections", app.origin.trim_end_matches('/')),
+                    }),
+                ));
+            }
+        }
+        let duplicates = match query.get("duplicates").map(String::as_str) {
+            None | Some("skip") => bilibi_base::bulk_data::Policy::Skip,
+            Some("update") => bilibi_base::bulk_data::Policy::Update,
+            Some("create") => bilibi_base::bulk_data::Policy::Create,
+            Some(_) => return Err(invalid_request()),
+        };
+        let source_key = query
+            .get("source_key")
+            .filter(|v| !v.is_empty())
+            .cloned();
+        let default_name = match format {
+            bilibi_base::bulk_data::Format::Csv => "import.csv",
+            bilibi_base::bulk_data::Format::Jsonl => "import.jsonl",
+        };
+        db.release();
+        let bytes = axum::body::to_bytes(
+            request.into_body(),
+            usize::try_from(bilibi_ui::upload::MAX_FILE_SIZE).unwrap_or(usize::MAX),
+        )
+            .await
+            .map_err(|_| {
+                refusal(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    json!({"error": "payload_too_large"}),
+                )
+            })?;
+        let uploaded = app
+            .api
+            .bulk_data
+            .upload_raw(
+                db,
+                &agent.scope,
+                bilibi_base::bulk_data::UploadOptions {
+                    record_type,
+                    format,
+                    file_name: file_name.unwrap_or(default_name),
+                    start_immediately,
+                    dry_run,
+                    duplicates,
+                    source_key,
+                },
+                &bytes,
+            )
+            .await
+            .map_err(|err| match err {
+                Error::NotFound => error(StatusCode::NOT_FOUND, "not_found"),
+                Error::Forbidden => error(StatusCode::FORBIDDEN, "forbidden"),
+                Error::Unauthorized => error(StatusCode::UNAUTHORIZED, "invalid_token"),
+                other => unavailable(&other),
+            })?;
+        match uploaded {
+            Ok(run) => {
+                let label = app.api.bulk_data.label(&run.record_type);
+                let mut answer = run.json(label);
+                answer["url"] = json!(format!(
+                    "{}/imports/{}",
+                    app.origin.trim_end_matches('/'),
+                    run.id
+                ));
+                Ok(json!({"result": answer}))
+            }
+            Err(message) => Err(refusal(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                json!({"error": "invalid_input", "message": message}),
+            )),
+        }
+    }
+    .await;
+    agent.answer(
+        Some("base.bulk_data.import.upload".into()),
+        Vec::new(),
+        result,
+    )
 }

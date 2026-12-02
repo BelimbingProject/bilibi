@@ -462,4 +462,67 @@ impl Products {
         let rows=client.query("SELECT p.id,p.product_id,p.selling_company,p.currency,p.amount,p.effective_on::text AS effective_on,c.minor_units FROM core_product_prices p JOIN currencies c ON c.code=p.currency WHERE p.tenant_id=$1 AND p.product_id=$2 AND p.selling_company=$3 ORDER BY p.effective_on DESC,p.id DESC LIMIT $4 OFFSET $5",&[&scope.tenant(),&product,&company,&limit.clamp(1,100),&offset.max(0)]).await?;
         Ok((rows.iter().map(Price::row).collect::<Result<_>>()?, total))
     }
+    pub(crate) async fn preview_import_undo(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        id: i64,
+        version: i64,
+    ) -> Result<Product> {
+        authorize_key(client, scope, MANAGE).await?;
+        let product = self.load(client, scope, id, false).await?;
+        if product.version != version {
+            return Err(Error::Conflict);
+        }
+        Ok(product)
+    }
+    /// Remove one untouched Product whose import undo claim is held in the same
+    /// transaction. Any record that now refers to it is left in place.
+    pub(crate) async fn undo_import(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        id: i64,
+        version: i64,
+    ) -> Result<()> {
+        authorize_key(tx.sql(), scope, MANAGE).await?;
+        let old = self.load(tx.sql(), scope, id, true).await?;
+        if old.version != version {
+            return Err(Error::Conflict);
+        }
+        let tenant = scope.tenant();
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                match sql
+                    .query_opt(
+                        "DELETE FROM core_products WHERE tenant_id=$1 AND id=$2 AND version=$3 RETURNING id",
+                        &[&tenant, &id, &version],
+                    )
+                    .await
+                {
+                    Ok(Some(_)) => {}
+                    Ok(None) => return Err(Error::Conflict),
+                    Err(error)
+                        if error.code()
+                            == Some(&tokio_postgres::error::SqlState::FOREIGN_KEY_VIOLATION) =>
+                    {
+                        return Err(Error::refused(
+                            "Another record now uses this product, so it was left alone.",
+                        ));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+                Ok((
+                    (),
+                    vec![Change {
+                        kind: "product".into(),
+                        id,
+                        old: old.to_json(),
+                        new: Value::Null,
+                    }],
+                ))
+            })
+        })
+        .await
+    }
 }

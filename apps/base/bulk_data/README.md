@@ -1,13 +1,16 @@
-# Bulk data: CSV import, export and bulk updates
+# Bulk data: universal import, export and bulk updates
 
-**Use it for:** CSV import, CSV export and setting one field on many records of your type, through your own contracts.
+**Use it for:** contract-driven CSV, JSONL, and Tabular JSON imports (including AI Connect fast load), CSV export, and setting one field on many records through your own contracts ([ADR 39](../../../docs/architecture/decisions/39-universal-ai-bulk-imports.md)).
 
-**Not for:** an import page, CSV parser or bulk-update handler of your own.
+**Not for:** an import page, CSV/JSONL parser, or bulk-update handler of your own.
 
-`base/bulk_data` lets people bring a module's records in from a CSV file through that module's own write contracts, take a list's records out to CSV through its own list contract, and set one field on many records through its own update contract, for any module that opts in ([ADR 10](../../../docs/architecture/decisions/10-queued-jobs-call-contracts.md), issue 133). Lists tick rows with `FlexTable`'s `Selection` (`apps/base/ui`).
-## Opting a record type in
+`base/bulk_data` automatically discovers every job-callable tenant `SafeWrite` create/load operation in `base/agent_api` (`WriteHandler::creates()` or a create/add/log/assign/rates.set key) as an import target with zero boilerplate, and lets modules enrich any target with a `RecordType` contribution for duplicate matching, parent-run references, CSV export, or bulk updates ([ADR 10](../../../docs/architecture/decisions/10-queued-jobs-call-contracts.md), [ADR 39](../../../docs/architecture/decisions/39-universal-ai-bulk-imports.md), issues #133, #1044, #1072). Lists tick rows with `FlexTable`'s `Selection` (`apps/base/ui`).
 
-Declare a dependency on `base/bulk_data` and contribute one `RecordType` per type, with id `<module>.<name>` (the type's key in runs and saved mappings; keep it stable):
+## Universal discovery and opting in
+
+Every job-callable `SafeWrite` create/load contract (`Channel::Job` allowed, no `step_up`, object input schema, tenant/company scope) is automatically registered under its operation key (for example `core.company.create` and `core.product.create`) using the contract's own capability and schema. When a module contributes a `RecordType` with `import: Some(...)` claiming that same create operation, the explicit `RecordType` supersedes the auto-discovered entry so there are never duplicates.
+
+To add duplicate matching, parent-run references, CSV export, or bulk updates, declare a dependency on `base/bulk_data` and contribute one `RecordType` per type, with id `<module>.<name>` (the type's key in runs and saved mappings; keep it stable):
 
 ```rust
 inventory::submit! { Contribution::new(bilibi_bulk_data::RECORD_TYPES, "core/person.contacts", provenance!(), &RecordType {
@@ -60,7 +63,7 @@ Move each `Import.id` to `RecordType.id` and wrap each supported import declarat
 
 ## Letting people undo an import
 
-An owner may let people undo a completed import by contributing `ImportUndo` under `IMPORT_UNDO`, with the **same id and module provenance** as the `RecordType`:
+An owner may let people undo a completed or cancelled import by contributing `ImportUndo` under `IMPORT_UNDO`, with the **same id and module provenance** as either its `RecordType` or its auto-discovered create operation key (for example `core.company.create` or `core.product.create`):
 
 ```rust
 inventory::submit! { Contribution::new(bilibi_bulk_data::IMPORT_UNDO, "core/person.contacts", provenance!(), &bilibi_bulk_data::ImportUndo {
@@ -68,11 +71,11 @@ inventory::submit! { Contribution::new(bilibi_bulk_data::IMPORT_UNDO, "core/pers
 }) }
 ```
 
-The create result must return `created_version`. Bulk Data stores that version only for a real row that the owner reports as created. The removal operation takes `run_id`, `delete_id` and `delete_version`; it must call `BulkData::claim_undo` in the same `MutationTransaction` before deleting the owner record. This claim proves that the record came from the import being undone and records the result beside the owner deletion, so both changes commit or roll back together.
+The create result must return `created_version` (either a top-level property name such as `"version"` or a JSON pointer such as `"/record/version"`). Bulk Data stores that version only for a real row that the owner reports as created. The removal operation takes `run_id`, `delete_id` and `delete_version`; it must call `BulkData::claim_undo` in the same `MutationTransaction` before deleting the owner record. This claim proves that the record came from the import being undone and records the result beside the owner deletion, so both changes commit or roll back together.
 
 Boot refuses an undo contribution that names another module, a removal operation that a queued job cannot call, or an input without the configured run, id and version properties. Owners should version every edit and refuse deletion when another record now refers to the created record. A version conflict is listed as **Changed; left in place**. Another owner refusal is listed as **Could not remove**, with the reason from the owner.
 
-The undo starts only while the completed run is inside `bulk_data.import_undo_days`, which defaults to 7 days. Each created record is removed through the owner operation in one audited transaction. Updated, skipped and action rows are never removed. If a job stops, the run page offers **Resume undo**; records already removed stay removed, and the next job continues with the remaining rows.
+The undo starts only while the completed or cancelled run is inside `bulk_data.import_undo_days`, which defaults to 7 days. Each created record is removed through the owner operation in one audited transaction. Updated, skipped and action rows are never removed. People can trigger **Undo** either from the `/imports` table's row actions or from the `/imports/{id}` run page (both confirm with `ConfirmDialog`). If a job stops, the run page offers **Resume undo**; records already removed stay removed, and the next job continues with the remaining rows. Core adopters: `core/person` (`core/person.contacts`), `core/affiliation` (`core/affiliation.affiliations`), `core/company` (`core.company.create`), and `core/product` (`core.product.create`).
 
 ## Owner business results
 
@@ -99,20 +102,23 @@ This seam supports [CX lead import 117](https://github.com/cx2027/bilibi-dom-cx/
 | `draft` | Uploaded; map it, check it or import it |
 | `previewing`, `previewed` | The dry run is working or finished. The owner's preview checks each row before any import writes. |
 | `running`, `completed` | Rows are being written, or all are done; the person gets a notice |
+| `paused` | Temporarily paused by its person (`base.bulk_data.import.pause`); rows already written stay, and **Continue** (`base.bulk_data.import.resume`) picks up from `next_row` without duplicates |
 | `undoing`, `undone` | Created records are being checked and removed, or the undo has finished; changed and protected records stay and are listed |
-| `cancelled` | Stopped during the import; rows already written stay. A cancelled check returns to `draft` |
+| `cancelled` | Stopped during the import; rows already written stay and can still be undone when the type supports `ImportUndo`. A cancelled check returns to `draft` |
 | `stopped` (read only) | The job ended without finishing (its person lost access, or every attempt failed); cancel and start again |
 
-- **Upload** (`/imports/new`). The picker shows only record types you can import. Choose a type and select a file. Refused in words: not UTF-8 (a byte-order mark is fine), not CSV, no header, a blank or repeated column, a row wider than the header, larger than `bulk_data.import_max_bytes`, more rows than `bulk_data.import_max_rows`.
+- **Upload** (`/imports/new`). The searchable `Combobox` shows every explicit and auto-discovered record type you can import, and offers a live **Download CSV template** link (`/imports/template?record_type=...`) for scalar-compatible types. Upload a `.csv` or `.jsonl` file (up to `bulk_data.import_max_bytes` and `bulk_data.import_max_rows`). Refused in words: not UTF-8 (a byte-order mark is fine), invalid CSV or JSONL, no header, a blank or repeated column, a row wider than the header, larger than `bulk_data.import_max_bytes`, more rows than `bulk_data.import_max_rows`.
+- **AI Connect fast load (`base.bulk_data.import.load`)**: AI agents inspect a target's live tenant schema (restricted fields removed, `x-bilibi-picklist` choices resolved, active `custom_fields` included, limits and undo capability listed) with `base.bulk_data.schema`, stage and validate the data in their own harness, and submit **Tabular JSON** (`columns` + `rows`, compact token usage with full JSON typing for nested arrays/objects), **JSONL** (`jsonl`), or **CSV** (`csv`) in a single call. Staging the private `Artifacts` file happens outside the commit transaction (`WriteHandler::prepares()`); committing binds the artifact and enqueues the Queue job immediately (`dry_run: false` default) and returns `/imports/{id}` so the user can watch live progress, pause, continue, cancel, or undo. For payloads larger than the 1 MiB plan cap, agents upload raw CSV/JSONL directly to `POST /api/v1/bulk-data/uploads`.
+- **Live progress, data visibility and controls**: before starting, `/imports/{id}` previews the first 5 parsed rows (live-mapped for CSV, or object fields for JSONL) and starts immediately on **Import N rows** without an intermediary confirmation dialog. While running or paused, `/imports/{id}` shows a live `ProgressBar` (throttled live wakes every 5 rows or 250 ms) with **Pause**, **Continue**, and **Cancel** (`ConfirmDialog`), a header link to the target record list, and the processed rows newest-first with up to 6 actual imported field columns (`row_data`) right inside the results table. `/imports` exposes **Pause**, **Continue**, **Cancel**, and **Undo** directly as local row `IconButton` actions.
 - **Mapping**: for each field, a column or a fixed value. A reference field's column is looked up, or names a row of a completed parent import (one of the person's own, in the same company) by its source key. `source_key` names the column a later child import uses. `duplicates`: `skip` (default), `update` or `create`.
 - **Check file** (dry run) and **Import** run in the background as the person, through `bilibi_agent_api::job`. Each real row is one transaction: the owner's preview and commit, with the row's result beside it; a refusal is recorded in words and the run goes on. A row locks its run with a single-row read (`store::lock`) and never counts the run's recorded rows, so an import's cost grows with its rows, not with their square; the counts are read for the pages and once when the run ends. Every row the run writes shares its trace ID.
 - **Slices**: an attempt works for two minutes, then queues the rest from the next unrecorded row. A retried attempt never writes a row twice.
 - **Access**: each row rechecks the type's import capability and the contract's own; losing `admin.import.create` stops the job.
-- **Failed rows** download from `/imports/{id}/failed-rows` (`?pass=preview` for the dry run's): the file's columns plus an Error column, UTF-8 with a byte-order mark, and a cell a spreadsheet would run as a formula is prefixed with `'`.
+- **Failed rows** download from `/imports/{id}/failed-rows` (`?pass=preview` for the dry run's): for CSV runs, the file's columns plus an Error column (UTF-8 with a byte-order mark and formula-prefix protection); for JSONL/Tabular JSON runs, `.jsonl` (`application/x-ndjson`) with each failed object and its `error`.
 - **Saved mappings** are saved by name per record type, shared in the company, and offered when the file's header has every column they read.
 
 - **A restarted check**: a pass records only for the job its run names. A check cancelled and started again has a new job; the old one stops at its next batch instead of recording rows planned with the earlier mapping.
-- **Personal-data erasure**: the uploaded file is the person's data as typed, and a row's source key and message can quote a cell. The owner's `erase_exports_in` therefore also marks every run of its record type in the tenant, and of each type with a field naming it as `parent` (an affiliations file names contacts). A marked run reads as `erased`: its file name is `[erased]`, its header and mapping are empty, its file is not offered, its rows answer no source key, message, created version or undo message, it is no longer a parent, and a run still working, including an undo, ends as `cancelled`. An erased run cannot start or resume an undo. Fixed mapping values cannot be matched safely to one subject, so the same audited transaction deletes every company-shared saved mapping for the affected record types. `remove_erased_exports` then blanks the rows (5,000 row numbers per transaction) and deletes the file through Artifacts, and sets `cleaned_at`. Outcomes, record ids and result links stay; to import the file again, upload it again.
+- **Personal-data erasure**: the uploaded file is the person's data as typed, and a row's source key, `row_data` preview snapshot, and message can quote cell values. The owner's `erase_exports_in` therefore also marks every run of its record type in the tenant, and of each type with a field naming it as `parent` (an affiliations file names contacts). A marked run reads as `erased`: its file name is `[erased]`, its header and mapping are empty, its file is not offered, its rows answer no source key, `row_data`, message, created version or undo message, it is no longer a parent, and a run still working (including paused or undoing) ends as `cancelled`. An erased run cannot start or resume an undo. Fixed mapping values cannot be matched safely to one subject, so the same audited transaction deletes every company-shared saved mapping for the affected record types. `remove_erased_exports` then blanks the rows (`row_data = NULL`, 5,000 row numbers per transaction) and deletes the file through Artifacts, and sets `cleaned_at`. Outcomes, record ids and result links stay; to import the file again, upload it again.
 
 A run is visible only to the person who started it while working at the desk where it was opened.
 
@@ -160,11 +166,14 @@ Capabilities `admin.import.view` (pages and reads) and `admin.import.create` (st
 
 | Operation | Kind | Does |
 | --- | --- | --- |
-| `base.bulk_data.types` | read | Record types the person may import, with their fields |
+| `base.bulk_data.types` | read | Record types (explicit and auto-discovered) the person may import, with supported formats and undo flag |
+| `base.bulk_data.schema` | read | Live materialized tenant schema for one import target: restricted fields removed, pick-lists resolved, active custom fields included, limits, and formats |
 | `base.bulk_data.import.list`, `.get`, `.rows` | read | Their runs, one run (with fitting saved mappings and possible parents), a pass's row results |
 | `base.bulk_data.mapping.list` | read | Saved mappings of a record type |
+| `base.bulk_data.import.load` | write | Load Tabular JSON (`columns` + `rows`), JSONL, or CSV in one call and start importing immediately (`dry_run: false` default), returning `/imports/{id}` |
 | `base.bulk_data.import.preview`, `.start` | write | Map a run and start the dry run or the real run |
-| `base.bulk_data.import.cancel` | write | Stop a working run |
+| `base.bulk_data.import.pause`, `.resume` | write | Pause an active check or import at the next row, or continue a paused run from `next_row` |
+| `base.bulk_data.import.cancel`, `.undo` | write | Stop a working or paused run; undo untouched created rows of a completed or cancelled run |
 | `base.bulk_data.mapping.save`, `.delete` | write | Saved mappings |
 | `base.bulk_data.export.get`, `.list` | read | One of the person's exports, with its download path once ready; their newest exports |
 | `base.bulk_data.export.start` | write | Start an export of a list (filters as JSON object text, optionally `except_ids` to leave out) or of ticked ids |
@@ -172,11 +181,11 @@ Capabilities `admin.import.view` (pages and reads) and `admin.import.create` (st
 | `base.bulk_data.update.get`, `.rows`, `.list` | read | One bulk update, its records' results, the person's newest |
 | `base.bulk_data.update.start`, `.cancel` | write | Start a bulk update of ticked ids or a list's filters (optionally `except_ids` to leave out); stop one |
 
-Receiving the file is the page's `receive` event, a listed allowance: Artifacts takes bytes outside a contract, and a plan's input is bounded at 1 MiB. Agents work on runs their person uploaded until agent-supplied files land.
+Receiving browser-uploaded files is the page's `receive` event; agents submit payloads up to the 1 MiB plan cap via `base.bulk_data.import.load` (`WriteHandler::prepares()`) or larger raw CSV/JSONL files via `POST /api/v1/bulk-data/uploads`.
 
 ## Storage and audit
 
-`base_bulk_data_runs`, `base_bulk_data_rows` and `base_bulk_data_mappings` (migration `base-bulk-data-001-imports`), `base_bulk_data_exports` (`base-bulk-data-002-exports`), and `base_bulk_data_updates` and `base_bulk_data_update_rows` (`base-bulk-data-003-updates`), every statement carrying the tenant. Owner result links and the `action` outcome are added by `base-bulk-data-005-import-results`; the erasure marks of a run (`erased_for`, `cleaned_at`) and an export's `cleaned_at` by `base-bulk-data-006-import-erasure`; import undo state and row results by `base-bulk-data-007-import-undo`. Changes are audited as `base/bulk_data.run`, `.row`, `.mapping`, `.export`, `.update` and `.update_row`, never with a file's data or a filter's values; the owner audits each record it writes or removes. An erasure's invalidations and clean-up are audited under the same kinds (`.export`, `.run`), as counts and ids. An export keeps its filters only while it runs, and a bulk update only until it has found its records: a search can quote a person's name or email.
+`base_bulk_data_runs`, `base_bulk_data_rows` and `base_bulk_data_mappings` (migration `base-bulk-data-001-imports`), `base_bulk_data_exports` (`base-bulk-data-002-exports`), and `base_bulk_data_updates` and `base_bulk_data_update_rows` (`base-bulk-data-003-updates`), every statement carrying the tenant. Owner result links and the `action` outcome are added by `base-bulk-data-005-import-results`; the erasure marks of a run (`erased_for`, `cleaned_at`) and an export's `cleaned_at` by `base-bulk-data-006-import-erasure`; import undo state and row results by `base-bulk-data-007-import-undo`; run `format` (`csv`/`jsonl`) and the `paused` state by `base-bulk-data-008-universal-ai-imports`. Changes are audited as `base/bulk_data.run`, `.row`, `.mapping`, `.export`, `.update` and `.update_row`, never with a file's data or a filter's values; the owner audits each record it writes or removes. An erasure's invalidations and clean-up are audited under the same kinds (`.export`, `.run`), as counts and ids. An export keeps its filters only while it runs, and a bulk update only until it has found its records: a search can quote a person's name or email.
 
 **Planner statistics**: a real import pass or bulk update counts the rows each of its transactions writes into every table, the owner's included (`pg_stat_xact_user_tables`). When an attempt stops writing (its slice ends, it finishes or it is stopped), it runs `ANALYZE` on each table it gave 200 or more rows, on the job's connection outside any transaction. Until then the planner keeps the old row count, and a search straight after a large batch can pick a plan that runs for minutes (#717, #719). A role that may not analyze is reported on stderr; the run's result stands.
 
@@ -199,3 +208,5 @@ For owner-result semantics, `cargo run -p bilibi-web --example import-results-wa
 `BILIBI_BULK_DATA_DEMO=disposable cargo run -p bilibi-web --example import-results-walkthrough -- --company-scope` checks that the fixture owner lists company A rows, the import uses desk A despite a CSV company value, and a filtered or selected-ID export from desk A excludes company B rows. It checks that export rejects a supplied company ID, and that desk B refuses the list and import without their grants and export preview with only the read grant. A tenant-wide type can still be imported and exported in either desk. `scripts/run-walkthroughs.sh grid-company-bulk` runs the same proof.
 
 `cargo run -p bilibi-bulk-data --example custom-import-walkthrough`, with the same disposable variables, proves dynamic discovery, tenant isolation, dry-run non-writing, all scalar types, exact decimals, invalid values, duplicate patches preserving unmapped values, saved mappings and refusal of archived keys through real contracts and Queue. Mounted-page events also prove that applying an archived mapping and editing another control retains the unavailable key until explicitly removed, and that selecting a fixed yes/no value imports the untouched Off value as false.
+
+`cargo run -p bilibi-bulk-data --example universal-import-walkthrough` (`scripts/run-walkthroughs.sh bulk-universal-import`), with the same disposable variables, proves universal auto-discovery of `core.company.create` and `core.product.create`, `base.bulk_data.schema` and CSV template generation, `base.bulk_data.import.load` with Tabular JSON and JSONL plus failed-row `.jsonl` download, live Pause → Continue → Complete with zero duplicates, Cancel → Undo on `core.product.create` and completed Undo on `core.company.create` (verifying `"/record/version"` and preserving edited records), and raw JSONL upload (`upload_raw`).

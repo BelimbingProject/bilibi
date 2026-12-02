@@ -259,9 +259,8 @@ impl BulkData {
     ) -> std::result::Result<(&Registered, &'static crate::Export), WriteError> {
         let registered = self.registered(key)?;
         let export = registered
-            .definition
-            .export
-            .as_ref()
+            .record_type()
+            .and_then(|record| record.export.as_ref())
             .ok_or_else(|| refused("record_type", "cannot be exported"))?;
         Ok((registered, export))
     }
@@ -345,10 +344,13 @@ impl BulkData {
         let catalog = bilibi_grid::Catalog::for_scope(client, scope)
             .await
             .map_err(|_| refused("columns", "cannot be read by you"))?;
-        if catalog.table(registered.definition.table).is_none() {
+        let table = registered
+            .table
+            .ok_or_else(|| refused("record_type", "cannot be exported"))?;
+        if catalog.table(table).is_none() {
             return Err(refused("record_type", "is not a list you may read"));
         }
-        if let Err(spec) = shown(&catalog, registered.definition.table, columns) {
+        if let Err(spec) = shown(&catalog, table, columns) {
             return Err(refused(
                 "columns",
                 &format!("names {spec}, which is not a column of this list"),
@@ -635,7 +637,7 @@ impl BulkData {
         {
             return None;
         }
-        let table = registered.definition.table;
+        let table = registered.table?;
         let shown = shown(&seeing.catalog, table, &run.columns).ok()?;
         let seen: String = shown
             .iter()
@@ -944,7 +946,9 @@ impl BulkData {
                 Err(failed) => return Ok(Err(failed)),
             },
         };
-        let table = registered.definition.table;
+        let Some(table) = registered.table else {
+            return Ok(Err(Failed("This record type cannot be exported.".into())));
+        };
         let Ok(shown) = shown(&seeing.catalog, table, &run.columns) else {
             return Ok(Err(Failed("A column of the list no longer exists.".into())));
         };
@@ -1052,7 +1056,7 @@ impl BulkData {
         started: std::time::Instant,
         access: Option<(&Scope, &ExportRun, &str)>,
     ) -> Result<std::result::Result<Listed, Failed>> {
-        let id_property = registered.definition.id;
+        let id_property = registered.id_property();
         // Records unticked after "Select all" are left out before the limit
         // counts, so what is left is what the limit judges.
         let left_out: std::collections::HashSet<&str> =

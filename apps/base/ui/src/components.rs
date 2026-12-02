@@ -830,3 +830,58 @@ pub struct StatStrip<'a> {
     pub href: &'a str,
     pub items: Vec<StatItem>,
 }
+
+/// Fragments arranged on one wrapping row with standard 8 px spacing.
+#[derive(Template, Debug, Default)]
+#[template(
+    source = r#"{% import "components.html" as ui %}{% call ui::cluster(parts=parts) %}{% endcall %}"#,
+    ext = "html"
+)]
+pub struct Cluster {
+    pub parts: Vec<Html>,
+}
+
+/// Whole-number completion percentage clamped to `0..=100` for [`ProgressBar`].
+pub fn progress_percent(value: &i64, max: &i64) -> i64 {
+    let (value, max) = (*value, *max);
+    if max <= 0 || value <= 0 {
+        0
+    } else if value >= max {
+        100
+    } else {
+        (value.saturating_mul(100)) / max
+    }
+}
+
+/// Safe `max` attribute for `<progress>` (always at least `1`).
+pub fn progress_max(max: &i64) -> i64 {
+    (*max).max(1)
+}
+
+/// A value-driven progress bar built on native `<progress value max>` with
+/// tabular percentage and optional caption.
+#[derive(Template, Debug)]
+#[template(
+    source = r#"{% import "components.html" as ui %}{% call ui::progress_bar(id=id, label=label, value=value, max=max, caption=caption, kind=kind) %}{% endcall %}"#,
+    ext = "html"
+)]
+pub struct ProgressBar<'a> {
+    pub id: &'a str,
+    pub label: &'a str,
+    pub value: i64,
+    pub max: i64,
+    pub caption: &'a str,
+    pub kind: crate::StatusKind,
+}
+impl Default for ProgressBar<'_> {
+    fn default() -> Self {
+        Self {
+            id: "",
+            label: "",
+            value: 0,
+            max: 0,
+            caption: "",
+            kind: crate::StatusKind::Info,
+        }
+    }
+}

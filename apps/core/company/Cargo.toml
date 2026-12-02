@@ -12,6 +12,7 @@ bilibi-principal-directory.workspace = true
 bilibi-agent-api = { path = "../../base/agent_api" }
 bilibi-audit.workspace = true
 bilibi-authz = { path = "../../base/authz" }
+bilibi-bulk-data.workspace = true
 bilibi-database.workspace = true
 bilibi-geonames = { path = "../geonames" }
 bilibi-security.workspace = true

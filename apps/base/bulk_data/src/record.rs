@@ -7,10 +7,11 @@
 //! cannot call (one that declares step-up or leaves out the job door), an
 //! undeclared or foreign capability, a match field, reference, parent or bulk
 //! field that does not exist, and a list contract a job cannot page through.
-use bilibi_agent_api::{job::JobContracts, RegisteredOperation};
+use bilibi_agent_api::{job::JobContracts, Handler, RegisteredOperation, Registry};
 use bilibi_module_registry::{Catalog, Consumer, Entry, RegistryError};
+use bilibi_records::Records;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 pub const RECORD_TYPES: &str = "base/bulk_data.record_types";
 
@@ -165,12 +166,33 @@ pub struct Field {
     pub reference: Option<&'static Reference>,
 }
 
-/// A record type as boot accepted it.
+/// Unified import specification for both explicit `RecordType` contributions
+/// and auto-discovered `agent_api` create/load contracts (ADR 39).
+#[derive(Clone, Debug)]
+pub(crate) struct ImportSpec {
+    pub capability: &'static str,
+    pub create: &'static str,
+    pub duplicates: Option<&'static Duplicates>,
+    pub references: &'static [Reference],
+}
+
+/// A record type (explicit or auto-discovered) as boot accepted it.
 pub(crate) struct Registered {
     pub custom: Option<&'static crate::CustomImport>,
     pub key: &'static str,
-    pub definition: &'static RecordType,
+    pub owner_module: &'static str,
+    pub label: String,
+    pub table: Option<&'static str>,
+    pub record_kind: Option<&'static str>,
+    pub path: Option<&'static str>,
+    /// JSON pointer to the created record's ID inside the create result (`"/id"`).
+    pub id_pointer: String,
+    pub company_scoped: bool,
+    pub definition: Option<&'static RecordType>,
+    pub import: Option<ImportSpec>,
     pub fields: Vec<Field>,
+    pub supports_csv: bool,
+    pub input_schema: Value,
     pub results: Option<&'static crate::ImportResults>,
     pub undo: Option<&'static crate::ImportUndo>,
     /// The update contract's field properties.
@@ -184,11 +206,14 @@ pub(crate) struct Registered {
 }
 
 impl Registered {
-    pub fn import(&self) -> bilibi_database::Result<&Import> {
+    pub fn import(&self) -> bilibi_database::Result<&ImportSpec> {
+        self.import.as_ref().ok_or(bilibi_database::Error::NotFound)
+    }
+    pub fn record_type(&self) -> Option<&'static RecordType> {
         self.definition
-            .import
-            .as_ref()
-            .ok_or(bilibi_database::Error::NotFound)
+    }
+    pub fn id_property(&self) -> &'static str {
+        self.definition.map_or("id", |record| record.id)
     }
 }
 
@@ -328,15 +353,52 @@ fn kind(schema: &Value) -> Option<Kind> {
     }
 }
 
-/// Checks every contributed type against the contracts and vocabulary.
+/// Whether an unregistered `agent_api` write operation qualifies for automatic
+/// contract-driven import (ADR 39).
+fn auto_importable(
+    registered: &RegisteredOperation,
+    owner: &dyn bilibi_agent_api::WriteHandler,
+) -> bool {
+    let key = registered.definition.key;
+    if registered.provenance.module == "base/bulk_data"
+        || registered.provenance.module == "base/agent_api"
+        || registered.definition.capability == bilibi_agent_api::SIGNED_IN
+    {
+        return false;
+    }
+    if owner.creates().is_some() {
+        return true;
+    }
+    if key.ends_with(".rates.set") {
+        return true;
+    }
+    let Some(verb) = key.rsplit('.').next() else {
+        return false;
+    };
+    verb == "create"
+        || verb.starts_with("create_")
+        || verb.ends_with("_create")
+        || verb == "add"
+        || verb.starts_with("add_")
+        || verb.starts_with("log_")
+        || verb == "assign"
+}
+
+/// Checks every contributed type against the contracts and vocabulary, then
+/// auto-discovers job-callable create/load contracts not already claimed by an
+/// explicit `RecordType` (ADR 39).
 pub(crate) fn register(
     catalog: &Catalog,
     jobs: &JobContracts,
+    registry: &Registry,
+    records: &Records,
 ) -> bilibi_module_registry::Result<BTreeMap<&'static str, Registered>> {
     let vocabulary = bilibi_authz::vocabulary::Vocabulary::from_catalog(catalog)?;
     let entries = catalog.entries::<RecordType>(RECORD_TYPES)?;
     let grid = bilibi_grid::installed()?;
     let mut types = BTreeMap::new();
+    let mut claimed_creates = HashSet::new();
+    let mut used_labels = HashSet::new();
     for entry in entries {
         shape(entry)?;
         let record = entry.get::<RecordType>()?;
@@ -413,6 +475,7 @@ pub(crate) fn register(
         let mut fields = Vec::new();
         let mut update_fields = Vec::new();
         let mut limited = BTreeMap::new();
+        let mut input_schema = Value::Null;
         let mut take_limit = |operation: &RegisteredOperation| {
             let limit = properties(&operation.input).is_some_and(|p| p.contains_key("limit"));
             limited.insert(operation.definition.key, limit);
@@ -420,6 +483,8 @@ pub(crate) fn register(
         if let Some(import) = &record.import {
             let create = writable(import.create)?;
             own(create, "create contract")?;
+            input_schema = create.input.clone();
+            claimed_creates.insert(import.create);
             let create_properties = properties(&create.input).ok_or_else(|| {
                 invalid(
                     entry,
@@ -600,13 +665,35 @@ pub(crate) fn register(
                 }
             }
         }
+        let record_kind = records
+            .kinds()
+            .find(|kind| kind.table == record.table)
+            .map(|kind| kind.key);
+        let import_spec = record.import.as_ref().map(|import| ImportSpec {
+            capability: import.capability,
+            create: import.create,
+            duplicates: import.duplicates.as_ref(),
+            references: import.references,
+        });
+        let supports_csv = import_spec.is_some();
+        used_labels.insert(record.label.to_ascii_lowercase());
         types.insert(
             entry.id,
             Registered {
                 custom: None,
                 key: entry.id,
-                definition: record,
+                owner_module: module,
+                label: record.label.to_owned(),
+                table: Some(record.table),
+                record_kind,
+                path: record.path,
+                id_pointer: format!("/{}", record.id),
+                company_scoped,
+                definition: Some(record),
+                import: import_spec,
                 fields,
+                supports_csv,
+                input_schema,
                 results: None,
                 undo: None,
                 update_fields,
@@ -616,31 +703,119 @@ pub(crate) fn register(
             },
         );
     }
+    // Auto-discover every job-callable tenant create/load contract not already
+    // claimed by an explicit RecordType (ADR 39).
+    for registered_op in registry.operations.values() {
+        let op = registered_op.definition;
+        if claimed_creates.contains(op.key) || types.contains_key(op.key) {
+            continue;
+        }
+        let Handler::SafeWrite(owner) = op.handler else {
+            continue;
+        };
+        if jobs.writable(op.key).is_err() || !auto_importable(registered_op, owner) {
+            continue;
+        }
+        let Some(cap) = vocabulary.capabilities.get(op.capability) else {
+            continue;
+        };
+        if cap.definition.audience != bilibi_authz::Audience::Tenant {
+            continue;
+        }
+        let Some(create_properties) = properties(&registered_op.input) else {
+            continue;
+        };
+        if create_properties.is_empty() {
+            continue;
+        }
+        let created = owner.creates();
+        let kind = created
+            .and_then(|created| records.kind(created.kind))
+            .or_else(|| records.kind_of_operation(op.key));
+        let table = kind.map(|k| k.table);
+        let company_scoped = table
+            .and_then(|name| grid.table(name))
+            .map(|t| t.source().company_scoped)
+            .unwrap_or(cap.definition.company_scoped);
+        let id_pointer = created
+            .map(|c| c.id_pointer.to_owned())
+            .unwrap_or_else(|| "/id".to_owned());
+        let label = match kind {
+            Some(k) if op.key.ends_with(".create") => {
+                let plural = sentence_case(&records.kind_nouns(k.key).1);
+                if used_labels.insert(plural.to_ascii_lowercase()) {
+                    plural
+                } else {
+                    op.title.to_owned()
+                }
+            }
+            _ => {
+                used_labels.insert(op.title.to_ascii_lowercase());
+                op.title.to_owned()
+            }
+        };
+        let mandatory = required(&registered_op.input);
+        let mut fields: Vec<Field> = create_properties
+            .iter()
+            .filter_map(|(name, schema)| field(name, schema, mandatory.contains(&name.as_str())))
+            .collect();
+        fields.sort_by(|a, b| b.required.cmp(&a.required).then(a.name.cmp(&b.name)));
+        let supports_csv = !fields.is_empty()
+            && mandatory
+                .iter()
+                .all(|name| fields.iter().any(|field| field.name == **name));
+        types.insert(
+            op.key,
+            Registered {
+                custom: None,
+                key: op.key,
+                owner_module: registered_op.provenance.module,
+                label,
+                table,
+                record_kind: kind.map(|k| k.key),
+                path: kind.and_then(|k| k.path),
+                id_pointer,
+                company_scoped,
+                definition: None,
+                import: Some(ImportSpec {
+                    capability: op.capability,
+                    create: op.key,
+                    duplicates: None,
+                    references: &[],
+                }),
+                fields,
+                supports_csv,
+                input_schema: registered_op.input.clone(),
+                results: None,
+                undo: None,
+                update_fields: Vec::new(),
+                bulk_fields: Vec::new(),
+                bulk_update_fields: Vec::new(),
+                limited: BTreeMap::new(),
+            },
+        );
+    }
     for entry in catalog.entries::<crate::ImportResults>(crate::IMPORT_RESULTS)? {
         let registered = types
             .get_mut(entry.id)
             .ok_or_else(|| crate::result::invalid(entry))?;
-        if catalog
-            .entries::<RecordType>(RECORD_TYPES)?
-            .iter()
-            .find(|record| record.id == entry.id)
-            .is_none_or(|record| record.provenance.module != entry.provenance.module)
-        {
+        if registered.import.is_none() || registered.owner_module != entry.provenance.module {
             return Err(crate::result::invalid(entry));
         }
         registered.results = Some(entry.get::<crate::ImportResults>()?);
     }
-    let record_entries = catalog.entries::<RecordType>(RECORD_TYPES)?;
     for entry in catalog.entries::<crate::ImportUndo>(crate::IMPORT_UNDO)? {
         let undo = crate::undo::check(entry)?;
         let registered = types
             .get_mut(entry.id)
             .ok_or_else(|| crate::undo::invalid(entry, "does not name an import record type"))?;
-        if record_entries
-            .iter()
-            .find(|record| record.id == entry.id)
-            .is_none_or(|record| record.provenance.module != entry.provenance.module)
-        {
+        if registered.import.is_none() {
+            return Err(crate::undo::invalid(
+                entry,
+                "names a record type that does not support import",
+            ));
+        }
+        if registered.owner_module != entry.provenance.module {
             return Err(crate::undo::invalid(
                 entry,
                 "must name a record type of the same module",
@@ -683,7 +858,6 @@ pub(crate) fn register(
     }
     for registered in types.values() {
         for reference in registered
-            .definition
             .import
             .iter()
             .flat_map(|import| import.references)
@@ -691,7 +865,7 @@ pub(crate) fn register(
             if let Some(parent) = reference.parent {
                 if !types
                     .get(parent)
-                    .is_some_and(|parent| parent.definition.import.is_some())
+                    .is_some_and(|parent| parent.import.is_some())
                 {
                     return Err(RegistryError::Contribution(format!(
                         "import record type {} names parent {parent}, which is not an import record type",
@@ -702,4 +876,13 @@ pub(crate) fn register(
         }
     }
     Ok(types)
+}
+
+/// Auto-discovered record labels use sentence case (`DESIGN.md`): `"companies"` -> `"Companies"`.
+fn sentence_case(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
 }

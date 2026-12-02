@@ -1536,3 +1536,33 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
     justify-content: center;
   }
 }
+
+.ui-progress {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 0.5rem;
+  overflow: hidden;
+  border-radius: 9999px;
+  background: var(--color-surface-sunken);
+  border: 1px solid var(--color-low-contrast-line);
+}
+.ui-progress::-webkit-progress-bar {
+  background: var(--color-surface-sunken);
+  border-radius: 9999px;
+}
+.ui-progress::-webkit-progress-value {
+  background: var(--color-brand);
+  border-radius: 9999px;
+  transition: width 150ms ease;
+}
+.ui-progress::-moz-progress-bar {
+  background: var(--color-brand);
+  border-radius: 9999px;
+}
+[data-progress="warning"] .ui-progress::-webkit-progress-value { background: var(--color-warning); }
+[data-progress="warning"] .ui-progress::-moz-progress-bar { background: var(--color-warning); }
+[data-progress="success"] .ui-progress::-webkit-progress-value { background: var(--color-success); }
+[data-progress="success"] .ui-progress::-moz-progress-bar { background: var(--color-success); }
+[data-progress="error"] .ui-progress::-webkit-progress-value { background: var(--color-danger); }
+[data-progress="error"] .ui-progress::-moz-progress-bar { background: var(--color-danger); }

@@ -688,7 +688,7 @@ async fn main() -> Result<()> {
         "failed rows of the import before erasure",
         bulk.failed_rows(db, &admin, ada_import, Pass::Run)
             .await
-            .map(|(_, bytes)| String::from_utf8_lossy(&bytes).contains("ada@example.test")),
+            .map(|(_, bytes, _)| String::from_utf8_lossy(&bytes).contains("ada@example.test")),
     );
     println!("import {ada_import}: rows keyed by Ada's email={keyed}; fixed personal value and saved mapping stored; child file {child_import} uploaded");
     if keyed != 1 {
@@ -1431,7 +1431,7 @@ async fn main() -> Result<()> {
     let refused = failed_rows.is_err();
     show(
         "download the failed rows of the erased import",
-        failed_rows.map(|(_, bytes)| bytes.len()),
+        failed_rows.map(|(_, bytes, _)| bytes.len()),
     );
     let erased = bulk.run(&**client, &admin, ada_import).await?.erased;
     println!("import {ada_import} reads as erased: {erased}");

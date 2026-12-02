@@ -92,14 +92,15 @@ pub use auth::{
 };
 pub use chart::{Chart, ChartKind, Series, MAX_CATEGORIES, MAX_SERIES, MAX_SLICES};
 pub use components::{
-    active_badge, button_class, card_body_class, card_flat, stat_strip_columns, status_badge,
+    active_badge, button_class, card_body_class, card_flat, progress_max, progress_percent,
+    stat_strip_columns, status_badge,
 };
 pub use components::{
-    ActionLink, AppFrame, BackLink, Badge, BadgeKind, Button, ButtonVariant, Card, Chrome,
+    ActionLink, AppFrame, BackLink, Badge, BadgeKind, Button, ButtonVariant, Card, Chrome, Cluster,
     CreateButton, DayKind, DayMonth, DayTile, Fact, Facts, Fold, Header, Icon, IconButton,
     IconContext, IconKind, IdentityImage, IdentityImageKind, IdentityImageSize, LivePanelAnchor,
-    LivePanelStack, Page, PageVariant, RecordFacts, SectionHeading, StatItem, StatKind, StatStrip,
-    Toggle, DEMOTED_ACTION_CLASS, NO_COUNT, WEEKDAYS,
+    LivePanelStack, Page, PageVariant, ProgressBar, RecordFacts, SectionHeading, StatItem,
+    StatKind, StatStrip, Toggle, DEMOTED_ACTION_CLASS, NO_COUNT, WEEKDAYS,
 };
 pub use error_page::{
     copy_for, debug_document, error_document, portal_copy_for, portal_error_document, DebugFrame,

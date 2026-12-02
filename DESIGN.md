@@ -67,7 +67,7 @@ Reuse the shared macros and typed models. Do not hand-write markup or copy class
 
 | Need | Use | Source |
 | --- | --- | --- |
-| Page, card, section, stack, cluster, narrowing, removable, button, badge, icon | `templates/components.html` and `src/components.rs` | `apps/base/ui` |
+| Page, card, section, stack, cluster, narrowing, removable, button, badge, icon, progress bar (`ProgressBar`) | `templates/components.html` and `src/components.rs` | `apps/base/ui` |
 | The brand in the top bar and on credential pages: the installation's own logo and name, or the Bilibi name beside its mark | `wordmark` over the host's `Brand`, sized by `WordmarkSize` | `apps/base/ui`, `apps/base/branding` |
 | The installation accent as a choice | `AccentPicker` (`accent_picker` in `templates/components.html`, `src/accent.rs`) | `apps/base/ui` |
 | Company mark or account picture with a fixed-size fallback | `IdentityImage` and `identity_image` | `apps/base/ui` |
@@ -256,7 +256,7 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 | Panel notice | Where a panel cannot reach the page flash |
 | Connection | One "Connection interrupted" banner announces a dropped socket that stays down longer than two seconds; a shorter drop resumes quietly. The page reconnects with backoff and remounts in place |
 | Error pages | One shell from `apps/web/src/errors.rs`. Debug detail only in debug builds |
-| Which Bilibi | The status bar always shows the stored server role, instance label and colour. A Core Administrator can click it to open Server Instance. Staging also shows the top-bar badge; Every role shows a badge on sign-in. A review or confirmation opens with the instance banner on every instance, production included. Dev and Staging use the operator's `instance.colour` status role. Production uses a neutral badge. Dev and Staging explain the effect of changes in sign-in tooltips and reviews. The operator's `instance.label` keeps the name in words |
+| Which Bilibi | The status bar always shows the stored server role, instance label and colour. A Core Administrator can click it to open Server Instance. Staging also shows the top-bar badge; every role shows a badge on sign-in. Dev shows no confirmation banner or "does not affect production" notice. Staging and Production show their compact instance badge on security reviews. The operator's `instance.label` keeps the name in words |
 
 - A failure says what happened, what it cost, and what to do next.
 - Recover before reporting. Users are not an error channel.

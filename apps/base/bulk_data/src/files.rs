@@ -153,9 +153,33 @@ impl Download<Scope, Error> for FailedRows {
                 None | Some("run") => Pass::Run,
                 Some(_) => return Err(Error::NotFound),
             };
-            let (name, bytes) = self
+            let (name, bytes, media_type) = self
                 .0
                 .failed_rows(request.db, request.scope, id, pass)
+                .await?;
+            Ok(FileBody::attachment(bytes, media_type, &name))
+        })
+    }
+}
+
+/// `/imports/template?record_type=...`: downloadable CSV header template for
+/// any flat-compatible importable record type.
+pub(crate) struct TemplateFile(pub Arc<BulkData>);
+
+impl Download<Scope, Error> for TemplateFile {
+    fn serve<'a>(&'a self, request: DownloadRequest<'a, Scope>) -> DownloadFuture<'a, Error> {
+        Box::pin(async move {
+            let record_type = request
+                .query
+                .get("record_type")
+                .map(String::as_str)
+                .filter(|value| !value.is_empty())
+                .ok_or(Error::NotFound)?;
+            let object = request.db.get().await?;
+            let client: &tokio_postgres::Client = object;
+            let (name, bytes) = self
+                .0
+                .csv_template(client, request.scope, record_type)
                 .await?;
             Ok(FileBody::attachment(bytes, "text/csv", &name))
         })

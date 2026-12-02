@@ -147,7 +147,8 @@ impl BulkData {
             ).await?.is_some();
         let available = supported
             && !run.erased
-            && ((run.state == RunState::Completed
+            && ((matches!(run.state, RunState::Completed | RunState::Cancelled)
+                && run.pass == Some(crate::Pass::Run)
                 && deadline.is_some_and(|at| at > Timestamp::now())
                 && has_created)
                 || (run.state == RunState::Undoing && run.stopped));
@@ -179,10 +180,12 @@ impl BulkData {
         if run.erased {
             return Err(crate::refused("run_id", "was erased and cannot be undone"));
         }
-        if run.state != RunState::Completed && !(run.state == RunState::Undoing && run.stopped) {
+        if !matches!(run.state, RunState::Completed | RunState::Cancelled)
+            && !(run.state == RunState::Undoing && run.stopped)
+        {
             return Err(crate::refused(
                 "run_id",
-                "is not a finished import waiting to be undone or a stopped undo",
+                "is not a finished or cancelled import waiting to be undone or a stopped undo",
             ));
         }
         if !availability.available {

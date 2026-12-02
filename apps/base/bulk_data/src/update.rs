@@ -316,9 +316,8 @@ impl BulkData {
     ) -> std::result::Result<(&Registered, &'static crate::BulkUpdate), WriteError> {
         let registered = self.registered(key)?;
         let bulk = registered
-            .definition
-            .bulk_update
-            .as_ref()
+            .record_type()
+            .and_then(|record| record.bulk_update.as_ref())
             .ok_or_else(|| refused("record_type", "cannot be updated in bulk"))?;
         Ok((registered, bulk))
     }
@@ -349,8 +348,10 @@ impl BulkData {
         let Ok((registered, _)) = self.updatable(key) else {
             return Ok(Vec::new());
         };
-        let restricted =
-            bilibi_authz::restrictions_for(client, scope, registered.definition.table).await?;
+        let Some(table) = registered.table else {
+            return Ok(Vec::new());
+        };
+        let restricted = bilibi_authz::restrictions_for(client, scope, table).await?;
         Ok(self.offers(client, scope, key, &restricted).await?.fields)
     }
 
@@ -368,7 +369,9 @@ impl BulkData {
         let Ok(registered) = self.registered(key) else {
             return Ok(Offers::default());
         };
-        let definition = registered.definition;
+        let Some(definition) = registered.record_type() else {
+            return Ok(Offers::default());
+        };
         let pages = held.contains(VIEW);
         let export = pages
             && definition
@@ -402,8 +405,10 @@ impl BulkData {
         bilibi_authz::authorize_key(client, scope, VIEW).await?;
         bilibi_authz::authorize_key(client, scope, bulk.capability).await?;
         crate::work_company(scope, "update records in bulk")?;
-        let restricted =
-            bilibi_authz::restrictions_for(client, scope, registered.definition.table).await?;
+        let table = registered
+            .table
+            .ok_or_else(|| refused("record_type", "cannot be updated in bulk"))?;
+        let restricted = bilibi_authz::restrictions_for(client, scope, table).await?;
         let Some(field) = registered
             .bulk_fields
             .iter()
@@ -962,7 +967,7 @@ impl BulkData {
                 Outcome::Error,
                 Some(format!(
                     "You no longer have permission to update {} in bulk.",
-                    registered.definition.label.to_lowercase()
+                    registered.label.to_lowercase()
                 )),
             )
         } else {

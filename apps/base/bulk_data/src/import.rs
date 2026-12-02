@@ -8,8 +8,8 @@
 //! Queue's attempt timeout, and a retried attempt never records a row twice.
 use crate::stats::Written;
 use crate::{
-    csv, files::FILES, mapping::convert, record::Registered, store, BulkData, Field, Mapping,
-    Outcome, Pass, Policy, Run, RunState, WORKER,
+    csv, files::FILES, mapping::convert, record::Registered, store, structured, BulkData, Field,
+    Format, Mapping, Outcome, Pass, Policy, Run, RunState, WORKER,
 };
 use bilibi_agent_api::Error as ContractError;
 use bilibi_database::Db;
@@ -20,7 +20,7 @@ use bilibi_queue::{Execution, Handler, HandlerFuture, Outcome as JobOutcome};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Map, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -30,6 +30,9 @@ pub(crate) const SERVICE: &str = "base/bulk_data.import-job";
 const SLICE: Duration = Duration::from_secs(120);
 /// Dry-run results recorded per transaction.
 const BATCH: usize = 50;
+/// Live UI wake throttle during real runs: fast progress without flooding sockets.
+const WAKE_EVERY: usize = 5;
+const WAKE_INTERVAL: Duration = Duration::from_millis(250);
 
 pub(crate) struct ImportJob(pub Arc<BulkData>);
 
@@ -106,6 +109,58 @@ struct Recorded {
     key: Option<String>,
     message: Option<String>,
     links: Vec<crate::ResultLink>,
+    data: Option<Value>,
+}
+
+const MAX_PREVIEW_FIELDS: usize = 8;
+const MAX_PREVIEW_VALUE_CHARS: usize = 120;
+
+/// Compact non-restricted field snapshot saved beside each row result so
+/// people can inspect live imported values directly on `/imports/{id}`.
+fn row_snapshot(input: &Map<String, Value>) -> Option<Value> {
+    let mut out = Map::new();
+    for (key, value) in input {
+        if out.len() >= MAX_PREVIEW_FIELDS {
+            break;
+        }
+        let display = match value {
+            Value::Null => continue,
+            Value::String(text) => {
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if trimmed.chars().count() > MAX_PREVIEW_VALUE_CHARS {
+                    let mut truncated: String =
+                        trimmed.chars().take(MAX_PREVIEW_VALUE_CHARS - 1).collect();
+                    truncated.push('…');
+                    Value::String(truncated)
+                } else {
+                    Value::String(trimmed.to_owned())
+                }
+            }
+            Value::Bool(b) => Value::String(if *b { "Yes" } else { "No" }.into()),
+            Value::Number(n) => Value::String(n.to_string()),
+            Value::Array(items) => {
+                if items.is_empty() {
+                    continue;
+                }
+                Value::String(format!(
+                    "{} {}",
+                    items.len(),
+                    if items.len() == 1 { "item" } else { "items" }
+                ))
+            }
+            Value::Object(obj) => {
+                if obj.is_empty() {
+                    continue;
+                }
+                Value::String(format!("{} fields", obj.len()))
+            }
+        };
+        out.insert(key.clone(), display);
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
 }
 
 /// One pass's working state.
@@ -117,12 +172,28 @@ struct Work<'a> {
     mapping: Mapping,
     header: Vec<String>,
     offered: Vec<Field>,
+    restricted: HashSet<String>,
     run: i64,
     pass: Pass,
     company: i64,
     found: HashMap<(String, String), std::result::Result<String, String>>,
     /// Rows the real pass has written in this slice, per table.
     written: Written,
+    last_wake: Option<Instant>,
+    since_wake: usize,
+}
+
+enum SourceRows {
+    Csv(Vec<Vec<String>>),
+    Jsonl(Vec<Map<String, Value>>),
+}
+impl SourceRows {
+    fn len(&self) -> usize {
+        match self {
+            Self::Csv(rows) => rows.len(),
+            Self::Jsonl(rows) => rows.len(),
+        }
+    }
 }
 
 /// A refusal one row can carry, in words; `None` when the cause is the
@@ -186,12 +257,13 @@ impl Work<'_> {
         csv::unguard(text)
     }
 
-    /// The row as the create contract's input, or why it cannot be.
+    /// The row as the create contract's input, or why it cannot be, along with a
+    /// non-restricted display snapshot of its mapped fields.
     async fn plan(
         &mut self,
         client: &mut tokio_postgres::Client,
         cells: &[String],
-    ) -> Result<Planned> {
+    ) -> Result<(Planned, Option<Value>)> {
         let mut input = Map::new();
         let mut problems = Vec::new();
         for entry in self.mapping.fields.clone() {
@@ -229,9 +301,60 @@ impl Work<'_> {
                 Err(message) => problems.push(format!("{}: {message}", field.label)),
             }
         }
+        let snapshot = row_snapshot(&input);
         if !problems.is_empty() {
-            return Ok(Planned::Refused(problems.join("; ")));
+            return Ok((Planned::Refused(problems.join("; ")), snapshot));
         }
+        Ok((self.plan_input(client, input).await?, snapshot))
+    }
+
+    /// Plans one structured JSON row directly against the create contract's
+    /// schema, enforcing restricted fields and optional duplicate matching.
+    async fn plan_json(
+        &mut self,
+        client: &mut tokio_postgres::Client,
+        row: &Map<String, Value>,
+    ) -> Result<(Planned, Option<Value>)> {
+        let mut input = row.clone();
+        if let Some(key_col) = self.mapping.source_key.as_deref() {
+            let in_schema = self
+                .registered
+                .input_schema
+                .get("properties")
+                .and_then(Value::as_object)
+                .is_some_and(|props| props.contains_key(key_col));
+            if !in_schema {
+                input.remove(key_col);
+            }
+        }
+        structured::clean_tabular_nulls(&mut input, &self.registered.input_schema);
+        let mut problems = Vec::new();
+        for key in input.keys() {
+            if self.restricted.contains(key) {
+                problems.push(format!(
+                    "{key}: is restricted for you, so you cannot import it"
+                ));
+            }
+        }
+        // Snapshot excludes restricted fields even on refused rows.
+        let visible: Map<String, Value> = input
+            .iter()
+            .filter(|(k, _)| !self.restricted.contains(k.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let snapshot = row_snapshot(&visible);
+        if !problems.is_empty() {
+            return Ok((Planned::Refused(problems.join("; ")), snapshot));
+        }
+        Ok((self.plan_input(client, input).await?, snapshot))
+    }
+
+    /// Finalizes a prepared create input (custom fields + optional duplicate policy).
+    async fn plan_input(
+        &mut self,
+        client: &mut tokio_postgres::Client,
+        mut input: Map<String, Value>,
+    ) -> Result<Planned> {
         let import = self.registered.import()?;
         let custom = self
             .registered
@@ -249,7 +372,7 @@ impl Work<'_> {
                 outcome: Outcome::Create,
             }
         };
-        let Some(duplicates) = &import.duplicates else {
+        let Some(duplicates) = import.duplicates else {
             return Ok(create(input));
         };
         if self.mapping.duplicates == Policy::Create {
@@ -288,7 +411,7 @@ impl Work<'_> {
             }
         };
         let candidates = answer["result"].as_array().cloned().unwrap_or_default();
-        let id_key = self.registered.definition.id;
+        let id_key = self.registered.id_property();
         match candidates.as_slice() {
             [] => Ok(create(input)),
             [candidate] => {
@@ -418,6 +541,33 @@ impl Work<'_> {
         let key: String = self.cell(cells, column).trim().chars().take(255).collect();
         (!key.is_empty()).then_some(key)
     }
+
+    fn json_source_key(&self, row: &Map<String, Value>) -> Option<String> {
+        let column = self.mapping.source_key.as_deref()?;
+        let value = row.get(column)?;
+        let raw = match value {
+            Value::String(text) => text.trim().to_owned(),
+            Value::Number(number) => number.to_string(),
+            _ => return None,
+        };
+        let key: String = raw.chars().take(255).collect();
+        (!key.is_empty()).then_some(key)
+    }
+
+    fn maybe_wake(&mut self, tenant: i64, user: i64, force: bool) {
+        self.since_wake += 1;
+        let due = force
+            || self.last_wake.is_none()
+            || self.since_wake >= WAKE_EVERY
+            || self
+                .last_wake
+                .is_some_and(|at| at.elapsed() >= WAKE_INTERVAL);
+        if due {
+            self.bulk.wake(tenant, user);
+            self.last_wake = Some(Instant::now());
+            self.since_wake = 0;
+        }
+    }
 }
 
 pub(crate) fn error_of(error: ContractError) -> Error {
@@ -475,7 +625,7 @@ async fn record(
         Box::pin(async move {
             let mut changes = Vec::with_capacity(results.len());
             for result in results {
-                let id: i64 = sql.query_one("INSERT INTO base_bulk_data_rows(tenant_id,run_id,pass,row_number,outcome,record_id,record_version,source_key,message,links) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id", &[&tenant, &run, &pass.as_str(), &result.row, &result.outcome.as_str(), &result.record, &result.version, &result.key, &result.message, &json!(result.links)]).await?.get(0);
+                let id: i64 = sql.query_one("INSERT INTO base_bulk_data_rows(tenant_id,run_id,pass,row_number,outcome,record_id,record_version,source_key,message,links,row_data) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id", &[&tenant, &run, &pass.as_str(), &result.row, &result.outcome.as_str(), &result.record, &result.version, &result.key, &result.message, &json!(result.links), &result.data]).await?.get(0);
                 changes.push(Change { kind: "base/bulk_data.row".into(), id, old: Value::Null, new: json!({"run": run, "pass": pass.as_str(), "row": result.row, "outcome": result.outcome.as_str(), "record_id": result.record}) });
             }
             sql.execute("UPDATE base_bulk_data_runs SET next_row=$3,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2", &[&tenant, &run, &next]).await?;
@@ -510,7 +660,7 @@ impl BulkData {
             .types
             .get(run.record_type.as_str())
             .ok_or(Error::NotFound)?;
-        let mapping = run.mapping.clone().ok_or(Error::Internal)?;
+        let mapping = run.mapping.clone().unwrap_or_default();
         let company = OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
         let source = run.source.clone().ok_or(Error::NotFound)?;
         let document = self
@@ -519,8 +669,23 @@ impl BulkData {
             .read(client, &source)
             .await
             .map_err(crate::artifact)?;
-        let parsed = csv::parse(&document.bytes, usize::MAX).map_err(|_| Error::Internal)?;
-        let (offered, _) = self.offered(&*client, &scope, registered).await?;
+        let (header, rows) = match run.format {
+            Format::Csv => {
+                let parsed =
+                    csv::parse(&document.bytes, usize::MAX).map_err(|_| Error::Internal)?;
+                (parsed.header, SourceRows::Csv(parsed.rows))
+            }
+            Format::Jsonl => {
+                let parsed = structured::parse_jsonl(&document.bytes, usize::MAX)
+                    .map_err(|_| Error::Internal)?;
+                (parsed.header, SourceRows::Jsonl(parsed.rows))
+            }
+        };
+        let (offered, restricted_fields) = self.offered(&*client, &scope, registered).await?;
+        let restricted = match registered.table {
+            Some(table) => bilibi_authz::restrictions_for(&*client, &scope, table).await?,
+            None => restricted_fields.into_iter().map(|f| f.name).collect(),
+        };
         db.release();
         let mut work = Work {
             bulk: self,
@@ -528,26 +693,38 @@ impl BulkData {
             scope: scope.clone(),
             registered,
             mapping,
-            header: parsed.header.clone(),
+            header,
             offered,
+            restricted,
             run: id,
             pass,
             company: run.company,
             found: HashMap::new(),
             written: Written::default(),
+            last_wake: None,
+            since_wake: 0,
         };
         let started = Instant::now();
         let mut next = usize::try_from(run.next_row).map_err(|_| Error::Internal)?;
         let mut batch = Vec::new();
-        while next < parsed.rows.len() && started.elapsed() < SLICE {
+        while next < rows.len() && started.elapsed() < SLICE {
             let client: &mut tokio_postgres::Client = db.get_mut().await?;
-            let cells = &parsed.rows[next];
             let row = next as i32 + 1;
-            let planned = work.plan(client, cells).await?;
-            let key = work.source_key(cells);
+            let (planned, data, key) = match &rows {
+                SourceRows::Csv(csv_rows) => {
+                    let cells = &csv_rows[next];
+                    let (planned, data) = work.plan(client, cells).await?;
+                    (planned, data, work.source_key(cells))
+                }
+                SourceRows::Jsonl(json_rows) => {
+                    let object = &json_rows[next];
+                    let (planned, data) = work.plan_json(client, object).await?;
+                    (planned, data, work.json_source_key(object))
+                }
+            };
             match pass {
                 Pass::Preview => {
-                    batch.push(work.check(client, planned, row, key).await?);
+                    batch.push(work.check(client, planned, row, key, data).await?);
                     next += 1;
                     if batch.len() == BATCH
                         && !self
@@ -565,8 +742,9 @@ impl BulkData {
                     }
                 }
                 Pass::Run => {
-                    if !work.write(client, planned, row, key).await? {
+                    if !work.write(client, planned, row, key, data).await? {
                         work.written.analyze(client).await;
+                        self.wake(scope.tenant(), scope.user());
                         return Ok(());
                     }
                     next += 1;
@@ -583,7 +761,8 @@ impl BulkData {
         {
             return Ok(());
         }
-        if next < parsed.rows.len() {
+        if next < rows.len() {
+            self.wake(scope.tenant(), scope.user());
             self.later(execution, client, &scope, id, pass).await
         } else {
             self.finish(execution, client, &scope, id, pass).await
@@ -735,8 +914,13 @@ impl Work<'_> {
             let Some(undo) = self.registered.undo else {
                 return Ok(None);
             };
-            answer["result"][undo.created_version]
-                .as_i64()
+            let version_value = if undo.created_version.starts_with('/') {
+                answer["result"].pointer(undo.created_version)
+            } else {
+                answer["result"].get(undo.created_version)
+            };
+            version_value
+                .and_then(Value::as_i64)
                 .filter(|version| *version > 0)
                 .map(Some)
                 .ok_or(Error::Internal)
@@ -764,7 +948,9 @@ impl Work<'_> {
             if preview {
                 None
             } else {
-                text_id(&answer["result"][self.registered.definition.id])
+                answer["result"]
+                    .pointer(&self.registered.id_pointer)
+                    .and_then(text_id)
             },
             created_version(outcome)?,
             None,
@@ -779,6 +965,7 @@ impl Work<'_> {
         planned: Planned,
         row: i32,
         key: Option<String>,
+        data: Option<Value>,
     ) -> Result<Recorded> {
         let (outcome, record, version, message, links) = match planned {
             Planned::Refused(message) => (Outcome::Error, None, None, Some(message), Vec::new()),
@@ -816,6 +1003,7 @@ impl Work<'_> {
             key,
             message: message.map(bounded),
             links,
+            data,
         })
     }
 
@@ -827,6 +1015,7 @@ impl Work<'_> {
         planned: Planned,
         row: i32,
         key: Option<String>,
+        data: Option<Value>,
     ) -> Result<bool> {
         let tenant = self.scope.tenant();
         let action = match &planned {
@@ -863,8 +1052,9 @@ impl Work<'_> {
                 key,
                 message: Some(format!(
                     "You no longer have permission to import {}.",
-                    self.registered.definition.label.to_lowercase()
+                    self.registered.label.to_lowercase()
                 )),
+                data,
             }
         } else {
             match planned {
@@ -876,6 +1066,7 @@ impl Work<'_> {
                     links: Vec::new(),
                     key,
                     message: Some(bounded(message)),
+                    data,
                 },
                 Planned::Skip(id) => Recorded {
                     row,
@@ -885,6 +1076,7 @@ impl Work<'_> {
                     links: Vec::new(),
                     key,
                     message: Some("Matched an existing record, which was left alone.".into()),
+                    data,
                 },
                 Planned::Write {
                     contract,
@@ -908,6 +1100,7 @@ impl Work<'_> {
                                 key,
                                 message,
                                 links,
+                                data,
                             }
                         }
                         Err(error) => {
@@ -943,6 +1136,7 @@ impl Work<'_> {
                                 links: Vec::new(),
                                 key,
                                 message: Some(bounded(message)),
+                                data,
                             }
                         }
                     }
@@ -952,7 +1146,7 @@ impl Work<'_> {
         record(&mut tx, tenant, self.run, self.pass, vec![result], row).await?;
         self.written.add(tx.sql()).await?;
         tx.commit().await?;
-        self.bulk.wake(tenant, self.scope.user());
+        self.maybe_wake(tenant, self.scope.user(), row == 1);
         Ok(true)
     }
 }

@@ -78,14 +78,7 @@ operations use the plan service below, sharing its audited transaction.
 
 Record input properties use the owner’s [record field vocabulary](../ui/README.md#record-field-vocabulary): `fields::EMAIL.input(json!({"maxLength":254}))` supplies the label, type, choices or pick-list and personal-data class. Boot validates the `x-bilibi-field` reference and refuses disagreement, including a property with another key. Limits, required fields, null handling and operation-specific choice subsets stay in the contract. Read queries and write handlers remain separate.
 
-The [schema dialect](src/schema.rs) accepts object/properties/required,
-string/enum/maxLength/format, integer/number/enum/minimum/maximum, boolean and
-array/items, plus title/description and the editor annotations below. Scalar nodes may declare
-`nullable: true` to accept JSON `null`; null remains invalid everywhere else. Every node needs a type and
-root input must be an object. Input objects refuse unknown fields unless their schema explicitly sets `additionalProperties: true`; the receiving contract must validate those fields before use. Validation
-returns dotted field paths, including array indexes. Null is never implicit.
-String formats are date, date-time with offset, and email. Nesting is bounded
-at discovery. Output schemas describe data without runtime enforcement.
+The [schema dialect](src/schema.rs) accepts object/properties/required, string/enum/maxLength/format, integer/number/enum/minimum/maximum, boolean and array/items, plus title/description and the editor annotations below. Scalar nodes may declare `nullable: true` to accept JSON `null`; null remains invalid everywhere else. Every node needs a type except an empty `{}` schema inside array `items` (for heterogeneous tabular rows such as Tabular JSON in `base.bulk_data.import.load`), and root input must be an object. Input objects refuse unknown fields unless their schema explicitly sets `additionalProperties: true`; the receiving contract must validate those fields before use. Validation returns dotted field paths, including array indexes. Null is never implicit. String formats are date, date-time with offset, and email. Nesting is bounded at discovery. Output schemas describe data without runtime enforcement.
 
 Read text input with `text_field` and `optional_text_field` (trimmed; blank is empty or `None`) and refuse a field with `invalid(field, message)`, all in [src/input.rs](src/input.rs); the schema has already checked the types.
 
@@ -197,7 +190,7 @@ Commit repeats the symbolic review, resolves each placeholder from the actual ea
 Every preview and every successful commit carries `instance` (`bilibi_system::Instance`, `apps/base/system/README.md`), so the agent can tell its person "this will create the order on Staging":
 
 ```json
-"instance": {"environment": "staging", "role": "Staging", "origin": "https://staging.example.com", "label": "Staging", "production": false, "notice": "You are on Staging (Staging), at https://staging.example.com. This is a test copy. Changes here do not affect production."}
+"instance": {"environment": "staging", "role": "Staging", "origin": "https://staging.example.com", "label": "Staging", "production": false, "notice": "You are on Staging (Staging), at https://staging.example.com."}
 ```
 
 - `environment` is `development`, `staging` or `production` (the saved `instance.role` setting); `role` is its display word (Dev, Staging or Production); `origin` is the canonical `APP_ORIGIN`; `label` is the operator's `instance.label` setting, which defaults to the role word.

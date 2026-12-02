@@ -423,7 +423,7 @@ async fn main() -> Result<(), Failure> {
             notice.get::<_, Option<String>>(2).unwrap_or_default()
         );
     }
-    let (name, file) = bulk.failed_rows(db, &admin.scope, first, Pass::Run).await?;
+    let (name, file, _) = bulk.failed_rows(db, &admin.scope, first, Pass::Run).await?;
     let text = String::from_utf8(file)?;
     println!(
         "{name}: {} lines, byte-order mark {}",

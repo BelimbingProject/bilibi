@@ -1151,3 +1151,97 @@ pub async fn list_tenant_company_ids(
         .map(|row| OrganisationId::new(row.get(0)).map_err(|_| Error::Internal))
         .collect()
 }
+
+pub(crate) async fn preview_import_undo(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    id: i64,
+    version: i64,
+) -> Result<Company> {
+    authorize_key(client, scope, CREATE).await?;
+    crate::setup::admit(client, scope, id).await?;
+    let row = client
+        .query_opt(
+            &format!(
+                "SELECT {COLUMNS} FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL"
+            ),
+            &[&scope.tenant(), &id],
+        )
+        .await?
+        .ok_or(Error::NotFound)?;
+    let company = Company::from_row(&row, &HashSet::new());
+    if company.version != version {
+        return Err(Error::Conflict);
+    }
+    if crate::primary::is_primary(client, scope, id).await? {
+        return Err(Error::refused(
+            "The tenant's primary company cannot be removed by undoing an import.",
+        ));
+    }
+    Ok(company)
+}
+
+/// Remove one untouched Company whose import undo claim is held in the same
+/// transaction. Any company that now has dependents is left in place.
+pub(crate) async fn undo_import(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    id: i64,
+    version: i64,
+) -> Result<()> {
+    authorize_key(tx.sql(), scope, CREATE).await?;
+    crate::setup::admit(tx.sql(), scope, id).await?;
+    let row = tx
+        .sql()
+        .query_opt(
+            &format!(
+                "SELECT {COLUMNS} FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE"
+            ),
+            &[&scope.tenant(), &id],
+        )
+        .await?
+        .ok_or(Error::NotFound)?;
+    let old = Company::from_row(&row, &HashSet::new());
+    if old.version != version {
+        return Err(Error::Conflict);
+    }
+    if crate::primary::is_primary(tx.sql(), scope, id).await? {
+        return Err(Error::refused(
+            "The tenant's primary company cannot be removed by undoing an import.",
+        ));
+    }
+    let tenant = scope.tenant();
+    tx.mutate(move |sql| {
+        Box::pin(async move {
+            match sql
+                .query_opt(
+                    "DELETE FROM companies WHERE tenant_id=$1 AND id=$2 AND version=$3 AND deleted_at IS NULL RETURNING id",
+                    &[&tenant, &id, &version],
+                )
+                .await
+            {
+                Ok(Some(_)) => {}
+                Ok(None) => return Err(Error::Conflict),
+                Err(error)
+                    if error.code()
+                        == Some(&tokio_postgres::error::SqlState::FOREIGN_KEY_VIOLATION) =>
+                {
+                    return Err(Error::refused(
+                        "Another record now uses this company, so it was left alone.",
+                    ));
+                }
+                Err(error) => return Err(error.into()),
+            }
+            Ok((
+                (),
+                vec![Change {
+                    kind: "company".into(),
+                    id,
+                    old: old.to_json(),
+                    new: serde_json::Value::Null,
+                }],
+            ))
+        })
+    })
+    .await
+}
