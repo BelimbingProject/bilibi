@@ -201,12 +201,13 @@ enum Action {
 impl AddressService {
     async fn operation_preview(
         &self,
-        client: &tokio_postgres::Client,
+        plan: &dyn OperationClient,
         scope: &Scope,
         action: Action,
         input: &Value,
         references: Option<&bilibi_agent_api::PlanReferences>,
     ) -> bilibi_agent_api::Result<Value> {
+        let client = plan.sql_client().await?;
         let scope = self.fresh(client, scope).await?;
         let mut review = json!({});
         match action {
@@ -244,7 +245,7 @@ impl AddressService {
                 bilibi_authz::authorize_key(client, &scope, CREATE).await?;
             }
             Action::Update | Action::Delete => {
-                let old = store::preview_address(
+                let (old, companies) = store::preview_address(
                     client,
                     &scope,
                     address_id(input)?,
@@ -253,6 +254,9 @@ impl AddressService {
                 )
                 .await
                 .map_err(invalid)?;
+                for company in companies {
+                    bilibi_company::preview_writable_company(plan, company.get(), "address_id")?;
+                }
                 review["before"] = record(&old);
                 if matches!(action, Action::Update) && keeps_phone(input) {
                     review["address"]["phone"] = review["before"]["address"]["phone"].clone();
@@ -283,6 +287,9 @@ impl AddressService {
                         store::preview_owner(client, &scope, party.ok_or(Error::Internal)?)
                             .await
                             .map_err(invalid)?;
+                    if let Some(PartyId::Organisation(id)) = party {
+                        bilibi_company::preview_writable_company(plan, id.get(), "company_id")?;
+                    }
                 }
                 if !matches!(action, Action::Detach(_)) {
                     let link: AttachmentInput = parse(&input["attachment"])?;
@@ -461,13 +468,7 @@ impl WriteHandler for Action {
         Box::pin(async move {
             references.require(self.accepts_references())?;
             Ok(owner()?
-                .operation_preview(
-                    client.sql_client().await?,
-                    scope,
-                    *self,
-                    input,
-                    Some(references),
-                )
+                .operation_preview(client, scope, *self, input, Some(references))
                 .await?
                 .into())
         })
@@ -483,7 +484,7 @@ impl WriteHandler for Action {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             Ok(owner()?
-                .operation_preview(client.sql_client().await?, scope, *self, input, None)
+                .operation_preview(client, scope, *self, input, None)
                 .await?
                 .into())
         })

@@ -304,7 +304,7 @@ async fn main() -> Result<(), Error> {
         input: json!({"id":browser_id,"version":browser_version,"operation":"archive"}),
     };
     for operations in [
-        [suspend(browser_id, browser_version), archive],
+        [suspend(browser_id, browser_version), archive.clone()],
         [
             suspend(browser_id, browser_version),
             website(browser_id, browser_version),
@@ -318,7 +318,7 @@ async fn main() -> Result<(), Error> {
         if review["valid"] != false
             || review["results"][0]["valid"] != true
             || review["results"][1]["error"]["fields"]["version"][0]
-                != "only one versioned write per company is allowed in a plan"
+                != "an earlier operation changes this company's version"
             || !matches!(
                 plans.commit(db, &agent_scope, &agent, &operations).await,
                 Err(bilibi_agent_api::Error::PlanRejected(_))
@@ -330,7 +330,57 @@ async fn main() -> Result<(), Error> {
             .into());
         }
     }
-    let mixed = [website(1, version + 1), suspend(ai_id, ai_version + 1)];
+    let reverse_edits = [
+        website(browser_id, browser_version),
+        website(1, version + 1),
+    ];
+    if plans.preview(db, &agent, &reverse_edits).await?["valid"] != true {
+        return Err("the manager could not preview edits in reverse company order".into());
+    }
+    plans
+        .commit(db, &agent_scope, &agent, &reverse_edits)
+        .await?;
+    let browser_version = browser_version + 1;
+    let archive = PlannedOperation {
+        key: LIFECYCLE.into(),
+        input: json!({"id":browser_id,"version":browser_version,"operation":"archive"}),
+    };
+    let zone = PlannedOperation {
+        key: "core.company.time_zone.set".into(),
+        input: json!({"company_id":browser_id,"time_zone":"Asia/Kuala_Lumpur"}),
+    };
+    let address = PlannedOperation {
+        key: "core.address.company.create_and_attach".into(),
+        input: json!({
+            "company_id":browser_id,
+            "address":{"line1":"1 Market Street"},
+            "attachment":{"kinds":["billing"],"is_primary":false,"priority":1}
+        }),
+    };
+    for later in [&zone, &address] {
+        let operations = [archive.clone(), later.clone()];
+        let review = plans.preview(db, &agent, &operations).await?;
+        if review["results"][0]["valid"] != true
+            || review["results"][1]["error"]["fields"]["company_id"][0]
+                != "an earlier operation archives this company"
+            || !matches!(
+                plans.commit(db, &agent_scope, &agent, &operations).await,
+                Err(bilibi_agent_api::Error::PlanRejected(_))
+            )
+        {
+            return Err(format!("a write after archive was not refused: {review}").into());
+        }
+    }
+    let before_archive = [zone, address, archive];
+    let review = plans.preview(db, &agent, &before_archive).await?;
+    if review["valid"] != true {
+        return Err(format!("writes before archive were refused: {review}").into());
+    }
+    plans
+        .commit(db, &agent_scope, &agent, &before_archive)
+        .await?;
+
+    let mixed = [website(1, version + 2), suspend(ai_id, ai_version + 1)];
     if plans.preview(db, &agent, &mixed).await?["valid"] != true {
         return Err(
             "the manager could not preview an edit and suspension of distinct companies".into(),
@@ -346,6 +396,49 @@ async fn main() -> Result<(), Error> {
         .get(0);
     if status != "suspended" {
         return Err("the manager could not suspend a company at their second desk".into());
+    }
+
+    let pending = create(
+        db,
+        &companies,
+        &manager,
+        "K2 no-op before activation",
+        "pending",
+    )
+    .await?;
+    let pending_version: i64 = client
+        .query_one(
+            "SELECT version FROM companies WHERE tenant_id=1 AND id=$1",
+            &[&pending],
+        )
+        .await?
+        .get(0);
+    let noop = PlannedOperation {
+        key: "core.company.update".into(),
+        input: json!({"company_id":pending,"version":pending_version,"fields":{"custom":[]}}),
+    };
+    let operations = [
+        noop,
+        PlannedOperation {
+            key: LIFECYCLE.into(),
+            input: lifecycle_input(pending, pending_version),
+        },
+    ];
+    let review = plans.preview(db, &agent, &operations).await?;
+    if review["valid"] != true {
+        return Err(format!("a no-op edit blocked activation: {review}").into());
+    }
+    plans.commit(db, &agent_scope, &agent, &operations).await?;
+    let row = client
+        .query_one(
+            "SELECT status,version FROM companies WHERE tenant_id=1 AND id=$1",
+            &[&pending],
+        )
+        .await?;
+    if row.get::<_, String>("status") != "active"
+        || row.get::<_, i64>("version") != pending_version + 1
+    {
+        return Err("activation after a no-op edit did not advance exactly one version".into());
     }
 
     let id = create(db, &companies, &manager, "K2 lifecycle specimen", "pending").await?;

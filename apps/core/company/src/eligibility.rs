@@ -96,6 +96,14 @@ pub async fn lock_work_context_and_target(
     }
     companies.sort_unstable();
     companies.dedup();
+    lock_company_rows(tx, scope, &companies).await
+}
+
+pub(super) async fn lock_company_rows(
+    tx: &Transaction<'_>,
+    scope: &Scope,
+    companies: &[i64],
+) -> Result<()> {
     tx.query(
         "SELECT id FROM companies WHERE tenant_id=$1 AND id=ANY($2) ORDER BY id FOR NO KEY UPDATE",
         &[&scope.tenant(), &companies],

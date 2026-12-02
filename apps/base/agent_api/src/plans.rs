@@ -355,7 +355,7 @@ impl Plans {
         scope: &Scope,
         operations: &[PlannedOperation],
         prepared: &[Option<Value>],
-    ) -> Result<(Value, bool)> {
+    ) -> Result<(Value, bool, crate::PreviewReservations<'static>)> {
         let mut results = Vec::new();
         let mut valid = true;
         let reservations = crate::PreviewReservations::default();
@@ -410,7 +410,7 @@ impl Plans {
             }
         }
         let results = json!(results);
-        Ok((results, valid))
+        Ok((results, valid, reservations))
     }
     pub(crate) async fn preview_one(
         &self,
@@ -554,7 +554,7 @@ impl Plans {
                 self.plan_scope(&tx, &identity.scope, &identity.scope, operations),
             )
             .await?;
-        let (results, valid) = self
+        let (results, valid, _) = self
             .previews(
                 PreviewTransaction::Plain(&mut tx),
                 &plan_scope,
@@ -692,7 +692,7 @@ impl Plans {
         };
         let context = self.transaction_context(&work_scope, operations, "base.agent_api.write")?;
         let mut tx = self.boundary.adopt(tx, context)?;
-        let (results, valid) = self
+        let (results, valid, reservations) = self
             .previews(
                 PreviewTransaction::Mutation(&mut tx),
                 &work_scope,
@@ -712,6 +712,9 @@ impl Plans {
             {
                 owner.lock_before_plan(tx.sql(), &work_scope).await?;
             }
+        }
+        if operations.len() > 1 {
+            reservations.lock_rows(tx.sql(), &work_scope).await?;
         }
         let mut committed = Vec::new();
         for (index, op) in operations.iter().enumerate() {

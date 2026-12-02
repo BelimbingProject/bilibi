@@ -254,10 +254,52 @@ enum Write {
     End,
     Unlink,
 }
+fn preview_link_companies(
+    plan: &dyn OperationClient,
+    source: OrganisationId,
+    target: PartyId,
+) -> bilibi_agent_api::Result<()> {
+    crate::preview_writable_company(plan, source.get(), "source_organisation_id")?;
+    if let PartyId::Organisation(target) = target {
+        crate::preview_writable_company(plan, target.get(), "target_id")?;
+    }
+    Ok(())
+}
+
+async fn preview_retiring_companies(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    plan: &dyn OperationClient,
+    scope: &Scope,
+    link: &relationships::Relationship,
+) -> bilibi_agent_api::Result<()> {
+    use crate::agent_operations::{preview_company_archived, reserve_company_row};
+    let source = link.source_organisation_id.get();
+    let target = match link.target {
+        PartyId::Organisation(company) => Some(company.get()),
+        PartyId::Person(_) => None,
+    };
+    let companies = || std::iter::once(source).chain(target);
+    for id in companies() {
+        reserve_company_row(plan, id);
+    }
+    if companies().any(|id| preview_company_archived(plan, id)) {
+        for id in companies().filter(|id| !preview_company_archived(plan, *id)) {
+            match crate::require_writable(client, scope, id, false).await {
+                Ok(_) => return Ok(()),
+                Err(crate::WriteError::Archived) => {}
+                Err(error) => return Err(write_error(error)),
+            }
+        }
+        return Err(write_error(crate::WriteError::Archived));
+    }
+    Ok(())
+}
+
 impl Write {
     async fn preview_on(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
+        plan: &dyn OperationClient,
         scope: &Scope,
         input: &Value,
     ) -> bilibi_agent_api::Result<bilibi_agent_api::json::Output> {
@@ -304,6 +346,11 @@ impl Write {
                     .await
                     .map_err(write_error)?,
                 )?;
+                preview_link_companies(
+                    plan,
+                    assignable.input.source_organisation_id,
+                    assignable.input.target,
+                )?;
                 json!({"summary":format!("Assign role “{}” from company {} to {:?}", assignable.role.name, assignable.input.source_organisation_id, assignable.input.target),"relationship":assignable.input,"role":assignable.role})
             }
             Self::Update => {
@@ -315,6 +362,7 @@ impl Write {
                 )
                 .await
                 .map_err(write_error)?;
+                preview_link_companies(plan, before.source_organisation_id, before.target)?;
                 json!({"summary":"Change the effective dates of a relationship","before":before,"dates":dates(input)?})
             }
             Self::End => {
@@ -327,6 +375,7 @@ impl Write {
                 .await
                 .map_err(write_error)?;
                 let to = date(input, "effective_to")?.ok_or(Error::Invalid)?;
+                preview_retiring_companies(client, plan, scope, &before).await?;
                 json!({"summary":format!("End a relationship on {}", to.as_str()),"before":before,"effective_to":to})
             }
             Self::Unlink => {
@@ -338,6 +387,7 @@ impl Write {
                 )
                 .await
                 .map_err(write_error)?;
+                preview_retiring_companies(client, plan, scope, &before).await?;
                 json!({"summary":"Unlink a relationship; its dated history is retained","before":before})
             }
         };
@@ -384,7 +434,8 @@ impl WriteHandler for Write {
                     "cannot be the source company",
                 )]));
             }
-            let client = client.transaction().ok_or(Error::Internal)?;
+            let plan = client;
+            let client = plan.transaction().ok_or(Error::Internal)?;
             let dates = dates(input)?;
             if references.contains("source_organisation_id") {
                 bilibi_authz::authorize_key(client, scope, "admin.company.tenant-wide.manage")
@@ -405,6 +456,11 @@ impl WriteHandler for Write {
                 )
                 .await
                 .map_err(write_error)?;
+                crate::preview_writable_company(
+                    plan,
+                    positive(input, "source_organisation_id")?,
+                    "source_organisation_id",
+                )?;
             }
             if !references.contains("target_id") {
                 let target = positive(input, "target_id")?;
@@ -412,6 +468,7 @@ impl WriteHandler for Write {
                     crate::require_writable(client, scope, target, false)
                         .await
                         .map_err(write_error)?;
+                    crate::preview_writable_company(plan, target, "target_id")?;
                 } else {
                     bound()?
                         .proofs
@@ -443,10 +500,10 @@ impl WriteHandler for Write {
             // The door's own transaction when it gives one, else its unit's
             // connection (ADR 38).
             match client.transaction() {
-                Some(tx) => self.preview_on(tx, scope, input).await,
+                Some(tx) => self.preview_on(tx, client, scope, input).await,
                 None => {
                     let pooled = client.sql_client().await?;
-                    self.preview_on(pooled, scope, input).await
+                    self.preview_on(pooled, client, scope, input).await
                 }
             }
         })

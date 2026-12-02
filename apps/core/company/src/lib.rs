@@ -4,6 +4,7 @@
 //! and audited inline facts.
 //! See `README.md` for the contracts.
 mod agent_operations;
+pub use agent_operations::preview_writable_company;
 mod contributions;
 mod departments;
 mod duplicates;

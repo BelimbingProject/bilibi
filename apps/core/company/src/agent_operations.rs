@@ -382,6 +382,9 @@ impl WriteHandler for Create {
                 .await?
                 .map_err(invalid)?;
             let company = preview.company;
+            if let Some(parent) = company.parent_id {
+                preview_writable_company(client, parent, "parent_id")?;
+            }
             if scope.channel() == Channel::Job {
                 let errors =
                     crate::duplicates::check_create(client, scope, &new, Some(&preview.matches))
@@ -471,17 +474,40 @@ impl WriteHandler for Create {
     }
 }
 
-fn reserve_company_write(
-    client: &dyn OperationClient,
-    company_id: i64,
-) -> bilibi_agent_api::Result<()> {
-    if client.reserve_preview_value("core.company.revision", &company_id.to_string()) {
-        return Ok(());
-    }
-    Err(bilibi_agent_api::invalid(
+const EDITED: &str = "core.company.edited";
+const TRANSITIONED: &str = "core.company.transitioned";
+const ARCHIVED: &str = "core.company.archived";
+
+fn revision_conflict() -> bilibi_agent_api::Error {
+    bilibi_agent_api::invalid(
         "version",
-        "only one versioned write per company is allowed in a plan",
-    ))
+        "an earlier operation changes this company's version",
+    )
+}
+
+pub(super) fn reserve_company_row(client: &dyn OperationClient, id: i64) {
+    client.reserve_plan_row("core.company", id, |tx, scope, id| {
+        Box::pin(async move { Ok(crate::eligibility::lock_company_rows(tx, scope, &[id]).await?) })
+    });
+}
+
+pub(super) fn preview_company_archived(client: &dyn OperationClient, id: i64) -> bool {
+    client.preview_value_reserved(ARCHIVED, &id.to_string())
+}
+
+pub fn preview_writable_company(
+    client: &dyn OperationClient,
+    id: i64,
+    field: &str,
+) -> bilibi_agent_api::Result<()> {
+    if preview_company_archived(client, id) {
+        return Err(bilibi_agent_api::invalid(
+            field,
+            "an earlier operation archives this company",
+        ));
+    }
+    reserve_company_row(client, id);
+    Ok(())
 }
 
 struct Update;
@@ -595,7 +621,19 @@ impl WriteHandler for Update {
                     "to": to,
                 })
             }));
-            reserve_company_write(client, company_id)?;
+            let advances_version = !facts.is_empty()
+                || fields
+                    .keys()
+                    .any(|field| field != crate::field_contributions::CUSTOM)
+                || !crate::field_contributions::custom_patch(&fields).is_empty();
+            let id = company_id.to_string();
+            if advances_version {
+                if client.preview_value_reserved(TRANSITIONED, &id) {
+                    return Err(revision_conflict());
+                }
+                client.reserve_preview_value(EDITED, &id);
+            }
+            preview_writable_company(client, company_id, "company_id")?;
             Ok(json!({
                 "summary": "Update Company fields",
                 "company_id": company_id,
@@ -698,7 +736,19 @@ impl WriteHandler for Lifecycle {
             )
             .await
             .map_err(lifecycle_error)?;
-            reserve_company_write(client, company_id)?;
+            let id = company_id.to_string();
+            if client.preview_value_reserved(EDITED, &id)
+                || !client.reserve_preview_value(TRANSITIONED, &id)
+            {
+                return Err(revision_conflict());
+            }
+            if operation == lifecycle::Operation::Archive {
+                client.reserve_preview_value(ARCHIVED, &id);
+            }
+            reserve_company_row(client, company_id);
+            if let Some(workplace) = scope.current_company() {
+                reserve_company_row(client, workplace.get());
+            }
             Ok(json!({
                 "summary": "Change company status",
                 "company_id": company_id,

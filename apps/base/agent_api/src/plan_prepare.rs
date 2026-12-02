@@ -280,7 +280,7 @@ impl Plans {
                     settings_url: crate::settings_url(&instance),
                 });
             }
-            let (results, valid) = self
+            let (results, valid, _) = self
                 .previews(
                     PreviewTransaction::Plain(&mut tx),
                     &work_scope,
