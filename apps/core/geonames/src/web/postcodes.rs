@@ -1145,6 +1145,7 @@ impl Postcodes {
             .id("postcode-code")
             .label(fields::get("postcode").label)
             .required();
+        postcode.attrs.autofocus = true;
         postcode.attrs.maxlength = Some("20".into());
         let mut place_name = field("place_name")
             .id("postcode-place-name")
