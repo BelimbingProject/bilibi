@@ -8,8 +8,8 @@
 //! desk and a live grant of at least one setting's declared `manage_capability`.
 use crate::{form::Field, COMPANY_MANAGE, GLOBAL_MANAGE};
 use bilibi_authz::{
-    authorize_company_proof, authorize_operator, authorize_proof, decide_company_proof,
-    effective_grants_in_company, holds_proof,
+    authorize_company_proof, authorize_operator, authorize_proof, companies_holding_any,
+    decide_company_proof, effective_grants_in_company, holds_any_in_companies, holds_proof,
 };
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_party_ids::OrganisationId;
@@ -57,17 +57,16 @@ pub(crate) async fn delegated_companies(
         return Ok(Vec::new());
     }
     let reachable = parties.reachable_organisations(client, scope).await?;
-    let mut allowed = Vec::new();
-    for company in reachable {
-        let effective = effective_grants_in_company(client, scope, Some(company.id.get())).await?;
-        if delegated
-            .iter()
-            .any(|capability| effective.allowed.contains(capability))
-        {
-            allowed.push(company);
-        }
+    if reachable.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(allowed)
+    let company_ids: Vec<i64> = reachable.iter().map(|company| company.id.get()).collect();
+    let keys: Vec<&str> = delegated.iter().copied().collect();
+    let allowed = companies_holding_any(client, scope, &company_ids, &keys).await?;
+    Ok(reachable
+        .into_iter()
+        .filter(|company| allowed.contains(&company.id.get()))
+        .collect())
 }
 
 /// Picks the default company for a non-operator: prefers `scope.current_company()`
@@ -199,19 +198,26 @@ pub async fn admit_page(
     Err(Error::Forbidden)
 }
 
-/// Unlogged page-search check for `/system/settings`.
-pub async fn may_open_page(
+/// Unlogged page-search check for delegated `/system/settings` access when the
+/// caller is not already an operator with `GLOBAL_MANAGE`. Short-circuits on
+/// the first matching reachable company in one batched Authz query.
+pub async fn has_delegated_company(
     client: &(impl GenericClient + Sync),
     settings: &Settings,
     parties: &PartyProofs,
     scope: &Scope,
 ) -> Result<bool> {
-    if is_operator_manager(client, scope).await? {
-        return Ok(true);
+    let delegated = settings.definitions().delegated_capabilities();
+    if delegated.is_empty() {
+        return Ok(false);
     }
-    Ok(!delegated_companies(client, settings, parties, scope)
-        .await?
-        .is_empty())
+    let reachable = parties.reachable_organisations(client, scope).await?;
+    if reachable.is_empty() {
+        return Ok(false);
+    }
+    let company_ids: Vec<i64> = reachable.iter().map(|company| company.id.get()).collect();
+    let keys: Vec<&str> = delegated.iter().copied().collect();
+    holds_any_in_companies(client, scope, &company_ids, &keys).await
 }
 
 /// Rechecks target, desk, unarchived company standing and field capabilities

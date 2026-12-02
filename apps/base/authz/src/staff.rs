@@ -108,13 +108,13 @@ impl Vocabulary {
             Access::AnyOf(keys) => keys.to_vec(),
             _ => Vec::new(),
         };
-        let mut pages: Vec<(&str, &str, Vec<&str>)> = Vec::new();
+        let mut pages: Vec<(std::borrow::Cow<'_, str>, &str, Vec<&str>)> = Vec::new();
         for current in menu.items() {
             if !menu.under(current.item.id, bilibi_menu::ADMIN_ROOT) {
                 continue;
             }
             pages.push((
-                current.item.id,
+                current.item.id.into(),
                 current.provenance.module,
                 current.item.requirement.keys(),
             ));
@@ -130,8 +130,19 @@ impl Vocabulary {
                         .strip_prefix(path)
                         .is_some_and(|rest| rest.starts_with('/'));
                 if below && route.method == Method::Get {
-                    pages.push((entry.id, entry.provenance.module, keys(route.access)));
+                    pages.push((entry.id.into(), entry.provenance.module, keys(route.access)));
                 }
+            }
+        }
+        // Any setting's `manage_capability` opens `/system/settings` under Administration.
+        for entry in catalog.entries::<bilibi_settings::Setting>(bilibi_settings::DEFINITIONS)? {
+            let setting = entry.get::<bilibi_settings::Setting>()?;
+            if let Some(key) = setting.manage_capability() {
+                pages.push((
+                    format!("/system/settings (setting {})", entry.id).into(),
+                    entry.provenance.module,
+                    vec![key],
+                ));
             }
         }
         for (page, module, keys) in pages {

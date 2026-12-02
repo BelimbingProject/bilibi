@@ -758,6 +758,11 @@ pub(crate) async fn open(
             description["input"] = review_schema.clone();
             descriptions.push(description);
         }
+        for (op, description) in operations.iter().zip(&mut descriptions) {
+            if let Some(schema) = review_schemas.get(op.key.as_str()) {
+                description["input"] = schema.clone();
+            }
+        }
     }
     if linked {
         preflight_links(registry, &operations)?;
