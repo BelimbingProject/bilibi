@@ -71,10 +71,6 @@ concurrency:
   group: walkthroughs-${{ github.event.pull_request.number || github.ref }}-${{ inputs.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  # Debug info dominates compile and link time, and the walkthroughs do not read it.
-  CARGO_PROFILE_DEV_DEBUG: '0'
-
 jobs:
   decide:
     name: Select the walkthroughs

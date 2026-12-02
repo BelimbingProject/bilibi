@@ -574,7 +574,7 @@ rebuild_example() {
   local example=$1
   # A binary left by an earlier composition must not be mistaken for this one.
   rm -f "$target/debug/examples/$example" "$target/debug/examples/${example//-/_}"-*
-  cargo build -p "$package" --example "$example"
+  ./bilibi cargo build -p "$package" --example "$example"
   [[ -x $target/debug/examples/$example ]] || {
     echo "The build left no $example" >&2
     return 1
@@ -624,10 +624,10 @@ unmount_container() {
 # Pinning refuses a checkout with uncommitted changes; the other walkthroughs
 # do not need the pin, so that is not a reason to run none of them.
 step 'Pin the composition and build the app and the fixture'
-cargo metadata --format-version 1 >/dev/null
+./bilibi cargo metadata --format-version 1 >/dev/null
 python3 scripts/discover-modules.py --pin ||
   echo '::warning::The composition is not pinned, so records-equivalence will fail'
-cargo build --locked -p bilibi-web -p bilibi-walkthrough-fixture --bins
+./bilibi cargo build --locked -p bilibi-web -p bilibi-walkthrough-fixture --bins
 
 step 'Browser write contracts are available to AI Connect'
 "$app" page-writes
@@ -825,7 +825,7 @@ for folder in "${folders[@]}"; do
   done
   if [[ ${#examples[@]} -gt 0 ]]; then
     step "Build the walkthroughs of $folder ($package)"
-    cargo build --locked -p "$package" "${examples[@]}"
+    ./bilibi cargo build --locked -p "$package" "${examples[@]}"
   fi
   for entry in "${entries[@]}"; do
     IFS='|' read -r entry_group name entry_folder example prepare environment steps kind <<<"$entry"

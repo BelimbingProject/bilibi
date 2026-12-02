@@ -107,6 +107,7 @@ Run commands from the clone's root. `./bilibi help` shows the same list. Your br
 | `./bilibi update` | Gets the latest Bilibi changes, and moves the Domains and Extensions you added to their newest recommended versions, plus those from repositories you trust | Any time, including while `./bilibi start` runs in another terminal; it rebuilds and restarts by itself |
 | `./bilibi status` | Lists Bilibi and what you added, with each one's branch and uncommitted changes | When you want to see what you have changed |
 | `./bilibi setup` | Installs the tools only, without starting Bilibi | When you want the tools ready in advance |
+| `./bilibi cargo <args>` | Runs a Cargo command in the Platform | To build or check Rust code without starting Bilibi |
 | `./bilibi new <name>` | Turns what you have here into your own application, in a new folder next to this one | When you want to keep what you built as your own product |
 | `./bilibi help` | Shows the command list | Any time |
 
@@ -206,13 +207,15 @@ Rules for manual mounting, private repositories and unmounting: [`apps/domains/A
 
 ## Checks
 
+Use `./bilibi cargo` to run a build or check from the Platform. Development builds keep file and line numbers in backtraces. Set `CARGO_PROFILE_DEV_DEBUG=2` when you need full debug symbols.
+
 There are no unit tests. Every change must pass these and then be tried in the running app:
 
 ```sh
 python3 scripts/discover-modules.py --check
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo build --workspace --release --locked
+./bilibi cargo clippy --workspace --all-targets --locked -- -D warnings
+./bilibi cargo build --workspace --release --locked
 ```
 
 ### File length
