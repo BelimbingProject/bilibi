@@ -109,10 +109,12 @@ async fn main() -> DbResult<()> {
             bytes: format!("{name}\n").into_bytes(),
         };
         let asset = media
-            .put_upload(client, &actor, "local", "walkthrough", upload, None)
+            .put_upload(db, &actor, "local", "walkthrough", upload, None)
             .await
             .map_err(internal)?;
-        let key: String = client
+        let key: String = db
+            .get()
+            .await?
             .query_one(
                 "SELECT storage_key FROM base_media_assets WHERE id=$1",
                 &[&asset.id],
@@ -136,7 +138,10 @@ async fn main() -> DbResult<()> {
     )?;
 
     println!("== reconcile");
-    let found = media.reconcile(&**client).await.map_err(internal)?;
+    let found = media
+        .reconcile(&**db.get().await?)
+        .await
+        .map_err(internal)?;
     println!("files no row needs: {:?}", found.unneeded_files);
     println!("assets with no file: {:?}", found.missing_files);
     println!("unreadable disks: {:?}", found.unreadable_disks);

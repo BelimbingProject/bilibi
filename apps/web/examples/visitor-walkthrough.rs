@@ -147,16 +147,18 @@ impl Conversations {
     /// scanner its verdict.
     async fn store(&self, db: &mut Db, scope: &VisitorScope, file: Upload) -> Result<Value> {
         let services = self.services.get().ok_or(Error::Internal)?;
-        let client = db.get_mut().await?;
-        let system = SystemScope::rehydrate(&**client, scope.tenant(), Some(PRINCIPAL)).await?;
-        let sealed = services
-            .get::<Authentication>("base/tenancy.authentication")?
-            .for_system(&**client, &system)
-            .await?;
+        let sealed = {
+            let client = db.get().await?;
+            let system = SystemScope::rehydrate(&**client, scope.tenant(), Some(PRINCIPAL)).await?;
+            services
+                .get::<Authentication>("base/tenancy.authentication")?
+                .for_system(&**client, &system)
+                .await?
+        };
         let attachment = services
             .get::<Media>("base/media.store")?
             .upload_attachment(
-                client,
+                db,
                 &sealed,
                 AttachmentSubject {
                     kind: SUBJECT_KIND,

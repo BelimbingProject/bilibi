@@ -67,14 +67,11 @@ impl Handler for CleanupJob {
         args: Value,
     ) -> HandlerFuture<'a> {
         Box::pin(self.schedule.run(db, execution, args, async |db, _| {
-            let cleaned = async {
-                let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
-                self.media
-                    .cleanup_drafts(client, execution.tenant(), DRAFT_AGE)
-                    .await
-            }
-            .await;
-            match cleaned {
+            match self
+                .media
+                .cleanup_drafts(db, execution.tenant(), DRAFT_AGE)
+                .await
+            {
                 // Files that would not go are counted for the operator; the
                 // rows are gone, so a retry would find nothing.
                 Ok(_) => Outcome::Completed,
@@ -106,24 +103,26 @@ impl Media {
     /// retained or discarded meanwhile survives.
     pub async fn cleanup_drafts(
         &self,
-        client: &mut Client,
+        db: &mut Db,
         tenant: i64,
         older_than: Duration,
     ) -> Result<Cleanup> {
         if older_than.is_zero() {
             return Err(Error::InvalidRules);
         }
-        let live = client
-            .query_opt(
-                "SELECT 1 FROM tenants WHERE id=$1 AND deleted_at IS NULL",
-                &[&tenant],
-            )
-            .await?;
-        if live.is_none() {
-            return Err(Error::NotFound);
+        {
+            let client = db.get().await?;
+            let live = client
+                .query_opt(
+                    "SELECT 1 FROM tenants WHERE id=$1 AND deleted_at IS NULL",
+                    &[&tenant],
+                )
+                .await?;
+            if live.is_none() {
+                return Err(Error::NotFound);
+            }
         }
-        self.remove_abandoned(client, tenant, older_than, None)
-            .await
+        self.remove_abandoned(db, tenant, older_than, None).await
     }
 
     /// Before an upload stores bytes: `TooManyDrafts` while `uploader` keeps
@@ -132,16 +131,16 @@ impl Media {
     /// holds to within the uploader's own concurrency.
     pub(super) async fn room_for_draft(
         &self,
-        client: &mut Client,
+        db: &mut Db,
         tenant: i64,
         uploader: &Uploader,
     ) -> Result<()> {
-        if unretained(client, tenant, uploader).await? < MAX_DRAFTS {
+        if unretained(&**db.get().await?, tenant, uploader).await? < MAX_DRAFTS {
             return Ok(());
         }
-        self.remove_abandoned(client, tenant, DRAFT_AGE, Some(uploader))
+        self.remove_abandoned(db, tenant, DRAFT_AGE, Some(uploader))
             .await?;
-        if unretained(client, tenant, uploader).await? < MAX_DRAFTS {
+        if unretained(&**db.get().await?, tenant, uploader).await? < MAX_DRAFTS {
             Ok(())
         } else {
             Err(Error::TooManyDrafts)
@@ -152,7 +151,7 @@ impl Media {
     /// in id order, one transaction each; a held one is passed over.
     async fn remove_abandoned(
         &self,
-        client: &mut Client,
+        db: &mut Db,
         tenant: i64,
         older_than: Duration,
         uploader: Option<&Uploader>,
@@ -162,33 +161,89 @@ impl Media {
             uploader.and_then(Uploader::user),
             uploader.and_then(Uploader::principal),
         );
-        let mut report = Cleanup::default();
+        let mut state = BatchState::default();
         let mut after = 0_i64;
         loop {
-            let candidates = client
-                .query(
-                    "SELECT id,public_id,media_asset_id FROM base_media_attachments WHERE tenant_id=$1 AND state='draft' AND retained_at IS NULL \
-                     AND created_at < now()-make_interval(secs => $2) AND id>$3 \
-                     AND ($4::bigint IS NULL OR uploaded_by_id=$4) AND ($5::text IS NULL OR uploaded_by_principal=$5) ORDER BY id LIMIT $6",
-                    &[&tenant, &age, &after, &user, &principal, &CLEANUP_BATCH],
-                )
-                .await?;
-            let Some(last) = candidates.last() else {
+            state.files.clear();
+            state.clean = true;
+            let batch = async {
+                let client = db.get_mut().await?;
+                let candidates = client
+                    .query(
+                        "SELECT id,public_id,media_asset_id FROM base_media_attachments WHERE tenant_id=$1 AND state='draft' AND retained_at IS NULL \
+                         AND created_at < now()-make_interval(secs => $2) AND id>$3 \
+                         AND ($4::bigint IS NULL OR uploaded_by_id=$4) AND ($5::text IS NULL OR uploaded_by_principal=$5) ORDER BY id LIMIT $6",
+                        &[&tenant, &age, &after, &user, &principal, &CLEANUP_BATCH],
+                    )
+                    .await?;
+                let Some(last) = candidates.last() else {
+                    return Ok::<Option<BatchOutcome>, Error>(None);
+                };
+                after = last.get("id");
+                let roots = self.disks(&**client).await;
+                let (holds, mut hold_guard) = match RecordHolds::acquire(client, tenant).await {
+                    Ok(acquired) => acquired,
+                    Err(error) => {
+                        state.clean = false;
+                        return Err(error.into());
+                    }
+                };
+                let mut removed = self
+                    .remove_batch(
+                        hold_guard.client(),
+                        tenant,
+                        age,
+                        &candidates,
+                        &holds,
+                        &mut state,
+                    )
+                    .await;
+                if state.clean {
+                    if let Err(error) = hold_guard.release().await {
+                        state.clean = false;
+                        if removed.is_ok() {
+                            removed = Err(error.into());
+                        }
+                    }
+                }
+                Ok(Some(BatchOutcome {
+                    len: candidates.len() as i64,
+                    removed,
+                    roots,
+                }))
+            }
+            .await;
+            if state.clean {
+                crate::release_if_idle(db);
+            } else {
+                db.discard();
+            }
+            let Some(outcome) = batch? else {
                 break;
             };
-            after = last.get("id");
-            let (holds, mut hold_guard) = RecordHolds::acquire(client, tenant).await?;
-            let client = hold_guard.client();
-            let removed = self
-                .remove_batch(client, tenant, age, &candidates, &holds, &mut report)
-                .await;
-            hold_guard.release().await?;
-            removed?;
-            if (candidates.len() as i64) < CLEANUP_BATCH {
+            if !state.files.is_empty() {
+                match outcome.roots {
+                    Ok(roots) => {
+                        for file in &state.files {
+                            if Self::remove_files_at(&roots, std::slice::from_ref(file))
+                                .await
+                                .is_err()
+                            {
+                                state.report.file_failures += 1;
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        state.report.file_failures += state.files.len() as u64;
+                    }
+                }
+            }
+            outcome.removed?;
+            if outcome.len < CLEANUP_BATCH {
                 break;
             }
         }
-        Ok(report)
+        Ok(state.report)
     }
     async fn remove_batch(
         &self,
@@ -197,7 +252,7 @@ impl Media {
         age: f64,
         candidates: &[tokio_postgres::Row],
         holds: &RecordHolds,
-        report: &mut Cleanup,
+        state: &mut BatchState,
     ) -> Result<()> {
         let ids: Vec<i64> = candidates.iter().map(|row| row.get("id")).collect();
         let assets: Vec<i64> = candidates
@@ -232,23 +287,55 @@ impl Media {
                 agent_permission: None,
             };
             let mut tx = self.boundary.begin(client, context).await?;
-            let row = tx
-                .sql()
-                .query_opt(
-                    &format!("{SELECT} WHERE a.tenant_id=$1 AND a.public_id=$2 AND a.state='draft' AND a.retained_at IS NULL AND a.created_at < now()-make_interval(secs => $3) FOR UPDATE OF a"),
-                    &[&tenant, &public_id, &age],
-                )
-                .await?;
-            let Some(row) = row else {
-                continue;
-            };
-            let file = self.remove_draft(&mut tx, tenant, &bound(&row)?).await?;
-            tx.commit().await?;
-            report.removed += 1;
-            if self.remove_files(client, &[file]).await.is_err() {
-                report.file_failures += 1;
+            state.clean = false;
+            let step = async {
+                let row = tx
+                    .sql()
+                    .query_opt(
+                        &format!("{SELECT} WHERE a.tenant_id=$1 AND a.public_id=$2 AND a.state='draft' AND a.retained_at IS NULL AND a.created_at < now()-make_interval(secs => $3) FOR UPDATE OF a"),
+                        &[&tenant, &public_id, &age],
+                    )
+                    .await?;
+                let Some(row) = row else {
+                    return Ok::<_, Error>(None);
+                };
+                self.remove_draft(&mut tx, tenant, &bound(&row)?)
+                    .await
+                    .map(Some)
+            }
+            .await;
+            match step {
+                Ok(Some(file)) => {
+                    tx.commit().await?;
+                    state.clean = true;
+                    state.report.removed += 1;
+                    state.files.push(file);
+                }
+                Ok(None) => {
+                    tx.rollback().await?;
+                    state.clean = true;
+                }
+                Err(error) => {
+                    if tx.rollback().await.is_ok() {
+                        state.clean = true;
+                    }
+                    return Err(error);
+                }
             }
         }
         Ok(())
     }
+}
+
+#[derive(Default)]
+struct BatchState {
+    report: Cleanup,
+    files: Vec<(String, String)>,
+    clean: bool,
+}
+
+struct BatchOutcome {
+    len: i64,
+    removed: Result<()>,
+    roots: Result<Value>,
 }

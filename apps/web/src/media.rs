@@ -39,20 +39,29 @@ pub async fn stream(
     };
     let result = async {
         // The public site streams one image: its own logo.
-        if app.site == crate::Site::Public {
+        let public_site = if app.site == crate::Site::Public {
             let site = app.public_scope().map_err(|_| Error::NotFound)?;
             if !app.public.logo_matches(db, &site, id).await? {
                 return Err(Error::NotFound);
             }
-        }
+            Some(site)
+        } else {
+            None
+        };
         let media = app
             .services
             .get::<Media>("base/media.store")
             .map_err(|_| Error::StorageUnavailable)?;
-        let client = db.get().await.map_err(bilibi_database::Error::from)?;
-        media
-            .open_signed_asset(&**client, id, query.get("token").map_or("", String::as_str))
-            .await
+        let file = media
+            .open_signed_asset(db, id, query.get("token").map_or("", String::as_str))
+            .await?;
+        if let Some(site) = public_site {
+            if !app.public.logo_matches(db, &site, id).await? {
+                return Err(Error::NotFound);
+            }
+            db.release();
+        }
+        Ok(file)
     }
     .await;
     match result {
@@ -149,10 +158,12 @@ pub async fn attachment(
             .services
             .get::<Media>("base/media.store")
             .map_err(|_| Error::StorageUnavailable)?;
-        let client = db.get().await.map_err(bilibi_database::Error::from)?;
-        let file = media.open_attachment(&**client, &scope, &public_id).await?;
+        let file = media.open_attachment(db, &scope, &public_id).await?;
         // A download is user activity; the guard above never renewed the session.
-        let _ = app.security.sessions.activity(&**client, &credential).await;
+        if let Ok(client) = db.get().await {
+            let _ = app.security.sessions.activity(&**client, &credential).await;
+        }
+        db.release();
         Ok(file)
     }
     .await;
@@ -207,9 +218,8 @@ pub async fn cleanup(
     // This command's unit of work (ADR 38).
     let mut db = pool.open();
     let media = services.get::<Media>("base/media.store")?;
-    let client = db.get_mut().await?;
     let report = media
-        .cleanup_drafts(client, tenant, Duration::from_secs(hours * 3600))
+        .cleanup_drafts(&mut db, tenant, Duration::from_secs(hours * 3600))
         .await
         .map_err(|error| {
             bilibi_module_registry::server_log!(Error, "Attachment cleanup failed: {error}");

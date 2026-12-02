@@ -797,11 +797,7 @@ impl Editor {
                     CommitStatus::Error("Choose a PNG, JPEG or WebP image first.".into());
                 return Ok(());
             };
-            let asset = {
-                let client = db.get_mut().await?;
-                crate::image_panel::store(&self.core, &mut *client, scope, image, file).await
-            };
-            db.release();
+            let asset = crate::image_panel::store(&self.core, db, scope, image, file).await;
             let asset = match asset {
                 Ok(asset) => asset,
                 Err(message) => {

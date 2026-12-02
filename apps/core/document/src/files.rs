@@ -667,7 +667,7 @@ pub(crate) async fn store(
 
     let staged = media
         .upload_attachment(
-            client,
+            db,
             scope,
             AttachmentSubject {
                 kind: MEDIA_SUBJECT,
@@ -705,11 +705,7 @@ pub(crate) async fn store(
     }
     let metadata = if verdict == MediaScanState::Clean {
         let clean = media
-            .download_attachment(
-                &**db.get().await.map_err(Error::from)?,
-                scope,
-                &staged.public_id,
-            )
+            .download_attachment(db, scope, &staged.public_id)
             .await
             .map_err(media_error)?;
         let metadata = artifacts
@@ -728,8 +724,7 @@ pub(crate) async fn store(
                 bilibi_artifacts::Error::Invalid => WriteError::TooLarge { max_bytes },
                 error => artifact_error(error),
             })?;
-        let client: &mut Client = db.get_mut().await.map_err(Error::from)?;
-        if let Err(error) = media.discard_draft(client, scope, &staged.public_id).await {
+        if let Err(error) = media.discard_draft(db, scope, &staged.public_id).await {
             bilibi_module_registry::server_log!(
                 Warning,
                 "warning: a scanned document staging file awaits Media cleanup: {error}"

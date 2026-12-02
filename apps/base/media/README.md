@@ -39,26 +39,13 @@ refuse with `MimeDetectionUnavailable` instead of trusting the client.
 
 ## Writing assets
 
-- `put_upload(&mut client, scope, disk, directory, Upload, metadata)` checks
-  size, detects the MIME type from the bytes (never the filename or a claimed
-  content type), refuses empty files and active content, writes
-  `tenants/{tenant}/{directory}/{uuid}` exclusively with mode `0600`, then
-  registers it in its own audited transaction. A failed registration deletes the
-  file. Active types are HTML, XHTML, XML, SVG and JavaScript MIME types. libmagic
-  cannot tell script from prose, so script-like text is stored as `text/plain`;
-  what protects it is delivery (below), not detection.
-- `put_public_image(&mut client, scope, directory, Upload, max_bytes)` stores a PNG, JPEG, GIF or WebP brand image on the attachment disk. A page with no session (a portal sign-in card) shows it with `tenant_stream_url(client, tenant, id)`, the signed link of `stream_url` for a tenant the caller took from its own record, never from the request.
+- `put_upload(db, scope, disk, directory, Upload, metadata)` checks size, detects the MIME type from the bytes (never the filename or a claimed content type), refuses empty files and active content, writes `tenants/{tenant}/{directory}/{uuid}` exclusively with mode `0600` while holding no idle pooled connection, then registers it in its own audited transaction. A failed registration deletes the file off-connection. Active types are HTML, XHTML, XML, SVG and JavaScript MIME types. libmagic cannot tell script from prose, so script-like text is stored as `text/plain`; what protects it is delivery (below), not detection.
+- `put_public_image(db, scope, directory, Upload, max_bytes)` stores a PNG, JPEG, GIF or WebP brand image on the attachment disk. A page with no session (a portal sign-in card) shows it with `tenant_stream_url(client, tenant, id)`, the signed link of `stream_url` for a tenant the caller took from its own record, never from the request.
 - `put_public_raster_image` is the identity-image variant for company marks and account pictures: PNG, JPEG or WebP only, with the same byte inspection, size bound and signed delivery.
-- `put_derivative_bytes` stores a derivative under an existing original with the
-  type detected the same way.
-- `register_original` / `register_derivative` record bytes an authorized owner
-  already placed, inside the owner's `MutationTransaction`; they touch no file.
-- Calls that write bytes take a plain `&mut Client` on purpose: files and rows
-  cannot share a rollback, so Media owns the transaction. Do not start
-  a transaction you might roll back around a file write.
-- `delete_asset` commits the row deletions first (tree, children first), then
-  removes files. A file that cannot be removed reports `CleanupFailed`; the
-  operator reconciles the disk. A legal hold (`base/privacy`) on any asset of the tree refuses it (`Held`).
+- `put_derivative_bytes(db, scope, Derivative, Placement, bytes, metadata)` stores a derivative under an existing original with the type detected and bytes written off-connection, then locks and rechecks the parent inside the registering transaction.
+- `register_original` / `register_derivative` record bytes an authorized owner already placed, inside the owner's `MutationTransaction`; they touch no file.
+- Asset and attachment calls that write, read, stream or remove stored bytes take `db: &mut Db` on purpose (erasure byte removal below still takes `&mut Client` per row-locked transaction): files and rows cannot share a rollback so Media owns its transactions, and Media releases any idle pooled connection across upload inspection, load-slot waits and disk I/O. Do not start a transaction you might roll back around a file write.
+- `delete_asset(db, scope, id)` commits the row deletions first (tree, children first), releases the idle checkout, then removes files off-connection. A file that cannot be removed reports `CleanupFailed`; the operator reconciles the disk. A legal hold (`base/privacy`) on any asset of the tree refuses it (`Held`).
 - A write whose registration fails removes the new file again, unless the failure was the commit itself: the server may have committed, so the file stays rather than leave a row naming a missing file.
 - When files and rows part anyway (a crash between them, `CleanupFailed`, a restored backup), list both sides with the host command below. It reads every mapped disk and every tenant and changes nothing; the operator removes or restores what it names.
 
@@ -165,11 +152,11 @@ A live file input declared with `UploadSpec::resumable` keeps its chunks in a st
 
 | Call | For | Bound |
 | --- | --- | --- |
-| `open_signed_asset(client, id, token)`, `open_attachment(client, scope, public_id)` | The Web host's stream and attachment routes | A `FileStream`: the file opened, its `len`, `delivery(private)` and `into_reader()`. At most 64 open at once; one more is `Busy`, which the host answers `503` with `Retry-After: 1`. The slot is freed when the reader drops |
-| `read_signed_asset`, `download_attachment`, `disclosed_attachment`, the scan job | An owner that needs the bytes in memory (an image in a PDF, an export, a scanner) | At most 4 whole files in memory at once; the next waits |
+| `open_signed_asset(db, id, token)`, `open_attachment(db, scope, public_id)` | The Web host's stream and attachment routes | A `FileStream`: the file opened off-connection after pre-flight authorization, then rechecked (and audited for attachments) before returning, with its `len`, `delivery(private)` and `into_reader()`. At most 64 open at once; one more is `Busy`, which the host answers `503` with `Retry-After: 1`. The slot is freed when the reader drops |
+| `read_signed_asset(db, id, token)`, `download_attachment(db, scope, public_id)`, `disclosed_attachment(db, scope, grant, subject, public_id)`, the scan job | An owner that needs the bytes in memory (an image in a PDF, an export, a scanner) | At most 4 whole files in memory at once; the next waits without holding a pooled connection, then rechecks access, token expiry and scan state before returning bytes |
 
 - The checks are the same either way (one code path each): the token or the owner's `Download`, the private-tree rule, the scan rule, and the download audit action before anything is returned.
-- The host takes the pooled connection for the checks only; it is back in the pool before the first byte is sent, and the response carries `content-length`.
+- Media releases any idle pooled connection before waiting for a load slot or opening/reading storage, and rechecks live authorization, token expiry and scan state before returning a stream or bytes; the connection is back in the pool before the first byte is sent, and the response carries `content-length`.
 - The scan job measures the stored file before reading it: one larger than the scanner's `max_bytes` is never read.
 
 ## Signed streams
@@ -212,13 +199,13 @@ Attachments are files a user, or a module's background job, adds to *someone els
 
 | Call | Takes | What it does |
 |---|---|---|
-| `upload_attachment(&mut client, scope, subject, Upload, Rules)` | plain connection | Owner `Upload` check, size/libmagic/allowlist checks (`Rules` may only narrow `media.max_bytes` and `media.attachment_allowed_types`), the draft cap (below), private write to `media.attachment_disk`, owner `Upload` check again inside the registering transaction, then a draft with a fresh ULID. A failed registration deletes the file. |
+| `upload_attachment(db, scope, subject, Upload, Rules)` | `&mut Db` | Owner `Upload` check, off-connection size/libmagic/allowlist checks (`Rules` may only narrow `media.max_bytes` and `media.attachment_allowed_types`), the draft cap (below), off-connection private write to `media.attachment_disk`, owner `Upload` check again inside the registering transaction, then a draft with a fresh ULID. A failed pre-commit registration deletes the file off-connection. |
 | `submit_attachments(&mut tx, scope, subject, ids)` | owner's `MutationTransaction` | Locks the rows in id order, requires every id to exist in this tenant and belong to this subject, asks the owner for `Submit`, then marks drafts submitted. Repeating it changes nothing and adds no audit row. |
 | `retain_drafts(&mut tx, scope, subject, ids)` | owner's `MutationTransaction` | Same checks with `Retain`; sets `retained_at` so cleanup spares the draft. Submitted rows pass through. |
 | `release_drafts(&mut tx, scope, subject, ids)` | owner's `MutationTransaction` | Same checks with `Retain`; clears `retained_at`, so cleanup removes the draft once it is older than 24 hours. For a draft the owner kept only while it needed it (a held upload until its scan settles). Unretained and submitted rows pass through. |
-| `download_attachment(&client, scope, public_id)` / `open_attachment` | any client | Tenant-scoped lookup, owner `Download` check, then the bytes (`open_attachment`: opened for streaming, see Reading bytes back). Each delivery records the audit action `media.attachment.downloaded` and each owner refusal `media.attachment.download_refused` (with a reason code): attachment public id, subject, actor and any impersonator, never the file name or storage key. Bytes are returned only after the action is recorded, so a download that cannot be audited is refused. Send them with `StreamFile::delivery(true)`: private files always download as `application/octet-stream`. |
-| `discard_draft(&mut client, scope, public_id)` | plain connection | Uploader only (the same account, or the same system principal), drafts only, not while a legal hold names the attachment or its asset (`Held`), owner `Discard` check; commits the row deletions, then removes the file (`CleanupFailed` if it cannot). |
-| `cleanup_drafts(&mut client, tenant, older_than)` | plain connection | Trusted callers only. Removes that tenant's unretained drafts older than the age, re-locking and rechecking each and passing over any a legal hold names (on the attachment or its asset). Attributed to system principal `media.attachments.cleanup`. |
+| `download_attachment(db, scope, public_id)` / `open_attachment(db, scope, public_id)` | `&mut Db` | Tenant-scoped lookup and owner `Download` check, off-connection load/open (releasing any idle pooled checkout), then live owner `Download` and scan-state recheck before recording the audit action `media.attachment.downloaded` (or `media.attachment.download_refused` with a reason code) and returning bytes or the `FileStream`. Bytes are returned only after the action is recorded, so a download that cannot be audited is refused. Send them with `StreamFile::delivery(true)`: private files always download as `application/octet-stream`. |
+| `discard_draft(db, scope, public_id)` | `&mut Db` | Uploader only (the same account, or the same system principal), drafts only, not while a legal hold names the attachment or its asset (`Held`), owner `Discard` check; commits the row deletions, releases the idle checkout, then removes the file off-connection (`CleanupFailed` if it cannot). |
+| `cleanup_drafts(db, tenant, older_than)` | `&mut Db` | Trusted callers only. Removes that tenant's unretained drafts older than the age, re-locking and rechecking each and passing over any a legal hold names (on the attachment or its asset), releasing the idle checkout before removing each batch's files off-connection. Attributed to system principal `media.attachments.cleanup`. |
 
 Every id is a request, never proof: a public id from another tenant is
 `NotFound`, malformed or lowercased ids are `NotFound`, and the owner is asked
@@ -229,9 +216,7 @@ or update path: the API refuses (`ImmutableAttachment`), a database trigger
 refuses raw writes, and the asset foreign key refuses removing the bytes.
 Audit records name the binding, never filename, key or bytes.
 
-`submit_attachments`, `retain_drafts` and `release_drafts` compose into the owner's business
-transaction, so a rollback undoes the binding. Everything that writes or removes
-bytes needs a plain connection, as in M1.
+`submit_attachments`, `retain_drafts` and `release_drafts` compose into the owner's business transaction, so a rollback undoes the binding. The other attachment calls above take `&mut Db`, so Media owns its transactions and releases any idle pooled connection across disk I/O.
 
 The Web host serves `GET /media/attachments/{public_id}` for a signed-in
 session only (no session redirects to `/login`; not found and wrong tenant are

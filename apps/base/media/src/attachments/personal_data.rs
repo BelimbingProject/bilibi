@@ -3,8 +3,8 @@
 //! authority to list and read them for an export, turn them into tombstones
 //! and remove their bytes.
 use super::{bound, facts, valid_public_id, Attachment, AttachmentSubject, CLEANUP_BATCH, SELECT};
-use crate::{audit, storage, Error, Media, Result};
-use bilibi_database::{Change, MutationTransaction};
+use crate::{audit, storage, Error, Media, Result, Stored};
+use bilibi_database::{Change, Db, MutationTransaction};
 use bilibi_party_ids::PersonId;
 use bilibi_personal_data::{Cause, Disclosure, Erasure, File, Holds, Withheld};
 use bilibi_tenancy::{ProofClient, Scope};
@@ -151,21 +151,16 @@ impl Media {
         }
     }
 
-    /// The bytes of one of `subject`'s live attachments, for an approved
-    /// access request's bundle, read whole once a load slot is free. A file
-    /// that is not readable (the scan rule every download passes, purged
-    /// included) is [`File::Withheld`] `NotCleared`, one whose bytes are gone
-    /// `Missing`: the bundle lists it instead of failing. Another subject's
-    /// file is `NotFound`; a disk that cannot be read is an error, never a
-    /// shorter export.
-    pub async fn disclosed_attachment(
+    /// Verifies the disclosure grant, locates the attachment and its asset, and
+    /// confirms readability under the current scan rules.
+    async fn disclosed_asset(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         grant: &Disclosure,
         subject: AttachmentSubject<'_>,
         public_id: &str,
-    ) -> Result<File> {
+    ) -> Result<std::result::Result<(i64, Stored), Withheld>> {
         self.disclosed_subject(client, scope, grant, subject)
             .await?;
         if !valid_public_id(public_id) {
@@ -181,27 +176,68 @@ impl Media {
         let row = bound(&row)?;
         let asset = self.fetch(client, scope.tenant(), row.asset_id).await?;
         match self.readable(client, &asset).await {
-            Ok(()) => {}
+            Ok(()) => Ok(Ok((row.asset_id, asset))),
             Err(
                 Error::ScanPending | Error::Quarantined | Error::ScanFailed | Error::NotScanned,
-            ) => return Ok(File::Withheld(Withheld::NotCleared)),
-            Err(error) => return Err(error),
+            ) => Ok(Err(Withheld::NotCleared)),
+            Err(error) => Err(error),
         }
-        let roots = self.disks(client).await?;
-        let _slot = self
-            .loads
-            .acquire()
-            .await
-            .map_err(|_| Error::StorageUnavailable)?;
-        let Some(opened) = storage::open(&roots, &asset.disk, &asset.key).await? else {
+    }
+
+    /// The bytes of one of `subject`'s live attachments, for an approved
+    /// access request's bundle, read whole once a load slot is free. A file
+    /// that is not readable (the scan rule every download passes, purged
+    /// included) is [`File::Withheld`] `NotCleared`, one whose bytes are gone
+    /// `Missing`: the bundle lists it instead of failing. Another subject's
+    /// file is `NotFound`; a disk that cannot be read is an error, never a
+    /// shorter export. Releases any idle pooled checkout across the load-slot
+    /// wait and disk read, then rechecks the disclosure and scan rules before
+    /// returning bytes.
+    pub async fn disclosed_attachment(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        grant: &Disclosure,
+        subject: AttachmentSubject<'_>,
+        public_id: &str,
+    ) -> Result<File> {
+        let (asset_id, asset, roots) = {
+            let client = db.get().await?;
+            match self
+                .disclosed_asset(&**client, scope, grant, subject, public_id)
+                .await?
+            {
+                Ok((asset_id, asset)) => {
+                    let roots = self.disks(&**client).await?;
+                    (asset_id, asset, roots)
+                }
+                Err(withheld) => return Ok(File::Withheld(withheld)),
+            }
+        };
+        crate::release_if_idle(db);
+        let bytes = self.load(&roots, &asset.disk, &asset.key).await?;
+        let live = {
+            let client = db.get().await?;
+            self.disclosed_asset(&**client, scope, grant, subject, public_id)
+                .await?
+        };
+        crate::release_if_idle(db);
+        let (live_id, live_asset) = match live {
+            Ok(found) => found,
+            Err(withheld) => return Ok(File::Withheld(withheld)),
+        };
+        if live_id != asset_id || live_asset.disk != asset.disk || live_asset.key != asset.key {
+            return Err(Error::NotFound);
+        }
+        let Some(bytes) = bytes else {
             return Ok(File::Withheld(Withheld::Missing));
         };
         Ok(File::Read {
-            content_type: asset
+            content_type: live_asset
                 .asset
                 .mime_type
                 .unwrap_or_else(|| "application/octet-stream".into()),
-            bytes: opened.read_all().await?,
+            bytes,
         })
     }
 

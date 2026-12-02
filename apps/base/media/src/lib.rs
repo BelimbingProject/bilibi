@@ -4,12 +4,12 @@
 //! workflow; it is not a browser endpoint. Read `README.md` before use.
 //!
 //! Bytes live on operator-mapped private disks and metadata in
-//! `base_media_assets`. Filesystem work and database work cannot share a
-//! rollback, so every writing call that touches bytes owns its transaction and
-//! takes a plain connection: the type system keeps callers from wrapping a file
-//! write in a transaction they might roll back. `register_*` only records
-//! metadata for bytes an owner already produced, and composes into the owner's
-//! `MutationTransaction`.
+//! `base_media_assets`. Filesystem and database work cannot share a rollback,
+//! so calls that write, read, stream or remove stored bytes take `&mut Db`:
+//! Media owns its transactions (preventing a rolled-back file write) and
+//! releases any idle pooled connection across disk I/O and load-slot waits.
+//! `register_*` only records metadata for bytes an owner already placed, and
+//! composes into the owner's `MutationTransaction`.
 mod agent;
 mod attachments;
 mod contributions;
@@ -44,7 +44,7 @@ pub use storage::EXTERNAL;
 pub use streams::PublicAssetSource;
 pub use upload::{Rules, Upload};
 
-use bilibi_database::{Change, Context, MutationBoundary, MutationTransaction};
+use bilibi_database::{Change, Context, Db, MutationBoundary, MutationTransaction};
 use bilibi_module_registry::{Catalog, Service};
 use bilibi_notifications::NotificationBoundary;
 use bilibi_personal_data::RecordHolds;
@@ -55,6 +55,12 @@ use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
 use tokio::sync::Semaphore;
 use tokio_postgres::{Client, GenericClient};
+
+pub(crate) fn release_if_idle(db: &mut Db) {
+    if !db.has_session_state() {
+        db.release();
+    }
+}
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -139,6 +145,12 @@ pub enum Error {
     Database(#[from] bilibi_database::Error),
     #[error("Database unavailable")]
     Postgres(#[from] tokio_postgres::Error),
+}
+
+impl From<bilibi_database::PoolError> for Error {
+    fn from(error: bilibi_database::PoolError) -> Self {
+        Self::Database(error.into())
+    }
 }
 
 /// Public view of an asset: no disk and no storage key.
@@ -515,10 +527,11 @@ impl Media {
 
     /// Inspect (size, libmagic type, active-content refusal), store under
     /// `tenants/{tenant}/{directory}/{uuid}` and register. A failed
-    /// registration removes the new file. Requires a plain connection.
+    /// registration removes the new file. Releases the pooled checkout around
+    /// upload inspection and storage I/O.
     pub async fn put_upload(
         &self,
-        client: &mut Client,
+        db: &mut Db,
         scope: &Scope,
         disk: &str,
         directory: &str,
@@ -529,9 +542,15 @@ impl Media {
         if disk == EXTERNAL {
             return Err(Error::SourceNotStored);
         }
-        // Refused before any bytes are written; registration decides again.
-        self.initial_state(&*client, disk).await?;
-        let (max_bytes, types) = self.limits(&*client).await?;
+        let (max_bytes, types, roots) = {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            // Refused before any bytes are written; registration decides again.
+            self.initial_state(&**client, disk).await?;
+            let (max_bytes, types) = self.limits(&**client).await?;
+            let roots = self.disks(&**client).await?;
+            (max_bytes, types, roots)
+        };
+        release_if_idle(db);
         let inspected = upload::inspect(
             &file,
             false,
@@ -555,7 +574,7 @@ impl Media {
             private: false,
         };
         let place = Placement { disk, key: &key };
-        self.store(client, scope, place, &file.bytes, None, new)
+        self.store(db, scope, &roots, place, &file.bytes, None, new)
             .await
     }
     /// Stores a small raster image an owner shows without a session (a brand
@@ -564,14 +583,14 @@ impl Media {
     /// (never above `media.max_bytes`). Serve it with [`Media::tenant_stream_url`].
     pub async fn put_public_image(
         &self,
-        client: &mut Client,
+        db: &mut Db,
         scope: &Scope,
         directory: &str,
         file: Upload,
         max_bytes: u64,
     ) -> Result<Asset> {
         self.put_public_image_with_types(
-            client,
+            db,
             scope,
             directory,
             file,
@@ -584,14 +603,14 @@ impl Media {
     /// inspected by libmagic and remain subject to Media's installation limit.
     pub async fn put_public_raster_image(
         &self,
-        client: &mut Client,
+        db: &mut Db,
         scope: &Scope,
         directory: &str,
         file: Upload,
         max_bytes: u64,
     ) -> Result<Asset> {
         self.put_public_image_with_types(
-            client,
+            db,
             scope,
             directory,
             file,
@@ -602,7 +621,7 @@ impl Media {
     }
     async fn put_public_image_with_types(
         &self,
-        client: &mut Client,
+        db: &mut Db,
         scope: &Scope,
         directory: &str,
         file: Upload,
@@ -610,14 +629,20 @@ impl Media {
         allowed_mime_types: &[&str],
     ) -> Result<Asset> {
         storage::validate_key(directory)?;
-        let disk = self
-            .setting(&*client, "media.attachment_disk")
-            .await?
-            .as_str()
-            .map(str::to_owned)
-            .ok_or(Error::StorageNotConfigured)?;
-        self.initial_state(&*client, &disk).await?;
-        let (limit, types) = self.limits(&*client).await?;
+        let (disk, limit, types, roots) = {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            let disk = self
+                .setting(&**client, "media.attachment_disk")
+                .await?
+                .as_str()
+                .map(str::to_owned)
+                .ok_or(Error::StorageNotConfigured)?;
+            self.initial_state(&**client, &disk).await?;
+            let (limit, types) = self.limits(&**client).await?;
+            let roots = self.disks(&**client).await?;
+            (disk, limit, types, roots)
+        };
+        release_if_idle(db);
         let rules = Rules {
             max_bytes: Some(max_bytes),
             allowed_mime_types: Some(
@@ -653,14 +678,14 @@ impl Media {
             disk: &disk,
             key: &key,
         };
-        self.store(client, scope, place, &file.bytes, None, new)
+        self.store(db, scope, &roots, place, &file.bytes, None, new)
             .await
     }
     /// Store bytes an owner produced as a derivative of `of.parent_id`. The type
     /// is detected from the bytes; the owner's claim is not trusted.
     pub async fn put_derivative_bytes(
         &self,
-        client: &mut Client,
+        db: &mut Db,
         scope: &Scope,
         of: Derivative<'_>,
         place: Placement<'_>,
@@ -673,10 +698,16 @@ impl Media {
         if place.disk == EXTERNAL {
             return Err(Error::SourceNotStored);
         }
-        let parent = self.public(&*client, scope, of.parent_id).await?;
-        self.readable(&*client, &parent).await?;
-        self.initial_state(&*client, place.disk).await?;
-        let (max_bytes, types) = self.limits(&*client).await?;
+        let (max_bytes, types, roots) = {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            let parent = self.public(&**client, scope, of.parent_id).await?;
+            self.readable(&**client, &parent).await?;
+            self.initial_state(&**client, place.disk).await?;
+            let (max_bytes, types) = self.limits(&**client).await?;
+            let roots = self.disks(&**client).await?;
+            (max_bytes, types, roots)
+        };
+        release_if_idle(db);
         let upload = Upload {
             filename: place.key.rsplit('/').next().unwrap_or("derivative").into(),
             bytes,
@@ -693,50 +724,70 @@ impl Media {
             metadata,
             private: false,
         };
-        self.store(client, scope, place, &upload.bytes, Some(of), new)
+        self.store(db, scope, &roots, place, &upload.bytes, Some(of), new)
             .await
     }
-    /// Shared write order: bytes first, then the audited registration in its own
-    /// transaction, deleting the bytes again if anything after them fails.
+    /// Shared write order: bytes first (off-connection), then the audited
+    /// registration in its own transaction, deleting the bytes off-connection
+    /// again if anything before commit fails.
     async fn store(
         &self,
-        client: &mut Client,
+        db: &mut Db,
         scope: &Scope,
+        roots: &Value,
         place: Placement<'_>,
         bytes: &[u8],
         derivative_of: Option<Derivative<'_>>,
         new: NewAsset,
     ) -> Result<Asset> {
-        let roots = self.disks(&*client).await?;
-        storage::write(&roots, place.disk, place.key, bytes).await?;
+        storage::write(roots, place.disk, place.key, bytes).await?;
         let mut committing = false;
+        let mut tx_clean = true;
         let result = async {
             let action = if derivative_of.is_some() {
                 "media.derive"
             } else {
                 "media.upload"
             };
+            let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
             let mut tx = self
                 .boundary
                 .begin(client, scope.mutation_context(action))
                 .await?;
-            let asset = match derivative_of {
-                None => self.register_original(&mut tx, scope, place, new).await?,
+            tx_clean = false;
+            let step = match derivative_of {
+                None => self.register_original(&mut tx, scope, place, new).await,
                 Some(of) => {
                     self.register_derivative(&mut tx, scope, of, place, new)
-                        .await?
+                        .await
                 }
             };
-            committing = true;
-            tx.commit().await?;
-            Ok(asset)
+            match step {
+                Ok(asset) => {
+                    committing = true;
+                    tx.commit().await?;
+                    tx_clean = true;
+                    Ok(asset)
+                }
+                Err(error) => {
+                    if tx.rollback().await.is_ok() {
+                        tx_clean = true;
+                    }
+                    Err(error)
+                }
+            }
         }
         .await;
+        if tx_clean {
+            release_if_idle(db);
+        } else {
+            db.discard();
+        }
         // A failed commit may still have committed on the server: keep the
         // bytes, so a row never names a missing file (an orphan file is the
         // smaller fault).
         if result.is_err() && !committing {
-            let _ = storage::delete(&roots, place.disk, place.key).await;
+            let _ = storage::delete(roots, place.disk, place.key).await;
         }
         result
     }
@@ -745,12 +796,43 @@ impl Media {
     /// never strand live references; a file that then fails to delete reports
     /// `CleanupFailed` and needs operator reconciliation. A legal hold on any
     /// asset of the tree refuses it (`Held`).
-    pub async fn delete_asset(&self, client: &mut Client, scope: &Scope, id: i64) -> Result<()> {
-        let (holds, mut hold_guard) = RecordHolds::acquire(client, scope.tenant()).await?;
-        let client = hold_guard.client();
-        let deleted = self.delete_tree(client, scope, id, &holds).await;
-        hold_guard.release().await?;
-        deleted
+    pub async fn delete_asset(&self, db: &mut Db, scope: &Scope, id: i64) -> Result<()> {
+        let mut clean = true;
+        let deleted = async {
+            let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+            let (holds, mut hold_guard) = match RecordHolds::acquire(client, scope.tenant()).await {
+                Ok(acquired) => acquired,
+                Err(error) => {
+                    clean = false;
+                    return Err(error.into());
+                }
+            };
+            let deleted = self
+                .delete_tree(hold_guard.client(), scope, id, &holds, &mut clean)
+                .await;
+            if clean {
+                if let Err(error) = hold_guard.release().await {
+                    clean = false;
+                    return Err(error.into());
+                }
+            }
+            deleted
+        }
+        .await;
+        if clean {
+            release_if_idle(db);
+        } else {
+            db.discard();
+        }
+        let (roots, files) = deleted?;
+        let mut failed = false;
+        for (disk, key) in files.iter().rev() {
+            failed |= storage::delete(&roots, disk, key).await.is_err();
+        }
+        if failed {
+            return Err(Error::CleanupFailed);
+        }
+        Ok(())
     }
     async fn delete_tree(
         &self,
@@ -758,75 +840,87 @@ impl Media {
         scope: &Scope,
         id: i64,
         holds: &RecordHolds,
-    ) -> Result<()> {
+        clean: &mut bool,
+    ) -> Result<(Value, Vec<(String, String)>)> {
         let mut tx = self
             .boundary
             .begin(client, scope.mutation_context("media.delete"))
             .await?;
-        let root = tx
-            .sql()
-            .query_opt(
-                &format!("SELECT {COLUMNS} FROM base_media_assets WHERE id=$1 AND tenant_id=$2 FOR UPDATE"),
-                &[&id, &scope.tenant()],
-            )
-            .await?
-            .map(|row| stored(&row))
-            .ok_or(Error::NotFound)?;
-        if self.private_tree(tx.sql(), id).await? {
-            return Err(Error::PrivateAsset);
-        }
-        // Lock each level before discovering its children, like a derivative insert.
-        let mut tree = vec![root];
-        let mut frontier = vec![id];
-        for depth in 0.. {
-            let rows = tx
+        *clean = false;
+        let step = async {
+            let root = tx
                 .sql()
-                .query(
-                    &format!("SELECT {COLUMNS} FROM base_media_assets WHERE parent_id=ANY($1) AND tenant_id=$2 ORDER BY id FOR UPDATE"),
-                    &[&frontier, &scope.tenant()],
+                .query_opt(
+                    &format!("SELECT {COLUMNS} FROM base_media_assets WHERE id=$1 AND tenant_id=$2 FOR UPDATE"),
+                    &[&id, &scope.tenant()],
                 )
-                .await?;
-            if rows.is_empty() {
-                break;
+                .await?
+                .map(|row| stored(&row))
+                .ok_or(Error::NotFound)?;
+            if self.private_tree(tx.sql(), id).await? {
+                return Err(Error::PrivateAsset);
             }
-            if depth >= 32 {
-                return Err(Error::InvalidAsset);
-            }
-            frontier = rows.iter().map(|row| row.get("id")).collect();
-            tree.extend(rows.iter().map(stored));
-        }
-        let ids: Vec<i64> = tree.iter().map(|row| row.asset.id).collect();
-        if !holds.records(tx.sql(), ASSET_KIND, &ids).await?.is_empty() {
-            return Err(Error::Held);
-        }
-        let changes: Vec<Change> = tree
-            .iter()
-            .rev()
-            .map(|row| Change {
-                kind: "base/media/asset".into(),
-                id: row.asset.id,
-                old: audit(row),
-                new: json!({}),
-            })
-            .collect();
-        tx.mutate(move |sql| {
-            Box::pin(async move {
-                sql.execute("DELETE FROM base_media_assets WHERE id=ANY($1)", &[&ids])
+            // Lock each level before discovering its children, like a derivative insert.
+            let mut tree = vec![root];
+            let mut frontier = vec![id];
+            for depth in 0.. {
+                let rows = tx
+                    .sql()
+                    .query(
+                        &format!("SELECT {COLUMNS} FROM base_media_assets WHERE parent_id=ANY($1) AND tenant_id=$2 ORDER BY id FOR UPDATE"),
+                        &[&frontier, &scope.tenant()],
+                    )
                     .await?;
-                Ok(((), changes))
+                if rows.is_empty() {
+                    break;
+                }
+                if depth >= 32 {
+                    return Err(Error::InvalidAsset);
+                }
+                frontier = rows.iter().map(|row| row.get("id")).collect();
+                tree.extend(rows.iter().map(stored));
+            }
+            let ids: Vec<i64> = tree.iter().map(|row| row.asset.id).collect();
+            if !holds.records(tx.sql(), ASSET_KIND, &ids).await?.is_empty() {
+                return Err(Error::Held);
+            }
+            let changes: Vec<Change> = tree
+                .iter()
+                .rev()
+                .map(|row| Change {
+                    kind: "base/media/asset".into(),
+                    id: row.asset.id,
+                    old: audit(row),
+                    new: json!({}),
+                })
+                .collect();
+            tx.mutate(move |sql| {
+                Box::pin(async move {
+                    sql.execute("DELETE FROM base_media_assets WHERE id=ANY($1)", &[&ids])
+                        .await?;
+                    Ok(((), changes))
+                })
             })
-        })
-        .await?;
-        tx.commit().await?;
+            .await?;
+            Ok::<_, Error>(tree)
+        }
+        .await;
+        let tree = match step {
+            Ok(tree) => {
+                tx.commit().await?;
+                *clean = true;
+                tree
+            }
+            Err(error) => {
+                if tx.rollback().await.is_ok() {
+                    *clean = true;
+                }
+                return Err(error);
+            }
+        };
         let roots = self.disks(&*client).await?;
-        let mut failed = false;
-        for row in tree.iter().rev() {
-            failed |= storage::delete(&roots, &row.disk, &row.key).await.is_err();
-        }
-        if failed {
-            return Err(Error::CleanupFailed);
-        }
-        Ok(())
+        let files = tree.into_iter().map(|row| (row.disk, row.key)).collect();
+        Ok((roots, files))
     }
 
     /// Ask the registered owner of `subject` whether this scope may `action` it.

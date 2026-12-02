@@ -45,7 +45,7 @@ const DENIED: &str = "You do not have permission to change this image.";
 /// stored. Shared by a settings image row and the embed.
 pub(crate) async fn store(
     core: &Core,
-    client: &mut tokio_postgres::Client,
+    db: &mut Db,
     scope: &Scope,
     image: &ImageSetting,
     file: UploadedFile,
@@ -53,7 +53,7 @@ pub(crate) async fn store(
     let stored = core
         .media
         .put_public_raster_image(
-            client,
+            db,
             scope,
             image.directory,
             bilibi_media::Upload {
@@ -207,11 +207,7 @@ impl Panel {
             self.notice = Some("Choose a PNG, JPEG or WebP image first.");
             return Ok(false);
         };
-        let asset = {
-            let client = db.get_mut().await?;
-            store(&self.core, &mut *client, scope, &self.setting.image, file).await
-        };
-        db.release();
+        let asset = store(&self.core, db, scope, &self.setting.image, file).await;
         let asset = match asset {
             Ok(asset) => asset,
             Err(message) => {

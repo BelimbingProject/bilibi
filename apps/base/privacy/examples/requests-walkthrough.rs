@@ -404,7 +404,7 @@ async fn main() -> Result<()> {
     };
     let attachment = media
         .upload_attachment(
-            &mut client,
+            db,
             &admin,
             subject,
             Upload {
@@ -497,7 +497,7 @@ async fn main() -> Result<()> {
         };
         let file = media
             .upload_attachment(
-                &mut client,
+                db,
                 &admin,
                 subject,
                 Upload {
@@ -1748,7 +1748,7 @@ async fn main() -> Result<()> {
     };
     let scan = media
         .upload_attachment(
-            &mut client,
+            db,
             &admin,
             lea_subject,
             Upload {
@@ -2085,7 +2085,7 @@ async fn withheld_and_held(
     ] {
         let file = media
             .upload_attachment(
-                client,
+                db,
                 admin,
                 subject,
                 Upload {
@@ -2211,7 +2211,7 @@ async fn withheld_and_held(
         drafts.push(
             media
                 .upload_attachment(
-                    client,
+                    db,
                     admin,
                     subject,
                     Upload {
@@ -2241,17 +2241,13 @@ async fn withheld_and_held(
             "Draft under review",
         )
         .await?;
-    let discarded = media
-        .discard_draft(client, admin, &drafts[0].public_id)
-        .await;
+    let discarded = media.discard_draft(db, admin, &drafts[0].public_id).await;
     println!("discard the held draft: {discarded:?}");
     if !matches!(discarded, Err(bilibi_base::media::Error::Held)) {
         return Err("a held draft was discarded".into());
     }
     tokio::time::sleep(Duration::from_secs(2)).await;
-    let cleaned = media
-        .cleanup_drafts(client, 1, Duration::from_secs(1))
-        .await?;
+    let cleaned = media.cleanup_drafts(db, 1, Duration::from_secs(1)).await?;
     let mut left = Vec::new();
     for draft in &drafts {
         let found: i64 = client
@@ -2271,15 +2267,13 @@ async fn withheld_and_held(
     privacy
         .release_hold(client, admin, draft_hold.id, "Review done")
         .await?;
-    let discarded = media
-        .discard_draft(client, admin, &drafts[0].public_id)
-        .await;
+    let discarded = media.discard_draft(db, admin, &drafts[0].public_id).await;
     println!("after release, discard: {discarded:?}");
     discarded?;
 
     let asset = media
         .put_upload(
-            client,
+            db,
             admin,
             "local",
             "walkthrough",
@@ -2301,7 +2295,7 @@ async fn withheld_and_held(
             "Asset under review",
         )
         .await?;
-    let deleted = media.delete_asset(client, admin, asset.id).await;
+    let deleted = media.delete_asset(db, admin, asset.id).await;
     println!("delete the held asset: {deleted:?}");
     if !matches!(deleted, Err(bilibi_base::media::Error::Held)) {
         return Err("a held asset was deleted".into());
@@ -2309,7 +2303,7 @@ async fn withheld_and_held(
     privacy
         .release_hold(client, admin, asset_hold.id, "Review done")
         .await?;
-    let deleted = media.delete_asset(client, admin, asset.id).await;
+    let deleted = media.delete_asset(db, admin, asset.id).await;
     println!("after release, delete: {deleted:?}");
     deleted?;
     Ok(())
