@@ -7,7 +7,7 @@ use bilibi_agent_api::{
 use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
 use bilibi_database::{page_write, Db, Error};
 use bilibi_geonames::{
-    Admin1Index, CountryIndex, Geonames, IndexQuery, PostcodeDraft, PostcodeIndex,
+    Admin1Index, CountryIndex, Geonames, IndexQuery, NameWriteError, PostcodeDraft, PostcodeIndex,
     PostcodeWriteError, PAGES_SERVICE, SERVICE, UPDATE,
 };
 use bilibi_tenancy::{ProofFuture, Scope};
@@ -230,6 +230,32 @@ async fn main() -> Result<()> {
         connection: &connection,
     };
 
+    let dialog = doors
+        .browser(db, "postcodes", &[json!({"type":"new-postcode"})])
+        .await?;
+    assert!(
+        dialog.contains("Zabul"),
+        "initial country divisions are missing"
+    );
+    let html = doors.browser(db, "postcodes", &[
+        json!({"type":"new-postcode"}),
+        json!({"type":"save-postcode","postcode[postcode]":"10479","postcode[place_name]":"Default country","postcode[admin1_code]":"AF.28"}),
+    ]).await?;
+    assert!(html.contains("Postcode 10479 created."));
+    let default_postcode = geo
+        .page_postcodes(
+            db,
+            &IndexQuery {
+                search: Some("10479".into()),
+                ..IndexQuery::default()
+            },
+        )
+        .await?
+        .entries
+        .remove(0);
+    assert_eq!(default_postcode.country_iso, "AF");
+    assert_eq!(default_postcode.admin1_code.as_deref(), Some("28"));
+
     let country = geo
         .page_countries(db, &IndexQuery::default())
         .await?
@@ -262,6 +288,25 @@ async fn main() -> Result<()> {
         let corrected = "GeoNames parity correction";
         let proposed =
             |before: &str, name: &str| json!({"id": id, "expected_name": before, "name": name});
+        let unchanged = format!(" {initial} ");
+        for name in [unchanged.as_str(), "North\rHarbor"] {
+            let operation = PlannedOperation {
+                key: key.into(),
+                input: proposed(initial, name),
+            };
+            let preview = plans.preview(db, &connection, &[operation]).await?;
+            assert_eq!(preview["valid"], false, "{preview}");
+        }
+        let error = if key == COUNTRY {
+            geo.update_country_name(db, &browser, id, &unchanged)
+                .await
+                .unwrap_err()
+        } else {
+            geo.update_admin1_name(db, &browser, id, &unchanged)
+                .await
+                .unwrap_err()
+        };
+        assert!(matches!(error, NameWriteError::Unchanged));
         let reviewed = doors.propose(db, key, proposed(initial, corrected)).await?;
         let html = doors
             .browser(db, page, &[inline(event, field, id, initial, corrected)])
@@ -319,6 +364,20 @@ async fn main() -> Result<()> {
 
     assert_eq!(browser_row.accuracy, Some(4));
     assert_eq!(agent_row.accuracy, Some(4));
+    for (field, text) in [("postcode", "104\r75"), ("place_name", "North\nHarbor")] {
+        let mut create = draft.clone();
+        create[field] = text.into();
+        let mut edit = json!({"id": agent_row.id, "revision": agent_row.revision});
+        edit[field] = text.into();
+        for (key, input) in [(CREATE, create), (UPDATE_POSTCODE, edit)] {
+            let operation = PlannedOperation {
+                key: key.into(),
+                input,
+            };
+            let preview = plans.preview(db, &connection, &[operation]).await?;
+            assert_eq!(preview["valid"], false, "{preview}");
+        }
+    }
     let unknown: PostcodeIndex = serde_json::from_value(
         doors
             .agent(
@@ -462,6 +521,7 @@ async fn main() -> Result<()> {
     let open_source = json!({"type":"edit-postcode","id":source_id.to_string()});
     let html = doors.browser(db, "postcodes", &[
         open_source.clone(),
+        json!({"type":"filters","filters[search]":"No postcode has this name"}),
         json!({"type":"validate-postcode","postcode[admin1_code]":"MY.UNLISTED","postcode[place_name]":"Corrected import"}),
         json!({"type":"save-postcode","postcode[admin1_code]":"MY.UNLISTED","postcode[place_name]":"Corrected import"}),
     ]).await?;

@@ -19,8 +19,12 @@ pub enum NameWriteError {
     NotFound,
     #[error("can't be blank")]
     Blank,
+    #[error("must be on one line")]
+    Multiline,
     #[error("should be at most {0} character(s)")]
     TooLong(usize),
+    #[error("Enter a different name.")]
+    Unchanged,
     /// Access denied, database and pool failures.
     #[error(transparent)]
     Access(#[from] Error),
@@ -28,13 +32,19 @@ pub enum NameWriteError {
 
 pub(crate) const MAX_NAME: usize = 255;
 
-pub(crate) fn validated(name: &str) -> Result<String, NameWriteError> {
+pub(crate) fn validated(name: &str, current: Option<&str>) -> Result<String, NameWriteError> {
     let name = name.trim();
     if name.is_empty() {
         return Err(NameWriteError::Blank);
     }
+    if name.contains(['\r', '\n']) {
+        return Err(NameWriteError::Multiline);
+    }
     if name.chars().count() > MAX_NAME {
         return Err(NameWriteError::TooLong(MAX_NAME));
+    }
+    if current == Some(name) {
+        return Err(NameWriteError::Unchanged);
     }
     Ok(name.to_owned())
 }
@@ -106,13 +116,13 @@ impl Rename {
         name: &str,
     ) -> Result<Row, NameWriteError> {
         bilibi_authz::authorize_key(sql, scope, UPDATE).await?;
-        let name = validated(name)?;
+        let name = validated(name, None)?;
         let query = match self {
             Self::Country => "UPDATE geonames_countries c SET country=$2, updated_at=now()
-                WHERE c.id=$1 AND ($3::text IS NULL OR c.country=$3)
+                WHERE c.id=$1 AND c.country<>$2 AND ($3::text IS NULL OR c.country=$3)
                 RETURNING c.id,c.iso,c.country,c.capital,c.phone,c.currency_code,c.population,c.updated_at",
             Self::Admin1 => "UPDATE geonames_admin1 a SET name=$2, updated_at=now()
-                WHERE a.id=$1 AND ($3::text IS NULL OR a.name=$3)
+                WHERE a.id=$1 AND a.name<>$2 AND ($3::text IS NULL OR a.name=$3)
                 RETURNING a.id,a.country_iso,(SELECT c.country FROM geonames_countries c WHERE c.iso=a.country_iso) AS country_name,
                 a.code,a.name,a.alt_name,a.updated_at",
         };
@@ -120,12 +130,16 @@ impl Rename {
             .query_opt(query, &[&id, &name, &previous])
             .await
             .map_err(Error::from)?;
-        match row {
-            Some(row) => Ok(row),
-            None if previous.is_some() && self.current(sql, scope, id).await?.is_some() => {
-                Err(Error::Conflict.into())
-            }
-            None => Err(NameWriteError::NotFound),
+        if let Some(row) = row {
+            return Ok(row);
         }
+        let (_, current) = self
+            .current(sql, scope, id)
+            .await?
+            .ok_or(NameWriteError::NotFound)?;
+        if previous.is_none_or(|previous| previous == current) && name == current {
+            return Err(NameWriteError::Unchanged);
+        }
+        Err(Error::Conflict.into())
     }
 }

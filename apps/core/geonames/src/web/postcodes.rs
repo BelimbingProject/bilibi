@@ -209,16 +209,7 @@ struct Draft {
     values: HashMap<String, String>,
     errors: Vec<FieldError>,
     admin1_options: Vec<Choice>,
-}
-
-fn division_value(postcode: &PostcodeIndex) -> Option<String> {
-    postcode.admin1_code.as_deref().map(|code| {
-        if code.contains('.') {
-            code.to_owned()
-        } else {
-            format!("{}.{code}", postcode.country_iso)
-        }
-    })
+    original_division: Option<(String, Choice)>,
 }
 
 fn postcode_refusal(error: ContractError) -> PostcodeWriteError {
@@ -329,7 +320,7 @@ impl Postcodes {
         &self,
         db: &Db,
         country_iso: &str,
-        current: Option<&PostcodeIndex>,
+        original: Option<&(String, Choice)>,
     ) -> Result<Vec<Choice>> {
         let mut options: Vec<_> = self
             .pages
@@ -339,49 +330,63 @@ impl Postcodes {
             .into_iter()
             .map(|(label, code)| Choice::new(label, &code).detail(code))
             .collect();
-        if let Some(current) = current.filter(|row| row.country_iso == country_iso) {
-            if let Some(value) =
-                division_value(current).filter(|value| !options.iter().any(|c| &c.value == value))
-            {
-                options.push(Choice::new(
-                    current.admin1_name.as_deref().unwrap_or(&value),
-                    &value,
-                ));
-            }
+        if let Some((_, choice)) = original.filter(|(country, choice)| {
+            country == country_iso && !options.iter().any(|option| option.value == choice.value)
+        }) {
+            options.push(choice.clone());
         }
         Ok(options)
     }
 
-    fn shown_postcode(&self, id: i64) -> Option<&PostcodeIndex> {
-        self.shown
-            .as_ref()?
-            .page
-            .entries
-            .iter()
-            .find(|row| row.id == id)
-    }
-
-    fn open_new(&mut self) {
+    async fn open_new(&mut self, db: &Db) -> Result<()> {
+        let country = self
+            .shown
+            .as_ref()
+            .and_then(|shown| shown.countries.first())
+            .map(|choice| choice.value.clone())
+            .unwrap_or_default();
+        let admin1_options = self.admin1_options(db, &country, None).await?;
         self.flash.clear();
         self.draft = Some(Draft {
             action: ModalAction::New,
-            values: HashMap::from([(
-                "accuracy".into(),
-                crate::corrections::DEFAULT_ACCURACY.to_string(),
-            )]),
+            values: HashMap::from([
+                ("country_iso".into(), country),
+                (
+                    "accuracy".into(),
+                    crate::corrections::DEFAULT_ACCURACY.to_string(),
+                ),
+            ]),
             errors: Vec::new(),
-            admin1_options: Vec::new(),
+            admin1_options,
+            original_division: None,
         });
+        Ok(())
     }
 
     async fn open_edit(&mut self, db: &Db, id: Option<&str>) -> Result<()> {
-        let found = params::positive_id(id).and_then(|id| self.shown_postcode(id));
+        let found = params::positive_id(id).and_then(|id| {
+            self.shown
+                .as_ref()?
+                .page
+                .entries
+                .iter()
+                .find(|row| row.id == id)
+        });
         let Some(postcode) = found else {
             self.flash.put(StatusKind::Error, GONE);
             return Ok(());
         };
+        let original_division = postcode.admin1_code.as_deref().map(|code| {
+            let value = if code.contains('.') {
+                code.to_owned()
+            } else {
+                format!("{}.{code}", postcode.country_iso)
+            };
+            let choice = Choice::new(postcode.admin1_name.as_deref().unwrap_or(&value), &value);
+            (postcode.country_iso.clone(), choice)
+        });
         let admin1_options = self
-            .admin1_options(db, &postcode.country_iso, Some(postcode))
+            .admin1_options(db, &postcode.country_iso, original_division.as_ref())
             .await?;
         let number = |value: Option<f64>| value.map(|n| n.to_string()).unwrap_or_default();
         let draft = Draft {
@@ -395,7 +400,10 @@ impl Postcodes {
                 ("place_name".into(), postcode.place_name.clone()),
                 (
                     "admin1_code".into(),
-                    division_value(postcode).unwrap_or_default(),
+                    original_division
+                        .as_ref()
+                        .map(|(_, choice)| choice.value.clone())
+                        .unwrap_or_default(),
                 ),
                 ("latitude".into(), number(postcode.latitude)),
                 ("longitude".into(), number(postcode.longitude)),
@@ -406,6 +414,7 @@ impl Postcodes {
             ]),
             errors: Vec::new(),
             admin1_options,
+            original_division,
         };
         self.flash.clear();
         self.draft = Some(draft);
@@ -420,13 +429,9 @@ impl Postcodes {
             .get("country_iso")
             .or_else(|| draft.values.get("country_iso"))
             .map_or("", String::as_str);
-        let current = match &draft.action {
-            ModalAction::New => None,
-            ModalAction::Edit { id, revision } => self
-                .shown_postcode(*id)
-                .filter(|row| row.revision == *revision),
-        };
-        let options = self.admin1_options(db, country, current).await?;
+        let options = self
+            .admin1_options(db, country, draft.original_division.as_ref())
+            .await?;
         if let Some(draft) = &mut self.draft {
             draft.values.extend(posted);
             if let Some(division) = draft
@@ -655,7 +660,7 @@ impl Postcodes {
             .iter()
             .flat_map(|shown| shown.countries.iter())
             .find(|choice| choice.value == iso)
-            .map(|choice| choice.label.clone())
+            .map(|choice| format!("{} ({})", choice.label, choice.value))
             .unwrap_or_else(|| iso.to_owned())
     }
 
@@ -1376,7 +1381,7 @@ impl LiveState<Scope, Error> for Postcodes {
                             requery = false;
                         }
                         Some("new-postcode") => {
-                            self.open_new();
+                            self.open_new(request.db).await?;
                             requery = false;
                         }
                         Some("edit-postcode") => {

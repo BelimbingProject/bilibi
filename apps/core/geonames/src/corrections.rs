@@ -613,6 +613,8 @@ async fn validated(
         }
         if slot.is_empty() {
             refuse(field, BLANK.into());
+        } else if slot.contains(['\r', '\n']) {
+            refuse(field, "must be on one line".into());
         } else if let Some(message) = too_long(slot, max) {
             refuse(field, message);
         }

@@ -45,9 +45,10 @@ impl From<NameWriteError> for AgentError {
     fn from(error: NameWriteError) -> Self {
         match error {
             NameWriteError::NotFound => Self::NotFound,
-            NameWriteError::Blank | NameWriteError::TooLong(_) => {
-                bilibi_agent_api::invalid("name", error.to_string())
-            }
+            NameWriteError::Blank
+            | NameWriteError::Multiline
+            | NameWriteError::TooLong(_)
+            | NameWriteError::Unchanged => bilibi_agent_api::invalid("name", error.to_string()),
             NameWriteError::Access(error) => error.into(),
         }
     }
@@ -152,7 +153,7 @@ impl WriteHandler for Rename {
             if before != required(input, "expected_name")? {
                 return Err(Error::Conflict.into());
             }
-            let name = names::validated(required(input, "name")?)?;
+            let name = names::validated(required(input, "name")?, Some(&before))?;
             let target = match self {
                 Self::Country => format!("Country {code}"),
                 Self::Admin1 => format!("Division {code}"),

@@ -20,7 +20,6 @@ const DENIED: &str = "You do not have permission to update first-level divisions
 const NOT_SAVED: &str = "Failed to save division name.";
 const FILTER: &str = "countryIso";
 const FILTER_PARAM: &str = "filterCountryIso";
-const COUNTRY_SEARCH: &str = "countryIso_search";
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     spec(
@@ -78,7 +77,6 @@ pub(super) struct Admin1 {
     pages: Pages,
     list: ListState,
     columns: ListColumns,
-    country_search: String,
     flash: Flash,
     statuses: CommitStates,
     shown: Option<Shown>,
@@ -90,7 +88,6 @@ impl Admin1 {
         Ok(Self {
             pages,
             list: parse_index(query)?,
-            country_search: String::new(),
             columns: ListColumns::mount("admin1-table", builtins()).map_err(|_| Error::Internal)?,
             flash: Flash::default(),
             statuses: CommitStates::default(),
@@ -133,7 +130,12 @@ impl Admin1 {
                 .admin1_filter_countries(db)
                 .await?
                 .into_iter()
-                .map(|country| Choice::new(country.country, &country.iso).detail(country.iso)),
+                .map(|country| {
+                    Choice::new(
+                        format!("{} ({})", country.country, country.iso),
+                        country.iso,
+                    )
+                }),
         );
         self.columns
             .load(&page.entries, |admin1| admin1.id.to_string());
@@ -225,18 +227,6 @@ impl Admin1 {
             },
         })?;
         let form = self.list.filters_form();
-        let country = shown
-            .filter_countries
-            .iter()
-            .find(|choice| choice.value == form[FILTER])
-            .unwrap_or(&shown.filter_countries[0]);
-        let query = self.country_search.trim().to_lowercase();
-        let country_options = shown
-            .filter_countries
-            .iter()
-            .filter(|choice| choice.text().to_lowercase().contains(&query))
-            .cloned()
-            .collect();
         let toolbar = render(FilterToolbar::new(
             "admin1-filters",
             vec![
@@ -247,14 +237,12 @@ impl Admin1 {
                     &form["search"],
                     "Search by name, code, or country...",
                 ),
-                ToolbarControl::combobox(
+                ToolbarControl::select(
                     "admin1-country-filter",
                     FILTER,
                     "Country",
-                    country,
-                    "",
-                    &self.country_search,
-                    country_options,
+                    &form[FILTER],
+                    shown.filter_countries.clone(),
                 ),
             ],
         ))?;
@@ -349,24 +337,15 @@ impl LiveState<Scope, Error> for Admin1 {
             let mut requery = true;
             match request.input {
                 LiveInput::Refresh => {}
-                LiveInput::Params(values) => {
-                    self.list = parse_index(values)?;
-                    self.country_search.clear();
-                }
+                LiveInput::Params(values) => self.list = parse_index(values)?,
                 LiveInput::Event(event) => {
                     let get = |key: &str| event.get(key).and_then(Value::as_str);
                     match get("type") {
-                        Some("filters") => {
-                            let posted = params::form_values_checked(
-                                event,
-                                FILTERS_FORM,
-                                params::FIELD_LIMIT,
-                            )
-                            .map_err(bilibi_database::Error::refused)?;
-                            self.country_search =
-                                posted.get(COUNTRY_SEARCH).cloned().unwrap_or_default();
-                            apply_filters(&mut self.list, &posted);
-                        }
+                        Some("filters") => apply_filters(
+                            &mut self.list,
+                            &params::form_values_checked(event, FILTERS_FORM, params::FIELD_LIMIT)
+                                .map_err(bilibi_database::Error::refused)?,
+                        ),
                         Some("sort") => {
                             if !self.list.next_sort(get("sort").unwrap_or_default()) {
                                 return Err(Error::Invalid);
