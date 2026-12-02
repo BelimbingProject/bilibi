@@ -218,6 +218,19 @@ impl WriteHandler for Write {
             Ok(value.into())
         })
     }
+    fn lock_before_plan<'a>(
+        &'a self,
+        tx: &'a tokio_postgres::Transaction<'_>,
+        scope: &'a Scope,
+        _input: &'a Value,
+    ) -> OperationFuture<'a, ()> {
+        Box::pin(async move {
+            if matches!(self, Self::Price) {
+                bilibi_company::lock_company_writes(tx, scope).await?;
+            }
+            Ok(())
+        })
+    }
     fn commit<'a>(
         &'a self,
         tx: &'a mut MutationTransaction<'_>,

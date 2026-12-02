@@ -608,34 +608,36 @@ impl CompanyPage {
         db: &mut Db,
         scope: &Scope,
         credential: &str,
+        event: &'static str,
         parent: Option<i64>,
     ) -> Result<()> {
         let id = self.id.ok_or(Error::Invalid)?;
         let version = self.current_version(db, scope).await?;
-        let edit = Edit {
-            id,
-            field: "parent_id".into(),
-            value: parent.map(|p| p.to_string()).unwrap_or_default(),
-            version,
+        let call = Call {
+            scope,
+            credential,
+            service: "core/company.pages",
+            event,
+            contract: "core.company.company.change_parent",
         };
-        let status = match self.company.save_fact(db, scope, credential, &edit).await {
-            Ok(()) => CommitStatus::Saved,
-            Err(crate::WriteError::Access(Error::Unauthorized)) => return Err(Error::Unauthorized),
-            Err(crate::WriteError::Access(Error::Forbidden)) => CommitStatus::Error(
+        let input = serde_json::json!({
+            "company_id": id,
+            "version": version,
+            "parent_id": parent,
+        });
+        let status = match self.contracts.submit(db, &call, input).await {
+            Ok(_) => CommitStatus::Saved,
+            Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => {
+                return Err(Error::Unauthorized)
+            }
+            Err(bilibi_agent_api::Error::Forbidden) => CommitStatus::Error(
                 "You may not set that parent, or this company is archived.".into(),
             ),
-            Err(crate::WriteError::Access(Error::Conflict)) => {
+            Err(bilibi_agent_api::Error::Backend(Error::Conflict)) => {
                 CommitStatus::Error("The record changed. Reload before changing its parent.".into())
             }
-            Err(crate::WriteError::Invalid(errors)) => CommitStatus::Error(
-                errors
-                    .into_iter()
-                    .map(|e| e.message)
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            ),
-            Err(crate::WriteError::Archived) => {
-                CommitStatus::Error("That company is archived, so it cannot be the parent.".into())
+            Err(bilibi_agent_api::Error::InvalidInput(errors)) => {
+                CommitStatus::Error(errors.into_values().flatten().collect::<Vec<_>>().join(" "))
             }
             Err(_) => CommitStatus::failure(),
         };
@@ -1598,7 +1600,8 @@ impl CompanyPage {
                     .filter(|id| *id > 0)
                     .ok_or(Error::Invalid)?;
                 if self.operation == "detail" {
-                    self.save_parent(db, scope, credential, Some(id)).await?;
+                    self.save_parent(db, scope, credential, "pick_parent", Some(id))
+                        .await?;
                 } else {
                     self.parent_chosen = self
                         .records
@@ -1623,7 +1626,8 @@ impl CompanyPage {
             }
             "keep_parent" if self.operation == "detail" => self.close_parent_picker(),
             "remove_parent" if self.operation == "detail" => {
-                self.save_parent(db, scope, credential, None).await?;
+                self.save_parent(db, scope, credential, "remove_parent", None)
+                    .await?;
             }
             "validate_company" if self.operation == "create" => {
                 let old_name = self.form.get("name").cloned().unwrap_or_default();

@@ -28,7 +28,7 @@ Resolve `Arc<Products>` from `bilibi_product::SERVICE` (`core/product.products`)
 | `price` | Latest applicable price or `None`, with `products.view` plus live work access to the named company. |
 | `prices` | Bounded price history for the authorized selling company. |
 
-Writes recheck authorization inside the mutation transaction and return each affected record through the shared audit boundary. Product updates and price inserts serialize on the product row, so a price cannot slip past a concurrent retirement. Earlier price rows cannot be replaced through this API.
+Writes recheck authorization inside the mutation transaction and return each affected record through the shared audit boundary. A price insert takes the Company tenant lock before locking the product and then the selling company. A reviewed plan containing a price insert takes that tenant lock before executing any step. The product row lock prevents a price from slipping past a concurrent retirement. Earlier price rows cannot be replaced through this API.
 
 ## Picker and panels
 
