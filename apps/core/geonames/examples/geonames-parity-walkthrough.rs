@@ -643,7 +643,7 @@ async fn main() -> Result<()> {
         .remove(0);
     assert_eq!(uncoded.admin1_name.as_deref(), Some("Imported region"));
     let html = doors
-        .browser(db, "postcodes", &[edit_uncoded.clone()])
+        .browser(db, "postcodes", std::slice::from_ref(&edit_uncoded))
         .await?;
     assert!(html.contains("id=\"postcode-admin1-clear\""));
     let clear = PlannedOperation {
