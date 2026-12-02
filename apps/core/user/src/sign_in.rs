@@ -147,59 +147,114 @@ impl UserService {
         email: &str,
         password: &str,
     ) -> std::result::Result<Login, CredentialError> {
-        let (tenant, user, stored) =
-            crate::identity::password_identity(db, self, audience, target_tenant, email, password)
-                .await?;
         let operation = match audience {
             Audience::Staff => SIGN_IN,
             Audience::Customer { .. } => PORTAL_SIGN_IN,
         };
-        let pending = {
-            let client = db.get().await.map_err(Error::from)?;
-            let scope = self
-                .authentication
-                .authenticate(&**client, tenant, user, String::new())
-                .await?;
-            db.release();
-            self.step_up.required(&scope, operation).await?
-        };
-        let client = db.get_mut().await.map_err(Error::from)?;
-        let mut context = Context::user(tenant, user, "user.sign_in.password_verified");
-        if matches!(audience, Audience::Customer { .. }) {
-            context.actor_role = Some("customer".into());
-        }
-        let mut tx = self.mutations.begin(&mut *client, context).await?;
-        // Serialize against password replacement between verification and admission.
-        let row = tx.sql().query_opt("SELECT i.password_hash,i.id FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active' FOR SHARE OF i", &[&tenant,&user]).await?.ok_or(CredentialError::Rejected)?;
-        if row.get::<_, String>(0) != stored {
-            return Err(CredentialError::Rejected);
-        }
-        let identity: i64 = row.get(1);
-        let scope = self
-            .authentication
-            .authenticate(tx.sql(), tenant, user, String::new())
-            .await?;
-        // Company sign-in governs staff; customers have no single sign-on yet.
-        if audience == Audience::Staff && !self.password_sso_allowed(tx.sql(), &scope).await? {
-            return Err(CredentialError::CompanySignInRequired);
-        }
-        let login = credential(pending);
-        if pending {
-            self.insert_password_pending(
-                &mut tx,
-                &scope,
-                identity,
-                &stored,
-                &login,
-                audience.kind().as_str(),
+        for attempt in 0..2 {
+            let (tenant, user, stored) = crate::identity::password_identity(
+                db,
+                self,
+                audience,
+                target_tenant,
+                email,
+                password,
             )
             .await?;
-        } else {
-            self.seat_first_owner_in(&mut tx, &scope).await?;
-            admit(&mut tx, &scope, &login, AuthenticationAuthority::portable()).await?;
+            let pending = {
+                let client = db.get().await.map_err(Error::from)?;
+                let scope = match self
+                    .authentication
+                    .authenticate(&**client, tenant, user, String::new())
+                    .await
+                {
+                    Ok(scope) => scope,
+                    Err(Error::Unauthorized | Error::Forbidden | Error::NotFound)
+                        if target_tenant.is_none() && attempt == 0 =>
+                    {
+                        db.release();
+                        continue;
+                    }
+                    Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => {
+                        return Err(CredentialError::WorkspaceUnavailable);
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                db.release();
+                self.step_up.required(&scope, operation).await?
+            };
+            let client = db.get_mut().await.map_err(Error::from)?;
+            let mut context = Context::user(tenant, user, "user.sign_in.password_verified");
+            if matches!(audience, Audience::Customer { .. }) {
+                context.actor_role = Some("customer".into());
+            }
+            let mut tx = self.mutations.begin(&mut *client, context).await?;
+            // Serialize against password replacement between verification and admission.
+            let Some(row) = tx
+                .sql()
+                .query_opt(
+                    "SELECT i.password_hash,i.id FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active' FOR SHARE OF i",
+                    &[&tenant, &user],
+                )
+                .await?
+            else {
+                tx.rollback().await?;
+                db.release();
+                if target_tenant.is_none() && attempt == 0 {
+                    continue;
+                }
+                return Err(CredentialError::Rejected);
+            };
+            if row.get::<_, String>(0) != stored {
+                return Err(CredentialError::Rejected);
+            }
+            let identity: i64 = row.get(1);
+            let scope = match self
+                .authentication
+                .authenticate(tx.sql(), tenant, user, String::new())
+                .await
+            {
+                Ok(scope) => scope,
+                Err(Error::Unauthorized | Error::Forbidden | Error::NotFound)
+                    if target_tenant.is_none() && attempt == 0 =>
+                {
+                    tx.rollback().await?;
+                    db.release();
+                    continue;
+                }
+                Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => {
+                    return Err(CredentialError::WorkspaceUnavailable);
+                }
+                Err(error) => return Err(error.into()),
+            };
+            // Company sign-in governs staff; customers have no single sign-on yet.
+            if audience == Audience::Staff && !self.password_sso_allowed(tx.sql(), &scope).await? {
+                tx.rollback().await?;
+                db.release();
+                if target_tenant.is_none() && attempt == 0 {
+                    continue;
+                }
+                return Err(CredentialError::CompanySignInRequired);
+            }
+            let login = credential(pending);
+            if pending {
+                self.insert_password_pending(
+                    &mut tx,
+                    &scope,
+                    identity,
+                    &stored,
+                    &login,
+                    audience.kind().as_str(),
+                )
+                .await?;
+            } else {
+                self.seat_first_owner_in(&mut tx, &scope).await?;
+                admit(&mut tx, &scope, &login, AuthenticationAuthority::portable()).await?;
+            }
+            tx.commit().await?;
+            return Ok(login);
         }
-        tx.commit().await?;
-        Ok(login)
+        Err(CredentialError::WorkspaceUnavailable)
     }
 
     /// Both credential methods enter the same pending/session storage and use

@@ -323,26 +323,31 @@ pub(crate) async fn password_identity(
     }
     let client = db.get().await.map_err(Error::from)?;
     let tenant = audience.tenant();
-    let row = client
-        .query_opt(
-            "SELECT u.id,u.tenant_id,i.password_hash,true FROM user_identities i JOIN users u ON u.identity_id=i.id JOIN tenants t ON t.id=u.tenant_id WHERE lower(i.email)=$1 AND i.deleted_at IS NULL AND i.status='active' AND u.deleted_at IS NULL AND u.status='active' AND t.deleted_at IS NULL AND t.status='active' AND i.kind=$2 AND u.kind=$2 AND ($3::bigint IS NULL OR i.tenant_id=$3) AND ($4::bigint IS NULL OR u.tenant_id=$4) ORDER BY (u.tenant_id=i.last_tenant_id) DESC,u.tenant_id LIMIT 1",
+    let rows = client
+        .query(
+            "SELECT u.id,u.tenant_id,i.password_hash,(o.tenant_id IS NOT NULL) FROM user_identities i JOIN users u ON u.identity_id=i.id JOIN tenants t ON t.id=u.tenant_id LEFT JOIN platform_operator o ON o.singleton AND o.tenant_id=u.tenant_id WHERE lower(i.email)=$1 AND i.deleted_at IS NULL AND i.status='active' AND u.deleted_at IS NULL AND u.status='active' AND t.deleted_at IS NULL AND t.status='active' AND i.kind=$2 AND u.kind=$2 AND ($3::bigint IS NULL OR i.tenant_id=$3) AND ($4::bigint IS NULL OR u.tenant_id=$4) ORDER BY (u.tenant_id=i.last_tenant_id) DESC,(o.tenant_id IS NOT NULL) DESC,u.tenant_id",
             &[&email, &audience.kind().as_str(), &tenant, &target_tenant],
         )
         .await
         .map_err(Error::from)?;
     // An unknown account still pays for one verification.
-    let stored: Option<String> = row.as_ref().map(|row| row.get(2));
+    let stored: Option<String> = rows.first().map(|row| row.get(2));
     let matched = password::verify(password, stored.as_deref()).await?;
-    let row = row.ok_or(CredentialError::Rejected)?;
-    let (user, tenant, workspace): (i64, i64, bool) = (row.get(0), row.get(1), row.get(3));
+    let first = rows.first().ok_or(CredentialError::Rejected)?;
+    let (first_user, first_tenant): (i64, i64) = (first.get(0), first.get(1));
     let kind = crate::credential_attempts::Kind::SignIn;
-    if crate::credential_attempts::locked(&**client, tenant, user, kind)
+    if crate::credential_attempts::locked(&**client, first_tenant, first_user, kind)
         .await?
         .is_some()
     {
         return Err(CredentialError::Rejected);
     }
     if !matched {
+        let count_row = rows
+            .iter()
+            .find(|row| row.get::<_, bool>(3))
+            .unwrap_or(first);
+        let (count_user, count_tenant): (i64, i64) = (count_row.get(0), count_row.get(1));
         let limits = users.sign_in_limits(&**client).await?;
         db.release();
         // Counted after the answer: the audited writes (and at the limit
@@ -352,25 +357,57 @@ pub(crate) async fn password_identity(
         users
             .background
             .spawn("counting a wrong password", move |mut db| async move {
-                if let Err(error) = mail.sign_in_failed(&mut db, tenant, user, limits).await {
+                if let Err(error) = mail
+                    .sign_in_failed(&mut db, count_tenant, count_user, limits)
+                    .await
+                {
                     bilibi_module_registry::server_log!(
                         Error,
-                        "sign-in: a wrong password for user {user} was not counted: {error}"
+                        "sign-in: a wrong password for user {count_user} was not counted: {error}"
                     );
                 }
             });
         return Err(CredentialError::Rejected);
     }
-    if !workspace {
-        return Err(CredentialError::WorkspaceUnavailable);
-    }
-    match standing(&**client, tenant, user).await? {
-        Standing::Live(_) => {}
-        Standing::Frozen(Freeze::CompanyArchived) => return Err(CredentialError::CompanyArchived),
-        Standing::Frozen(Freeze::Identity) | Standing::Unknown => {
-            return Err(CredentialError::WorkspaceUnavailable);
+    let mut chosen: Option<(i64, i64)> = None;
+    let mut first_refusal: Option<CredentialError> = None;
+    for row in &rows {
+        let (candidate_user, candidate_tenant): (i64, i64) = (row.get(0), row.get(1));
+        match standing(&**client, candidate_tenant, candidate_user).await? {
+            Standing::Live(_) => {}
+            Standing::Frozen(Freeze::CompanyArchived) => {
+                first_refusal.get_or_insert(CredentialError::CompanyArchived);
+                continue;
+            }
+            Standing::Frozen(Freeze::Identity) | Standing::Unknown => {
+                first_refusal.get_or_insert(CredentialError::WorkspaceUnavailable);
+                continue;
+            }
         }
+        if audience == Audience::Staff {
+            let scope = match users
+                .authentication
+                .authenticate(&**client, candidate_tenant, candidate_user, String::new())
+                .await
+            {
+                Ok(scope) => scope,
+                Err(Error::Unauthorized | Error::Forbidden | Error::NotFound) => {
+                    first_refusal.get_or_insert(CredentialError::WorkspaceUnavailable);
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
+            if !users.password_sso_allowed(&**client, &scope).await? {
+                first_refusal.get_or_insert(CredentialError::CompanySignInRequired);
+                continue;
+            }
+        }
+        chosen = Some((candidate_tenant, candidate_user));
+        break;
     }
+    let Some((tenant, user)) = chosen else {
+        return Err(first_refusal.unwrap_or(CredentialError::Rejected));
+    };
     db.release();
     users.sign_in_passed(db, tenant, user, audience).await?;
     Ok((tenant, user, stored.ok_or(CredentialError::Rejected)?))

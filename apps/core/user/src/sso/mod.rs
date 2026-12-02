@@ -792,7 +792,7 @@ impl UserService {
             .await?;
         self.sso_connection_in(tx.sql(), public, false).await
     }
-    pub(super) async fn password_sso_allowed(
+    pub(crate) async fn password_sso_allowed(
         &self,
         sql: &(impl GenericClient + Sync),
         scope: &Scope,

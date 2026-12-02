@@ -45,7 +45,7 @@ pub(super) struct Account {
 }
 
 const TARGET_SQL: &str =
-    "SELECT DISTINCT ON (i.id) u.id,u.tenant_id,u.name,i.email,u.status='active' FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.kind='staff'";
+    "SELECT DISTINCT ON (i.id) u.id,u.tenant_id,u.name,i.email,u.status='active' FROM users u JOIN user_identities i ON i.id=u.identity_id JOIN tenants t ON t.id=u.tenant_id LEFT JOIN platform_operator o ON o.singleton AND o.tenant_id=u.tenant_id WHERE u.kind='staff' AND i.status='active' AND i.deleted_at IS NULL";
 
 fn account_from(row: &tokio_postgres::Row) -> Account {
     Account {
@@ -191,7 +191,7 @@ impl UserService {
         let client = db.get().await.map_err(Error::from)?;
         let rows = client
             .query(
-                &format!("{TARGET_SQL} AND lower(i.email)=$1 AND u.deleted_at IS NULL ORDER BY i.id,(u.tenant_id=i.last_tenant_id) DESC,u.tenant_id"),
+                &format!("{TARGET_SQL} AND lower(i.email)=$1 AND u.deleted_at IS NULL ORDER BY i.id,(t.deleted_at IS NULL AND t.status='active' AND u.status='active') DESC,(o.tenant_id IS NOT NULL) DESC,(u.tenant_id=i.last_tenant_id) DESC,u.tenant_id"),
                 &[&email],
             )
             .await
