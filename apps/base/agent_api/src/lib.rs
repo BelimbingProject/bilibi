@@ -113,13 +113,14 @@ impl<T: GenericClient + Sync> OperationClient for T {
 pub type ReservedValues = BTreeSet<(String, String)>;
 pub type PlanRowLock =
     for<'a> fn(&'a tokio_postgres::Transaction<'_>, &'a Scope, i64) -> OperationFuture<'a, ()>;
+type PreviewLinks = BTreeMap<(&'static str, i64), BTreeMap<i64, bool>>;
 
 #[derive(Default)]
 pub struct PreviewReservations<'a> {
     prior: Option<&'a ReservedValues>,
     added: Mutex<BTreeMap<(String, String), bool>>,
     rows: Mutex<BTreeMap<(&'static str, i64), PlanRowLock>>,
-    links: Mutex<BTreeMap<(&'static str, i64), BTreeMap<i64, bool>>>,
+    links: Mutex<PreviewLinks>,
 }
 
 impl PreviewReservations<'_> {

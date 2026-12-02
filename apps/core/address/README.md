@@ -74,9 +74,8 @@ Several owners may share one address.
   A Person does not freeze an address: in the party model a Person
   has no employer, and the address may be shared.
 - `delete` is a soft delete, refused while any attachment remains (`InUse`).
-- Updates take the expected version (`Stale` otherwise); attachments carry
-  their own version. Lock order is Company (ascending) → Person → Address →
-  Attachment; a write never locks a company after its address.
+- Updates take the expected version (`Stale` otherwise). Attachments carry their own version. Lock order is Company (ascending) → Person → Address → Attachment. When a direct edit touches an address shared by several companies, take the [Company tenant lock](../company/README.md#lifecycle-and-customer-account-freeze-k2) before any company rows. AI Connect takes that lock before the first write in any plan that updates an address, because earlier steps can change who shares it.
+- When AI Connect previews an address update, it uses company attachments added or removed by earlier steps. If the address is still attached to a company archived in an earlier step, the preview refuses the update.
 
 Work addresses: neither the K0/K18 contract (`apps/core/party/CONTRACT.md`) nor
 issue 947 gives an Affiliation an address, so none is linked here. A work

@@ -212,7 +212,9 @@ the result returns the Company ID, new version and path for Get readback. The
 field arrives as `{"restricted": true}`. The handlers read through a pool
 bound once by the service factory.
 
-`core.company.company.change_status` is the reviewed activate, reactivate, suspend and archive operation. The Company record page calls the same contract through `PageContracts`. Supply the company record `id` and its current `version`. The operation keeps the selected workplace and checks whether you may change the target company. Preview and commit share the lifecycle rules, and commit calls `apply_lifecycle` to record the status change and retain its audit action. A plan refuses a status change and an edit that changes the same company version. If the plan archives a company, put any work that needs it to stay writable before the archive.
+`core.company.company.change_status` is the reviewed operation behind **Company status** on the Company record page. Read the current `version` with `core.company.get`, then supply the company record `id`, that `version`, the `operation` (`activate`, `reactivate`, `suspend` or `archive`) and an optional `reason`. The operation keeps the selected desk. Preview requires Company view permission and checks the [lifecycle rules](#lifecycle-and-customer-account-freeze-k2). Commit rechecks the transition and returns the company ID, new status, version and record path.
+
+In one plan, change a company's status at most once. If you also need to edit fields that advance the same company's version, save the edit in a separate plan and read the new version before submitting the next change. A field update with nothing to save can precede the status change. Put work that requires a writable company before archiving it.
 
 `core.company.list` reads the search text as Base Search does (`bilibi_search::terms`): each word as a prefix of a word in the name, code or legal name, all words required, `"a phrase"` in order and `-word` excluded, and a plain lookup also as PostgreSQL parses the whole text, so `Amazon.com` or `PO-2024-001` typed in full is found. It matches through the indexed `search_vector` (`core-company-007-search`); email and jurisdiction are not searched. It reads in one read-only transaction under Grid's `BOUNDS` (2 s per statement, 500 ms lock wait), so a search the server cannot finish in time is refused as temporarily unavailable instead of holding a pooled connection. `bilibi_company::search` is the same read on the caller's connection, which sets its own bounds.
 
@@ -248,11 +250,7 @@ either record identity, including when the target field is protected from new
 restrictions. Grid prunes the corresponding dotted path from each fresh scoped
 catalog.
 
-Contributed inline saves call `core.company.update` through `PageContracts`,
-the same operation agents use. Lifecycle confirmation calls `core.company.company.change_status`. Only the remaining built-in fact, activity and create events retain the page's pending write allowance. Empty
-controls send `null` to clear an optional field; agent text and choice inputs
-also normalize an empty string to `null`. The page and agent therefore share
-the operation's value semantics.
+Contributed inline saves call `core.company.update` through `PageContracts`, the same operation agents use. Empty controls send `null` to clear an optional field. Agent text and choice inputs also normalize an empty string to `null`.
 
 The same fields appear in the reviewed `core.company.create` and
 `core.company.update` schemas (`format: date` for dates) and are accepted by
@@ -551,7 +549,7 @@ The primary assignment and lifecycle commands both lock the tenant before
 the company, so the standing check is atomic with primary transfer. Tenant
 locks use `FOR NO KEY UPDATE`, compatible with the `KEY SHARE` needed by a
 child insert's tenant foreign key while it already holds the company lock.
-An edit of an address shared by several companies takes the same tenant lock before it locks those companies. A plan with an address edit takes the tenant lock before its first write, since an earlier step can change which companies share the address.
+Archive follows the [Consent dispatch lock contract](../consent/README.md#eligibility-order).
 
 An optional reason is trimmed, blank becomes absent, and the limit is 500
 Unicode characters. A version conflict is `WriteError::Stale`; a disallowed
@@ -559,8 +557,7 @@ transition carries its current status in `LifecycleError::InvalidTransition`.
 The company row lock covers transition judgment, version increment and the
 status write. `tx.mutate` captures the status change and writes a retained
 semantic `company.activated/reactivated/suspended/archived` action with
-subject, summary, old/new status and reason. The outer transaction also
-records its usual `company.lifecycle` boundary action. Either audit failure
+subject, summary, old/new status and reason. `CompanyService::transition_company` opens its transaction with the `company.lifecycle` boundary action. Either audit failure
 rolls everything back, even if a caller catches it. The returned company
 honors the actor's field restrictions.
 
