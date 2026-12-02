@@ -640,10 +640,7 @@ impl LiveState<Scope, Error> for Desks {
                         "desk_assign_many" => {
                             let mut ids: Vec<i64> =
                                 self.selected.iter().map(|item| item.id).collect();
-                            if let Some(posted) = value["selected_ids[]"]
-                                .as_array()
-                                .or_else(|| value["company_ids[]"].as_array())
-                            {
+                            if let Some(posted) = value["selected_ids[]"].as_array() {
                                 for raw in posted
                                     .iter()
                                     .filter_map(|v| v.as_str())

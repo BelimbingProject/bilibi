@@ -175,7 +175,7 @@ async fn search_candidates(
                 client,
                 scope,
                 bilibi_company::UPDATE,
-                OrganisationSearch::text(picker_query).limit(PICKER_LIMIT + 25),
+                OrganisationSearch::text(picker_query).limit(PICKER_LIMIT + assigned.len()),
             )
             .await?
             .into_iter()

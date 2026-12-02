@@ -307,53 +307,53 @@ pub(super) async fn administration_tab(
         sections.push(render(&LivePanelAnchor { id: &panel.id })?);
         mounted_panels.push(panel);
     }
-    if editable {
-        let words = bilibi_grid::RecordWords::load(client, scope, "companies").await?;
-        let row = client
-            .query_one(
-                "SELECT metadata FROM companies WHERE tenant_id=$1 AND id=$2",
-                &[&scope.tenant(), &id],
-            )
-            .await?;
-        let metadata: Option<Value> = row.get(0);
-        let mut field = InlineField::new(
-            "company-metadata",
-            "metadata",
-            format!("Edit {}", words.get(&fields::METADATA)),
-            metadata
-                .map(|v| serde_json::to_string_pretty(&v).unwrap_or_default())
-                .unwrap_or_default(),
+    let words = bilibi_grid::RecordWords::load(client, scope, "companies").await?;
+    let row = client
+        .query_one(
+            "SELECT metadata FROM companies WHERE tenant_id=$1 AND id=$2",
+            &[&scope.tenant(), &id],
         )
-        .version(company.version)
-        .allow_empty()
-        .status(statuses.get("metadata"));
-        field.id_value = id.to_string();
-        field.save_event = "save_structured_field".into();
-        field.editable = true;
-        field.class = "font-mono text-xs".into();
-        field.input_class = "font-mono text-xs".into();
-        let mut meta_body = render(&SectionHeading {
-            id: "company-metadata-heading",
-            title: "Metadata",
-            description: "Structured JSON attributes stored on this company for integrations.",
-            ..SectionHeading::default()
-        })?;
-        meta_body.push(&render(&Facts {
-            id: "company-metadata-facts",
-            items: vec![Fact {
-                title: words.get(&fields::METADATA),
-                id: "detail-metadata",
-                value: render(&InlineLongText { field, rows: 5 })?,
-            }],
-        })?);
-        sections.push(render(&Card {
-            id: "company-metadata-card",
-            role: "region",
-            labelledby: "company-metadata-heading",
-            body: meta_body,
-            ..Card::default()
-        })?);
+        .await?;
+    let metadata: Option<Value> = row.get(0);
+    let mut field = InlineField::new(
+        "company-metadata",
+        "metadata",
+        format!("Edit {}", words.get(&fields::METADATA)),
+        metadata
+            .map(|v| serde_json::to_string_pretty(&v).unwrap_or_default())
+            .unwrap_or_default(),
+    )
+    .version(company.version)
+    .allow_empty()
+    .status(statuses.get("metadata"));
+    field.id_value = id.to_string();
+    field.save_event = "save_structured_field".into();
+    field.editable = editable;
+    field.class = "font-mono text-xs".into();
+    field.input_class = "font-mono text-xs".into();
+    let mut meta_body = render(&SectionHeading {
+        id: "company-metadata-heading",
+        title: "Metadata",
+        description: "Structured JSON attributes stored on this company for integrations.",
+        ..SectionHeading::default()
+    })?;
+    meta_body.push(&render(&Facts {
+        id: "company-metadata-facts",
+        items: vec![Fact {
+            title: words.get(&fields::METADATA),
+            id: "detail-metadata",
+            value: render(&InlineLongText { field, rows: 5 })?,
+        }],
+    })?);
+    sections.push(render(&Card {
+        id: "company-metadata-card",
+        role: "region",
+        labelledby: "company-metadata-heading",
+        body: meta_body,
+        ..Card::default()
+    })?);
 
+    if editable {
         let ops = crate::lifecycle::operations_from(&company.status);
         if !ops.is_empty() {
             let current_workplace = scope.current_company().is_some_and(|c| c.get() == id);

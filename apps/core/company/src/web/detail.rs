@@ -215,7 +215,6 @@ pub(super) async fn detail(
     let sso_panel = (!company.archived() && can_target)
         .then(|| find_panel(allowed_panels, "company.administration.sso"))
         .flatten();
-    let has_admin = editable || settings_allowed || sso_panel.is_some();
 
     let mut available_tabs: Vec<(&str, &str)> =
         vec![("overview", "Overview"), ("structure", "Structure")];
@@ -225,9 +224,7 @@ pub(super) async fn detail(
     if has_activity {
         available_tabs.push(("activity", "Activity and documents"));
     }
-    if has_admin {
-        available_tabs.push(("administration", "Administration"));
-    }
+    available_tabs.push(("administration", "Administration"));
     let active_tab = if available_tabs.iter().any(|(key, _)| *key == requested_tab) {
         requested_tab.to_owned()
     } else {
