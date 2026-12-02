@@ -1,7 +1,7 @@
 //! Company-setting operation contracts (`base.settings_editor.company.*`).
 //!
 //! Platform operators with `base.settings.global.manage` and `base.settings.company.manage`
-//! can list, set and restore any company-scoped editable setting allowed by its
+//! can list, set and restore any non-image company-scoped editable setting allowed by its
 //! `editor.capability`. Staff without `base.settings.global.manage` can list, set
 //! and restore only settings whose owning module declared `.manage_capability(...)`
 //! and where Core Company's `authorize_work_target` (`PartyProofs::work_target`)
@@ -134,8 +134,9 @@ async fn authorize_company_write(
 }
 
 fn lookup_field(key: &str) -> bilibi_agent_api::Result<Field> {
-    let settings = &core()?.settings;
-    let owned = settings
+    let core = core()?;
+    let owned = core
+        .settings
         .definitions()
         .lookup(key)
         .map_err(|_| AgentError::NotFound)?;
@@ -149,6 +150,12 @@ fn lookup_field(key: &str) -> bilibi_agent_api::Result<Field> {
         return Err(Error::Forbidden.into());
     }
     let editor = definition.editor.as_ref().ok_or(Error::Forbidden)?;
+    if core.images.contains_key(owned.pattern) {
+        return Err(bilibi_agent_api::invalid(
+            "key",
+            "Image settings are operator-only; use base.settings_editor.image.set or base.settings_editor.image.remove.",
+        ));
+    }
     Ok(Field {
         key: owned.pattern,
         module: owned.owner,
@@ -162,10 +169,10 @@ fn visible_fields(
     mode: &AccessMode,
     module_filter: Option<&str>,
 ) -> bilibi_agent_api::Result<Vec<Field>> {
-    let settings = &core()?.settings;
+    let core = core()?;
     let mut fields = Vec::new();
-    for owned in settings.definitions().all() {
-        if owned.pattern.contains('*') {
+    for owned in core.settings.definitions().all() {
+        if owned.pattern.contains('*') || core.images.contains_key(owned.pattern) {
             continue;
         }
         if module_filter.is_some_and(|wanted| !wanted.is_empty() && owned.owner != wanted) {
@@ -390,7 +397,14 @@ impl WriteHandler for Change {
                 .or_else(|| scope.current_company())
             else {
                 if matches!(self, Self::Set) {
-                    review_schema["properties"]["key"]["enum"] = json!([]);
+                    let key = input["key"].as_str().unwrap_or_default();
+                    if !key.is_empty() || input.get("value").is_some() {
+                        let field = lookup_field(key)?;
+                        self.check_supported(&field)?;
+                    }
+                    if review_schema["properties"]["key"]["enum"].is_null() {
+                        review_schema["properties"]["key"]["enum"] = json!([]);
+                    }
                     review_schema["properties"]["value"]["x-bilibi-review-requires-choice"] =
                         json!("key");
                 }
@@ -409,23 +423,21 @@ impl WriteHandler for Change {
                 }
                 self.check_supported(&field)?;
             }
-            if review_schema["properties"]["key"]["enum"].is_null() {
-                let keys: Vec<&str> = visible_fields(&mode, None)?
-                    .into_iter()
-                    .filter(|field| !field.definition.encrypted)
-                    .map(|field| field.key)
-                    .collect();
-                review_schema["properties"]["key"]["enum"] = json!(keys);
-                review_schema["properties"]["value"]["x-bilibi-review-requires-choice"] =
-                    json!("key");
+            let mut keys: BTreeSet<String> = review_schema["properties"]["key"]["enum"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            for field in visible_fields(&mode, None)? {
+                if !field.definition.encrypted {
+                    keys.insert(field.key.to_owned());
+                }
             }
-            if !key.is_empty()
-                && !review_schema["properties"]["key"]["enum"]
-                    .as_array()
-                    .is_some_and(|keys| keys.iter().any(|choice| choice == key))
-            {
-                return Err(Error::Forbidden.into());
-            }
+            review_schema["properties"]["key"]["enum"] =
+                json!(keys.into_iter().collect::<Vec<_>>());
+            review_schema["properties"]["value"]["x-bilibi-review-requires-choice"] = json!("key");
             Ok(())
         })
     }

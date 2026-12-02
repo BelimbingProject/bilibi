@@ -21,14 +21,20 @@ use bilibi_agent_api::{
     Registry, Reviews,
 };
 use bilibi_authz::{
-    grants::Grants, CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY,
+    companies_holding_any, grants::Grants, CapabilityDefinition, RoleDefinition, Vocabulary,
+    VocabularyContribution, VOCABULARY,
 };
 use bilibi_base::{
     party_ids::OrganisationId,
     settings::{Definition, Editor, ScopeKind, Setting, ValueType, DEFINITIONS},
+    settings_editor::{
+        has_delegated_company, validate_image_delegation, ImageSetting, IMAGE_SETTINGS,
+    },
 };
 use bilibi_database::Error;
-use bilibi_module_registry::{Contribution, Layer, Module, Provenance};
+use bilibi_module_registry::{
+    contributions::Catalog, Consumer, Contribution, Layer, Module, Provenance,
+};
 use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_ui::{
     page::{LiveInput, LiveRequest, PageRequest, PageService},
@@ -55,11 +61,13 @@ const BETA_MODULE: &str = "extensions/company_settings_beta";
 const ALPHA_MANAGE: &str = "alpha.invoicing.settings.manage";
 const ALPHA_EXTRA: &str = "alpha.invoicing.extra.manage";
 const BETA_MANAGE: &str = "beta.fulfilment.settings.manage";
+const GAMMA_MANAGE: &str = "beta.branch.settings.manage";
 
 const ALPHA_ENDPOINT: &str = "walkthrough.alpha.endpoint";
 const ALPHA_SECRET: &str = "walkthrough.alpha.client_secret";
 const ALPHA_RESTRICTED: &str = "walkthrough.alpha.extra_limit";
 const BETA_SETTING: &str = "walkthrough.beta.warehouse_code";
+const GAMMA_SETTING: &str = "walkthrough.beta.branch_code";
 const OPERATOR_COMPANY_ONLY: &str = "walkthrough.operator_only.company_flag";
 const GLOBAL_SETTING: &str = "walkthrough.operator_only.global_banner";
 
@@ -110,23 +118,23 @@ inventory::submit! { Contribution::new(VOCABULARY, "company_settings_alpha.vocab
         CapabilityDefinition::company(ALPHA_MANAGE),
         CapabilityDefinition::tenant(ALPHA_EXTRA),
     ],
-    roles: &[
-        RoleDefinition {
-            code: "tenant_owner",
-            name: "Tenant Owner",
-            description: "Extension of Tenant Owner for walkthrough",
-            grant_all: false,
-            capabilities: &[ALPHA_MANAGE, ALPHA_EXTRA],
-        },
-        RoleDefinition::staff(&[ALPHA_MANAGE]),
-    ],
+    roles: &[RoleDefinition {
+        code: "tenant_owner",
+        name: "Tenant Owner",
+        description: "Extension of Tenant Owner for walkthrough",
+        grant_all: false,
+        capabilities: &[ALPHA_MANAGE, ALPHA_EXTRA],
+    }],
     system_principals: &[],
 }) }
 
 inventory::submit! { Contribution::new(VOCABULARY, "company_settings_beta.vocab", beta_prov!(), &VocabularyContribution {
     domains: &["beta"],
     verbs: &["manage"],
-    capabilities: &[CapabilityDefinition::tenant(BETA_MANAGE)],
+    capabilities: &[
+        CapabilityDefinition::tenant(BETA_MANAGE),
+        CapabilityDefinition::company(GAMMA_MANAGE),
+    ],
     roles: &[],
     system_principals: &[],
 }) }
@@ -202,6 +210,24 @@ inventory::submit! { Contribution::new(DEFINITIONS, BETA_SETTING, beta_prov!(), 
         reveal_duration_ms: 5_000,
     }),
 }.manage_capability(BETA_MANAGE)) }
+
+inventory::submit! { Contribution::new(DEFINITIONS, GAMMA_SETTING, beta_prov!(), &Definition {
+    value_type: ValueType::String,
+    scopes: &[ScopeKind::Company],
+    default: || json!("BR-DEFAULT"),
+    nullable: false,
+    encrypted: false,
+    minimum: None,
+    maximum: None,
+    validator: None,
+    editor: Some(Editor {
+        group: "Fulfilment",
+        label: "Beta branch code",
+        help: "Company-scoped delegated setting in another module.",
+        capability: None,
+        reveal_duration_ms: 5_000,
+    }),
+}.manage_capability(GAMMA_MANAGE)) }
 
 inventory::submit! { Contribution::new(DEFINITIONS, OPERATOR_COMPANY_ONLY, alpha_prov!(), &Setting::Definition(Definition {
     value_type: ValueType::String,
@@ -301,6 +327,137 @@ async fn http_get(
         .ok_or("missing HTTP status")?
         .parse()?;
     Ok((status, body.to_owned()))
+}
+
+/// Synthetic contributions used by the boot-validation walkthrough cases.
+static DELEGATED_IMAGE: Contribution = Contribution::new(
+    IMAGE_SETTINGS,
+    ALPHA_ENDPOINT,
+    Provenance {
+        module: ALPHA_MODULE,
+        source: file!(),
+        line: line!(),
+    },
+    &ImageSetting {
+        directory: "alpha",
+        max_bytes: 1024 * 1024,
+    },
+);
+
+static STAFF_MANAGES_SETTINGS: Contribution = Contribution::new(
+    VOCABULARY,
+    "company_settings_alpha.bad_staff",
+    Provenance {
+        module: ALPHA_MODULE,
+        source: file!(),
+        line: line!(),
+    },
+    &VocabularyContribution {
+        domains: &[],
+        verbs: &[],
+        capabilities: &[],
+        roles: &[RoleDefinition::staff(&[ALPHA_MANAGE])],
+        system_principals: &[],
+    },
+);
+
+fn catalog_with(extra: &'static Contribution) -> bilibi_module_registry::Result<Catalog> {
+    let modules = bilibi_web::modules()
+        .map_err(|error| bilibi_module_registry::RegistryError::Contribution(error.to_string()))?;
+    let consumers = inventory::iter::<Consumer>.into_iter().collect();
+    let mut contributions: Vec<&Contribution> =
+        inventory::iter::<Contribution>.into_iter().collect();
+    contributions.push(extra);
+    Catalog::build(&modules, consumers, contributions)
+}
+
+fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut msg = data.to_vec();
+    let bit_len = (msg.len() as u64) * 8;
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    let mut h = [
+        0x67452301u32,
+        0xefcdab89,
+        0x98badcfe,
+        0x10325476,
+        0xc3d2e1f0,
+    ];
+    for chunk in msg.as_chunks::<64>().0 {
+        let mut w = [0u32; 80];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes(chunk[i * 4..i * 4 + 4].try_into().unwrap());
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = h;
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5a827999u32),
+                20..=39 => (b ^ c ^ d, 0x6ed9eba1u32),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8f1bbcdcu32),
+                _ => (b ^ c ^ d, 0xca62c1d6u32),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+    }
+    let mut out = [0u8; 20];
+    for (chunk, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(h) {
+        chunk.copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+fn totp(key: &str, offset: i64) -> String {
+    let mut bits = 0u32;
+    let mut count = 0;
+    let mut decoded = Vec::new();
+    for c in key.bytes().filter(|c| !c.is_ascii_whitespace()) {
+        let n = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'2'..=b'7' => c - b'2' + 26,
+            _ => panic!("invalid base32"),
+        };
+        bits = (bits << 5) | u32::from(n);
+        count += 5;
+        if count >= 8 {
+            count -= 8;
+            decoded.push((bits >> count) as u8);
+            bits &= (1 << count) - 1;
+        }
+    }
+    let mut inner = vec![0x36; 64];
+    let mut outer = vec![0x5c; 64];
+    for (i, byte) in decoded.iter().enumerate() {
+        inner[i] ^= byte;
+        outer[i] ^= byte;
+    }
+    let step = (jiff::Timestamp::now().as_second() / 30 + offset) as u64;
+    inner.extend_from_slice(&step.to_be_bytes());
+    outer.extend_from_slice(&sha1(&inner));
+    let digest = sha1(&outer);
+    let i = usize::from(digest[19] & 15);
+    let n = u32::from_be_bytes(digest[i..i + 4].try_into().unwrap()) & 0x7fffffff;
+    format!("{:06}", n % 1_000_000)
 }
 
 fn ensure(condition: bool, message: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -1014,6 +1171,733 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             && archived_set.to_string().contains("archived and read-only"),
         "company.set on archived company must refuse with archived message",
     )?;
+
+    // Case 6a (issue #1083 finding 1): IMAGE_SETTINGS excluded from company.{list,set,restore} and refused with manage_capability at boot.
+    let identity_image_key = "company.identity_image_asset_id";
+    ensure(
+        !op_keys.contains(&identity_image_key),
+        "company.list must exclude IMAGE_SETTINGS keys such as company.identity_image_asset_id",
+    )?;
+    let operator_browser = Browser {
+        app: &app,
+        token: &operator_login.token,
+    };
+    let image_set_ops = [company_set(Some(1), identity_image_key, "999999")];
+    let image_set_preview = plans.preview(db, &operator_browser, &image_set_ops).await?;
+    ensure(
+        image_set_preview["valid"] == false
+            && image_set_preview["results"][0]["error"]["fields"]["key"]
+                .to_string()
+                .contains("base.settings_editor.image.set"),
+        &format!(
+            "company.set must refuse IMAGE_SETTINGS keys and point to base.settings_editor.image.set, got: {image_set_preview}"
+        ),
+    )?;
+    ensure(
+        plans
+            .commit(db, &operator, &operator_browser, &image_set_ops)
+            .await
+            .is_err(),
+        "company.set commit must refuse IMAGE_SETTINGS keys",
+    )?;
+    let image_restore_preview = plans
+        .preview(
+            db,
+            &operator_browser,
+            &[company_restore(Some(1), identity_image_key)],
+        )
+        .await?;
+    ensure(
+        image_restore_preview["valid"] == false
+            && image_restore_preview["results"][0]["error"]["fields"]["key"]
+                .to_string()
+                .contains("base.settings_editor.image.remove"),
+        &format!(
+            "company.restore must refuse IMAGE_SETTINGS keys and point to base.settings_editor.image.remove, got: {image_restore_preview}"
+        ),
+    )?;
+    {
+        let client = db.get().await?;
+        let image_rows: i64 = client
+            .query_one(
+                "SELECT count(*) FROM base_settings WHERE tenant_id=1 AND scope_type='company' AND scope_id=1 AND key=$1",
+                &[&identity_image_key],
+            )
+            .await?
+            .get(0);
+        ensure(
+            image_rows == 0,
+            "refused company.set on company.identity_image_asset_id must not write to base_settings",
+        )?;
+    }
+    let bad_image_catalog = catalog_with(&DELEGATED_IMAGE)?;
+    let image_boot_err = validate_image_delegation(&bad_image_catalog)
+        .expect_err("boot validation must reject manage_capability on an IMAGE_SETTINGS key");
+    ensure(
+        image_boot_err.to_string().contains("manage_capability"),
+        "image delegation boot error must name manage_capability",
+    )?;
+    println!(
+        "ok  IMAGE_SETTINGS excluded from company.* and rejected with manage_capability at boot"
+    );
+
+    // Case 6b (issue #1083 finding 2): Vocabulary::validate_staff forbids setting manage_capability in Staff.
+    let bad_staff_catalog = catalog_with(&STAFF_MANAGES_SETTINGS)?;
+    let bad_staff_vocab = Vocabulary::from_catalog(&bad_staff_catalog)?;
+    let staff_boot_err = bad_staff_vocab
+        .validate_references(&bad_staff_catalog)
+        .expect_err("validate_staff must reject setting manage_capability in Staff");
+    let staff_boot_msg = staff_boot_err.to_string();
+    ensure(
+        staff_boot_msg.contains(ALPHA_MANAGE)
+            && staff_boot_msg.contains("/system/settings")
+            && staff_boot_msg.contains("under Administration"),
+        &format!("unexpected validate_staff error for manage_capability: {staff_boot_msg}"),
+    )?;
+    println!("ok  Vocabulary::validate_staff refuses setting manage_capability in Staff");
+
+    // Case 6c (issue #1083 finding 3): batched Authz helper evaluates multi-company access in one query.
+    let settings_service = app
+        .services
+        .get::<bilibi_base::settings::Settings>("base/settings.store")?;
+    let parties_service = app
+        .services
+        .get::<bilibi_tenancy::PartyProofs>("base/tenancy.parties")?;
+    {
+        let client = db.get_mut().await?;
+        let extra_companies: Vec<i64> = (201..=212).collect();
+        for &cid in &extra_companies {
+            client
+                .execute(
+                    "INSERT INTO companies(id,tenant_id,name,code,status,email,phone,tax_id,revenue) VALUES($1,2,$2,$3,'active','branch@example.test','+60 12 000 200','BR',1000) ON CONFLICT DO NOTHING",
+                    &[&cid, &format!("Branch {cid}"), &format!("branch_{cid}")],
+                )
+                .await?;
+            client
+                .execute(
+                    "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(2,50,$1) ON CONFLICT DO NOTHING",
+                    &[&cid],
+                )
+                .await?;
+        }
+        // Company-bounded role carrying tenant-only BETA_MANAGE on company 201 must NOT count.
+        let beta_role_id: i64 = client
+            .query_one(
+                "INSERT INTO roles(tenant_id,name,grant_all) VALUES(2,'Beta Scoped Test',false) RETURNING id",
+                &[],
+            )
+            .await?
+            .get(0);
+        client
+            .execute(
+                "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(2,$1,$2)",
+                &[&beta_role_id, &BETA_MANAGE],
+            )
+            .await?;
+        client
+            .execute(
+                "INSERT INTO principal_roles(tenant_id,user_id,role_id,company_id) VALUES(2,5,$1,201)",
+                &[&beta_role_id],
+            )
+            .await?;
+
+        let mut all_ids = vec![100_i64, 101, 102];
+        all_ids.extend_from_slice(&extra_companies);
+        let held = companies_holding_any(
+            &**client,
+            &delegated,
+            &all_ids,
+            &[ALPHA_MANAGE, BETA_MANAGE],
+        )
+        .await?;
+        ensure(
+            held.len() == 2 && held.contains(&100) && held.contains(&102),
+            &format!("batched companies_holding_any returned unexpected set: {held:?}"),
+        )?;
+
+        // Prove single-round-trip query count (tenants table scans <= 1 across 14 desks).
+        let tx = client.transaction().await?;
+        let scans_before: i64 = tx
+            .query_one(
+                "SELECT COALESCE(seq_scan + idx_scan, 0) FROM pg_stat_xact_user_tables WHERE relname='tenants'",
+                &[],
+            )
+            .await?
+            .get(0);
+        let has_any =
+            has_delegated_company(&*tx, &settings_service, &parties_service, &delegated).await?;
+        let scans_after_has: i64 = tx
+            .query_one(
+                "SELECT COALESCE(seq_scan + idx_scan, 0) FROM pg_stat_xact_user_tables WHERE relname='tenants'",
+                &[],
+            )
+            .await?
+            .get(0);
+        let _ =
+            companies_holding_any(&*tx, &delegated, &all_ids, &[ALPHA_MANAGE, BETA_MANAGE]).await?;
+        let scans_after_batch: i64 = tx
+            .query_one(
+                "SELECT COALESCE(seq_scan + idx_scan, 0) FROM pg_stat_xact_user_tables WHERE relname='tenants'",
+                &[],
+            )
+            .await?
+            .get(0);
+        tx.rollback().await?;
+        ensure(
+            has_any
+                && (scans_after_has - scans_before) <= 1
+                && (scans_after_batch - scans_after_has) <= 1,
+            &format!(
+                "expected O(1) tenants scans across 14 desks, got has_any={} batch={}",
+                scans_after_has - scans_before,
+                scans_after_batch - scans_after_has
+            ),
+        )?;
+
+        // Prove grant_all, direct deny override, and impersonator intersection.
+        let grant_all_role: i64 = client
+            .query_one(
+                "INSERT INTO roles(tenant_id,name,grant_all) VALUES(2,'Temp Grant All',true) RETURNING id",
+                &[],
+            )
+            .await?
+            .get(0);
+        client
+            .execute(
+                "INSERT INTO principal_roles(tenant_id,user_id,role_id,company_id) VALUES(2,5,$1,NULL)",
+                &[&grant_all_role],
+            )
+            .await?;
+        let with_grant_all =
+            companies_holding_any(&**client, &delegated, &all_ids, &[ALPHA_MANAGE]).await?;
+        ensure(
+            with_grant_all.len() == all_ids.len(),
+            "tenant-wide grant_all role must cover all candidate companies",
+        )?;
+        client
+            .execute(
+                "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(2,5,$1,false)",
+                &[&ALPHA_MANAGE],
+            )
+            .await?;
+        let with_deny =
+            companies_holding_any(&**client, &delegated, &all_ids, &[ALPHA_MANAGE]).await?;
+        ensure(
+            with_deny.is_empty(),
+            "direct deny must override role grants and grant_all in companies_holding_any",
+        )?;
+        client
+            .execute(
+                "DELETE FROM principal_capabilities WHERE tenant_id=2 AND user_id=5 AND capability=$1",
+                &[&ALPHA_MANAGE],
+            )
+            .await?;
+        client
+            .execute(
+                "DELETE FROM principal_roles WHERE tenant_id=2 AND user_id=5 AND role_id=$1",
+                &[&grant_all_role],
+            )
+            .await?;
+        client
+            .execute(
+                "DELETE FROM roles WHERE tenant_id=2 AND id=$1",
+                &[&grant_all_role],
+            )
+            .await?;
+        // Impersonator without ALPHA_MANAGE intersects to empty.
+        let imp_user: i64 = 950;
+        client
+            .execute(
+                "INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE VALUES($1,'staff','impersonator@other.example.test','unused',2)",
+                &[&imp_user],
+            )
+            .await?;
+        client
+            .execute(
+                "INSERT INTO users(id,tenant_id,identity_id,name) VALUES($1,2,$1,'Impersonator')",
+                &[&imp_user],
+            )
+            .await?;
+        client
+            .execute(
+                "INSERT INTO sessions(id,tenant_id,user_id,csrf,impersonator_id,expires_at,authentication_authority) VALUES(encode(sha256('walkthrough-imp-token'::bytea),'hex'),2,5,'csrf-imp',$1,now()+interval '1 hour','portable')",
+                &[&imp_user],
+            )
+            .await?;
+        let _ = client;
+        let imp_scope = app.security.guard(db, "walkthrough-imp-token").await?;
+        let imp_held = {
+            let client = db.get().await?;
+            companies_holding_any(&**client, &imp_scope, &all_ids, &[ALPHA_MANAGE]).await?
+        };
+        ensure(
+            imp_held.is_empty(),
+            "impersonator lacking ALPHA_MANAGE must intersect companies_holding_any to empty",
+        )?;
+        // Clean up temporary rows for finding 3.
+        let client = db.get().await?;
+        client
+            .execute(
+                "DELETE FROM sessions WHERE id=encode(sha256('walkthrough-imp-token'::bytea),'hex')",
+                &[],
+            )
+            .await?;
+        client
+            .execute(
+                "DELETE FROM users WHERE tenant_id=2 AND id=$1",
+                &[&imp_user],
+            )
+            .await?;
+        client
+            .execute("DELETE FROM user_identities WHERE id=$1", &[&imp_user])
+            .await?;
+        client
+            .execute(
+                "DELETE FROM principal_roles WHERE tenant_id=2 AND user_id=5 AND role_id=$1",
+                &[&beta_role_id],
+            )
+            .await?;
+        client
+            .execute(
+                "DELETE FROM role_capabilities WHERE tenant_id=2 AND role_id=$1",
+                &[&beta_role_id],
+            )
+            .await?;
+        client
+            .execute(
+                "DELETE FROM roles WHERE tenant_id=2 AND id=$1",
+                &[&beta_role_id],
+            )
+            .await?;
+        client
+            .execute(
+                "DELETE FROM user_desks WHERE tenant_id=2 AND person_id=50 AND company_id>=201",
+                &[],
+            )
+            .await?;
+        client
+            .execute("DELETE FROM companies WHERE tenant_id=2 AND id>=201", &[])
+            .await?;
+    }
+    println!("ok  batched Authz helper evaluates multi-company access in one query with full rule parity");
+
+    // Case 6d (issue #1083 finding 4): atomic delegated restore + protected_override includes COMPANY_SECRET_CHANGE.
+    // Right now Company 100 has BOTH ALPHA_ENDPOINT (plain) and ALPHA_SECRET (encrypted) overridden, and user 5 has no 2FA.
+    {
+        let (st, html) = http_get(
+            &addr,
+            "/system/settings?company=100",
+            &delegated_login.token,
+        )
+        .await?;
+        ensure(
+            st == 200
+                && !html.contains("id=\"settings-restore\"")
+                && html.contains("/settings/two-factor"),
+            "unenrolled delegated admin with an encrypted company override must see 2FA setup prompt instead of Clear overrides",
+        )?;
+        live.update(LiveRequest {
+            db,
+            scope: &delegated,
+            credential: &delegated_login.token,
+            input: LiveInput::Event(&json!({"type": "request_restore"})),
+        })
+        .await?;
+        let refused_restore = live
+            .update(LiveRequest {
+                db,
+                scope: &delegated,
+                credential: &delegated_login.token,
+                input: LiveInput::Event(&json!({"type": "restore_defaults"})),
+            })
+            .await?;
+        ensure(
+            refused_restore.html.contains("/settings/two-factor")
+                || refused_restore
+                    .notice
+                    .contains("No 2FA method is available"),
+            &format!(
+                "unenrolled delegated restore must refuse for 2FA, got notice={:?}",
+                refused_restore.notice
+            ),
+        )?;
+        if refused_restore.html.contains("/settings/two-factor") {
+            live.update(LiveRequest {
+                db,
+                scope: &delegated,
+                credential: &delegated_login.token,
+                input: LiveInput::Event(&json!({"type": "cancel_setting"})),
+            })
+            .await?;
+        }
+        let remaining_after_unenrolled: i64 = {
+            let client = db.get().await?;
+            client
+                .query_one(
+                    "SELECT count(*) FROM base_settings WHERE tenant_id=2 AND scope_type='company' AND scope_id=100 AND key IN ($1,$2)",
+                    &[&ALPHA_ENDPOINT, &ALPHA_SECRET],
+                )
+                .await?
+                .get(0)
+        };
+        ensure(
+            remaining_after_unenrolled == 2,
+            "failed unenrolled delegated restore must not half-clear plain overrides",
+        )?;
+
+        // Enroll 2FA on user 5, trigger restore -> 2FA prompt -> cancel: both overrides must stay intact.
+        let enrollment = app
+            .user
+            .begin_two_factor(db, &delegated, bilibi_walkthrough_fixture::PASSWORD)
+            .await?;
+        app.user
+            .confirm_two_factor(db, &delegated, &totp(&enrollment.key, -1))
+            .await?;
+        // Clear the fresh enrollment step-up timestamp so bulk restore must ask for a new 2FA code.
+        {
+            let client = db.get().await?;
+            client
+                .execute(
+                    "UPDATE sessions SET stepped_up_at=NULL, step_up_used_at=NULL, step_up_spent_at=NULL WHERE tenant_id=2 AND user_id=5",
+                    &[],
+                )
+                .await?;
+        }
+        let (st_enrolled, html_enrolled) = http_get(
+            &addr,
+            "/system/settings?company=100",
+            &delegated_login.token,
+        )
+        .await?;
+        ensure(
+            st_enrolled == 200 && html_enrolled.contains("id=\"settings-restore\""),
+            "enrolled delegated admin must see the Clear overrides button",
+        )?;
+        live.update(LiveRequest {
+            db,
+            scope: &delegated,
+            credential: &delegated_login.token,
+            input: LiveInput::Event(&json!({"type": "request_restore"})),
+        })
+        .await?;
+        let prompted = live
+            .update(LiveRequest {
+                db,
+                scope: &delegated,
+                credential: &delegated_login.token,
+                input: LiveInput::Event(&json!({"type": "restore_defaults"})),
+            })
+            .await?;
+        ensure(
+            prompted.html.contains("settings-action-code-proof")
+                && prompted.html.contains("data-proof-name=\"code\""),
+            "enrolled delegated restore with encrypted override must prompt for 2FA code",
+        )?;
+        live.update(LiveRequest {
+            db,
+            scope: &delegated,
+            credential: &delegated_login.token,
+            input: LiveInput::Event(&json!({"type": "cancel_setting"})),
+        })
+        .await?;
+        let remaining_after_cancel: i64 = {
+            let client = db.get().await?;
+            client
+                .query_one(
+                    "SELECT count(*) FROM base_settings WHERE tenant_id=2 AND scope_type='company' AND scope_id=100 AND key IN ($1,$2)",
+                    &[&ALPHA_ENDPOINT, &ALPHA_SECRET],
+                )
+                .await?
+                .get(0)
+        };
+        ensure(
+            remaining_after_cancel == 2,
+            "cancelling 2FA prompt on delegated bulk restore must roll back all overrides atomically",
+        )?;
+
+        // Complete the delegated bulk restore with a valid 2FA code: both overrides clear atomically and the notice reports 2 overrides cleared.
+        live.update(LiveRequest {
+            db,
+            scope: &delegated,
+            credential: &delegated_login.token,
+            input: LiveInput::Event(&json!({"type": "request_restore"})),
+        })
+        .await?;
+        let prompted_again = live
+            .update(LiveRequest {
+                db,
+                scope: &delegated,
+                credential: &delegated_login.token,
+                input: LiveInput::Event(&json!({"type": "restore_defaults"})),
+            })
+            .await?;
+        ensure(
+            prompted_again.html.contains("settings-action-code-proof"),
+            "second delegated bulk restore attempt must prompt for 2FA code",
+        )?;
+        let completed = live
+            .update(LiveRequest {
+                db,
+                scope: &delegated,
+                credential: &delegated_login.token,
+                input: LiveInput::Event(&json!({
+                    "type": "restore_defaults",
+                    "code": totp(&enrollment.key, 0)
+                })),
+            })
+            .await?;
+        ensure(
+            completed.notice == "2 overrides cleared. Values now come from what they inherit.",
+            &format!(
+                "completed delegated bulk restore must report 2 overrides cleared, got notice={:?}",
+                completed.notice
+            ),
+        )?;
+        let remaining_after_restore: i64 = {
+            let client = db.get().await?;
+            client
+                .query_one(
+                    "SELECT count(*) FROM base_settings WHERE tenant_id=2 AND scope_type='company' AND scope_id=100 AND key IN ($1,$2)",
+                    &[&ALPHA_ENDPOINT, &ALPHA_SECRET],
+                )
+                .await?
+                .get(0)
+        };
+        ensure(
+            remaining_after_restore == 0,
+            "completed delegated bulk restore must clear both plain and encrypted overrides",
+        )?;
+    }
+    println!("ok  delegated bulk restore is atomic on 2FA prompt/cancel/commit and protected_override guards COMPANY_SECRET_CHANGE");
+
+    // Case 6e (issue #1083 finding 5): check_review_draft unions key.enum across multi-company entries and omitted company_id.
+    {
+        let gamma_role_id: i64 = {
+            let client = db.get().await?;
+            client
+                .execute(
+                    "INSERT INTO companies(id,tenant_id,name,code,status,email,phone,tax_id,revenue) VALUES(103,2,'Gamma Branch','gamma_branch','active','gamma@example.test','+60 12 000 103','GAM-103',1000) ON CONFLICT DO NOTHING",
+                    &[],
+                )
+                .await?;
+            client
+                .execute(
+                    "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(2,50,103) ON CONFLICT DO NOTHING",
+                    &[],
+                )
+                .await?;
+            let rid: i64 = client
+                .query_one(
+                    "INSERT INTO roles(tenant_id,name,grant_all) VALUES(2,'Gamma Branch Admin',false) RETURNING id",
+                    &[],
+                )
+                .await?
+                .get(0);
+            client
+                .execute(
+                    "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(2,$1,$2)",
+                    &[&rid, &GAMMA_MANAGE],
+                )
+                .await?;
+            client
+                .execute(
+                    "INSERT INTO principal_roles(tenant_id,user_id,role_id,company_id) VALUES(2,5,$1,103)",
+                    &[&rid],
+                )
+                .await?;
+            rid
+        };
+        // Subcase 1: multi-company entries with different delegated modules (Company 100 ALPHA + Company 103 GAMMA).
+        let Outcome::Reply(multi_reply) = mcp::dispatch(
+            db,
+            &registry,
+            &plans,
+            Some(Session {
+                scope: &agent_scope,
+                authority: &delegated_browser,
+                step_up: &step_up,
+                reviews: &reviews,
+            }),
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "review_entries",
+                    "arguments": {
+                        "key": "base.settings_editor.company.set",
+                        "entries": [
+                            {"company_id": 100, "key": ALPHA_ENDPOINT, "value": "https://multi-a.example.invalid"},
+                            {"company_id": 103, "key": GAMMA_SETTING, "value": "BR-103"}
+                        ]
+                    }
+                }
+            }),
+        )
+        .await
+        else {
+            return Err("multi-company review_entries returned no reply".into());
+        };
+        ensure(
+            multi_reply["result"]["isError"] == false,
+            &format!("multi-company review_entries failed: {multi_reply}"),
+        )?;
+        let multi_enum = multi_reply["result"]["structuredContent"]["operation"]["input"]
+            ["properties"]["key"]["enum"]
+            .as_array()
+            .ok_or("missing multi-company key enum")?;
+        ensure(
+            multi_enum.contains(&json!(ALPHA_ENDPOINT))
+                && multi_enum.contains(&json!(GAMMA_SETTING))
+                && !multi_enum.contains(&json!(ALPHA_SECRET)),
+            &format!("multi-company review enum must union both companies' non-secret keys, got {multi_enum:?}"),
+        )?;
+        // Cross-company unauthorized key (ALPHA_ENDPOINT on Company 103) must still be refused.
+        let Outcome::Reply(bad_cross_reply) = mcp::dispatch(
+            db,
+            &registry,
+            &plans,
+            Some(Session {
+                scope: &agent_scope,
+                authority: &delegated_browser,
+                step_up: &step_up,
+                reviews: &reviews,
+            }),
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "review_entries",
+                    "arguments": {
+                        "key": "base.settings_editor.company.set",
+                        "entries": [
+                            {"company_id": 100, "key": ALPHA_ENDPOINT, "value": "https://multi-a.example.invalid"},
+                            {"company_id": 103, "key": ALPHA_ENDPOINT, "value": "https://wrong-company.example.invalid"}
+                        ]
+                    }
+                }
+            }),
+        )
+        .await
+        else {
+            return Err("cross-company refusal review_entries returned no reply".into());
+        };
+        ensure(
+            bad_cross_reply["result"]["isError"] == true,
+            "review_entries must still refuse a key unauthorized for its entry's company",
+        )?;
+
+        // Subcase 2: entry 1 omits company_id when scope.current_company() is None, entry 2 names company_id=1.
+        let op_device = agent_access
+            .start_device(db, CLIENT_ID, "Company settings operator walkthrough")
+            .await?;
+        agent_access
+            .decide(db, &operator, &op_device.user_code, Decision::Approve)
+            .await?;
+        let op_connection = agent_access
+            .list_connections(db, &operator)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or("operator device approval did not create connection")?;
+        let op_claims = agent_access
+            .review_claims(
+                db,
+                &operator,
+                op_connection.id,
+                operator.tenant(),
+                operator.user(),
+            )
+            .await?;
+        let no_company_scope = agent_access
+            .seal(
+                db,
+                &op_claims,
+                "company-settings-walkthrough-no-company",
+                None,
+            )
+            .await?;
+        ensure(
+            no_company_scope.current_company().is_none(),
+            "operator without a workplace must seal agent scope with current_company() == None",
+        )?;
+        let Outcome::Reply(omit_first_reply) = mcp::dispatch(
+            db,
+            &registry,
+            &plans,
+            Some(Session {
+                scope: &no_company_scope,
+                authority: &operator_browser,
+                step_up: &step_up,
+                reviews: &reviews,
+            }),
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "review_entries",
+                    "arguments": {
+                        "key": "base.settings_editor.company.set",
+                        "entries": [
+                            {},
+                            {"company_id": 1, "key": ALPHA_ENDPOINT, "value": "https://omit-first.example.invalid"}
+                        ]
+                    }
+                }
+            }),
+        )
+        .await
+        else {
+            return Err("omit-first review_entries returned no reply".into());
+        };
+        ensure(
+            omit_first_reply["result"]["isError"] == false,
+            &format!("omit-first review_entries failed: {omit_first_reply}"),
+        )?;
+        let omit_enum = omit_first_reply["result"]["structuredContent"]["operation"]["input"]
+            ["properties"]["key"]["enum"]
+            .as_array()
+            .ok_or("missing omit-first key enum")?;
+        ensure(
+            omit_enum.contains(&json!(ALPHA_ENDPOINT)),
+            &format!(
+                "omit-first review enum must include later entry's allowed keys, got {omit_enum:?}"
+            ),
+        )?;
+
+        // Clean up temporary Company 103 setup before revocation checks.
+        let client = db.get().await?;
+        client
+            .execute(
+                "DELETE FROM principal_roles WHERE tenant_id=2 AND user_id=5 AND role_id=$1",
+                &[&gamma_role_id],
+            )
+            .await?;
+        client
+            .execute(
+                "DELETE FROM role_capabilities WHERE tenant_id=2 AND role_id=$1",
+                &[&gamma_role_id],
+            )
+            .await?;
+        client
+            .execute(
+                "DELETE FROM roles WHERE tenant_id=2 AND id=$1",
+                &[&gamma_role_id],
+            )
+            .await?;
+        client
+            .execute(
+                "DELETE FROM user_desks WHERE tenant_id=2 AND person_id=50 AND company_id=103",
+                &[],
+            )
+            .await?;
+        client
+            .execute("DELETE FROM companies WHERE tenant_id=2 AND id=103", &[])
+            .await?;
+    }
+    println!("ok  check_review_draft unions multi-company keys and handles omitted company_id first entry");
 
     // Restore plain setting on Company 100.
     let restore_ops = [company_restore(Some(100), ALPHA_ENDPOINT)];

@@ -46,20 +46,26 @@ pub(crate) async fn special_access(
             .get::<bilibi_base::system::Instances>(bilibi_base::system::SERVICE)?
             .is_core_administrator(db, scope)
             .await?;
-    let manage_settings = if operator
-        && capabilities.contains(bilibi_base::settings_editor::GLOBAL_MANAGE)
-    {
-        true
-    } else {
-        let client = db.get().await?;
-        let settings = app
-            .services
-            .get::<bilibi_base::settings::Settings>("base/settings.store")?;
-        let parties = app
-            .services
-            .get::<tenancy::PartyProofs>("base/tenancy.parties")?;
-        bilibi_base::settings_editor::may_open_page(&**client, &settings, &parties, scope).await?
-    };
+    let manage_settings =
+        if operator && capabilities.contains(bilibi_base::settings_editor::GLOBAL_MANAGE) {
+            true
+        } else {
+            let settings = app
+                .services
+                .get::<bilibi_base::settings::Settings>("base/settings.store")?;
+            if settings.definitions().delegated_capabilities().is_empty() {
+                false
+            } else {
+                let client = db.get().await?;
+                let parties = app
+                    .services
+                    .get::<tenancy::PartyProofs>("base/tenancy.parties")?;
+                bilibi_base::settings_editor::has_delegated_company(
+                    &**client, &settings, &parties, scope,
+                )
+                .await?
+            }
+        };
     Ok(SpecialAccess {
         manage_instance,
         manage_settings,

@@ -981,9 +981,9 @@ impl Editor {
         }
     }
 
-    /// Delegated staff restore through the company contract, one setting at a
-    /// time: asked now, so a save since the dialog opened or a revoked field
-    /// is skipped rather than reported.
+    /// Delegated staff restore through the company contract atomically in one
+    /// transaction: asked now, so a save since the dialog opened or a revoked
+    /// field is skipped rather than reported.
     async fn restore_delegated(
         &mut self,
         db: &mut Db,
@@ -992,18 +992,37 @@ impl Editor {
         held: &[String],
     ) -> Result<usize> {
         let plan = self.plan(db, scope).await?;
-        let mut restored = 0;
-        for field in plan
+        let inputs: Vec<Value> = plan
             .fields
             .iter()
             .filter(|field| field.overridden && held.iter().any(|key| key == field.key))
-        {
-            let (contract, input) = self.setting_call(field, true, "");
-            self.submit_contract(db, scope, credential, "restore_defaults", contract, input)
-                .await?;
-            restored += 1;
+            .map(|field| self.setting_call(field, true, "").1)
+            .collect();
+        if inputs.is_empty() {
+            return Ok(0);
         }
-        Ok(restored)
+        let count = inputs.len();
+        let call = Call {
+            scope,
+            credential,
+            service: PAGES,
+            event: "restore_defaults",
+            contract: COMPANY_RESTORE,
+        };
+        let reply = self
+            .core
+            .contracts
+            .submit_many(db, &call, inputs)
+            .await
+            .map_err(operator_agent::map_page_error)?;
+        Ok(reply["results"]
+            .as_array()
+            .map(|rows| {
+                rows.iter()
+                    .filter(|row| row["result"]["result"]["will_change"] == true)
+                    .count()
+            })
+            .unwrap_or(count))
     }
 
     fn proof_refused(&mut self, error: Error, input: &Value) -> Result<()> {
@@ -1181,6 +1200,9 @@ impl Editor {
         });
         // Restore covers all visible settings, even while a search hides rows.
         for field in &plan.fields {
+            if !self.operator && field.encrypted() && field.overridden && !enrolled {
+                protected_override = true;
+            }
             if let Some(guard) = self.core.step_up.guarding_setting(field.key) {
                 protected_override |= field.overridden
                     && !enrolled

@@ -54,6 +54,278 @@ pub async fn effective_grants_in_company(
     Ok(effective)
 }
 
+/// The subset of `companies` where `scope` currently holds at least one of
+/// `keys` (unlogged, in one SQL round-trip for tenant capabilities), applying
+/// the same live-tenant, audience, direct-deny, direct-allow, company-scoped
+/// vs. tenant-wide role, `grant_all`, setup-operator, system-principal and
+/// impersonator-intersection rules as [`effective_grants_in_company`].
+/// The caller still proves desk and company standing through Core Company.
+pub async fn companies_holding_any(
+    client: &impl GenericClient,
+    scope: &Scope,
+    companies: &[i64],
+    keys: &[&str],
+) -> Result<BTreeSet<i64>> {
+    companies_holding_any_inner(client, scope, companies, keys, None).await
+}
+
+/// Short-circuiting existence check for [`companies_holding_any`].
+pub async fn holds_any_in_companies(
+    client: &impl GenericClient,
+    scope: &Scope,
+    companies: &[i64],
+    keys: &[&str],
+) -> Result<bool> {
+    Ok(
+        !companies_holding_any_inner(client, scope, companies, keys, Some(1))
+            .await?
+            .is_empty(),
+    )
+}
+
+const COMPANIES_HOLDING_ANY_SQL: &str = "\
+WITH live AS ( \
+    SELECT 1 FROM tenants WHERE id=$1 AND status='active' AND deleted_at IS NULL \
+), \
+keys(cap, company_scoped, portal, ranged, owner_granted) AS ( \
+    SELECT * FROM unnest($5::text[], $6::bool[], $7::bool[], $8::bool[], $9::bool[]) \
+), \
+targets(company_id) AS ( \
+    SELECT DISTINCT id FROM unnest($4::bigint[]) AS id \
+), \
+actors(uid, is_impersonator) AS ( \
+    SELECT $2::bigint, false \
+    UNION ALL \
+    SELECT $3::bigint, true WHERE $3::bigint IS NOT NULL \
+), \
+direct AS ( \
+    SELECT pc.user_id, pc.capability, pc.is_allowed, pc.reach \
+    FROM principal_capabilities pc \
+    WHERE pc.tenant_id=$1 \
+      AND (pc.user_id=$2 OR ($3::bigint IS NOT NULL AND pc.user_id=$3)) \
+      AND pc.capability = ANY($5::text[]) \
+), \
+user_roles AS ( \
+    SELECT p.user_id, p.role_id, p.company_id \
+    FROM effective_principal_roles p \
+    WHERE p.tenant_id=$1 \
+      AND (p.user_id=$2 OR ($3::bigint IS NOT NULL AND p.user_id=$3)) \
+      AND (p.company_id IS NULL OR p.company_id = ANY($4::bigint[])) \
+), \
+grant_all AS ( \
+    SELECT DISTINCT ur.user_id \
+    FROM user_roles ur \
+    JOIN roles r ON r.tenant_id=$1 AND r.id=ur.role_id \
+    WHERE ur.company_id IS NULL AND r.grant_all \
+), \
+role_caps AS ( \
+    SELECT ur.user_id, ur.company_id, rc.capability, \
+           CASE rc.reach WHEN 'all' THEN 2 WHEN 'team' THEN 1 ELSE 0 END AS rank \
+    FROM user_roles ur \
+    JOIN role_capabilities rc ON rc.tenant_id=$1 AND rc.role_id=ur.role_id \
+    WHERE rc.capability = ANY($5::text[]) \
+), \
+held AS ( \
+    SELECT a.uid, a.is_impersonator, t.company_id, k.cap, \
+           da.reach AS direct_reach, \
+           (ga.user_id IS NOT NULL AND NOT k.portal) AS has_grant_all, \
+           (SELECT max(rc.rank) \
+            FROM role_caps rc \
+            WHERE rc.user_id = a.uid \
+              AND rc.capability = k.cap \
+              AND (rc.company_id IS NULL OR (k.company_scoped AND rc.company_id = t.company_id)) \
+           ) AS role_rank, \
+           k.ranged, \
+           k.owner_granted \
+    FROM live \
+    CROSS JOIN actors a \
+    CROSS JOIN targets t \
+    CROSS JOIN keys k \
+    LEFT JOIN direct dd ON dd.user_id=a.uid AND dd.capability=k.cap AND NOT dd.is_allowed \
+    LEFT JOIN direct da ON da.user_id=a.uid AND da.capability=k.cap AND da.is_allowed \
+    LEFT JOIN grant_all ga ON ga.user_id=a.uid \
+    WHERE dd.user_id IS NULL \
+), \
+allowed AS ( \
+    SELECT uid, is_impersonator, company_id, cap \
+    FROM held \
+    WHERE (direct_reach IS NOT NULL OR has_grant_all OR role_rank IS NOT NULL OR owner_granted) \
+      AND ( \
+          NOT is_impersonator \
+          OR NOT ranged \
+          OR ( \
+              CASE \
+                  WHEN direct_reach IS NOT NULL THEN direct_reach = 'all' \
+                  WHEN has_grant_all THEN true \
+                  ELSE role_rank = 2 \
+              END \
+          ) \
+      ) \
+) \
+SELECT DISTINCT v.company_id \
+FROM allowed v \
+WHERE NOT v.is_impersonator \
+  AND ( \
+      $3::bigint IS NULL \
+      OR EXISTS ( \
+          SELECT 1 FROM allowed imp \
+          WHERE imp.is_impersonator \
+            AND imp.company_id = v.company_id \
+            AND imp.cap = v.cap \
+      ) \
+  ) \
+LIMIT $10";
+
+async fn companies_holding_any_inner(
+    client: &impl GenericClient,
+    scope: &Scope,
+    companies: &[i64],
+    keys: &[&str],
+    limit: Option<i64>,
+) -> Result<BTreeSet<i64>> {
+    if companies.is_empty() || keys.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    if let Some(principal) = scope.principal() {
+        let effective = effective_system(client, scope.tenant(), principal).await?;
+        if keys.iter().any(|key| effective.allowed.contains(key)) {
+            return Ok(match limit {
+                Some(1) => companies.first().copied().into_iter().collect(),
+                _ => companies.iter().copied().collect(),
+            });
+        }
+        return Ok(BTreeSet::new());
+    }
+    let vocabulary = crate::vocabulary()?;
+    if let Some(operator) = scope.setup_operator() {
+        let has_setup_key = keys.iter().any(|key| {
+            vocabulary
+                .capabilities
+                .get(key)
+                .is_some_and(|cap| cap.definition.setup)
+        });
+        if !has_setup_key {
+            return Ok(BTreeSet::new());
+        }
+        let live = client
+            .query_opt(
+                "SELECT id FROM tenants WHERE id=$1 AND status='active' AND deleted_at IS NULL",
+                &[&scope.tenant()],
+            )
+            .await?
+            .is_some();
+        if !live {
+            return Ok(BTreeSet::new());
+        }
+        let held = Box::pin(effective_grants(client, operator))
+            .await?
+            .allowed
+            .contains(bilibi_tenancy::SETUP);
+        if held {
+            return Ok(match limit {
+                Some(1) => companies.first().copied().into_iter().collect(),
+                _ => companies.iter().copied().collect(),
+            });
+        }
+        return Ok(BTreeSet::new());
+    }
+    let impersonator = scope.impersonator().map(|operator| operator.user());
+    let kind = scope.actor().kind();
+    let mut candidates = Vec::new();
+    for key in keys {
+        let Some(owned) = vocabulary.capabilities.get(key) else {
+            continue;
+        };
+        if !owned.definition.admits(kind) {
+            continue;
+        }
+        if impersonator.is_some()
+            && (!owned.definition.admits(AccountKind::Staff)
+                || owned.definition.audience == crate::Audience::Owner)
+        {
+            continue;
+        }
+        candidates.push(owned);
+    }
+    if candidates.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let needs_operator = candidates.iter().any(|owned| {
+        owned.definition.is_platform()
+            || matches!(
+                owned.definition.audience,
+                crate::Audience::Owner | crate::Audience::PlatformOrOwner
+            )
+    });
+    let operator = if needs_operator {
+        crate::is_operator(client, scope.tenant()).await?
+    } else {
+        false
+    };
+    let needs_owner = operator
+        && impersonator.is_none()
+        && candidates.iter().any(|owned| {
+            matches!(
+                owned.definition.audience,
+                crate::Audience::Owner | crate::Audience::PlatformOrOwner
+            )
+        });
+    let owner = if needs_owner {
+        match bilibi_tenancy::prove_owner(client.client(), scope).await {
+            Ok(_) => true,
+            Err(bilibi_database::Error::Forbidden | bilibi_database::Error::Unauthorized) => false,
+            Err(error) => return Err(error),
+        }
+    } else {
+        false
+    };
+    let mut cap_keys: Vec<&str> = Vec::new();
+    let mut company_scoped: Vec<bool> = Vec::new();
+    let mut portal: Vec<bool> = Vec::new();
+    let mut ranged: Vec<bool> = Vec::new();
+    let mut owner_granted: Vec<bool> = Vec::new();
+    for owned in candidates {
+        if !operator && owned.definition.is_platform() {
+            continue;
+        }
+        if owned.definition.audience == crate::Audience::Owner && !owner {
+            continue;
+        }
+        cap_keys.push(owned.definition.key);
+        company_scoped.push(owned.definition.company_scoped);
+        portal.push(owned.definition.audience == crate::Audience::Portal);
+        ranged.push(owned.definition.reach);
+        owner_granted.push(
+            owner
+                && matches!(
+                    owned.definition.audience,
+                    crate::Audience::Owner | crate::Audience::PlatformOrOwner
+                ),
+        );
+    }
+    if cap_keys.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let rows = client
+        .query(
+            COMPANIES_HOLDING_ANY_SQL,
+            &[
+                &scope.tenant(),
+                &scope.user(),
+                &impersonator,
+                &companies,
+                &cap_keys,
+                &company_scoped,
+                &portal,
+                &ranged,
+                &owner_granted,
+                &limit,
+            ],
+        )
+        .await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
 /// What a named system principal holds in `tenant` right now (SP1): its
 /// declared keys with an allowing durable grant or a standing grant, and no
 /// denying one, a platform key only in the operator tenant. Roles and grant-all never apply

@@ -1,7 +1,7 @@
 //! Tenant-setting operation contracts. A module opts one exact setting in
 //! through `bilibi_settings::TENANT_ADMIN`; no scope, tenant or actor comes
 //! from input. Reads stay masked and writes use Settings' audited mutation.
-use crate::{form, TENANT_MANAGE, TENANT_SECRET_CHANGE, TENANT_VIEW};
+use crate::{form, ImageSetting, TENANT_MANAGE, TENANT_SECRET_CHANGE, TENANT_VIEW};
 use bilibi_agent_api::{
     json::Output, Channels, Definitions, Error as AgentError, Guide, Handler, Operation,
     OperationClient, OperationFuture, ReadHandler, WriteHandler, DEFINITIONS,
@@ -14,6 +14,7 @@ use bilibi_step_up::StepUp;
 use bilibi_tenancy::{PartyProofs, Scope};
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     future::Future,
     pin::Pin,
     sync::{Arc, OnceLock},
@@ -23,6 +24,7 @@ pub(super) struct Core {
     pub(super) settings: Arc<Settings>,
     pub(super) parties: Arc<PartyProofs>,
     pub(super) step_up: Arc<StepUp>,
+    pub(super) images: HashMap<&'static str, &'static ImageSetting>,
 }
 static CORE: OnceLock<Core> = OnceLock::new();
 
@@ -30,11 +32,13 @@ pub(crate) fn bind(
     settings: Arc<Settings>,
     parties: Arc<PartyProofs>,
     step_up: Arc<StepUp>,
+    images: HashMap<&'static str, &'static ImageSetting>,
 ) -> bool {
     CORE.set(Core {
         settings,
         parties,
         step_up,
+        images,
     })
     .is_ok()
 }
