@@ -196,7 +196,9 @@ struct FormView {
     postcode: Field,
     place_name: Field,
     admin1: Combobox,
-    expected_admin1_name: Field,
+    expected_admin1_name: String,
+    expected_admin1_field: String,
+    clear_uncoded_division: bool,
     latitude: Field,
     longitude: Field,
     accuracy: Field,
@@ -220,20 +222,45 @@ struct Draft {
     values: HashMap<String, String>,
     errors: Vec<FieldError>,
     admin1_options: Vec<Choice>,
-    original_division: Option<(String, Choice)>,
+    original_division: Option<OriginalDivision>,
+}
+
+struct OriginalDivision {
+    country: String,
+    choice: Option<Choice>,
 }
 
 impl Draft {
     fn expected_admin1_name(&self) -> Option<&str> {
+        self.values
+            .get("admin1_code")
+            .filter(|code| !code.is_empty())?;
         self.values.get(EXPECTED_ADMIN1_NAME).map(String::as_str)
     }
 
-    fn displayed_admin1_name(&self) -> Option<&str> {
-        let selected = self.values.get("admin1_code")?;
-        self.admin1_options
-            .iter()
-            .find(|choice| choice.value == *selected)
-            .map(|choice| choice.label.as_str())
+    fn original_division_here(&self) -> Option<&OriginalDivision> {
+        self.original_division
+            .as_ref()
+            .filter(|original| self.values.get("country_iso") == Some(&original.country))
+    }
+
+    fn restore_original_division(&mut self) {
+        if self.values.contains_key("admin1_code") {
+            return;
+        }
+        if let Some(original) = self
+            .original_division_here()
+            .and_then(|original| original.choice.as_ref())
+        {
+            let choice = self
+                .admin1_options
+                .iter()
+                .find(|choice| choice.value == original.value)
+                .unwrap_or(original);
+            let (code, name) = (choice.value.clone(), choice.label.clone());
+            self.values.insert("admin1_code".into(), code);
+            self.values.insert(EXPECTED_ADMIN1_NAME.into(), name);
+        }
     }
 }
 
@@ -346,7 +373,7 @@ impl Postcodes {
         &self,
         db: &Db,
         country_iso: &str,
-        original: Option<&(String, Choice)>,
+        original: Option<&OriginalDivision>,
     ) -> Result<Vec<Choice>> {
         let mut options: Vec<_> = self
             .pages
@@ -356,9 +383,11 @@ impl Postcodes {
             .into_iter()
             .map(|(label, code)| Choice::new(label, &code).detail(code))
             .collect();
-        if let Some((_, choice)) = original.filter(|(country, choice)| {
-            country == country_iso && !options.iter().any(|option| option.value == choice.value)
-        }) {
+        if let Some(choice) = original
+            .filter(|original| original.country == country_iso)
+            .and_then(|original| original.choice.as_ref())
+            .filter(|choice| !options.iter().any(|option| option.value == choice.value))
+        {
             options.push(choice.clone());
         }
         Ok(options)
@@ -402,15 +431,28 @@ impl Postcodes {
             self.flash.put(StatusKind::Error, GONE);
             return Ok(());
         };
-        let original_division = postcode.admin1_code.as_deref().map(|code| {
+        let choice = postcode.admin1_code.as_deref().map(|code| {
             let value = if code.contains('.') {
                 code.to_owned()
             } else {
                 format!("{}.{code}", postcode.country_iso)
             };
-            let choice = Choice::new(postcode.admin1_name.as_deref().unwrap_or(&value), &value);
-            (postcode.country_iso.clone(), choice)
+            Choice::new(postcode.admin1_name.as_deref().unwrap_or(&value), &value)
         });
+        let original_division = if choice.is_some()
+            || self
+                .pages
+                .geonames
+                .has_postcode_division_facts(db, postcode.id)
+                .await?
+        {
+            Some(OriginalDivision {
+                country: postcode.country_iso.clone(),
+                choice,
+            })
+        } else {
+            None
+        };
         let admin1_options = self
             .admin1_options(db, &postcode.country_iso, original_division.as_ref())
             .await?;
@@ -435,11 +477,7 @@ impl Postcodes {
             admin1_options,
             original_division,
         };
-        if let Some((_, choice)) = &draft.original_division {
-            draft
-                .values
-                .insert("admin1_code".into(), choice.value.clone());
-        }
+        draft.restore_original_division();
         self.flash.clear();
         self.draft = Some(draft);
         Ok(())
@@ -461,12 +499,22 @@ impl Postcodes {
             None
         };
         if let Some(draft) = &mut self.draft {
+            let country_changed = options.is_some();
             if let Some(options) = options {
-                draft.values.remove("admin1_code");
+                if draft
+                    .values
+                    .get("admin1_code")
+                    .is_some_and(|code| !code.is_empty())
+                {
+                    draft.values.remove("admin1_code");
+                }
                 draft.values.remove(EXPECTED_ADMIN1_NAME);
                 draft.admin1_options = options;
             }
             draft.values.extend(posted);
+            if country_changed {
+                draft.restore_original_division();
+            }
         }
         Ok(())
     }
@@ -517,7 +565,7 @@ impl Postcodes {
             .iter_mut()
             .find(|error| error.field == EXPECTED_ADMIN1_NAME)
         {
-            mismatch.message = "Review the current division name before saving.".into();
+            mismatch.message = "Select the division again to confirm its current name.".into();
             let country = draft.values.get("country_iso").map_or("", String::as_str);
             Some(
                 self.admin1_options(db, country, draft.original_division.as_ref())
@@ -1132,19 +1180,15 @@ impl Postcodes {
                 .placeholder("Choose a division")
                 .options(draft.admin1_options.clone())
                 .attrs(Attrs {
-                    extra: vec![
-                        ("data-edited-marker".into(), ADMIN1_EDITED.into()),
-                        (
-                            "data-choice-name-field".into(),
-                            format!("{FORM}[{EXPECTED_ADMIN1_NAME}]"),
-                        ),
-                    ],
+                    extra: vec![("data-edited-marker".into(), ADMIN1_EDITED.into())],
                     ..Attrs::default()
                 }),
-            expected_admin1_name: Field::in_form(FORM, EXPECTED_ADMIN1_NAME)
-                .id("postcode-expected-admin1-name")
-                .kind(InputKind::Hidden)
-                .value(draft.displayed_admin1_name().unwrap_or_default()),
+            expected_admin1_name: draft.expected_admin1_name().unwrap_or_default().into(),
+            expected_admin1_field: format!("{FORM}[{EXPECTED_ADMIN1_NAME}]"),
+            clear_uncoded_division: !draft.values.contains_key("admin1_code")
+                && draft
+                    .original_division_here()
+                    .is_some_and(|original| original.choice.is_none()),
             latitude,
             longitude,
             accuracy: field("accuracy")

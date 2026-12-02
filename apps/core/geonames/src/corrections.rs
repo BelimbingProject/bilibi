@@ -197,6 +197,19 @@ struct Override {
 }
 
 impl Geonames {
+    pub(crate) async fn has_postcode_division_facts(
+        &self,
+        db: &Db,
+        id: i64,
+    ) -> Result<bool, Error> {
+        let row = db.get().await?.query_opt(
+            "SELECT num_nonnulls(admin1_code, admin_name1, admin_code1, admin_name2, admin_code2, admin_name3, admin_code3) > 0
+             FROM geonames_postcodes WHERE id = $1",
+            &[&id],
+        ).await?;
+        Ok(row.is_some_and(|row| row.get(0)))
+    }
+
     /// Creates an operator-managed postcode that survives refreshes of its
     /// country. Every field the schema requires must be in the draft.
     pub async fn create_postcode(

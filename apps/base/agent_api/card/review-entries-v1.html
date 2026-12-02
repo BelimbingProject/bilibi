@@ -454,12 +454,6 @@ function outcomeOperations(rows) {
     return operation;
   });
 }
-function clearedFields(row) {
-  const input=plannedInput(row);
-  return Object.entries(schemaFor(row).properties||{})
-    .filter(([key,schema])=>schema['x-bilibi-review-preserve-empty']&&input[key]==='')
-    .map(([key,schema])=>schema.title||label(key));
-}
 // The value the owner's latest check reports for a field the draft leaves to its default.
 function findField(value,key,depth=0) {
   if(!value||typeof value!=='object'||depth>3)return undefined;
@@ -904,8 +898,6 @@ function renderReviews() {
     else {
       const preview=previewFor(row),warning=duplicateWarning(preview);
       if(warning)detail.append(warning);
-      const clears=row.state==='draft'?clearedFields(row):[];
-      if(clears.length)detail.append(el('p',{class:'clear-note',text:'Clear '+clears.join(', ')+'.'}));
       detail.append(facts(preview,row));
     }
     $('reviews').append(detail);

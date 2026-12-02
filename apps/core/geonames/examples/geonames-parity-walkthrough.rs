@@ -554,6 +554,14 @@ async fn main() -> Result<()> {
         corrected_source.admin1_name.as_deref(),
         Some("Imported division")
     );
+    let html = doors.browser(db, "postcodes", &[
+        open_source.clone(),
+        json!({"type":"validate-postcode","postcode[country_iso]":"SG","postcode[admin1_code]":""}),
+        json!({"type":"validate-postcode","postcode[country_iso]":"MY","postcode[admin1_code]":""}),
+    ]).await?;
+    assert!(html.contains(
+        "id=\"postcode-admin1-value\" name=\"postcode[admin1_code]\" value=\"MY.UNLISTED\""
+    ));
     let html = doors
         .browser(
             db,
@@ -598,6 +606,10 @@ async fn main() -> Result<()> {
         .entries
         .remove(0);
     assert_eq!(uncoded.admin1_name.as_deref(), Some("Imported region"));
+    let html = doors
+        .browser(db, "postcodes", &[edit_uncoded.clone()])
+        .await?;
+    assert!(html.contains("id=\"postcode-admin1-clear\""));
     let clear = PlannedOperation {
         key: UPDATE_POSTCODE.into(),
         input: json!({"id": uncoded.id, "revision": uncoded.revision, "admin1_code": ""}),
@@ -659,14 +671,14 @@ async fn main() -> Result<()> {
     let html = doors
         .browser_event(db, &mut *stale_dialog, &stale_form)
         .await?;
-    assert!(html.contains("Review the current division name before saving."));
+    assert!(html.contains("Select the division again to confirm its current name."));
     assert!(html.contains("Kuala Lumpur (renamed)"));
     stale_form["type"] = "save-postcode".into();
     let html = doors
         .browser_event(db, &mut *stale_dialog, &stale_form)
         .await?;
     assert!(!html.contains("Postcode 10482 created."));
-    let html = doors.browser_event(db, &mut *stale_dialog, &json!({"type":"save-postcode","postcode[expected_admin1_name]":"Kuala Lumpur (renamed)"})).await?;
+    let html = doors.browser_event(db, &mut *stale_dialog, &json!({"type":"save-postcode","postcode[admin1_code]":"MY.14","postcode[expected_admin1_name]":"Kuala Lumpur (renamed)"})).await?;
     assert!(html.contains("Postcode 10482 created."));
     for review in [create_review, edit_review] {
         assert!(matches!(

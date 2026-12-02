@@ -587,7 +587,10 @@
           }
           return
         }
-        const selected = this.options().find(option => option.dataset.value === this.selectedValue)
+        const nameField = this.choiceNameField()
+        const selected = this.options().find(option => option.dataset.value === this.selectedValue
+          && (!nameField || option.dataset.name === nameField.value))
+        if (!selected && nameField) this.selectedValue = ""
         this.selectedLabel = selected?.dataset.label || ""
         this.input.value = this.selectedLabel
         this.renderDisplay(selected)
@@ -598,10 +601,15 @@
         this.setOpen(false)
       }
 
-      this.setChoiceName = name => {
-        if (!this.input.dataset.choiceNameField) return
+      this.choiceNameField = () => {
+        if (!this.input.dataset.choiceNameField) return null
         const field = this.input.form?.elements.namedItem(this.input.dataset.choiceNameField)
-        if (field instanceof HTMLInputElement && field.type === "hidden") field.value = name
+        return field instanceof HTMLInputElement && field.hidden ? field : null
+      }
+
+      this.setChoiceName = name => {
+        const field = this.choiceNameField()
+        if (field) field.value = name
       }
 
       this.notifyChoice = () => {
@@ -747,6 +755,7 @@
       this.bindClear()
       document.addEventListener("pointerdown", this.onDocumentPointerDown)
 
+      if (this.choiceNameField()) this.restore()
       this.applyFilter()
       if (document.activeElement === this.input) this.openList(true)
     },
