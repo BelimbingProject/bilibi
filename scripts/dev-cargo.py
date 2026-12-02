@@ -2,13 +2,11 @@
 """Prepare the Platform stylesheet and a private Cargo target for development."""
 import contextlib
 import fcntl
-import filecmp
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import select
 import shutil
 import stat
 import subprocess
@@ -17,7 +15,7 @@ import tempfile
 import time
 import tomllib
 
-RECIPE_VERSION = "4"
+RECIPE_VERSION = "5"
 RETENTION_SECONDS = 3 * 86400
 MAX_AGE_SECONDS = 86400
 UNIT_HASH = re.compile(r"-([0-9a-f]{16})(?=\.|$)")
@@ -25,7 +23,7 @@ EXTERNAL = ("registry+", "git+")
 DEV_COMMANDS = {"build", "clippy", "check", "run"}
 UNSUPPORTED = {
     "--all-features", "--no-default-features", "--features", "-F", "--release", "-r", "--profile",
-    "--target", "--manifest-path", "--message-format", "--config",
+    "--target", "--manifest-path", "--config",
     "--help", "-h", "--fix", "--artifact-dir", "--out-dir", "--lockfile-path",
     "--build-plan", "--unit-graph",
 }
@@ -286,6 +284,8 @@ def artifact_paths(target, message):
             yield directory
             yield Path("debug/.fingerprint") / directory.name
         elif relative.parts[:2] == ("debug", "deps") and len(relative.parts) == 3:
+            if message.get("executable") == file:
+                continue
             match = UNIT_HASH.search(relative.name)
             if not match:
                 raise ValueError("Unsupported Cargo artifact name")
@@ -295,81 +295,6 @@ def artifact_paths(target, message):
             yield Path("debug/.fingerprint") / f"{name}-{match[1]}"
         else:
             raise ValueError("Unsupported Cargo target layout")
-
-
-def snapshot(path):
-    entries = {}
-    pending = [path]
-    while pending:
-        item = pending.pop()
-        info = item.lstat()
-        entries[item] = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-        if stat.S_ISDIR(info.st_mode):
-            pending.extend(item.iterdir())
-    return entries
-
-
-def cargo_lock_owner(target, pid, pidfd):
-    if select.select([pidfd], [], [], 0)[0]:
-        return None
-    with contextlib.suppress(OSError):
-        lock_name = ".cargo-build-lock"
-        lock = (target / "debug" / lock_name).stat()
-        processes = [pid]
-        while processes:
-            owner = processes.pop()
-            proc = Path(f"/proc/{owner}")
-            with contextlib.suppress(OSError):
-                for fd in (proc / "fd").iterdir():
-                    with contextlib.suppress(OSError):
-                        if fd.readlink().name != lock_name:
-                            continue
-                        handle = fd.stat()
-                        if (handle.st_dev, handle.st_ino) != (lock.st_dev, lock.st_ino):
-                            continue
-                        info = (proc / "fdinfo" / fd.name).read_text()
-                        if re.search(rf"^lock:\s+\S+\s+FLOCK\s+ADVISORY\s+WRITE\s+{owner}\s", info, re.M):
-                            return owner, fd.name, lock.st_dev, lock.st_ino
-                children = (proc / "task" / str(owner) / "children").read_text().split()
-                processes.extend(map(int, children))
-    return None
-
-
-def observe(target, stream, output, pid, pidfd):
-    verified = {}
-    pending = set()
-    fragment = b""
-    finished = False
-    while chunk := stream.read1(32768):
-        lines = (fragment + chunk).split(b"\n")
-        fragment = lines.pop()
-        for line in lines:
-            try:
-                entry = json.loads(line)
-            except (ValueError, UnicodeError):
-                output.write(line + b"\n")
-                continue
-            if not isinstance(entry, dict):
-                continue
-            reason = entry.get("reason")
-            if reason == "build-finished":
-                finished = entry.get("success") is True
-            elif reason == "compiler-message" and entry["message"].get("rendered"):
-                output.write(entry["message"]["rendered"].encode())
-            elif (reason in {"compiler-artifact", "build-script-executed"}
-                  and entry.get("package_id", "").startswith(EXTERNAL)):
-                pending.update(path for path in artifact_paths(target, entry) if path not in verified)
-        if pending and (owner := cargo_lock_owner(target, pid, pidfd)):
-            captured = {}
-            for path in pending:
-                with contextlib.suppress(FileNotFoundError):
-                    captured[path] = snapshot(target / path)
-            if cargo_lock_owner(target, pid, pidfd) == owner:
-                verified.update(captured)
-                pending.difference_update(captured)
-    if fragment:
-        output.write(fragment)
-    return verified if finished and not pending else {}
 
 
 def discard_generations(layer):
@@ -414,106 +339,72 @@ def prune(pool, used_layer, baseline):
                 discard_generations(layer)
 
 
-def same_artifact(first, second):
-    if first.is_symlink() or second.is_symlink():
-        return first.is_symlink() and second.is_symlink() and first.readlink() == second.readlink()
-    if first.is_dir() and second.is_dir():
-        names = {entry.name for entry in first.iterdir()}
-        return names == {entry.name for entry in second.iterdir()} and all(
-            same_artifact(first / name, second / name) for name in names
-        )
-    return first.is_file() and second.is_file() and filecmp.cmp(first, second, shallow=False)
+def needs_refresh(layer):
+    try:
+        return time.time() - layer.stat().st_mtime >= MAX_AGE_SECONDS
+    except FileNotFoundError:
+        return True
 
 
-def publish(layer, target, verified, baseline):
-    with layer_lock(layer.parent, fcntl.LOCK_EX, "refresh"):
-        previous = set()
-        if layer.is_dir():
-            manifest = json.loads((layer / "coverage.json").read_text())
-            previous = {Path(path) for path in manifest["paths"]}
-            if previous.issuperset(verified) and time.time() - layer.stat().st_mtime < MAX_AGE_SECONDS:
-                discard_generations(layer)
-                return
-        if any(snapshot(target / path) != stamp for path, stamp in verified.items()):
+def canonical_build(mode, target):
+    command = ["cargo", mode, "--workspace", "--locked", "--offline", "--target-dir", str(target),
+               "--message-format=json-render-diagnostics"]
+    if mode in {"check", "clippy"}:
+        command.append("--all-targets")
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
+        messages = []
+        for line in process.stdout:
+            try:
+                entry = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue
+            if (isinstance(entry, dict)
+                and entry.get("reason") in {"compiler-artifact", "build-script-executed"}
+                and entry.get("package_id", "").startswith(EXTERNAL)):
+                messages.append(entry)
+        if process.wait() != 0:
+            return set()
+    return {path for entry in messages for path in artifact_paths(target, entry)}
+
+
+def refresh(root, state, layer, mode):
+    pool = layer.parent.parent
+    make_private_directory(pool)
+    make_private_directory(layer.parent)
+    with layer_lock(layer.parent, fcntl.LOCK_EX | fcntl.LOCK_NB, "refresh"):
+        if not needs_refresh(layer):
+            return
+        environment = compile_environment()
+        if state_inputs(root, state, environment) != state["inputs"]:
             return
         stage = Path(tempfile.mkdtemp(prefix="generation-", dir=layer.parent))
         try:
-            copy_paths(target, stage, sorted(verified))
-            if any(snapshot(target / path) != stamp for path, stamp in verified.items()):
+            target = stage / "producer"
+            target.mkdir(mode=0o700)
+            if layer.is_dir():
+                copy_paths(layer, target, ["debug"])
+            paths = canonical_build(mode, target)
+            if not paths or state_inputs(root, state, environment) != state["inputs"]:
                 return
-            if previous - verified.keys():
-                if any(not same_artifact(layer / path, stage / path) for path in previous & verified.keys()):
-                    return
-                copy_paths(layer, stage, sorted(previous - verified.keys()))
-            paths = sorted(map(str, previous | verified.keys()))
-            (stage / "coverage.json").write_text(json.dumps({"paths": paths, "baseline": baseline}))
+            if installed_stamp(state["sysroot"]) != state["installed"]:
+                return
+            copy_paths(target, stage, sorted(paths))
+            shutil.rmtree(target)
+            (stage / "coverage.json").write_text(json.dumps({"baseline": state["baseline"]}))
             next_layer = stage / "next"
             next_layer.symlink_to(stage.name)
             with layer_lock(layer.parent, fcntl.LOCK_EX):
                 next_layer.replace(layer)
         finally:
             discard_generations(layer)
-    prune(layer.parent.parent, layer, baseline)
-
-
-def trace_build(args, root, state, layer):
-    command = ["cargo", *args]
-    options_end = command.index("--") if "--" in command else len(command)
-    command.insert(options_end, "--message-format=json-render-diagnostics")
-    with subprocess.Popen(command, stdout=subprocess.PIPE, pipesize=4096) as process:
-        status_read, status_write = os.pipe()
-        publisher_stdout = os.dup(1)
-
-        def collect():
-            os.close(status_write)
-            target = Path(state["target"])
-            try:
-                pidfd = os.pidfd_open(process.pid)
-                try:
-                    with os.fdopen(publisher_stdout, "wb", buffering=0) as output:
-                        verified = observe(target, process.stdout, output, process.pid, pidfd)
-                finally:
-                    os.close(pidfd)
-            except (OSError, ValueError, KeyError):
-                with contextlib.suppress(OSError):
-                    os.close(publisher_stdout)
-                while process.stdout.read(65536):
-                    pass
-                return
-            finally:
-                process.stdout.close()
-            with os.fdopen(status_read, "rb") as status:
-                if status.read(1) != b"+" or not verified:
-                    return
-            with contextlib.suppress(OSError, ValueError, KeyError, subprocess.CalledProcessError):
-                if state_inputs(root, state, compile_environment()) != state["inputs"]:
-                    return
-                if installed_stamp(state["sysroot"]) != state["installed"]:
-                    return
-                make_private_directory(layer.parent.parent)
-                make_private_directory(layer.parent)
-                publish(layer, target, verified, state["baseline"])
-
-        started = background(collect)
-        os.close(publisher_stdout)
-        os.close(status_read)
-        with os.fdopen(status_write, "wb", buffering=0) as status:
-            if not started:
-                while process.stdout.read(65536):
-                    pass
-            process.stdout.close()
-            code = process.wait()
-            if code == 0:
-                with contextlib.suppress(BrokenPipeError):
-                    status.write(b"+")
-            return code
+    prune(pool, layer, state["baseline"])
 
 
 def background(operation):
     try:
         pid = os.fork()
     except OSError:
-        return False
+        return
     if pid == 0:
         try:
             os.setsid()
@@ -523,7 +414,6 @@ def background(operation):
             operation()
         finally:
             os._exit(0)
-    return True
 
 
 def prepare_css(root):
@@ -557,14 +447,17 @@ def execute(args):
                 make_private_directory(pool)
                 make_private_directory(layer.parent)
                 seed(target, layer)
-        if args[0] == "run":
-            cargo(args)
-    except (OSError, subprocess.CalledProcessError, ValueError, KeyError):
-        cargo(args)
+        if needs_refresh(layer):
+            def maintain():
+                with contextlib.suppress(OSError, ValueError, KeyError, subprocess.CalledProcessError):
+                    os.nice(10)
+                    refresh(root, state, layer, mode)
 
-    code = trace_build(args, root, state, layer)
-    return code if code >= 0 else 128 - code
+            background(maintain)
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError):
+        pass
+    cargo(args)
 
 
 if __name__ == "__main__":
-    sys.exit(execute(sys.argv[1:]))
+    execute(sys.argv[1:])
