@@ -472,8 +472,9 @@ Resolve `database_queries::QueryService` as `core/user.database_queries`. Use
 running editor SQL or writing `user_database_queries` directly. Each call
 revalidates the account and explicit platform-operator identity. Reading and
 executing require `admin.system.database-table.list`; saving, duplicating and
-deleting require `admin.system.database-table.edit`. Admin grants alone do not
-make a tenant the operator. The UI must also gate routes and events (C10).
+deleting require both `admin.system.database-table.list` and `admin.system.database-table.edit`. Admin grants alone do not make a tenant the operator. The UI also checks access on routes and events (C10).
+
+The query list and editor call the same reviewed create, update, duplicate and delete operations as AI Connect. Find your own query ID and version with `core.user.database_query.list` before editing, copying or deleting it. A copy uses the saved version you reviewed. Find the live-permission and history checks in [the saved-query parity walkthrough](examples/saved-query-parity-walkthrough.rs).
 
 Saved records belong to `(tenant_id, user_id)` on every operation, including integer IDs; a foreign owner's record is never returned. `QueryInput` contains name (required, 150 characters), SQL (required, 100,000 characters), optional slug, description and icon. A missing slug generates a unique readable slug on creation and preserves the slug on update. Creation/duplication slug selection is serialized per owner. Updates/deletes require the returned `version` and refuse stale drafts with `Error::Conflict`. All saved-query writes use the mutation boundary, so audit refusal rolls back the data. List search/sort/page are SQL operations; page sizes are bounded to 300.
 

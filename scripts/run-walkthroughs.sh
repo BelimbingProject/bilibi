@@ -208,6 +208,7 @@ WALKTHROUGHS=(
   'core|user-company-pickers|apps/core/user|company-picker-bounds-proof|migrate|BILIBI_USER_DEMO=disposable|-'
   'core|user-credentials|apps/core/user|credentials-walkthrough|migrate|BILIBI_DISPOSABLE_CREDENTIALS_DEMO=yes|-'
   'core|user-database-queries|apps/core/user|database-queries-walkthrough|migrate|BILIBI_DISPOSABLE_QUERY_DEMO=yes|-'
+  'core|user-saved-query-parity|apps/core/user|saved-query-parity-walkthrough|migrate|BILIBI_DISPOSABLE_QUERY_DEMO=yes|-'
   'core|user-identity|apps/core/user|identity-walkthrough|migrate|BILIBI_IDENTITY_DEMO=disposable|-'
   'core|user-identity-lifecycle|apps/core/user|identity-lifecycle-walkthrough|migrate|BILIBI_IDENTITY_LIFECYCLE_DEMO=disposable|-'
   'core|user-impersonation-capabilities|apps/core/user|impersonation-capabilities-walkthrough|migrate|BILIBI_IMPERSONATION_CAPABILITIES_DEMO=disposable|-'

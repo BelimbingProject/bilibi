@@ -75,6 +75,7 @@ impl Index {
         &mut self,
         db: &mut Db,
         scope: &Scope,
+        credential: &str,
         value: &Value,
         editor: bool,
     ) -> Result<Option<String>> {
@@ -105,40 +106,62 @@ impl Index {
             }
             "request_delete" | "duplicate" => {
                 let id = params::positive_id(get("id")).ok_or(Error::Invalid)?;
+                let query = self
+                    .pages
+                    .queries
+                    .get(db, scope, queries::QueryKey::Id(id))
+                    .await
+                    .map_err(database_error)?;
                 if kind == "request_delete" {
-                    self.pending = Some(
-                        self.pages
-                            .queries
-                            .get(db, scope, queries::QueryKey::Id(id))
-                            .await
-                            .map_err(database_error)?,
-                    );
+                    match self
+                        .pages
+                        .review_delete(db, scope, credential, &query)
+                        .await
+                    {
+                        Ok(()) => self.pending = Some(query),
+                        Err(error) => self.error = write_message(error)?,
+                    }
                 } else {
                     match self
                         .pages
-                        .queries
-                        .duplicate(db, scope, queries::QueryKey::Id(id))
+                        .write(
+                            db,
+                            scope,
+                            credential,
+                            kind,
+                            operations::DUPLICATE,
+                            target(&query),
+                        )
                         .await
                     {
-                        Ok(query) => {
+                        Ok(result) => {
                             self.landing = Some((StatusKind::Success, "Query duplicated.".into()));
-                            return Ok(Some(format!("{ROOT}/{}", query.slug)));
+                            return Ok(Some(saved_path(&result)?));
                         }
-                        Err(error) => self.error = message(error),
+                        Err(error) => self.error = write_message(error)?,
                     }
                 }
             }
             "cancel_delete" => self.pending = None,
             "delete" => {
-                if let Some(query) = self.pending.take() {
+                if let Some(query) = &self.pending {
                     match self
                         .pages
-                        .queries
-                        .delete(db, scope, queries::QueryKey::Id(query.id), query.version)
+                        .write(
+                            db,
+                            scope,
+                            credential,
+                            kind,
+                            operations::DELETE,
+                            target(query),
+                        )
                         .await
                     {
-                        Ok(_) => self.success = format!("Query “{}” was deleted.", query.name),
-                        Err(error) => self.error = message(error),
+                        Ok(_) => {
+                            self.success = format!("Query “{}” was deleted.", query.name);
+                            self.pending = None;
+                        }
+                        Err(error) => self.error = write_message(error)?,
                     }
                 }
             }
@@ -155,7 +178,9 @@ impl LiveState<Scope, Error> for Index {
             match request.input {
                 LiveInput::Params(query) => self.list = parse(query, SPEC.clone())?,
                 LiveInput::Event(value) => {
-                    redirect = self.event(request.db, request.scope, value, editor).await?
+                    redirect = self
+                        .event(request.db, request.scope, request.credential, value, editor)
+                        .await?
                 }
                 LiveInput::Refresh => {}
             }

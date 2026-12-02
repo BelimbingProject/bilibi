@@ -67,6 +67,7 @@ fn invalid(field: &'static str, message: &'static str) -> QueryError {
 pub struct QueryInput {
     pub name: String,
     /// None generates a unique slug at creation; None preserves it on update.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub slug: Option<String>,
     pub sql_query: String,
     #[serde(default)]
@@ -75,7 +76,7 @@ pub struct QueryInput {
     pub icon: String,
 }
 impl QueryInput {
-    fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self) -> Result<()> {
         for (field, value, max, required) in [
             ("name", self.name.as_str(), 150, true),
             ("sql_query", self.sql_query.as_str(), 100_000, true),
@@ -128,6 +129,13 @@ impl SavedQuery {
             sql_query: self.sql_query.clone(),
             description: self.description.clone(),
             icon: self.icon.clone(),
+        }
+    }
+    pub(super) fn copy_input(&self) -> QueryInput {
+        QueryInput {
+            name: format!("{} (Copy)", self.name.chars().take(143).collect::<String>()),
+            slug: None,
+            ..self.input()
         }
     }
     fn snapshot(&self) -> Value {
@@ -223,6 +231,15 @@ impl QueryService {
         authorize_operator(client, actor, key).await?;
         Ok(())
     }
+    pub(super) async fn write_gate(
+        &self,
+        client: &(impl GenericClient + Sync),
+        actor: &Scope,
+    ) -> bilibi_database::Result<()> {
+        self.gate(client, actor, EDIT).await?;
+        authorize_operator(client, actor, LIST).await?;
+        Ok(())
+    }
     pub async fn list(&self, db: &mut Db, actor: &Scope, query: &ListQuery) -> Result<QueryPage> {
         let client = db.get_mut().await.map_err(Error::from)?;
         self.gate(&**client, actor, LIST).await?;
@@ -280,12 +297,20 @@ impl QueryService {
                 actor.mutation_context("database_query.create"),
             )
             .await?;
-        self.gate(tx.sql(), actor, EDIT).await?;
-        input.validate()?;
-        owner_lock(tx.sql(), actor).await?;
-        let result = insert(&mut tx, actor, input).await?;
+        let result = self.create_in(&mut tx, actor, input).await?;
         tx.commit().await?;
         Ok(result)
+    }
+    pub(super) async fn create_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        actor: &Scope,
+        input: &QueryInput,
+    ) -> Result<SavedQuery> {
+        self.write_gate(tx.sql(), actor).await?;
+        input.validate()?;
+        owner_lock(tx.sql(), actor).await?;
+        insert(tx, actor, input).await
     }
     pub async fn update(
         &self,
@@ -303,13 +328,22 @@ impl QueryService {
                 actor.mutation_context("database_query.update"),
             )
             .await?;
-        self.gate(tx.sql(), actor, EDIT).await?;
+        let updated = self.update_in(&mut tx, actor, key, version, input).await?;
+        tx.commit().await?;
+        Ok(updated)
+    }
+    pub(super) async fn update_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        actor: &Scope,
+        key: QueryKey<'_>,
+        version: i64,
+        input: &QueryInput,
+    ) -> Result<SavedQuery> {
+        self.write_gate(tx.sql(), actor).await?;
         input.validate()?;
         owner_lock(tx.sql(), actor).await?;
-        let old = fetch(tx.sql(), actor, key, true).await?;
-        if old.version != version {
-            return Err(Error::Conflict.into());
-        }
+        let old = versioned(tx.sql(), actor, key, Some(version), true).await?;
         let slug = input.slug.as_deref().unwrap_or(&old.slug);
         let row = tx.sql().query_one("UPDATE user_database_queries SET name=$4,slug=$5,sql_query=$6,description=$7,icon=$8,version=version+1,updated_at=now() WHERE tenant_id=$1 AND user_id=$2 AND id=$3 RETURNING *", &[&actor.tenant(), &actor.user(), &old.id, &input.name.trim(), &slug, &input.sql_query, &input.description, &input.icon]).await?;
         let updated = saved(&row);
@@ -320,7 +354,6 @@ impl QueryService {
             new: updated.snapshot(),
         })
         .await?;
-        tx.commit().await?;
         Ok(updated)
     }
     pub async fn delete(
@@ -338,12 +371,20 @@ impl QueryService {
                 actor.mutation_context("database_query.delete"),
             )
             .await?;
-        self.gate(tx.sql(), actor, EDIT).await?;
+        let old = self.delete_in(&mut tx, actor, key, version).await?;
+        tx.commit().await?;
+        Ok(old)
+    }
+    pub(super) async fn delete_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        actor: &Scope,
+        key: QueryKey<'_>,
+        version: i64,
+    ) -> Result<SavedQuery> {
+        self.write_gate(tx.sql(), actor).await?;
         owner_lock(tx.sql(), actor).await?;
-        let old = fetch(tx.sql(), actor, key, true).await?;
-        if old.version != version {
-            return Err(Error::Conflict.into());
-        }
+        let old = versioned(tx.sql(), actor, key, Some(version), true).await?;
         tx.sql()
             .execute(
                 "DELETE FROM user_database_queries WHERE tenant_id=$1 AND user_id=$2 AND id=$3",
@@ -357,7 +398,6 @@ impl QueryService {
             new: json!({}),
         })
         .await?;
-        tx.commit().await?;
         Ok(old)
     }
     pub async fn duplicate(
@@ -374,15 +414,22 @@ impl QueryService {
                 actor.mutation_context("database_query.duplicate"),
             )
             .await?;
-        self.gate(tx.sql(), actor, EDIT).await?;
-        owner_lock(tx.sql(), actor).await?;
-        let old = fetch(tx.sql(), actor, key, false).await?;
-        let mut input = old.input();
-        input.name = format!("{} (Copy)", old.name.chars().take(143).collect::<String>());
-        input.slug = None;
-        let result = insert(&mut tx, actor, &input).await?;
+        let result = self.duplicate_in(&mut tx, actor, key, None).await?;
         tx.commit().await?;
         Ok(result)
+    }
+    pub(super) async fn duplicate_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        actor: &Scope,
+        key: QueryKey<'_>,
+        version: Option<i64>,
+    ) -> Result<SavedQuery> {
+        self.write_gate(tx.sql(), actor).await?;
+        owner_lock(tx.sql(), actor).await?;
+        let old = versioned(tx.sql(), actor, key, version, false).await?;
+        let input = old.copy_input();
+        insert(tx, actor, &input).await
     }
     /// Runs the editor's SQL, including unsaved edits. Saved-query pagination
     /// must keep the draft instead of silently loading the stored SQL again.
@@ -440,6 +487,19 @@ async fn fetch(
     row.as_ref()
         .map(saved)
         .ok_or_else(|| Error::NotFound.into())
+}
+pub(super) async fn versioned(
+    client: &impl GenericClient,
+    actor: &Scope,
+    key: QueryKey<'_>,
+    version: Option<i64>,
+    lock: bool,
+) -> Result<SavedQuery> {
+    let query = fetch(client, actor, key, lock).await?;
+    if version.is_some_and(|version| version != query.version) {
+        return Err(Error::Conflict.into());
+    }
+    Ok(query)
 }
 async fn insert(
     tx: &mut MutationTransaction<'_>,

@@ -202,6 +202,7 @@ impl Detail {
         &mut self,
         db: &mut Db,
         scope: &Scope,
+        credential: &str,
         value: &Value,
         editor: bool,
     ) -> Result<Option<String>> {
@@ -264,27 +265,32 @@ impl Detail {
                 }
             }
             "save" => {
-                let saved = match &self.saved {
-                    Some(old) => {
-                        self.pages
-                            .queries
-                            .update(
-                                db,
-                                scope,
-                                queries::QueryKey::Id(old.id),
-                                old.version,
-                                &self.draft,
-                            )
-                            .await
-                    }
-                    None => self.pages.queries.create(db, scope, &self.draft).await,
+                let mut input = serde_json::to_value(&self.draft).map_err(|_| Error::Internal)?;
+                let operation = if let Some(old) = &self.saved {
+                    input["query_id"] = old.id.into();
+                    input["version"] = old.version.into();
+                    operations::UPDATE
+                } else {
+                    operations::CREATE
                 };
-                match saved {
-                    Ok(saved) => {
-                        let redirect = self
-                            .saved
-                            .is_none()
-                            .then(|| format!("{ROOT}/{}", saved.slug));
+                match self
+                    .pages
+                    .write(db, scope, credential, kind, operation, input)
+                    .await
+                {
+                    Ok(result) => {
+                        let redirect = if self.saved.is_none() {
+                            Some(saved_path(&result)?)
+                        } else {
+                            None
+                        };
+                        let id = result["id"].as_i64().ok_or(Error::Internal)?;
+                        let saved = self
+                            .pages
+                            .queries
+                            .get(db, scope, queries::QueryKey::Id(id))
+                            .await
+                            .map_err(database_error)?;
                         self.draft = saved.input();
                         self.saved = Some(saved);
                         self.dirty = false;
@@ -295,45 +301,57 @@ impl Detail {
                         }
                         return Ok(redirect);
                     }
-                    Err(error) => self.error = message(error),
+                    Err(error) => self.error = write_message(error)?,
                 }
             }
             "duplicate" => {
                 if let Some(old) = &self.saved {
                     match self
                         .pages
-                        .queries
-                        .duplicate(db, scope, queries::QueryKey::Id(old.id))
+                        .write(
+                            db,
+                            scope,
+                            credential,
+                            kind,
+                            operations::DUPLICATE,
+                            target(old),
+                        )
                         .await
                     {
-                        Ok(saved) => {
+                        Ok(result) => {
                             self.landing = Some((StatusKind::Success, "Query duplicated.".into()));
-                            return Ok(Some(format!("{ROOT}/{}", saved.slug)));
+                            return Ok(Some(saved_path(&result)?));
                         }
-                        Err(error) => self.error = message(error),
+                        Err(error) => self.error = write_message(error)?,
                     }
                 }
             }
-            "request_delete" => self.pending = self.saved.is_some(),
+            "request_delete" => {
+                if let Some(old) = &self.saved {
+                    match self.pages.review_delete(db, scope, credential, old).await {
+                        Ok(()) => self.pending = true,
+                        Err(error) => self.error = write_message(error)?,
+                    }
+                }
+            }
             "cancel_delete" => self.pending = false,
             "delete" => {
                 if let Some(old) = &self.saved {
                     if self.pending {
-                        self.pending = false;
                         match self
                             .pages
-                            .queries
-                            .delete(db, scope, queries::QueryKey::Id(old.id), old.version)
+                            .write(db, scope, credential, kind, operations::DELETE, target(old))
                             .await
                         {
                             Ok(_) => {
+                                self.pending = false;
                                 self.landing = Some((
                                     StatusKind::Success,
                                     format!("Query “{}” was deleted.", old.name),
                                 ));
                                 return Ok(Some(ROOT.into()));
                             }
-                            Err(error) => self.error = message(error),
+                            Err(error) => self.error = write_message(error)?,
                         }
                     }
                 } else {
@@ -374,7 +392,9 @@ impl LiveState<Scope, Error> for Detail {
                     self.run(request.db, request.scope).await?;
                 }
                 LiveInput::Event(value) => {
-                    redirect = self.event(request.db, request.scope, value, editor).await?
+                    redirect = self
+                        .event(request.db, request.scope, request.credential, value, editor)
+                        .await?
                 }
             }
             Ok(LiveBody {

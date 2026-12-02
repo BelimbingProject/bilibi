@@ -1,0 +1,344 @@
+//! Run the saved-query contracts through a browser session and a live AI connection.
+use bilibi_agent_api::{
+    page::{Call, PageContracts},
+    plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
+    Error as AgentError, Registry,
+};
+use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
+use bilibi_database::{Db, Error};
+use bilibi_tenancy::{ProofFuture, Scope};
+use bilibi_user::database_queries::{EDIT, LIST};
+use serde_json::{json, Value};
+use tokio_postgres::Transaction;
+
+bilibi_walkthrough_fixture::walkthrough_vocabulary!();
+bilibi_walkthrough_fixture::walkthrough_module_roles!();
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+struct Connection<'a> {
+    access: &'a AgentAccess,
+    claims: AgentClaims,
+}
+impl PlanAuthority for Connection<'_> {
+    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        Box::pin(async move {
+            let scope = self
+                .access
+                .prove(tx, &self.claims, true, "saved-query-parity", None)
+                .await
+                .map_err(|error| match error {
+                    OAuthError::Other(error) => error,
+                    _ => Error::Unauthorized,
+                })?;
+            Ok(PlanIdentity {
+                scope,
+                credential_binding: format!("agent-connection:{}", self.claims.connection),
+            })
+        })
+    }
+}
+
+const CREATE: &str = "core.user.database_query.create";
+const UPDATE: &str = "core.user.database_query.update";
+const DUPLICATE: &str = "core.user.database_query.duplicate";
+const DELETE: &str = "core.user.database_query.delete";
+
+struct Doors<'a> {
+    pages: &'a PageContracts,
+    browser: &'a Scope,
+    credential: &'a str,
+    plans: &'a Plans,
+    connection: &'a Connection<'a>,
+    agent: &'a Scope,
+}
+impl Doors<'_> {
+    fn page_call(&self, event: &'static str, contract: &'static str) -> Call<'_> {
+        Call {
+            scope: self.browser,
+            credential: self.credential,
+            service: "core/user.query-pages",
+            event,
+            contract,
+        }
+    }
+
+    async fn browser(
+        &self,
+        db: &mut Db,
+        event: &'static str,
+        contract: &'static str,
+        input: Value,
+    ) -> Result<Value> {
+        let call = self.page_call(event, contract);
+        if contract == DELETE {
+            let preview = self
+                .pages
+                .preview(db, &self.page_call("request_delete", DELETE), input.clone())
+                .await?;
+            assert_eq!(preview["valid"], true, "{preview}");
+            let result = self.pages.commit(db, &call, input).await?;
+            Ok(result["results"][0]["result"]["result"].clone())
+        } else {
+            Ok(self.pages.submit(db, &call, input).await?["result"].clone())
+        }
+    }
+
+    async fn agent(&self, db: &mut Db, key: &'static str, input: Value) -> Result<Value> {
+        let operations = [PlannedOperation {
+            key: key.into(),
+            input,
+        }];
+        let preview = self.plans.preview(db, self.connection, &operations).await?;
+        assert_eq!(preview["valid"], true, "{preview}");
+        let commit = self
+            .plans
+            .commit(db, self.agent, self.connection, &operations)
+            .await?;
+        Ok(commit["results"][0]["result"]["result"].clone())
+    }
+}
+
+fn draft(slug: &str, sql: &str) -> Value {
+    json!({"name":"Parity query", "slug":slug, "sql_query":sql, "description":"Saved by either caller"})
+}
+
+fn target(query: &Value) -> Value {
+    json!({"query_id":query["id"], "version":query["version"]})
+}
+
+async fn history(db: &Db, scope: &Scope, query: &Value) -> Result<Vec<(String, Value, Value)>> {
+    let id = query["id"]
+        .as_i64()
+        .ok_or("missing saved query ID")?
+        .to_string();
+    let client = db.get().await?;
+    let rows = client.query(
+        "SELECT actor_id,event,old_values,new_values FROM base_audit_mutations
+         WHERE tenant_id=$1 AND auditable_type='user_database_query' AND auditable_id=$2 ORDER BY id",
+        &[&scope.tenant(), &id],
+    ).await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            assert_eq!(row.get::<_, Option<i64>>(0), Some(scope.user()));
+            let mut old: Value = row.get(2);
+            let mut new: Value = row.get(3);
+            for values in [&mut old, &mut new] {
+                if let Some(fields) = values.as_object_mut() {
+                    fields.remove("slug");
+                }
+            }
+            (row.get(1), old, new)
+        })
+        .collect())
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    if std::env::var("BILIBI_DISPOSABLE_QUERY_DEMO").as_deref() != Ok("yes") {
+        return Err("use a disposable migrated database".into());
+    }
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let db = &mut pool.open();
+    bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
+    let app = bilibi_web::App::new(&pool, &std::env::var("APP_ORIGIN")?)?;
+    app.services
+        .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
+        .reconcile(db)
+        .await?;
+    let login = app
+        .user
+        .login(db, "ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
+        .await?;
+    let browser = app.security.guard(db, &login.token).await?;
+    let access = app.services.get::<AgentAccess>("core/agent.grants")?;
+    let device = access
+        .start_device(db, CLIENT_ID, "Saved query parity walkthrough")
+        .await?;
+    access
+        .decide(db, &browser, &device.user_code, Decision::Approve)
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_devices SET next_poll_at=now() WHERE status='approved'",
+            &[],
+        )
+        .await?;
+    let tokens = access.exchange(db, CLIENT_ID, &device.device_code).await?;
+    let claims = access.authenticate(db, &tokens.access_token, None).await?;
+    let agent = access.seal(db, &claims, "saved-query-parity", None).await?;
+    let connection = Connection {
+        access: &access,
+        claims,
+    };
+    let pages = app
+        .services
+        .get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
+    let plans = app.services.get::<Plans>("base/agent_api.plans")?;
+    let registry = app.services.get::<Registry>("base/agent_api.registry")?;
+    let doors = Doors {
+        pages: &pages,
+        browser: &browser,
+        credential: &login.token,
+        plans: &plans,
+        connection: &connection,
+        agent: &agent,
+    };
+
+    let browser_query = doors
+        .browser(db, "save", CREATE, draft("parity-browser", "SELECT 1"))
+        .await?;
+    let agent_query = doors
+        .agent(db, CREATE, draft("parity-agent", "SELECT 1"))
+        .await?;
+    assert_ne!(browser_query["id"], agent_query["id"]);
+    assert_eq!(browser_query["version"], 1);
+    assert_eq!(
+        registry
+            .read(
+                db,
+                &agent,
+                "core.user.database_query.list",
+                &json!({"search":"Parity query"})
+            )
+            .await?["result"]["total"],
+        2
+    );
+
+    let update = |query: &Value| {
+        let mut values = draft(query["slug"].as_str().expect("saved slug"), "SELECT 2");
+        values["query_id"] = query["id"].clone();
+        values["version"] = query["version"].clone();
+        values
+    };
+    let updated_browser = doors
+        .browser(db, "save", UPDATE, update(&browser_query))
+        .await?;
+    let updated_agent = doors.agent(db, UPDATE, update(&agent_query)).await?;
+    assert_eq!(updated_browser["version"], 2);
+    assert_eq!(updated_agent["version"], 2);
+
+    let stale = plans
+        .preview(
+            db,
+            &connection,
+            &[PlannedOperation {
+                key: DUPLICATE.into(),
+                input: target(&agent_query),
+            }],
+        )
+        .await?;
+    assert_eq!(
+        stale["valid"], false,
+        "duplicate must match the reviewed version"
+    );
+    let browser_copy = doors
+        .browser(db, "duplicate", DUPLICATE, target(&updated_browser))
+        .await?;
+    let agent_copy = doors.agent(db, DUPLICATE, target(&updated_agent)).await?;
+    assert_eq!(browser_copy["name"], "Parity query (Copy)");
+    assert_eq!(agent_copy["name"], "Parity query (Copy)");
+    let copy_history = history(db, &browser, &browser_copy).await?;
+    assert_eq!(copy_history, history(db, &browser, &agent_copy).await?);
+    assert_eq!(copy_history.len(), 1);
+    assert_eq!(copy_history[0].0, "created");
+    assert_eq!(copy_history[0].2["sql_query"], "SELECT 2");
+
+    assert_eq!(
+        doors
+            .browser(db, "delete", DELETE, target(&updated_browser))
+            .await?["deleted"],
+        true
+    );
+    assert_eq!(
+        doors.agent(db, DELETE, target(&updated_agent)).await?["deleted"],
+        true
+    );
+    let browser_history = history(db, &browser, &browser_query).await?;
+    assert_eq!(browser_history, history(db, &browser, &agent_query).await?);
+    assert_eq!(
+        browser_history
+            .iter()
+            .map(|row| row.0.as_str())
+            .collect::<Vec<_>>(),
+        ["created", "updated", "deleted"]
+    );
+    assert_eq!(browser_history[0].2["sql_query"], "SELECT 1");
+    assert_eq!(browser_history[1].1["sql_query"], "SELECT 1");
+    assert_eq!(browser_history[1].2["sql_query"], "SELECT 2");
+    assert_eq!(browser_history[2].1["sql_query"], "SELECT 2");
+
+    let actions = [
+        ("save", CREATE, draft("refused-write", "SELECT 3")),
+        ("save", UPDATE, update(&agent_copy)),
+        ("duplicate", DUPLICATE, target(&agent_copy)),
+        ("delete", DELETE, target(&agent_copy)),
+    ];
+    for (_, key, input) in &actions {
+        let operation = PlannedOperation {
+            key: (*key).into(),
+            input: input.clone(),
+        };
+        assert_eq!(
+            plans.preview(db, &connection, &[operation]).await?["valid"],
+            true
+        );
+    }
+    for capability in [EDIT, LIST] {
+        let client = db.get().await?;
+        client.execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES($1,$2,$3,false)
+             ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=false",
+            &[&browser.tenant(), &browser.user(), &capability],
+        ).await?;
+        for (event, key, input) in &actions {
+            let call = doors.page_call(event, key);
+            if *key == DELETE {
+                assert!(matches!(
+                    pages.commit(db, &call, input.clone()).await,
+                    Err(AgentError::PlanRejected(_))
+                ));
+            } else {
+                assert!(matches!(
+                    pages.submit(db, &call, input.clone()).await,
+                    Err(AgentError::Forbidden | AgentError::Backend(Error::Forbidden))
+                ));
+            }
+            let operation = PlannedOperation {
+                key: (*key).into(),
+                input: input.clone(),
+            };
+            assert!(matches!(
+                plans.commit(db, &agent, &connection, &[operation]).await,
+                Err(AgentError::PlanRejected(_))
+            ));
+        }
+        if capability == LIST {
+            assert!(matches!(
+                registry
+                    .read(db, &agent, "core.user.database_query.list", &json!({}))
+                    .await,
+                Err(AgentError::Forbidden)
+            ));
+        }
+        db.get().await?.execute(
+            "DELETE FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3",
+            &[&browser.tenant(), &browser.user(), &capability],
+        ).await?;
+    }
+    let client = db.get().await?;
+    let count: i64 = client
+        .query_one(
+            "SELECT count(*) FROM user_database_queries WHERE tenant_id=$1 AND user_id=$2",
+            &[&browser.tenant(), &browser.user()],
+        )
+        .await?
+        .get(0);
+    assert_eq!(count, 2, "only the two copies remain");
+    assert_eq!(history(db, &browser, &agent_copy).await?, copy_history);
+    println!("PASS: both callers save, edit, duplicate and delete with matching history and refuse writes after a live permission denial");
+    Ok(())
+}
