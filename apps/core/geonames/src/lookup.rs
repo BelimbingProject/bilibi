@@ -324,13 +324,18 @@ impl Geonames {
         db: &Db,
         query: &IndexQuery,
     ) -> Result<Vec<PostcodeCountrySummary>> {
-        let n = Normal::<SummarySort>::of(query)?;
+        let sort = SummarySort::resolve(query.sort_by.as_deref());
+        let dir = query
+            .sort_dir
+            .as_deref()
+            .and_then(Dir::parse)
+            .unwrap_or_else(|| sort.initial());
         let sql = format!(
             "SELECT p.country_iso, COALESCE(c.country, p.country_iso) AS country_name, count(*) AS record_count \
              FROM geonames_postcodes p LEFT JOIN geonames_countries c ON c.iso = p.country_iso \
              GROUP BY p.country_iso, c.country ORDER BY {} {}, p.country_iso ASC LIMIT {MAX_LIST}",
-            n.sort.sql(),
-            n.dir.sql()
+            sort.sql(),
+            dir.sql()
         );
         let rows = db.get().await?.query(&sql, &[]).await?;
         Ok(rows

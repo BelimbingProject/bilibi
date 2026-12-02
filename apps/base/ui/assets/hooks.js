@@ -612,6 +612,23 @@
         if (field) field.value = name
       }
 
+      this.resetSelection = () => {
+        this.selectedValue = ""
+        this.selectedLabel = ""
+        this.input.value = ""
+        this.valueInput.value = ""
+        this.setChoiceName("")
+        this.renderDisplay(null)
+      }
+
+      this.onDependentReset = () => {
+        this.resetSelection()
+        this.setOpen(false)
+        this.options().forEach(option => option.remove())
+        this.clearButton?.remove()
+        this.applyFilter()
+      }
+
       this.notifyChoice = cleared => {
         const name = this.input.dataset.clearIntentField
         if (name) {
@@ -639,7 +656,10 @@
         }
         if (this.selectedValue !== option.dataset.value && this.input.dataset.clearOnChoiceChange) {
           const dependent = this.input.form?.elements.namedItem(this.input.dataset.clearOnChoiceChange)
-          if (dependent instanceof HTMLInputElement && dependent.hidden) dependent.value = ""
+          if (dependent instanceof HTMLInputElement && dependent.hidden) {
+            dependent.value = ""
+            dependent.closest('[data-hook="Combobox"]')?.dispatchEvent(new Event("bilibi:reset-choice"))
+          }
         }
         this.selectedValue = option.dataset.value
         this.selectedLabel = option.dataset.label
@@ -735,12 +755,7 @@
           this.emit(this.el.dataset.clearEvent, {key: this.el.dataset.key})
           return
         }
-        this.selectedValue = ""
-        this.selectedLabel = ""
-        this.input.value = ""
-        this.valueInput.value = ""
-        this.setChoiceName("")
-        this.renderDisplay(null)
+        this.resetSelection()
         this.notifyChoice(true)
         this.input.focus()
         this.openList(false)
@@ -753,6 +768,7 @@
       this.input.addEventListener("focus", this.onFocus)
       this.input.addEventListener("keydown", this.onKeyDown)
       this.el.addEventListener("focusout", this.onFocusOut)
+      this.el.addEventListener("bilibi:reset-choice", this.onDependentReset)
       this.bindOptions()
       this.bindClear()
       document.addEventListener("pointerdown", this.onDocumentPointerDown)
@@ -777,6 +793,7 @@
       this.input.removeEventListener("focus", this.onFocus)
       this.input.removeEventListener("keydown", this.onKeyDown)
       this.el.removeEventListener("focusout", this.onFocusOut)
+      this.el.removeEventListener("bilibi:reset-choice", this.onDependentReset)
       this.options().forEach(option => option.removeEventListener("mousedown", this.onOptionMouseDown))
       this.clearButton?.removeEventListener("click", this.onClear)
       this.clearButton?.removeEventListener("mousedown", this.onClearMouseDown)

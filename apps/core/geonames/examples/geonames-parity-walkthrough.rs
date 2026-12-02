@@ -393,6 +393,20 @@ async fn main() -> Result<()> {
             Err(AgentError::InvalidInput(fields)) if fields.contains_key("search")
         ));
     }
+    let summaries = geo
+        .list_postcode_country_summaries(db, &IndexQuery::default())
+        .await?;
+    assert_eq!(
+        geo.list_postcode_country_summaries(
+            db,
+            &IndexQuery {
+                search: Some("North\0Harbor".into()),
+                ..IndexQuery::default()
+            },
+        )
+        .await?,
+        summaries
+    );
     for (field, text) in [
         ("postcode", "104\r75"),
         ("postcode", "104\0"),

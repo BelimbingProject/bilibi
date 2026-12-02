@@ -163,7 +163,6 @@ macro_rules! normalise {
 normalise!(CountrySort);
 normalise!(Admin1Sort);
 normalise!(PostcodeSort);
-normalise!(SummarySort);
 
 pub(crate) fn page_size(requested: Option<u64>) -> u64 {
     let wanted = requested.filter(|size| *size > 0).unwrap_or(PAGE_SIZES[0]);
