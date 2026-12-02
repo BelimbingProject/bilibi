@@ -7,7 +7,7 @@
 //! and counts who points at a record (`referrers`). It reads no
 //! owner table directly and the owner never learns its holders. Every method
 //! runs on the caller's unit of work (ADR 38).
-use crate::declaration::{Access, Holder, PortalStepUp, RecordKind};
+use crate::declaration::{Access, DeletionGuard, Holder, PortalStepUp, RecordKind};
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_grid::{
     query::text_search_sql, FieldType, Filter, QueryError, SummarySpec, Test, BOUNDS, MAX_CHOICES,
@@ -123,6 +123,7 @@ pub struct Records {
     pub(crate) settings: Arc<Settings>,
     pub(crate) kinds: BTreeMap<&'static str, (&'static RecordKind, &'static str)>,
     pub(crate) holders: Vec<&'static Holder>,
+    pub(crate) deletion_guards: Vec<&'static DeletionGuard>,
     pub(crate) drop_targets: Vec<&'static crate::DropTarget>,
     pub(crate) portal_step_up: BTreeMap<&'static str, &'static PortalStepUp>,
     pub(crate) step_up: Arc<bilibi_step_up::StepUp>,
@@ -311,6 +312,73 @@ impl Records {
             Access::NotFound => Err(Refusal::NotFound),
             Access::Forbidden => Err(Refusal::Forbidden),
         })
+    }
+
+    pub async fn check_for_write(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        record: &Reference,
+    ) -> Result<std::result::Result<Reference, Refusal>> {
+        let checked = self.check(tx, scope, &record.kind, &record.id).await?;
+        let Ok(record) = checked else {
+            return Ok(checked);
+        };
+        Self::lock_record(tx, scope, &record.kind, &record.id).await?;
+        match self.check(tx, scope, &record.kind, &record.id).await? {
+            Ok(current) if current != record => Err(Error::Conflict),
+            checked => Ok(checked),
+        }
+    }
+
+    async fn lock_record(
+        tx: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        kind: &str,
+        id: &str,
+    ) -> Result<()> {
+        tx.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended('base-records-use-' || $1::bigint::text || ':' || $2::text || ':' || $3::text, 0))",
+            &[&scope.tenant(), &kind, &id],
+        ).await?;
+        Ok(())
+    }
+
+    pub async fn check_deletion(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+        kind: &str,
+        id: &str,
+    ) -> Result<()> {
+        let ids: Vec<String> = client
+            .query(
+                crate::matching::MEMBERSHIP_SQL,
+                &[&scope.tenant(), &kind, &id],
+            )
+            .await?
+            .iter()
+            .map(|row| row.get("record_id"))
+            .collect();
+        for guard in &self.deletion_guards {
+            if (guard.is_used)(client, scope, kind, &ids).await? {
+                return Err(Error::refused(
+                    "Another record links to this record, so it was left alone.",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn guard_deletion(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        kind: &str,
+        id: &str,
+    ) -> Result<()> {
+        Self::lock_record(tx, scope, kind, id).await?;
+        self.check_deletion(tx, scope, kind, id).await
     }
 
     /// Names a page of references with the reader's own permissions, in the

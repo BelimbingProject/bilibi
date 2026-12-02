@@ -125,11 +125,35 @@ impl Artifacts {
                 .boundary
                 .begin(client, system.mutation_context("artifacts.sweep"))
                 .await?;
+            let candidate = tx.sql().query_opt(
+                &format!("SELECT {COLUMNS}, company_id FROM base_artifacts WHERE public_id=$1 AND tenant_id=$2 AND owner_id=$3 AND owner_adapter=$4"),
+                &[&id, &tenant, &owner.owner_id(), &type_name::<O>()],
+            ).await?;
+            let mut expiring = false;
+            if let Some(candidate) = candidate {
+                let company: i64 = candidate.get("company_id");
+                let candidate = stored(candidate);
+                expiring = candidate.expired && !candidate.purged && candidate.refusal().is_none();
+                if expiring {
+                    owner
+                        .expire(
+                            &mut tx,
+                            bilibi_party_ids::OrganisationId::new(company)
+                                .map_err(|_| bilibi_database::Error::Internal)?,
+                            &candidate.metadata,
+                        )
+                        .await?;
+                }
+            }
             let Some(row) = lock(&tx, owner, tenant, id).await? else {
                 tx.rollback().await?;
                 return Ok(false);
             };
-            if row.purged || row.refusal().is_some() || !(row.expired || row.deleted) {
+            if row.purged
+                || row.refusal().is_some()
+                || expiring != row.expired
+                || !(row.expired || row.deleted)
+            {
                 tx.rollback().await?;
                 return Ok(false);
             }

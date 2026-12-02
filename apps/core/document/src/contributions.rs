@@ -464,6 +464,15 @@ bilibi_records::holder!(
     }
 );
 
+inventory::submit! { Contribution::new(bilibi_records::DELETION_GUARDS, "core/document.links", provenance!(), &bilibi_records::DeletionGuard {
+    is_used: |client, scope, kind, ids| Box::pin(async move {
+        Ok(client.query_opt(
+            "SELECT 1 FROM core_document_links WHERE tenant_id=$1 AND record_kind=$2 AND record_id=ANY($3) LIMIT 1",
+            &[&scope.tenant(), &kind, &ids],
+        ).await?.is_some())
+    }),
+}) }
+
 // The same grant-filtered Grid source governs discovery and record reads.
 static SEARCH: bilibi_search::Searchable =
     bilibi_search::Searchable::new("documents", "name", "search_vector", "/documents/{id}")

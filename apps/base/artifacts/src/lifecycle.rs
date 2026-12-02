@@ -188,6 +188,10 @@ impl<O: Owner> Owned<'_, O> {
             loop {
                 let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
                 let mut tx = self.begin(client, "artifacts.reserve").await?;
+                if let Some(proof) = self.creation_proof {
+                    proof.verify(tx.sql()).await?;
+                }
+
                 let lock_refs = sorted_refs(&reference, source);
                 self.owner
                     .lock_for(&tx, self.scope, self.company, Operation::Create, &lock_refs)
@@ -262,6 +266,10 @@ impl<O: Owner> Owned<'_, O> {
             let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
             let mut tx = self.begin(client, "artifacts.publish").await?;
             let step = async {
+                if let Some(proof) = self.creation_proof {
+                    proof.verify(tx.sql()).await?;
+                }
+
                 self.owner
                     .lock_for(&tx, self.scope, self.company, Operation::Create, &lock_refs)
                     .await?;
@@ -527,9 +535,26 @@ impl<O: Owner> Owned<'_, O> {
         {
             let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
             let mut tx = self.begin(client, "artifacts.delete").await?;
+            let candidate = self.find(tx.sql(), id, "").await?;
+            let expiring = candidate.expired && candidate.refusal().is_none();
+            if expiring {
+                self.authorize(
+                    tx.sql(),
+                    Operation::Delete,
+                    Some(&candidate.metadata.reference),
+                )
+                .await?;
+                self.owner
+                    .expire(&mut tx, self.company, &candidate.metadata)
+                    .await?;
+            }
             let row = self.fetch(&tx, id).await?;
             self.authorize(tx.sql(), Operation::Delete, Some(&row.metadata.reference))
                 .await?;
+            if expiring != (row.expired && row.refusal().is_none()) {
+                tx.rollback().await?;
+                return Err(row.refusal().unwrap_or(Error::Policy));
+            }
             if !row.deleted {
                 if let Some(refusal) = row.refusal() {
                     // The refusal itself is evidence: commit it, then refuse.

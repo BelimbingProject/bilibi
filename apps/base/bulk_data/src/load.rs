@@ -29,7 +29,7 @@ pub struct UploadOptions<'a> {
     pub file_name: &'a str,
     pub start_immediately: bool,
     pub dry_run: bool,
-    pub duplicates: Policy,
+    pub duplicates: Option<Policy>,
     pub source_key: Option<String>,
 }
 
@@ -71,6 +71,24 @@ struct SourceFile<'a> {
     header: &'a [String],
     row_count: i32,
     bytes: &'a [u8],
+}
+
+struct UploadProof<'a> {
+    scope: &'a Scope,
+    authority: &'a dyn PlanAuthority,
+    direct_write: bool,
+}
+impl bilibi_artifacts::CreationProof for UploadProof<'_> {
+    fn verify<'a>(
+        &'a self,
+        tx: &'a tokio_postgres::Transaction<'_>,
+    ) -> bilibi_tenancy::ProofFuture<'a, ()> {
+        Box::pin(async move {
+            BulkData::upload_authority(tx, self.scope, Some((self.authority, self.direct_write)))
+                .await
+                .map(|_| ())
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -166,13 +184,8 @@ impl BulkData {
             restricted.iter().map(|f| f.name.as_str()).collect();
         let prepared = match &request.source {
             LoadSource::Tabular { columns, rows } => {
-                let parsed = structured::from_tabular(
-                    columns,
-                    rows,
-                    max_rows as usize,
-                    &registered.input_schema,
-                )
-                .map_err(|why| crate::refused("rows", &why))?;
+                let parsed = structured::from_tabular(columns, rows, max_rows as usize)
+                    .map_err(|why| crate::refused("rows", &why))?;
                 if parsed.bytes.len() as u64 > max_bytes {
                     return Err(crate::refused(
                         "rows",
@@ -415,16 +428,25 @@ impl BulkData {
             Ok((run.id, vec![Change { kind: "base/bulk_data.run".into(), id: run.id, old: Value::Null, new: crate::evidence(&run) }]))
         })).await?;
         tx.commit().await?;
-        self.purge(db, scope, company).await;
+        self.purge(db, scope, company, crate::files::SOURCE).await;
         let days = self
             .settings
             .get_global(&**db.get().await?, FILE_DAYS)
             .await?
             .as_i64()
             .ok_or(Error::Internal)?;
-        let stored = self
-            .artifacts
-            .for_owner(scope, company, &FILES)
+        let proof = authority.map(|(authority, direct_write)| UploadProof {
+            scope,
+            authority,
+            direct_write,
+        });
+        let files = self.artifacts.for_owner(scope, company, &FILES);
+        let files = if let Some(proof) = &proof {
+            files.with_creation_proof(proof)
+        } else {
+            files
+        };
+        let stored = files
             .put_expiring(
                 db,
                 bilibi_artifacts::Reference {
@@ -510,7 +532,7 @@ impl BulkData {
         let run = self
             .publish_source(tx, scope, registered, staged, Some(pass))
             .await?;
-        let mut answer = run.json(&registered.label);
+        let mut answer = self.run_reply(tx.sql(), scope, run).await?;
         answer["undo_available"] = json!(registered.undo.is_some());
         Ok(answer)
     }
@@ -606,6 +628,15 @@ impl BulkData {
             duplicates,
             source_key,
         } = options;
+        if format == Format::Csv
+            && !start_immediately
+            && (duplicates.is_some() || source_key.is_some())
+        {
+            return Ok(Err(
+                "Set duplicates and source_key when mapping this CSV draft.".into(),
+            ));
+        }
+        let duplicates = duplicates.unwrap_or_default();
         let registered = self.types.get(record_type).ok_or(Error::NotFound)?;
         let import = registered.import()?;
         let object = db.get_mut().await?;
@@ -755,7 +786,7 @@ impl BulkData {
             )
             .await?;
         let live_scope = Self::upload_authority(tx.sql(), scope, authority).await?;
-        let run = self
+        let mut run = self
             .publish_source(
                 &mut tx,
                 &live_scope,
@@ -767,6 +798,8 @@ impl BulkData {
                 },
                 pass,
             )
+            .await?;
+        self.redact_run_mappings(tx.sql(), &live_scope, std::slice::from_mut(&mut run))
             .await?;
         tx.commit().await?;
         Ok(Ok(run))

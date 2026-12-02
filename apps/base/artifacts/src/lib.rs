@@ -144,9 +144,13 @@ pub struct Reference {
     pub subject: String,
     pub kind: String,
 }
+pub trait CreationProof: Sync {
+    fn verify<'a>(&'a self, tx: &'a tokio_postgres::Transaction<'_>) -> ProofFuture<'a, ()>;
+}
+
 /// Select a concrete adapter in trusted server code, never from request input.
 /// Check live company state and current subject permissions on every callback.
-/// Desk checks apply unless this owner explicitly authorizes cross-desk reads. Purge has no reference and requires company maintenance authority.
+/// Desk checks apply unless this owner explicitly authorizes cross-desk reads. Purge requires company maintenance authority. A kind-scoped purge passes a reference with an empty subject.
 /// Base binds both this stable owner ID and the concrete Rust adapter type.
 pub trait Owner: Send + Sync + 'static {
     fn owner_id(&self) -> &'static str;
@@ -200,6 +204,14 @@ pub trait Owner: Send + Sync + 'static {
             }
             Ok(())
         })
+    }
+    fn expire<'a>(
+        &'a self,
+        _tx: &'a mut MutationTransaction<'_>,
+        _company: OrganisationId,
+        _metadata: &'a Metadata,
+    ) -> ProofFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
     }
     /// Whether `subject`, one of this owner's subjects that is not a person ID
     /// (such as a request about a person), names a document of the erasure
@@ -357,6 +369,7 @@ impl Artifacts {
             scope,
             company,
             owner,
+            creation_proof: None,
             grant: None,
         }
     }
@@ -379,6 +392,7 @@ impl Artifacts {
             scope,
             company,
             owner,
+            creation_proof: None,
             grant: Some(Granted::Disclose(grant, subject)),
         }
     }
@@ -400,6 +414,7 @@ impl Artifacts {
             scope: portal.scope(),
             company,
             owner,
+            creation_proof: None,
             grant: Some(Granted::Portal),
         }
     }
@@ -421,6 +436,7 @@ impl Artifacts {
             scope,
             company,
             owner,
+            creation_proof: None,
             grant: Some(Granted::Erase(grant, subject)),
         }
     }
@@ -542,6 +558,13 @@ pub struct Owned<'a, O: Owner> {
     company: OrganisationId,
     owner: &'a O,
     grant: Option<Granted<'a>>,
+    creation_proof: Option<&'a dyn CreationProof>,
+}
+impl<'a, O: Owner> Owned<'a, O> {
+    pub fn with_creation_proof(mut self, proof: &'a dyn CreationProof) -> Self {
+        self.creation_proof = Some(proof);
+        self
+    }
 }
 const PDF: &str = "application/pdf";
 impl<O: PdfOwner> Owned<'_, O> {

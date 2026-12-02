@@ -119,6 +119,7 @@ pub struct ProductQuery<'a> {
 }
 pub struct Products {
     pub(crate) currencies: Arc<Currencies>,
+    pub(crate) records: Arc<bilibi_records::Records>,
 }
 const COLUMNS: &str = "id,code,name,kind,base_unit,category,status,version";
 impl Products {
@@ -474,6 +475,9 @@ impl Products {
         if product.version != version {
             return Err(Error::Conflict);
         }
+        self.records
+            .check_deletion(client, scope, "product", &id.to_string())
+            .await?;
         Ok(product)
     }
     /// Remove one untouched Product whose import undo claim is held in the same
@@ -490,6 +494,9 @@ impl Products {
         if old.version != version {
             return Err(Error::Conflict);
         }
+        self.records
+            .guard_deletion(tx.sql(), scope, "product", &id.to_string())
+            .await?;
         let tenant = scope.tenant();
         tx.mutate(move |sql| {
             Box::pin(async move {

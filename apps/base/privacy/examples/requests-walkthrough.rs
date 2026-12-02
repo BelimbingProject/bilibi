@@ -655,7 +655,7 @@ async fn main() -> Result<()> {
         .map_err(|why| format!("attached address upload refused: {why}"))?;
     let keyed: i64 = client
         .query_one(
-            "SELECT count(*) FROM base_bulk_data_rows WHERE tenant_id=1 AND run_id=$1 AND source_key='ada@example.test'",
+            "SELECT count(*) FROM base_bulk_data_rows WHERE tenant_id=1 AND run_id=$1 AND source_key='ada@example.test' AND row_data IS NOT NULL",
             &[&ada_import],
         )
         .await?
@@ -1418,7 +1418,7 @@ async fn main() -> Result<()> {
         let row = client
             .query_one(
                 "SELECT r.state, r.erased_for::text, r.cleaned_at IS NOT NULL, r.source_artifact IS NULL, \
-                 (SELECT count(*) FROM base_bulk_data_rows w WHERE w.tenant_id=r.tenant_id AND w.run_id=r.id AND (w.source_key IS NOT NULL OR w.message IS NOT NULL OR w.record_version IS NOT NULL OR w.undo_message IS NOT NULL)), \
+                 (SELECT count(*) FROM base_bulk_data_rows w WHERE w.tenant_id=r.tenant_id AND w.run_id=r.id AND (w.source_key IS NOT NULL OR w.message IS NOT NULL OR w.record_version IS NOT NULL OR w.undo_message IS NOT NULL OR w.row_data IS NOT NULL)), \
                  (SELECT count(*) FROM base_artifacts a WHERE a.tenant_id=r.tenant_id AND a.owner_id='base.bulk_data' AND a.subject=r.id::text AND a.deleted_at IS NULL), \
                  r.file_name, r.header='[]'::jsonb, r.mapping IS NULL \
                  FROM base_bulk_data_runs r WHERE r.tenant_id=1 AND r.id=$1",

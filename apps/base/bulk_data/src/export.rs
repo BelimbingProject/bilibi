@@ -770,7 +770,7 @@ impl BulkData {
         let scope = execution.scope().ok_or(Error::Forbidden)?.clone();
         let initial = load(&**db.get().await?, &scope, id, false).await?;
         let company = OrganisationId::new(initial.company).map_err(|_| Error::Internal)?;
-        self.purge(db, &scope, company).await;
+        self.purge(db, &scope, company, EXPORTED).await;
         // The job's connection owns the session guard across reading and
         // publishing and is closed on every exit, including cancellation: a
         // session lock never goes back to the pool.

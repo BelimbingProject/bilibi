@@ -1484,15 +1484,13 @@ async fn bulk_upload(State(app): State<App>, request: Request) -> Response {
             }
         }
         let duplicates = match query.get("duplicates").map(String::as_str) {
-            None | Some("skip") => bilibi_base::bulk_data::Policy::Skip,
-            Some("update") => bilibi_base::bulk_data::Policy::Update,
-            Some("create") => bilibi_base::bulk_data::Policy::Create,
+            None => None,
+            Some("skip") => Some(bilibi_base::bulk_data::Policy::Skip),
+            Some("update") => Some(bilibi_base::bulk_data::Policy::Update),
+            Some("create") => Some(bilibi_base::bulk_data::Policy::Create),
             Some(_) => return Err(invalid_request()),
         };
-        let source_key = query
-            .get("source_key")
-            .filter(|v| !v.is_empty())
-            .cloned();
+        let source_key = query.get("source_key").cloned();
         let default_name = match format {
             bilibi_base::bulk_data::Format::Csv => "import.csv",
             bilibi_base::bulk_data::Format::Jsonl => "import.jsonl",

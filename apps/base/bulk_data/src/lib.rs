@@ -280,6 +280,7 @@ pub struct BulkData {
     artifacts: Arc<Artifacts>,
     queue: Arc<Queue>,
     jobs: Arc<JobContracts>,
+    authentication: Arc<bilibi_tenancy::Authentication>,
     notifications: Arc<NotificationBoundary>,
     types: BTreeMap<&'static str, Registered>,
     changes: broadcast::Sender<bilibi_ui::page::Change>,
@@ -504,7 +505,7 @@ impl BulkData {
                     file_name,
                     start_immediately: false,
                     dry_run: false,
-                    duplicates: Policy::Skip,
+                    duplicates: None,
                     source_key: None,
                 },
                 bytes,
@@ -1000,6 +1001,7 @@ impl BulkData {
                 )
             }
             Action::Pause { run, version } => {
+                bilibi_authz::authorize_key(client, scope, VIEW).await?;
                 let run = store::load(client, scope, *run, false).await?;
                 Self::pausable(&run, *version)?;
                 Ok(json!({
@@ -1033,6 +1035,7 @@ impl BulkData {
                 }))
             }
             Action::Cancel { run, version } => {
+                bilibi_authz::authorize_key(client, scope, VIEW).await?;
                 let run = store::load(client, scope, *run, false).await?;
                 Self::cancellable(&run, *version)?;
                 Ok(
@@ -1040,6 +1043,7 @@ impl BulkData {
                 )
             }
             Action::Undo { run, version } => {
+                bilibi_authz::authorize_key(client, scope, VIEW).await?;
                 let run = self.ready_undo(client, scope, *run, *version).await?;
                 Ok(json!({
                     "summary": format!("{} the undo of {}; only records it created and nobody changed are removed", if run.state == RunState::Undoing { "Resume" } else { "Start" }, run.file_name),
@@ -1187,10 +1191,10 @@ impl BulkData {
                 self.run_reply(tx.sql(), scope, run).await?
             }
             Action::Pause { run, version } => {
+                bilibi_authz::authorize_key(tx.sql(), scope, VIEW).await?;
                 let old = store::load(tx.sql(), scope, *run, true).await?;
                 Self::pausable(&old, *version)?;
                 let id = old.id;
-                let label = self.label(&old.record_type).to_owned();
                 let run = tx
                     .mutate(move |sql| {
                         Box::pin(async move {
@@ -1216,7 +1220,7 @@ impl BulkData {
                         })
                     })
                     .await?;
-                run.json(&label)
+                self.run_reply(tx.sql(), scope, run).await?
             }
             Action::Resume { run, version } => {
                 let old = store::load(tx.sql(), scope, *run, true).await?;
@@ -1235,7 +1239,6 @@ impl BulkData {
                     Pass::Run => "running",
                 };
                 let id = old.id;
-                let label = self.label(&old.record_type).to_owned();
                 let run = tx
                     .mutate(move |sql| {
                         Box::pin(async move {
@@ -1261,9 +1264,10 @@ impl BulkData {
                         })
                     })
                     .await?;
-                run.json(&label)
+                self.run_reply(tx.sql(), scope, run).await?
             }
             Action::Cancel { run, version } => {
+                bilibi_authz::authorize_key(tx.sql(), scope, VIEW).await?;
                 let old = store::load(tx.sql(), scope, *run, true).await?;
                 Self::cancellable(&old, *version)?;
                 // A cancelled check returns to mapping; a cancelled import ends.
@@ -1281,6 +1285,7 @@ impl BulkData {
                 self.run_reply(tx.sql(), scope, run).await?
             }
             Action::Undo { run, version } => {
+                bilibi_authz::authorize_key(tx.sql(), scope, VIEW).await?;
                 let old = self.ready_undo(tx.sql(), scope, *run, *version).await?;
                 let resuming = old.state == RunState::Undoing;
                 let job = self
@@ -1452,7 +1457,12 @@ impl BulkData {
             .pass
             .ok_or_else(|| refused("run_id", "has no pass to continue"))?;
         let registered = self.registered(&run.record_type)?;
-        bilibi_authz::authorize_key(client, scope, registered.import()?.capability).await?;
+        let company = work_company(scope, "import")?;
+        let live = self
+            .authentication
+            .reprove_work_company(client, scope, company)
+            .await?;
+        registered.authorize_import(client, &live).await?;
         Ok(pass)
     }
     fn cancellable(run: &Run, version: i64) -> std::result::Result<(), WriteError> {
@@ -1611,6 +1621,7 @@ inventory::submit! { bilibi_module_registry::Module {
                 artifacts: services.get("base/artifacts.store")?,
                 queue: services.get("base/queue.store")?,
                 jobs,
+                authentication: services.get("base/tenancy.authentication")?,
                 notifications: services.get("base/notifications.sink")?,
                 types,
                 changes: broadcast::channel(64).0,

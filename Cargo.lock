@@ -903,6 +903,7 @@ dependencies = [
  "bilibi-address",
  "bilibi-agent-api",
  "bilibi-authz",
+ "bilibi-bulk-data",
  "bilibi-base",
  "bilibi-company",
  "bilibi-core",

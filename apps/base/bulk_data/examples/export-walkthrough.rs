@@ -813,6 +813,13 @@ async fn main() -> Result<(), Failure> {
         &[&made],
     )
     .await?;
+    let removed = sql.execute(
+        "DELETE FROM role_capabilities WHERE tenant_id=1 AND role_id=1 AND capability='admin.import.view'",
+        &[],
+    ).await?;
+    if removed != 1 {
+        return Err("the export fixture must start with the Imports grant".into());
+    }
     manager
         .exports(
             db,
@@ -832,6 +839,13 @@ async fn main() -> Result<(), Failure> {
         "expired file purged: {purged}; still on disk: {}",
         path.exists()
     );
+    sql.execute(
+        "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'admin.import.view')",
+        &[],
+    ).await?;
+    if !purged || path.exists() {
+        return Err("the Exports grant alone did not purge the expired CSV".into());
+    }
     check(db, "export of the expired file").await;
     let mut client = bilibi_walkthrough_fixture::checking().await?;
     let listed = bulk

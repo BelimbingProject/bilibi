@@ -1,7 +1,7 @@
 //! `/imports/new`: choose any permitted record type and a CSV or JSONL file.
 //! Receiving the file opens its run and goes on to map or start it.
 use super::{dismiss, render, view, Pages, INDEX};
-use crate::{Format, Policy, UploadOptions};
+use crate::{Format, UploadOptions};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
@@ -183,7 +183,7 @@ impl Upload {
                     file_name: &file.name,
                     start_immediately: false,
                     dry_run: false,
-                    duplicates: Policy::Skip,
+                    duplicates: None,
                     source_key: None,
                 },
                 &file.bytes,

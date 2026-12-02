@@ -10,6 +10,7 @@ askama.workspace = true
 bilibi-address = { path = "../address" }
 bilibi-agent-api.workspace = true
 bilibi-authz.workspace = true
+bilibi-bulk-data.workspace = true
 bilibi-company = { path = "../company" }
 bilibi-database.workspace = true
 bilibi-datetime.workspace = true

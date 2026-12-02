@@ -5,7 +5,7 @@ use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
     Registry,
 };
-use bilibi_bulk_data::{BulkData, Format, Pass, Policy, Run, RunState, UploadOptions, SERVICE};
+use bilibi_bulk_data::{BulkData, Format, Pass, Run, RunState, UploadOptions, SERVICE};
 use bilibi_database::Db;
 use bilibi_queue::{Config, Executor};
 use bilibi_tenancy::{ProofFuture, Scope};
@@ -307,7 +307,7 @@ async fn main() -> Result<(), Failure> {
                 "columns": ["code", "name", "kind", "base_unit", "category"],
                 "rows": [
                     ["TAB-001", "Tabular Bolt", "goods", "pcs", "Hardware"],
-                    ["TAB-002", "Tabular Service", "service", "hr", null],
+                    ["TAB-002", "Tabular Service", "service", "hr"],
                     ["TAB-BAD", "Invalid Kind", "not-a-kind", "pcs", null]
                 ]
             }),
@@ -338,6 +338,50 @@ async fn main() -> Result<(), Failure> {
     );
     if !failed_name.ends_with(".jsonl") || !failed_text.contains("TAB-BAD") {
         return Err(format!("unexpected failed JSONL payload: {failed_text}").into());
+    }
+
+    let source: String = sql
+        .query_one(
+            "SELECT source_artifact FROM base_bulk_data_runs WHERE tenant_id=1 AND id=$1",
+            &[&run_id],
+        )
+        .await?
+        .get::<_, Option<String>>(0)
+        .ok_or("missing source")?;
+
+    let snapshots: i64 = sql.query_one(
+        "SELECT count(*) FROM base_bulk_data_rows WHERE tenant_id=1 AND run_id=$1 AND row_data IS NOT NULL",
+        &[&run_id],
+    ).await?.get(0);
+    if snapshots != 3 {
+        return Err("expected three retained row snapshots before expiry".into());
+    }
+    sql.execute(
+        "UPDATE base_artifacts SET expires_at=created_at+interval '1 microsecond' WHERE tenant_id=1 AND public_id=$1",
+        &[&source],
+    ).await?;
+    let artifacts = app
+        .services
+        .get::<bilibi_artifacts::Artifacts>("base/artifacts.store")?;
+    let swept = artifacts
+        .sweep_expired(db, &bilibi_bulk_data::FILES)
+        .await?;
+    let expired = admin.run(db, run_id).await;
+    let retained: i64 = sql.query_one(
+        "SELECT count(*) FROM base_bulk_data_rows WHERE tenant_id=1 AND run_id=$1 AND row_data IS NOT NULL",
+        &[&run_id],
+    ).await?.get(0);
+    if !swept.purged.iter().any(|id| id == &source)
+        || retained != 0
+        || !matches!(
+            bulk.failed_rows(db, &admin.scope, run_id, Pass::Run).await,
+            Err(bilibi_database::Error::NotFound)
+        )
+        || expired.state != RunState::Completed
+        || expired.run.create != 2
+        || expired.run.error != 1
+    {
+        return Err("source expiry did not clear snapshots while preserving outcomes".into());
     }
 
     println!("\n== 4. Pause -> Continue -> Complete (zero duplicates)");
@@ -459,6 +503,26 @@ async fn main() -> Result<(), Failure> {
          DROP FUNCTION walkthrough_product_checkpoint()",
     )
     .await?;
+    sql.batch_execute(
+        "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES
+         (1,1,'core.document.manage'),(1,1,'core.document.view') ON CONFLICT DO NOTHING",
+    )
+    .await?;
+    bilibi_picklists::provision_deployment(&**sql, 1).await?;
+    let linked_product: i64 = sql
+        .query_one(
+            "SELECT id FROM core_products WHERE tenant_id=1 AND code='UP-1'",
+            &[],
+        )
+        .await?
+        .get(0);
+    let document = admin.write(db, "core.document.create", json!({
+        "name": "Import undo reference", "source": "external", "external_url": "https://example.test/import-undo",
+        "related": [{"kind":"product","id": linked_product.to_string()}]
+    })).await?;
+    let document_id = document["id"]
+        .as_i64()
+        .ok_or("document did not return its id")?;
     // Edit UP-2 so its version bumps to 2 and Undo must leave it alone.
     let edited_prod = sql
         .query_one(
@@ -502,14 +566,35 @@ async fn main() -> Result<(), Failure> {
         up_cancelled.run.create
     );
     if up_undone.state != RunState::Undone
-        || up_undone.undo.removed != 2
+        || up_undone.undo.removed != 1
         || up_undone.undo.edited != 1
-        || remaining_prods != ["UP-2"]
+        || up_undone.undo.error != 1
+        || remaining_prods != ["UP-1", "UP-2"]
     {
         return Err("cancelled product undo did not remove exactly untouched products".into());
     }
 
     println!("\n== 6. JSONL load + Undo on core.company.create (/record/version pointer)");
+    let tabular_check = admin
+        .write(
+            db,
+            "base.bulk_data.import.load",
+            json!({
+                "record_type": "core.company.create", "dry_run": true,
+                "columns": ["name", "status"],
+                "rows": [["Company with explicit null", null], ["Company with omitted status"]]
+            }),
+        )
+        .await?;
+    let checked = admin
+        .settle(db, tabular_check["id"].as_i64().ok_or("missing check id")?)
+        .await;
+    if checked.state != RunState::Previewed
+        || checked.preview.create != 1
+        || checked.preview.error != 1
+    {
+        return Err("tabular preview did not distinguish omitted status from explicit null".into());
+    }
     let co_jsonl = [
         json!({"name": "Alpha Universal Co", "code": "UNIVCO1", "status": "active"}).to_string(),
         json!({"name": "Beta Universal Co", "code": "UNIVCO2", "status": "active"}).to_string(),
@@ -552,6 +637,22 @@ async fn main() -> Result<(), Failure> {
             "company JSONL load did not create three companies and reject the null status".into(),
         );
     }
+    let linked_company: i64 = sql
+        .query_one(
+            "SELECT id FROM companies WHERE tenant_id=1 AND code='UNIVCO1'",
+            &[],
+        )
+        .await?
+        .get(0);
+    admin
+        .write(
+            db,
+            "core.document.link",
+            json!({
+                "id": document_id, "record": {"kind":"company","id": linked_company.to_string()}
+            }),
+        )
+        .await?;
     let edited_co = sql
         .query_one(
             "SELECT id, version FROM companies WHERE tenant_id=1 AND code='UNIVCO2'",
@@ -593,9 +694,10 @@ async fn main() -> Result<(), Failure> {
         co_undone.undo.edited
     );
     if co_undone.state != RunState::Undone
-        || co_undone.undo.removed != 2
+        || co_undone.undo.removed != 1
         || co_undone.undo.edited != 1
-        || remaining_cos != ["UNIVCO2"]
+        || co_undone.undo.error != 1
+        || remaining_cos != ["UNIVCO1", "UNIVCO2"]
     {
         return Err("company undo did not remove exactly untouched companies".into());
     }
@@ -616,7 +718,7 @@ async fn main() -> Result<(), Failure> {
                 file_name: "raw-upload.jsonl",
                 start_immediately: true,
                 dry_run: false,
-                duplicates: Policy::Skip,
+                duplicates: None,
                 source_key: None,
             },
             raw_jsonl.as_bytes(),

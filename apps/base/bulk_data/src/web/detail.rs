@@ -399,7 +399,13 @@ impl Detail {
         }
         self.draft = Some(Mapping {
             fields,
-            source_key: form.get("source_key").copied().and_then(column),
+            source_key: if run.format == Format::Jsonl {
+                self.draft
+                    .as_ref()
+                    .and_then(|mapping| mapping.source_key.clone())
+            } else {
+                form.get("source_key").copied().and_then(column)
+            },
             duplicates: match form.get("duplicates").copied() {
                 Some("update") => Policy::Update,
                 Some("create") => Policy::Create,

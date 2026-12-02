@@ -791,9 +791,10 @@ pub(crate) fn register(
             },
         );
     }
-    super::discovery::register(jobs, records, grid, &vocabulary, &mut types);
+    let results = catalog.entries::<crate::ImportResults>(crate::IMPORT_RESULTS)?;
+    super::discovery::register(jobs, records, grid, &vocabulary, results, &mut types);
     super::custom::register(catalog, jobs, &mut types)?;
-    for entry in catalog.entries::<crate::ImportResults>(crate::IMPORT_RESULTS)? {
+    for entry in results {
         let registered = types
             .get_mut(entry.id)
             .ok_or_else(|| crate::result::invalid(entry))?;

@@ -29,7 +29,7 @@ use bilibi_tenancy::{ProofClient, ReadClient, Scope};
 use jiff::{civil::Date, Timestamp};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     time::SystemTime,
 };
 use tokio_postgres::{types::ToSql, Row, Transaction};
@@ -973,6 +973,18 @@ impl Store<'_> {
             .map_err(|refusal| WriteError::RelatedRefused(refusal.message()))
     }
 
+    async fn lock_reference(
+        &self,
+        tx: &Transaction<'_>,
+        scope: &Scope,
+        record: &Reference,
+    ) -> WriteResult<Reference> {
+        self.records
+            .check_for_write(tx, scope, record)
+            .await?
+            .map_err(|refusal| WriteError::RelatedRefused(refusal.message()))
+    }
+
     pub(crate) async fn active_account(
         &self,
         client: &dyn ReadClient,
@@ -1364,6 +1376,12 @@ impl Store<'_> {
             let record = self.check_record(client, scope, record).await?;
             if !related.contains(&record) {
                 related.push(record);
+            }
+        }
+        if let On::Commit(tx) = on {
+            let ordered: BTreeSet<_> = related.iter().cloned().collect();
+            for record in ordered {
+                self.lock_reference(tx, scope, &record).await?;
             }
         }
         let retention = if file.as_ref().is_some_and(TakenFile::can_retain) {
@@ -1921,7 +1939,10 @@ impl Store<'_> {
         record: &Reference,
     ) -> WriteResult<(Document, Reference, Option<Link>)> {
         let document = self.editable(on, scope, id, None, MANAGE).await?;
-        let record = self.check_record(on.client(), scope, record).await?;
+        let record = match on {
+            On::Preview(client) => self.check_record(client, scope, record).await?,
+            On::Commit(tx) => self.lock_reference(tx, scope, record).await?,
+        };
         if record.kind == RECORD && record.id == document.id.to_string() {
             return Err(WriteError::RelatedRefused("is this document itself"));
         }

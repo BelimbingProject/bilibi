@@ -14,6 +14,7 @@ pub(super) fn register(
     records: &Records,
     grid: &Installed,
     vocabulary: &Vocabulary,
+    results: &[bilibi_module_registry::Entry],
     types: &mut BTreeMap<&'static str, Registered>,
 ) {
     let mut explicit: BTreeMap<_, Vec<_>> = BTreeMap::new();
@@ -46,7 +47,10 @@ pub(super) fn register(
             && contract.key.rsplit('.').next().is_some_and(|verb| {
                 verb == "create" || verb.starts_with("create_") || verb.ends_with("_create")
             });
-        if created.is_none() && !legacy_create && !contract.key.ends_with(".rates.set") {
+        let reports_results = results.iter().any(|entry| {
+            entry.id == contract.key && entry.provenance.module == operation.provenance.module
+        });
+        if created.is_none() && !legacy_create && !reports_results {
             continue;
         }
         let table = kind.and_then(|kind| grid.table(kind.table)).or_else(|| {

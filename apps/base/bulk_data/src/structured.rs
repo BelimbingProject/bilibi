@@ -51,7 +51,6 @@ pub(crate) fn from_tabular(
     columns: &[String],
     rows: &[Vec<Value>],
     max_rows: usize,
-    input_schema: &Value,
 ) -> Result<Parsed, String> {
     if columns.is_empty() {
         return Err("Give at least one column name.".into());
@@ -80,9 +79,9 @@ pub(crate) fn from_tabular(
     let mut objects = Vec::with_capacity(rows.len());
     let mut bytes = Vec::new();
     for (index, cells) in rows.iter().enumerate() {
-        if cells.len() != columns.len() {
+        if cells.len() > columns.len() {
             return Err(format!(
-                "Row {} has {} values, expected {} (matching columns).",
+                "Row {} has {} values, at most {} match columns.",
                 index + 1,
                 cells.len(),
                 columns.len()
@@ -92,7 +91,6 @@ pub(crate) fn from_tabular(
         for (column, value) in columns.iter().zip(cells.iter()) {
             object.insert(column.trim().to_owned(), value.clone());
         }
-        clean_tabular_nulls(&mut object, input_schema);
         serde_json::to_writer(&mut bytes, &object)
             .map_err(|_| "Could not encode row as JSON.".to_owned())?;
         bytes.push(b'\n');
@@ -176,25 +174,4 @@ pub(crate) fn write_failed_jsonl<'a>(
         }
     }
     out
-}
-
-/// Drops explicit `null` entries on top-level properties whose schema is not
-/// `nullable: true`, so tabular rows can pass `null` for omitted optional
-/// columns without tripping strict schema validation.
-fn clean_tabular_nulls(object: &mut Map<String, Value>, input_schema: &Value) {
-    let Some(properties) = input_schema.get("properties").and_then(Value::as_object) else {
-        return;
-    };
-    object.retain(|key, value| {
-        if !value.is_null() {
-            return true;
-        }
-        input_schema["required"].as_array().is_some_and(|required| {
-            required
-                .iter()
-                .any(|name| name.as_str() == Some(key.as_str()))
-        }) || properties
-            .get(key)
-            .is_none_or(|schema| schema["nullable"] == true)
-    });
 }

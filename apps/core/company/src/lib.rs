@@ -919,7 +919,7 @@ inventory::submit! {
                 privacy::bind(services.get(bilibi_bulk_data::SERVICE)?)?;
                 policy::bind(settings.clone())?;
                 time_zone::bind(settings.clone())?;
-                agent_operations::bind_bulk(services.get(bilibi_bulk_data::SERVICE)?)?;
+                agent_operations::bind_import_undo(services.get(bilibi_bulk_data::SERVICE)?, services.get(bilibi_records::SERVICE)?)?;
                 relationship_operations::bind(proofs.clone(), directory.clone())?;
                 Ok(Arc::new(CompanyService {
                     sessions: services.get("base/session.sessions")?, mutations: services.get("base/database.mutations")?,

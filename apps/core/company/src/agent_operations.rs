@@ -32,16 +32,26 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-static BULK: OnceLock<Arc<bilibi_bulk_data::BulkData>> = OnceLock::new();
-pub(crate) fn bind_bulk(
+struct ImportUndoServices {
     bulk: Arc<bilibi_bulk_data::BulkData>,
-) -> bilibi_module_registry::Result<()> {
-    BULK.set(bulk).map_err(|_| {
-        bilibi_module_registry::RegistryError::Service("duplicate company bulk binding".into())
-    })
+    records: Arc<bilibi_records::Records>,
 }
-fn bulk() -> bilibi_agent_api::Result<&'static Arc<bilibi_bulk_data::BulkData>> {
-    BULK.get()
+static IMPORT_UNDO_SERVICES: OnceLock<ImportUndoServices> = OnceLock::new();
+pub(crate) fn bind_import_undo(
+    bulk: Arc<bilibi_bulk_data::BulkData>,
+    records: Arc<bilibi_records::Records>,
+) -> bilibi_module_registry::Result<()> {
+    IMPORT_UNDO_SERVICES
+        .set(ImportUndoServices { bulk, records })
+        .map_err(|_| {
+            bilibi_module_registry::RegistryError::Service(
+                "duplicate company import undo binding".into(),
+            )
+        })
+}
+fn import_undo_services() -> bilibi_agent_api::Result<&'static ImportUndoServices> {
+    IMPORT_UNDO_SERVICES
+        .get()
         .ok_or_else(|| bilibi_database::Error::Internal.into())
 }
 
@@ -994,7 +1004,7 @@ impl WriteHandler for ImportUndo {
             let run = positive_id(input, "run_id")?;
             let company_id = positive_id(input, "company_id")?;
             let version = positive_id(input, "version")?;
-            let bulk = bulk()?;
+            let ImportUndoServices { bulk, records } = import_undo_services()?;
             let old = if let Some(tx) = client.transaction() {
                 bulk.preview_undo(
                     tx,
@@ -1005,7 +1015,7 @@ impl WriteHandler for ImportUndo {
                     version,
                 )
                 .await?;
-                organisation::preview_import_undo(tx, scope, company_id, version).await?
+                organisation::preview_import_undo(records, tx, scope, company_id, version).await?
             } else {
                 let pooled = client.sql_client().await?;
                 bulk.preview_undo(
@@ -1017,7 +1027,8 @@ impl WriteHandler for ImportUndo {
                     version,
                 )
                 .await?;
-                organisation::preview_import_undo(pooled, scope, company_id, version).await?
+                organisation::preview_import_undo(records, pooled, scope, company_id, version)
+                    .await?
             };
             Ok(json!({
                 "summary": format!("Remove the unchanged company {} created by this import", old.name),
@@ -1037,17 +1048,17 @@ impl WriteHandler for ImportUndo {
             let run = positive_id(input, "run_id")?;
             let company_id = positive_id(input, "company_id")?;
             let version = positive_id(input, "version")?;
-            bulk()?
-                .claim_undo(
-                    tx,
-                    scope,
-                    "core.company.create",
-                    run,
-                    &company_id.to_string(),
-                    version,
-                )
-                .await?;
-            organisation::undo_import(tx, scope, company_id, version).await?;
+            let ImportUndoServices { bulk, records } = import_undo_services()?;
+            bulk.claim_undo(
+                tx,
+                scope,
+                "core.company.create",
+                run,
+                &company_id.to_string(),
+                version,
+            )
+            .await?;
+            organisation::undo_import(records, tx, scope, company_id, version).await?;
             Ok(Output::Data(
                 json!({"company_id": company_id, "removed": true}).into(),
             ))

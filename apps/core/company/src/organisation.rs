@@ -944,6 +944,7 @@ pub async fn list_tenant_company_ids(
 }
 
 pub(crate) async fn preview_import_undo(
+    records: &bilibi_records::Records,
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     id: i64,
@@ -969,12 +970,16 @@ pub(crate) async fn preview_import_undo(
             "The tenant's primary company cannot be removed by undoing an import.",
         ));
     }
+    records
+        .check_deletion(client, scope, "company", &id.to_string())
+        .await?;
     Ok(company)
 }
 
 /// Remove one untouched Company whose import undo claim is held in the same
 /// transaction. Any company that now has dependents is left in place.
 pub(crate) async fn undo_import(
+    records: &bilibi_records::Records,
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     id: i64,
@@ -1001,6 +1006,9 @@ pub(crate) async fn undo_import(
             "The tenant's primary company cannot be removed by undoing an import.",
         ));
     }
+    records
+        .guard_deletion(tx.sql(), scope, "company", &id.to_string())
+        .await?;
     let tenant = scope.tenant();
     tx.mutate(move |sql| {
         Box::pin(async move {

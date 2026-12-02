@@ -306,7 +306,7 @@ impl Work<'_> {
         if !problems.is_empty() {
             return Ok((Planned::Refused(problems.join("; ")), snapshot));
         }
-        Ok((self.plan_input(client, input).await?, snapshot))
+        Ok((self.plan_input(client, input, false).await?, snapshot))
     }
 
     /// Plans one structured JSON row directly against the create contract's
@@ -354,7 +354,7 @@ impl Work<'_> {
         if !problems.is_empty() {
             return Ok((Planned::Refused(problems.join("; ")), snapshot));
         }
-        Ok((self.plan_input(client, input).await?, snapshot))
+        Ok((self.plan_input(client, input, true).await?, snapshot))
     }
 
     /// Finalizes a prepared create input (custom fields + optional duplicate policy).
@@ -362,24 +362,37 @@ impl Work<'_> {
         &mut self,
         client: &mut tokio_postgres::Client,
         mut input: Map<String, Value>,
+        structured: bool,
     ) -> Result<Planned> {
         let import = self.registered.import()?;
         let custom = self
             .registered
             .custom
             .map(|_| crate::custom::take(&mut input));
-        let create = |mut input: Map<String, Value>| {
+        let create_input = |mut input: Map<String, Value>| {
             if let (Some(binding), Some(custom)) = (self.registered.custom, &custom) {
                 if !custom.is_empty() {
                     input.insert(binding.create_field.into(), json!(custom));
                 }
             }
-            Planned::Write {
-                contract: import.create,
-                input: Value::Object(input),
-                outcome: Outcome::Create,
-            }
+            Value::Object(input)
         };
+        let create = |input| Planned::Write {
+            contract: import.create,
+            input: create_input(input),
+            outcome: Outcome::Create,
+        };
+        if structured && import.duplicates.is_some() && self.mapping.duplicates != Policy::Create {
+            if let Err(errors) = bilibi_agent_api::schema::validate(
+                &self.registered.input_schema,
+                &create_input(input.clone()),
+            ) {
+                let error = ContractError::InvalidInput(errors);
+                return Ok(Planned::Refused(
+                    refusal(&error, &self.offered).ok_or(Error::Internal)?,
+                ));
+            }
+        }
         let Some(duplicates) = import.duplicates else {
             return Ok(create(input));
         };
@@ -659,7 +672,8 @@ async fn record(
             })).collect();
             let inserted = sql.query(
                 "INSERT INTO base_bulk_data_rows(tenant_id,run_id,pass,row_number,outcome,record_id,record_version,source_key,message,links,row_data,preview_reservations) \
-                 SELECT $1,$2,$3,row_number,outcome,record_id,record_version,source_key,message,links,row_data,preview_reservations \
+                 SELECT $1,$2,$3,row_number,outcome,record_id,record_version,source_key,message,links, \
+                 CASE WHEN EXISTS (SELECT 1 FROM base_bulk_data_runs WHERE tenant_id=$1 AND id=$2 AND source_artifact IS NOT NULL) THEN row_data END,preview_reservations \
                  FROM jsonb_to_recordset($4::jsonb) AS input(row_number integer,outcome text,record_id text,record_version bigint,source_key text,message text,links jsonb,row_data jsonb,preview_reservations jsonb) \
                  RETURNING id,row_number,outcome,record_id",
                 &[&tenant, &run, &pass.as_str(), &json!(values)],

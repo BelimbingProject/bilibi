@@ -521,6 +521,12 @@ fn load_request(input: &Value) -> bilibi_agent_api::Result<LoadRequest> {
     } else {
         let text = input["csv"].as_str().ok_or(Error::Invalid)?.to_owned();
         let map = if input.get("mapping").is_some() {
+            if input.get("duplicates").is_some() || input.get("source_key").is_some() {
+                return Err(bilibi_agent_api::invalid(
+                    "mapping",
+                    "put duplicates and source_key inside the CSV mapping",
+                ));
+            }
             Some(mapping(input)?)
         } else {
             None
