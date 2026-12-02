@@ -1019,7 +1019,7 @@ impl Editor {
             .as_array()
             .map(|rows| {
                 rows.iter()
-                    .filter(|row| row["result"]["will_change"] == true)
+                    .filter(|row| row["result"]["result"]["will_change"] == true)
                     .count()
             })
             .unwrap_or(count))

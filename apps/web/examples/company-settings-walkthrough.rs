@@ -1614,8 +1614,61 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             remaining_after_cancel == 2,
             "cancelling 2FA prompt on delegated bulk restore must roll back all overrides atomically",
         )?;
+
+        // Complete the delegated bulk restore with a valid 2FA code: both overrides clear atomically and the notice reports 2 overrides cleared.
+        live.update(LiveRequest {
+            db,
+            scope: &delegated,
+            credential: &delegated_login.token,
+            input: LiveInput::Event(&json!({"type": "request_restore"})),
+        })
+        .await?;
+        let prompted_again = live
+            .update(LiveRequest {
+                db,
+                scope: &delegated,
+                credential: &delegated_login.token,
+                input: LiveInput::Event(&json!({"type": "restore_defaults"})),
+            })
+            .await?;
+        ensure(
+            prompted_again.html.contains("settings-action-code-proof"),
+            "second delegated bulk restore attempt must prompt for 2FA code",
+        )?;
+        let completed = live
+            .update(LiveRequest {
+                db,
+                scope: &delegated,
+                credential: &delegated_login.token,
+                input: LiveInput::Event(&json!({
+                    "type": "restore_defaults",
+                    "code": totp(&enrollment.key, 0)
+                })),
+            })
+            .await?;
+        ensure(
+            completed.notice == "2 overrides cleared. Values now come from what they inherit.",
+            &format!(
+                "completed delegated bulk restore must report 2 overrides cleared, got notice={:?}",
+                completed.notice
+            ),
+        )?;
+        let remaining_after_restore: i64 = {
+            let client = db.get().await?;
+            client
+                .query_one(
+                    "SELECT count(*) FROM base_settings WHERE tenant_id=2 AND scope_type='company' AND scope_id=100 AND key IN ($1,$2)",
+                    &[&ALPHA_ENDPOINT, &ALPHA_SECRET],
+                )
+                .await?
+                .get(0)
+        };
+        ensure(
+            remaining_after_restore == 0,
+            "completed delegated bulk restore must clear both plain and encrypted overrides",
+        )?;
     }
-    println!("ok  delegated bulk restore is atomic on 2FA prompt/cancel and protected_override guards COMPANY_SECRET_CHANGE");
+    println!("ok  delegated bulk restore is atomic on 2FA prompt/cancel/commit and protected_override guards COMPANY_SECRET_CHANGE");
 
     // Case 6e (issue #1083 finding 5): check_review_draft unions key.enum across multi-company entries and omitted company_id.
     {
