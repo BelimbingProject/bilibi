@@ -207,16 +207,17 @@ Rules for manual mounting, private repositories and unmounting: [`apps/domains/A
 
 ## Checks
 
-Use `./bilibi cargo` to run a build or check from the Platform. Development builds keep file and line numbers in backtraces. Set `CARGO_PROFILE_DEV_DEBUG=2` when you need full debug symbols.
+The Platform's default Cargo development profile keeps file and line numbers in backtraces. When you need full debug symbols, run `CARGO_PROFILE_DEV_DEBUG=2 ./bilibi cargo build -p bilibi-web`.
 
-There are no unit tests. Every change must pass these and then be tried in the running app:
+Bilibi has no unit tests. Run the Platform checks from the clone's root.
 
 ```sh
 python3 scripts/discover-modules.py --check
 cargo fmt --all -- --check
 ./bilibi cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo build --workspace --release --locked
 ```
+
+Use the running app to check changes to pages, templates, and live behavior. Follow the [runtime evidence checklist](docs/runtime-parity.md) and see [when CI runs the locked release build](docs/versions.md#tested-sets).
 
 ### File length
 
