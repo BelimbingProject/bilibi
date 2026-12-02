@@ -289,7 +289,7 @@ impl Plans {
         for ((slot, owner), op) in prepared.iter_mut().zip(stagers).zip(operations) {
             if let Some(owner) = owner {
                 db.release();
-                *slot = owner.prepare(db, &work_scope, &op.input).await?;
+                *slot = owner.prepare(db, &work_scope, &op.input, authority).await?;
             }
         }
         Ok(prepared)
@@ -337,6 +337,6 @@ impl Plans {
             tx.rollback().await.map_err(bilibi_database::Error::from)?;
         }
         db.release();
-        owner.prepare(db, scope, &op.input).await
+        owner.prepare(db, scope, &op.input, authority).await
     }
 }

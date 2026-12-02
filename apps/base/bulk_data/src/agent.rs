@@ -574,11 +574,12 @@ impl WriteHandler for LoadWrite {
         db: &'a mut Db,
         scope: &'a Scope,
         input: &'a Value,
+        authority: &'a dyn bilibi_agent_api::plans::PlanAuthority,
     ) -> PrepareFuture<'a> {
         Box::pin(async move {
             let request = load_request(input)?;
             let staged = bulk()?
-                .prepare_load(db, scope, &request)
+                .prepare_load(db, scope, &request, authority)
                 .await
                 .map_err(error)?;
             Ok(Some(staged))

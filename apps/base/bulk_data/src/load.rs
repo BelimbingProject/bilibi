@@ -79,11 +79,15 @@ struct UploadProof<'a> {
     registered: &'a Registered,
     authority: Option<(&'a dyn PlanAuthority, bool)>,
     starts: bool,
+    prepared: bool,
     byte_count: u64,
 }
 impl UploadProof<'_> {
     async fn scope(&self, tx: &tokio_postgres::Transaction<'_>) -> Result<Scope> {
-        let scope = BulkData::upload_authority(tx, self.scope, self.authority).await?;
+        let scope = self
+            .bulk
+            .upload_authority(tx, self.scope, self.authority, self.prepared)
+            .await?;
         BulkData::authorize_upload(tx, &scope, self.registered, self.starts).await?;
         Ok(scope)
     }
@@ -363,19 +367,37 @@ impl BulkData {
     }
 
     async fn upload_authority(
+        &self,
         tx: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
         authority: Option<(&dyn PlanAuthority, bool)>,
+        prepared: bool,
     ) -> Result<Scope> {
         let Some((authority, direct_write)) = authority else {
             return Ok(scope.clone());
         };
-        let verified = authority.verify(tx).await?.scope;
+        let mut verified = authority.verify(tx).await?.scope;
+        if prepared
+            && verified.agent().is_some()
+            && verified.current_company() != scope.current_company()
+        {
+            let company = scope.current_company().ok_or(Error::Unauthorized)?;
+            verified = self
+                .authentication
+                .reprove_work_company(tx, &verified, company)
+                .await?;
+        }
         let connection = |scope: &Scope| scope.agent().map(|agent| agent.connection());
         if verified.tenant() != scope.tenant()
             || verified.user() != scope.user()
             || verified.current_company() != scope.current_company()
             || connection(&verified) != connection(scope)
+            || verified.actor().person() != scope.actor().person()
+            || verified.actor().organisation() != scope.actor().organisation()
+            || verified.actor().affiliation() != scope.actor().affiliation()
+            || (prepared
+                && verified.agent().map(|agent| agent.permission())
+                    != scope.agent().map(|agent| agent.permission()))
         {
             return Err(Error::Unauthorized);
         }
@@ -409,6 +431,9 @@ impl BulkData {
         source: SourceFile<'_>,
         proof: &UploadProof<'_>,
     ) -> Result<std::result::Result<(i64, String), String>> {
+        if source.header.iter().any(|name| name.contains('\0')) {
+            return Ok(Err("Column names must not contain a NUL character.".into()));
+        }
         let (tenant, user, kind) = (
             proof.scope.tenant(),
             proof.scope.user(),
@@ -490,6 +515,7 @@ impl BulkData {
         db: &mut Db,
         scope: &Scope,
         request: &LoadRequest,
+        authority: &dyn PlanAuthority,
     ) -> std::result::Result<Value, WriteError> {
         let (registered, prepared) = self
             .validate_load(&**db.get().await.map_err(Error::from)?, scope, request)
@@ -499,8 +525,9 @@ impl BulkData {
             bulk: self,
             scope,
             registered,
-            authority: None,
+            authority: Some((authority, false)),
             starts: true,
+            prepared: true,
             byte_count: prepared.bytes.len() as u64,
         };
         let (run_id, artifact) = self
@@ -764,6 +791,7 @@ impl BulkData {
             registered,
             authority,
             starts: start_immediately,
+            prepared: false,
             byte_count: stored_bytes.len() as u64,
         };
         let staged = self
@@ -796,7 +824,9 @@ impl BulkData {
                 audit_scope.mutation_context("base.bulk_data.import.upload"),
             )
             .await?;
-        let live_scope = Self::upload_authority(tx.sql(), scope, authority).await?;
+        let live_scope = self
+            .upload_authority(tx.sql(), scope, authority, false)
+            .await?;
         let mut run = self
             .publish_source(
                 &mut tx,

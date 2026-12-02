@@ -46,6 +46,17 @@ pub(crate) struct Parsed {
     pub bytes: Vec<u8>,
 }
 
+pub(crate) fn postgres_safe(value: &Value) -> bool {
+    match value {
+        Value::String(text) => !text.contains('\0'),
+        Value::Array(items) => items.iter().all(postgres_safe),
+        Value::Object(fields) => fields
+            .iter()
+            .all(|(name, value)| !name.contains('\0') && postgres_safe(value)),
+        _ => true,
+    }
+}
+
 /// Converts Tabular JSON (`columns` + `rows`) into canonical JSONL bytes.
 pub(crate) fn from_tabular(
     columns: &[String],
@@ -97,7 +108,12 @@ pub(crate) fn from_tabular(
         objects.push(object);
     }
     Ok(Parsed {
-        header: columns.iter().map(|c| c.trim().to_owned()).collect(),
+        header: columns
+            .iter()
+            .map(|c| c.trim())
+            .filter(|c| !c.contains('\0'))
+            .map(str::to_owned)
+            .collect(),
         rows: objects,
         bytes,
     })
@@ -137,7 +153,7 @@ fn parse_jsonl_prefix(bytes: &[u8], max_rows: usize, sample: bool) -> Result<Par
             return Err(format!("Line {} must be a JSON object.", index + 1));
         };
         for key in object.keys() {
-            if seen.insert(key.clone()) && header.len() < 200 {
+            if !key.contains('\0') && seen.insert(key.clone()) && header.len() < 200 {
                 header.push(key.clone());
             }
         }

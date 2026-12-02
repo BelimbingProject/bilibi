@@ -5,7 +5,7 @@
 //! locking `base_artifacts` rows.
 use crate::{
     bounded, evidence, storage, stored, Document, Error, Metadata, Operation, Owned, Owner,
-    Recovery, Reference, Result, Retention, COLUMNS,
+    Recovery, Reference, Result, Retention, Stored, COLUMNS,
 };
 use bilibi_database::{Change, Db, MutationTransaction};
 use serde_json::{json, Value};
@@ -340,7 +340,7 @@ impl<O: Owner> Owned<'_, O> {
         let row = self.fetch(tx, &expected.id).await?;
         self.authorize(tx.sql(), Operation::Read, Some(&row.metadata.reference))
             .await?;
-        if !row.ready || row.deleted || row.expired || row.purged {
+        if !row.readable() {
             return Err(Error::NotFound);
         }
         if row.metadata.sha256 != expected.sha256
@@ -352,6 +352,29 @@ impl<O: Owner> Owned<'_, O> {
             return Err(Error::InvalidPdf);
         }
         Ok(())
+    }
+
+    pub async fn readable_ids(
+        &self,
+        client: &(impl GenericClient + Sync),
+        ids: &[String],
+    ) -> Result<Vec<String>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows: Vec<Stored> = client.query(
+            &format!("SELECT {COLUMNS} FROM base_artifacts WHERE tenant_id=$1 AND company_id=$2 AND owner_id=$3 AND owner_adapter=$4 AND public_id=ANY($5)"),
+            &[&self.scope.tenant(), &self.company.get(), &self.owner.owner_id(), &type_name::<O>(), &ids],
+        ).await.map_err(Error::from)?.into_iter().map(stored).filter(Stored::readable).collect();
+        let references: Vec<Reference> = rows
+            .iter()
+            .map(|row| row.metadata.reference.clone())
+            .collect();
+        if !references.is_empty() {
+            self.authorize_all(client, Operation::Read, &references)
+                .await?;
+        }
+        Ok(rows.into_iter().map(|row| row.metadata.id).collect())
     }
 
     /// Authorize, read and verify byte count/digest outside the checkout, then
@@ -440,7 +463,7 @@ impl<O: Owner> Owned<'_, O> {
                 }
                 return Err(error);
             }
-            if !row.ready || row.deleted || row.expired || row.purged {
+            if !row.readable() {
                 tx.rollback().await?;
                 return Err(Error::NotFound);
             }
@@ -467,7 +490,7 @@ impl<O: Owner> Owned<'_, O> {
             Err(Error::Storage(error)) if error.kind() == std::io::ErrorKind::NotFound => {
                 let client = db.get().await.map_err(bilibi_database::Error::from)?;
                 let row = self.find(&**client, id, "").await?;
-                if !row.ready || row.deleted || row.purged || row.expired {
+                if !row.readable() {
                     return Err(Error::NotFound);
                 }
                 return Err(Error::Storage(error));
@@ -509,7 +532,7 @@ impl<O: Owner> Owned<'_, O> {
                 }
                 return Err(error);
             }
-            if !row.ready || row.deleted || row.expired || row.purged {
+            if !row.readable() {
                 tx.rollback().await?;
                 return Err(Error::NotFound);
             }

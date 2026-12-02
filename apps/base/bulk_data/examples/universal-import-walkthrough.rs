@@ -33,6 +33,21 @@ impl PlanAuthority for Browser<'_> {
     }
 }
 
+struct RejectAfterDraft<'a>(&'a Browser<'a>);
+impl PlanAuthority for RejectAfterDraft<'_> {
+    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        Box::pin(async move {
+            if tx.query_opt(
+                "SELECT 1 FROM base_bulk_data_runs WHERE tenant_id=1 AND file_name='revoked.jsonl'",
+                &[],
+            ).await?.is_some() {
+                return Err(bilibi_database::Error::Unauthorized);
+            }
+            self.0.verify(tx).await
+        })
+    }
+}
+
 struct Person<'a> {
     plans: &'a Plans,
     registry: &'a Registry,
@@ -362,10 +377,59 @@ async fn main() -> Result<(), Failure> {
     if snapshots != 3 {
         return Err("expected three retained row snapshots before expiry".into());
     }
+    let expired_draft = bulk
+        .upload_raw(
+            db,
+            &admin.scope,
+            UploadOptions {
+                record_type: "core.product.create",
+                format: Format::Jsonl,
+                file_name: "expired-draft.jsonl",
+                start_immediately: false,
+                dry_run: false,
+                duplicates: None,
+                source_key: None,
+            },
+            br#"{"name":"Expired draft","kind":"goods","base_unit":"pcs"}"#,
+            None,
+        )
+        .await?
+        .map_err(|message| format!("draft upload refused: {message}"))?;
     sql.execute(
         "UPDATE base_artifacts SET expires_at=created_at+interval '1 microsecond' WHERE tenant_id=1 AND public_id=$1",
         &[&source],
     ).await?;
+    let live_rows = admin
+        .read(
+            db,
+            "base.bulk_data.import.rows",
+            json!({"run_id": run_id, "pass": "run"}),
+        )
+        .await?;
+    let live_rows = live_rows.as_array().ok_or("expected import rows")?;
+    if live_rows.len() != 3
+        || live_rows
+            .iter()
+            .any(|row| !row["data"].is_null() || !row["source_key"].is_null())
+    {
+        return Err("expired snapshots or source keys were visible before the sweep".into());
+    }
+    sql.execute(
+        "UPDATE base_artifacts SET expires_at=created_at+interval '1 microsecond'
+         WHERE tenant_id=1 AND owner_id='base.bulk_data' AND kind='import-source' AND subject=$1",
+        &[&expired_draft.id.to_string()],
+    )
+    .await?;
+    for operation in [
+        "base.bulk_data.import.preview",
+        "base.bulk_data.import.start",
+    ] {
+        if admin.write(db, operation, json!({
+            "run_id":expired_draft.id,"version":expired_draft.version,"mapping":{"fields":[]}
+        })).await.is_ok() {
+            return Err("an expired draft accepted a pass before the sweep".into());
+        }
+    }
     let artifacts = app
         .services
         .get::<bilibi_artifacts::Artifacts>("base/artifacts.store")?;
@@ -522,13 +586,10 @@ async fn main() -> Result<(), Failure> {
         )
         .await?
         .get(0);
-    let document = admin.write(db, "core.document.create", json!({
+    admin.write(db, "core.document.create", json!({
         "name": "Import undo reference", "source": "external", "external_url": "https://example.test/import-undo",
         "related": [{"kind":"product","id": linked_product.to_string()}]
     })).await?;
-    let document_id = document["id"]
-        .as_i64()
-        .ok_or("document did not return its id")?;
     // Edit UP-2 so its version bumps to 2 and Undo must leave it alone.
     let edited_prod = sql
         .query_one(
@@ -650,12 +711,16 @@ async fn main() -> Result<(), Failure> {
         )
         .await?
         .get(0);
+    sql.execute(
+        "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'core.activity.manage') ON CONFLICT DO NOTHING",
+        &[],
+    ).await?;
     admin
         .write(
             db,
-            "core.document.link",
+            "core.activity.create_note",
             json!({
-                "id": document_id, "record": {"kind":"company","id": linked_company.to_string()}
+                "title": "Keep the linked company", "related": {"kind":"company","id": linked_company.to_string()}
             }),
         )
         .await?;
@@ -709,6 +774,7 @@ async fn main() -> Result<(), Failure> {
     }
 
     let duplicate_rows = [
+        json!({"name":"Ada Manager","email":"ada@example.test","kind":"human","code":"bad\0code"}).to_string(),
         json!({"name":"Ada Manager","email":"ada@example.test","kind":"human","code":"ada_manager"}).to_string(),
         json!({"name":"Ada Manager","email":"ada@example.test","kind":"human","code":"erased-example"}).to_string(),
     ].join("\n");
@@ -727,9 +793,9 @@ async fn main() -> Result<(), Failure> {
             .settle(db, matched["id"].as_i64().ok_or("missing duplicate run")?)
             .await;
         let counts = if dry_run { run.preview } else { run.run };
-        if counts.skip != 1 || counts.error != 1 || counts.create != 0 {
+        if counts.skip != 1 || counts.error != 2 || counts.create != 0 {
             return Err(
-                "owner validation must reject the reserved code and skip the valid matching row"
+                "the NUL and reserved codes must fail while the valid matching row is skipped"
                     .into(),
             );
         }
@@ -812,6 +878,33 @@ async fn main() -> Result<(), Failure> {
     );
     if raw_done.state != RunState::Completed || raw_done.run.create != 1 {
         return Err("raw JSONL upload did not create expected product".into());
+    }
+
+    let revoked = admin.plans.commit(db, &admin.scope, &RejectAfterDraft(&admin.browser), &[PlannedOperation {
+        key: "base.bulk_data.import.load".into(),
+        input: json!({"record_type":"core.product.create", "file_name":"revoked.jsonl", "jsonl":raw_jsonl}),
+    }]).await;
+    let (drafts, artifacts): (i64, i64) = {
+        let row = sql.query_one(
+            "SELECT count(DISTINCT r.id), count(a.id) FROM base_bulk_data_runs r
+             LEFT JOIN base_artifacts a ON a.tenant_id=r.tenant_id AND a.owner_id='base.bulk_data' AND a.kind='import-source' AND a.subject=r.id::text
+             WHERE r.tenant_id=1 AND r.file_name='revoked.jsonl'",
+            &[],
+        ).await?;
+        (row.get(0), row.get(1))
+    };
+    if !matches!(
+        revoked,
+        Err(bilibi_agent_api::Error::Backend(
+            bilibi_database::Error::Unauthorized
+        ))
+    ) || drafts != 1
+        || artifacts != 0
+    {
+        return Err(
+            "credential revocation between draft and artifact reservation did not stop staging"
+                .into(),
+        );
     }
 
     println!("\n== 8. Each Bulk data history requires its own capability");

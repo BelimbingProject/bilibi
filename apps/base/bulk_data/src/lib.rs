@@ -534,10 +534,63 @@ impl BulkData {
         ))
     }
 
+    async fn keep_live_sources(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        runs: &mut [Run],
+    ) -> Result<()> {
+        let Some(company) = scope.current_company() else {
+            return Ok(());
+        };
+        let ids: Vec<String> = runs.iter().filter_map(|run| run.source.clone()).collect();
+        let live = self
+            .artifacts
+            .for_owner(scope, company, &files::FILES)
+            .readable_ids(client, &ids)
+            .await
+            .map_err(artifact)?;
+        for run in runs {
+            if run
+                .source
+                .as_ref()
+                .is_some_and(|source| !live.contains(source))
+            {
+                run.source = None;
+            }
+        }
+        Ok(())
+    }
+
+    async fn source_available(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        run: &Run,
+    ) -> Result<bool> {
+        let Some(source) = &run.source else {
+            return Ok(false);
+        };
+        let company = OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
+        self.artifacts
+            .for_owner(scope, company, &files::FILES)
+            .readable_ids(client, std::slice::from_ref(source))
+            .await
+            .map(|ids| !ids.is_empty())
+            .map_err(artifact)
+    }
+
     /// The person's own run.
-    pub async fn run(&self, client: &impl GenericClient, scope: &Scope, id: i64) -> Result<Run> {
+    pub async fn run(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        id: i64,
+    ) -> Result<Run> {
         bilibi_authz::authorize_key(client, scope, VIEW).await?;
         let mut run = store::load(client, scope, id, false).await?;
+        self.keep_live_sources(client, scope, std::slice::from_mut(&mut run))
+            .await?;
         self.redact_run_mappings(client, scope, std::slice::from_mut(&mut run))
             .await?;
         Ok(run)
@@ -545,13 +598,14 @@ impl BulkData {
     /// The person's runs, newest first.
     pub async fn runs(
         &self,
-        client: &impl GenericClient,
+        client: &(impl GenericClient + Sync),
         scope: &Scope,
         offset: i64,
         limit: i64,
     ) -> Result<(Vec<Run>, i64)> {
         bilibi_authz::authorize_key(client, scope, VIEW).await?;
         let (mut runs, total) = store::list(client, scope, offset, limit.clamp(1, 100)).await?;
+        self.keep_live_sources(client, scope, &mut runs).await?;
         self.redact_run_mappings(client, scope, &mut runs).await?;
         Ok((runs, total))
     }
@@ -601,7 +655,7 @@ impl BulkData {
     /// One pass's row results of the person's run.
     pub async fn rows(
         &self,
-        client: &impl GenericClient,
+        client: &(impl GenericClient + Sync),
         scope: &Scope,
         run: i64,
         pass: Pass,
@@ -628,7 +682,7 @@ impl BulkData {
     /// One pass's row results, optionally newest-first for live progress streaming.
     pub(crate) async fn rows_query(
         &self,
-        client: &impl GenericClient,
+        client: &(impl GenericClient + Sync),
         scope: &Scope,
         run: i64,
         query: RowQuery<'_>,
@@ -689,6 +743,13 @@ impl BulkData {
                     row.data = None;
                     row.source_key = None;
                 }
+            }
+        }
+        if run.source.is_none() || !self.source_available(client, scope, &run).await? {
+            for row in &mut rows {
+                row.data = None;
+                row.source_key = None;
+                row.message = None;
             }
         }
         Ok((rows, total))
@@ -1064,7 +1125,8 @@ impl BulkData {
             } => {
                 if let Some(id) = run {
                     let source = store::row(client, scope, *id, false).await?;
-                    Self::check_mapping_source(&source, record_type)?;
+                    self.check_mapping_source(client, scope, &source, record_type)
+                        .await?;
                 }
                 let (name, existing) = self
                     .saveable(client, scope, record_type, name, mapping, false)
@@ -1314,7 +1376,8 @@ impl BulkData {
                 self.guard_import_copy(tx.sql(), scope, registered).await?;
                 if let Some(id) = run {
                     let source = store::lock(tx.sql(), scope, *id).await?;
-                    Self::check_mapping_source(&source, record_type)?;
+                    self.check_mapping_source(tx.sql(), scope, &source, record_type)
+                        .await?;
                 }
                 let (name, existing) = self
                     .saveable(tx.sql(), scope, record_type, name, mapping, true)
@@ -1378,7 +1441,7 @@ impl BulkData {
                 "is not waiting to be mapped: it is being checked or imported, or it has ended",
             ));
         }
-        if run.source.is_none() {
+        if !self.source_available(client, scope, run).await? {
             return Err(refused("run_id", "has no stored file; upload it again"));
         }
         let registered = self.registered(&run.record_type)?;
@@ -1450,7 +1513,7 @@ impl BulkData {
         if run.version != version {
             return Err(WriteError::Stale);
         }
-        if run.erased || run.source.is_none() {
+        if run.erased || !self.source_available(client, scope, run).await? {
             return Err(refused("run_id", "has no stored file; upload it again"));
         }
         let can_resume = run.state == RunState::Paused || (run.stopped && run.state.pausable());
@@ -1484,8 +1547,17 @@ impl BulkData {
         }
         Ok(())
     }
-    fn check_mapping_source(run: &Run, record_type: &str) -> std::result::Result<(), WriteError> {
-        if run.record_type != record_type || run.erased || run.source.is_none() || !run.state.open()
+    async fn check_mapping_source(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        run: &Run,
+        record_type: &str,
+    ) -> std::result::Result<(), WriteError> {
+        if run.record_type != record_type
+            || run.erased
+            || !run.state.open()
+            || !self.source_available(client, scope, run).await?
         {
             return Err(WriteError::NotFound);
         }

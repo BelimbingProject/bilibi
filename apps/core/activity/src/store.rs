@@ -21,7 +21,7 @@ use bilibi_tenancy::{ProofClient, ReadClient, Scope};
 use jiff::Timestamp;
 use serde_json::{json, Value};
 use std::time::SystemTime;
-use tokio_postgres::{types::ToSql, Row};
+use tokio_postgres::{types::ToSql, Row, Transaction};
 
 mod listing;
 mod visibility;
@@ -515,6 +515,26 @@ impl Store<'_> {
             .await?
             .map_err(|refusal| refusal.message()))
     }
+    async fn lock_related(
+        &self,
+        tx: &Transaction<'_>,
+        scope: &Scope,
+        field: &'static str,
+        related: Option<&Reference>,
+    ) -> WriteResult<()> {
+        if let Some(related) = related {
+            let current = self
+                .records
+                .check_for_write(tx, scope, related)
+                .await?
+                .map_err(|refusal| invalid(FieldError::new(field, refusal.message())))?;
+            if current != *related {
+                return Err(Error::Conflict.into());
+            }
+        }
+        Ok(())
+    }
+
     async fn active_account(
         &self,
         client: &dyn ReadClient,
@@ -710,6 +730,8 @@ impl Store<'_> {
         draft: &Draft,
     ) -> WriteResult<crate::Activity> {
         let draft = self.prepare_create(tx.sql(), scope, draft).await?;
+        self.lock_related(tx.sql(), scope, "related", draft.related.as_ref())
+            .await?;
         let (tenant, user) = (scope.tenant(), scope.user());
         let company = filing_company(scope).ok_or(Error::Internal)?;
         self.insert(tx, draft, tenant, company, user, None).await
@@ -764,6 +786,8 @@ impl Store<'_> {
                     guests: true,
                 },
             )
+            .await?;
+        self.lock_related(tx.sql(), scope, "related", draft.related.as_ref())
             .await?;
         self.insert(
             tx,
@@ -939,6 +963,10 @@ impl Store<'_> {
         let tenant = scope.tenant();
         let assignee = after.assignee.ok_or(Error::Internal)?;
         let related_changed = after.related != before.related;
+        if related_changed {
+            self.lock_related(tx.sql(), scope, "related", after.related.as_ref())
+                .await?;
+        }
         let related_person = related_changed
             .then(|| after.related.as_ref().filter(|r| r.kind == "person"))
             .flatten()
@@ -1085,6 +1113,7 @@ impl Store<'_> {
         if from == to {
             return Ok(0);
         }
+        self.lock_related(tx.sql(), scope, "to", Some(&to)).await?;
         let tenant = scope.tenant();
         let person = (to.kind == "person")
             .then(|| to.id.parse::<i64>().ok())
@@ -2314,6 +2343,8 @@ impl Store<'_> {
         repeat: &Repeat,
     ) -> WriteResult<Vec<Activity>> {
         let plan = self.prepare_series(tx.sql(), scope, draft, repeat).await?;
+        self.lock_related(tx.sql(), scope, "related", plan.draft.related.as_ref())
+            .await?;
         let (tenant, user) = (scope.tenant(), scope.user());
         let company = filing_company(scope).ok_or(Error::Internal)?;
         let rule = repeat.clone();

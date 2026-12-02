@@ -528,6 +528,7 @@ pub trait WriteHandler: Send + Sync {
         _db: &'a mut bilibi_database::Db,
         _scope: &'a Scope,
         _input: &'a Value,
+        _authority: &'a dyn plans::PlanAuthority,
     ) -> PrepareFuture<'a> {
         Box::pin(async { Ok(None) })
     }

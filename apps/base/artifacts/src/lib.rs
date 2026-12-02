@@ -292,6 +292,9 @@ struct Stored {
     held_at: Option<String>,
 }
 impl Stored {
+    fn readable(&self) -> bool {
+        self.ready && !self.deleted && !self.expired && !self.purged
+    }
     fn on_hold(&self) -> bool {
         self.metadata.legal_hold_at.is_some()
     }

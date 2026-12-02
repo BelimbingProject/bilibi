@@ -113,6 +113,8 @@ struct Recorded {
     reservations: ReservedValues,
 }
 
+const UNSUPPORTED_TEXT: &str = "The row contains text with an unsupported NUL character.";
+
 const MAX_PREVIEW_FIELDS: usize = 8;
 const MAX_PREVIEW_VALUE_CHARS: usize = 120;
 
@@ -285,6 +287,9 @@ impl Work<'_> {
                 (None, Some(value)) => value.clone(),
                 (None, None) => continue,
             };
+            if text.contains('\0') {
+                return Ok((Planned::Refused(UNSUPPORTED_TEXT.into()), None));
+            }
             let value = match (field.reference, entry.parent_run, &entry.column) {
                 (Some(_), Some(parent), Some(_)) => {
                     self.parent(client, &field, parent, &text).await?
@@ -302,6 +307,9 @@ impl Work<'_> {
                 Err(message) => problems.push(format!("{}: {message}", field.label)),
             }
         }
+        if !structured::postgres_safe(&Value::Object(input.clone())) {
+            return Ok((Planned::Refused(UNSUPPORTED_TEXT.into()), None));
+        }
         let snapshot = row_snapshot(&input);
         if !problems.is_empty() {
             return Ok((Planned::Refused(problems.join("; ")), snapshot));
@@ -316,6 +324,12 @@ impl Work<'_> {
         client: &mut tokio_postgres::Client,
         row: &Map<String, Value>,
     ) -> Result<(Planned, Option<Value>)> {
+        if row
+            .iter()
+            .any(|(field, value)| field.contains('\0') || !structured::postgres_safe(value))
+        {
+            return Ok((Planned::Refused(UNSUPPORTED_TEXT.into()), None));
+        }
         let mut input = row.clone();
         if let Some(key_col) = self.mapping.source_key.as_deref() {
             let in_schema = self
@@ -576,6 +590,7 @@ impl Work<'_> {
         let column = self.mapping.source_key.as_deref()?;
         let key: String = self.cell(cells, column).trim().chars().take(255).collect();
         (!key.is_empty()
+            && !key.contains('\0')
             && !self
                 .registered
                 .source_key_restricted(&self.mapping, &key, &self.restricted))
@@ -597,7 +612,7 @@ impl Work<'_> {
             _ => return None,
         };
         let key: String = raw.chars().take(255).collect();
-        (!key.is_empty()).then_some(key)
+        (!key.is_empty() && !key.contains('\0')).then_some(key)
     }
 
     fn maybe_wake(&mut self, tenant: i64, user: i64, force: bool) {
@@ -644,6 +659,7 @@ fn id_value(field: &Field, id: String) -> std::result::Result<Option<Value>, Str
 /// new job, and the old one may still hold rows planned with the mapping it
 /// began with.
 async fn current(
+    bulk: &BulkData,
     tx: &MutationTransaction<'_>,
     scope: &Scope,
     run: i64,
@@ -651,12 +667,16 @@ async fn current(
     job: i64,
 ) -> Result<Option<Run>> {
     let run = store::lock(tx.sql(), scope, run).await?;
-    Ok(
-        (matches!(run.state, RunState::Previewing | RunState::Running)
-            && run.pass == Some(pass)
-            && run.job_id == Some(job))
-        .then_some(run),
-    )
+    if !matches!(run.state, RunState::Previewing | RunState::Running)
+        || run.pass != Some(pass)
+        || run.job_id != Some(job)
+    {
+        return Ok(None);
+    }
+    if !bulk.source_available(tx.sql(), scope, &run).await? {
+        return Err(Error::NotFound);
+    }
+    Ok(Some(run))
 }
 
 async fn record(
@@ -669,7 +689,8 @@ async fn record(
 ) -> Result<()> {
     tx.mutate(move |sql| {
         Box::pin(async move {
-            let values: Vec<Value> = results.iter().map(|result| json!({
+            let values: Vec<Value> = results.iter().map(|result| {
+                let value = json!({
                 "row_number": result.row,
                 "outcome": result.outcome.as_str(),
                 "record_id": result.record,
@@ -679,7 +700,13 @@ async fn record(
                 "links": result.links,
                 "row_data": result.data,
                 "preview_reservations": (!result.reservations.is_empty()).then_some(&result.reservations),
-            })).collect();
+                });
+                if structured::postgres_safe(&value) {
+                    value
+                } else {
+                    json!({"row_number":result.row,"outcome":"error","message":UNSUPPORTED_TEXT,"links":[]})
+                }
+            }).collect();
             let inserted = sql.query(
                 "INSERT INTO base_bulk_data_rows(tenant_id,run_id,pass,row_number,outcome,record_id,record_version,source_key,message,links,row_data,preview_reservations) \
                  SELECT $1,$2,$3,row_number,outcome,record_id,record_version,source_key,message,links, \
@@ -858,7 +885,8 @@ impl BulkData {
         let mut tx = execution
             .begin(client, "base.bulk_data.import.check")
             .await?;
-        let Some(run) = current(&tx, scope, work.run, work.pass, execution.job_id).await? else {
+        let Some(run) = current(self, &tx, scope, work.run, work.pass, execution.job_id).await?
+        else {
             return Ok(false);
         };
         let first = results.first().map_or(0, |result| result.row - 1);
@@ -892,7 +920,7 @@ impl BulkData {
         let mut tx = execution
             .begin(client, "base.bulk_data.import.continue")
             .await?;
-        if current(&tx, scope, id, pass, execution.job_id)
+        if current(self, &tx, scope, id, pass, execution.job_id)
             .await?
             .is_none()
         {
@@ -930,7 +958,7 @@ impl BulkData {
         let mut tx = execution
             .begin(client, "base.bulk_data.import.finish")
             .await?;
-        let Some(old) = current(&tx, scope, id, pass, execution.job_id).await? else {
+        let Some(old) = current(self, &tx, scope, id, pass, execution.job_id).await? else {
             return Ok(());
         };
         let state = match pass {
@@ -1034,6 +1062,23 @@ impl Work<'_> {
         ))
     }
 
+    fn checked_answer(
+        &self,
+        contract: &str,
+        outcome: Outcome,
+        answer: &Value,
+        preview: bool,
+    ) -> std::result::Result<Answer, ContractError> {
+        if !structured::postgres_safe(answer) {
+            return Err(bilibi_agent_api::invalid("row", UNSUPPORTED_TEXT));
+        }
+        let result = self.answer(contract, outcome, answer, preview)?;
+        if !structured::postgres_safe(&json!([result.1, result.3, result.4])) {
+            return Err(bilibi_agent_api::invalid("row", UNSUPPORTED_TEXT));
+        }
+        Ok(result)
+    }
+
     /// A dry-run row: the owner's preview of the write, nothing written.
     async fn check(
         &self,
@@ -1064,10 +1109,21 @@ impl Work<'_> {
                     .jobs
                     .preview_with_reservations(client, self.execution, contract, &input, prior)
                     .await
-                {
+                    .and_then(|(answer, added)| {
+                        if added
+                            .iter()
+                            .any(|(key, value)| key.contains('\0') || value.contains('\0'))
+                        {
+                            return Err(bilibi_agent_api::invalid("row", UNSUPPORTED_TEXT));
+                        }
+                        Ok((
+                            self.checked_answer(contract, outcome, &answer, true)?,
+                            added,
+                        ))
+                    }) {
                     Ok((answer, added)) => {
                         reservations = added;
-                        self.answer(contract, outcome, &answer, true)?
+                        answer
                     }
                     Err(error) => match refusal(&error, &self.offered) {
                         Some(message) => (Outcome::Error, None, None, Some(message), Vec::new()),
@@ -1105,8 +1161,15 @@ impl Work<'_> {
             _ => "base.bulk_data.import.row",
         };
         let mut tx = self.execution.begin(client, action).await?;
-        let Some(run) =
-            current(&tx, &self.scope, self.run, self.pass, self.execution.job_id).await?
+        let Some(run) = current(
+            self.bulk,
+            &tx,
+            &self.scope,
+            self.run,
+            self.pass,
+            self.execution.job_id,
+        )
+        .await?
         else {
             return Ok(false);
         };
@@ -1171,22 +1234,19 @@ impl Work<'_> {
                         .jobs
                         .commit(&mut tx, self.execution, contract, &input)
                         .await
+                        .and_then(|answer| self.checked_answer(contract, outcome, &answer, false))
                     {
-                        Ok(answer) => {
-                            let (outcome, record, version, message, links) =
-                                self.answer(contract, outcome, &answer, false)?;
-                            Recorded {
-                                row,
-                                outcome,
-                                record,
-                                version,
-                                key,
-                                message,
-                                links,
-                                data,
-                                reservations: ReservedValues::new(),
-                            }
-                        }
+                        Ok((outcome, record, version, message, links)) => Recorded {
+                            row,
+                            outcome,
+                            record,
+                            version,
+                            key,
+                            message,
+                            links,
+                            data,
+                            reservations: ReservedValues::new(),
+                        },
                         Err(error) => {
                             let Some(message) = refusal(&error, &self.offered) else {
                                 return Err(error_of(error));
@@ -1199,6 +1259,7 @@ impl Work<'_> {
                                 .begin(client, "base.bulk_data.import.row")
                                 .await?;
                             let Some(run) = current(
+                                self.bulk,
                                 &tx,
                                 &self.scope,
                                 self.run,
