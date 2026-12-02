@@ -448,12 +448,250 @@ async fn main() -> Result<()> {
         .await?;
     assert!(body.html.contains("Installation locale saved."));
 
+    println!("== 7. Diagnostics list, clear, audit, and live status-bar wake");
+    let recorder = app
+        .services
+        .get::<bilibi_perf::Recorder>("base/perf.recorder")?;
+    let mut wake = recorder.subscribe_diagnostics();
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO base_perf_diagnostics (severity, source, kind, message, count, first_seen, last_seen) \
+             VALUES ('error', 'walkthrough/source', 'walkthrough.err', 'Walkthrough error occurred.', 2, now(), now()), \
+                    ('warning', 'walkthrough/source', 'walkthrough.warn', 'Walkthrough warning occurred.', 3, now(), now()) \
+             ON CONFLICT (severity, source, kind) DO UPDATE SET count = excluded.count, last_seen = excluded.last_seen",
+            &[],
+        )
+        .await?;
+    let listed = ai.read(db, bilibi_system_agent::DIAGNOSTICS_LIST).await?;
+    assert_eq!(listed["errors"], 2);
+    assert_eq!(listed["warnings"], 3);
+    assert_eq!(listed["groups"], 2);
+    let clear_ops = json!([{ "key": bilibi_perf::DIAGNOSTICS_CLEAR, "input": {} }]);
+    let clear_preview = ai.plan(db, &clear_ops).await?;
+    assert_eq!(clear_preview["valid"], true);
+    assert_eq!(
+        clear_preview["results"][0]["preview"]["result"]["recorded_groups"],
+        2
+    );
+    assert_eq!(
+        clear_preview["results"][0]["preview"]["result"]["recorded_errors"],
+        2
+    );
+    assert_eq!(
+        clear_preview["results"][0]["preview"]["result"]["recorded_warnings"],
+        3
+    );
+    let (viewer_scope, viewer_token, viewer_access, viewer_claims) =
+        connect_agent(db, &app, "viewer@example.test", "System Viewer walkthrough").await?;
+    let viewer_browser = app.security.guard(db, &viewer_token).await?;
+    let viewer_auth = AgentAuthority {
+        access: &viewer_access,
+        claims: viewer_claims,
+    };
+    let viewer = Connector {
+        scope: &viewer_scope,
+        authority: &viewer_auth,
+        registry: &registry,
+        plans: &plans,
+        step_up: &step_up,
+        reviews: &reviews,
+    };
+    let viewer_list_denied = viewer
+        .raw_call(
+            db,
+            "read",
+            json!({ "key": bilibi_system_agent::DIAGNOSTICS_LIST, "input": {} }),
+        )
+        .await?;
+    assert_eq!(viewer_list_denied["result"]["isError"], true);
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO principal_roles (tenant_id, user_id, role_id) \
+             SELECT 1, 2, id FROM roles WHERE tenant_id = 1 AND code = 'system_viewer' \
+             ON CONFLICT DO NOTHING",
+            &[],
+        )
+        .await?;
+    let viewer_listed = viewer
+        .read(db, bilibi_system_agent::DIAGNOSTICS_LIST)
+        .await?;
+    assert_eq!(viewer_listed["groups"], 2);
+    let viewer_clear_denied = viewer.plan(db, &clear_ops).await?;
+    assert_eq!(viewer_clear_denied["valid"], false);
+    let viewer_diag_pages = app
+        .services
+        .get::<PageService<Scope, Error>>("base/system_agent.diagnostics-pages")?;
+    let mut viewer_diag_state = viewer_diag_pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "index",
+            scope: Some(&viewer_browser),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("viewer diagnostics page did not mount")?;
+    let viewer_page_html = viewer_diag_state
+        .update(LiveRequest {
+            scope: &viewer_browser,
+            credential: &viewer_token,
+            input: LiveInput::Refresh,
+            db,
+        })
+        .await?;
+    assert!(!viewer_page_html.html.contains("request_clear_diagnostics"));
+    let viewer_event_denied = viewer_diag_state
+        .update(LiveRequest {
+            scope: &viewer_browser,
+            credential: &viewer_token,
+            input: LiveInput::Event(&json!({ "type": "request_clear_diagnostics" })),
+            db,
+        })
+        .await?;
+    assert!(viewer_event_denied
+        .html
+        .contains("You do not have permission to clear server diagnostics."));
+    assert!(!viewer_event_denied
+        .html
+        .contains("diagnostics-clear-confirm"));
+    let cleared = ai.commit(db, &clear_ops, None).await?;
+    assert_eq!(
+        cleared["results"][0]["result"]["result"]["cleared_groups"],
+        2
+    );
+    assert_eq!(
+        cleared["results"][0]["result"]["result"]["cleared_errors"],
+        2
+    );
+    assert_eq!(
+        cleared["results"][0]["result"]["result"]["cleared_warnings"],
+        3
+    );
+    let change = wake.try_recv()?;
+    assert_eq!(change.tenant, ai_browser.tenant());
+    assert_eq!(change.user, None);
+    let after_clear = ai.read(db, bilibi_system_agent::DIAGNOSTICS_LIST).await?;
+    assert_eq!(after_clear["groups"], 0);
+
+    // Prove the browser ConfirmDialog -> PageContracts -> status-bar wake path.
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO base_perf_diagnostics (severity, source, kind, message, count, first_seen, last_seen) \
+             VALUES ('warning', 'walkthrough/ui', 'walkthrough.ui.warn', 'Walkthrough UI warning.', 1, now(), now()) \
+             ON CONFLICT (severity, source, kind) DO UPDATE SET count = excluded.count, last_seen = excluded.last_seen",
+            &[],
+        )
+        .await?;
+    let diag_pages = app
+        .services
+        .get::<PageService<Scope, Error>>("base/system_agent.diagnostics-pages")?;
+    let mut status_state = diag_pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "status",
+            scope: Some(&ai_browser),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("diagnostics status embed did not mount")?;
+    let mut status_subs = status_state.subscriptions();
+    assert_eq!(status_subs.len(), 1);
+    let status_before = status_state
+        .update(LiveRequest {
+            scope: &ai_browser,
+            credential: &ai_token,
+            input: LiveInput::Refresh,
+            db,
+        })
+        .await?;
+    assert!(status_before.html.contains("1 warning"));
+    let mut diag_state = diag_pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "index",
+            scope: Some(&ai_browser),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("diagnostics page did not mount")?;
+    let confirm_open = diag_state
+        .update(LiveRequest {
+            scope: &ai_browser,
+            credential: &ai_token,
+            input: LiveInput::Event(&json!({ "type": "request_clear_diagnostics" })),
+            db,
+        })
+        .await?;
+    assert!(confirm_open.html.contains("diagnostics-clear-confirm"));
+    let confirm_cancelled = diag_state
+        .update(LiveRequest {
+            scope: &ai_browser,
+            credential: &ai_token,
+            input: LiveInput::Event(&json!({ "type": "cancel_clear_diagnostics" })),
+            db,
+        })
+        .await?;
+    assert!(!confirm_cancelled.html.contains("diagnostics-clear-confirm"));
+    diag_state
+        .update(LiveRequest {
+            scope: &ai_browser,
+            credential: &ai_token,
+            input: LiveInput::Event(&json!({ "type": "request_clear_diagnostics" })),
+            db,
+        })
+        .await?;
+    let diag_cleared = diag_state
+        .update(LiveRequest {
+            scope: &ai_browser,
+            credential: &ai_token,
+            input: LiveInput::Event(&json!({ "type": "confirm_clear_diagnostics" })),
+            db,
+        })
+        .await?;
+    assert!(diag_cleared.html.contains("Server diagnostics cleared."));
+    assert!(!diag_cleared.html.contains("diagnostics-clear-confirm"));
+    assert!(!diag_cleared.html.contains("request_clear_diagnostics"));
+    let status_wake = status_subs[0].receiver.try_recv()?;
+    assert_eq!(status_wake.tenant, ai_browser.tenant());
+    let status_after = status_state
+        .update(LiveRequest {
+            scope: &ai_browser,
+            credential: &ai_token,
+            input: LiveInput::Refresh,
+            db,
+        })
+        .await?;
+    assert!(!status_after.html.contains("1 warning"));
+    let flash_dismissed = diag_state
+        .update(LiveRequest {
+            scope: &ai_browser,
+            credential: &ai_token,
+            input: LiveInput::Event(&json!({ "type": "clear-flash", "key": "success" })),
+            db,
+        })
+        .await?;
+    assert!(!flash_dismissed.html.contains("Server diagnostics cleared."));
+
     let audit_rows = db
         .get()
         .await?
         .query(
             "SELECT auditable_type,new_values::text FROM base_audit_mutations \
-             WHERE new_values::text LIKE ANY($1) ORDER BY id",
+             WHERE new_values::text LIKE ANY($1) OR auditable_type = 'base/perf.diagnostics' ORDER BY id",
             &[&vec![
                 format!("%{INSTANCE_ROLE_KEY}%"),
                 format!("%{INSTANCE_LABEL_KEY}%"),
@@ -463,6 +701,9 @@ async fn main() -> Result<()> {
             ]],
         )
         .await?;
+    assert!(audit_rows
+        .iter()
+        .any(|row| row.get::<_, String>(0) == "base/perf.diagnostics"));
     assert!(!audit_rows.is_empty());
     println!(
         "system-agent-walkthrough ok ({} audit rows)",

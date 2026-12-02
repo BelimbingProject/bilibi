@@ -9,6 +9,7 @@ license.workspace = true
 bilibi-agent-api.workspace = true
 bilibi-authz.workspace = true
 bilibi-database.workspace = true
+bilibi-datetime.workspace = true
 bilibi-locale.workspace = true
 bilibi-mail.workspace = true
 bilibi-module-registry.workspace = true

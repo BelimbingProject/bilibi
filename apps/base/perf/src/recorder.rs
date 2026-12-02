@@ -113,6 +113,7 @@ pub struct Stats {
 
 pub struct Recorder {
     pub(crate) diagnostics: crate::diagnostics::Ingress,
+    pub(crate) diagnostics_changes: tokio::sync::broadcast::Sender<bilibi_ui::page::Change>,
     sender: mpsc::Sender<Sample>,
     receiver: Mutex<Option<mpsc::Receiver<Sample>>>,
     policy: Policy,
@@ -127,8 +128,10 @@ impl Recorder {
     pub fn new(settings: Arc<Settings>, config: Config) -> Result<Self> {
         let config = config.validate()?;
         let (sender, receiver) = mpsc::channel(config.max_pending);
+        let (diagnostics_changes, _) = tokio::sync::broadcast::channel(64);
         Ok(Self {
             diagnostics: crate::diagnostics::Ingress::new(),
+            diagnostics_changes,
             sender,
             receiver: Mutex::new(Some(receiver)),
             policy: Policy {

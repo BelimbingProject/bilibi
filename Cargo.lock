@@ -2141,6 +2141,7 @@ dependencies = [
  "bilibi-core",
  "bilibi-database",
  "bilibi-database-pool",
+ "bilibi-datetime",
  "bilibi-locale",
  "bilibi-mail",
  "bilibi-module-registry",
