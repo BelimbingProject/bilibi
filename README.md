@@ -215,7 +215,7 @@ There are no unit tests. Every change must pass these and then be tried in the r
 python3 scripts/discover-modules.py --check
 cargo fmt --all -- --check
 ./bilibi cargo clippy --workspace --all-targets --locked -- -D warnings
-./bilibi cargo build --workspace --release --locked
+cargo build --workspace --release --locked
 ```
 
 ### File length

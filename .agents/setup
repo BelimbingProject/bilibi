@@ -34,7 +34,7 @@ fi
 source "$HOME/.cargo/env"
 python3 scripts/install-platform-hook.py --warn
 
-./bilibi cargo fetch --locked
+cargo fetch --locked
 ./bilibi cargo build -p bilibi-web --locked
 # Dependencies for the CI lint gate; check artifacts are separate from build ones.
 # Claude Code cloud only snapshots a setup that finishes in about 5 minutes, and the
