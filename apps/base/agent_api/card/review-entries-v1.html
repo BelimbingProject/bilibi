@@ -124,7 +124,7 @@ legend { font-size:11px; color:var(--ink-muted); }
 <main><div class="row"><div class="grow"><h1 id="title">Review entries</h1><p class="muted" id="subtitle">Edit any value; each change is checked automatically. Approve saves exactly what was checked.</p></div><button id="fullscreen" hidden>Expand grid</button></div>
 <div id="status" class="status" role="status" aria-live="polite">Connecting to Bilibi…</div>
 <div id="editor" class="card"></div>
-<div class="row" id="row-actions"><button id="add">+ Add entry</button><span class="muted" id="paste-hint">Paste spreadsheet cells into a field. Empty pasted cells are omitted. Tab moves between cells; Alt + arrows moves across rows and columns.</span></div>
+<div class="row" id="row-actions"><button id="add">+ Add entry</button><span class="muted" id="paste-hint">Paste spreadsheet cells into a field. Blank cells can clear values in some columns. Other blank cells are skipped. Check the preview before approving. Use Tab to move between cells and Alt + arrows to move across rows and columns.</span></div>
 <section id="reviews" class="card preview" aria-label="Review of changes" hidden></section>
 <div id="stepup" class="card preview" hidden></div>
 <div id="actions" class="row"><button id="approve" class="primary" aria-disabled="true" aria-describedby="approve-reason">Approve</button><span id="approve-reason" aria-live="polite" data-tone="blocked">Connecting to Bilibi…</span><button id="update" hidden>Check again</button><button id="stop" hidden>Stop</button><button id="cancel" class="danger">Cancel</button><span id="progress-label" class="muted" aria-live="polite"></span></div>
