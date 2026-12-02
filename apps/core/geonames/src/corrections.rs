@@ -459,7 +459,7 @@ impl Geonames {
                     .collect();
                 Ok(json!({
                     "id": id,
-                    "target": format!("Postcode {} {} (#{id})", previous.country_iso, previous.postcode),
+                    "target": format!("Postcode {} {} · {} (#{id})", previous.country_iso, previous.postcode, previous.place_name),
                     "changes": changes,
                 }))
             }
@@ -659,7 +659,10 @@ async fn validated(
                 raw_admin1(code, &record.country_iso).unwrap_or_else(|| code.to_ascii_uppercase())
             })
         };
-        if country_changed || identity(code.as_deref()) != identity(record.admin1_code.as_deref()) {
+        if code.is_none()
+            || country_changed
+            || identity(code.as_deref()) != identity(record.admin1_code.as_deref())
+        {
             record.admin1_code = code;
             admin1_touched = true;
         }

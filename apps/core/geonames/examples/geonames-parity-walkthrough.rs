@@ -256,7 +256,7 @@ async fn main() -> Result<()> {
     );
     let html = doors.browser(db, "postcodes", &[
         json!({"type":"new-postcode"}),
-        json!({"type":"save-postcode","postcode[postcode]":"10479","postcode[place_name]":"Default country","postcode[admin1_code]":"AF.28"}),
+        json!({"type":"save-postcode","postcode[postcode]":"10479","postcode[place_name]":"Default country","postcode[admin1_code]":"AF.28","postcode[expected_admin1_name]":"Zabul"}),
     ]).await?;
     assert!(html.contains("Postcode 10479 created."));
     let default_postcode = geo
@@ -574,6 +574,52 @@ async fn main() -> Result<()> {
     assert_eq!(moved.admin1_code, None);
     assert_eq!(moved.admin1_name, None);
 
+    let uncoded_id: i64 = db.get().await?.query_one(
+        "INSERT INTO geonames_postcodes (country_iso,postcode,place_name,admin_name1,admin_name2,admin_code2)
+         VALUES ('MY','10481','Uncoded import','Imported region','Imported district','D') RETURNING id",
+        &[],
+    ).await?.get(0);
+    let edit_uncoded = json!({"type":"edit-postcode","id":uncoded_id.to_string()});
+    let html = doors.browser(db, "postcodes", &[
+        edit_uncoded.clone(),
+        json!({"type":"validate-postcode","postcode[place_name]":"Preserve uncoded region","postcode[admin1_code]":""}),
+        json!({"type":"save-postcode","postcode[place_name]":"Preserve uncoded region","postcode[admin1_code]":""}),
+    ]).await?;
+    assert!(html.contains("Postcode 10481 updated."));
+    let uncoded = geo
+        .page_postcodes(
+            db,
+            &IndexQuery {
+                search: Some("10481".into()),
+                ..IndexQuery::default()
+            },
+        )
+        .await?
+        .entries
+        .remove(0);
+    assert_eq!(uncoded.admin1_name.as_deref(), Some("Imported region"));
+    let clear = PlannedOperation {
+        key: UPDATE_POSTCODE.into(),
+        input: json!({"id": uncoded.id, "revision": uncoded.revision, "admin1_code": ""}),
+    };
+    let plan = plans.preview(db, &connection, &[clear]).await?;
+    assert_eq!(plan["valid"], true, "{plan}");
+    assert_eq!(
+        plan["results"][0]["preview"]["result"]["target"],
+        format!("Postcode MY 10481 · Preserve uncoded region (#{uncoded_id})")
+    );
+    let html = doors.browser(db, "postcodes", &[
+        edit_uncoded,
+        json!({"type":"save-postcode","postcode_admin1_edited":true,"postcode[admin1_code]":""}),
+    ]).await?;
+    assert!(html.contains("Postcode 10481 updated."));
+    let uncoded_history = history(db, &browser, &uncoded).await?;
+    let (_, before, after) = uncoded_history.last().ok_or("missing division clear")?;
+    assert_eq!(before["admin_name2"], "Imported district");
+    assert_eq!(after["admin_name1"], Value::Null);
+    assert_eq!(after["admin_name2"], Value::Null);
+    assert_eq!(after["admin_code2"], Value::Null);
+
     let division_id: i64 = db
         .get()
         .await?
@@ -592,8 +638,36 @@ async fn main() -> Result<()> {
     let edit_review = doors
         .propose(db, UPDATE_POSTCODE, division_edit.clone())
         .await?;
+    let mut stale_dialog = doors.mount(db, "postcodes").await?;
+    doors
+        .browser_event(db, &mut *stale_dialog, &json!({"type":"new-postcode"}))
+        .await?;
+    doors
+        .browser_event(
+            db,
+            &mut *stale_dialog,
+            &json!({"type":"validate-postcode","postcode[country_iso]":"MY"}),
+        )
+        .await?;
     geo.update_admin1_name(db, &browser, division_id, "Kuala Lumpur (renamed)")
         .await?;
+    let mut stale_form = json!({
+        "type": "validate-postcode", "postcode[country_iso]": "MY",
+        "postcode[postcode]": "10482", "postcode[place_name]": "Keep the draft",
+        "postcode[admin1_code]": "MY.14", "postcode[expected_admin1_name]": "Kuala Lumpur",
+    });
+    let html = doors
+        .browser_event(db, &mut *stale_dialog, &stale_form)
+        .await?;
+    assert!(html.contains("Review the current division name before saving."));
+    assert!(html.contains("Kuala Lumpur (renamed)"));
+    stale_form["type"] = "save-postcode".into();
+    let html = doors
+        .browser_event(db, &mut *stale_dialog, &stale_form)
+        .await?;
+    assert!(!html.contains("Postcode 10482 created."));
+    let html = doors.browser_event(db, &mut *stale_dialog, &json!({"type":"save-postcode","postcode[expected_admin1_name]":"Kuala Lumpur (renamed)"})).await?;
+    assert!(html.contains("Postcode 10482 created."));
     for review in [create_review, edit_review] {
         assert!(matches!(
             doors.commit(db, review).await,

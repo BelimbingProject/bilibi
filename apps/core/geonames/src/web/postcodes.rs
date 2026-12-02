@@ -42,6 +42,16 @@ const NAMED_COUNTRIES: usize = 6;
 const NOT_CHANGED: &str = "Postcode was not changed. Review the values and try again.";
 const GONE: &str = "Postcode is no longer available.";
 const FORM: &str = "postcode";
+const ADMIN1_EDITED: &str = "postcode_admin1_edited";
+
+fn postcode_form(event: &Value) -> Result<HashMap<String, String>> {
+    let mut posted =
+        params::form_values_checked(event, FORM, params::FIELD_LIMIT).map_err(Error::refused)?;
+    if event[ADMIN1_EDITED] != true && posted.get("admin1_code").is_some_and(String::is_empty) {
+        posted.remove("admin1_code");
+    }
+    Ok(posted)
+}
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     spec(
@@ -186,6 +196,7 @@ struct FormView {
     postcode: Field,
     place_name: Field,
     admin1: Combobox,
+    expected_admin1_name: Field,
     latitude: Field,
     longitude: Field,
     accuracy: Field,
@@ -214,6 +225,10 @@ struct Draft {
 
 impl Draft {
     fn expected_admin1_name(&self) -> Option<&str> {
+        self.values.get(EXPECTED_ADMIN1_NAME).map(String::as_str)
+    }
+
+    fn displayed_admin1_name(&self) -> Option<&str> {
         let selected = self.values.get("admin1_code")?;
         self.admin1_options
             .iter()
@@ -400,7 +415,7 @@ impl Postcodes {
             .admin1_options(db, &postcode.country_iso, original_division.as_ref())
             .await?;
         let number = |value: Option<f64>| value.map(|n| n.to_string()).unwrap_or_default();
-        let draft = Draft {
+        let mut draft = Draft {
             action: ModalAction::Edit {
                 id: postcode.id,
                 revision: postcode.revision.clone(),
@@ -409,13 +424,6 @@ impl Postcodes {
                 ("country_iso".into(), postcode.country_iso.clone()),
                 ("postcode".into(), postcode.postcode.clone()),
                 ("place_name".into(), postcode.place_name.clone()),
-                (
-                    "admin1_code".into(),
-                    original_division
-                        .as_ref()
-                        .map(|(_, choice)| choice.value.clone())
-                        .unwrap_or_default(),
-                ),
                 ("latitude".into(), number(postcode.latitude)),
                 ("longitude".into(), number(postcode.longitude)),
                 (
@@ -427,6 +435,11 @@ impl Postcodes {
             admin1_options,
             original_division,
         };
+        if let Some((_, choice)) = &draft.original_division {
+            draft
+                .values
+                .insert("admin1_code".into(), choice.value.clone());
+        }
         self.flash.clear();
         self.draft = Some(draft);
         Ok(())
@@ -450,6 +463,7 @@ impl Postcodes {
         if let Some(draft) = &mut self.draft {
             if let Some(options) = options {
                 draft.values.remove("admin1_code");
+                draft.values.remove(EXPECTED_ADMIN1_NAME);
                 draft.admin1_options = options;
             }
             draft.values.extend(posted);
@@ -492,7 +506,30 @@ impl Postcodes {
             }
             Err(PostcodeWriteError::Access(error)) => return Err(error),
         };
+        self.show_form_errors(db, errors).await
+    }
+
+    async fn show_form_errors(&mut self, db: &Db, mut errors: Vec<FieldError>) -> Result<()> {
+        let Some(draft) = &self.draft else {
+            return Ok(());
+        };
+        let options = if let Some(mismatch) = errors
+            .iter_mut()
+            .find(|error| error.field == EXPECTED_ADMIN1_NAME)
+        {
+            mismatch.message = "Review the current division name before saving.".into();
+            let country = draft.values.get("country_iso").map_or("", String::as_str);
+            Some(
+                self.admin1_options(db, country, draft.original_division.as_ref())
+                    .await?,
+            )
+        } else {
+            None
+        };
         if let Some(draft) = &mut self.draft {
+            if let Some(options) = options {
+                draft.admin1_options = options;
+            }
             draft.errors = errors;
         }
         Ok(())
@@ -563,9 +600,7 @@ impl Postcodes {
                 Ok(true)
             }
             Err(PostcodeWriteError::Invalid(errors)) => {
-                if let Some(draft) = &mut self.draft {
-                    draft.errors = errors;
-                }
+                self.show_form_errors(db, errors).await?;
                 Ok(false)
             }
             Err(PostcodeWriteError::Stale) => {
@@ -1095,7 +1130,21 @@ impl Postcodes {
             admin1: choice("postcode-admin1", "admin1_code")
                 .label(fields::ADMIN1.label)
                 .placeholder("Choose a division")
-                .options(draft.admin1_options.clone()),
+                .options(draft.admin1_options.clone())
+                .attrs(Attrs {
+                    extra: vec![
+                        ("data-edited-marker".into(), ADMIN1_EDITED.into()),
+                        (
+                            "data-choice-name-field".into(),
+                            format!("{FORM}[{EXPECTED_ADMIN1_NAME}]"),
+                        ),
+                    ],
+                    ..Attrs::default()
+                }),
+            expected_admin1_name: Field::in_form(FORM, EXPECTED_ADMIN1_NAME)
+                .id("postcode-expected-admin1-name")
+                .kind(InputKind::Hidden)
+                .value(draft.displayed_admin1_name().unwrap_or_default()),
             latitude,
             longitude,
             accuracy: field("accuracy")
@@ -1422,13 +1471,8 @@ impl LiveState<Scope, Error> for Postcodes {
                             requery = false;
                         }
                         Some("validate-postcode") => {
-                            self.validate(
-                                request.db,
-                                request.scope,
-                                params::form_values_checked(event, FORM, params::FIELD_LIMIT)
-                                    .map_err(bilibi_database::Error::refused)?,
-                            )
-                            .await?;
+                            self.validate(request.db, request.scope, postcode_form(event)?)
+                                .await?;
                             requery = false;
                         }
                         Some("save-postcode") => {
@@ -1437,8 +1481,7 @@ impl LiveState<Scope, Error> for Postcodes {
                                     request.db,
                                     request.scope,
                                     request.credential,
-                                    params::form_values_checked(event, FORM, params::FIELD_LIMIT)
-                                        .map_err(bilibi_database::Error::refused)?,
+                                    postcode_form(event)?,
                                 )
                                 .await?;
                         }

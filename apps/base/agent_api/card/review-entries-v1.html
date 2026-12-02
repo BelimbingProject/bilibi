@@ -455,14 +455,10 @@ function outcomeOperations(rows) {
   });
 }
 function clearedFields(row) {
-  const names=[];
-  function collect(schema,value,path) {
-    if(value===''&&clearableString(schema)&&edited(row,path)) {names.push(schema.title||label(String(path.at(-1))));return;}
-    if(!schema||value===null||typeof value!=='object')return;
-    if(schema.type==='array') {if(Array.isArray(value))value.forEach((item,index)=>collect(schema.items,item,[...path,index]));return;}
-    for(const [key,child]of Object.entries(schema.properties||{}))if(Object.hasOwn(value,key))collect(child,value[key],[...path,key]);
-  }
-  collect(schemaFor(row),row.input,[]);return names;
+  const input=plannedInput(row);
+  return Object.entries(schemaFor(row).properties||{})
+    .filter(([key,schema])=>schema['x-bilibi-review-preserve-empty']&&input[key]==='')
+    .map(([key,schema])=>schema.title||label(key));
 }
 // The value the owner's latest check reports for a field the draft leaves to its default.
 function findField(value,key,depth=0) {
@@ -748,7 +744,7 @@ function paste(event,startRow,startCol) {
         const [key,schema]=state.fields[startCol+c];
         if(verbatimField(state.data.operation.input,key))return [];
         let parsed=value;
-        if(value==='')parsed=undefined;
+        if(value==='')parsed=schema['x-bilibi-review-preserve-empty']?'':undefined;
         else if(['integer','number'].includes(schema.type)&&Number.isFinite(Number(value)))parsed=Number(value);
         else if(schema.type==='boolean')parsed=/^(true|yes|1)$/i.test(value)?true:/^(false|no|0)$/i.test(value)?false:value;
         return [[key,parsed]];
@@ -908,6 +904,8 @@ function renderReviews() {
     else {
       const preview=previewFor(row),warning=duplicateWarning(preview);
       if(warning)detail.append(warning);
+      const clears=row.state==='draft'?clearedFields(row):[];
+      if(clears.length)detail.append(el('p',{class:'clear-note',text:'Clear '+clears.join(', ')+'.'}));
       detail.append(facts(preview,row));
     }
     $('reviews').append(detail);
