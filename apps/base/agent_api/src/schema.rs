@@ -139,6 +139,7 @@ fn check_node(node: &Value, depth: usize, array_item: bool) -> Result<(), String
             "x-bilibi-money",
             "x-bilibi-review-verbatim",
             "x-bilibi-review-textarea",
+            "x-bilibi-review-preserve-empty",
             "x-bilibi-boolean-labels",
             "x-bilibi-field",
             "x-bilibi-personal-data",
@@ -165,6 +166,12 @@ fn check_node(node: &Value, depth: usize, array_item: bool) -> Result<(), String
         .is_some_and(|value| kind != "string" || value != true || node["writeOnly"] == true)
     {
         return Err("x-bilibi-review-textarea needs true on a non-secret string".into());
+    }
+    if node
+        .get("x-bilibi-review-preserve-empty")
+        .is_some_and(|value| kind != "string" || value != true || node["writeOnly"] == true)
+    {
+        return Err("x-bilibi-review-preserve-empty needs true on a non-secret string".into());
     }
     if node
         .get("writeOnly")

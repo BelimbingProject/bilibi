@@ -15,7 +15,7 @@ use bilibi_ui::{
 use std::sync::LazyLock;
 
 /// The line under the page title, shared with `Page::description` so page search matches it.
-pub(super) const DESCRIPTION: &str = "States, provinces and similar regions from GeoNames.";
+pub(super) const DESCRIPTION: &str = "Edit the names of states and provinces.";
 const DENIED: &str = "You do not have permission to update first-level divisions.";
 const NOT_SAVED: &str = "Failed to save division name.";
 const FILTER: &str = "countryIso";

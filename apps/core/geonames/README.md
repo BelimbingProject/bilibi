@@ -160,6 +160,8 @@ flash, never a page-clearing error.
 
 Use `core.geonames.index` to find the record and read its current name or postcode revision. Propose the correction and show the review before committing. Countries and divisions require the name you read. Postcode edits require the revision and only the fields you want to change. The browser uses the same contracts. Both check `admin.geonames.list` and the platform permission `admin.geonames.update` when reviewing and again before writing.
 
+When assigning a division to a postcode, send its code as `admin1_code` and its exact name from the index as `expected_admin1_name`. If the name changes before approval, check it again and show a new review. Moving a postcode to another country clears the old division unless you supply one for the new country.
+
 Run `scripts/run-walkthroughs.sh geonames-parity` to check browser and AI Connect results, postcode history, stale inputs and permission refusals in a disposable database.
 
 Name updates write the reference tables outside mutation capture, like the

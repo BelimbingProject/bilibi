@@ -55,6 +55,13 @@ pub(crate) fn override_revision(id: i64, lock_version: i32) -> String {
 }
 
 pub(crate) const DEFAULT_ACCURACY: i16 = 4;
+pub(crate) const EXPECTED_ADMIN1_NAME: &str = "expected_admin1_name";
+
+#[derive(Clone, Copy)]
+pub(crate) enum DivisionReview<'a> {
+    Current,
+    Expected(Option<&'a str>),
+}
 
 /// What an operator's form submits. A `None` field is left as it is, so an
 /// inline place-name correction sends only `place_name`; an empty string
@@ -206,7 +213,9 @@ impl Geonames {
                 scope.mutation_context("geonames.postcode.create"),
             )
             .await?;
-        let index = self.create_postcode_in(&mut tx, scope, draft).await?;
+        let index = self
+            .create_postcode_in(&mut tx, scope, draft, DivisionReview::Current)
+            .await?;
         tx.commit().await?;
         Ok(index)
     }
@@ -216,9 +225,10 @@ impl Geonames {
         tx: &mut bilibi_database::MutationTransaction<'_>,
         scope: &Scope,
         draft: &PostcodeDraft,
+        division: DivisionReview<'_>,
     ) -> Result<PostcodeIndex, PostcodeWriteError> {
         bilibi_authz::authorize_key(tx.sql(), scope, UPDATE).await?;
-        let record = validated(tx.sql(), draft, None)
+        let record = validated(tx.sql(), draft, None, division, true)
             .await?
             .map_err(PostcodeWriteError::Invalid)?;
         let id = tx
@@ -284,7 +294,14 @@ impl Geonames {
             )
             .await?;
         let index = self
-            .update_postcode_in(&mut tx, scope, id, expected_revision, draft)
+            .update_postcode_in(
+                &mut tx,
+                scope,
+                id,
+                expected_revision,
+                draft,
+                DivisionReview::Current,
+            )
             .await?;
         tx.commit().await?;
         Ok(index)
@@ -297,6 +314,7 @@ impl Geonames {
         id: i64,
         expected_revision: &str,
         draft: &PostcodeDraft,
+        division: DivisionReview<'_>,
     ) -> Result<PostcodeIndex, PostcodeWriteError> {
         bilibi_authz::authorize_key(tx.sql(), scope, UPDATE).await?;
         let sql = tx.sql();
@@ -329,7 +347,7 @@ impl Geonames {
         let base = existing
             .as_ref()
             .map_or_else(|| Record::from_row(&current), |found| found.record.clone());
-        let record = validated(sql, draft, Some(&base))
+        let record = validated(sql, draft, Some(&base), division, true)
             .await?
             .map_err(PostcodeWriteError::Invalid)?;
         tx.mutate(move |sql| {
@@ -389,6 +407,7 @@ impl Geonames {
         scope: &Scope,
         target: Option<(i64, &str)>,
         draft: &PostcodeDraft,
+        expected_admin1_name: Option<&str>,
     ) -> Result<serde_json::Value, PostcodeWriteError> {
         bilibi_authz::authorize_key(sql, scope, UPDATE).await?;
         let previous = if let Some((id, revision)) = target {
@@ -416,9 +435,15 @@ impl Geonames {
         } else {
             None
         };
-        let next = validated(sql, draft, previous.as_ref().map(|(_, record)| record))
-            .await?
-            .map_err(PostcodeWriteError::Invalid)?;
+        let next = validated(
+            sql,
+            draft,
+            previous.as_ref().map(|(_, record)| record),
+            DivisionReview::Expected(expected_admin1_name),
+            false,
+        )
+        .await?
+        .map_err(PostcodeWriteError::Invalid)?;
         let next_json = next.json();
         match previous {
             None => Ok(json!({
@@ -449,10 +474,12 @@ impl Geonames {
         draft: &PostcodeDraft,
     ) -> Result<Vec<FieldError>, Error> {
         let client = db.get().await?;
-        Ok(validated(&**client, draft, None)
-            .await?
-            .err()
-            .unwrap_or_default())
+        Ok(
+            validated(&**client, draft, None, DivisionReview::Current, false)
+                .await?
+                .err()
+                .unwrap_or_default(),
+        )
     }
 
     async fn index_row(
@@ -563,6 +590,8 @@ async fn validated(
     sql: &impl GenericClient,
     draft: &PostcodeDraft,
     base: Option<&Record>,
+    division: DivisionReview<'_>,
+    lock_division: bool,
 ) -> Result<Result<Record, Vec<FieldError>>, Error> {
     let mut errors = Vec::new();
     let mut refuse =
@@ -620,6 +649,9 @@ async fn validated(
         }
     }
     let mut admin1_touched = country_changed;
+    if country_changed {
+        record.admin1_code = None;
+    }
     if let Some(text) = value(&draft.admin1_code) {
         let code = text.map(|code| code.to_ascii_uppercase());
         let identity = |code: Option<&str>| {
@@ -648,16 +680,33 @@ async fn validated(
                 Some(None) => refuse("admin1_code", ADMIN1_UNAVAILABLE.into()),
                 Some(Some(raw)) => {
                     let full = format!("{}.{raw}", record.country_iso);
-                    match sql
-                        .query_opt("SELECT name FROM geonames_admin1 WHERE code=$1", &[&full])
+                    let query = if lock_division {
+                        "SELECT name FROM geonames_admin1 WHERE code=$1 FOR SHARE"
+                    } else {
+                        "SELECT name FROM geonames_admin1 WHERE code=$1"
+                    };
+                    let name = sql
+                        .query_opt(query, &[&full])
                         .await?
-                    {
+                        .map(|row| row.get::<_, String>("name"));
+                    match name {
                         None => refuse("admin1_code", ADMIN1_UNAVAILABLE.into()),
-                        Some(row) => {
+                        Some(name) if name.chars().count() > 100 => refuse(
+                            "admin1_code",
+                            "the division name must be at most 100 characters".into(),
+                        ),
+                        Some(name) if matches!(division, DivisionReview::Expected(expected) if expected != Some(name.as_str())) =>
+                        {
+                            refuse(
+                                EXPECTED_ADMIN1_NAME,
+                                "Use the current division name from GeoNames.".into(),
+                            );
+                        }
+                        Some(name) => {
                             clear_admin(&mut record);
                             record.admin1_code = Some(raw.clone());
                             record.admin_code1 = Some(raw);
-                            record.admin_name1 = Some(row.get("name"));
+                            record.admin_name1 = Some(name);
                         }
                     }
                 }

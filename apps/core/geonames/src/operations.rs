@@ -1,5 +1,6 @@
 //! Reviewed corrections for the GeoNames index pages and AI Connect.
 use crate::{
+    corrections::{DivisionReview, EXPECTED_ADMIN1_NAME},
     names::{self, Rename},
     Admin1Index, CountryIndex, Geonames, IndexQuery, NameWriteError, PostcodeDraft,
     PostcodeWriteError, LIST, UPDATE,
@@ -240,7 +241,13 @@ impl WriteHandler for PostcodeWrite {
             let sql = client.sql_client().await?;
             bilibi_authz::authorize_key(sql, scope, LIST).await?;
             let preview = geonames()?
-                .preview_postcode(sql, scope, self.target(input)?, &self.draft(input))
+                .preview_postcode(
+                    sql,
+                    scope,
+                    self.target(input)?,
+                    &self.draft(input),
+                    input[EXPECTED_ADMIN1_NAME].as_str(),
+                )
                 .await?;
             Ok(preview.into())
         })
@@ -256,13 +263,18 @@ impl WriteHandler for PostcodeWrite {
             bilibi_authz::authorize_key(tx.sql(), scope, LIST).await?;
             let geonames = geonames()?;
             let draft = self.draft(input);
+            let division = DivisionReview::Expected(input[EXPECTED_ADMIN1_NAME].as_str());
             let row = match self.target(input)? {
                 Some((id, revision)) => {
                     geonames
-                        .update_postcode_in(tx, scope, id, revision, &draft)
+                        .update_postcode_in(tx, scope, id, revision, &draft, division)
                         .await?
                 }
-                None => geonames.create_postcode_in(tx, scope, &draft).await?,
+                None => {
+                    geonames
+                        .create_postcode_in(tx, scope, &draft, division)
+                        .await?
+                }
             };
             Ok(value(row)?.into())
         })
@@ -306,6 +318,15 @@ fn postcode_input(required: &[&str]) -> Value {
     for field in PostcodeDraft::FIELDS {
         schema["properties"][field] = json!({"type":"string","maxLength":4096});
     }
+    for field in ["admin1_code", "latitude", "longitude", "accuracy"] {
+        schema["properties"][field]["x-bilibi-review-preserve-empty"] = true.into();
+    }
+    schema["properties"][EXPECTED_ADMIN1_NAME] = json!({
+        "type": "string",
+        "title": "Current division name",
+        "maxLength": 255,
+        "description": "When assigning a division, send its exact current name from the admin1 GeoNames index."
+    });
     schema
 }
 

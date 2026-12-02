@@ -16,8 +16,8 @@ use super::{
     *,
 };
 use crate::{
-    DownloadStatus, FieldError, ImportError, PostcodeCountrySummary, PostcodeDraft, PostcodeIndex,
-    PostcodeWriteError, Provenance, Target,
+    corrections::EXPECTED_ADMIN1_NAME, DownloadStatus, FieldError, ImportError,
+    PostcodeCountrySummary, PostcodeDraft, PostcodeIndex, PostcodeWriteError, Provenance, Target,
 };
 use bilibi_ui::{
     field_base_class,
@@ -212,11 +212,22 @@ struct Draft {
     original_division: Option<(String, Choice)>,
 }
 
+impl Draft {
+    fn expected_admin1_name(&self) -> Option<&str> {
+        let selected = self.values.get("admin1_code")?;
+        self.admin1_options
+            .iter()
+            .find(|choice| choice.value == *selected)
+            .map(|choice| choice.label.as_str())
+    }
+}
+
 fn postcode_refusal(error: ContractError) -> PostcodeWriteError {
     match error {
         ContractError::InvalidInput(fields) => PostcodeWriteError::Invalid(
             PostcodeDraft::FIELDS
                 .into_iter()
+                .chain([EXPECTED_ADMIN1_NAME])
                 .flat_map(|field| {
                     fields
                         .get(field)
@@ -425,23 +436,23 @@ impl Postcodes {
         let Some(draft) = &self.draft else {
             return Ok(());
         };
-        let country = posted
+        let new_country = posted
             .get("country_iso")
-            .or_else(|| draft.values.get("country_iso"))
-            .map_or("", String::as_str);
-        let options = self
-            .admin1_options(db, country, draft.original_division.as_ref())
-            .await?;
+            .filter(|country| draft.values.get("country_iso") != Some(*country));
+        let options = if let Some(country) = new_country {
+            Some(
+                self.admin1_options(db, country, draft.original_division.as_ref())
+                    .await?,
+            )
+        } else {
+            None
+        };
         if let Some(draft) = &mut self.draft {
-            draft.values.extend(posted);
-            if let Some(division) = draft
-                .values
-                .get_mut("admin1_code")
-                .filter(|value| !options.iter().any(|choice| choice.value == **value))
-            {
-                division.clear();
+            if let Some(options) = options {
+                draft.values.remove("admin1_code");
+                draft.admin1_options = options;
             }
-            draft.admin1_options = options;
+            draft.values.extend(posted);
         }
         Ok(())
     }
@@ -453,7 +464,7 @@ impl Postcodes {
         posted: HashMap<String, String>,
     ) -> Result<()> {
         self.merge_form(db, posted).await?;
-        let Some(draft) = &mut self.draft else {
+        let Some(draft) = &self.draft else {
             return Ok(());
         };
         let target = match &draft.action {
@@ -461,7 +472,7 @@ impl Postcodes {
             ModalAction::Edit { id, revision } => Some((*id, revision.as_str())),
         };
         let client = db.get().await?;
-        draft.errors = match self
+        let errors = match self
             .pages
             .geonames
             .preview_postcode(
@@ -469,13 +480,21 @@ impl Postcodes {
                 scope,
                 target,
                 &PostcodeDraft::from_params(&draft.values),
+                draft.expected_admin1_name(),
             )
             .await
         {
             Ok(_) | Err(PostcodeWriteError::Stale | PostcodeWriteError::NotFound) => Vec::new(),
             Err(PostcodeWriteError::Invalid(errors)) => errors,
+            Err(PostcodeWriteError::Access(Error::Forbidden)) => {
+                self.write_forbidden();
+                return Ok(());
+            }
             Err(PostcodeWriteError::Access(error)) => return Err(error),
         };
+        if let Some(draft) = &mut self.draft {
+            draft.errors = errors;
+        }
         Ok(())
     }
 
@@ -506,6 +525,9 @@ impl Postcodes {
             if let Some(value) = draft.values.get(field) {
                 input.insert(field.into(), Value::String(value.clone()));
             }
+        }
+        if let Some(name) = draft.expected_admin1_name() {
+            input.insert(EXPECTED_ADMIN1_NAME.into(), name.into());
         }
         let (contract, created) = match &draft.action {
             ModalAction::New => (crate::operations::POSTCODE_NEW, true),
@@ -1017,7 +1039,10 @@ impl Postcodes {
             draft
                 .errors
                 .iter()
-                .filter(|error| error.field == key)
+                .filter(|error| {
+                    error.field == key
+                        || (key == "admin1_code" && error.field == EXPECTED_ADMIN1_NAME)
+                })
                 .map(|error| error.message.clone())
                 .collect()
         };
@@ -1059,6 +1084,10 @@ impl Postcodes {
                 .options(countries.to_vec())
                 .attrs(Attrs {
                     required: true,
+                    extra: vec![(
+                        "data-clear-on-choice-change".into(),
+                        format!("{FORM}[admin1_code]"),
+                    )],
                     ..Attrs::default()
                 }),
             postcode,

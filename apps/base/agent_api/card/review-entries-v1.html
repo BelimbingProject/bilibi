@@ -145,7 +145,7 @@ function fields(schema) {
 const internalFields=new Set(['id','version','address_version','create_anyway','priority','source','verification_status','candidate_ids','affiliation_id','attachment_id','kinds','source_ref','parser_version','parse_confidence']);
 const hasValue=value=>value!==undefined&&value!==null&&value!==''&&(!Array.isArray(value)||value.length>0)&&(typeof value!=='object'||Array.isArray(value)||Object.keys(value).length>0);
 function shownFields(schema,value={},row,path=[]) {
-  return fields(schema).filter(([key])=>{
+  return fields(schema).filter(([key,child])=>{
     if(!path.length&&!choiceAvailable(schema,value,key))return false;
     const childPath=[...path,key],error=row.fields[childPath.join('.')];
     if(error?.length)return true;
@@ -154,7 +154,8 @@ function shownFields(schema,value={},row,path=[]) {
     if(internalFields.has(key))return false;
     // A labelled choice (such as Private or Shared) is always shown, so its effect is explicit.
     if(!path.length&&schema.properties[key]['x-bilibi-boolean-labels'])return true;
-    return schema.required?.includes(key)||key==='code'||hasValue(value?.[key])||edited(row,childPath);
+    return schema.required?.includes(key)||key==='code'||hasValue(value?.[key])||
+      (value?.[key]===''&&child['x-bilibi-review-preserve-empty'])||edited(row,childPath);
   });
 }
 function previewFor(row) {
@@ -425,7 +426,7 @@ function plannedInput(row) {
       const optional=!required.includes(key);
       if(!choiceAvailable(schema,value,key))delete value[key];
       else if(optional&&(restricted(value[key])||row.restricted?.has(childPath.join('.'))))delete value[key];
-      else if(value[key]===''&&optional&&(!clearableString(child)||!edited(row,childPath)))delete value[key];
+      else if(value[key]===''&&optional&&!child['x-bilibi-review-preserve-empty']&&(!clearableString(child)||!edited(row,childPath)))delete value[key];
       else prune(child,value[key],childPath);
     }
   }

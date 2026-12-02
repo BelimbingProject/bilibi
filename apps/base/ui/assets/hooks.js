@@ -613,6 +613,10 @@
           this.emit(this.el.dataset.pickEvent, {record: option.dataset.value, key: this.el.dataset.key})
           return
         }
+        if (this.selectedValue !== option.dataset.value && this.input.dataset.clearOnChoiceChange) {
+          const dependent = this.input.form?.elements.namedItem(this.input.dataset.clearOnChoiceChange)
+          if (dependent instanceof HTMLInputElement && dependent.hidden) dependent.value = ""
+        }
         this.selectedValue = option.dataset.value
         this.selectedLabel = option.dataset.label
         this.input.value = this.selectedLabel

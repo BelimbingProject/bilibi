@@ -11,7 +11,7 @@ use bilibi_geonames::{
     PostcodeWriteError, PAGES_SERVICE, SERVICE, UPDATE,
 };
 use bilibi_tenancy::{ProofFuture, Scope};
-use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
+use bilibi_ui::page::{LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use tokio_postgres::Transaction;
@@ -59,14 +59,13 @@ struct Doors<'a> {
 }
 
 impl Doors<'_> {
-    async fn browser(
+    async fn mount(
         &self,
         db: &mut Db,
         operation: &'static str,
-        events: &[Value],
-    ) -> Result<String> {
+    ) -> Result<Box<dyn LiveState<Scope, Error>>> {
         let empty = HashMap::new();
-        let mut mounted = self
+        Ok(self
             .page
             .0
             .mount(PageRequest {
@@ -79,7 +78,41 @@ impl Doors<'_> {
                 framed: false,
             })
             .await?
-            .ok_or("missing GeoNames page")?;
+            .ok_or("missing GeoNames page")?)
+    }
+
+    async fn browser_event(
+        &self,
+        db: &mut Db,
+        mounted: &mut dyn LiveState<Scope, Error>,
+        event: &Value,
+    ) -> Result<String> {
+        let event_type = event["type"].as_str().ok_or("missing event type")?;
+        let permit = self.pages.permit(PAGES_SERVICE, event_type);
+        Ok(page_write::during(
+            page_write::Event {
+                service: PAGES_SERVICE,
+                name: event_type.into(),
+                permit,
+            },
+            mounted.update(LiveRequest {
+                db,
+                scope: self.browser,
+                credential: self.credential,
+                input: LiveInput::Event(event),
+            }),
+        )
+        .await?
+        .html)
+    }
+
+    async fn browser(
+        &self,
+        db: &mut Db,
+        operation: &'static str,
+        events: &[Value],
+    ) -> Result<String> {
+        let mut mounted = self.mount(db, operation).await?;
         let mut html = mounted
             .update(LiveRequest {
                 db,
@@ -90,23 +123,7 @@ impl Doors<'_> {
             .await?
             .html;
         for event in events {
-            let event_type = event["type"].as_str().ok_or("missing event type")?;
-            let permit = self.pages.permit(PAGES_SERVICE, event_type);
-            html = page_write::during(
-                page_write::Event {
-                    service: PAGES_SERVICE,
-                    name: event_type.into(),
-                    permit,
-                },
-                mounted.update(LiveRequest {
-                    db,
-                    scope: self.browser,
-                    credential: self.credential,
-                    input: LiveInput::Event(event),
-                }),
-            )
-            .await?
-            .html;
+            html = self.browser_event(db, &mut *mounted, event).await?;
         }
         Ok(html)
     }
@@ -537,10 +554,16 @@ async fn main() -> Result<()> {
         corrected_source.admin1_name.as_deref(),
         Some("Imported division")
     );
-    let html = doors.browser(db, "postcodes", &[
-        open_source,
-        json!({"type":"save-postcode","postcode[country_iso]":"SG","postcode[admin1_code]":"MY.UNLISTED"}),
-    ]).await?;
+    let html = doors
+        .browser(
+            db,
+            "postcodes",
+            &[
+                open_source,
+                json!({"type":"save-postcode","postcode[country_iso]":"SG"}),
+            ],
+        )
+        .await?;
     assert!(html.contains("Postcode 10478 updated."));
     let moved = geo
         .page_postcodes(db, &source_query)
@@ -550,6 +573,81 @@ async fn main() -> Result<()> {
     assert_eq!(moved.country_iso, "SG");
     assert_eq!(moved.admin1_code, None);
     assert_eq!(moved.admin1_name, None);
+
+    let division_id: i64 = db
+        .get()
+        .await?
+        .query_one("SELECT id FROM geonames_admin1 WHERE code='MY.14'", &[])
+        .await?
+        .get(0);
+    let division_create = json!({
+        "country_iso": "MY", "postcode": "10480", "place_name": place,
+        "admin1_code": "MY.14", "expected_admin1_name": "Kuala Lumpur",
+    });
+    let division_edit = json!({
+        "id": moved.id, "revision": moved.revision, "country_iso": "MY",
+        "admin1_code": "MY.14", "expected_admin1_name": "Kuala Lumpur",
+    });
+    let create_review = doors.propose(db, CREATE, division_create.clone()).await?;
+    let edit_review = doors
+        .propose(db, UPDATE_POSTCODE, division_edit.clone())
+        .await?;
+    geo.update_admin1_name(db, &browser, division_id, "Kuala Lumpur (renamed)")
+        .await?;
+    for review in [create_review, edit_review] {
+        assert!(matches!(
+            doors.commit(db, review).await,
+            Err(AgentError::PlanRejected(_))
+        ));
+    }
+    let long_name = "é".repeat(101);
+    geo.update_admin1_name(db, &browser, division_id, &long_name)
+        .await?;
+    for (key, mut input) in [
+        (CREATE, division_create.clone()),
+        (UPDATE_POSTCODE, division_edit),
+    ] {
+        input["expected_admin1_name"] = json!(long_name);
+        let review = PlannedOperation {
+            key: key.into(),
+            input,
+        };
+        let plan = plans.preview(db, &connection, &[review]).await?;
+        assert_eq!(plan["valid"], false, "{plan}");
+        assert!(
+            plan["results"][0]["error"]["fields"]["admin1_code"].is_array(),
+            "{plan}"
+        );
+    }
+    geo.update_admin1_name(db, &browser, division_id, "Kuala Lumpur")
+        .await?;
+
+    let johor: PostcodeIndex = serde_json::from_value(
+        doors
+            .agent(
+                db,
+                CREATE,
+                json!({
+                    "country_iso": "MY", "postcode": "10480", "place_name": place,
+                    "admin1_code": "MY.01", "expected_admin1_name": "Johor",
+                }),
+            )
+            .await?,
+    )?;
+    let thailand: PostcodeIndex = serde_json::from_value(
+        doors
+            .agent(
+                db,
+                UPDATE_POSTCODE,
+                json!({
+                    "id": johor.id, "revision": johor.revision, "country_iso": "TH",
+                }),
+            )
+            .await?,
+    )?;
+    assert_eq!(thailand.country_iso, "TH");
+    assert_eq!(thailand.admin1_code, None);
+    assert_eq!(thailand.admin1_name, None);
     let reference_history: i64 = db.get().await?.query_one(
         "SELECT count(*) FROM base_audit_mutations WHERE tenant_id=$1 AND auditable_type IN ('geonames_countries','geonames_admin1')",
         &[&browser.tenant()],
@@ -560,11 +658,26 @@ async fn main() -> Result<()> {
     let denied_update = doors
         .propose(db, UPDATE_POSTCODE, update(&agent_row, "Denied place"))
         .await?;
+    let mut mounted = doors.mount(db, "postcodes").await?;
+    let html = doors
+        .browser_event(db, &mut *mounted, &json!({"type":"new-postcode"}))
+        .await?;
+    assert!(html.contains("id=\"postcode-form\""));
     db.get().await?.execute(
         "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES($1,$2,$3,false)
          ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=false",
         &[&browser.tenant(), &browser.user(), &UPDATE],
     ).await?;
+    let html = doors
+        .browser_event(
+            db,
+            &mut *mounted,
+            &json!({"type":"validate-postcode","postcode[place_name]":"Denied place"}),
+        )
+        .await?;
+    assert!(html.contains("do not have permission"));
+    assert!(html.contains("Geonames Postcodes"));
+    assert!(!html.contains("id=\"postcode-form\""));
     for (page, event, plan) in refused {
         let html = doors.browser(db, page, &[event]).await?;
         assert!(

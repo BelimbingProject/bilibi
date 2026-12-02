@@ -289,6 +289,7 @@ Owners can add the following annotations to input schemas. Boot validates their 
 | `x-bilibi-picklist` | An operator pick-list key | Choices from `read` of `base.picklists.values`; records store stable codes |
 | `x-bilibi-review-verbatim` | A nonempty list of nonempty field names on the root input object | Matching input controls show read-only text. Matching preview fields also show text in a separate block that keeps spacing and displays line breaks. A name can match a preview field even when that field is absent from the input properties. |
 | `x-bilibi-review-textarea` | `true`, on a string without `writeOnly: true` | Textarea for multiline edits. Paste into this control edits that field. The operation validates text length. |
+| `x-bilibi-review-preserve-empty` | `true`, on a string without `writeOnly: true` | Shows an explicitly empty field and sends the empty string on Check and Approve. An omitted field stays omitted. |
 | `x-bilibi-money` | `true`, on a string | Decimal keyboard without conversion through a floating-point number |
 | `x-bilibi-boolean-labels` | `{"true":{"label","description"},"false":{...}}`, on a boolean (label 1–40, description up to 300 characters) | Two spelled-out answers, always shown even when the draft omits the field (the owner's default from the check is preselected). The review and the receipt name the chosen answer in words, and mark it when it differs from what the review opened with (“Changed from Private”) or from what was approved |
 
