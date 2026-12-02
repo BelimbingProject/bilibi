@@ -60,7 +60,6 @@ pub(super) fn text_fact(
     let input_type = match name {
         "email" => "email",
         "phone" => "tel",
-        "website" => "url",
         _ => "text",
     };
     let mut field = InlineField::new(

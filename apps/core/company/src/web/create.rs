@@ -97,7 +97,7 @@ pub(super) async fn create(
         ("jurisdiction", InputKind::Select, ""),
         ("email", InputKind::Email, ""),
         ("phone", InputKind::Tel, ""),
-        ("website", InputKind::Url, "https://example.com"),
+        ("website", InputKind::Text, "example.com"),
     ] {
         let label = words.get(&fields::get(name));
         let id = format!("company-{}", name.replace('_', "-"));
