@@ -222,15 +222,27 @@ impl Media {
         client: &(impl GenericClient + Sync),
         row: &Stored,
     ) -> Result<()> {
-        if row.purge_requested {
+        let current;
+        let checked = if row.asset.scan_state == ScanState::Unscanned && !row.purge_requested {
+            if self.policy(client).await? == Policy::Required {
+                return Err(Error::NotScanned);
+            }
+            current = self.fetch(client, row.tenant, row.asset.id).await?;
+            &current
+        } else {
+            row
+        };
+        if checked.purge_requested {
             return Err(Error::Quarantined);
         }
-        match row.asset.scan_state {
-            ScanState::Clean => Ok(()),
-            ScanState::Unscanned => match self.policy(client).await? {
-                Policy::Required => Err(Error::NotScanned),
-                Policy::WhenAvailable => Ok(()),
-            },
+        match checked.asset.scan_state {
+            ScanState::Clean | ScanState::Unscanned
+                if checked.generation == row.generation
+                    && checked.asset.scan_state == row.asset.scan_state =>
+            {
+                Ok(())
+            }
+            ScanState::Clean | ScanState::Unscanned => Err(Error::NotScanned),
             ScanState::Pending => Err(Error::ScanPending),
             ScanState::Infected => Err(Error::Quarantined),
             ScanState::Failed => Err(Error::ScanFailed),

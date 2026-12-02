@@ -723,20 +723,32 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
             &[],
         )
         .await?;
-    assert!(media
-        .inspect_attachment(&*client, &manager, &infected.public_id)
-        .await
-        .is_err());
-    assert!(media
-        .inspect_readable_attachment(client, &manager, &clean.public_id)
-        .await
-        .is_err());
+    assert!(matches!(
+        media
+            .inspect_attachment(&*client, &manager, &infected.public_id)
+            .await,
+        Err(bilibi_media::Error::Database(bilibi_database::Error::Forbidden))
+    ));
+    assert!(matches!(
+        media
+            .inspect_readable_attachment(client, &manager, &clean.public_id)
+            .await,
+        Err(bilibi_media::Error::Database(bilibi_database::Error::Forbidden))
+    ));
     client
         .execute(
             "UPDATE walkthrough_tickets SET denied=array_remove(denied,'inspect') WHERE tenant_id=1 AND id='1'",
             &[],
         )
         .await?;
+    assert_eq!(
+        media
+            .inspect_readable_attachment(client, &manager, &clean.public_id)
+            .await
+            .map_err(internal)?
+            .scan_state,
+        ScanState::Clean
+    );
     println!("owner-scoped inspection follows clean/infected verdicts and live owner refusal");
     show(
         "download receipt.txt",
