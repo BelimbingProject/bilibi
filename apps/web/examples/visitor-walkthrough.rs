@@ -12,7 +12,8 @@
 //! over the socket (messages, typing, a clean and an infected file, an
 //! oversize file, a broken chunk, a file of several chunks, the in-transit
 //! budget, one sender's share of it and a stalled file, a site that takes
-//! no files or only small ones), sees a staff reply
+//! no files or only small ones), downloads staff-sent attachments (safe headers,
+//! filename cleaning, scan and cross-conversation isolation, rate limit), sees a staff reply
 //! arrive, hits each rate limit (a frame over its budget costs no session
 //! read), fills a site's and a sender's sockets, sends requests through a
 //! proxy on another machine before and after the operator lists it,
@@ -26,7 +27,8 @@
 //! site to that name only when it is not APP_ORIGIN's), a customer's page on another origin on PAGE_ADDR (default
 //! 127.0.0.1:3992, which embeds the client under a strict Content-Security-
 //! Policy: `/?site=other-desk` embeds the other tenant's site) and a staff
-//! control address on CONTROL_ADDR (default 127.0.0.1:3991): `/reply?subject=…&text=…`, `/revoke?subject=…`,
+//! control address on CONTROL_ADDR (default 127.0.0.1:3991): `/reply?subject=…&text=…`,
+//! `/send-file?subject=…&name=…&content=…` (optional `tenant`), `/revoke?subject=…`,
 //! `/origins?site=…&list=…` (comma-separated; empty closes the site),
 //! `/uploads?site=…&max=…` (the site's own file size limit in bytes, `0`
 //! for no files; no `max` removes it) and `/state`. The page's

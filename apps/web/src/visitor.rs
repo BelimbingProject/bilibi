@@ -1,11 +1,12 @@
 //! The public visitor edge (`base/visitor`): a website on another origin opens
-//! a session for someone with no account, renews and ends it, and talks to the
-//! Domain's channel over one socket. Nothing here reads a cookie, a staff or
-//! customer session, or a CSRF secret, and nothing here can reach a staff
-//! route: the token is a different credential in a different store, sent in a
-//! body or a first frame, never a cookie. The Platform proves the browser
-//! origin, the token, the limits and the site on every use; the Domain's
-//! channel decides everything about the conversation.
+//! a session for someone with no account, renews and ends it, downloads files
+//! the channel serves, and talks to the Domain's channel over one socket.
+//! Nothing here reads a cookie, a staff or customer session, or a CSRF secret,
+//! and nothing here can reach a staff route: the token is a different
+//! credential in a different store, sent in a body or a first frame, never a
+//! cookie. The Platform proves the browser origin, the token, the limits and
+//! the site on every use; the Domain's channel decides everything about the
+//! conversation.
 //!
 //! HTTP calls are "simple" cross-origin requests (`POST`, `text/plain`), so a
 //! browser sends no preflight to an address nobody checked: the reply carries
@@ -71,8 +72,8 @@ const HELLO_WAIT: Duration = Duration::from_secs(10);
 /// so this only finds a session that ran out, or was ended on another
 /// server, while nobody typed.
 const RECHECK: Duration = Duration::from_secs(60);
-/// A sender may renew, end and reconnect this many times for each session it
-/// may start: the budget of the calls that follow an opened session.
+/// A sender may renew, end, download and reconnect this many times for each
+/// session it may start: the budget of the calls that follow an opened session.
 const RECONNECTS: u32 = 6;
 /// Refused frames in a row after which a socket is closed.
 const REFUSALS_BEFORE_CLOSE: u32 = 100;

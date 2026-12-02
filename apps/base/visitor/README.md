@@ -116,9 +116,9 @@ Platform capability `admin.system.visitor.manage`; group Visitor in the settings
 | --- | --- | --- |
 | `visitor.session_minutes` | 15 | A session's lifetime from its last use |
 | `visitor.session_max_hours` | 12 | Its longest life, however often renewed |
-| `visitor.sessions_per_sender_per_minute` | 10 | New sessions per network address, per server; renewals, endings and socket upgrades from one address get six times as many |
+| `visitor.sessions_per_sender_per_minute` | 10 | New sessions per network address, per server; renewals, endings, downloads and socket upgrades from one address get six times as many |
 | `visitor.sessions_per_site_per_minute` | 120 | New sessions per site, per server |
-| `visitor.messages_per_minute` | 60 | Frames per session; the 100th refusal in a row closes the socket |
+| `visitor.messages_per_minute` | 60 | Frames per session (and file downloads per session, in their own bucket); the 100th socket refusal in a row closes the socket |
 | `visitor.sockets_per_session` | 3 | Open sockets per session, per server |
 | `visitor.sockets_per_sender` | 20 | Open sockets per network address, per server, whatever the session, so one address cannot hold every place of `visitor.sockets_total`; an upgrade over it is refused `429` |
 | `visitor.sockets_per_site` | 500 | Open sockets per site, per server, counted from the socket's `hello`; keep it below `visitor.sockets_total`, so one site cannot hold every place. A `hello` over it closes the socket with `rate_limited` |
