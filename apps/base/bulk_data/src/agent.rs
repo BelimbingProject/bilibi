@@ -170,14 +170,21 @@ impl ReadHandler for Read {
                 Self::Get => {
                     let run = bulk.run(client, scope, id(input, "run_id")?).await?;
                     let mut answer = run.json(bulk.label(&run.record_type));
-                    let fitting = bulk
+                    let (fitting, parents) = match bulk
                         .mappings(client, scope, &run.record_type, Some(&run.header))
-                        .await?;
+                        .await
+                    {
+                        Ok(mappings) => (
+                            mappings,
+                            bulk.parents(client, scope, &run.record_type).await?,
+                        ),
+                        Err(Error::Forbidden | Error::NotFound) => Default::default(),
+                        Err(error) => return Err(error.into()),
+                    };
                     answer["saved_mappings"] = json!(fitting
                         .iter()
                         .map(|saved| json!({"mapping_id": saved.id, "name": saved.name}))
                         .collect::<Vec<_>>());
-                    let parents = bulk.parents(client, scope, &run.record_type).await?;
                     answer["parent_imports"] = json!(parents.iter().map(|(field, runs)| json!({"field": field, "runs": runs.iter().map(|run| json!({"run_id": run.id, "file_name": run.file_name, "finished_at": run.finished_at.map(|at| at.to_string())})).collect::<Vec<_>>()})).collect::<Vec<_>>());
                     Output::Data(Data::Json(answer))
                 }
@@ -306,6 +313,10 @@ impl Write {
                 version: id(input, "version")?,
             },
             Self::SaveMapping => Action::SaveMapping {
+                run: input
+                    .get("run_id")
+                    .map(|_| id(input, "run_id"))
+                    .transpose()?,
                 record_type: input["record_type"]
                     .as_str()
                     .ok_or(Error::Invalid)?
@@ -468,7 +479,7 @@ fn cancel_schema() -> Value {
     json!({"type": "object", "required": ["run_id", "version"], "properties": {"run_id": id_schema(), "version": id_schema()}})
 }
 fn save_schema() -> Value {
-    json!({"type": "object", "required": ["record_type", "name", "mapping"], "properties": {"record_type": {"type": "string", "maxLength": 200}, "name": {"type": "string", "maxLength": 120}, "mapping": mapping_schema()}})
+    json!({"type": "object", "required": ["record_type", "name", "mapping"], "properties": {"record_type": {"type": "string", "maxLength": 200}, "name": {"type": "string", "maxLength": 120}, "mapping": mapping_schema(), "run_id": id_schema()}})
 }
 fn delete_schema() -> Value {
     json!({"type": "object", "required": ["mapping_id", "version"], "properties": {"mapping_id": id_schema(), "version": id_schema()}})

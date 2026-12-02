@@ -1,0 +1,231 @@
+use super::{Failure, Person};
+use bilibi_database::Db;
+use serde_json::{json, Value};
+use tokio_postgres::Client;
+
+const PRODUCT: &str = "core.product.create";
+const COMPANY: &str = "core.company.create";
+const TYPES: &str = "base.bulk_data.types";
+const PREVIEW: &str = "base.bulk_data.import.preview";
+const START: &str = "base.bulk_data.import.start";
+
+fn product(types: &Value) -> Option<&Value> {
+    types
+        .as_array()?
+        .iter()
+        .find(|entry| entry["key"] == PRODUCT)
+}
+
+async fn check_repeated_code(
+    admin: &Person<'_>,
+    db: &mut Db,
+    run: i64,
+    mapping: &Value,
+) -> Result<(), Failure> {
+    let checked = admin.pass(db, PREVIEW, run, mapping).await?;
+    let rows = admin
+        .read(
+            db,
+            "base.bulk_data.import.rows",
+            json!({"run_id": run, "pass": "preview", "outcome": "error"}),
+        )
+        .await?;
+    if checked.preview.create != 1 || checked.preview.error != 1 || rows[0]["row"] != 2 {
+        return Err("The import check should accept the first code and refuse row 2.".into());
+    }
+    Ok(())
+}
+
+pub(super) async fn walk(admin: &Person<'_>, db: &mut Db, sql: &Client) -> Result<(), Failure> {
+    let tenant = admin.scope.tenant();
+    let user = admin.scope.user();
+    let bytes =
+        b"Code,Name,Kind,Unit,Category\r\nBULK-WALK,Imported Widget,goods,each,Physical\r\nBULK-WALK,Second Widget,goods,each,Physical\r\n";
+    if product(&admin.read(db, TYPES, json!({})).await?).is_some()
+        || admin
+            .upload(db, PRODUCT, "products.csv", bytes)
+            .await
+            .is_ok()
+    {
+        return Err("someone without the product write grant could access the import".into());
+    }
+    sql.execute(
+        "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES($1,$2,'products.manage',true)",
+        &[&tenant, &user],
+    ).await?;
+    if product(&admin.read(db, TYPES, json!({})).await?).is_none() {
+        return Err("the permitted Product import was not discovered".into());
+    }
+    let id = admin.upload(db, PRODUCT, "products.csv", bytes).await?;
+    let mapping = json!({"fields": [
+        {"field": "code", "column": "Code"},
+        {"field": "name", "column": "Name"},
+        {"field": "kind", "column": "Kind"},
+        {"field": "base_unit", "column": "Unit"},
+        {"field": "category", "column": "Category"}
+    ]});
+    check_repeated_code(admin, db, id, &mapping).await?;
+    let before = sql
+        .query_opt(
+            "SELECT id FROM core_products WHERE tenant_id=$1 AND code='BULK-WALK'",
+            &[&tenant],
+        )
+        .await?;
+    if before.is_some() {
+        return Err("The Product check created a record.".into());
+    }
+    let run = admin.pass(db, START, id, &mapping).await?;
+    let observed = sql.query_one(
+        "SELECT EXISTS(SELECT 1 FROM core_products WHERE tenant_id=$1 AND code='BULK-WALK' AND name='Imported Widget' AND category='Physical'), EXISTS(SELECT 1 FROM base_audit_mutations WHERE tenant_id=$1 AND trace_id=$2 AND auditable_type='product' AND actor_id=$3)",
+        &[&tenant, &run.trace_id, &user],
+    ).await?;
+    if run.run.create != 1
+        || run.run.error != 1
+        || !observed.get::<_, bool>(0)
+        || !observed.get::<_, bool>(1)
+    {
+        return Err("the discovered import did not create and audit the allowed product".into());
+    }
+    let id = admin
+        .upload(
+            db,
+            COMPANY,
+            "companies.csv",
+            b"Code,Name\r\nBULK-COMPANY,First Discovered Company\r\nBULK-COMPANY,Another Discovered Company\r\n",
+        )
+        .await?;
+    let mapping = json!({"fields": [
+        {"field": "code", "column": "Code"},
+        {"field": "name", "column": "Name"}
+    ]});
+    check_repeated_code(admin, db, id, &mapping).await?;
+    let before = sql
+        .query_opt(
+            "SELECT id FROM companies WHERE tenant_id=$1 AND code='BULK-COMPANY'",
+            &[&tenant],
+        )
+        .await?;
+    if before.is_some() {
+        return Err("The Company check created a record.".into());
+    }
+    let run = admin.pass(db, START, id, &mapping).await?;
+    let saved: String = sql
+        .query_one(
+            "SELECT name FROM companies WHERE tenant_id=$1 AND code='BULK-COMPANY'",
+            &[&tenant],
+        )
+        .await?
+        .get(0);
+    if run.run.create != 1 || run.run.error != 1 || saved != "First Discovered Company" {
+        return Err(
+            "Company import should create the first company and refuse its repeated code".into(),
+        );
+    }
+    println!("Discovered CSV imports refused repeated codes for Products and Companies during both check and import.");
+    Ok(())
+}
+
+pub(super) async fn queue_restricted_company(
+    manager: &Person<'_>,
+    administrator: &bilibi_tenancy::Scope,
+    db: &mut Db,
+    sql: &Client,
+) -> Result<i64, Failure> {
+    let id = manager
+        .upload(
+            db,
+            COMPANY,
+            "company-restricted-after-approval.csv",
+            b"Code,Name,Tax ID\r\nBULK-RESTRICTED,Restricted Company,TAX-WALK\r\n",
+        )
+        .await?;
+    let version = manager.run(db, id).await.version;
+    manager
+        .write(
+            db,
+            START,
+            json!({"run_id": id, "version": version, "mapping": {"fields": [
+                {"field": "code", "column": "Code"},
+                {"field": "name", "column": "Name"},
+                {"field": "tax_id", "value": "TAX-WALK"}
+            ]}}),
+        )
+        .await?;
+    let role: i64 = sql
+        .query_one(
+            "SELECT id FROM roles WHERE tenant_id=$1 AND code='manager'",
+            &[&manager.scope.tenant()],
+        )
+        .await?
+        .get(0);
+    let restrictions = manager
+        .browser
+        .app
+        .services
+        .get::<bilibi_authz::restrictions::FieldRestrictions>("base/authz.field_restrictions")?;
+    restrictions
+        .put(db, administrator, "companies", "tax_id", &[role])
+        .await?;
+    Ok(id)
+}
+
+pub(super) async fn check_restricted_company(
+    manager: &Person<'_>,
+    db: &mut Db,
+    sql: &Client,
+    id: i64,
+) -> Result<(), Failure> {
+    let run = manager.settle(db, id).await;
+    let rows = manager
+        .read(
+            db,
+            "base.bulk_data.import.rows",
+            json!({"run_id": id, "pass": "run", "outcome": "error"}),
+        )
+        .await?;
+    let exists = sql
+        .query_opt(
+            "SELECT id FROM companies WHERE tenant_id=$1 AND code='BULK-RESTRICTED'",
+            &[&manager.scope.tenant()],
+        )
+        .await?
+        .is_some();
+    if run.state != bilibi_bulk_data::RunState::Completed
+        || run.run.error != 1
+        || exists
+        || !rows[0]["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("tax_id:"))
+    {
+        return Err(
+            "The queued Company row should be refused after Tax ID becomes restricted.".into(),
+        );
+    }
+    let get = manager
+        .read(db, "base.bulk_data.import.get", json!({"run_id": id}))
+        .await?;
+    let list = manager
+        .read(db, "base.bulk_data.import.list", json!({}))
+        .await?;
+    let listed = list
+        .as_array()
+        .and_then(|runs| runs.iter().find(|run| run["id"] == id))
+        .ok_or("The restricted run was missing from import history.")?;
+    for response in [&get, listed] {
+        let fields = response["mapping"]["fields"]
+            .as_array()
+            .ok_or("The run lost its mapping.")?;
+        if !fields
+            .iter()
+            .any(|field| field["field"] == "code" && field["column"] == "Code")
+            || !fields
+                .iter()
+                .any(|field| field["field"] == "tax_id" && field.get("value").is_none())
+            || response["result"]["error"] != 1
+        {
+            return Err("Import history should retain the result and mapping without the restricted fixed value.".into());
+        }
+    }
+    println!("Company import refused a Tax ID restricted after approval without creating the company, and history hid the fixed value.");
+    Ok(())
+}

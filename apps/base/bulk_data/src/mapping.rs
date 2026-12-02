@@ -61,6 +61,14 @@ impl Policy {
 pub type FieldErrors = BTreeMap<String, Vec<String>>;
 
 impl Mapping {
+    pub(crate) fn redact_fixed_values(&mut self, restricted: impl Fn(&str) -> bool) {
+        for entry in &mut self.fields {
+            if entry.value.is_some() && restricted(&entry.field) {
+                entry.value = None;
+            }
+        }
+    }
+
     /// The columns this mapping reads; it is offered for a file whose
     /// header has them all.
     pub fn columns(&self) -> Vec<String> {

@@ -141,13 +141,7 @@ that catalog as data, with no Authz→Grid dependency.
 
 **Tenant fields.** A tenant's custom fields are data, so they cannot be in the deployment snapshot. `base/custom_fields` binds the one `field_catalog::TenantFields` hook, and `field_catalog::tenant_catalog(client, scope)` (what the Field Restrictions screen and `put_many` check against) adds the tenant's active `cf_<key>` fields to their tables. They are withheld only: none is personal, so mask mode is refused. An archived field's restriction stays listed and can be removed.
 
-A `CatalogField` may declare alternate restriction identities for the same
-record value. Each alias names its target table, field and that table's audit
-record types. `withheld_by_record_type` maps a restriction on either identity
-to both field names under both owners' audit record types, including a
-protected target field that cannot itself receive a new restriction. The
-record owner still resolves those aliases for its own reads and writes; Authz
-does not depend on Grid or the record owner.
+A `CatalogField` may declare alternate restriction identities for the same record value. Each alias names its target table, field and that table's audit record types. A restriction on either identity withholds both names, including a protected target field that cannot itself receive a new restriction. Use `restrictions_for` for one table, or use `fields::for_table` to resolve aliases from restrictions already loaded with `fields::restricted` or `fields::restricted_read`. For audit views, `withheld_by_record_type` resolves the same aliases by audit record type.
 
 ## Company and engagement assignments
 

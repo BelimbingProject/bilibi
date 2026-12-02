@@ -194,6 +194,47 @@ async fn main() -> Result<(), Failure> {
         code: Some(format!("match-{stamp}")),
         ..new.clone()
     };
+    tx.sql()
+        .execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES($1,$2,'admin.company.create',true)",
+            &[&viewer.tenant(), &viewer.user()],
+        )
+        .await?;
+    let viewer_job = viewer.clone().in_job();
+    let candidate = NewCompany {
+        name: format!("Parent proof {stamp}"),
+        code: Some(format!("parent-proof-{stamp}")),
+        ..NewCompany::default()
+    };
+    prove(
+        "caller can preview a new company without a parent",
+        preview_create(tx.sql(), &viewer_job, &candidate)
+            .await?
+            .is_ok(),
+    )?;
+    for parent_id in [created.id, i64::MAX] {
+        let proposed = NewCompany {
+            parent_id: Some(parent_id),
+            ..candidate.clone()
+        };
+        prove(
+            "job preview refuses an out-of-reach parent without disclosing existence",
+            matches!(
+                preview_create(tx.sql(), &viewer_job, &proposed).await,
+                Err(Error::Forbidden)
+            ),
+        )?;
+    }
+    let reachable = NewCompany {
+        parent_id: Some(source.get()),
+        ..candidate
+    };
+    prove(
+        "job preview accepts a reachable parent",
+        preview_create(tx.sql(), &manager.clone().in_job(), &reachable)
+            .await?
+            .is_ok(),
+    )?;
     let preview = preview_create(tx.sql(), &manager, &matching)
         .await?
         .map_err(|errors| format!("matching preview: {errors:?}"))?;

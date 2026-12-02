@@ -747,15 +747,7 @@ pub async fn restrictions_for(
     if table.is_empty() || table.len() > 200 {
         return Err(Error::Invalid);
     }
-    // A principal or a tenant-setup operator holds no roles, so no role's
-    // restriction can be shown not to bind it: every field any role in the
-    // tenant is restricted from stays withheld.
-    if fields::holds_no_roles(scope) {
-        return Ok(client.query("SELECT DISTINCT field_id FROM field_restrictions WHERE tenant_id=$1 AND table_id=$2",&[&scope.tenant(),&table]).await?.iter().map(|row|row.get(0)).collect());
-    }
-    let mut users = vec![scope.user()];
-    users.extend(scope.impersonator().map(|operator| operator.user()));
-    Ok(client.query("SELECT DISTINCT f.field_id FROM field_restrictions f JOIN effective_principal_roles p ON p.tenant_id=f.tenant_id AND p.role_id=f.role_id WHERE f.tenant_id=$1 AND p.user_id=ANY($2) AND f.table_id=$3",&[&scope.tenant(),&users,&table]).await?.iter().map(|row|row.get(0)).collect())
+    fields::for_table(table, &fields::restricted(client, scope).await?)
 }
 inventory::submit! { bilibi_module_registry::Module {
     id:"base/authz",layer:bilibi_module_registry::Layer::Base,

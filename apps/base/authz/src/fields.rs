@@ -109,6 +109,48 @@ fn restriction_rows(rows: Vec<tokio_postgres::Row>) -> BTreeMap<String, HashSet<
     }
     result
 }
+pub fn for_table(
+    table: &str,
+    restricted: &BTreeMap<String, HashSet<String>>,
+) -> Result<HashSet<String>> {
+    let mut fields = restricted.get(table).cloned().unwrap_or_default();
+    for owner in crate::field_catalog::field_catalog()?.tables() {
+        for field in &owner.fields {
+            if field.restriction_aliases.is_empty()
+                || !field_restricted(owner.id, field, restricted)
+            {
+                continue;
+            }
+            if owner.id == table {
+                fields.insert(field.id.to_string());
+            }
+            fields.extend(
+                field
+                    .restriction_aliases
+                    .iter()
+                    .filter(|alias| alias.table == table)
+                    .map(|alias| alias.field.to_owned()),
+            );
+        }
+    }
+    Ok(fields)
+}
+
+fn field_restricted(
+    table: &str,
+    field: &crate::field_catalog::CatalogField,
+    restricted: &BTreeMap<String, HashSet<String>>,
+) -> bool {
+    restricted
+        .get(table)
+        .is_some_and(|fields| fields.contains(field.id.as_ref()))
+        || field.restriction_aliases.iter().any(|alias| {
+            restricted
+                .get(alias.table)
+                .is_some_and(|fields| fields.contains(alias.field))
+        })
+}
+
 /// The fields of each audit record type the scope may not see, keyed by the
 /// names a recorded value uses. A
 /// restriction on either identity of one catalog field withholds both names
@@ -139,15 +181,7 @@ pub async fn withheld_by_record_type(
             withheld.extend(restricted.get(table.id).into_iter().flatten().cloned());
         }
         for field in &table.fields {
-            let owner_restricted = restricted
-                .get(table.id)
-                .is_some_and(|fields| fields.contains(field.id.as_ref()));
-            let alias_restricted = field.restriction_aliases.iter().any(|alias| {
-                restricted
-                    .get(alias.table)
-                    .is_some_and(|fields| fields.contains(alias.field))
-            });
-            if !owner_restricted && !alias_restricted {
+            if !field_restricted(table.id, field, &restricted) {
                 continue;
             }
             for kind in table

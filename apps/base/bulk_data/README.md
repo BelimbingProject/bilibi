@@ -4,10 +4,21 @@
 
 **Not for:** an import page, CSV parser or bulk-update handler of your own.
 
-`base/bulk_data` lets people bring a module's records in from a CSV file through that module's own write contracts, take a list's records out to CSV through its own list contract, and set one field on many records through its own update contract, for any module that opts in ([ADR 10](../../../docs/architecture/decisions/10-queued-jobs-call-contracts.md), issue 133). Lists tick rows with `FlexTable`'s `Selection` (`apps/base/ui`).
+`base/bulk_data` imports CSV rows through existing write contracts. Modules can also offer CSV export and a bulk update that sets one field across many records. Lists use the selection control in `FlexTable`. [ADR 10](../../../docs/architecture/decisions/10-queued-jobs-call-contracts.md)
+
+## Discovered imports
+
+If you have access to **Admin › Imports** and can create products, search for Products in the **Records** picker. The product write contract declares the record it creates. Records supplies the page link, and Grid supplies the label and field restriction table.
+
+- Bulk Data discovers reviewed writes that a person's job can call with a capability for tenant staff. The write must declare a created record kind from the same module through `WriteHandler::creates()`, with a registered Grid table. It must offer at least one scalar CSV field and accept a scalar for every required input. Writes that declare `WriteHandler::prepares()` need a caller that can stage their inputs.
+- The operation key identifies the discovered import in saved mappings and runs. Bulk Data reads the created ID using the result pointer from `creates()`. An explicit `RecordType.import` takes precedence for the same operation and adds options such as duplicate matching, lookups and Undo.
+- The Imports page and `base.bulk_data.types` show targets using the person's current grants. For an explicit import, the person needs both the import grant and the create contract grant. Upload, check, start and saved mapping actions recheck those grants. Each written row uses the existing job caller for the owner's preview, commit and audit.
+
+A CSV check catches repeated codes supplied in the file for Products and Companies. It checks rows against records already saved in Bilibi. During import, a row can also be affected by a record created earlier in the file, such as a company with the same registration number or a product that receives a code automatically.
+
 ## Opting a record type in
 
-Declare a dependency on `base/bulk_data` and contribute one `RecordType` per type, with id `<module>.<name>` (the type's key in runs and saved mappings; keep it stable):
+To configure import options, export or bulk update, declare a dependency on `base/bulk_data` and contribute one `RecordType` per type. The id `<module>.<name>` is the stable key in runs and saved mappings.
 
 ```rust
 inventory::submit! { Contribution::new(bilibi_bulk_data::RECORD_TYPES, "core/person.contacts", provenance!(), &RecordType {
@@ -31,7 +42,7 @@ inventory::submit! { Contribution::new(bilibi_bulk_data::RECORD_TYPES, "core/per
 | `label`, `path` | What the records are called; their page with `{id}`, for links from row results |
 | `table` | The registered Grid table: its tenant/company scope governs this record type, and a field restricted there for the person is not offered |
 | `id` | The record ID property in create results, duplicate candidates and list records |
-| `import` | Use `Some(Import { … })` to support imports and saved mappings. For a read-only source that offers CSV export, set `import: None` and configure `export`. |
+| `import` | Use `Some(Import { … })` for explicit import settings. Use `None` if this contribution only configures export or bulk update. Eligible create contracts can still be [discovered](#discovered-imports). |
 | `import.capability` | The owner's import capability (verb `import`, from its own vocabulary), with the same tenant/company scope as the Grid table; checked for every row |
 | `import.create` | The owner's write contract creating one record |
 | `import.duplicates` | Optional. The owner's read answering candidates for the match `fields`, and its update contract with the id, version and fields properties. A field the file leaves out keeps the record's value |
@@ -47,7 +58,7 @@ Adopters: Core Person (`core/person.contacts`, matched on email or phone; export
 
 ## Upgrade notes for agents
 
-Move each `Import.id` to `RecordType.id` and wrap each supported import declaration in `Some(...)`. See [the `import` field](#opting-a-record-type-in) for export-only types.
+Move each `Import.id` to `RecordType.id` and wrap each explicit import declaration in `Some(...)`. See [the `import` field](#opting-a-record-type-in) for types that only configure export or bulk update.
 
 ## Tenant-defined fields in CSV import
 
@@ -109,7 +120,7 @@ This seam supports [CX lead import 117](https://github.com/cx2027/bilibi-dom-cx/
 - **Slices**: an attempt works for two minutes, then queues the rest from the next unrecorded row. A retried attempt never writes a row twice.
 - **Access**: each row rechecks the type's import capability and the contract's own; losing `admin.import.create` stops the job.
 - **Failed rows** download from `/imports/{id}/failed-rows` (`?pass=preview` for the dry run's): the file's columns plus an Error column, UTF-8 with a byte-order mark, and a cell a spreadsheet would run as a formula is prefixed with `'`.
-- **Saved mappings** are saved by name per record type, shared in the company, and offered when the file's header has every column they read.
+- **Saved mappings** are shared within the company by record type and name. You can reuse one when the file has all the columns it uses and you have access to every field it maps. Run history hides fixed values for fields you can no longer access.
 
 - **A restarted check**: a pass records only for the job its run names. A check cancelled and started again has a new job; the old one stops at its next batch instead of recording rows planned with the earlier mapping.
 - **Personal-data erasure**: the uploaded file is the person's data as typed, and a row's source key and message can quote a cell. The owner's `erase_exports_in` therefore also marks every run of its record type in the tenant, and of each type with a field naming it as `parent` (an affiliations file names contacts). A marked run reads as `erased`: its file name is `[erased]`, its header and mapping are empty, its file is not offered, its rows answer no source key, message, created version or undo message, it is no longer a parent, and a run still working, including an undo, ends as `cancelled`. An erased run cannot start or resume an undo. Fixed mapping values cannot be matched safely to one subject, so the same audited transaction deletes every company-shared saved mapping for the affected record types. `remove_erased_exports` then blanks the rows (5,000 row numbers per transaction) and deletes the file through Artifacts, and sets `cleaned_at`. Outcomes, record ids and result links stay; to import the file again, upload it again.
@@ -160,12 +171,12 @@ Capabilities `admin.import.view` (pages and reads) and `admin.import.create` (st
 
 | Operation | Kind | Does |
 | --- | --- | --- |
-| `base.bulk_data.types` | read | Record types the person may import, with their fields |
-| `base.bulk_data.import.list`, `.get`, `.rows` | read | Their runs, one run (with fitting saved mappings and possible parents), a pass's row results |
+| `base.bulk_data.types` | read | Available import targets, mappable fields, restricted field names, duplicate-match fields and Undo support |
+| `base.bulk_data.import.list`, `.get`, `.rows` | read | Their runs, one run with any fitting saved mappings and possible parents they can still access, or a pass's row results |
 | `base.bulk_data.mapping.list` | read | Saved mappings of a record type |
 | `base.bulk_data.import.preview`, `.start` | write | Map a run and start the dry run or the real run |
 | `base.bulk_data.import.cancel` | write | Stop a working run |
-| `base.bulk_data.mapping.save`, `.delete` | write | Saved mappings |
+| `base.bulk_data.mapping.save`, `.delete` | write | Save or delete a shared mapping. Saving accepts an optional `run_id`, which must identify an open run of the same type with a source file and no erasure mark. The Imports page supplies it when saving from a run. |
 | `base.bulk_data.export.get`, `.list` | read | One of the person's exports, with its download path once ready; their newest exports |
 | `base.bulk_data.export.start` | write | Start an export of a list (filters as JSON object text, optionally `except_ids` to leave out) or of ticked ids |
 | `base.bulk_data.update.fields` | read | The fields of a record type the person may set in bulk |
@@ -179,6 +190,8 @@ Receiving the file is the page's `receive` event, a listed allowance: Artifacts 
 `base_bulk_data_runs`, `base_bulk_data_rows` and `base_bulk_data_mappings` (migration `base-bulk-data-001-imports`), `base_bulk_data_exports` (`base-bulk-data-002-exports`), and `base_bulk_data_updates` and `base_bulk_data_update_rows` (`base-bulk-data-003-updates`), every statement carrying the tenant. Owner result links and the `action` outcome are added by `base-bulk-data-005-import-results`; the erasure marks of a run (`erased_for`, `cleaned_at`) and an export's `cleaned_at` by `base-bulk-data-006-import-erasure`; import undo state and row results by `base-bulk-data-007-import-undo`. Changes are audited as `base/bulk_data.run`, `.row`, `.mapping`, `.export`, `.update` and `.update_row`, never with a file's data or a filter's values; the owner audits each record it writes or removes. An erasure's invalidations and clean-up are audited under the same kinds (`.export`, `.run`), as counts and ids. An export keeps its filters only while it runs, and a bulk update only until it has found its records: a search can quote a person's name or email.
 
 **Planner statistics**: a real import pass or bulk update counts the rows each of its transactions writes into every table, the owner's included (`pg_stat_xact_user_tables`). When an attempt stops writing (its slice ends, it finishes or it is stopped), it runs `ANALYZE` on each table it gave 200 or more rows, on the job's connection outside any transaction. Until then the planner keeps the old row count, and a search straight after a large batch can pick a plan that runs for minutes (#717, #719). A role that may not analyze is reported on stderr; the run's result stands.
+
+Migration `base-bulk-data-008-preview-reservations` stores explicit code reservations on check rows so a continued job can still catch repeated codes. Erasure cleanup clears those stored codes.
 
 Not pruned yet: the rows of ended runs, exports and updates stay until a retention period for them is decided (issue 600).
 

@@ -319,11 +319,11 @@ async fn find(
     Ok(candidates)
 }
 
-/// Called after the normalised-name advisory lock, on the create transaction.
 pub async fn check_create(
     client: &dyn ReadClient,
     scope: &Scope,
     new: &NewCompany,
+    preview_matches: Option<&CreateMatches>,
 ) -> Result<Vec<FieldError>> {
     if let Some(anyway) = &new.create_anyway {
         if !(1..=500).contains(&anyway.reason.trim().chars().count())
@@ -339,8 +339,21 @@ pub async fn check_create(
     if policy::get(client, scope, "company.duplicates.on_create").await? != "require_reason" {
         return Ok(Vec::new());
     }
-    let matches = find(client, scope, &DuplicateQuery::from(new)).await?;
-    if matches.is_empty() {
+    let fresh;
+    let matches = match preview_matches {
+        Some(matches) => matches,
+        None => {
+            let found = find(client, scope, &DuplicateQuery::from(new)).await?;
+            let likely = !found.is_empty();
+            let visible = likely && new.create_anyway.is_some() && can_list(client, scope).await?;
+            fresh = CreateMatches {
+                likely,
+                candidates: visible.then_some(found),
+            };
+            &fresh
+        }
+    };
+    if !matches.likely {
         return Ok(Vec::new());
     }
     let Some(anyway) = &new.create_anyway else {
@@ -350,9 +363,9 @@ pub async fn check_create(
         )]);
     };
     // A caller who cannot list companies cannot name the candidates, only give the reason.
-    if !can_list(client, scope).await? {
+    let Some(matches) = &matches.candidates else {
         return Ok(Vec::new());
-    }
+    };
     let mut errors = Vec::new();
     if !matches.iter().all(|c| anyway.candidate_ids.contains(&c.id)) {
         errors.push(FieldError::new(

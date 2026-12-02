@@ -318,8 +318,10 @@ A job a person started calls a write contract as that person through `base/agent
 | Call | Does |
 |---|---|
 | `writable(key)`, `readable(key)` | Whether a job may call the contract: a registered reviewed write (or a read), open to `Channel::Job`, with no step-up. Owners check theirs at boot |
+| `writes()` | Enumerate reviewed writes eligible for a person's job. The caller still checks the person's capability before offering a write |
 | `principal_writable(key, principal)` | `writable`, and the contract's owner admits that principal (`PRINCIPAL_WRITES`) |
 | `preview(&mut client, execution, key, input)` | Schema, live capability and the owner's dry run on a transaction borrowed from the supplied connection (the job's unit's). Normal owner refusals retain authorization decisions. |
+| `preview_with_reservations(&mut client, execution, key, input, prior)` | Run the same preview with previously reserved explicit codes. On success, return the result and the explicit codes reserved by this preview |
 | `commit(tx, execution, key, input)` | The owner's preview, then its commit on `tx`, which must come from `Execution::begin`: the lease, the caller's identity and the enqueue's trace ID hold. Record your own result in the same `tx`, then commit it |
 | `read(db, execution, key, input)` | A read contract on the job's unit, as `Registry::read` |
 | `read_in(tx, execution, key, input)` | A read contract on the supplied transaction, which can also hold the caller’s authorization checks. Takes ownership of the transaction and uses the registry’s read completion rules |
@@ -331,6 +333,8 @@ A job a person started calls a write contract as that person through `base/agent
 - `base/bulk_data` (CSV import) is the first person's caller; `base/watchers` the first principal's.
 
 A list owner can implement `ReadHandler::selection_grid_paths` to declare the Grid root table and paths whose access can affect which rows the list returns. Declare dependencies even when a caller might omit those fields from its output. See [Bulk Data export access](../bulk_data/README.md#an-export) for how filtered exports use the declaration.
+
+An owner can use `OperationClient::reserve_explicit_preview_code` to reject a code already reserved in the same review or supplied by a job caller from an earlier successful preview. The reservation tracks previews only. The owner still checks uniqueness when writing.
 
 ## Page writes declaration and check
 

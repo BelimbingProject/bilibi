@@ -9,7 +9,7 @@ use crate::{
 use bilibi_authz::{authorize_key, authorize_proof, decide_proof, holds_proof, restrictions};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_party_ids::OrganisationId;
-use bilibi_tenancy::{OrganisationProvider, ProofClient, ProofFuture, ReadClient, Scope};
+use bilibi_tenancy::{Channel, OrganisationProvider, ProofClient, ProofFuture, ReadClient, Scope};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashSet;
@@ -629,20 +629,14 @@ pub async fn create_with_fields(
     if trimmed(&new.code).is_none() {
         company.code = available_code(tx.sql(), tenant, &company.name).await?;
     }
-    if let Some(parent) = company.parent_id {
-        authorize_target(tx.sql(), scope, parent, CREATE).await?;
-        require_writable(tx.sql(), scope, parent, true)
-            .await
-            .map_err(|e| match e {
-                crate::WriteError::Access(e) => e,
-                _ => Error::Forbidden,
-            })?;
+    if let Some(error) = check_create_parent(tx.sql(), scope, company.parent_id, true).await? {
+        return Ok(CreateOutcome::Refused(vec![error]));
     }
     tx.sql().execute("SELECT pg_advisory_xact_lock(hashtextextended('company-name-' || $1::text || ':' || lower(btrim($2)), 0))", &[&tenant.to_string(), &company.name]).await?;
     lock_code(tx.sql(), tenant, &company.code).await?;
     let mut errors = check_references(tx.sql(), tenant, &company, None).await?;
     errors.extend(crate::hierarchy::check_parent(tx.sql(), scope, None, company.parent_id).await?);
-    errors.extend(crate::duplicates::check_create(tx.sql(), scope, new).await?);
+    errors.extend(crate::duplicates::check_create(tx.sql(), scope, new, None).await?);
     if !errors.is_empty() {
         return Ok(CreateOutcome::Refused(errors));
     }
@@ -672,6 +666,30 @@ pub async fn create_with_fields(
     crate::field_contributions::create(tx, scope, created.id, fields).await?;
     crate::field_contributions::custom_create(tx, scope, created.id, &custom).await?;
     Ok(CreateOutcome::Created(Box::new(created)))
+}
+
+async fn check_create_parent(
+    client: &dyn ProofClient,
+    scope: &Scope,
+    parent: Option<i64>,
+    lock: bool,
+) -> Result<Option<FieldError>> {
+    let Some(parent) = parent else {
+        return Ok(None);
+    };
+    if !reaches(client, scope, parent).await? {
+        return Err(Error::Forbidden);
+    }
+    match require_writable(client, scope, parent, lock).await {
+        Ok(_) => Ok(None),
+        Err(WriteError::Archived) => Ok(Some(FieldError::new(
+            "parent_id",
+            "The parent company is archived.",
+        ))),
+        Err(WriteError::NotFound) => Err(Error::NotFound),
+        Err(WriteError::Access(error)) => Err(error),
+        Err(_) => Err(Error::Internal),
+    }
 }
 
 /// A reviewed create's normalized company and duplicate suggestions. Preview
@@ -739,6 +757,11 @@ pub async fn preview_create_with_fields(
     };
     if trimmed(&new.code).is_none() {
         company.code = available_code(client, scope.tenant(), &company.name).await?;
+    }
+    if scope.channel() == Channel::Job {
+        if let Some(error) = check_create_parent(client, scope, company.parent_id, false).await? {
+            return Ok(Err(vec![error]));
+        }
     }
     let mut errors = check_references(client, scope.tenant(), &company, None).await?;
     errors.extend(crate::hierarchy::check_parent(client, scope, None, company.parent_id).await?);

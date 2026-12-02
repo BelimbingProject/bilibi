@@ -11,6 +11,7 @@ bilibi-party = { path = "../party" }
 bilibi-principal-directory.workspace = true
 bilibi-agent-api = { path = "../../base/agent_api" }
 bilibi-audit.workspace = true
+bilibi-bulk-data.workspace = true
 bilibi-authz = { path = "../../base/authz" }
 bilibi-database.workspace = true
 bilibi-geonames = { path = "../geonames" }

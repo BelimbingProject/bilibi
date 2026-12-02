@@ -6,8 +6,8 @@
 //! it, and sent with the contract that starts a pass.
 use super::{banner, dismiss, render, status, view, when, Confirmation, Pages, INDEX};
 use crate::{
-    mapping::FieldErrors, FieldMap, Kind, Mapping, Outcome, Pass, Policy, Run, RunState,
-    SavedMapping, TypeInfo, CREATE,
+    mapping::FieldErrors, FieldMap, Kind, Mapping, Outcome, Pass, Policy, Run, RunState, TypeInfo,
+    CREATE,
 };
 use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_authz::effective_capabilities;
@@ -89,7 +89,7 @@ pub(super) struct Detail {
     rows_changed: bool,
     run: Option<Run>,
     info: Option<TypeInfo>,
-    saved: Vec<SavedMapping>,
+    saved: Vec<(String, String)>,
     parents: BTreeMap<&'static str, Vec<Run>>,
     /// The mapping as the person is editing it.
     draft: Option<Mapping>,
@@ -438,9 +438,25 @@ impl Detail {
                     .map_err(Error::refused)?
                     .get("id")
                     .and_then(|id| id.parse::<i64>().ok());
-                match self.saved.iter().find(|saved| Some(saved.id) == chosen) {
+                let client = db.get().await?;
+                let run = self.pages.bulk.run(&**client, scope, self.id).await?;
+                let saved = if run.state.open() && !run.erased {
+                    match self
+                        .pages
+                        .bulk
+                        .mappings(&**client, scope, &run.record_type, Some(&run.header))
+                        .await
+                    {
+                        Ok(mappings) => mappings.into_iter().find(|saved| Some(saved.id) == chosen),
+                        Err(Error::Forbidden | Error::NotFound) => None,
+                        Err(error) => return Err(error),
+                    }
+                } else {
+                    None
+                };
+                match saved {
                     Some(saved) => {
-                        let mut mapping = saved.mapping.clone();
+                        let mut mapping = saved.mapping;
                         // Keep the parent imports this run already names.
                         if let Some(draft) = &self.draft {
                             for entry in &mut mapping.fields {
@@ -451,7 +467,7 @@ impl Detail {
                                     .and_then(|old| old.parent_run);
                             }
                         }
-                        let name = saved.name.clone();
+                        let name = saved.name;
                         self.errors = self
                             .info
                             .as_ref()
@@ -496,8 +512,7 @@ impl Detail {
                 for entry in &mut mapping.fields {
                     entry.parent_run = None;
                 }
-                let input =
-                    json!({"record_type": run.record_type, "name": name, "mapping": mapping});
+                let input = json!({"run_id": run.id, "record_type": run.record_type, "name": name, "mapping": mapping});
                 if self
                     .submit(
                         db,
@@ -552,12 +567,24 @@ impl Detail {
         let may_create = effective_capabilities(client, scope)
             .await?
             .contains(CREATE);
-        if info.is_some() && run.state.open() {
-            self.saved = pages
+        self.saved.clear();
+        self.parents.clear();
+        if info.is_some() && run.state.open() && !run.erased {
+            match pages
                 .bulk
                 .mappings(client, scope, &run.record_type, Some(&run.header))
-                .await?;
-            self.parents = pages.bulk.parents(client, scope, &run.record_type).await?;
+                .await
+            {
+                Ok(mappings) => {
+                    self.saved = mappings
+                        .into_iter()
+                        .map(|saved| (saved.name, saved.id.to_string()))
+                        .collect();
+                    self.parents = pages.bulk.parents(client, scope, &run.record_type).await?;
+                }
+                Err(Error::Forbidden | Error::NotFound) => {}
+                Err(error) => return Err(error),
+            }
         }
         let display = pages.display(client, scope).await?;
         let undo = pages.bulk.undo_availability(client, scope, &run).await?;
@@ -585,11 +612,18 @@ impl Detail {
                 self.state.page_size as i64,
             )
             .await?;
-        if self.draft.is_none() {
-            self.draft = run
-                .mapping
-                .clone()
-                .or_else(|| info.as_ref().map(|info| guess(info, &run.header)));
+        if run.erased {
+            self.draft = None;
+        } else if let Some(info) = &info {
+            if let Some(draft) = &mut self.draft {
+                draft.redact_fixed_values(|field| info.restricted.iter().any(|name| name == field));
+            } else {
+                self.draft = Some(
+                    run.mapping
+                        .clone()
+                        .unwrap_or_else(|| guess(info, &run.header)),
+                );
+            }
         }
         let label = pages.bulk.label(&run.record_type).to_owned();
         let mut parts = Vec::new();
@@ -982,11 +1016,6 @@ impl Detail {
     fn saved_mappings(&self) -> Result<Html> {
         let mut body = Html::EMPTY;
         if !self.saved.is_empty() {
-            let options: Vec<(String, String)> = self
-                .saved
-                .iter()
-                .map(|saved| (saved.name.clone(), saved.id.to_string()))
-                .collect();
             body.push(&render(Form {
                 id: "import-apply-form",
                 event: "apply_mapping",
@@ -998,7 +1027,7 @@ impl Detail {
                         .kind(InputKind::Select)
                         .label("Saved mapping")
                         .prompt("Choose a mapping saved for these columns")
-                        .options(choices(&options)),
+                        .options(choices(&self.saved)),
                 )?,
                 actions: render(Button {
                     id: "import-apply",

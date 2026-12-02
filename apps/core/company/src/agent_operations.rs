@@ -25,7 +25,7 @@ use bilibi_agent_api::{
 };
 use bilibi_database::{Db, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
-use bilibi_tenancy::{OrganisationDirectory, Scope};
+use bilibi_tenancy::{Channel, OrganisationDirectory, Scope};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -381,7 +381,17 @@ impl WriteHandler for Create {
                 .await?
                 .map_err(invalid)?;
             let company = preview.company;
-            if !generated && !client.reserve_preview_value("core.company.code", &company.code) {
+            if scope.channel() == Channel::Job {
+                let errors =
+                    crate::duplicates::check_create(client, scope, &new, Some(&preview.matches))
+                        .await?;
+                if !errors.is_empty() {
+                    return Err(invalid(errors));
+                }
+            }
+            if !generated
+                && !client.reserve_explicit_preview_code("core.company.code", &company.code)
+            {
                 return Err(invalid(vec![FieldError::new(
                     "code",
                     "has already been taken",
