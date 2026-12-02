@@ -456,25 +456,42 @@ pub(crate) async fn list(
     Ok((runs, total))
 }
 
-/// The person's completed runs of these record types in this company:
-/// the parents a child import may name. A run an erasure cleaned keeps no
-/// source keys, so it is not offered.
+/// Use one eligibility rule for parent selection, validation and row lookup.
+/// Erased runs no longer supply source keys.
+pub(crate) const ELIGIBLE_PARENT: &str = "p.tenant_id=$1 AND p.started_by=$2 AND p.company_id=$3 AND p.record_type=ANY($4) AND p.state='completed' AND cardinality(p.erased_for)=0";
+
+/// List recent eligible parents for the mapping picker.
 pub(crate) async fn completed(
     client: &impl GenericClient,
     scope: &Scope,
     company: i64,
     record_types: &[&str],
 ) -> Result<Vec<Run>> {
-    let types: Vec<String> = record_types.iter().map(|key| (*key).to_owned()).collect();
     client
         .query(
-            &format!("SELECT {COLUMNS} FROM base_bulk_data_runs WHERE tenant_id=$1 AND started_by=$2 AND company_id=$3 AND record_type=ANY($4) AND state='completed' AND cardinality(erased_for)=0 ORDER BY id DESC LIMIT 50"),
-            &[&scope.tenant(), &scope.user(), &company, &types],
+            &format!("SELECT {COLUMNS} FROM base_bulk_data_runs p WHERE {ELIGIBLE_PARENT} ORDER BY id DESC LIMIT 50"),
+            &[&scope.tenant(), &scope.user(), &company, &record_types],
         )
         .await?
         .iter()
         .map(Run::from_row)
         .collect()
+}
+
+pub(crate) async fn completed_parent(
+    client: &impl GenericClient,
+    scope: &Scope,
+    company: i64,
+    record_types: &[&str],
+    id: i64,
+) -> Result<bool> {
+    Ok(client
+        .query_one(
+            &format!("SELECT EXISTS(SELECT 1 FROM base_bulk_data_runs p WHERE {ELIGIBLE_PARENT} AND p.id=$5)"),
+            &[&scope.tenant(), &scope.user(), &company, &record_types, &id],
+        )
+        .await?
+        .get(0))
 }
 
 pub(crate) async fn rows(

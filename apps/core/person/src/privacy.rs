@@ -32,6 +32,35 @@ const FIELDS: [&str; 5] = ["name", "code", "email", "phone", "custom"];
 /// The kind a kept document is listed under.
 const DOCUMENT_KIND: &str = "core.person document";
 
+/// Shares the Person row lock with writes that attach records to the subject.
+/// On contention, let the erasure job retry without holding other locks.
+pub async fn lock_erasure_subject(
+    tx: &MutationTransaction<'_>,
+    scope: &Scope,
+    grant: &Erasure,
+) -> Result<()> {
+    grant.check(scope)?;
+    if tx.context().tenant != scope.tenant() {
+        return Err(Error::Forbidden);
+    }
+    let person = grant.person().ok_or(Error::Forbidden)?;
+    tx.sql()
+        .query(
+            "SELECT id FROM persons WHERE tenant_id=$1 AND id=$2 FOR UPDATE NOWAIT",
+            &[&scope.tenant(), &person.get()],
+        )
+        .await
+        .map_err(|error| {
+            let error = Error::from(error);
+            if error.is_retryable_lock_contention() {
+                Error::Conflict
+            } else {
+                error
+            }
+        })?;
+    Ok(())
+}
+
 struct Files {
     media: Arc<Media>,
     artifacts: Arc<Artifacts>,

@@ -7,7 +7,8 @@
 //! Uploading the file is the page's for now (agent-supplied files are a later
 //! phase of issue 133), so an agent works on runs its person uploaded.
 use crate::{
-    mapping::MAX_FIELDS, Action, BulkData, Mapping, Outcome, Pass, WriteError, CREATE, VIEW,
+    mapping::{MAX_FIELDS, MAX_FIXED_VALUE_CHARS},
+    Action, BulkData, Mapping, Outcome, Pass, WriteError, CREATE, VIEW,
 };
 use bilibi_agent_api::{
     json::{Data, Output, Page},
@@ -142,7 +143,7 @@ impl ReadHandler for Read {
                         "fields": info.fields.iter().map(|field| json!({
                             "name": field.name,
                             "label": field.label,
-                            "type": field.kind.as_str(),
+                            "type": field.input_type(),
                             "required": field.required,
                             "choices": field.choices,
                             "parent": field.reference.and_then(|r| r.parent),
@@ -440,7 +441,7 @@ fn mapping_schema() -> Value {
         "fields": {"type": "array", "description": "One entry per field: the column that fills it, or a fixed value. A reference field's column is looked up, or with parent_run names a row of that earlier import by its source key.", "items": {"type": "object", "required": ["field"], "properties": {
             "field": {"type": "string", "maxLength": 100},
             "column": {"type": "string", "maxLength": 255},
-            "value": {"type": "string", "maxLength": 1000},
+            "value": {"type": "string", "maxLength": MAX_FIXED_VALUE_CHARS},
             "parent_run": {"type": "integer", "minimum": 1}
         }}},
         "source_key": {"type": "string", "maxLength": 255, "description": "The column whose value later child imports use to name this run's rows."},

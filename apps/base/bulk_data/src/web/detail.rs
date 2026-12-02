@@ -101,6 +101,12 @@ pub(super) struct Detail {
 fn dom(name: &str) -> String {
     name.replace('_', "-")
 }
+
+fn row_count_text(count: i32) -> String {
+    let unit = if count == 1 { "row" } else { "rows" };
+    format!("{count} {unit}")
+}
+
 fn normal(text: &str) -> String {
     text.chars()
         .filter(char::is_ascii_alphanumeric)
@@ -135,6 +141,28 @@ fn guess(info: &TypeInfo, header: &[String]) -> Mapping {
         source_key: None,
         duplicates: Policy::Skip,
     }
+}
+
+fn redact_draft(draft: &mut Mapping, info: &TypeInfo, previous: Option<&TypeInfo>) {
+    draft.redact_fixed_values(|field, value| {
+        info.restricted.iter().any(|name| name == field)
+            || info
+                .fields
+                .iter()
+                .find(|offered| offered.name == field)
+                .is_some_and(|offered| {
+                    let previously_offered = previous
+                        .and_then(|info| info.fields.iter().find(|offered| offered.name == field));
+                    previously_offered.is_none_or(|previous| {
+                        !offered
+                            .blocked_properties
+                            .is_subset(&previous.blocked_properties)
+                    }) && crate::mapping::fixed_contains_restricted(
+                        value,
+                        &offered.blocked_properties,
+                    )
+                })
+    });
 }
 
 impl Detail {
@@ -183,7 +211,7 @@ impl Detail {
             .iter()
             .filter_map(|(key, value)| {
                 let key = key.strip_prefix("map[")?.strip_suffix(']')?;
-                Some((key, value.as_str().filter(|value| value.len() <= 1000)?))
+                Some((key, value.as_str()?))
             })
             .collect();
         let column = |choice: &str| {
@@ -285,6 +313,17 @@ impl Detail {
                 Ok(false)
             }
             Err(ContractError::InvalidInput(fields)) => {
+                let mut mapped = FieldErrors::new();
+                for (key, messages) in fields {
+                    let field = key
+                        .strip_prefix("mapping.fields.")
+                        .and_then(|path| path.strip_suffix(".value"))
+                        .and_then(|index| index.parse::<usize>().ok())
+                        .and_then(|index| self.draft.as_ref()?.fields.get(index));
+                    let key = field.map_or(key, |entry| format!("fields.{}", entry.field));
+                    mapped.entry(key).or_default().extend(messages);
+                }
+                let fields = mapped;
                 let general: Vec<String> = fields
                     .iter()
                     .filter(|(key, _)| {
@@ -345,7 +384,7 @@ impl Detail {
                     return Ok(());
                 };
                 let input = json!({"run_id": run.id, "version": run.version, "mapping": mapping});
-                let (rows, file) = (run.row_count, run.file_name.clone());
+                let (rows, file) = (row_count_text(run.row_count), run.file_name.clone());
                 self.confirm = None;
                 let (event, contract) = if event == "preview" {
                     ("preview", "base.bulk_data.import.preview")
@@ -361,9 +400,9 @@ impl Detail {
                     self.say(
                         StatusKind::Success,
                         if event == "preview" {
-                            format!("Checking the {rows} rows of {file}; nothing is written. Each row's result appears below.")
+                            format!("Checking {rows} from {file}. The check writes no records. Each row's result appears below.")
                         } else {
-                            format!("Importing the {rows} rows of {file}. You get a notice when it finishes.")
+                            format!("Importing {rows} from {file}. You get a notice when it finishes.")
                         },
                     );
                 }
@@ -456,7 +495,24 @@ impl Detail {
                 };
                 match saved {
                     Some(saved) => {
+                        let info = match self
+                            .pages
+                            .bulk
+                            .record_type(&**client, scope, &run.record_type)
+                            .await
+                        {
+                            Ok(info) => info,
+                            Err(Error::Forbidden | Error::NotFound) => {
+                                self.say(
+                                    StatusKind::Info,
+                                    "This saved mapping is no longer available.",
+                                );
+                                return Ok(());
+                            }
+                            Err(error) => return Err(error),
+                        };
                         let mut mapping = saved.mapping;
+                        redact_draft(&mut mapping, &info, None);
                         // Keep the parent imports this run already names.
                         if let Some(draft) = &self.draft {
                             for entry in &mut mapping.fields {
@@ -468,21 +524,16 @@ impl Detail {
                             }
                         }
                         let name = saved.name;
-                        self.errors = self
-                            .info
-                            .as_ref()
-                            .map(|info| {
-                                mapping
-                                    .check(
-                                        &info.fields,
-                                        &[],
-                                        self.run.as_ref().map(|run| run.header.as_slice()),
-                                        !info.matches.is_empty(),
-                                    )
-                                    .err()
-                                    .unwrap_or_default()
-                            })
+                        self.errors = mapping
+                            .check(
+                                &info.fields,
+                                &[],
+                                Some(&run.header),
+                                !info.matches.is_empty(),
+                            )
+                            .err()
                             .unwrap_or_default();
+                        self.info = Some(info);
                         self.draft = Some(mapping);
                         self.say(
                             if self.errors.is_empty() { StatusKind::Info } else { StatusKind::Error },
@@ -554,7 +605,7 @@ impl Detail {
         let pages = self.pages.clone();
         let object = db.get().await?;
         let client: &tokio_postgres::Client = object;
-        let run = pages.bulk.run(client, scope, self.id).await?;
+        let mut run = pages.bulk.run(client, scope, self.id).await?;
         let info = match pages
             .bulk
             .record_type(client, scope, &run.record_type)
@@ -612,17 +663,20 @@ impl Detail {
                 self.state.page_size as i64,
             )
             .await?;
+        let stored_mapping = run.mapping.take();
         if run.erased {
             self.draft = None;
         } else if let Some(info) = &info {
             if let Some(draft) = &mut self.draft {
-                draft.redact_fixed_values(|field| info.restricted.iter().any(|name| name == field));
+                redact_draft(draft, info, self.info.as_ref());
             } else {
-                self.draft = Some(
-                    run.mapping
-                        .clone()
-                        .unwrap_or_else(|| guess(info, &run.header)),
-                );
+                self.draft = Some(match stored_mapping {
+                    Some(mut mapping) => {
+                        redact_draft(&mut mapping, info, None);
+                        mapping
+                    }
+                    None => guess(info, &run.header),
+                });
             }
         }
         let label = pages.bulk.label(&run.record_type).to_owned();
@@ -702,7 +756,7 @@ impl Detail {
         let progress = if run.state == RunState::Undoing {
             format!("{} of {} created records", run.undo.done(), run.run.create)
         } else if run.state.working() {
-            format!("{} of {} rows", run.progress(), run.row_count)
+            format!("{} of {}", run.progress(), row_count_text(run.row_count))
         } else {
             run.row_count.to_string()
         };
@@ -852,6 +906,14 @@ impl Detail {
                     Kind::Custom(bilibi_custom_fields::Kind::Reference)
                 ) {
                     input.hint("The record's number, as on its page address.")
+                } else if field.structure == Some(crate::Structure::Object) {
+                    input
+                        .kind(InputKind::Textarea)
+                        .hint("Enter a JSON object, such as {}.")
+                } else if field.structure == Some(crate::Structure::Array) {
+                    input
+                        .kind(InputKind::Textarea)
+                        .hint("Enter a JSON array, such as [].")
                 } else {
                     input
                 };
@@ -875,17 +937,19 @@ impl Detail {
                             parent.id.to_string(),
                         ));
                     }
+                    let selected = entry.and_then(|entry| entry.parent_run);
+                    if let Some(parent) = selected {
+                        let key = parent.to_string();
+                        if !options.iter().any(|(_, value)| value == &key) {
+                            options.push((format!("Key of import {parent}"), key));
+                        }
+                    }
                     let mut select = bilibi_ui::Field::in_form("map", &format!("p_{}", field.name))
                         .id(format!("{id}-parent"))
                         .kind(InputKind::Select)
                         .label("Find it by")
                         .options(choices(&options))
-                        .value(
-                            entry
-                                .and_then(|entry| entry.parent_run)
-                                .map(|run| run.to_string())
-                                .unwrap_or_default(),
-                        );
+                        .value(selected.map(|run| run.to_string()).unwrap_or_default());
                     if reference.lookup.is_none() {
                         select = select.prompt("Choose the parent import");
                     }
@@ -994,7 +1058,7 @@ impl Detail {
             id: "import-start",
             button_type: "button",
             event: "request_start",
-            body: Html::text(&format!("Import {} rows", run.row_count)),
+            body: Html::text(&format!("Import {}", row_count_text(run.row_count))),
             ..Button::default()
         })?);
         body.push(&actions);
@@ -1068,15 +1132,15 @@ impl Detail {
         };
         let text = if run.stopped {
             format!(
-                "The {what} stopped before it finished, after {} of {} rows: your access changed, or it failed every attempt. Cancel it to map and start again.",
+                "The {what} stopped after {} of {}. Your access changed, or the job failed every attempt. Cancel it to map and start again.",
                 run.progress(),
-                run.row_count
+                row_count_text(run.row_count)
             )
         } else {
             format!(
-                "{} of {} rows done. This page follows along; you can leave it.",
+                "{} of {} done. You can leave this page while the job runs.",
                 run.progress(),
-                run.row_count
+                row_count_text(run.row_count)
             )
         };
         let mut body = render(Alert {
@@ -1472,8 +1536,8 @@ impl Detail {
         Ok(Some(match confirm {
             Confirm::Start => {
                 let consequence = format!(
-                    "Import {} rows of {} as {}?",
-                    run.row_count,
+                    "Import {} from {} as {}?",
+                    row_count_text(run.row_count),
                     run.file_name,
                     label.to_lowercase()
                 );

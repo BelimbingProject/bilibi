@@ -37,6 +37,18 @@ const EXPORT_CLEANED: &str = "UPDATE base_bulk_data_exports SET cleaned_at=clock
 const RUN_CLEANED: &str = "UPDATE base_bulk_data_runs SET file_name='[erased]',header='[]'::jsonb,mapping=NULL,cleaned_at=clock_timestamp(),source_artifact=NULL,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND cleaned_at IS NULL";
 
 impl BulkData {
+    pub fn import_keys_for_table<'a>(
+        &'a self,
+        table: &'a str,
+    ) -> impl Iterator<Item = &'static str> + 'a {
+        self.types
+            .values()
+            .filter(move |registered| {
+                registered.definition.table == table && registered.definition.import.is_some()
+            })
+            .map(|registered| registered.key)
+    }
+
     pub(crate) async fn guard_import_copy(
         &self,
         tx: &tokio_postgres::Transaction<'_>,
@@ -44,6 +56,7 @@ impl BulkData {
         registered: &crate::record::Registered,
     ) -> Result<()> {
         let mut types = std::collections::BTreeSet::from([registered.key]);
+        types.extend(registered.enrichment.iter().copied());
         types.extend(
             registered
                 .import()?
@@ -63,19 +76,20 @@ impl BulkData {
         Ok(())
     }
 
-    /// The record types whose import runs can hold a record of this type's
-    /// data: the type itself, and each type with a field naming it as the
-    /// parent (its file names those records, and its messages quote them).
+    /// Include discovered targets because they call the same create contract.
+    /// Child runs can also name the parent records in their files and quote
+    /// them in their row messages.
     fn erasure_types(&self, record_type: &str) -> Vec<String> {
         let mut types = vec![record_type.to_owned()];
         for registered in self.types.values() {
             if registered.key != record_type
-                && registered
-                    .definition
-                    .import
-                    .iter()
-                    .flat_map(|import| import.references)
-                    .any(|reference| reference.parent == Some(record_type))
+                && (registered.enrichment.contains(&record_type)
+                    || registered
+                        .definition
+                        .import
+                        .iter()
+                        .flat_map(|import| import.references)
+                        .any(|reference| reference.parent == Some(record_type)))
             {
                 types.push(registered.key.to_owned());
             }
@@ -87,8 +101,8 @@ impl BulkData {
     /// import runs for clean-up: filters, linked columns and uploaded files
     /// can include the subject without naming their ID. Call inside the
     /// transaction that erases source data, before changing it. `Conflict`
-    /// when an export of the type is still reading: the erasure's job
-    /// retries.
+    /// when an export of the type is still reading or an import holds a run
+    /// lock the erasure needs. The erasure job retries.
     pub async fn erase_exports_in(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -151,20 +165,29 @@ impl BulkData {
             let run_types = types.clone();
             tx.mutate(move |sql| Box::pin(async move {
                 let rows = sql.query(
-                    "UPDATE base_bulk_data_runs SET erased_for=array_append(erased_for,$3), \
+                    "WITH locked AS (SELECT id FROM base_bulk_data_runs \
+                     WHERE tenant_id=$1 AND record_type=ANY($2) AND cleaned_at IS NULL AND NOT ($3=ANY(erased_for)) \
+                     ORDER BY id FOR UPDATE NOWAIT) \
+                     UPDATE base_bulk_data_runs SET erased_for=array_append(erased_for,$3), \
                      file_name=$4,header='[]'::jsonb,mapping=NULL, \
                      finished_at=CASE WHEN state IN ('previewing','running') THEN clock_timestamp() ELSE finished_at END, \
                      undo_finished_at=CASE WHEN state='undoing' THEN clock_timestamp() ELSE undo_finished_at END, \
                      state=CASE WHEN state IN ('previewing','running','undoing') THEN 'cancelled' ELSE state END, \
                      version=version+1,updated_at=clock_timestamp() \
-                     WHERE tenant_id=$1 AND record_type=ANY($2) AND cleaned_at IS NULL AND NOT ($3=ANY(erased_for)) RETURNING id,state",
+                     WHERE tenant_id=$1 AND id IN (SELECT id FROM locked) RETURNING id,state",
                     &[&tenant, &run_types, &person, &ERASED_FILE_NAME],
                 ).await?;
                 Ok(((), rows.iter().map(|row| Change {
                     kind: "base/bulk_data.run".into(), id: row.get(0), old: Value::Null,
                     new: json!({"state":row.get::<_, String>(1),"erased_for":person}),
                 }).collect()))
-            })).await?;
+            })).await.map_err(|error| {
+                if error.is_retryable_lock_contention() {
+                    Error::Conflict
+                } else {
+                    error
+                }
+            })?;
         }
         // A fixed value has no subject identifier by which it can be matched
         // safely. Delete every company-shared mapping of the affected types,

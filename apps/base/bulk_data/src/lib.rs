@@ -33,7 +33,7 @@ pub use export::{ExportRun, ExportState, EXPORTED};
 pub use files::{RunFiles, ARTIFACT_OWNER, FILES};
 pub use mapping::{FieldMap, Mapping, Policy};
 pub use record::{
-    BulkUpdate, Duplicates, Export, Field, Import, Kind, Lookup, RecordType, Reference,
+    BulkUpdate, Duplicates, Export, Field, Import, Kind, Lookup, RecordType, Reference, Structure,
     RECORD_TYPES,
 };
 pub use result::{ImportOutcome, ImportResult, ImportResults, ResultLink, IMPORT_RESULTS};
@@ -264,6 +264,16 @@ impl BulkData {
             .get(key)
             .ok_or_else(|| refused("record_type", "is not a registered Bulk Data type"))
     }
+    fn parent_types<'a>(&self, parent: &'a str) -> Vec<&'a str> {
+        std::iter::once(parent)
+            .chain(
+                self.types
+                    .values()
+                    .filter(|registered| registered.enrichment.contains(&parent))
+                    .map(|registered| registered.key),
+            )
+            .collect()
+    }
     /// A field's label on a record type: what a bulk update sets.
     pub fn field_label<'a>(&'a self, key: &str, field: &'a str) -> &'a str {
         self.types
@@ -311,6 +321,16 @@ impl BulkData {
         let restricted =
             bilibi_authz::restrictions_for(client, scope, registered.definition.table).await?;
         let mut fields = registered.fields.clone();
+        for field in &mut fields {
+            if let Some(properties) = registered.nested_fields.get(&field.name) {
+                field.blocked_properties.extend(
+                    properties
+                        .iter()
+                        .filter(|name| restricted.contains(*name))
+                        .cloned(),
+                );
+            }
+        }
         if let Some(binding) = registered.custom {
             fields.extend(
                 self.custom_fields
@@ -336,7 +356,11 @@ impl BulkData {
             label: registered.definition.label,
             path: registered.definition.path,
             fields,
-            restricted: restricted.into_iter().map(|field| field.name).collect(),
+            restricted: restricted
+                .into_iter()
+                .map(|field| field.name)
+                .chain(registered.withheld_fields.iter().cloned())
+                .collect(),
             matches: registered
                 .import()?
                 .duplicates
@@ -356,14 +380,34 @@ impl BulkData {
         bilibi_authz::authorize_key(client, scope, VIEW).await?;
         let held = bilibi_authz::effective_capabilities(client, scope).await?;
         let mut types = Vec::new();
-        for registered in self.types.values() {
-            let import = registered.definition.import.as_ref();
-            if import.is_some_and(|import| held.contains(import.capability))
+        let permitted = |registered: &Registered| {
+            registered
+                .import()
+                .is_ok_and(|import| held.contains(import.capability))
                 && registered
                     .create_capability
                     .is_none_or(|key| held.contains(key))
+        };
+        for registered in self
+            .types
+            .values()
+            .filter(|registered| permitted(registered))
+        {
+            if registered
+                .enrichment
+                .iter()
+                .filter_map(|key| self.types.get(key))
+                .any(permitted)
             {
-                types.push(self.info(client, scope, registered).await?);
+                continue;
+            }
+            let info = self.info(client, scope, registered).await?;
+            if !registered
+                .fields
+                .iter()
+                .any(|field| field.required && info.restricted.contains(&field.name))
+            {
+                types.push(info);
             }
         }
         types.sort_by(|a, b| a.label.cmp(b.label));
@@ -587,9 +631,11 @@ impl BulkData {
             if let Some(registered) = self.types.get(record_type.as_str()) {
                 let fields =
                     bilibi_authz::fields::for_table(registered.definition.table, &restricted)?;
-                mapping.redact_fixed_values(|field| fields.contains(field));
+                mapping.redact_fixed_values(|field, fixed| {
+                    registered.field_restricted(field, Some(fixed), &fields)
+                });
             } else {
-                mapping.redact_fixed_values(|_| true);
+                mapping.redact_fixed_values(|_, _| true);
             }
         }
         Ok(())
@@ -660,12 +706,9 @@ impl BulkData {
         let restricted =
             bilibi_authz::restrictions_for(client, scope, registered.definition.table).await?;
         saved.retain(|saved| {
-            saved
-                .mapping
-                .fields
-                .iter()
-                .all(|entry| !restricted.contains(&entry.field))
-                && header.is_none_or(|header| saved.mapping.fits(header))
+            saved.mapping.fields.iter().all(|entry| {
+                !registered.field_restricted(&entry.field, entry.value.as_deref(), &restricted)
+            }) && header.is_none_or(|header| saved.mapping.fits(header))
         });
         Ok(saved)
     }
@@ -685,7 +728,9 @@ impl BulkData {
         };
         for reference in import.references {
             if let Some(parent) = reference.parent {
-                let mut runs = store::completed(client, scope, company.get(), &[parent]).await?;
+                let mut runs =
+                    store::completed(client, scope, company.get(), &self.parent_types(parent))
+                        .await?;
                 self.redact_run_mappings(client, scope, &mut runs).await?;
                 parents.insert(reference.field, runs);
             }
@@ -1136,20 +1181,24 @@ impl BulkData {
             .err()
             .unwrap_or_default();
         for entry in &mapping.fields {
-            let (Some(parent), Some(reference)) = (
+            let (Some(parent), Some(parent_type)) = (
                 entry.parent_run,
                 offered
                     .iter()
                     .find(|field| field.name == entry.field)
-                    .and_then(|field| field.reference),
+                    .and_then(|field| field.reference)
+                    .and_then(|reference| reference.parent),
             ) else {
                 continue;
             };
-            let kinds: Vec<&str> = reference.parent.into_iter().collect();
-            let found = store::completed(client, scope, run.company, &kinds)
-                .await?
-                .iter()
-                .any(|candidate| candidate.id == parent);
+            let found = store::completed_parent(
+                client,
+                scope,
+                run.company,
+                &self.parent_types(parent_type),
+                parent,
+            )
+            .await?;
             if !found {
                 errors
                     .entry(format!("fields.{}", entry.field))
@@ -1301,8 +1350,7 @@ inventory::submit! { bilibi_module_registry::Module {
         bilibi_module_registry::Service { id: SERVICE, factory: |services| {
             let jobs = services.get::<JobContracts>(bilibi_agent_api::job::SERVICE)?;
             let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?;
-            let mut types = record::register(&catalog, &jobs)?;
-            custom::register(&catalog, &jobs, &mut types)?;
+            let types = record::register(&catalog, &jobs)?;
             files::bind(services.get::<PartyProofs>("base/tenancy.parties")?)?;
             let bulk = Arc::new(BulkData {
                 boundary: services.get("base/database.mutations")?,

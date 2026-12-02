@@ -26,6 +26,15 @@ fn invalid(entry: &Entry) -> RegistryError {
 
 inventory::submit! { Consumer::new::<CustomImport>(CUSTOM_IMPORTS, "base/bulk_data", |_| Ok(())) }
 
+pub(crate) fn patch_schema(schema: &Value) -> bool {
+    schema["type"] == "array"
+        && schema["items"]["type"] == "object"
+        && schema["items"]["properties"]["key"]["type"] == "string"
+        && schema["items"]["properties"]["value"]["type"] == "string"
+        && schema["items"]["properties"]["values"]["type"] == "array"
+        && schema["items"]["properties"]["values"]["items"]["type"] == "string"
+}
+
 pub(crate) fn register(
     catalog: &Catalog,
     jobs: &bilibi_agent_api::job::JobContracts,
@@ -54,15 +63,9 @@ pub(crate) fn register(
             return Err(invalid(entry));
         }
         let accepts = |operation: &str, field: &str| {
-            jobs.writable(operation).ok().is_some_and(|operation| {
-                let schema = &operation.input["properties"][field];
-                schema["type"] == "array"
-                    && schema["items"]["type"] == "object"
-                    && schema["items"]["properties"]["key"]["type"] == "string"
-                    && schema["items"]["properties"]["value"]["type"] == "string"
-                    && schema["items"]["properties"]["values"]["type"] == "array"
-                    && schema["items"]["properties"]["values"]["items"]["type"] == "string"
-            })
+            jobs.writable(operation)
+                .ok()
+                .is_some_and(|operation| patch_schema(&operation.input["properties"][field]))
         };
         let Some(import) = &registered.definition.import else {
             return Err(invalid(entry));
@@ -76,6 +79,9 @@ pub(crate) fn register(
             return Err(invalid(entry));
         }
         registered.custom = Some(binding);
+        registered
+            .withheld_fields
+            .insert(binding.create_field.into());
     }
     Ok(())
 }
@@ -88,6 +94,8 @@ pub(crate) fn field(definition: bilibi_custom_fields::Definition) -> Field {
         required: false,
         choices: Vec::new(),
         reference: None,
+        structure: None,
+        blocked_properties: Default::default(),
     }
 }
 

@@ -1,6 +1,9 @@
 use super::{Failure, Person};
 use bilibi_database::Db;
+use bilibi_tenancy::Scope;
+use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use tokio_postgres::Client;
 
 const PRODUCT: &str = "core.product.create";
@@ -8,6 +11,16 @@ const COMPANY: &str = "core.company.create";
 const TYPES: &str = "base.bulk_data.types";
 const PREVIEW: &str = "base.bulk_data.import.preview";
 const START: &str = "base.bulk_data.import.start";
+const ADDRESS: &str = "core.address.create";
+const TEAM: &str = "core.team.create";
+
+fn listed(types: &Value, key: &str) -> bool {
+    types
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["key"] == key)
+}
 
 fn product(types: &Value) -> Option<&Value> {
     types
@@ -227,5 +240,298 @@ pub(super) async fn check_restricted_company(
         }
     }
     println!("Company import refused a Tax ID restricted after approval without creating the company, and history hid the fixed value.");
+    Ok(())
+}
+
+pub(super) async fn structured(
+    manager: &Person<'_>,
+    administrator: &Person<'_>,
+    db: &mut Db,
+    sql: &Client,
+) -> Result<(), Failure> {
+    let tenant = manager.scope.tenant();
+    let user = manager.scope.user();
+    let types = manager.read(db, TYPES, json!({})).await?;
+    for key in [
+        ADDRESS,
+        "core.address.company.create_and_attach",
+        "core.address.person.create_and_attach",
+    ] {
+        if !listed(&types, key) {
+            return Err(format!("The eligible structured contract {key} is missing.").into());
+        }
+    }
+    if listed(&types, "core.person.create") || !listed(&types, "core/person.contacts") {
+        return Err("Contacts should offer the enriched import once.".into());
+    }
+    administrator
+        .write(
+            db,
+            "base.custom_fields.define",
+            json!({"record_type":"person","key":"import_note","label":"Import note","kind":"text"}),
+        )
+        .await?;
+    sql.execute(
+        "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES($1,$2,'admin.person.import',false)",
+        &[&tenant, &user],
+    ).await?;
+    let types = manager.read(db, TYPES, json!({})).await?;
+    if !listed(&types, "core.person.create") || listed(&types, "core/person.contacts") {
+        return Err("Contacts with create permission should offer the basic import.".into());
+    }
+    let mapping = json!({"fields":[
+        {"field":"name","column":"Name"},
+        {"field":"kind","value":"human"},
+        {"field":"cf_import_note","value":"Saved with create permission"}
+    ],"source_key":"Ref"});
+    let run = manager
+        .upload(
+            db,
+            "core.person.create",
+            "basic-contacts.csv",
+            b"Ref,Name\r\nC1,Basic Import Contact\r\n",
+        )
+        .await?;
+    if manager.pass(db, START, run, &mapping).await?.run.create != 1
+        || !sql.query_one(
+            "SELECT EXISTS(SELECT 1 FROM persons WHERE tenant_id=$1 AND name='Basic Import Contact' AND custom_fields->>'import_note'='Saved with create permission')",
+            &[&tenant],
+        ).await?.get::<_, bool>(0)
+    {
+        return Err("The basic Contact import did not save the custom field with its create grant.".into());
+    }
+    let child_type = "core/affiliation.affiliations";
+    let parents = manager
+        .bulk
+        .parents(sql, &manager.scope, child_type)
+        .await?;
+    if !parents
+        .get("person_id")
+        .is_some_and(|runs| runs.iter().any(|parent| parent.id == run))
+    {
+        return Err(
+            "The completed basic Contact import is missing from Affiliation parents.".into(),
+        );
+    }
+    sql.execute(
+        "INSERT INTO base_bulk_data_runs(tenant_id,company_id,record_type,started_by,file_name,header,row_count,state,pass,finished_at) \
+         SELECT tenant_id,company_id,record_type,started_by,'newer-import.csv','[]'::jsonb,0,'completed','run',now() \
+         FROM base_bulk_data_runs CROSS JOIN generate_series(1,50) WHERE tenant_id=$1 AND id=$2",
+        &[&tenant, &run],
+    ).await?;
+    let parents = manager
+        .bulk
+        .parents(sql, &manager.scope, child_type)
+        .await?;
+    if !parents
+        .get("person_id")
+        .is_some_and(|runs| runs.len() == 50 && runs.iter().all(|parent| parent.id > run))
+    {
+        return Err("The parent picker should offer only the 50 newer completed imports.".into());
+    }
+    let child = manager
+        .upload(
+            db,
+            child_type,
+            "basic-contact-affiliations.csv",
+            b"Ref,Title\r\nC1,Buyer\r\n",
+        )
+        .await?;
+    let company = manager.scope.current_company().ok_or("no workplace")?;
+    let mapping = json!({"fields":[
+        {"field":"person_id","column":"Ref","parent_run":run},
+        {"field":"organisation_id","value":company.get().to_string()},
+        {"field":"title","column":"Title"}
+    ]});
+    if manager.pass(db, PREVIEW, child, &mapping).await?.preview.create != 1
+        || manager.pass(db, START, child, &mapping).await?.run.create != 1
+        || !sql.query_one(
+            "SELECT EXISTS(SELECT 1 FROM person_affiliations a JOIN persons p ON p.tenant_id=a.tenant_id AND p.id=a.person_id WHERE a.tenant_id=$1 AND a.organisation_id=$2 AND p.name='Basic Import Contact' AND a.title='Buyer')",
+            &[&tenant, &company.get()],
+        ).await?.get::<_, bool>(0)
+    {
+        return Err("The Affiliation import did not link the contact from the basic parent.".into());
+    }
+    sql.execute(
+        "DELETE FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability='admin.person.import'",
+        &[&tenant, &user],
+    ).await?;
+    let role: i64 = sql
+        .query_one(
+            "SELECT id FROM roles WHERE tenant_id=$1 AND code='manager'",
+            &[&tenant],
+        )
+        .await?
+        .get(0);
+    check_company_custom_patch(manager, administrator, db, sql, role).await?;
+    manager
+        .browser
+        .app
+        .services
+        .get::<bilibi_authz::restrictions::FieldRestrictions>("base/authz.field_restrictions")?
+        .put(db, &administrator.scope, "addresses", "phone", &[role])
+        .await?;
+    let bytes = b"Address\r\n\"{\"\"label\"\":\"\"Bulk Structured Office\"\",\"\"line1\"\":\"\"1 Example Way\"\"}\"\r\n\"{\"\"label\"\":\"\"Blocked Office\"\",\"\"phone\"\":\"\"12345\"\"}\"\r\n[]\r\n";
+    let run = manager.upload(db, ADDRESS, "addresses.csv", bytes).await?;
+    let mapping = json!({"fields":[{"field":"address","column":"Address"}]});
+    let checked = manager.pass(db, PREVIEW, run, &mapping).await?;
+    let saved = manager.pass(db, START, run, &mapping).await?;
+    let row = sql.query_one(
+        "SELECT line1, phone FROM addresses WHERE tenant_id=$1 AND label='Bulk Structured Office'",
+        &[&tenant],
+    ).await?;
+    if checked.preview.create != 1
+        || checked.preview.error != 2
+        || saved.run.create != 1
+        || saved.run.error != 2
+        || row.get::<_, Option<String>>(0).as_deref() != Some("1 Example Way")
+        || row.get::<_, Option<String>>(1).is_some()
+    {
+        return Err("The address import should accept a safe object and refuse a restricted or wrong-shaped value.".into());
+    }
+    bilibi_picklists::provision_deployment(sql, tenant).await?;
+    sql.execute(
+        "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES($1,$2,'teams.manage',true) ON CONFLICT (tenant_id,user_id,capability) DO UPDATE SET is_allowed=true",
+        &[&tenant, &user],
+    ).await?;
+    let teams = format!("Name,Leads\r\nStructured Team,[{user}]\r\n");
+    let run = manager
+        .upload(db, TEAM, "teams.csv", teams.as_bytes())
+        .await?;
+    let mapping =
+        json!({"fields":[{"field":"name","column":"Name"},{"field":"leads","column":"Leads"}]});
+    let checked = manager.pass(db, PREVIEW, run, &mapping).await?;
+    let saved = manager.pass(db, START, run, &mapping).await?;
+    let lead: bool = sql.query_one(
+        "SELECT m.lead FROM core_teams t JOIN core_team_members m ON m.tenant_id=t.tenant_id AND m.team_id=t.id WHERE t.tenant_id=$1 AND t.name='Structured Team' AND m.user_id=$2",
+        &[&tenant, &user],
+    ).await?.get(0);
+    if checked.preview.create != 1 || saved.run.create != 1 || !lead {
+        return Err("The Team import should create the team with its array of leads.".into());
+    }
+    println!("Structured CSV created an address and a team, refused a restricted property and a wrong JSON shape, and offered basic Contacts without the import enrichment grant.");
+    Ok(())
+}
+
+async fn check_company_custom_patch(
+    manager: &Person<'_>,
+    administrator: &Person<'_>,
+    db: &mut Db,
+    sql: &Client,
+    role: i64,
+) -> Result<(), Failure> {
+    const PRIVATE_NOTE: &str = "Legacy private company note";
+    administrator
+        .write(
+            db,
+            "base.custom_fields.define",
+            json!({"record_type":"company","key":"internal_note","label":"Internal note","kind":"text"}),
+        )
+        .await?;
+    let services = &manager.browser.app.services;
+    services
+        .get::<bilibi_authz::restrictions::FieldRestrictions>("base/authz.field_restrictions")?
+        .put(
+            db,
+            &administrator.scope,
+            "companies",
+            "cf_internal_note",
+            &[role],
+        )
+        .await?;
+    let types = manager.read(db, TYPES, json!({})).await?;
+    let fields = types
+        .as_array()
+        .and_then(|types| types.iter().find(|entry| entry["key"] == COMPANY))
+        .and_then(|entry| entry["fields"].as_array())
+        .ok_or("Company import is unavailable")?;
+    if fields
+        .iter()
+        .any(|field| matches!(field["name"].as_str(), Some("custom" | "cf_internal_note")))
+    {
+        return Err("The Company import exposed a raw custom patch or restricted note.".into());
+    }
+    let id = manager.upload(db, COMPANY, "company-custom.csv",
+        b"Name,Custom\r\nCompany with a private note,\"[{\"\"key\"\":\"\"internal_note\"\",\"\"value\"\":\"\"CSV private note\"\"}]\"\r\n").await?;
+    let patch = json!([{"key":"internal_note","value":PRIVATE_NOTE}]).to_string();
+    let fixed =
+        json!({"fields":[{"field":"name","column":"Name"},{"field":"custom","value":patch}]});
+    let column =
+        json!({"fields":[{"field":"name","column":"Name"},{"field":"custom","column":"Custom"}]});
+    let version = manager.run(db, id).await.version;
+    for mapping in [&fixed, &column] {
+        for operation in [PREVIEW, START] {
+            let answer = manager
+                .write(
+                    db,
+                    operation,
+                    json!({"run_id":id,"version":version,"mapping":mapping}),
+                )
+                .await;
+            if !answer.is_err_and(|error| error.contains("fields.custom")) {
+                return Err("An import accepted a raw Company custom patch.".into());
+            }
+        }
+    }
+    let saved: i64 = sql.query_one(
+        "INSERT INTO base_bulk_data_mappings(tenant_id,company_id,record_type,name,columns,mapping,created_by) \
+         SELECT tenant_id,company_id,record_type,'Legacy company mapping','[\"Name\"]'::jsonb,$3,started_by \
+         FROM base_bulk_data_runs WHERE tenant_id=$1 AND id=$2 RETURNING id",
+        &[&manager.scope.tenant(), &id, &fixed],
+    ).await?.get(0);
+    sql.execute(
+        "UPDATE base_bulk_data_runs SET mapping=$3 WHERE tenant_id=$1 AND id=$2",
+        &[&manager.scope.tenant(), &id, &fixed],
+    )
+    .await?;
+    let history = manager
+        .read(db, "base.bulk_data.import.get", json!({"run_id":id}))
+        .await?;
+    let mappings = manager
+        .read(
+            db,
+            "base.bulk_data.mapping.list",
+            json!({"record_type":COMPANY}),
+        )
+        .await?;
+    if history.to_string().contains(PRIVATE_NOTE)
+        || mappings
+            .as_array()
+            .is_none_or(|mappings| mappings.iter().any(|mapping| mapping["id"] == saved))
+    {
+        return Err(
+            "Company import history or saved mappings exposed a legacy custom patch.".into(),
+        );
+    }
+    let pages =
+        services.get::<PageService<Scope, bilibi_database::Error>>("base/bulk_data.pages")?;
+    let mut page = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "detail",
+            scope: Some(&manager.scope),
+            path: &HashMap::from([("id".into(), id.to_string())]),
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("Company import page did not mount")?;
+    let apply = json!({"type":"apply_mapping","saved[id]":saved.to_string()});
+    for input in [LiveInput::Refresh, LiveInput::Event(&apply)] {
+        let body = page
+            .update(LiveRequest {
+                db,
+                scope: &manager.scope,
+                credential: manager.browser.token,
+                input,
+            })
+            .await?;
+        if body.html.contains(PRIVATE_NOTE) || body.html.contains("Legacy company mapping") {
+            return Err("The Company import editor exposed a legacy custom patch.".into());
+        }
+    }
+    println!("Company custom patches were refused and legacy values stayed hidden.");
     Ok(())
 }
