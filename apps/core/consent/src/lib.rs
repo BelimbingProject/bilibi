@@ -164,10 +164,6 @@ async fn writable(client: &dyn ReadClient, scope: &Scope, company: i64) -> Write
 }
 /// The same check on a write's transaction. With `lock`, the company is held
 /// `FOR NO KEY UPDATE` against a concurrent archive until the write commits.
-/// A dispatch check passes `false`: `authorize_work_target` already holds the
-/// company `FOR KEY SHARE` on the same transaction, which archiving's
-/// `FOR UPDATE` waits for, and a shared hold lets concurrent checks and other
-/// writes into the company go on (#587).
 async fn lock_writable(
     tx: &MutationTransaction<'_>,
     scope: &Scope,
@@ -349,6 +345,7 @@ impl Consent {
             recipients,
         };
         bilibi_company::authorize_work_target(tx.sql(), &scope, batch.company_id, CHECK).await?;
+        bilibi_company::hold_company_for_dispatch(tx.sql(), &scope, batch.company_id).await?;
         lock_writable(tx, &scope, batch.company_id, false).await?;
         self.lock_purpose(tx, &scope, &batch.purpose).await?;
         let default = self.default(tx.sql(), &scope).await?;

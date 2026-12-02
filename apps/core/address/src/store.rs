@@ -347,7 +347,7 @@ fn check_context(tx: &MutationTransaction<'_>, scope: &Scope) -> Result<()> {
     }
     Ok(())
 }
-fn company_error(error: bilibi_company::WriteError) -> WriteError {
+pub(super) fn company_error(error: bilibi_company::WriteError) -> WriteError {
     match error {
         bilibi_company::WriteError::NotFound => WriteError::NotFound,
         bilibi_company::WriteError::Archived => WriteError::Archived,
@@ -741,11 +741,6 @@ pub(crate) async fn preview_address(
         }
     } else {
         companies = owner_companies(client, scope, id).await?;
-        for company in &companies {
-            bilibi_company::require_writable(client, scope, company.get(), false)
-                .await
-                .map_err(company_error)?;
-        }
     }
     Ok((old.redact(&fields(client, scope).await?), companies))
 }

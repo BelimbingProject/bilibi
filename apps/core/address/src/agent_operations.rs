@@ -198,6 +198,8 @@ enum Action {
 }
 
 // These are facade methods: handlers never own SQL or open an inner mutation.
+const COMPANY_LINK: &str = "core.address.company";
+
 impl AddressService {
     async fn operation_preview(
         &self,
@@ -254,8 +256,23 @@ impl AddressService {
                 )
                 .await
                 .map_err(invalid)?;
-                for company in companies {
-                    bilibi_company::preview_writable_company(plan, company.get(), "address_id")?;
+                if matches!(action, Action::Update) {
+                    let mut companies: std::collections::BTreeSet<_> =
+                        companies.into_iter().map(OrganisationId::get).collect();
+                    for (company, linked) in plan.preview_links(COMPANY_LINK, old.id.get()) {
+                        if linked {
+                            companies.insert(company);
+                        } else {
+                            companies.remove(&company);
+                        }
+                    }
+                    for company in companies {
+                        bilibi_company::require_writable(client, &scope, company, false)
+                            .await
+                            .map_err(store::company_error)
+                            .map_err(invalid)?;
+                        bilibi_company::preview_writable_company(plan, company, "address_id")?;
+                    }
                 }
                 review["before"] = record(&old);
                 if matches!(action, Action::Update) && keeps_phone(input) {
@@ -312,17 +329,21 @@ impl AddressService {
                 }
                 match action {
                     Action::Attach(_) => {
+                        let address = address_id(input)?;
                         review["existing_address"] = record(
                             &store::preview_attach(
                                 client,
                                 &scope,
-                                address_id(input)?,
+                                address,
                                 party.ok_or(Error::Internal)?,
                                 number(input, "address_version")?,
                             )
                             .await
                             .map_err(invalid)?,
                         );
+                        if let Some(PartyId::Organisation(id)) = party {
+                            plan.set_preview_link(COMPANY_LINK, address.get(), id.get(), true);
+                        }
                     }
                     Action::UpdateAttachment(_) | Action::Detach(_) => {
                         let old = store::attachment_for(
@@ -334,6 +355,16 @@ impl AddressService {
                         )
                         .await
                         .map_err(invalid)?;
+                        if matches!(action, Action::Detach(_)) {
+                            if let PartyId::Organisation(id) = old.owner {
+                                plan.set_preview_link(
+                                    COMPANY_LINK,
+                                    old.address_id.get(),
+                                    id.get(),
+                                    false,
+                                );
+                            }
+                        }
                         review["before"] = attachment(&old);
                     }
                     _ => {}

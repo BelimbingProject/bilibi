@@ -156,15 +156,20 @@ async fn check_transition(
     Ok(before)
 }
 
-pub(super) async fn lock_tenant(
+pub(super) async fn lock_transition(
     tx: &tokio_postgres::Transaction<'_>,
     scope: &Scope,
+    id: i64,
+    operation: Operation,
 ) -> bilibi_database::Result<()> {
     tx.query_one(
         "SELECT id FROM tenants WHERE id=$1 FOR NO KEY UPDATE",
         &[&scope.tenant()],
     )
     .await?;
+    if operation == Operation::Archive {
+        crate::eligibility::dispatch_lock(tx, scope, id, false).await?;
+    }
     Ok(())
 }
 
@@ -182,9 +187,9 @@ pub async fn apply(
     expected_version: Option<i64>,
 ) -> Result<Company, LifecycleError> {
     let reason = normalize_reason(reason)?.map(str::to_owned);
-    lock_tenant(tx.sql(), scope).await?;
-    let target = bilibi_party_ids::OrganisationId::new(id).map_err(|_| Error::Invalid)?;
-    crate::lock_work_context_and_target(tx.sql(), scope, target).await?;
+    organisation::authorize_target(tx.sql(), scope, id, UPDATE).await?;
+    lock_transition(tx.sql(), scope, id, operation).await?;
+    crate::eligibility::lock_company_rows(tx.sql(), scope, &[id]).await?;
     let before = check_transition(tx.sql(), scope, id, operation, expected_version).await?;
     let masked = bilibi_authz::restrictions(tx.sql(), scope).await?;
     let tenant = scope.tenant();

@@ -486,7 +486,7 @@ fn revision_conflict() -> bilibi_agent_api::Error {
 }
 
 pub(super) fn reserve_company_row(client: &dyn OperationClient, id: i64) {
-    client.reserve_plan_row("core.company", id, |tx, scope, id| {
+    client.reserve_plan_row("core/company", id, |tx, scope, id| {
         Box::pin(async move { Ok(crate::eligibility::lock_company_rows(tx, scope, &[id]).await?) })
     });
 }
@@ -627,10 +627,10 @@ impl WriteHandler for Update {
                     .any(|field| field != crate::field_contributions::CUSTOM)
                 || !crate::field_contributions::custom_patch(&fields).is_empty();
             let id = company_id.to_string();
+            if client.preview_value_reserved(TRANSITIONED, &id) {
+                return Err(revision_conflict());
+            }
             if advances_version {
-                if client.preview_value_reserved(TRANSITIONED, &id) {
-                    return Err(revision_conflict());
-                }
                 client.reserve_preview_value(EDITED, &id);
             }
             preview_writable_company(client, company_id, "company_id")?;
@@ -746,9 +746,6 @@ impl WriteHandler for Lifecycle {
                 client.reserve_preview_value(ARCHIVED, &id);
             }
             reserve_company_row(client, company_id);
-            if let Some(workplace) = scope.current_company() {
-                reserve_company_row(client, workplace.get());
-            }
             Ok(json!({
                 "summary": "Change company status",
                 "company_id": company_id,
@@ -763,8 +760,13 @@ impl WriteHandler for Lifecycle {
         &'a self,
         tx: &'a tokio_postgres::Transaction<'_>,
         scope: &'a Scope,
+        input: &'a Value,
     ) -> OperationFuture<'a, ()> {
-        Box::pin(async move { Ok(lifecycle::lock_tenant(tx, scope).await?) })
+        Box::pin(async move {
+            let (id, _, operation, _) = parse_lifecycle(input)?;
+            lifecycle::lock_transition(tx, scope, id, operation).await?;
+            Ok(())
+        })
     }
     fn commit<'a>(
         &'a self,

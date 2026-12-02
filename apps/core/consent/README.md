@@ -88,7 +88,7 @@ All tables carry `tenant_id` and `company_id`. A subject is either one Core pers
 
 **A sender with many recipients calls `check_many`: one company, channel and purpose, up to `BATCH_MAX` (1,000) recipients, each with its own key.** It authorizes, reads the setting and the tenant's key once, reads decisions and suppressions for every recipient in two queries, and logs every answer in one insert. Answers come back in recipient order. One invalid recipient refuses the whole batch and names it by position.
 
-**A check holds the company shared, not exclusive.** `authorize_work_target` takes the company `FOR KEY SHARE`, which archiving's `FOR UPDATE` waits for, so the status the check judged holds until the sender commits. Concurrent checks and other writes into the company do not wait on it. Recording, suppressing and lifting still hold the company `FOR NO KEY UPDATE`.
+**A dispatch check takes a shared lock for its company.** Archiving takes the same lock exclusively and waits for the sender to commit. Concurrent checks and ordinary company writes can continue. Recording, suppressing and lifting still hold the company row with `FOR NO KEY UPDATE`.
 
 ## Facade
 

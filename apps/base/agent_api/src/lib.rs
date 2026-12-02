@@ -96,6 +96,10 @@ pub trait OperationClient: bilibi_tenancy::ReadClient {
         false
     }
     fn reserve_plan_row(&self, _kind: &'static str, _id: i64, _lock: PlanRowLock) {}
+    fn preview_links(&self, _kind: &'static str, _source: i64) -> BTreeMap<i64, bool> {
+        BTreeMap::new()
+    }
+    fn set_preview_link(&self, _kind: &'static str, _source: i64, _target: i64, _linked: bool) {}
     fn reserve_explicit_preview_code(&self, namespace: &'static str, value: &str) -> bool {
         self.reserve_preview_value(namespace, value)
     }
@@ -115,6 +119,7 @@ pub struct PreviewReservations<'a> {
     prior: Option<&'a ReservedValues>,
     added: Mutex<BTreeMap<(String, String), bool>>,
     rows: Mutex<BTreeMap<(&'static str, i64), PlanRowLock>>,
+    links: Mutex<BTreeMap<(&'static str, i64), BTreeMap<i64, bool>>>,
 }
 
 impl PreviewReservations<'_> {
@@ -122,13 +127,16 @@ impl PreviewReservations<'_> {
         self,
         tx: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
+        owner: &str,
     ) -> Result<()> {
-        for ((_, id), lock) in self
+        for ((module, id), lock) in self
             .rows
             .into_inner()
             .map_err(|_| bilibi_database::Error::Internal)?
         {
-            lock(tx, scope, id).await?;
+            if module == owner {
+                lock(tx, scope, id).await?;
+            }
         }
         Ok(())
     }
@@ -198,6 +206,24 @@ impl OperationClient for TransactionRead<'_, '_, '_> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert((kind, id), lock);
+    }
+    fn preview_links(&self, kind: &'static str, source: i64) -> BTreeMap<i64, bool> {
+        self.1
+            .links
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(kind, source))
+            .cloned()
+            .unwrap_or_default()
+    }
+    fn set_preview_link(&self, kind: &'static str, source: i64, target: i64, linked: bool) {
+        self.1
+            .links
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry((kind, source))
+            .or_default()
+            .insert(target, linked);
     }
     fn reserve_explicit_preview_code(&self, namespace: &'static str, value: &str) -> bool {
         self.1.reserve(namespace, value, true)
@@ -526,6 +552,7 @@ pub trait WriteHandler: Send + Sync {
         &'a self,
         _tx: &'a tokio_postgres::Transaction<'_>,
         _scope: &'a Scope,
+        _input: &'a Value,
     ) -> OperationFuture<'a, ()> {
         Box::pin(async { Ok(()) })
     }

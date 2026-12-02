@@ -111,3 +111,23 @@ pub(super) async fn lock_company_rows(
     .await?;
     Ok(())
 }
+
+pub async fn hold_company_for_dispatch(tx: &Transaction<'_>, scope: &Scope, id: i64) -> Result<()> {
+    dispatch_lock(tx, scope, id, true).await
+}
+
+pub(super) async fn dispatch_lock(
+    tx: &Transaction<'_>,
+    scope: &Scope,
+    id: i64,
+    shared: bool,
+) -> Result<()> {
+    let key = format!("company-dispatch:{}:{id}", scope.tenant());
+    let sql = if shared {
+        "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))"
+    } else {
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))"
+    };
+    tx.query_one(sql, &[&key]).await?;
+    Ok(())
+}

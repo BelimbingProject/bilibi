@@ -417,13 +417,26 @@ async fn main() -> Result<(), Error> {
         key: "core.company.update".into(),
         input: json!({"company_id":pending,"version":pending_version,"fields":{"custom":[]}}),
     };
-    let operations = [
-        noop,
-        PlannedOperation {
-            key: LIFECYCLE.into(),
-            input: lifecycle_input(pending, pending_version),
-        },
-    ];
+    let activate = PlannedOperation {
+        key: LIFECYCLE.into(),
+        input: lifecycle_input(pending, pending_version),
+    };
+    let stale_noop = [activate.clone(), noop.clone()];
+    let review = plans.preview(db, &agent, &stale_noop).await?;
+    if review["results"][0]["valid"] != true
+        || review["results"][1]["error"]["fields"]["version"]
+            .as_array()
+            .is_none()
+        || !matches!(
+            plans.commit(db, &agent_scope, &agent, &stale_noop).await,
+            Err(bilibi_agent_api::Error::PlanRejected(_))
+        )
+    {
+        return Err(
+            format!("activation followed by a stale no-op was not refused: {review}").into(),
+        );
+    }
+    let operations = [noop, activate];
     let review = plans.preview(db, &agent, &operations).await?;
     if review["valid"] != true {
         return Err(format!("a no-op edit blocked activation: {review}").into());
@@ -439,6 +452,97 @@ async fn main() -> Result<(), Error> {
         || row.get::<_, i64>("version") != pending_version + 1
     {
         return Err("activation after a no-op edit did not advance exactly one version".into());
+    }
+
+    let target = client
+        .query_one(
+            "SELECT version FROM companies WHERE tenant_id=1 AND id=2",
+            &[],
+        )
+        .await?;
+    let archive = PlannedOperation {
+        key: LIFECYCLE.into(),
+        input: json!({"id":2,"version":target.get::<_, i64>(0),"operation":"archive"}),
+    };
+    let affiliation = client.query_one(
+        "SELECT id,version FROM person_affiliations WHERE tenant_id=1 AND organisation_id=2 LIMIT 1", &[]
+    ).await?;
+    let end = PlannedOperation {
+        key: "core.affiliation.end".into(),
+        input: json!({"affiliation_id":affiliation.get::<_, i64>(0),"version":affiliation.get::<_, i64>(1),"effective_to":"2026-12-01"}),
+    };
+    let review = plans.preview(db, &agent, &[archive.clone(), end]).await?;
+    if review["results"][0]["valid"] != true
+        || review["results"][1]["error"]["fields"]["organisation_id"]
+            .as_array()
+            .is_none()
+    {
+        return Err(
+            format!("ending an affiliation after archive was not refused: {review}").into(),
+        );
+    }
+
+    let new_address = [PlannedOperation {
+        key: "core.address.create".into(),
+        input: json!({"address":{"line1":"2 Market Street"}}),
+    }];
+    plans.commit(db, &agent_scope, &agent, &new_address).await?;
+    let row = client
+        .query_one(
+            "SELECT id,version FROM addresses WHERE tenant_id=1 AND line1='2 Market Street'",
+            &[],
+        )
+        .await?;
+    let (address, address_version): (i64, i64) = (row.get(0), row.get(1));
+    let attach = PlannedOperation {
+        key: "core.address.company.attach".into(),
+        input: json!({"company_id":2,"address_id":address,"address_version":address_version,"attachment":{"kinds":["billing"],"is_primary":false,"priority":1}}),
+    };
+    let edit = PlannedOperation {
+        key: "core.address.update".into(),
+        input: json!({"address_id":address,"version":address_version,"address":{"line1":"3 Market Street"}}),
+    };
+    let with_attach = [attach.clone(), archive.clone(), edit.clone()];
+    let review = plans.preview(db, &agent, &with_attach).await?;
+    if review["results"][0]["valid"] != true
+        || review["results"][1]["valid"] != true
+        || review["results"][2]["error"]["fields"]["address_id"]
+            .as_array()
+            .is_none()
+    {
+        return Err(format!(
+            "an address attached before archive did not become read-only: {review}"
+        )
+        .into());
+    }
+    plans.commit(db, &agent_scope, &agent, &[attach]).await?;
+    let row = client
+        .query_one(
+            "SELECT id,version FROM address_attachments WHERE tenant_id=1 AND address_id=$1",
+            &[&address],
+        )
+        .await?;
+    let detach = PlannedOperation {
+        key: "core.address.company.detach".into(),
+        input: json!({"company_id":2,"attachment_id":row.get::<_, i64>(0),"version":row.get::<_, i64>(1)}),
+    };
+    let detached = [detach, archive, edit];
+    let review = plans.preview(db, &agent, &detached).await?;
+    if review["valid"] != true {
+        return Err(
+            format!("an address detached before archive should remain editable: {review}").into(),
+        );
+    }
+    plans.commit(db, &agent_scope, &agent, &detached).await?;
+    let line: String = client
+        .query_one(
+            "SELECT line1 FROM addresses WHERE tenant_id=1 AND id=$1",
+            &[&address],
+        )
+        .await?
+        .get(0);
+    if line != "3 Market Street" {
+        return Err("detached address did not retain the edit after archive".into());
     }
 
     let id = create(db, &companies, &manager, "K2 lifecycle specimen", "pending").await?;

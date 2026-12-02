@@ -703,6 +703,7 @@ impl Plans {
         if !valid {
             return Err(Error::PlanRejected(results));
         }
+        let mut owners = std::collections::BTreeSet::new();
         for op in operations {
             if let Some(Handler::SafeWrite(owner)) = self
                 .registry
@@ -710,11 +711,17 @@ impl Plans {
                 .get(op.key.as_str())
                 .map(|registered| &registered.definition.handler)
             {
-                owner.lock_before_plan(tx.sql(), &work_scope).await?;
+                owners.insert(owner.owner());
+                owner
+                    .lock_before_plan(tx.sql(), &work_scope, &op.input)
+                    .await?;
             }
         }
-        if operations.len() > 1 {
-            reservations.lock_rows(tx.sql(), &work_scope).await?;
+        if let Some(owner) = owners
+            .first()
+            .filter(|_| operations.len() > 1 && owners.len() == 1)
+        {
+            reservations.lock_rows(tx.sql(), &work_scope, owner).await?;
         }
         let mut committed = Vec::new();
         for (index, op) in operations.iter().enumerate() {

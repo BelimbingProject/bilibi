@@ -795,7 +795,19 @@ pub(crate) async fn update(
     }
     let custom = custom_patch(values);
     if writes.is_empty() && custom.is_empty() {
-        return Ok(version);
+        let current: i64 = tx
+            .sql()
+            .query_one(
+                "SELECT version FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
+                &[&scope.tenant(), &company_id],
+            )
+            .await?
+            .get(0);
+        return if current == version {
+            Ok(current)
+        } else {
+            Err(Error::Conflict)
+        };
     }
     let picklists = PICKLISTS.get().cloned().ok_or(Error::Internal)?;
     let scope = scope.clone();

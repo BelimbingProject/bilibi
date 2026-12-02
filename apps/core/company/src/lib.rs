@@ -48,7 +48,7 @@ pub use departments::{
 };
 // The company facts and locks other owners' transactions need (K9).
 pub use eligibility::{
-    account_eligibility, lock_account_company, lock_account_company_in,
+    account_eligibility, hold_company_for_dispatch, lock_account_company, lock_account_company_in,
     lock_work_context_and_target, lock_writable_companies, AccountEligibility,
 };
 pub use field_contributions::{

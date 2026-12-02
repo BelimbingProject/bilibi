@@ -217,6 +217,7 @@ impl Write {
     async fn preview_on(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
+        plan: &dyn OperationClient,
         scope: &Scope,
         input: &Value,
     ) -> bilibi_agent_api::Result<bilibi_agent_api::json::Output> {
@@ -227,6 +228,11 @@ impl Write {
                     identity::preview_create(client, scope, &bound.proofs, &create_input(input)?)
                         .await
                         .map_err(shape)?;
+                bilibi_company::preview_writable_company(
+                    plan,
+                    input.organisation_id.get(),
+                    "organisation_id",
+                )?;
                 json!({"summary":format!("Affiliate person {} with organisation {}; no account, employment or grant follows", input.person_id, input.organisation_id),"affiliation":input})
             }
             Self::Contact => {
@@ -237,6 +243,11 @@ impl Write {
                 let facts = identity::preview_contact(client, scope, &facts)
                     .await
                     .map_err(shape)?;
+                bilibi_company::preview_writable_company(
+                    plan,
+                    facts.organisation_id.get(),
+                    "organisation_id",
+                )?;
                 json!({"summary":format!("Create contact {} affiliated with organisation {}; no account, employment or grant follows", person.identity.name, facts.organisation_id),"person":person,"affiliation":facts})
             }
             Self::Update => {
@@ -250,6 +261,11 @@ impl Write {
                 .await
                 .map_err(not_found)?;
                 let update = update_input(&before, input)?;
+                bilibi_company::preview_writable_company(
+                    plan,
+                    before.affiliation.organisation_id.get(),
+                    "organisation_id",
+                )?;
                 json!({"summary":"Replace an affiliation's title, visible work contacts and dates","before":record(before).encode(),"affiliation":update.affiliation,"version":update.version})
             }
             Self::End => {
@@ -264,6 +280,11 @@ impl Write {
                 .map_err(not_found)?;
                 let to = date(input, "effective_to")?
                     .ok_or_else(|| bilibi_agent_api::invalid("effective_to", "is required"))?;
+                bilibi_company::preview_writable_company(
+                    plan,
+                    before.affiliation.organisation_id.get(),
+                    "organisation_id",
+                )?;
                 json!({"summary":format!("End an affiliation on {}; identity, contacts and history are kept", to.as_str()),"before":record(before).encode(),"effective_to":to})
             }
             Self::Unlink => {
@@ -276,6 +297,11 @@ impl Write {
                 )
                 .await
                 .map_err(not_found)?;
+                bilibi_company::preview_writable_company(
+                    plan,
+                    before.affiliation.organisation_id.get(),
+                    "organisation_id",
+                )?;
                 json!({"summary":"Unlink an affiliation; the dated record is retained and refuses further edits","before":record(before).encode()})
             }
             Self::ImportUndo => {
@@ -298,6 +324,11 @@ impl Write {
                 let before = identity::preview_write(client, scope, affiliation, version, IMPORT)
                     .await
                     .map_err(not_found)?;
+                bilibi_company::preview_writable_company(
+                    plan,
+                    before.affiliation.organisation_id.get(),
+                    "organisation_id",
+                )?;
                 json!({"summary":"Remove the unchanged affiliation created by this import","before":record(before).encode()})
             }
         };
@@ -334,7 +365,8 @@ impl WriteHandler for Write {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             references.require(self.accepts_references())?;
-            let client = client.transaction().ok_or(Error::Internal)?;
+            let plan = client;
+            let client = plan.transaction().ok_or(Error::Internal)?;
             let (title, email, phone) = crate::model::normalize_work(
                 &bilibi_agent_api::optional_text_field(input, "title"),
                 &bilibi_agent_api::optional_text_field(input, "work_email"),
@@ -357,6 +389,11 @@ impl WriteHandler for Write {
                 )
                 .await
                 .map_err(shape)?;
+                bilibi_company::preview_writable_company(
+                    plan,
+                    organisation(input)?.get(),
+                    "organisation_id",
+                )?;
             } else {
                 // A newly created company cannot be the actor's existing company.
                 bilibi_authz::authorize_key(client, scope, "admin.company.tenant-wide.manage")
@@ -407,10 +444,10 @@ impl WriteHandler for Write {
             // The door's own transaction when it gives one, else its unit's
             // connection (ADR 38).
             match client.transaction() {
-                Some(tx) => self.preview_on(tx, scope, input).await,
+                Some(tx) => self.preview_on(tx, client, scope, input).await,
                 None => {
                     let pooled = client.sql_client().await?;
-                    self.preview_on(pooled, scope, input).await
+                    self.preview_on(pooled, client, scope, input).await
                 }
             }
         })
