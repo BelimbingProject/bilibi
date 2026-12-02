@@ -142,7 +142,7 @@ impl ReadHandler for Read {
                         "fields": info.fields.iter().map(|field| json!({
                             "name": field.name,
                             "label": field.label,
-                            "type": field.kind.as_str(),
+                            "type": field.input_type(),
                             "required": field.required,
                             "choices": field.choices,
                             "parent": field.reference.and_then(|r| r.parent),

@@ -101,6 +101,12 @@ pub(super) struct Detail {
 fn dom(name: &str) -> String {
     name.replace('_', "-")
 }
+
+fn row_count_text(count: i32) -> String {
+    let unit = if count == 1 { "row" } else { "rows" };
+    format!("{count} {unit}")
+}
+
 fn normal(text: &str) -> String {
     text.chars()
         .filter(char::is_ascii_alphanumeric)
@@ -345,7 +351,7 @@ impl Detail {
                     return Ok(());
                 };
                 let input = json!({"run_id": run.id, "version": run.version, "mapping": mapping});
-                let (rows, file) = (run.row_count, run.file_name.clone());
+                let (rows, file) = (row_count_text(run.row_count), run.file_name.clone());
                 self.confirm = None;
                 let (event, contract) = if event == "preview" {
                     ("preview", "base.bulk_data.import.preview")
@@ -361,9 +367,9 @@ impl Detail {
                     self.say(
                         StatusKind::Success,
                         if event == "preview" {
-                            format!("Checking the {rows} rows of {file}; nothing is written. Each row's result appears below.")
+                            format!("Checking {rows} from {file}. The check writes no records. Each row's result appears below.")
                         } else {
-                            format!("Importing the {rows} rows of {file}. You get a notice when it finishes.")
+                            format!("Importing {rows} from {file}. You get a notice when it finishes.")
                         },
                     );
                 }
@@ -616,7 +622,19 @@ impl Detail {
             self.draft = None;
         } else if let Some(info) = &info {
             if let Some(draft) = &mut self.draft {
-                draft.redact_fixed_values(|field| info.restricted.iter().any(|name| name == field));
+                draft.redact_fixed_values(|field, value| {
+                    info.restricted.iter().any(|name| name == field)
+                        || info
+                            .fields
+                            .iter()
+                            .find(|offered| offered.name == field)
+                            .is_some_and(|offered| {
+                                crate::mapping::fixed_contains_restricted(
+                                    value,
+                                    &offered.blocked_properties,
+                                )
+                            })
+                });
             } else {
                 self.draft = Some(
                     run.mapping
@@ -702,7 +720,7 @@ impl Detail {
         let progress = if run.state == RunState::Undoing {
             format!("{} of {} created records", run.undo.done(), run.run.create)
         } else if run.state.working() {
-            format!("{} of {} rows", run.progress(), run.row_count)
+            format!("{} of {}", run.progress(), row_count_text(run.row_count))
         } else {
             run.row_count.to_string()
         };
@@ -852,6 +870,14 @@ impl Detail {
                     Kind::Custom(bilibi_custom_fields::Kind::Reference)
                 ) {
                     input.hint("The record's number, as on its page address.")
+                } else if field.structure == Some(crate::Structure::Object) {
+                    input
+                        .kind(InputKind::Textarea)
+                        .hint("Enter a JSON object, such as {}.")
+                } else if field.structure == Some(crate::Structure::Array) {
+                    input
+                        .kind(InputKind::Textarea)
+                        .hint("Enter a JSON array, such as [].")
                 } else {
                     input
                 };
@@ -994,7 +1020,7 @@ impl Detail {
             id: "import-start",
             button_type: "button",
             event: "request_start",
-            body: Html::text(&format!("Import {} rows", run.row_count)),
+            body: Html::text(&format!("Import {}", row_count_text(run.row_count))),
             ..Button::default()
         })?);
         body.push(&actions);
@@ -1068,15 +1094,15 @@ impl Detail {
         };
         let text = if run.stopped {
             format!(
-                "The {what} stopped before it finished, after {} of {} rows: your access changed, or it failed every attempt. Cancel it to map and start again.",
+                "The {what} stopped after {} of {}. Your access changed, or the job failed every attempt. Cancel it to map and start again.",
                 run.progress(),
-                run.row_count
+                row_count_text(run.row_count)
             )
         } else {
             format!(
-                "{} of {} rows done. This page follows along; you can leave it.",
+                "{} of {} done. You can leave this page while the job runs.",
                 run.progress(),
-                run.row_count
+                row_count_text(run.row_count)
             )
         };
         let mut body = render(Alert {
@@ -1472,8 +1498,8 @@ impl Detail {
         Ok(Some(match confirm {
             Confirm::Start => {
                 let consequence = format!(
-                    "Import {} rows of {} as {}?",
-                    run.row_count,
+                    "Import {} from {} as {}?",
+                    row_count_text(run.row_count),
                     run.file_name,
                     label.to_lowercase()
                 );

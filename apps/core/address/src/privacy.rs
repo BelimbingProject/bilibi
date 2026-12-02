@@ -4,18 +4,31 @@
 //! the record still says where in the world it was; an address another party
 //! also uses (a company's office) is kept and reported. The person's
 //! attachments stay as links to the anonymised address.
-use bilibi_database::{Change, MutationTransaction};
+use bilibi_database::{Change, Db, Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_personal_data::{
     Action, Disclosure, Erased, ErasedRecord, Erasure, Exported, Handler, HandlerFuture, Holds,
-    Kept, KeptReason, KindCount, Located, PersonalData, RecordKind, Subject, ERASED, PERSONAL_DATA,
-    RECORD_KINDS,
+    Kept, KeptReason, KindCount, Located, PersonalData, Progress, RecordKind, Subject, ERASED,
+    PERSONAL_DATA, RECORD_KINDS,
 };
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
+use std::sync::{Arc, OnceLock};
 use tokio_postgres::Client;
 
 const KIND: &str = "address";
+const IMPORTS: [&str; 3] = [
+    "core.address.company.create_and_attach",
+    "core.address.create",
+    "core.address.person.create_and_attach",
+];
+static BULK: OnceLock<Arc<bilibi_bulk_data::BulkData>> = OnceLock::new();
+
+pub(crate) fn bind(bulk: Arc<bilibi_bulk_data::BulkData>) -> bilibi_module_registry::Result<()> {
+    BULK.set(bulk).map_err(|_| {
+        bilibi_module_registry::RegistryError::Service("duplicate Address Bulk Data binding".into())
+    })
+}
 const FIELDS: [&str; 9] = [
     "label",
     "phone",
@@ -128,6 +141,14 @@ impl Handler for Addresses {
             let mut count = 0;
             let ids: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
             let held = holds.records(tx.sql(), grant, KIND, &ids).await?;
+            if rows.iter().any(|row| {
+                !held.contains_key(&row.get::<_, i64>(0)) && !row.get::<_, bool>("shared")
+            }) {
+                let bulk = BULK.get().ok_or(Error::Internal)?;
+                for record_type in IMPORTS {
+                    bulk.erase_exports_in(tx, scope, grant, record_type).await?;
+                }
+            }
             for row in rows {
                 let id: i64 = row.get(0);
                 if let Some(hold) = held.get(&id) {
@@ -184,6 +205,26 @@ impl Handler for Addresses {
             }
             erased.count(KIND, Action::Anonymised, count);
             Ok(erased)
+        })
+    }
+
+    fn after_erase<'a>(
+        &'a self,
+        db: &'a mut Db,
+        scope: &'a Scope,
+        subject: &'a Subject,
+        grant: &'a Erasure,
+        _holds: &'a Holds,
+        progress: &'a dyn Progress,
+    ) -> HandlerFuture<'a, ()> {
+        Box::pin(async move {
+            grant.check_subject(scope, subject)?;
+            let bulk = BULK.get().ok_or(Error::Internal)?;
+            for record_type in IMPORTS {
+                bulk.remove_erased_exports(db, scope, grant, record_type, progress)
+                    .await?;
+            }
+            Ok(())
         })
     }
 }

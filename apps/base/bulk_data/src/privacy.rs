@@ -44,6 +44,7 @@ impl BulkData {
         registered: &crate::record::Registered,
     ) -> Result<()> {
         let mut types = std::collections::BTreeSet::from([registered.key]);
+        types.extend(registered.enrichment.iter().copied());
         types.extend(
             registered
                 .import()?
@@ -70,12 +71,13 @@ impl BulkData {
         let mut types = vec![record_type.to_owned()];
         for registered in self.types.values() {
             if registered.key != record_type
-                && registered
-                    .definition
-                    .import
-                    .iter()
-                    .flat_map(|import| import.references)
-                    .any(|reference| reference.parent == Some(record_type))
+                && (registered.enrichment.contains(&record_type)
+                    || registered
+                        .definition
+                        .import
+                        .iter()
+                        .flat_map(|import| import.references)
+                        .any(|reference| reference.parent == Some(record_type)))
             {
                 types.push(registered.key.to_owned());
             }

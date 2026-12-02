@@ -155,6 +155,13 @@ impl Kind {
     }
 }
 
+/// The JSON value a structured CSV cell supplies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Structure {
+    Object,
+    Array,
+}
+
 /// A field a column (or a fixed value) can fill.
 #[derive(Clone, Debug)]
 pub struct Field {
@@ -164,6 +171,19 @@ pub struct Field {
     pub required: bool,
     pub choices: Vec<String>,
     pub reference: Option<&'static Reference>,
+    pub structure: Option<Structure>,
+    /// Property names withheld from this caller in a structured CSV value.
+    pub blocked_properties: std::collections::BTreeSet<String>,
+}
+
+impl Field {
+    pub fn input_type(&self) -> &'static str {
+        match self.structure {
+            Some(Structure::Object) => "object",
+            Some(Structure::Array) => "array",
+            None => self.kind.as_str(),
+        }
+    }
 }
 
 /// A record type as boot accepted it.
@@ -175,7 +195,11 @@ pub(crate) struct Registered {
     pub create_capability: Option<&'static str>,
     /// JSON pointer to the returned ID for a discovered create contract.
     pub created_id: Option<&'static str>,
+    /// Explicit configurations for the same create contract.
+    pub enrichment: Vec<&'static str>,
     pub fields: Vec<Field>,
+    /// Nested property names that can make a structured CSV field restricted.
+    pub nested_fields: BTreeMap<String, std::collections::BTreeSet<String>>,
     pub results: Option<&'static crate::ImportResults>,
     pub undo: Option<&'static crate::ImportUndo>,
     /// The update contract's field properties.
@@ -189,6 +213,21 @@ pub(crate) struct Registered {
 }
 
 impl Registered {
+    pub fn field_restricted(
+        &self,
+        field: &str,
+        fixed: Option<&str>,
+        restrictions: &std::collections::HashSet<String>,
+    ) -> bool {
+        restrictions.contains(field)
+            || fixed.is_some_and(|fixed| {
+                self.nested_fields.get(field).is_some_and(|names| {
+                    let blocked = names.iter().filter(|name| restrictions.contains(*name));
+                    crate::mapping::fixed_contains_restricted(fixed, blocked)
+                })
+            })
+    }
+
     pub fn import(&self) -> bilibi_database::Result<&Import> {
         self.definition
             .import
@@ -276,13 +315,17 @@ fn label(name: &str) -> String {
 }
 /// A contract property as a field a value can fill.
 pub(super) fn field(name: &str, schema: &Value, required: bool) -> Option<Field> {
-    Some(Field {
+    Some(field_with_kind(name, schema, required, kind(schema)?))
+}
+
+pub(super) fn field_with_kind(name: &str, schema: &Value, required: bool, kind: Kind) -> Field {
+    Field {
         name: name.to_owned(),
         label: schema
             .get("title")
             .and_then(Value::as_str)
             .map_or_else(|| label(name), str::to_owned),
-        kind: kind(schema)?,
+        kind,
         required,
         choices: schema
             .get("enum")
@@ -296,7 +339,9 @@ pub(super) fn field(name: &str, schema: &Value, required: bool) -> Option<Field>
             })
             .unwrap_or_default(),
         reference: None,
-    })
+        structure: None,
+        blocked_properties: Default::default(),
+    }
 }
 /// Whether a list read takes integer `page` and `page_size`.
 fn paged(list: &RegisteredOperation) -> bool {
@@ -629,7 +674,9 @@ pub(crate) fn register(
                 definition: record.clone(),
                 create_capability,
                 created_id: None,
+                enrichment: Vec::new(),
                 fields,
+                nested_fields: BTreeMap::new(),
                 results: None,
                 undo: None,
                 update_fields,

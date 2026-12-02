@@ -633,6 +633,16 @@ async fn main() -> Result<()> {
         )
         .await?
         .map_err(|why| format!("affiliations upload refused: {why}"))?;
+    let address_import = bulk
+        .upload(
+            db,
+            &admin,
+            "core.address.create",
+            "ada-addresses.csv",
+            b"Address\r\n\"{\"\"line1\"\":\"\"Detached private street\"\"}\"\r\n",
+        )
+        .await?
+        .map_err(|why| format!("address upload refused: {why}"))?;
     let keyed: i64 = client
         .query_one(
             "SELECT count(*) FROM base_bulk_data_rows WHERE tenant_id=1 AND run_id=$1 AND source_key='ada@example.test'",
@@ -1336,7 +1346,7 @@ async fn main() -> Result<()> {
     }
 
     println!("== issue 571: the imports hold nothing of Ada after erasure");
-    for id in [ada_import, child_import] {
+    for id in [ada_import, child_import, address_import] {
         let row = client
             .query_one(
                 "SELECT r.state, r.erased_for::text, r.cleaned_at IS NOT NULL, r.source_artifact IS NULL, \

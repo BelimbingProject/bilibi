@@ -9,6 +9,7 @@ license.workspace = true
 bilibi-personal-data.workspace = true
 askama.workspace = true
 bilibi-audit.workspace = true
+bilibi-bulk-data.workspace = true
 bilibi-agent-api.workspace = true
 jiff.workspace = true
 bilibi-authz = { path = "../../base/authz" }

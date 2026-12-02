@@ -2,7 +2,7 @@
 //! the column holding each row's source key for child imports, and what to do
 //! with a row that matches an existing record. Checked against the record
 //! type's offered fields and the file's header whenever it is saved or used.
-use crate::record::{Field, Kind};
+use crate::record::{Field, Kind, Structure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -61,9 +61,13 @@ impl Policy {
 pub type FieldErrors = BTreeMap<String, Vec<String>>;
 
 impl Mapping {
-    pub(crate) fn redact_fixed_values(&mut self, restricted: impl Fn(&str) -> bool) {
+    pub(crate) fn redact_fixed_values(&mut self, restricted: impl Fn(&str, &str) -> bool) {
         for entry in &mut self.fields {
-            if entry.value.is_some() && restricted(&entry.field) {
+            if entry
+                .value
+                .as_deref()
+                .is_some_and(|value| restricted(&entry.field, value))
+            {
                 entry.value = None;
             }
         }
@@ -187,6 +191,29 @@ impl Mapping {
     }
 }
 
+/// Inspect property keys only. The actual value remains private.
+pub(crate) fn fixed_contains_restricted<'a>(
+    text: &str,
+    blocked: impl IntoIterator<Item = &'a String>,
+) -> bool {
+    let blocked: std::collections::BTreeSet<&str> =
+        blocked.into_iter().map(String::as_str).collect();
+    !blocked.is_empty()
+        && serde_json::from_str(text).map_or(true, |value| {
+            contains_restricted(&value, &|name| blocked.contains(name))
+        })
+}
+
+fn contains_restricted(value: &Value, blocked: &impl Fn(&str) -> bool) -> bool {
+    match value {
+        Value::Object(properties) => properties
+            .iter()
+            .any(|(name, value)| blocked(name) || contains_restricted(value, blocked)),
+        Value::Array(items) => items.iter().any(|item| contains_restricted(item, blocked)),
+        _ => false,
+    }
+}
+
 /// A cell's text as a field's value: `None` when blank.
 /// Built-in choices match without regard to case; numbers and yes/no are parsed.
 /// Custom values stay strings for owner validation, with exact decimal checks
@@ -195,6 +222,25 @@ pub fn convert(field: &Field, text: &str) -> Result<Option<Value>, String> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(None);
+    }
+    if let Some(shape) = field.structure {
+        let value: Value =
+            serde_json::from_str(text).map_err(|_| "must be valid JSON".to_owned())?;
+        match shape {
+            Structure::Object if !value.is_object() => {
+                return Err("must be a JSON object, such as {}".into())
+            }
+            Structure::Array if !value.is_array() => {
+                return Err("must be a JSON array, such as []".into())
+            }
+            _ => {}
+        }
+        if !field.blocked_properties.is_empty()
+            && contains_restricted(&value, &|name| field.blocked_properties.contains(name))
+        {
+            return Err("includes a field you cannot import".into());
+        }
+        return Ok(Some(value));
     }
     let value = match field.kind {
         Kind::Custom(bilibi_custom_fields::Kind::Boolean) => Value::String(

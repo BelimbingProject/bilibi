@@ -33,7 +33,7 @@ pub use export::{ExportRun, ExportState, EXPORTED};
 pub use files::{RunFiles, ARTIFACT_OWNER, FILES};
 pub use mapping::{FieldMap, Mapping, Policy};
 pub use record::{
-    BulkUpdate, Duplicates, Export, Field, Import, Kind, Lookup, RecordType, Reference,
+    BulkUpdate, Duplicates, Export, Field, Import, Kind, Lookup, RecordType, Reference, Structure,
     RECORD_TYPES,
 };
 pub use result::{ImportOutcome, ImportResult, ImportResults, ResultLink, IMPORT_RESULTS};
@@ -311,6 +311,16 @@ impl BulkData {
         let restricted =
             bilibi_authz::restrictions_for(client, scope, registered.definition.table).await?;
         let mut fields = registered.fields.clone();
+        for field in &mut fields {
+            if let Some(properties) = registered.nested_fields.get(&field.name) {
+                field.blocked_properties.extend(
+                    properties
+                        .iter()
+                        .filter(|name| restricted.contains(*name))
+                        .cloned(),
+                );
+            }
+        }
         if let Some(binding) = registered.custom {
             fields.extend(
                 self.custom_fields
@@ -356,14 +366,34 @@ impl BulkData {
         bilibi_authz::authorize_key(client, scope, VIEW).await?;
         let held = bilibi_authz::effective_capabilities(client, scope).await?;
         let mut types = Vec::new();
-        for registered in self.types.values() {
-            let import = registered.definition.import.as_ref();
-            if import.is_some_and(|import| held.contains(import.capability))
+        let permitted = |registered: &Registered| {
+            registered
+                .import()
+                .is_ok_and(|import| held.contains(import.capability))
                 && registered
                     .create_capability
                     .is_none_or(|key| held.contains(key))
+        };
+        for registered in self
+            .types
+            .values()
+            .filter(|registered| permitted(registered))
+        {
+            if registered
+                .enrichment
+                .iter()
+                .filter_map(|key| self.types.get(key))
+                .any(permitted)
             {
-                types.push(self.info(client, scope, registered).await?);
+                continue;
+            }
+            let info = self.info(client, scope, registered).await?;
+            if !registered
+                .fields
+                .iter()
+                .any(|field| field.required && info.restricted.contains(&field.name))
+            {
+                types.push(info);
             }
         }
         types.sort_by(|a, b| a.label.cmp(b.label));
@@ -587,9 +617,11 @@ impl BulkData {
             if let Some(registered) = self.types.get(record_type.as_str()) {
                 let fields =
                     bilibi_authz::fields::for_table(registered.definition.table, &restricted)?;
-                mapping.redact_fixed_values(|field| fields.contains(field));
+                mapping.redact_fixed_values(|field, fixed| {
+                    registered.field_restricted(field, Some(fixed), &fields)
+                });
             } else {
-                mapping.redact_fixed_values(|_| true);
+                mapping.redact_fixed_values(|_, _| true);
             }
         }
         Ok(())
@@ -660,12 +692,9 @@ impl BulkData {
         let restricted =
             bilibi_authz::restrictions_for(client, scope, registered.definition.table).await?;
         saved.retain(|saved| {
-            saved
-                .mapping
-                .fields
-                .iter()
-                .all(|entry| !restricted.contains(&entry.field))
-                && header.is_none_or(|header| saved.mapping.fits(header))
+            saved.mapping.fields.iter().all(|entry| {
+                !registered.field_restricted(&entry.field, entry.value.as_deref(), &restricted)
+            }) && header.is_none_or(|header| saved.mapping.fits(header))
         });
         Ok(saved)
     }

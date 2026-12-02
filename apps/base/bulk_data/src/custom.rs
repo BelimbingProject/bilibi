@@ -88,6 +88,8 @@ pub(crate) fn field(definition: bilibi_custom_fields::Definition) -> Field {
         required: false,
         choices: Vec::new(),
         reference: None,
+        structure: None,
+        blocked_properties: Default::default(),
     }
 }
 

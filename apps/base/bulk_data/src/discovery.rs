@@ -1,9 +1,13 @@
 //! A CSV target can use the operation and record declarations already mounted.
-use crate::record::{field, properties, required, Import, RecordType, Registered};
+use crate::record::{
+    field, field_with_kind, properties, required, Field, Import, Kind, RecordType, Registered,
+    Structure,
+};
 use bilibi_agent_api::{job::JobContracts, Handler};
 use bilibi_authz::{Audience, Vocabulary};
 use bilibi_module_registry::Catalog;
 use bilibi_records::{RecordKind, KINDS};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn register(
@@ -14,10 +18,13 @@ pub(super) fn register(
 ) -> bilibi_module_registry::Result<()> {
     let grid = bilibi_grid::installed()?;
     let kinds = catalog.entries::<RecordKind>(KINDS)?;
-    let explicit: BTreeSet<_> = types
-        .values()
-        .filter_map(|record| record.definition.import.as_ref().map(|spec| spec.create))
-        .collect();
+    let mut explicit: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for record in types.values() {
+        if let Some(import) = &record.definition.import {
+            explicit.entry(import.create).or_default().push(record.key);
+        }
+    }
+    let custom = catalog.entries::<crate::CustomImport>(crate::CUSTOM_IMPORTS)?;
     for operation in jobs.writes() {
         let contract = operation.definition;
         let Handler::SafeWrite(handler) = contract.handler else {
@@ -26,8 +33,7 @@ pub(super) fn register(
         let Some(created) = handler.creates() else {
             continue;
         };
-        if explicit.contains(contract.key)
-            || handler.prepares()
+        if handler.prepares()
             || contract.key.len() > 200
             || !vocabulary
                 .capabilities
@@ -51,10 +57,25 @@ pub(super) fn register(
             continue;
         };
         let mandatory = required(&operation.input);
-        let mut fields: Vec<_> = properties
-            .iter()
-            .filter_map(|(name, schema)| field(name, schema, mandatory.contains(&name.as_str())))
-            .collect();
+        let enrichment = explicit.remove(contract.key).unwrap_or_default();
+        let mut custom_fields = BTreeSet::new();
+        for entry in custom.iter().filter(|entry| enrichment.contains(&entry.id)) {
+            custom_fields.insert(entry.get::<crate::CustomImport>()?.create_field);
+        }
+        let mut fields = Vec::new();
+        let mut nested_fields = BTreeMap::new();
+        for (name, schema) in properties {
+            if custom_fields.contains(name.as_str()) {
+                continue;
+            }
+            let mandatory = mandatory.contains(&name.as_str());
+            if let Some((field, nested)) = csv_field(name, schema, mandatory) {
+                if !nested.is_empty() {
+                    nested_fields.insert(name.clone(), nested);
+                }
+                fields.push(field);
+            }
+        }
         if fields.is_empty()
             || mandatory
                 .iter()
@@ -68,7 +89,11 @@ pub(super) fn register(
             Registered {
                 key: contract.key,
                 definition: RecordType {
-                    label: table.label(),
+                    label: if created.id_pointer == "/id" {
+                        table.label()
+                    } else {
+                        contract.title
+                    },
                     table: kind.table,
                     path: kind.path,
                     id: "id",
@@ -83,7 +108,9 @@ pub(super) fn register(
                 },
                 create_capability: None,
                 created_id: Some(created.id_pointer),
+                enrichment,
                 fields,
+                nested_fields,
                 custom: None,
                 results: None,
                 undo: None,
@@ -95,4 +122,36 @@ pub(super) fn register(
         );
     }
     Ok(())
+}
+
+fn csv_field(name: &str, schema: &Value, required: bool) -> Option<(Field, BTreeSet<String>)> {
+    let mut names = BTreeSet::new();
+    if !closed_input(schema, &mut names) {
+        return None;
+    }
+    let structure = match schema["type"].as_str() {
+        Some("object") => Structure::Object,
+        Some("array") => Structure::Array,
+        _ => return Some((field(name, schema, required)?, names)),
+    };
+    let mut field = field_with_kind(name, schema, required, Kind::Text);
+    field.structure = Some(structure);
+    Some((field, names))
+}
+
+/// A CSV mapping or source file can outlive its first review. Only admit
+/// values whose schema lets us identify every nested field and excludes secrets.
+fn closed_input(schema: &Value, names: &mut BTreeSet<String>) -> bool {
+    if schema["writeOnly"] == true || schema["additionalProperties"] == true {
+        return false;
+    }
+    if schema["type"] == "array" {
+        return closed_input(&schema["items"], names);
+    }
+    properties(schema).is_none_or(|properties| {
+        properties.iter().all(|(name, child)| {
+            names.insert(name.clone());
+            closed_input(child, names)
+        })
+    })
 }
