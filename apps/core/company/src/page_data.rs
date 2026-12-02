@@ -147,13 +147,15 @@ pub(crate) async fn save_parent_in(
 ) -> std::result::Result<i64, crate::WriteError> {
     crate::setup::refuse(scope)?;
     crate::hierarchy::lock(tx.sql(), scope).await?;
-    organisation::authorize_target(tx.sql(), scope, id, UPDATE).await?;
-    if let Some(parent) = parent {
-        organisation::authorize_target(tx.sql(), scope, parent, UPDATE).await?;
-    }
     let mut companies = vec![id];
     companies.extend(parent);
+    for &company in &companies {
+        organisation::authorize_target(tx.sql(), scope, company, UPDATE).await?;
+    }
     crate::eligibility::lock_company_rows(tx.sql(), scope, &companies).await?;
+    for company in companies {
+        organisation::authorize_target(tx.sql(), scope, company, UPDATE).await?;
+    }
     organisation::require_writable(tx.sql(), scope, id, false)
         .await
         .map_err(write_error)?;

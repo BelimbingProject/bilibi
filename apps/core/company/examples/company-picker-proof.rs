@@ -436,13 +436,47 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     let approved = plans.preview(db, &clerk, &set_parent).await?;
-    client
-        .execute(
-            "DELETE FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3",
-            &[&tenant, &staff.user(), &tenant_wide],
+    let mut blocker = bilibi_walkthrough_fixture::checking().await?;
+    let held = blocker.transaction().await?;
+    let blocker_pid: i32 = held
+        .query_one(
+            "SELECT pg_backend_pid() FROM companies WHERE tenant_id=$1 AND id=$2 FOR NO KEY UPDATE",
+            &[&tenant, &parent],
         )
-        .await?;
-    let refused = plans.commit(db, &clerk_scope, &clerk, &set_parent).await;
+        .await?
+        .get(0);
+    let (refused, revoked) = tokio::join!(
+        plans.commit(db, &clerk_scope, &clerk, &set_parent),
+        async move {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let blocked: bool = client
+                        .query_one(
+                            "SELECT EXISTS (
+                                SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))
+                            )",
+                            &[&blocker_pid],
+                        )
+                        .await?
+                        .get(0);
+                    if blocked {
+                        break Ok::<_, tokio_postgres::Error>(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await??;
+            let count = client
+                .execute(
+                    "DELETE FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3",
+                    &[&tenant, &staff.user(), &tenant_wide],
+                )
+                .await?;
+            held.rollback().await?;
+            Ok::<_, Error>(count)
+        },
+    );
+    let revoked = revoked?;
     let state = client
         .query_one(
             "SELECT parent_id, version, EXISTS (
@@ -458,11 +492,17 @@ async fn main() -> Result<(), Error> {
         state.get::<_, bool>(2),
     );
     checks.check(
-        "revoking candidate reach after review refuses commit without changing the company or its history",
+        "revoking candidate reach during the row lock wait refuses commit and preserves history",
         approved["valid"] == true
-            && matches!(refused, Err(bilibi_agent_api::Error::PlanRejected(_)))
+            && revoked == 1
+            && matches!(
+                refused,
+                Err(bilibi_agent_api::Error::Backend(
+                    bilibi_database::Error::Forbidden
+                ))
+            )
             && actual == (None, version, false),
-        (&approved, refused, actual),
+        (&approved, refused, revoked, actual),
     );
     plans.commit(db, &agent_scope, &agent, &set_parent).await?;
 
