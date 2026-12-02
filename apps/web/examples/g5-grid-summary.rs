@@ -77,6 +77,7 @@ fn spec(filters: Vec<Filter>, groupings: Vec<Grouping>, measures: Vec<Measure>) 
         filters,
         groupings,
         measures,
+        min_count: None,
         timezone: ZONE.into(),
         max_groups: 100,
     }

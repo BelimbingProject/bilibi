@@ -57,12 +57,13 @@ Tenant report previews validate drafts on the plan's transaction using [Grid's t
 | Kind | Uses |
 |---|---|
 | `rows` | `columns` (up to 32 Grid column paths), `filters`, `sort` (up to 3) |
-| `summary` | `filters`, `groupings` (up to 2; a date column takes a `bucket`), `measures` (up to 8: `count`, `sum`, `avg`, `min`, `max`), `chart` |
+| `summary` | `filters`, `groupings` (up to 2; a date column takes a `bucket`), `measures` (up to 8: `count`, `count_distinct`, `sum`, `avg`, `min`, `max`), optional `min_count` (1 to 1,000,000, with optional `min_count_column` for distinct non-null values, requiring at least one grouping), `chart` |
 | `matrix` | `filters`, exactly 2 `groupings` (down, across; at most 24 values across are drawn as a matrix), at most 1 measure (else the record count), `chart` |
 
 - A rows report lists each column once (a repeat is refused when saved), preserving its chosen order across unrelated editor saves. With `totals` it adds a labelled line summing each number column (not the key) over every row, on the page and in the file, one Grid read per eight columns; an empty result shows no totals line. The first unsummed cell labels the total; if every cell is summed, the page prefixes the first sum with "Total:" and files add a leading Row column so sums remain numeric.
 
-- Filter tests: `equals`, `one_of`, `contains`, `range`, `within` (a period such as `this_month`), `empty`, `not_empty`. A filter with `ask` takes the reader's value at run time; the stored value is the default, and an ask filter left blank is skipped.
+- Filter tests: `equals`, `one_of`, `contains`, `range`, `within` (a period such as `this_month` or `last_90_days`), `empty`, `not_empty`. A filter with `ask` takes the reader's value at run time; the stored value is the default, and an ask filter left blank is skipped.
+- A grouped summary with `min_count` keeps only detail groups reaching that minimum row count (or distinct non-null values of `min_count_column`), and computes subtotals and totals over those surviving groups only. Every grouping and `min_count_column` must be visible and unmasked to the reader (`HiddenFilter` otherwise). Only full detail lines drill into records (`as_rows` requires a complete group drill), never subtotals or the total.
 - Text values from forms and agents are typed for the column at run time (numbers, yes/no); integer equality, one-of and range bounds stay exact, including beyond JavaScript's safe integer range.
 - Dates group and filter in the company display zone (`bilibi_datetime::DisplayPolicy`).
 

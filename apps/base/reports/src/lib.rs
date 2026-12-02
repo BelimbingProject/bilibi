@@ -694,6 +694,7 @@ impl Reports {
                     filters,
                     groupings: draft.definition.groupings(),
                     measures: draft.definition.measures(),
+                    min_count: draft.definition.min_count(),
                     timezone: "UTC".into(),
                     max_groups: bilibi_grid::MAX_RESULT_GROUPS,
                 })
@@ -777,6 +778,7 @@ impl Reports {
                         filters,
                         groupings: draft.definition.groupings(),
                         measures: draft.definition.measures(),
+                        min_count: draft.definition.min_count(),
                         timezone: "UTC".into(),
                         max_groups: bilibi_grid::MAX_RESULT_GROUPS,
                     },
@@ -1241,6 +1243,29 @@ impl Reports {
             filters.extend(typed);
         }
         let as_rows = report.kind == Kind::Rows || input.as_rows;
+        if definition.min_count.is_some() {
+            for grouping in &definition.groupings {
+                if resolve(&grouping.column).is_none() {
+                    return Err(ReportError::HiddenFilter(grouping.column.clone()));
+                }
+            }
+            if let Some(col) = &definition.min_count_column {
+                let resolved =
+                    resolve(col).ok_or_else(|| ReportError::HiddenFilter(col.clone()))?;
+                if catalog.mask(&resolved).is_some() {
+                    return Err(ReportError::HiddenFilter(col.clone()));
+                }
+            }
+            if as_rows
+                && report.kind == Kind::Summary
+                && input.drill.len() < definition.groupings.len()
+            {
+                return Err(ReportError::Invalid(field_errors(
+                    "drill",
+                    "drill into one group to list its records when a report has a minimum per group",
+                )));
+            }
+        }
         let reference_names;
         let result = match report.kind {
             _ if as_rows => {
@@ -1367,6 +1392,7 @@ impl Reports {
                         filters,
                         groupings,
                         measures,
+                        min_count: definition.min_count(),
                         timezone: timezone.clone(),
                         max_groups,
                     },

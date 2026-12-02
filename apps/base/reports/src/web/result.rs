@@ -214,7 +214,11 @@ pub(crate) fn summary_columns(result: &RunResult) -> Vec<BuiltinColumn> {
         builtin(
             &format!("m{i}"),
             &format!("{} ({})", c.label, agg_label(agg)),
-            "decimal",
+            if matches!(*agg, "count" | "count_distinct") {
+                "integer"
+            } else {
+                "decimal"
+            },
         )
     }));
     columns
@@ -238,11 +242,15 @@ fn drillables(lines: &[SummaryLine]) -> Vec<Drillable> {
 }
 
 /// A summary's chart and its lines. Answers the lines a drill may name.
+/// When `leaf_only` is true (a summary with a minimum per group), only detail
+/// lines drill; subtotals and the total stay plain text because their records
+/// cannot be listed without dropping groups below the threshold.
 pub(crate) fn summary(
     title: &str,
     host: &ListColumns,
     result: &RunResult,
     drill: bool,
+    leaf_only: bool,
 ) -> Result<(Html, Vec<Drillable>)> {
     let RunResult::Summary {
         groupings,
@@ -283,10 +291,11 @@ pub(crate) fn summary(
                 shown
             };
             // The innermost key drills the whole line; an outer one only on
-            // its subtotal, so one group is one control.
+            // its subtotal, so one group is one control. With a minimum per
+            // group, only full detail lines drill.
             let html = if drill
                 && !placeholder
-                && (i + 1 == keys.len() || (*subtotal && i + 2 == keys.len()))
+                && (i + 1 == keys.len() || (!leaf_only && *subtotal && i + 2 == keys.len()))
             {
                 drill_cell(&shown, &n.to_string())?
             } else {
@@ -309,12 +318,13 @@ pub(crate) fn summary(
     };
     // The total opens every record behind it; with no grouping its count
     // carries the control, so a one-number summary drills too.
+    let total_drill = drill && !leaf_only;
     let count = total.0.to_string();
     last = match label {
         Some(label) => last
             .slot(
                 "g0",
-                if drill {
+                if total_drill {
                     drill_cell(label, "total")?
                 } else {
                     Html::text(label)
@@ -323,7 +333,7 @@ pub(crate) fn summary(
             .slot("rows", Html::text(&count)),
         None => last.slot(
             "rows",
-            if drill {
+            if total_drill {
                 drill_cell(&count, "total")?
             } else {
                 Html::text(&count)
@@ -612,6 +622,7 @@ fn drill_cell(shown: &str, line: &str) -> Result<Html> {
 pub(crate) fn agg_label(agg: &str) -> &'static str {
     match agg {
         "count" => "count",
+        "count_distinct" => "distinct count",
         "sum" => "sum",
         "avg" => "average",
         "min" => "lowest",
