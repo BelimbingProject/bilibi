@@ -1,8 +1,8 @@
 //! CSV import through agent operation contracts.
 //!
-//! Bulk Data discovers create and load operations or reads a module's
-//! `RecordType` contribution. A person uploads a CSV file, maps its columns to the offered fields,
-//! checks it in a dry run and runs it in the background. Every row is one
+//! Bulk Data discovers eligible create contracts and accepts explicit import
+//! configuration through `RecordType`. A person uploads a CSV file, maps its
+//! columns, checks it in a dry run and runs it in the background. Every row is one
 //! call to the owner's contract as that person, from a queued job
 //! (`bilibi_agent_api::job`, ADR 10), each in its own short transaction with
 //! its result recorded beside it, so the owner's validation, permissions and
