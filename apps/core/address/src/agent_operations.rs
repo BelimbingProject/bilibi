@@ -579,15 +579,11 @@ fn address_schema() -> Value {
     );
     json!({"type":"object","properties":properties})
 }
-fn attachment_schema(kind: OwnerKind) -> Value {
-    let mut date = json!({"type":"string","format":"date"});
-    if matches!(kind, OwnerKind::Company) {
-        date["x-bilibi-review-omit-blank-date"] = json!(true);
-    }
+fn attachment_schema() -> Value {
     json!({"type":"object","properties":{
         "kinds":{"type":"array","items":{"type":"string","enum":["headquarters","billing","shipping","branch","other"]}},
         "is_primary":{"type":"boolean"},"priority":{"type":"integer","minimum":0,"maximum":32767},
-        "dates":{"type":"object","properties":{"effective_from":date,"effective_to":date}}
+        "dates":{"type":"object","properties":{"effective_from":{"type":"string","format":"date"},"effective_to":{"type":"string","format":"date"}}}
     }})
 }
 fn write_schema(action: Action) -> Value {
@@ -631,7 +627,7 @@ fn write_schema(action: Action) -> Value {
             required.push("attachment_id");
         }
         if !matches!(action, Action::Detach(_)) {
-            properties.insert("attachment".into(), attachment_schema(kind));
+            properties.insert("attachment".into(), attachment_schema());
             required.push("attachment");
         }
     }

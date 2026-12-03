@@ -1147,15 +1147,8 @@ async fn main() -> Result<(), Error> {
     }});
     let second = json!({"key":CREATE,"input":{"name":format!("Alternate Organisation {stamp}")}});
     let contact = json!({"key":"core.affiliation.contact.create","input":{
-        "name":format!("Reviewed Contact {stamp}"),"organisation_id":{"$ref":"1.id"},"title":"",
-        "effective_from":"","effective_to":" "
+        "name":format!("Reviewed Contact {stamp}"),"organisation_id":{"$ref":"1.id"},"title":""
     }});
-    let mut canonical_contact = contact.clone();
-    let input = canonical_contact["input"]
-        .as_object_mut()
-        .ok_or("missing contact input")?;
-    input.remove("effective_from");
-    input.remove("effective_to");
     let request = tool(
         "review_entries",
         json!({"operations":[first,second,contact]}),
@@ -1169,14 +1162,11 @@ async fn main() -> Result<(), Error> {
         .as_str()
         .ok_or_else(|| format!("missing linked review ID: {opened_linked}"))?;
     checks.check(
-        "the card opens with both blank affiliation dates omitted and the optional title intact",
-        opened_linked["result"]["structuredContent"]["operations"][2] == canonical_contact,
+        "the card opens with the optional affiliation title intact",
+        opened_linked["result"]["structuredContent"]["operations"][2] == contact,
         &opened_linked,
     );
-    for operations in [
-        json!([second, canonical_contact]),
-        json!([second, first, canonical_contact]),
-    ] {
+    for operations in [json!([second, contact]), json!([second, first, contact])] {
         let request = tool(
             "commit",
             json!({"review_id":linked_id,"operations":operations}),
@@ -1194,7 +1184,7 @@ async fn main() -> Result<(), Error> {
     }
     let request = tool(
         "commit",
-        json!({"review_id":linked_id,"operations":[first,second,canonical_contact]}),
+        json!({"review_id":linked_id,"operations":[first,second,contact]}),
     );
     let bilibi_agent_api::mcp::Outcome::Reply(saved_linked) =
         bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
@@ -1231,6 +1221,13 @@ async fn main() -> Result<(), Error> {
             {"key":"core.document.create","input":{
                 "name":"Document with an invalid publication date","source":"external",
                 "external_url":"https://example.test/document","publish_date":" ","expires_on":" "
+            }},
+            {"key":"core.company.relationship.update","input":{
+                "relationship_id":1,"version":1,"effective_from":"2027-01-01","effective_to":" "
+            }},
+            {"key":"core.affiliation.contact.create","input":{
+                "name":format!("Dated Contact {stamp}"),"organisation_id":{"$ref":"1.id"},
+                "effective_from":"","effective_to":" "
             }}
         ]}),
     );
@@ -1241,16 +1238,21 @@ async fn main() -> Result<(), Error> {
     };
     let steps = &dated_review["result"]["structuredContent"]["operations"];
     checks.check(
-        "linked date normalization omits nested address blanks and preserves a real relationship date",
-        steps[1]["input"]["attachment"]["dates"] == json!({})
+        "a linked Company create does not rewrite its dependent steps' date inputs",
+        steps[1]["input"]["attachment"]["dates"] == json!({"effective_from":"","effective_to":" "})
             && steps[1]["input"]["company_id"] == json!({"$ref":"1.id"})
             && steps[2]["input"]["effective_from"] == "2027-01-01"
-            && steps[2]["input"].get("effective_to").is_none(),
+            && steps[2]["input"]["effective_to"] == ""
+            && steps[5]["input"]["effective_from"] == ""
+            && steps[5]["input"]["effective_to"] == " ",
         &dated_review,
     );
     checks.check(
-        "linked review opening preserves invalid document dates for the owner to refuse",
-        steps[3]["input"]["publish_date"] == " " && steps[3]["input"]["expires_on"] == " ",
+        "a linked Company create does not rewrite unrelated document or relationship dates",
+        steps[3]["input"]["publish_date"] == " "
+            && steps[3]["input"]["expires_on"] == " "
+            && steps[4]["input"]["effective_from"] == "2027-01-01"
+            && steps[4]["input"]["effective_to"] == " ",
         &dated_review,
     );
     let person = json!({"key":"core.person.create","input":{

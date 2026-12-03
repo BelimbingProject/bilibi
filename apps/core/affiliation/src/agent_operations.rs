@@ -533,8 +533,8 @@ fn facts() -> serde_json::Map<String, Value> {
         "title":crate::web::fields::TITLE.input(json!({"maxLength":160})),
         "work_email":crate::web::fields::WORK_EMAIL.input(json!({"maxLength":254})),
         "work_phone":crate::web::fields::WORK_PHONE.input(json!({"maxLength":64})),
-        "effective_from":crate::web::fields::EFFECTIVE_FROM.input(json!({"x-bilibi-review-omit-blank-date":true})),
-        "effective_to":crate::web::fields::EFFECTIVE_TO.input(json!({"x-bilibi-review-omit-blank-date":true}))
+        "effective_from":crate::web::fields::EFFECTIVE_FROM.input(json!({})),
+        "effective_to":crate::web::fields::EFFECTIVE_TO.input(json!({}))
     })
     .as_object()
     .cloned()

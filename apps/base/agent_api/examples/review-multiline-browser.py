@@ -36,9 +36,11 @@ const structuredFields = ['metadata','scope_activities'];
 const companyDraft = () => {
   if(stage===10) return objectsEntered ? companyInput : {name:companyInput.name};
   if(stage===13) return {...companyInput,create_anyway:{reason:duplicateReason,candidate_ids:[]}};
+  if(stage===15) return {...companyInput,name:reasonStage===0?'':companyInput.name,
+    create_anyway:{reason:duplicateReason,candidate_ids:[7]}};
   const draft = {...(stage === 4 ? emptyCompanyInput : companyInput)};
-  if (stage === 3 || stage === 4 || ([6,7].includes(stage) && reasonStage>=2)) draft.create_anyway = {
-    reason:stage===6&&reasonStage===3?correctedReason:duplicateReason,candidate_ids:stage===4?[]:[6,7].includes(stage)?[7,9]:[7],
+  if (stage === 3 || stage === 4 || (stage===6 || (stage===7 && reasonStage>=2))) draft.create_anyway = {
+    reason:stage===6&&reasonStage===3?correctedReason:duplicateReason,candidate_ids:stage===4?[]:stage===7?[7,9]:[7],
   };
   return draft;
 };
@@ -51,7 +53,7 @@ function send(message) {
 }
 function next() {
   frame?.remove();
-  stage++;reasonStage=0;
+  stage++;reasonStage=stage===6?2:0;
   frame = document.createElement('iframe');
   frame.src = '/card';
   document.body.append(frame);
@@ -76,7 +78,7 @@ addEventListener('message', event => {
   const reply = value => send({id,result:value});
   try {
     if (method === 'ui/initialize') {
-      reply({hostContext:{},...([6,7,10,11,12,13,14].includes(stage) ? {hostInfo:{name:'bilibi-browser'}} : {})});
+      reply({hostContext:{},...([6,7,10,11,12,13,14,15].includes(stage) ? {hostInfo:{name:'bilibi-browser'}} : {})});
     } else if (method === 'ui/notifications/initialized') {
       if (stage >= 3) {
         const company={title:'Create company',input:{type:'object',
@@ -203,6 +205,29 @@ addEventListener('message', event => {
         });
         return;
       }
+      if(stage===15) {
+        expect(JSON.stringify(input)===JSON.stringify(companyDraft()),
+          'A Company name correction must preserve the accepted override.');
+        if(reasonStage===0) {
+          reply({structuredContent:{valid:false,instance,results:[{index:0,valid:false,
+            error:{code:'invalid_input',fields:{name:['Company name is required.']}}}]}});
+          when('#approve-reason[data-tone="problem"]', ()=>{
+            const doc=frame.contentDocument;
+            expect(!doc.querySelector('#reviews article button'),
+              'A Company name refusal must not offer duplicate recovery.');
+            const name=doc.querySelector('#field-0-name');
+            reasonStage=1;
+            name.value=companyInput.name;
+            name.dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
+          });
+        } else {
+          reply({structuredContent:{valid:true,instance,results:[{index:0,valid:true,preview:{
+            duplicates_likely:true,duplicate_candidates:[{id:7,name:'Same Name'}],create_anyway:input.create_anyway
+          }}]}});
+          when('#approve[aria-disabled="false"]', approve=>approve.click());
+        }
+        return;
+      }
       if(stage>=12) {
         const matched=stage!==13&&reasonStage===0;
         if(stage===14&&reasonStage===1) {
@@ -271,6 +296,9 @@ addEventListener('message', event => {
             return;
           }
           if(stage===6&&reasonStage===2) {
+            expect(article.textContent.includes('Companies recorded in history: Same Name (#7)') &&
+              article.textContent.includes('Possible duplicates: Same Name (#9)'),
+              'Only candidate #7 belongs to the accepted override.');
             const summary=article.querySelector('details summary');
             expect(summary?.textContent==='Edit reason','An accepted reason must be editable in Bilibi.');
             summary.click();
@@ -425,7 +453,7 @@ addEventListener('message', event => {
       expect(JSON.stringify(params.arguments.outcome.final_operations[0].input)===JSON.stringify(companyDraft()),
         'The outcome must report the approved payload including any owner-accepted reason.');
       reply({structuredContent:{status:'saved'}});
-      if(stage===14)result.textContent='PASS: saved-query and Company JSON review';
+      if(stage===15)result.textContent='PASS: saved-query and Company JSON review';
       else next();
     } else if (id) {
       reply({});

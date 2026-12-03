@@ -691,16 +691,15 @@ pub(crate) async fn open(
             ))
         }
     };
-    let (mut operations, linked) = draft(input)?;
+    let (operations, linked) = draft(input)?;
     if operations.len() > review_max_entries {
         return Err(too_many("operations"));
     }
     if linked && operations.len() as u64 > review_settings.max_operations {
         return Err(crate::invalid("operations", format!("Linked steps must fit one plan, at most {} operations. Cross-plan references are refused.", review_settings.max_operations)));
     }
-    let linked_company = linked && operations.iter().any(|op| op.key == "core.company.create");
     let mut descriptions = Vec::new();
-    let mut review_schemas = std::collections::BTreeMap::<String, Value>::new();
+    let mut review_schemas = std::collections::BTreeMap::<&str, Value>::new();
     {
         let client = crate::UnitRead::new(db);
         for op in &operations {
@@ -756,7 +755,7 @@ pub(crate) async fn open(
                 ));
             };
             let review_schema = review_schemas
-                .entry(op.key.clone())
+                .entry(&op.key)
                 .or_insert_with(|| description["input"].clone());
             owner
                 .check_review_draft(&client, session.scope, &op.input, review_schema)
@@ -764,12 +763,9 @@ pub(crate) async fn open(
             description["input"] = review_schema.clone();
             descriptions.push(description);
         }
-        for (op, description) in operations.iter_mut().zip(&mut descriptions) {
+        for (op, description) in operations.iter().zip(&mut descriptions) {
             if let Some(schema) = review_schemas.get(op.key.as_str()) {
                 description["input"] = schema.clone();
-                if linked_company {
-                    crate::schema::omit_blank_optional_dates(schema, &mut op.input);
-                }
             }
         }
     }

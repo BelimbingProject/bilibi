@@ -34,36 +34,6 @@ pub(crate) fn scrub_write_only(schema: &Value, value: &mut Value) {
     }
 }
 
-pub(crate) fn omit_blank_optional_dates(schema: &Value, value: &mut Value) {
-    if schema["type"] == "array" {
-        if let Some(items) = value.as_array_mut() {
-            for item in items {
-                omit_blank_optional_dates(&schema["items"], item);
-            }
-        }
-        return;
-    }
-    let (Some(object), Some(properties)) =
-        (value.as_object_mut(), schema["properties"].as_object())
-    else {
-        return;
-    };
-    let required = schema["required"].as_array();
-    for (key, child) in properties {
-        let Some(value) = object.get_mut(key) else {
-            continue;
-        };
-        if child["x-bilibi-review-omit-blank-date"] == true
-            && !required.is_some_and(|fields| fields.iter().any(|field| field == key.as_str()))
-            && value.as_str().is_some_and(|date| date.trim().is_empty())
-        {
-            object.remove(key);
-        } else {
-            omit_blank_optional_dates(child, value);
-        }
-    }
-}
-
 pub fn check(schema: &Value) -> Result<(), String> {
     if schema.get("type").and_then(Value::as_str) != Some("object") {
         return Err("input must be an object schema".into());
@@ -171,7 +141,6 @@ fn check_node(node: &Value, depth: usize, array_item: bool) -> Result<(), String
             "x-bilibi-literal-json",
             "x-bilibi-review-textarea",
             "x-bilibi-review-preserve-empty",
-            "x-bilibi-review-omit-blank-date",
             "x-bilibi-boolean-labels",
             "x-bilibi-field",
             "x-bilibi-personal-data",
@@ -208,17 +177,6 @@ fn check_node(node: &Value, depth: usize, array_item: bool) -> Result<(), String
         .is_some_and(|value| kind != "string" || value != true || node["writeOnly"] == true)
     {
         return Err("x-bilibi-review-textarea needs true on a non-secret string".into());
-    }
-    if node
-        .get("x-bilibi-review-omit-blank-date")
-        .is_some_and(|value| {
-            value != true
-                || kind != "string"
-                || node["format"] != "date"
-                || node["x-bilibi-review-preserve-empty"] == true
-        })
-    {
-        return Err("x-bilibi-review-omit-blank-date needs true on a date field".into());
     }
     if node
         .get("x-bilibi-review-preserve-empty")

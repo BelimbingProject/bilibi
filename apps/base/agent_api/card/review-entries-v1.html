@@ -454,8 +454,6 @@ function plannedInput(row,linkedCompany) {
       const optional=!required.includes(key);
       if(!choiceAvailable(schema,value,key))delete value[key];
       else if(optional&&restrictedDraft(row,child,childPath.join('.'),value[key]))delete value[key];
-      else if(linkedCompany&&optional&&child['x-bilibi-review-omit-blank-date']===true&&
-        typeof value[key]==='string'&&/^\p{White_Space}*$/u.test(value[key]))delete value[key];
       else if(value[key]===''&&optional&&!child['x-bilibi-review-preserve-empty']&&(!clearableString(child)||(!preserveBlanks&&!edited(row,childPath))))delete value[key];
       else prune(child,value[key],childPath);
     }
@@ -946,7 +944,7 @@ function companyDuplicateReview(row,preview,index) {
       event.preventDefault();
       if(state.busy||state.planning||state.checkTimer||state.checkFailed||state.checkStopped||terminal()||row.state!=='draft')return;
       if(!reason.value.trim()){reason.focus();return;}
-      row.input.create_anyway={reason:reason.value,candidate_ids:candidates.map(candidate=>candidate.id)};
+      row.input.create_anyway={reason:reason.value,candidate_ids:override?.candidate_ids??candidates.map(candidate=>candidate.id)};
       delete row.duplicateReason;
       invalidate();
     });
@@ -991,7 +989,8 @@ function renderReviews() {
     const detail=el('article',{},[el('h2',{text:(index+1)+'. '+(state.data.linked?stepTitle(row):row.operation?.title||state.data.operation.title)+(row.state==='done'?' · Saved':'')})]);
     if(row.error) {
       detail.append(el('p',{class:'error',text:errorText(row.error)}));
-      if(browserReview&&companyCreate(row)&&row.input.create_anyway&&row.state==='draft'&&!terminal()) {
+      if(browserReview&&companyCreate(row)&&row.input.create_anyway&&row.state==='draft'&&!terminal()&&
+        Object.keys(row.fields).some(field=>field==='create_anyway'||field.startsWith('create_anyway.'))) {
         detail.append(el('button',{type:'button',text:'Review matches again',onclick:()=>{
           if(state.busy||state.planning||state.checkTimer||terminal())return;
           row.duplicateReason=row.input.create_anyway.reason;
