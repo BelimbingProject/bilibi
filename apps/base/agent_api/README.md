@@ -17,11 +17,10 @@ A reviewed write handler can declare `local_script_action` if its effects stay w
 
 An approved tenant script validates its complete selection through `Registry::preview_script_calls` before the first effect and applies it through `commit_script_calls` on the caller's existing `MutationTransaction`. Each call is a `ScriptCall` (operation, input and the approved `OutboundTerms` when its owner is outbound). Both methods admit only `local_script_action` owners and `outbound` owners whose resolved send stays within those terms (the same destination, no data field beyond them), checking again right before each commit; otherwise they refuse with `script_outbound_refused`. Queued runs that commit through the job door call `check_outbound_call` on the action's transaction before the commit. Both methods reject step-up and unavailable channels, and repeat each operation's schema, capability, preview and owner commit checks. Script engines never call a handler directly or open one transaction per selected action.
 
-Keys start with the contributing module ID with `/` changed to `.`. Operations
-need an additional segment; guides may use the module prefix itself. Keys must
-be unique across operations and guides. Discovery rejects malformed metadata,
-foreign handler ownership, unsupported schema keywords, undeclared capabilities,
-read operations on write capabilities, and impersonation capabilities (`*.impersonate`).
+Keys start with the contributing module ID with `/` changed to `.`. Operation keys need an additional segment. Guide keys may use the module prefix itself. Keys must be unique across operations and guides. Discovery rejects malformed metadata, foreign handler ownership, unsupported schema keywords, undeclared capabilities, and impersonation capabilities (`*.impersonate`).
+
+A read that lists available actions can use the write capability by returning the write key from `ReadHandler::describes_write`. The same contribution must declare that key as a `SafeWrite` with the same capability. Other reads use read capabilities or `SIGNED_IN`.
+
 Titles have a 120-character limit, summaries 500, guide bodies 8 KiB. A guide may include `{{contract:operation.key}}` to expand the current accessible operation metadata and schemas at read time, or `{{plan_limit}}` for the current installation plan limit. The guide marks inaccessible contracts as unavailable and returns an error if it cannot resolve the plan limit. Registry
 entries retain source provenance and materialized schemas.
 
@@ -213,7 +212,11 @@ Never open a separate owner transaction or publish before the outer commit.
 Each preview pass shares plan-local state across the ordered steps. Owners can record an earlier step's effect, such as a company archive or a change to an address attachment, and consult it when previewing later steps. The next pass rebuilds this state, and each owner still checks the live records when it writes.
 
 An owner can use `WriteHandler::lock_before_plan` to take a prerequisite lock after validation and before the plan's first write. The hook also runs for a one-step plan. Writes that bypass the plan still take the locks their owner requires.
-For rows that several steps can lock in different orders, owners use `OperationClient::reserve_plan_row` during preview. In a multi-step plan with one owner, commit takes that owner's reserved row locks in ID order after the prerequisite locks. In plans with several owners, each step takes its own row locks.
+
+For locks that several steps can take in different orders, owners reserve them during preview with `OperationClient::reserve_plan_row` or `reserve_plan_lock`. In a multi-step plan with one owner, commit takes that owner's reserved locks in group and ID order after the prerequisite locks. `reserve_plan_row` uses the empty group. In plans with several owners, each step takes its own row locks. A handler that needs every step to use the same lock order can declare `requires_homogeneous_plan`. Preview and commit then require every step in the plan to use that operation key.
+
+When every handler in a plan declares `WriteHandler::audit_as_operation`, the plan uses [per-operation action capture](../database/README.md) to record the same event keys a browser submission uses. Other plans record the `base.agent_api.write` action.
+
 The non-business reference write demonstrates version fencing and audited
 mutation. There is no product UI; the HTTP endpoints are the host's `/api/v1`
 edge (`apps/web/README.md`).

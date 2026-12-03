@@ -16,9 +16,8 @@ use coordination::{completable, finish_item, Finish};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-/// One human action submission. The page echoes the subject version and, for
-/// a work-bound action, the run, work item and work version it was shown; it
-/// never supplies actor, tenant or capability claims.
+/// One human action submission. The gate takes identity and permissions from
+/// the live scope. See the module README, “Human actions”.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionRequest {

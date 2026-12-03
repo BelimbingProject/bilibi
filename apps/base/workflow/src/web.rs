@@ -1,20 +1,5 @@
-//! `/workflow/reference/{id}` (`base/workflow.pages`, operation `reference`):
-//! the generic Workflow action and history adapter.
-//!
-//! It is the documented owner integration: a screen reads
-//! `Engine::available_actions`, `history` and `pending_work`, renders each
-//! offered action as a form that echoes its `ActionRequest` fields, and runs
-//! the reviewed reference action contract on submit. The page never writes the owner row,
-//! never completes work itself and never carries the actor, tenant or
-//! capability: the gate is what makes a double-click, a resend after a
-//! reconnect or a stale page safe. Each offered action is rendered with a
-//! fresh idempotency key; two submissions of one rendering replay the first
-//! result instead of acting twice, and a submission against a record another
-//! session changed conflicts with the versions the page echoed.
-//!
-//! The route requires `admin.reference.record.approve`, which this module
-//! declares and grants to no system role. The disposable fixture executables
-//! contribute the route, contracts and `reference.record` subject.
+//! Browser adapter for the disposable Workflow reference page.
+//! See the module README, “Reference page and owner integration”.
 use crate::{
     history::Fact,
     pending::{PendingEntry, PendingQuery},
