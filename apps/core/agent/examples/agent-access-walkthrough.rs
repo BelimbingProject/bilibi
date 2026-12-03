@@ -427,7 +427,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     ).await?;
     // Verify per-role caps via core.agent.role_cap.list/.set (built-in + custom roles,
     // multi-role highest cap, direct deny on manage capability, immediate lowering,
-    // direct-save refusal, permission.set refusal, and pending confirmation cancellation).
+    // direct-save refusal and permission.set refusal).
     let listed_caps = registry
         .read(db, &full_scope, bilibi_agent::LIST_ROLE_CAPS, &json!({}))
         .await?;
@@ -562,7 +562,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             &[&bilibi_agent::MANAGE_PERMISSION_CAPS],
         )
         .await?;
-    // Pending permission confirmation is cancelled if the role cap drops below requested_permission.
+    // An AI may lower its own permission, but it cannot raise it or create a confirmation.
     db.get()
         .await?
         .execute(
@@ -571,41 +571,42 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     let review_scope = grants.seal(db, &full_claims, "before-raise", None).await?;
-    let raise_result = plans
-        .commit(
-            db,
-            &review_scope,
-            &authority,
-            &[PlannedOperation {
-                key: "core.agent.permission.set".into(),
-                input: json!({"level": "skip_review"}),
-            }],
+    let confirmations_before = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM core_agent_confirmations WHERE connection_id=$1",
+            &[&connection_id],
+        )
+        .await?
+        .get::<_, i64>(0);
+    let raise = [PlannedOperation {
+        key: "core.agent.permission.set".into(),
+        input: json!({"level": "skip_review"}),
+    }];
+    let raise_preview = plans.preview(db, &authority, &raise).await?;
+    let raise_commit = plans.commit(db, &review_scope, &authority, &raise).await;
+    println!(
+        "AI permission raise refused without confirmation: {}",
+        raise_preview["valid"] == false
+            && matches!(&raise_commit, Err(bilibi_agent_api::Error::PlanRejected(_)))
+    );
+    if raise_preview["valid"] != false
+        || !matches!(&raise_commit, Err(bilibi_agent_api::Error::PlanRejected(_)))
+    {
+        return Err(Error::Internal.into());
+    }
+    let unchanged = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT permission_level, (SELECT count(*) FROM core_agent_confirmations WHERE connection_id=$1) FROM core_agent_connections WHERE id=$1",
+            &[&connection_id],
         )
         .await?;
-    let confirm_id = raise_result["results"][0]["result"]["result"]["confirm_id"]
-        .as_str()
-        .ok_or(Error::Internal)?
-        .to_owned();
-    plans
-        .commit(
-            db,
-            &review_scope,
-            &authority,
-            &[PlannedOperation {
-                key: bilibi_agent::SET_ROLE_CAP.into(),
-                input: json!({"role_code": "ops_custom", "level": "review"}),
-            }],
-        )
-        .await?;
-    let cancelled_status = registry
-        .read(
-            db,
-            &review_scope,
-            "core.agent.confirm.status",
-            &json!({"confirm_id": confirm_id, "wait_seconds": 0}),
-        )
-        .await?;
-    if cancelled_status["result"]["status"] != "cancelled" {
+    if unchanged.get::<_, String>(0) != "review"
+        || unchanged.get::<_, i64>(1) != confirmations_before
+    {
         return Err(Error::Internal.into());
     }
     // Restore core_admin to full, remove temporary custom role, and restore connection permission.

@@ -1,7 +1,6 @@
 //! Agent-only operations for the calling AI connection's permission and label.
 use crate::{
-    confirmations::{utc_rfc3339, valid_confirm_id},
-    permission_from_code, AgentAccess, Connection, OAuthError, STEP_UP_PERMISSION,
+    confirmations::valid_confirm_id, permission_from_code, AgentAccess, Connection, OAuthError,
 };
 use bilibi_agent_api::{
     invalid, json::Output, Channels, Definitions, Error as AgentError, Handler, Operation,
@@ -9,7 +8,6 @@ use bilibi_agent_api::{
 };
 use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
-use bilibi_system::Instance;
 use bilibi_tenancy::{AgentPermission, Channel, Scope};
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
@@ -57,12 +55,7 @@ fn permission_output_schema() -> Value {
         "properties": {
             "status": {"type": "string"},
             "permission": {"type": "string"},
-            "permission_label": {"type": "string"},
-            "confirm_id": {"type": "string"},
-            "confirm_url": {"type": "string"},
-            "status_operation": {"type": "string"},
-            "expires_at": {"type": "string"},
-            "message": {"type": "string"}
+            "permission_label": {"type": "string"}
         }
     })
 }
@@ -92,7 +85,7 @@ fn status_input_schema() -> Value {
         "properties": {
             "confirm_id": {
                 "type": "string",
-                "description": "The 32-character confirm_id returned by enable or step_up_required."
+                "description": "The 32-character confirm_id returned with a step_up_required refusal."
             },
             "wait_seconds": {
                 "type": "integer",
@@ -184,17 +177,22 @@ impl WriteHandler for SetPermission {
                     format!("Your role allows up to {}.", cap.label()),
                 ));
             }
+            if requested > connection.permission {
+                return Err(invalid(
+                    "level",
+                    "Only a person can raise a connection's permission. Open AI Connect in Bilibi.",
+                ));
+            }
             Ok(Output::from(json!({
-                "summary": format!("Set {} to {}", connection.agent_id, requested.label()),
+                "summary": format!("Lower {} to {}", connection.agent_id, requested.label()),
                 "connection": connection.agent_id,
                 "permission": requested.code(),
                 "permission_label": requested.label(),
                 "permission_cap": cap.code(),
                 "permission_cap_label": cap.label(),
-                "requires_2fa": requested > connection.permission,
                 "effects": [
-                    "Raising the level returns a Bilibi link where the person enters 2FA; wait on core.agent.confirm.status.",
                     "Lowering the level takes effect immediately and needs no 2FA.",
+                    "Only a person can raise the level in AI Connect.",
                     "Switching tenants returns the connection to Ask before saving."
                 ]
             })))
@@ -219,51 +217,20 @@ impl WriteHandler for SetPermission {
                     format!("Your role allows up to {}.", cap.label()),
                 ));
             }
-            let current = connection.permission.min(cap);
-            if requested <= connection.permission {
-                access
-                    .set_permission_in(tx, &connection, requested)
-                    .await
-                    .map_err(AgentError::Backend)?;
-                return Ok(Output::from(json!({
-                    "status": "changed",
-                    "permission": requested.code(),
-                    "permission_label": requested.label()
-                })));
+            if requested > connection.permission {
+                return Err(invalid(
+                    "level",
+                    "Only a person can raise a connection's permission. Open AI Connect in Bilibi.",
+                ));
             }
-            let (created, cancelled) = access
-                .create_permission_confirmation_in(tx.sql(), scope, scope, &connection, requested)
+            access
+                .set_permission_in(tx, &connection, requested)
                 .await
-                .map_err(|error| match error {
-                    OAuthError::InvalidRequest => invalid("level", "Choose a higher level."),
-                    OAuthError::PermissionCapped(cap) => {
-                        invalid("level", format!("Your role allows up to {}.", cap.label()))
-                    }
-                    OAuthError::Other(error) => AgentError::Backend(error),
-                    _ => AgentError::Forbidden,
-                })?;
-            if !cancelled.is_empty() {
-                tx.after_commit(move || {
-                    access.notify_confirmations(cancelled);
-                });
-            }
-            let instance = Instance::resolve(&access.settings, tx.sql()).await?;
-            let confirm_url = format!(
-                "{}/ai/confirm/{}",
-                instance.origin.trim_end_matches('/'),
-                created.id
-            );
+                .map_err(AgentError::Backend)?;
             Ok(Output::from(json!({
-                "status": "confirmation_required",
-                "permission": current.code(),
-                "requested_permission": requested.code(),
-                "confirm_id": created.id,
-                "confirm_url": confirm_url,
-                "status_operation": CONFIRM_STATUS,
-                "expires_at": utc_rfc3339(created.expires_at),
-                "message": format!(
-                    "Ask the person to open {confirm_url} in Bilibi and enter their 2FA code, then call read `{CONFIRM_STATUS}` with confirm_id and wait_seconds: 25."
-                )
+                "status": "changed",
+                "permission": requested.code(),
+                "permission_label": requested.label()
             })))
         })
     }
@@ -363,15 +330,15 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/agent.permissions", Pr
     operations: &[
         Operation {
             key: SET_PERMISSION,
-            title: "Set AI Connect permission",
-            summary: "Set Ask before saving, Save without asking, or Full access on this connection. Raising the level returns a Bilibi 2FA confirmation link; lowering takes effect immediately. Actions that always need 2FA still ask for it.",
+            title: "Lower AI Connect permission",
+            summary: "Lower this connection to Ask before saving or Save without asking. A person must raise its permission in AI Connect. Actions that always need 2FA still ask for it.",
             keywords: &["permissions", "skip review", "extra 2fa", "trusted writes"],
             capability: SIGNED_IN,
             input: permission_input_schema,
             output: permission_output_schema,
             handler: Handler::SafeWrite(&SetPermission),
             channels: AGENT_ONLY,
-            step_up: &[STEP_UP_PERMISSION],
+            step_up: &[],
         },
         Operation {
             key: RENAME,
@@ -388,7 +355,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/agent.permissions", Pr
         Operation {
             key: CONFIRM_STATUS,
             title: "Check a browser 2FA confirmation",
-            summary: "Wait up to 25 seconds for the person to enter their 2FA code at a /ai/confirm/{id} link (from core.agent.permission.set or a step_up_required refusal). Call again while status is pending.",
+            summary: "Wait up to 25 seconds for the person to enter their 2FA code at a /ai/confirm/{id} link from a step_up_required refusal. Call again while status is pending.",
             keywords: &["confirm", "2fa", "step up", "permissions", "status", "wait"],
             capability: SIGNED_IN,
             input: status_input_schema,
