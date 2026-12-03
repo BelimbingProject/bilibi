@@ -50,12 +50,6 @@ pub(crate) async fn create_with_context_in(
     {
         return Err(Error::Invalid);
     }
-    let restricted = crate::field_contributions::effective_restrictions(tx.sql(), scope).await?;
-    let context_errors =
-        create_context_restrictions(activities.as_ref(), metadata.as_ref(), &restricted);
-    if !context_errors.is_empty() {
-        return Ok(CreateOutcome::Refused(context_errors));
-    }
     let result = organisation::create_with_fields(tx, scope, new, fields).await?;
     if let CreateOutcome::Created(company) = &result {
         if activities.is_none() && metadata.is_none() {
@@ -84,21 +78,6 @@ pub(crate) async fn create_with_context_in(
         .await?;
     }
     Ok(result)
-}
-
-pub(crate) fn create_context_restrictions(
-    activities: Option<&Value>,
-    metadata: Option<&Value>,
-    restricted: &std::collections::HashSet<String>,
-) -> Vec<crate::FieldError> {
-    [
-        ("scope_activities", activities.is_some()),
-        ("metadata", metadata.is_some()),
-    ]
-    .into_iter()
-    .filter(|(field, present)| *present && restricted.contains(*field))
-    .map(|(field, _)| crate::FieldError::new(field, "is restricted"))
-    .collect()
 }
 
 pub(crate) const DETAIL_FIELDS: [&str; 4] = [

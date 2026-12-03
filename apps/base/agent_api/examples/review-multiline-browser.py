@@ -28,6 +28,8 @@ const companyInput = {
   metadata:{restricted:true,tier:'gold'},
   scope_activities:{restricted:true},
 };
+const emptyCompanyInput = {name:'Empty JSON Company',metadata:{},scope_activities:{}};
+const companyDraft = () => stage === 3 ? companyInput : emptyCompanyInput;
 let frame, stage = -1, corrected = false;
 
 function expect(value, message) {
@@ -65,12 +67,12 @@ addEventListener('message', event => {
     if (method === 'ui/initialize') {
       reply({hostContext:{}});
     } else if (method === 'ui/notifications/initialized') {
-      if (stage === 3) {
+      if (stage >= 3) {
         send({method:'ui/notifications/tool-result',params:{structuredContent:{
           key:'core.company.create',operation:{title:'Create company',input:{type:'object',
             properties:{name:{type:'string'},metadata:openObject,scope_activities:openObject},
             required:['name']}},
-          entries:[companyInput],instance,plan_max_operations:10,mcp_requests_per_minute:600,review_max_entries:100
+          entries:[companyDraft()],instance,plan_max_operations:10,mcp_requests_per_minute:600,review_max_entries:100
         }}});
         return;
       }
@@ -87,15 +89,15 @@ addEventListener('message', event => {
     } else if (method === 'tools/call' && params.name === 'plan') {
       const [operation] = params.arguments.operations;
       const input = operation.input;
-      if (stage === 3) {
-        expect(JSON.stringify(input) === JSON.stringify(companyInput),'Planning dropped literal Company JSON.');
+      if (stage >= 3) {
+        expect(JSON.stringify(input) === JSON.stringify(companyDraft()),'Planning dropped literal Company JSON.');
         const changes = ['metadata','scope_activities'].map(field => ({field,from:null,to:input[field]}));
         reply({structuredContent:{valid:true,instance,results:[{index:0,valid:true,preview:{changes}}]}});
         when('#approve[aria-disabled="false"]', button => {
           for (const key of ['metadata','scope_activities']) {
             const field = frame.contentDocument.querySelector('#field-0-'+key);
             expect(field?.tagName === 'TEXTAREA' && !field.disabled &&
-              JSON.stringify(JSON.parse(field.value)) === JSON.stringify(companyInput[key]),
+              JSON.stringify(JSON.parse(field.value)) === JSON.stringify(companyDraft()[key]),
               'Literal Company JSON was not editable.');
           }
           button.click();
@@ -160,15 +162,17 @@ addEventListener('message', event => {
       });
     } else if (method === 'tools/call' && params.name === 'commit') {
       const {input} = params.arguments.operations[0];
-      if (stage === 3) {
-        expect(JSON.stringify(input) === JSON.stringify(companyInput),'Approval dropped literal Company JSON.');
+      if (stage >= 3) {
+        expect(JSON.stringify(input) === JSON.stringify(companyDraft()),'Approval dropped literal Company JSON.');
         reply({structuredContent:{instance,results:[{result:{record:{id:1,...input}}}]}});
         when('#reviews .receipt', () => {
           const json = [...frame.contentDocument.querySelectorAll('#reviews article pre')]
             .map(node => JSON.stringify(JSON.parse(node.textContent)));
-          expect(['metadata','scope_activities'].every(key => json.includes(JSON.stringify(companyInput[key]))),
-            'Saved Company JSON was mislabeled as restricted.');
-          result.textContent = 'PASS: saved-query and Company JSON review';
+          const expected = ['metadata','scope_activities'].map(key => JSON.stringify(companyDraft()[key]));
+          expect(JSON.stringify(json.sort()) === JSON.stringify(expected.sort()),
+            'The receipt omitted or mislabeled saved Company JSON.');
+          if (stage === 3) next();
+          else result.textContent = 'PASS: saved-query and Company JSON review';
         });
         return;
       }

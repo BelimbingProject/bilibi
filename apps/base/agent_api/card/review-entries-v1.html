@@ -144,6 +144,7 @@ function fields(schema) {
 // Presentation only: hidden inputs remain in plannedInput and the owner still validates them.
 const internalFields=new Set(['id','version','address_version','create_anyway','priority','source','verification_status','candidate_ids','affiliation_id','attachment_id','kinds','source_ref','parser_version','parse_confidence']);
 const literalObject=schema=>schema?.additionalProperties===true&&!Object.keys(schema.properties||{}).length;
+const hasLiteralObject=(schema,value)=>literalObject(schema)&&value!==null&&typeof value==='object'&&!Array.isArray(value);
 const hasValue=value=>value!==undefined&&value!==null&&value!==''&&(!Array.isArray(value)||value.length>0)&&(typeof value!=='object'||Array.isArray(value)||Object.keys(value).length>0);
 function shownFields(schema,value={},row,path=[]) {
   return fields(schema).filter(([key,child])=>{
@@ -155,7 +156,7 @@ function shownFields(schema,value={},row,path=[]) {
     if(internalFields.has(key))return false;
     // A labelled choice (such as Private or Shared) is always shown, so its effect is explicit.
     if(!path.length&&schema.properties[key]['x-bilibi-boolean-labels'])return true;
-    return schema.required?.includes(key)||key==='code'||hasValue(value?.[key])||
+    return schema.required?.includes(key)||key==='code'||hasValue(value?.[key])||hasLiteralObject(child,value?.[key])||
       (value?.[key]===''&&child['x-bilibi-review-preserve-empty'])||edited(row,childPath);
   });
 }
@@ -826,7 +827,8 @@ function facts(value,row) {
       }
     }
     for(const [key,item]of Object.entries(value)) {
-      if(previewInternals.has(key)||['changes','summary','before'].includes(key)||(!before&&!hasValue(item)))continue;
+      const schema=schemaFor(row).properties?.[key];
+      if(previewInternals.has(key)||['changes','summary','before'].includes(key)||(!before&&!hasValue(item)&&!hasLiteralObject(schema,item)))continue;
       if((key==='url'||key==='path')&&typeof item==='string') {
         if(key==='path'&&value.url)continue;
         try {
@@ -846,7 +848,7 @@ function facts(value,row) {
       }
       const name=[...path,label(key)];
       const old=before?.[key];
-      const structured=literalObject(schemaFor(row).properties?.[key]);
+      const structured=literalObject(schema);
       if(!structured&&item&&typeof item==='object'&&!Array.isArray(item)&&!restricted(item)&&!item.$ref&&!Object.values(item).some(child=>child?.$ref))walk(item,name,old||before);
       else {
         const verbatim=verbatimField(schemaFor(row),key);

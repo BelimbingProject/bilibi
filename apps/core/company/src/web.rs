@@ -1880,8 +1880,7 @@ impl CompanyPage {
                 if anyway {
                     let mut override_input = input.clone();
                     override_input["create_anyway"] = serde_json::json!({
-                        "candidate_ids": std::mem::take(&mut self.duplicate_candidates)
-                            .into_iter().map(|row| row.id).collect::<Vec<_>>(),
+                        "candidate_ids": self.duplicate_candidates.iter().map(|row| row.id).collect::<Vec<_>>(),
                         "reason": self.duplicate_reason,
                     });
                     let redirect = self.submit_create(db, &call, override_input).await?;

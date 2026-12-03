@@ -403,6 +403,9 @@ fn hierarchy_output() -> Value {
 
 struct Create;
 impl WriteHandler for Create {
+    fn requires_work_company(&self) -> bool {
+        false
+    }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
         Some(bilibi_agent_api::CreatedRecord {
             kind: "company",
@@ -422,16 +425,6 @@ impl WriteHandler for Create {
             let (mut new, custom_values, activities, metadata) = parse(input)?;
             if let Some(tx) = client.transaction() {
                 crate::hierarchy::lock(tx, scope).await?;
-            }
-            let restricted =
-                crate::field_contributions::effective_restrictions_read(client, scope).await?;
-            let context_errors = crate::page_data::create_context_restrictions(
-                activities.as_ref(),
-                metadata.as_ref(),
-                &restricted,
-            );
-            if !context_errors.is_empty() {
-                return Err(invalid(context_errors));
             }
             let generated = organisation::trimmed(&new.code).is_none();
             if generated {

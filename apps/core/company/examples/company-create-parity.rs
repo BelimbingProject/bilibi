@@ -188,6 +188,13 @@ async fn main() -> Result<(), Error> {
     let pages = app.services.get::<Pages>("core/company.pages")?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
     let access = app.services.get::<AgentAccess>("core/agent.grants")?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
+    client
+        .execute(
+            "DELETE FROM user_desks WHERE tenant_id=$1 AND person_id=$2",
+            &[&1_i64, &1_i64],
+        )
+        .await?;
     let login = app
         .user
         .login(
@@ -198,7 +205,6 @@ async fn main() -> Result<(), Error> {
         .await?;
     let manager = app.security.guard(db, &login.token).await?;
     let tenant = manager.tenant();
-    let mut client = bilibi_walkthrough_fixture::checking().await?;
     client
         .execute(
             "DELETE FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3",
@@ -250,6 +256,11 @@ async fn main() -> Result<(), Error> {
     tx.commit().await?;
     let mut checks = Checks::default();
     let (agent, agent_scope) = Agent::connect(&access, db, &manager).await?;
+    checks.check(
+        "the browser and AI create walkthroughs use a member without a desk",
+        manager.current_company().is_none() && agent_scope.current_company().is_none(),
+        (manager.current_company(), agent_scope.current_company()),
+    );
 
     println!("== browser duplicate confirmation");
     let mut page = mount(db, &pages, &manager).await?;
