@@ -65,7 +65,8 @@ impl ReadHandler for Read {
         Box::pin(async move {
             bilibi_authz::authorize_proof(client, scope, MANAGE).await?;
             let sql = client.sql_client().await?;
-            let window = bilibi_step_up::window_snapshot(owner()?.window_on(sql, scope).await?);
+            let window = owner()?.window_on(client, scope).await?;
+            let window = bilibi_step_up::window_snapshot(client, scope, window).await?;
             let snapshots = owner()?.policy_snapshots_on(sql, scope).await?;
             let mut rules = Vec::new();
             for rule in owner()?.rules(scope).await? {
@@ -87,8 +88,8 @@ impl WriteHandler for Write {
     fn requires_work_company(&self) -> bool {
         false
     }
-    fn audit_as_operation(&self) -> bool {
-        true
+    fn audit_event<'a>(&self, _operation: &'a str) -> Option<&'a str> {
+        Some(POLICY_UPDATE)
     }
     fn preview<'a>(
         &'a self,
@@ -118,14 +119,15 @@ impl WriteHandler for Write {
                 _ => {
                     owner()?
                         .validate_window_on(
-                            sql,
+                            client,
                             scope,
                             number(input, "minutes")?,
                             number(input, "hours")?,
                             kind == "limits",
                         )
                         .await?;
-                    bilibi_step_up::window_snapshot(owner()?.window_on(sql, scope).await?)
+                    let window = owner()?.window_on(client, scope).await?;
+                    bilibi_step_up::window_snapshot(client, scope, window).await?
                 }
             };
             if before != input["expected"] {

@@ -569,8 +569,8 @@ async fn review(
 }
 
 impl WriteHandler for Write {
-    fn audit_as_operation(&self) -> bool {
-        matches!(self, Self::CreateRole)
+    fn audit_event<'a>(&self, _operation: &'a str) -> Option<&'a str> {
+        matches!(self, Self::CreateRole).then_some(roles::CREATED_EVENT)
     }
     fn requires_homogeneous_plan(&self) -> bool {
         matches!(self, Self::CreateRole)

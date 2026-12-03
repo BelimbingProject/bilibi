@@ -234,9 +234,25 @@ pub struct Window {
     pub tenant_cap_hours: i64,
 }
 
-/// Stored policy window and installation limits for a reviewed change.
-pub fn window_snapshot(window: Window) -> Value {
-    json!({"tenant_window_minutes":window.tenant_window_minutes,"tenant_cap_hours":window.tenant_cap_hours,"window_limit_minutes":window.window_limit_minutes,"cap_limit_hours":window.cap_limit_hours})
+/// Stored policy window for a reviewed change.
+pub async fn window_snapshot(
+    client: &dyn ProofClient,
+    scope: &Scope,
+    window: Window,
+) -> Result<Value> {
+    let mut snapshot = json!({
+        "tenant_window_minutes": window.tenant_window_minutes,
+        "tenant_cap_hours": window.tenant_cap_hours,
+    });
+    match bilibi_tenancy::prove_owner(client, scope).await {
+        Ok(_) => {
+            snapshot["window_limit_minutes"] = json!(window.window_limit_minutes);
+            snapshot["cap_limit_hours"] = json!(window.cap_limit_hours);
+        }
+        Err(Error::Forbidden) => {}
+        Err(error) => return Err(error),
+    }
+    Ok(snapshot)
 }
 
 /// The installation owner supplies current enforcement policy. Missing binding fails closed.
@@ -1354,7 +1370,8 @@ impl StepUp {
     ) -> Result<()> {
         lock_policy(tx, GLOBAL_POLICY).await?;
         lock_policy(tx, scope.tenant()).await?;
-        if window_snapshot(self.window_on(tx.sql(), scope).await?) != *expected {
+        let window = self.window_on(tx.sql(), scope).await?;
+        if window_snapshot(tx.sql(), scope, window).await? != *expected {
             return Err(Error::Conflict);
         }
         Ok(())

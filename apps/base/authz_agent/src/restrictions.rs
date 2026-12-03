@@ -3,7 +3,9 @@ use bilibi_agent_api::{
     Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, ReadHandler,
     WriteHandler, DEFINITIONS,
 };
-use bilibi_authz::restrictions::{FieldRestrictions, Mode, Removed, MANAGE};
+use bilibi_authz::restrictions::{
+    FieldRestrictions, Mode, Removed, MANAGE, REMOVED_EVENT, SET_EVENT,
+};
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
@@ -79,8 +81,8 @@ impl WriteHandler for Write {
     fn requires_work_company(&self) -> bool {
         false
     }
-    fn audit_as_operation(&self) -> bool {
-        true
+    fn audit_event<'a>(&self, _operation: &'a str) -> Option<&'a str> {
+        Some(if self.0 { REMOVED_EVENT } else { SET_EVENT })
     }
     fn preview<'a>(
         &'a self,

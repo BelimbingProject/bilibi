@@ -594,6 +594,9 @@ pub trait WriteHandler: Send + Sync {
     fn audit_as_operation(&self) -> bool {
         false
     }
+    fn audit_event<'a>(&self, operation: &'a str) -> Option<&'a str> {
+        self.audit_as_operation().then_some(operation)
+    }
     fn lock_before_plan<'a>(
         &'a self,
         _tx: &'a tokio_postgres::Transaction<'_>,

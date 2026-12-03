@@ -27,6 +27,8 @@ use tokio_postgres::{GenericClient, Transaction};
 
 /// Capability every read and write of this service requires.
 pub const MANAGE: &str = "admin.authz.field.manage";
+pub const SET_EVENT: &str = "authz.field_restriction.set";
+pub const REMOVED_EVENT: &str = "authz.field_restriction.removed";
 /// At most this many fields in one bulk restriction.
 pub const MAX_FIELDS: usize = 200;
 /// At most this many roles named by one restriction.
@@ -205,10 +207,7 @@ impl FieldRestrictions {
         let client = db.get_mut().await?;
         let mut tx = self
             .boundary
-            .begin(
-                &mut *client,
-                actor.mutation_context("authz.field_restriction.set"),
-            )
+            .begin(&mut *client, actor.mutation_context(SET_EVENT))
             .await?;
         let summaries = self
             .put_many_mode_in(&mut tx, actor, fields, roles, mode)
@@ -315,10 +314,7 @@ impl FieldRestrictions {
         let client = db.get_mut().await?;
         let mut tx = self
             .boundary
-            .begin(
-                &mut *client,
-                actor.mutation_context("authz.field_restriction.removed"),
-            )
+            .begin(&mut *client, actor.mutation_context(REMOVED_EVENT))
             .await?;
         let result = self.remove_in(&mut tx, actor, table, field).await?;
         if result == Removed::Removed {

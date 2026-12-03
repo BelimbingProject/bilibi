@@ -739,11 +739,6 @@ impl Plans {
         } else {
             work_scope
         };
-        let audit_each = operations.iter().all(|op| {
-            self.registry.operations.get(op.key.as_str()).is_some_and(|registered| {
-                matches!(registered.definition.handler, Handler::SafeWrite(owner) if owner.audit_as_operation())
-            })
-        });
         let context = self.transaction_context(&work_scope, operations, "base.agent_api.write")?;
         let mut tx = self.boundary.adopt(tx, context)?;
         let (results, valid, reservations) = self
@@ -778,6 +773,7 @@ impl Plans {
             reservations.lock_rows(tx.sql(), &work_scope, owner).await?;
         }
         let mut committed = Vec::new();
+        let mut audit_events = Vec::new();
         for (index, op) in operations.iter().enumerate() {
             let registered = self
                 .registry
@@ -795,6 +791,9 @@ impl Plans {
             let result = owner
                 .commit_prepared(&mut tx, &work_scope, &input, staged)
                 .await?;
+            if let Some(event) = owner.audit_event(&op.key) {
+                audit_events.push(event);
+            }
             committed.push(json!({"index":index,"key":op.key,"created":owner.creates(),"result":result.envelope(&op.key)}));
         }
         // Reprove the credential and workplace after owner execution, including
@@ -853,9 +852,8 @@ impl Plans {
             return Err(bilibi_database::Error::Unauthorized.into());
         }
         let instance = Instance::resolve(&self.settings, tx.sql()).await?;
-        if audit_each {
-            let actions: Vec<_> = operations.iter().map(|op| op.key.as_str()).collect();
-            tx.commit_operations(&actions).await?;
+        if audit_events.len() == operations.len() {
+            tx.commit_operations(&audit_events).await?;
         } else {
             tx.commit().await?;
         }
@@ -906,7 +904,19 @@ impl Plans {
         prepared: (Option<&Value>, Option<&Value>),
     ) -> Result<Value> {
         let (preview_prepared, prepared) = prepared;
-        let context = self.transaction_context(scope, std::slice::from_ref(op), op.key.clone())?;
+        let registered = self
+            .registry
+            .operations
+            .get(op.key.as_str())
+            .ok_or(Error::UnknownOperation)?;
+        let Handler::SafeWrite(owner) = registered.definition.handler else {
+            return Err(Error::WritesNotEnabled);
+        };
+        let context = self.transaction_context(
+            scope,
+            std::slice::from_ref(op),
+            owner.audit_event(&op.key).unwrap_or(&op.key),
+        )?;
         let mut tx = self.boundary.begin(client, context).await?;
         let identity = self
             .workplace_proof(tx.sql(), async {
@@ -933,14 +943,6 @@ impl Plans {
             preview_prepared,
         )
         .await?;
-        let registered = self
-            .registry
-            .operations
-            .get(op.key.as_str())
-            .ok_or(Error::UnknownOperation)?;
-        let Handler::SafeWrite(owner) = registered.definition.handler else {
-            return Err(Error::WritesNotEnabled);
-        };
         let result = owner
             .commit_prepared(&mut tx, scope, &op.input, prepared.or(preview_prepared))
             .await?;

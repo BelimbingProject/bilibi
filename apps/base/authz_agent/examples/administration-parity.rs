@@ -104,9 +104,6 @@ async fn main() -> Outcome {
         .login(&mut db, "ai@agent.my", bilibi_walkthrough_fixture::PASSWORD)
         .await?;
     let human = app.security.guard(&db, &login.token).await?;
-    // The disposable fixture supplies the installation-owner receipt for this proof.
-    db.get().await?.execute("INSERT INTO user_bootstrap(id,tenant_name,company_name,company_code,admin_email,tenant_id,user_id,company_id,affiliation_settled_at) SELECT 1,t.name,c.name,c.code,i.email,t.id,u.id,c.id,now() FROM tenants t JOIN platform_operator o ON o.tenant_id=t.id AND o.singleton JOIN tenant_primary_companies pc ON pc.tenant_id=t.id JOIN companies c ON c.tenant_id=t.id AND c.id=pc.company_id JOIN users u ON u.tenant_id=t.id AND u.id=$1 JOIN user_identities i ON i.id=u.identity_id", &[&human.user()]).await?;
-    db.release();
     let access = app.services.get::<AgentAccess>("core/agent.grants")?;
     let device = access
         .start_device(&db, CLIENT_ID, "Authz parity walkthrough")
@@ -176,6 +173,46 @@ async fn main() -> Outcome {
     const FIELD: &str = "base.authz_agent.field_restriction.set";
     const REMOVE: &str = "base.authz_agent.field_restriction.remove";
     const POLICY: &str = "base.authz_agent.step_up_policy.set";
+    let expected = json!({"tenant_window_minutes":30,"tenant_cap_hours":6});
+    check(
+        "tenant administrator reads only the tenant window",
+        policy["result"]["window"] == expected,
+    )?;
+    page(
+        &pages,
+        &mut db,
+        &human,
+        &login.token,
+        "save_field",
+        POLICY,
+        json!({"kind":"window","minutes":25,"hours":5,"expected":expected}),
+    )
+    .await?;
+    let window = step_up.window(&human).await?;
+    check(
+        "browser saves the tenant window",
+        window.tenant_window_minutes == 25 && window.tenant_cap_hours == 5,
+    )?;
+    let expected = json!({"tenant_window_minutes":25,"tenant_cap_hours":5});
+    let operations = [PlannedOperation {
+        key: POLICY.into(),
+        input: json!({"kind":"window","minutes":20,"hours":4,"expected":expected}),
+    }];
+    let review = plans.preview(&mut db, &authority, &operations).await?;
+    check(
+        "tenant administrator reviews only the tenant window",
+        review["valid"] == true && review["results"][0]["preview"]["result"]["before"] == expected,
+    )?;
+    plans
+        .commit(&mut db, &scope, &authority, &operations)
+        .await?;
+    let window = step_up.window(&human).await?;
+    check(
+        "agent saves the tenant window",
+        window.tenant_window_minutes == 20 && window.tenant_cap_hours == 4,
+    )?;
+    db.get().await?.execute("INSERT INTO user_bootstrap(id,tenant_name,company_name,company_code,admin_email,tenant_id,user_id,company_id,affiliation_settled_at) SELECT 1,t.name,c.name,c.code,i.email,t.id,u.id,c.id,now() FROM tenants t JOIN platform_operator o ON o.tenant_id=t.id AND o.singleton JOIN tenant_primary_companies pc ON pc.tenant_id=t.id JOIN companies c ON c.tenant_id=t.id AND c.id=pc.company_id JOIN users u ON u.tenant_id=t.id AND u.id=$1 JOIN user_identities i ON i.id=u.identity_id", &[&human.user()]).await?;
+    db.release();
     let role_page = page(
         &pages,
         &mut db,
@@ -334,13 +371,7 @@ async fn main() -> Outcome {
             .count()
             == 2,
     )?;
-    let events:Vec<(String,i64)>=db.get().await?.query("SELECT event,count(*) FROM base_audit_actions WHERE tenant_id=$1 AND event=ANY($2) GROUP BY event ORDER BY event", &[&human.tenant(),&vec![ROLE,FIELD,REMOVE,POLICY]]).await?.iter().map(|r|(r.get(0),r.get(1))).collect();
-    check(
-        "each path records matching operation history",
-        events.len() == 4 && events.iter().all(|(_, count)| *count == 2),
-    )?;
-    db.release();
-    for (index, floor) in [true, false].iter().enumerate() {
+    for (label, floor) in [("browser", true), ("agent", false)] {
         let key = "core.agent.connection.approve";
         let expected = {
             let client = db.get().await?;
@@ -348,7 +379,7 @@ async fn main() -> Outcome {
         };
         db.release();
         let input = json!({"kind":"floor","key":key,"floor":floor,"expected":expected});
-        if index == 0 {
+        if label == "browser" {
             page(
                 &pages,
                 &mut db,
@@ -362,48 +393,83 @@ async fn main() -> Outcome {
         } else {
             agent(&plans, &mut db, &scope, &authority, POLICY, input).await?;
         }
+        let saved = {
+            let client = db.get().await?;
+            step_up.policy_snapshot_on(&**client, &human, key).await?
+        };
+        db.release();
+        check(
+            &format!("{label} saves the installation floor"),
+            saved["floor"] == floor,
+        )?;
     }
-    let floor = {
-        let client = db.get().await?;
-        step_up
-            .policy_snapshot_on(&**client, &human, "core.agent.connection.approve")
-            .await?
-    };
-    db.release();
-    check(
-        "browser and agent change the installation floor",
-        floor["floor"] == false,
-    )?;
-    for (kind, first, second) in [("window", 25, 20), ("limits", 600, 500)] {
-        for (index, minutes) in [first, second].iter().enumerate() {
-            let expected = {
-                let client = db.get().await?;
-                bilibi_step_up::window_snapshot(step_up.window_on(&**client, &human).await?)
-            };
-            db.release();
-            let hours = if kind == "window" { 6 } else { 24 };
-            let input = json!({"kind":kind,"minutes":minutes,"hours":hours,"expected":expected});
-            if index == 0 {
-                page(
-                    &pages,
-                    &mut db,
-                    &human,
-                    &login.token,
-                    "save_field",
-                    POLICY,
-                    input,
-                )
-                .await?;
-            } else {
-                agent(&plans, &mut db, &scope, &authority, POLICY, input).await?;
-            }
+    let mut prior_limits = (720, 24);
+    for (label, minutes, hours) in [("browser", 600, 20), ("agent", 500, 18)] {
+        let (previous_minutes, previous_hours) = prior_limits;
+        let expected = json!({
+            "tenant_window_minutes":20,"tenant_cap_hours":4,
+            "window_limit_minutes":previous_minutes,"cap_limit_hours":previous_hours,
+        });
+        let policy = registry
+            .read(
+                &mut db,
+                &scope,
+                "base.authz_agent.step_up_policy.read",
+                &json!({}),
+            )
+            .await?;
+        check(
+            "installation owner reads both limits",
+            policy["result"]["window"] == expected,
+        )?;
+        let input = json!({"kind":"limits","minutes":minutes,"hours":hours,"expected":expected});
+        if label == "browser" {
+            page(
+                &pages,
+                &mut db,
+                &human,
+                &login.token,
+                "save_field",
+                POLICY,
+                input,
+            )
+            .await?;
+        } else {
+            agent(&plans, &mut db, &scope, &authority, POLICY, input).await?;
         }
+        let window = step_up.window(&human).await?;
+        check(
+            &format!("{label} saves the installation limits"),
+            window.window_limit_minutes == minutes && window.cap_limit_hours == hours,
+        )?;
+        prior_limits = (minutes, hours);
     }
-    let window = step_up.window(&human).await?;
+    let expected_events = [
+        ("authz.field_restriction.removed", 1),
+        ("authz.field_restriction.set", 1),
+        ("authz.role.create", 1),
+        ("base.step_up.policy.update", 4),
+    ];
+    let keys: Vec<_> = expected_events.iter().map(|(event, _)| *event).collect();
+    let events: Vec<(String, i64, i64)> = db
+        .get()
+        .await?
+        .query(
+            "SELECT event,count(*) FILTER (WHERE payload->>'agent_connection' IS NULL),count(*) FILTER (WHERE payload->>'agent_connection' IS NOT NULL) FROM base_audit_actions WHERE tenant_id=$1 AND actor_id=$2 AND event=ANY($3) GROUP BY event ORDER BY event",
+            &[&human.tenant(), &human.user(), &keys],
+        )
+        .await?
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect();
     check(
-        "browser and agent change tenant and installation windows",
-        window.tenant_window_minutes == 20 && window.window_limit_minutes == 500,
+        "each channel records the original audit events",
+        events
+            .iter()
+            .map(|(event, browser, agent)| (event.as_str(), *browser, *agent))
+            .eq(expected_events.map(|(event, count)| (event, count, count))),
     )?;
+    db.release();
     let selected = vec![fields[0].clone()];
     let expected = {
         let client = db.get().await?;

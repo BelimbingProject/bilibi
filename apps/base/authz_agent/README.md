@@ -36,7 +36,7 @@ This module gives pages and agents the same reviewed doors for authorization cha
 
 Read `base.authz_agent.field_restriction.read` without fields to discover the available field catalog, then read it with selected `[table_id, field_id]` pairs for a current `snapshot`. Review `.set` with those fields, role IDs, `mode` (`withhold` or `mask`) and the snapshot as `expected`, or `.remove` with one field and its snapshot. Authz checks the catalog, roles and current permission in its own transaction; a changed snapshot refuses the write. List role IDs with `base.authz_agent.role.list`.
 
-Read `base.authz_agent.step_up_policy.read` before changing 2FA. Review `.set` with `kind` (`mode`, `floor`, `window` or `limits`) and the matching policy or window `expected` snapshot from that read. Mode and floor name an operation key; window and limits supply `minutes` and `hours`. Floors and installation limits require the installation owner. Every policy change asks for `base.step_up.policy.update` 2FA, and refuses a changed snapshot.
+Read `base.authz_agent.step_up_policy.read` before changing 2FA. Review `.set` with `kind` (`mode`, `floor`, `window` or `limits`) and the matching policy or window `expected` snapshot from that read. Mode and floor take an operation key. Window and limits take `minutes` and `hours`. Only the installation owner can see the exact installation limits or change those limits and floors. Every policy change asks for `base.step_up.policy.update` 2FA and refuses a changed snapshot.
 
 Role creation, field restriction changes and policy changes each run separately from different operation keys, so their audit events remain the same as on the browser pages.
 

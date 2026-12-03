@@ -16,6 +16,7 @@ use tokio_postgres::{types::ToSql, GenericClient};
 pub const LIST: &str = "admin.authz.role.list";
 pub const VIEW: &str = "admin.authz.role.view";
 pub const CREATE: &str = "admin.authz.role.create";
+pub const CREATED_EVENT: &str = "authz.role.create";
 pub const UPDATE: &str = "admin.authz.role.update";
 pub const MAX_SEARCH: usize = 200;
 pub const MAX_PAGE_SIZE: u64 = 300;

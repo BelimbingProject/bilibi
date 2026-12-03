@@ -386,7 +386,11 @@ impl StepUpPolicy {
             return Ok(refusal(&problem));
         }
         let (minutes, hours) = setting.pair(&window, value);
-        let input = serde_json::json!({"kind":if setting.limit() {"limits"} else {"window"},"minutes":minutes,"hours":hours,"expected":bilibi_step_up::window_snapshot(window)});
+        let expected = {
+            let client = db.get().await?;
+            bilibi_step_up::window_snapshot(&**client, scope, window).await?
+        };
+        let input = serde_json::json!({"kind":if setting.limit() {"limits"} else {"window"},"minutes":minutes,"hours":hours,"expected":expected});
         let written = self
             .pages
             .writer
