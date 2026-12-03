@@ -58,7 +58,7 @@ impl ReadHandler for List {
             Ok(json!({
                 "page":page,"page_size":PAGE_SIZE,"count":count,
                 "notifications":items.into_iter().map(|item| json!({
-                    "id":item.id,"kind":item.kind,"title":item.title,"created_at":item.created_at,"read":item.read
+                    "id":item.id,"kind":item.kind,"created_at":item.created_at,"read":item.read
                 })).collect::<Vec<_>>()
             })
             .into())

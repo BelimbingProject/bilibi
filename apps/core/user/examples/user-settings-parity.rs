@@ -283,11 +283,11 @@ async fn page_submit(
         .await?)
 }
 
-fn find_notice<'a>(reply: &'a Value, title: &str) -> Result<&'a Value> {
+fn find_notice(reply: &Value, id: i64) -> Result<&Value> {
     reply["result"]["notifications"]
         .as_array()
-        .and_then(|items| items.iter().find(|item| item["title"] == title))
-        .ok_or_else(|| format!("missing notification {title}").into())
+        .and_then(|items| items.iter().find(|item| item["id"] == id))
+        .ok_or_else(|| format!("missing notification {id}").into())
 }
 
 async fn recovery_mail(
@@ -605,6 +605,7 @@ async fn main() -> Result<()> {
     let boundary = app
         .services
         .get::<NotificationBoundary>("base/notifications.sink")?;
+    let portal_failure = "Invitation to invitee@example.test was not delivered";
     let client = db.get_mut().await?;
     let mut tx = app
         .user
@@ -619,8 +620,9 @@ async fn main() -> Result<()> {
             &mut tx,
             &owner.scope,
             &[owner.scope.user()],
-            &Notice::new("Browser notice")
-                .body("Browser-only text")
+            &Notice::new(portal_failure)
+                .kind("portal.invitation_failed")
+                .body("Check invitee@example.test and invite again.")
                 .url("/settings/profile"),
         )
         .await?;
@@ -636,20 +638,33 @@ async fn main() -> Result<()> {
         .await?;
     tx.commit().await?;
     db.release();
+    let agent_scope = owner_agent.request(None).scope(db).await?;
     let listed = contracts
-        .read(db, &owner.scope, "core.user.notification.list", &json!({}))
+        .read(db, &agent_scope, "core.user.notification.list", &json!({}))
         .await?;
     let mut ids = Vec::new();
-    for title in ["Browser notice", "Agent notice"] {
-        let item = find_notice(&listed, title)?;
+    for (title, kind) in [
+        (portal_failure, "portal.invitation_failed"),
+        ("Agent notice", "generic"),
+    ] {
+        let id: i64 = state
+            .query_one(
+                "SELECT id FROM notifications WHERE tenant_id=$1 AND user_id=$2 AND title=$3",
+                &[&owner.scope.tenant(), &owner.scope.user(), &title],
+            )
+            .await?
+            .get(0);
+        let item = find_notice(&listed, id)?;
         ensure(
             item["read"] == false
+                && item["kind"] == kind
                 && item.get("created_at").is_some()
+                && item.get("title").is_none()
                 && item.get("body").is_none()
                 && item.get("url").is_none(),
-            "each named notice starts unread and AI discovery omits body and destination",
+            "AI discovery lists unread notice metadata without title, body or destination",
         )?;
-        ids.push(item["id"].as_i64().ok_or("notice ID")?);
+        ids.push(id);
     }
     let visit = page_submit(
         db,
@@ -682,10 +697,10 @@ async fn main() -> Result<()> {
         "AI marking a notice never returns its destination",
     )?;
     let refreshed = contracts
-        .read(db, &owner.scope, "core.user.notification.list", &json!({}))
+        .read(db, &agent_scope, "core.user.notification.list", &json!({}))
         .await?;
-    for title in ["Browser notice", "Agent notice"] {
-        let item = find_notice(&refreshed, title)?;
+    for id in ids {
+        let item = find_notice(&refreshed, id)?;
         ensure(item["read"] == true, "each named notice was marked read")?;
     }
 
