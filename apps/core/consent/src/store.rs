@@ -443,6 +443,29 @@ pub(crate) async fn record(
     .await
 }
 
+/// Whether an active suppression for one of `reasons` names the contact's
+/// person, address or the address's keyed `hash` on the channel. Reads
+/// nothing else out of the table.
+pub(crate) async fn suppressed(
+    client: &dyn ReadClient,
+    scope: &Scope,
+    company_id: i64,
+    channel: Channel,
+    reasons: &[Reason],
+    contact: &Contact,
+    hash: Option<&[u8]>,
+) -> Result<bool> {
+    let reasons: Vec<&str> = reasons.iter().map(|r| r.code()).collect();
+    let person = contact.person.map(|p| p.get());
+    let row = client
+        .query_opt(
+            "SELECT 1 FROM core_consent_suppressions WHERE tenant_id=$1 AND company_id=$2 AND channel=$3 AND reason=ANY($4) AND lifted_at IS NULL AND (person_id=$5 OR address=$6 OR address_hash=$7) LIMIT 1",
+            &[&scope.tenant(), &company_id, &channel.code(), &reasons, &person, &contact.address, &hash],
+        )
+        .await?;
+    Ok(row.is_some())
+}
+
 /// The active suppression with the same channel, contact and reason, or a
 /// new one. The second item says whether this call created it.
 pub(crate) async fn suppress(

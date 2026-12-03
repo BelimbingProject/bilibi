@@ -190,6 +190,8 @@ A Domain that keeps contact rules (consent, suppressions) contributes an `Invita
 
 With no gate contributed, every usable address is emailed.
 
+Invitations and reminders are required mail, so a gate that stops them at a hard bounce or a complaint asks Core Consent's `suppressed_on` (`core.consent.check`) in `allow` on `tx.sql()`, and checks that key in `may_ask`. It does not read the Suppressions list (`suppressions_on` needs the administrative `core.consent.suppressions.view`, which organizers lack) or ask `check` (which also asks purpose consent). See [Core Consent](../consent/README.md#suppression-only-check).
+
 ## Events
 
 `core/activity.happened`, version 1, recorded in the write's transaction when a **shared** activity has happened: a held call or meeting, a completed task, a note. It is recorded once per change that makes it so: created that way, closed, or shared after it happened; and again by `repoint` for each moved one. Private activities are never announced.
