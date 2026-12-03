@@ -18,6 +18,7 @@ mod extensions;
 mod history;
 mod integrity;
 mod mutations;
+mod operations;
 mod partitions;
 mod period;
 pub use partitions::{Partitions, REMOVE, RETENTION_DAYS, SERVICE as PARTITIONS_SERVICE};
@@ -165,20 +166,22 @@ inventory::submit! {
         dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/audit", "base/authz", "base/grid", "base/ui", "base/dashboard", "base/menu", "base/datetime", "base/locale", "base/queue", "base/settings", "base/agent_api"],
         migrations: &[],
         services: &[
+            Service { id: operations::SERVICE, factory: |services| {
+                Ok(operations::Operations::install(services.get(bilibi_queue::SERVICE)?)?)
+            } },
             Service { id: partitions::SERVICE, factory: |services| {
                 Ok(partitions::Partitions::install(services.get("base/settings.store")?)?)
             } },
             Service { id: "base/audit_views.pages", factory: |services| {
                 Ok(Arc::new(PageService::<Scope, Error>(Arc::new(actions::Pages {
-                    boundary: services.get("base/database.mutations")?,
+                    contracts: services.get(bilibi_agent_api::page::SERVICE)?,
                     display: services.get("base/datetime.display")?,
                     locales: services.get("base/locale.locales")?,
                 }))))
             } },
             Service { id: "base/audit_views.integrity", factory: |services| {
                 Ok(Arc::new(PageService::<Scope, Error>(Arc::new(integrity::Pages {
-                    boundary: services.get("base/database.mutations")?,
-                    queue: services.get(bilibi_queue::SERVICE)?,
+                    contracts: services.get(bilibi_agent_api::page::SERVICE)?,
                     display: services.get("base/datetime.display")?,
                     locales: services.get("base/locale.locales")?,
                 }))))
@@ -211,17 +214,9 @@ inventory::submit! {
     }
 }
 
-// ADR 01 gap, listed so it stays visible: these pages still write through
-// the facade rather than an operation contract (`base/agent_api` page).
-inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/audit_views.pages", bilibi_module_registry::Provenance { module: "base/audit_views", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
-    service: "base/audit_views.pages",
-    contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Temporary {
-        events: &["toggle_retain"],
-        reason: "ADR 01 follow-up: Action log retention.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
+inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/audit_views.pages", provenance!(), &bilibi_module_registry::contributions::PageWrites {
+    service: "base/audit_views.pages", contracts: &[("toggle_retain", operations::RETAIN)], pending: bilibi_module_registry::contributions::Pending::None,
 }) }
-inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/audit_views.integrity", bilibi_module_registry::Provenance { module: "base/audit_views", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
-    service: "base/audit_views.integrity",
-    contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Temporary { events: &["verify"], reason: "Starting a verification and its job writes through the Audit facade; no contract yet.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
+inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/audit_views.integrity", provenance!(), &bilibi_module_registry::contributions::PageWrites {
+    service: "base/audit_views.integrity", contracts: &[("verify", operations::VERIFY)], pending: bilibi_module_registry::contributions::Pending::None,
 }) }

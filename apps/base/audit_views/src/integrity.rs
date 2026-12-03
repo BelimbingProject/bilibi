@@ -14,8 +14,9 @@
 //! `audit.chain.verified`.
 use crate::present;
 use askama::Template;
+use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_audit::{Attribution, ChainReport, Verification};
-use bilibi_database::{Db, Error, MutationBoundary, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy};
 use bilibi_locale::Locales;
 use bilibi_queue::{Execution, Handler, HandlerFuture, Outcome, Queue};
@@ -51,8 +52,7 @@ struct View<'a> {
 
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub(crate) boundary: Arc<MutationBoundary>,
-    pub(crate) queue: Arc<Queue>,
+    pub(crate) contracts: Arc<PageContracts>,
     pub(crate) display: Arc<DisplayPolicy>,
     pub(crate) locales: Arc<Locales>,
 }
@@ -174,34 +174,32 @@ impl Integrity {
     /// Starts a verification and its job in one audited transaction. The
     /// route guard already proved the operator; this asks again, since the
     /// evidence is every tenant's.
-    async fn verify(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
-        let client = db.get_mut().await?;
-        bilibi_tenancy::prove_operator(&**client, scope).await?;
-        let started: Result<()> = async {
-            let mut tx = self
-                .pages
-                .boundary
-                .begin(client, scope.mutation_context("audit.chain.verify"))
-                .await?;
-            let id = bilibi_audit::request_verification(&mut tx, scope).await?;
-            self.pages
-                .queue
-                .enqueue_for(&mut tx, scope, VERIFY_WORKER, json!({"verification": id}))
-                .await?;
-            tx.commit().await
-        }
-        .await;
+    async fn verify(&mut self, db: &mut Db, scope: &Scope, credential: &str) -> Result<()> {
+        let call = Call {
+            scope,
+            credential,
+            service: "base/audit_views.integrity",
+            event: "verify",
+            contract: crate::operations::VERIFY,
+        };
+        let started = self.pages.contracts.submit(db, &call, json!({})).await;
         self.flash = Some(match started {
-            Ok(()) => (
+            Ok(_) => (
                 StatusKind::Success,
                 "Verification started. The result appears here when it finishes.",
             ),
-            Err(Error::Conflict) => (StatusKind::Error, "A verification is already running."),
-            Err(Error::Forbidden) => (
+            Err(bilibi_agent_api::Error::Backend(Error::Conflict)) => {
+                (StatusKind::Error, "A verification is already running.")
+            }
+            Err(
+                bilibi_agent_api::Error::Forbidden
+                | bilibi_agent_api::Error::Backend(Error::Forbidden),
+            ) => (
                 StatusKind::Error,
                 "A verification cannot be started while acting as someone else.",
             ),
-            Err(error) => return Err(error),
+            Err(bilibi_agent_api::Error::Backend(error)) => return Err(error),
+            Err(_) => return Err(Error::Internal),
         });
         Ok(())
     }
@@ -331,7 +329,10 @@ impl LiveState<Scope, Error> for Integrity {
         Box::pin(async move {
             if let LiveInput::Event(value) = request.input {
                 match value.get("type").and_then(Value::as_str) {
-                    Some("verify") => self.verify(request.db, request.scope).await?,
+                    Some("verify") => {
+                        self.verify(request.db, request.scope, request.credential)
+                            .await?
+                    }
                     Some("clear-flash") => self.flash = None,
                     _ => return Err(Error::Invalid),
                 }

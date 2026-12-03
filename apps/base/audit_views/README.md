@@ -5,8 +5,7 @@
 **Not for:** recording evidence (use `base/audit`) or a history panel of your own.
 
 `/audit/actions`, `/audit/mutations`, the `record.history` embed and the
-dashboard's Recent Activity panel. The evidence, its capture and its
-reads live in `base/audit`; this module only presents them.
+dashboard's Recent Activity panel present evidence from `base/audit`. This module also exposes shared operations to change action retention and start verification.
 
 Why a module of its own: Authz records its grants through Audit
 (`base/authz` depends on `base/audit`) and a screen needs Authz and the
@@ -43,7 +42,9 @@ write asks it again inside its own transaction: a grant removed after the page o
 instead of changing the row. A retained action is also exempt from action retention (`apps/base/audit/README.md`). Retaining flips a bookmark in
 `base_audit_action_metadata`; the recorded `is_retained` bit is evidence and
 never changes. Each flip is itself an audited write
-(`audit.action.retention`, mutation kind `audit_action_retention`).
+(operation `base.audit_views.action.retention`, mutation kind `audit_action_retention`). The operation takes the action ID and the desired `retained` value. If the action already has that value, the request is refused so a stale click cannot reverse a newer change.
+
+AI Connect uses the same operation for actions in the current workspace. Review the action and the retention change before saving. You can submit this write without selecting a company desk. See [Verify audit log](#verify-audit-log) for the plan rules that apply to both writes.
 
 ## Data Mutations (`/audit/mutations`)
 
@@ -145,12 +146,12 @@ Actions, Data Mutations and record history show "Client identity" separately fro
 
 | Part | Rule |
 | --- | --- |
-| Press | Starts one verification and enqueues the `base/audit-views-verify` job in one audited transaction (`audit.chain.verify`). While one runs, a second press says so |
-| Job | Runs as the operator who pressed; each attempt asks `admin.audit.log.list` again and proves the operator. It steps the verification (`bilibi_audit::advance_verification`) and hands over to a fresh job after five minutes, so no attempt is long |
-| Page | Shows the latest verification on every draw; the live fallback refresh (15 s) brings progress and the result without a press |
-| Result | Per ledger: rows checked and tenant chains, or the break with its tenant, link and row. Recorded as `audit.chain.verified` |
-| Stopped | A verification with no progress for 30 minutes shows as stopped once a new one is started |
+| Start | The browser and AI Connect call `base.audit_views.integrity.verify` to start a run and enqueue the `base/audit-views-verify` job in one audited transaction. Starting a run while acting as someone else is forbidden |
+| Job | Runs as the operator who started the verification. Each attempt checks `admin.audit.log.list` and platform operator access again. It steps the verification (`bilibi_audit::advance_verification`) and hands over to a fresh job after five minutes, so no attempt is long |
+| Page | Shows the latest verification and the rows and tenant chains checked per ledger. A 15-second fallback refresh brings progress and results. See [verification results and when another run can start](../audit/README.md#verification) |
+
+In AI Connect, you can review a verification without selecting a company desk. You can review retention changes and a verification together. Submit writes from other modules separately and follow the [partition removal rules](#partition-removal) for removals. Each retention change and verification start records the same event key as the browser action. [`examples/agent-parity.rs`](examples/agent-parity.rs) checks history, the queued jobs and permission refusals on a disposable database.
 
 ## Partition removal
 
-Platform operators with `admin.audit.partition.delete` set `audit.partition_retention_days` in System Settings, list months through `base.audit_views.partitions`, then review and commit `base.audit_views.partition.remove` with the ledger, month and a reason. The preview shows how many rows will go and how many retained rows will stay. The operation rechecks the capability and the configured period in its audited transaction; a running verification blocks removal. Storage, checkpoints and the exemption are defined in [Audit](../audit/README.md#partition-retention).
+Platform operators with `admin.audit.partition.delete` set `audit.partition_retention_days` in System Settings, list months through `base.audit_views.partitions`, then review and commit `base.audit_views.partition.remove` with the ledger, month and a reason. Select a company desk in AI Connect and submit partition removals separately from other writes. This keeps a retention change in the same plan from invalidating the preview counts. The preview shows how many rows will go and how many retained rows will stay. The operation rechecks the capability and the configured period in its audited transaction and records the removal under the operation key. A running verification blocks removal. Storage, checkpoints and the retention exemption are defined in [Audit](../audit/README.md#partition-retention).

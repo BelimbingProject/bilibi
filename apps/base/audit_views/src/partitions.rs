@@ -75,6 +75,12 @@ fn ledger(input: &Value) -> Result<AuditLedger> {
 }
 struct Remove;
 impl WriteHandler for Remove {
+    fn requires_homogeneous_plan(&self) -> bool {
+        true
+    }
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
     fn owner(&self) -> &'static str {
         MODULE
     }

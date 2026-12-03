@@ -17,9 +17,10 @@ use crate::{
     MANAGE,
 };
 use askama::Template;
+use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_audit::{ActionEntry, ActionPage, ActionQuery, EVENT_FAMILIES, MAX_PAGE_SIZE};
-use bilibi_authz::{authorize_key, effective_capabilities};
-use bilibi_database::{Change, Db, Error, MutationBoundary, Result};
+use bilibi_authz::effective_capabilities;
+use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy};
 use bilibi_locale::Locales;
 use bilibi_tenancy::{ClientIdentity, Scope, SelfReport};
@@ -117,7 +118,7 @@ fn builtins() -> Vec<BuiltinColumn> {
 
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub boundary: Arc<MutationBoundary>,
+    pub contracts: Arc<PageContracts>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
 }
@@ -224,50 +225,38 @@ impl Actions {
     /// Flips one action's retention. `can_manage` only shows the control; this
     /// asks the capability again, so a grant removed after the page opened
     /// still refuses.
-    async fn toggle_retain(&mut self, db: &mut Db, scope: &Scope, id: Option<&str>) -> Result<()> {
-        let Some(id) = id
-            .and_then(|id| id.parse::<i64>().ok())
-            .filter(|id| *id > 0)
-        else {
+    async fn toggle_retain(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        id: Option<&str>,
+        retained: Option<&str>,
+    ) -> Result<()> {
+        let id = id.and_then(|id| id.parse::<i64>().ok());
+        let retained = retained.and_then(|value| value.parse::<bool>().ok());
+        let (Some(id), Some(retained)) = (id, retained) else {
             self.flash = Some(NOT_UPDATED.into());
             return Ok(());
         };
-        let client = db.get_mut().await?;
-        let outcome: Result<bool> = async {
-            let mut tx = self
-                .pages
-                .boundary
-                .begin(client, scope.mutation_context("audit.action.retention"))
-                .await?;
-            // Decided inside the write's own transaction, so a grant removed
-            // a moment ago cannot slip between the check and the write.
-            authorize_key(tx.sql(), scope, MANAGE).await?;
-            match bilibi_audit::toggle_retained(tx.sql(), scope, id).await? {
-                Some((before, after)) => {
-                    tx.record(Change {
-                        kind: "audit_action_retention".into(),
-                        id,
-                        old: json!({"is_retained": before}),
-                        new: json!({"is_retained": after}),
-                    })
-                    .await?;
-                    tx.commit().await?;
-                    Ok(true)
-                }
-                None => {
-                    tx.rollback().await?;
-                    Ok(false)
-                }
+        let input = json!({"id":id,"retained":retained});
+        let call = Call {
+            scope,
+            credential,
+            service: "base/audit_views.pages",
+            event: "toggle_retain",
+            contract: crate::operations::RETAIN,
+        };
+        match self.pages.contracts.submit(db, &call, input).await {
+            Ok(_) => {}
+            Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => {
+                return Err(Error::Unauthorized);
             }
-        }
-        .await;
-        match outcome {
-            Ok(true) => {}
-            Err(Error::Forbidden) => self.flash = Some(FORBIDDEN.into()),
-            Ok(false) | Err(Error::Invalid | Error::NotFound | Error::Database(_)) => {
-                self.flash = Some(NOT_UPDATED.into());
-            }
-            Err(error) => return Err(error),
+            Err(
+                bilibi_agent_api::Error::Forbidden
+                | bilibi_agent_api::Error::Backend(Error::Forbidden),
+            ) => self.flash = Some(FORBIDDEN.into()),
+            Err(_) => self.flash = Some(NOT_UPDATED.into()),
         }
         Ok(())
     }
@@ -595,8 +584,14 @@ impl LiveState<Scope, Error> for Actions {
                             }
                         }
                         Some("toggle_retain") => {
-                            self.toggle_retain(request.db, request.scope, get("id"))
-                                .await?
+                            self.toggle_retain(
+                                request.db,
+                                request.scope,
+                                request.credential,
+                                get("id"),
+                                get("retained"),
+                            )
+                            .await?
                         }
                         Some("clear-flash") => {
                             if get("key") == Some("error") {
