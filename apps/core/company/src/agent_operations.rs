@@ -109,12 +109,9 @@ fn create_object(
     field: &'static str,
 ) -> bilibi_agent_api::Result<Option<Value>> {
     match value {
-        None | Some(Value::Null) => Ok(None),
+        None => Ok(None),
         Some(value) if value.is_object() => Ok(Some(value)),
-        Some(_) => Err(invalid(vec![FieldError::new(
-            field,
-            "must be an object or null",
-        )])),
+        Some(_) => Err(invalid(vec![FieldError::new(field, "must be an object")])),
     }
 }
 
@@ -1261,8 +1258,8 @@ fn create_schema() -> Value {
         "status":crate::web::fields::STATUS.input(json!({"enum":INITIAL_STATUSES})),
         "parent_id":crate::web::fields::PARENT_ID.input(json!({"minimum":1,"x-bilibi-reference":"company"})),
         "legal_entity_type_id":crate::web::fields::LEGAL_ENTITY_TYPE_ID.input(json!({"minimum":1})),
-        "scope_activities":{"type":"object","additionalProperties":true,"nullable":true,"description":"Structured business-activity data."},
-        "metadata":{"type":"object","additionalProperties":true,"nullable":true,"description":"Structured Company metadata."},
+        "scope_activities":{"type":"object","additionalProperties":true,"description":"Structured business-activity data."},
+        "metadata":{"type":"object","additionalProperties":true,"description":"Structured Company metadata."},
         "create_anyway":{"type":"object","required":["candidate_ids","reason"],"properties":{
             "candidate_ids":{"type":"array","items":{"type":"integer","minimum":1}},
             "reason":{"type":"string","maxLength":500}

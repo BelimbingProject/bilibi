@@ -1061,10 +1061,15 @@ impl CompanyPage {
                 out.html
             }
             "create" => {
-                if !self.duplicate_candidates.is_empty()
-                    && !crate::duplicates::can_list(&**client, scope).await?
-                {
-                    self.duplicate_candidates.clear();
+                if self.duplicate_likely {
+                    let (new, ..) = create::new_company(&self.form);
+                    if crate::DuplicateQuery::from(&new).uses_restricted_field(&masked) {
+                        self.clear_duplicate_review();
+                    } else if !self.duplicate_candidates.is_empty()
+                        && !crate::duplicates::can_list(&**client, scope).await?
+                    {
+                        self.duplicate_candidates.clear();
+                    }
                 }
                 create::create(
                     &**client,
@@ -1116,6 +1121,12 @@ impl CompanyPage {
                     .map(move |message| FieldError::new_owned(field.clone(), message))
             })
             .collect();
+    }
+
+    fn clear_duplicate_review(&mut self) {
+        self.confirming_duplicate = false;
+        self.duplicate_candidates.clear();
+        self.duplicate_likely = false;
     }
 
     fn show_duplicate_review(&mut self, review: &Value) {
@@ -1772,6 +1783,9 @@ impl CompanyPage {
                     .get("parent[parent_search]")
                     .cloned()
                     .unwrap_or_default();
+                if values != self.form {
+                    self.clear_duplicate_review();
+                }
                 self.form = values;
                 self.errors = create::new_company(&self.form).4;
                 self.parent_query = query.chars().take(100).collect();
@@ -1822,9 +1836,7 @@ impl CompanyPage {
                     values.extend(ticked(value, &self.form));
                     self.form = values;
                     self.duplicate_reason.clear();
-                    self.confirming_duplicate = false;
-                    self.duplicate_candidates.clear();
-                    self.duplicate_likely = false;
+                    self.clear_duplicate_review();
                 }
                 let definitions = crate::field_contributions::custom_fields()?
                     .active(

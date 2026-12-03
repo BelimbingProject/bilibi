@@ -292,6 +292,44 @@ async fn main() -> Result<(), Error> {
     );
     client
         .execute(
+            "INSERT INTO field_restrictions (tenant_id,role_id,table_id,field_id,mode)
+         SELECT tenant_id,id,'companies','registration_number','mask'
+         FROM roles WHERE tenant_id=$1 AND name='manager'",
+            &[&tenant],
+        )
+        .await?;
+    let redrawn = send(
+        db,
+        &mut page,
+        &manager,
+        &login.token,
+        &json!({"type":"duplicate_reason","reason":REASON}),
+    )
+    .await?;
+    checks.check(
+        "a reason edit after field restriction hides the cached registration match",
+        !redrawn.html.as_str().contains(&browser_name)
+            && !redrawn.html.as_str().contains("company-duplicate-confirm"),
+        redrawn.redirect,
+    );
+    client
+        .execute(
+            "DELETE FROM field_restrictions
+         WHERE tenant_id=$1 AND table_id='companies' AND field_id='registration_number'
+           AND role_id IN (SELECT id FROM roles WHERE tenant_id=$1 AND name='manager')",
+            &[&tenant],
+        )
+        .await?;
+    send(
+        db,
+        &mut page,
+        &manager,
+        &login.token,
+        &event("create_company", Some("anyway")),
+    )
+    .await?;
+    client
+        .execute(
             "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES($1,$2,$3,false)
              ON CONFLICT (tenant_id,user_id,capability) DO UPDATE SET is_allowed=false",
             &[&tenant, &manager.user(), &bilibi_company::LIST],
@@ -473,6 +511,51 @@ async fn main() -> Result<(), Error> {
         (&browser_history, &agent_history),
     );
 
+    let mut tx = mutations
+        .begin(&mut client, manager.mutation_context("company.create"))
+        .await?;
+    settings
+        .put(
+            &mut tx,
+            &manager,
+            bilibi_settings::Target::Tenant,
+            "company.duplicates.on_create",
+            json!("suggest"),
+        )
+        .await?;
+    tx.commit().await?;
+    let mut suggested = [PlannedOperation {
+        key: CREATE.into(),
+        input: json!({
+            "name": format!("Suggested match {stamp}"),
+            "registration_number": agent_registration,
+            "create_anyway":{"candidate_ids":[],"reason":REASON}
+        }),
+    }];
+    for field in ["metadata", "scope_activities"] {
+        suggested[0].input[field] = Value::Null;
+        let rejected = plans.preview(db, &agent, &suggested).await?;
+        checks.check(
+            "explicit null is refused as a structured create value",
+            rejected["results"][0]["error"]["fields"][field].is_array(),
+            (&field, rejected),
+        );
+        suggested[0]
+            .input
+            .as_object_mut()
+            .ok_or("expected a create object")?
+            .remove(field);
+    }
+    let suggested_preview = plans.preview(db, &agent, &suggested).await?;
+    let suggested_commit = plans.commit(db, &agent_scope, &agent, &suggested).await?;
+    checks.check(
+        "suggest mode accepts an override without IDs even when a match exists",
+        suggested_preview["valid"] == true
+            && suggested_preview["results"][0]["preview"]["result"]["duplicates_likely"] == true
+            && suggested_commit["results"][0]["result"]["result"]["record"]["id"].is_i64(),
+        (suggested_preview, suggested_commit),
+    );
+
     println!("== live permission refusal");
     let mut denied_page = mount(db, &pages, &manager).await?;
     client
@@ -487,20 +570,17 @@ async fn main() -> Result<(), Error> {
             &[&tenant, &manager.user(), &bilibi_company::CREATE],
         )
         .await?;
-    let denied_input = json!({
-        "name":format!("Denied agent {stamp}"),
-        "code":format!("denied_agent_{stamp}"),
-    });
-    let denied_preview = plans
-        .preview(
-            db,
-            &agent,
-            &[PlannedOperation {
-                key: CREATE.into(),
-                input: denied_input,
-            }],
-        )
-        .await?;
+    let denied_operation = [PlannedOperation {
+        key: CREATE.into(),
+        input: json!({
+            "name":format!("Denied agent {stamp}"),
+            "code":format!("denied_agent_{stamp}"),
+        }),
+    }];
+    let denied_preview = plans.preview(db, &agent, &denied_operation).await?;
+    let denied_commit = plans
+        .commit(db, &agent_scope, &agent, &denied_operation)
+        .await;
     let denied_browser = send(
         db,
         &mut denied_page,
@@ -528,6 +608,9 @@ async fn main() -> Result<(), Error> {
     checks.check(
         "browser and AI recheck a live Company create denial",
         denied_preview["valid"] == false
+            && denied_preview["results"][0]["error"]["code"] == "missing_capability"
+            && matches!(&denied_commit, Err(bilibi_agent_api::Error::PlanRejected(results))
+                if results[0]["error"]["code"] == "missing_capability")
             && denied_browser.redirect.as_deref() == Some("/companies")
             && denied_browser
                 .flash
@@ -536,6 +619,7 @@ async fn main() -> Result<(), Error> {
             && denied_count == 0,
         (
             denied_preview,
+            denied_commit,
             denied_browser.redirect,
             denied_browser.flash,
             denied_count,

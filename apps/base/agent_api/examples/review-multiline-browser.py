@@ -22,6 +22,12 @@ const description = "Edited first line\nSecond line";
 const instance = {label:'Browser walkthrough',origin:location.origin,role:'development'};
 const sql = {type:'string',title:'SQL Query'};
 const metadata = {type:'string','x-bilibi-review-textarea':true};
+const openObject = {type:'object',additionalProperties:true};
+const companyInput = {
+  name:'Review Company',
+  metadata:{restricted:true,tier:'gold'},
+  scope_activities:{restricted:true},
+};
 let frame, stage = -1, corrected = false;
 
 function expect(value, message) {
@@ -59,6 +65,15 @@ addEventListener('message', event => {
     if (method === 'ui/initialize') {
       reply({hostContext:{}});
     } else if (method === 'ui/notifications/initialized') {
+      if (stage === 3) {
+        send({method:'ui/notifications/tool-result',params:{structuredContent:{
+          key:'core.company.create',operation:{title:'Create company',input:{type:'object',
+            properties:{name:{type:'string'},metadata:openObject,scope_activities:openObject},
+            required:['name']}},
+          entries:[companyInput],instance,plan_max_operations:10,mcp_requests_per_minute:600,review_max_entries:100
+        }}});
+        return;
+      }
       const key = 'core.user.database_query.' + (stage === 2 ? 'duplicate' : 'update');
       const properties = stage === 2 ? {query_id:{type:'integer'}} :
         {sql_query:sql,name:{...metadata,title:'Label'},description:{...metadata,title:'Description'}};
@@ -72,6 +87,21 @@ addEventListener('message', event => {
     } else if (method === 'tools/call' && params.name === 'plan') {
       const [operation] = params.arguments.operations;
       const input = operation.input;
+      if (stage === 3) {
+        expect(JSON.stringify(input) === JSON.stringify(companyInput),'Planning dropped literal Company JSON.');
+        const changes = ['metadata','scope_activities'].map(field => ({field,from:null,to:input[field]}));
+        reply({structuredContent:{valid:true,instance,results:[{index:0,valid:true,preview:{changes}}]}});
+        when('#approve[aria-disabled="false"]', button => {
+          for (const key of ['metadata','scope_activities']) {
+            const field = frame.contentDocument.querySelector('#field-0-'+key);
+            expect(field?.tagName === 'TEXTAREA' && !field.disabled &&
+              JSON.stringify(JSON.parse(field.value)) === JSON.stringify(companyInput[key]),
+              'Literal Company JSON was not editable.');
+          }
+          button.click();
+        });
+        return;
+      }
       if (stage === 0 || (stage === 1 && !corrected)) {
         const key = stage === 0 ? 'sql_query' : 'name';
         const invalid = stage === 0 ? 7 : '1.id';
@@ -123,13 +153,25 @@ addEventListener('message', event => {
       when('#reviews pre', node => {
         verifyPreview(node);
         if (stage === 2) {
-          result.textContent = 'PASS: saved-query review';
+          next();
         } else {
           when('#approve[aria-disabled="false"]', button => button.click());
         }
       });
     } else if (method === 'tools/call' && params.name === 'commit') {
       const {input} = params.arguments.operations[0];
+      if (stage === 3) {
+        expect(JSON.stringify(input) === JSON.stringify(companyInput),'Approval dropped literal Company JSON.');
+        reply({structuredContent:{instance,results:[{result:{record:{id:1,...input}}}]}});
+        when('#reviews .receipt', () => {
+          const json = [...frame.contentDocument.querySelectorAll('#reviews article pre')]
+            .map(node => JSON.stringify(JSON.parse(node.textContent)));
+          expect(['metadata','scope_activities'].every(key => json.includes(JSON.stringify(companyInput[key]))),
+            'Saved Company JSON was mislabeled as restricted.');
+          result.textContent = 'PASS: saved-query and Company JSON review';
+        });
+        return;
+      }
       expect(input.sql_query === raw && input.name === label &&
         input.description === description,
         'Approval changed the reviewed SQL or metadata.');
@@ -185,8 +227,8 @@ if __name__ == "__main__":
              f"--user-data-dir={profile}", "--dump-dom", "--virtual-time-budget=8000", origin],
             text=True, capture_output=True, timeout=40, check=True,
         )
-    expected = '<output id="result">PASS: saved-query review</output>'
+    expected = '<output id="result">PASS: saved-query and Company JSON review</output>'
     if expected not in run.stdout:
         raise SystemExit(run.stdout.partition('<output id="result">')[2].partition("</output>")[0]
                          or run.stderr)
-    print("PASS: saved-query review")
+    print("PASS: saved-query and Company JSON review")

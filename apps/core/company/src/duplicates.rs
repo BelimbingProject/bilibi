@@ -5,7 +5,7 @@ use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::{ReadClient, Scope};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -29,6 +29,27 @@ impl Default for DuplicateQuery {
             except_id: None,
             limit: 10,
         }
+    }
+}
+impl DuplicateQuery {
+    fn fields(&self) -> [(&'static str, Option<&str>, usize); 5] {
+        [
+            ("name", self.name.as_deref(), 160),
+            ("website", self.website.as_deref(), 255),
+            ("email", self.email.as_deref(), 254),
+            ("phone", self.phone.as_deref(), 64),
+            (
+                "registration_number",
+                self.registration_number.as_deref(),
+                255,
+            ),
+        ]
+    }
+
+    pub(super) fn uses_restricted_field(&self, restricted: &HashSet<String>) -> bool {
+        self.fields()
+            .into_iter()
+            .any(|(field, value, _)| value.is_some() && restricted.contains(field))
     }
 }
 impl From<&NewCompany> for DuplicateQuery {
@@ -178,21 +199,13 @@ async fn find(
         return Err(Error::Invalid);
     }
     let restricted = crate::field_contributions::effective_restrictions_read(client, scope).await?;
-    for (field, value, max) in [
-        ("name", &query.name, 160),
-        ("website", &query.website, 255),
-        ("email", &query.email, 254),
-        ("phone", &query.phone, 64),
-        ("registration_number", &query.registration_number, 255),
-    ] {
-        if let Some(value) = value {
-            if restricted.contains(field) {
-                return Err(Error::Forbidden);
-            }
-            if value.chars().count() > max || value.contains('\0') {
-                return Err(Error::Invalid);
-            }
-        }
+    if query.uses_restricted_field(&restricted) {
+        return Err(Error::Forbidden);
+    }
+    if query.fields().into_iter().any(|(_, value, max)| {
+        value.is_some_and(|value| value.chars().count() > max || value.contains('\0'))
+    }) {
+        return Err(Error::Invalid);
     }
     let threshold = policy::get(client, scope, "company.duplicates.threshold")
         .await?
@@ -337,21 +350,20 @@ pub async fn check_create(
             )]);
         }
     }
-    if new.create_anyway.is_none()
-        && policy::get(client, scope, "company.duplicates.on_create").await? != "require_reason"
-    {
-        return Ok(Vec::new());
-    }
+    let require_reason =
+        policy::get(client, scope, "company.duplicates.on_create").await? == "require_reason";
     let fresh;
     let matches = match preview_matches {
-        Some(matches) => matches,
-        None => {
+        Some(matches) => Some(matches),
+        None if require_reason => {
             fresh = create_matches(client, scope, new).await?;
-            &fresh
+            Some(&fresh)
         }
+        None => None,
     };
+    let review_required = require_reason && matches.is_some_and(|matches| matches.likely);
     let Some(anyway) = &new.create_anyway else {
-        return Ok(if matches.likely {
+        return Ok(if review_required {
             vec![FieldError::new(
                 "create_anyway",
                 "Matching companies exist. Review them and give a reason to create another company.",
@@ -360,16 +372,25 @@ pub async fn check_create(
             Vec::new()
         });
     };
-    let visible = matches.candidates.as_deref().unwrap_or_default();
-    if visible.len() != anyway.candidate_ids.len()
-        || visible
-            .iter()
-            .any(|candidate| !anyway.candidate_ids.contains(&candidate.id))
-    {
-        return Ok(vec![FieldError::new(
+    let allowed = match matches {
+        Some(matches) => match &matches.candidates {
+            None => anyway.candidate_ids.is_empty(),
+            Some(visible) if review_required => {
+                visible.len() == anyway.candidate_ids.len()
+                    && visible
+                        .iter()
+                        .all(|candidate| anyway.candidate_ids.contains(&candidate.id))
+            }
+            Some(_) => true,
+        },
+        None => anyway.candidate_ids.is_empty() || can_list(client, scope).await?,
+    };
+    Ok(if allowed {
+        Vec::new()
+    } else {
+        vec![FieldError::new(
             "create_anyway",
             "The matching companies changed. Check them again before creating.",
-        )]);
-    }
-    Ok(Vec::new())
+        )]
+    })
 }

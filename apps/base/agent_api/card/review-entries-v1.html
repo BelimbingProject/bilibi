@@ -191,6 +191,8 @@ function stepTitle(row) {
   return (row.operation?.title||state.data.operation.title)+(target?' for '+target:'');
 }
 const restricted = value => value && typeof value === 'object' && value.restricted === true;
+const restrictedDraft = (row,schema,key,value) => row.restricted?.has(key)||(!literalObject(schema)&&restricted(value));
+const restrictionMarker = value => restricted(value)&&Object.keys(value).length===1;
 const unwrap = value => value && Object.hasOwn(value,'result') ? value.result : value;
 function el(tag, attributes={}, children=[]) {
   const node=document.createElement(tag);
@@ -426,7 +428,7 @@ function plannedInput(row) {
       const childPath=[...path,key];
       const optional=!required.includes(key);
       if(!choiceAvailable(schema,value,key))delete value[key];
-      else if(optional&&(restricted(value[key])||row.restricted?.has(childPath.join('.'))))delete value[key];
+      else if(optional&&!literalObject(child)&&restrictedDraft(row,child,childPath.join('.'),value[key]))delete value[key];
       else if(value[key]===''&&optional&&!child['x-bilibi-review-preserve-empty']&&(!clearableString(child)||!edited(row,childPath)))delete value[key];
       else prune(child,value[key],childPath);
     }
@@ -480,7 +482,7 @@ function control(row,schema,path,required=false,position={}) {
   const name=schema.title||(linkedKind?label(linkedKind):label(String(path.at(-1))));
   const id='field-'+state.rows.indexOf(row)+'-'+path.map(p=>encodeURIComponent(p)).join('-');
   const box=el('div',{class:'field'});
-  const locked=restricted(value)||row.state==='done'||row.state==='excluded'||row.restricted?.has(key);
+  const locked=restrictedDraft(row,schema,key,value)||row.state==='done'||row.state==='excluded';
   const errors=el('span',{class:'error',id:id+'-error',text:(row.fields[key]||[]).join(' ')});
   row.placed?.add(key);
   function change(value) {
@@ -508,7 +510,7 @@ function control(row,schema,path,required=false,position={}) {
   if(schema.type==='object'&&schema.additionalProperties===true) {
     const draftKey=pathKey(path),draft=row.jsonDrafts.get(draftKey);
     const nestedErrors=Object.entries(row.fields).filter(([field])=>field===key||field.startsWith(key+'.')).flatMap(([field,messages])=>messages.map(message=>field+': '+message));
-    const area=el('textarea',{id,rows:4,'aria-label':name+' · entry '+(state.rows.indexOf(row)+1),'aria-describedby':id+'-error','data-locked':locked,text:draft??JSON.stringify(value??{},null,2)});
+    const area=el('textarea',{id,rows:4,'aria-label':name+' · entry '+(state.rows.indexOf(row)+1),'aria-describedby':id+'-error','data-locked':locked,text:draft??JSON.stringify(value===undefined?{}:value,null,2)});
     errors.textContent=nestedErrors.join(' ');area.disabled=locked;
     area.addEventListener('input',()=>{
       const text=area.value;invalidate();row.jsonDrafts.set(draftKey,text);
@@ -731,7 +733,7 @@ function paste(event,startRow,startCol) {
     // Paste is all-or-nothing for locked/structured cells. Validation remains the owner's plan.
     for(let r=0;r<matrix.length;r++)for(let c=0;c<matrix[r].length;c++) {
       const row=state.rows[startRow+r], [key,schema]=state.fields[startCol+c];
-      if(row&&(row.state!=='draft'||restricted(row.input[key])||row.restricted?.has(key)))throw new Error('The pasted block includes an entry or field that cannot be edited.');
+      if(row&&(row.state!=='draft'||restrictedDraft(row,schema,key,row.input[key])))throw new Error('The pasted block includes an entry or field that cannot be edited.');
       if(['object','array'].includes(schema.type))throw new Error('Paste into simple columns; edit grouped fields in their controls.');
     }
     const drafts=matrix.map((cells,r)=>{
@@ -849,7 +851,8 @@ function facts(value,row) {
       else {
         const verbatim=verbatimField(schemaFor(row),key);
         const changed=!!before&&JSON.stringify(old)!==JSON.stringify(item);
-        if(verbatim||!before||changed)line(name.join(' · '),item,old,changed,verbatim,structured&&!restricted(item));
+        const masked=structured&&restrictionMarker(item)&&!restrictionMarker(row.input[key]);
+        if(verbatim||!before||changed)line(name.join(' · '),item,old,changed,verbatim,structured&&!masked);
       }
     }
   }
