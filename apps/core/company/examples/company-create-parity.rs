@@ -262,6 +262,15 @@ async fn main() -> Result<(), Error> {
         (manager.current_company(), agent_scope.current_company()),
     );
 
+    let mut parent_page = mount(db, &pages, &manager).await?;
+    send(
+        db,
+        &mut parent_page,
+        &manager,
+        &login.token,
+        &json!({"type":"pick_parent","record":format!("company:{browser_baseline}")}),
+    )
+    .await?;
     let parent_caps = vec![
         bilibi_company::LIST,
         bilibi_company::VIEW,
@@ -286,9 +295,29 @@ async fn main() -> Result<(), Error> {
         "AI preview refuses an existing or absent parent outside the member's reach",
         [&hidden_parent, &absent_parent].into_iter().all(|plan| {
             plan["valid"] == false
-                && plan["results"][0]["error"] == json!({"code":"missing_capability"})
+                && plan["results"][0]["error"] == json!({
+                    "code":"invalid_input","fields":{"parent_id":["is outside your Company access"]}
+                })
         }),
         (&hidden_parent, &absent_parent),
+    );
+    let refused_parent = send(
+        db,
+        &mut parent_page,
+        &manager,
+        &login.token,
+        &json!({"type":"create_company","name":"Keep this draft"}),
+    )
+    .await?;
+    checks.check(
+        "losing parent reach keeps the create draft open with a parent error",
+        refused_parent.redirect.is_none()
+            && refused_parent.html.as_str().contains("Keep this draft")
+            && refused_parent
+                .html
+                .as_str()
+                .contains("outside your Company access"),
+        refused_parent.redirect,
     );
     client
         .execute(
@@ -563,6 +592,62 @@ async fn main() -> Result<(), Error> {
             &metadata,
         ) && same_create_history(&agent_history, &[agent_baseline], &activities, &metadata),
         (&browser_history, &agent_history),
+    );
+
+    let vanished_registration = format!("VANISHED-{stamp}");
+    let vanished_id = create_baseline(
+        db,
+        &companies,
+        &manager,
+        "Tiger Textiles",
+        &format!("vanished_{stamp}"),
+        &vanished_registration,
+    )
+    .await?;
+    let mut vanished_page = mount(db, &pages, &manager).await?;
+    let opened = send(
+        db,
+        &mut vanished_page,
+        &manager,
+        &login.token,
+        &json!({"type":"create_company","intent":"anyway","name":"Zephyr Dairy",
+            "registration_number":vanished_registration}),
+    )
+    .await?;
+    send(
+        db,
+        &mut vanished_page,
+        &manager,
+        &login.token,
+        &json!({"type":"duplicate_reason","reason":REASON}),
+    )
+    .await?;
+    client
+        .execute(
+            "UPDATE companies SET registration_number=NULL WHERE tenant_id=$1 AND id=$2",
+            &[&tenant, &vanished_id],
+        )
+        .await?;
+    let vanished = send(db, &mut vanished_page, &manager, &login.token, &confirm).await?;
+    checks.check(
+        "when the last match disappears confirmation saves nothing and closes",
+        opened.html.as_str().contains("Tiger Textiles")
+            && vanished.redirect.is_none()
+            && !vanished.html.as_str().contains("company-duplicate-confirm")
+            && !vanished.html.as_str().contains("Tiger Textiles"),
+        vanished.redirect,
+    );
+    let stale_override = [PlannedOperation {
+        key: CREATE.into(),
+        input: json!({"name":"Zephyr Dairy","registration_number":vanished_registration,
+            "create_anyway":{"candidate_ids":[vanished_id],"reason":REASON}}),
+    }];
+    let stale_preview = plans.preview(db, &agent, &stale_override).await?;
+    checks.check(
+        "AI preview refuses override IDs when the current set is empty",
+        stale_preview["valid"] == false
+            && stale_preview["results"][0]["error"]["fields"]["create_anyway"].is_array(),
+        stale_preview,
     );
 
     let mut tx = mutations

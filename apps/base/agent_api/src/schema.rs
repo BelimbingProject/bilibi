@@ -138,6 +138,7 @@ fn check_node(node: &Value, depth: usize, array_item: bool) -> Result<(), String
             "x-bilibi-picklist",
             "x-bilibi-money",
             "x-bilibi-review-verbatim",
+            "x-bilibi-literal-json",
             "x-bilibi-review-textarea",
             "x-bilibi-review-preserve-empty",
             "x-bilibi-boolean-labels",
@@ -149,6 +150,16 @@ fn check_node(node: &Value, depth: usize, array_item: bool) -> Result<(), String
         {
             return Err(format!("unknown {kind} keyword {key}"));
         }
+    }
+    if node.get("x-bilibi-literal-json").is_some_and(|literal| {
+        literal != true
+            || kind != "object"
+            || node["additionalProperties"] != true
+            || node["properties"]
+                .as_object()
+                .is_some_and(|fields| !fields.is_empty())
+    }) {
+        return Err("x-bilibi-literal-json requires an open object and true".into());
     }
     if node.get("x-bilibi-review-verbatim").is_some_and(|fields| {
         kind != "object"

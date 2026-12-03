@@ -375,7 +375,7 @@ pub async fn check_create(
     let allowed = match matches {
         Some(matches) => match &matches.candidates {
             None => anyway.candidate_ids.is_empty(),
-            Some(visible) if review_required => {
+            Some(visible) if require_reason => {
                 visible.len() == anyway.candidate_ids.len()
                     && visible
                         .iter()

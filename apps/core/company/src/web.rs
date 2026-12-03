@@ -1132,6 +1132,9 @@ impl CompanyPage {
     fn show_duplicate_review(&mut self, review: &Value) {
         let facts = &review["results"][0]["preview"]["result"];
         self.duplicate_likely = facts["duplicates_likely"].as_bool().unwrap_or(false);
+        if !self.duplicate_likely {
+            self.confirming_duplicate = false;
+        }
         self.duplicate_candidates =
             serde_json::from_value(facts["duplicate_candidates"].clone()).unwrap_or_default();
     }
@@ -1906,7 +1909,13 @@ impl CompanyPage {
                                 {
                                     return Ok(redirect);
                                 }
-                                if let Ok(review) = self.contracts.preview(db, &call, input).await {
+                                if let Some(review) = self
+                                    .contracts
+                                    .preview(db, &call, input)
+                                    .await
+                                    .ok()
+                                    .filter(|review| review["valid"] == true)
+                                {
                                     self.show_duplicate_review(&review);
                                 }
                             }

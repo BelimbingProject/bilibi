@@ -22,14 +22,18 @@ const description = "Edited first line\nSecond line";
 const instance = {label:'Browser walkthrough',origin:location.origin,role:'development'};
 const sql = {type:'string',title:'SQL Query'};
 const metadata = {type:'string','x-bilibi-review-textarea':true};
-const openObject = {type:'object',additionalProperties:true};
+const openObject = {type:'object',additionalProperties:true,'x-bilibi-literal-json':true};
 const companyInput = {
   name:'Review Company',
   metadata:{restricted:true,tier:'gold'},
   scope_activities:{restricted:true},
 };
 const emptyCompanyInput = {name:'Empty JSON Company',metadata:{},scope_activities:{}};
-const companyDraft = () => stage === 4 ? emptyCompanyInput : companyInput;
+const duplicateReason = 'Separate legal entities after review';
+const companyDraft = () => stage === 5 ? companyInput : {
+  ...(stage === 4 ? emptyCompanyInput : companyInput),
+  create_anyway:{reason:duplicateReason,candidate_ids:stage === 4 ? [] : [7]},
+};
 let frame, stage = -1, corrected = false, restrictionChecked = false;
 
 function expect(value, message) {
@@ -70,7 +74,8 @@ addEventListener('message', event => {
       if (stage >= 3) {
         send({method:'ui/notifications/tool-result',params:{structuredContent:{
           key:'core.company.create',operation:{title:'Create company',input:{type:'object',
-            properties:{name:{type:'string'},metadata:openObject,scope_activities:openObject},
+            properties:{name:{type:'string'},metadata:openObject,scope_activities:openObject,
+              create_anyway:{type:'object',properties:{reason:{type:'string'},candidate_ids:{type:'array',items:{type:'integer'}}}}},
             required:['name']}},
           entries:[companyDraft()],instance,plan_max_operations:10,mcp_requests_per_minute:600,review_max_entries:100
         }}});
@@ -115,7 +120,10 @@ addEventListener('message', event => {
           return;
         }
         const changes = ['metadata','scope_activities'].map(field => ({field,from:null,to:input[field]}));
-        reply({structuredContent:{valid:true,instance,results:[{index:0,valid:true,preview:{changes}}]}});
+        reply({structuredContent:{valid:true,instance,results:[{index:0,valid:true,preview:{
+          changes,create_anyway:input.create_anyway,duplicates_likely:true,
+          duplicate_candidates:stage === 4 ? null : [{id:7,name:'Reviewed Company Seven'}]
+        }}]}});
         when('#approve[aria-disabled="false"]', button => {
           for (const key of ['metadata','scope_activities']) {
             const field = frame.contentDocument.querySelector('#field-0-'+key);
@@ -123,6 +131,11 @@ addEventListener('message', event => {
               JSON.stringify(JSON.parse(field.value)) === JSON.stringify(companyDraft()[key]),
               'Literal Company JSON was not editable.');
           }
+          const review=frame.contentDocument.querySelector('#reviews article').textContent;
+          expect(review.includes('Reason for creating another company') && review.includes(duplicateReason),
+            'The audit reason must be visible before approval.');
+          expect(review.includes('Reviewed Company Seven') === (stage === 3),
+            'The approval view must show only candidates supplied by the owner.');
           button.click();
         });
         return;

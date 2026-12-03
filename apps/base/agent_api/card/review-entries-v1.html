@@ -143,7 +143,7 @@ function fields(schema) {
 }
 // Presentation only: hidden inputs remain in plannedInput and the owner still validates them.
 const internalFields=new Set(['id','version','address_version','create_anyway','priority','source','verification_status','candidate_ids','affiliation_id','attachment_id','kinds','source_ref','parser_version','parse_confidence']);
-const literalObject=schema=>schema?.additionalProperties===true&&!Object.keys(schema.properties||{}).length;
+const literalObject=schema=>schema?.['x-bilibi-literal-json']===true;
 const hasLiteralObject=(schema,value)=>literalObject(schema)&&value!==null&&typeof value==='object'&&!Array.isArray(value);
 const hasValue=value=>value!==undefined&&value!==null&&value!==''&&(!Array.isArray(value)||value.length>0)&&(typeof value!=='object'||Array.isArray(value)||Object.keys(value).length>0);
 function shownFields(schema,value={},row,path=[]) {
@@ -511,7 +511,7 @@ function control(row,schema,path,required=false,position={}) {
   if(schema.type==='object'&&schema.additionalProperties===true) {
     const draftKey=pathKey(path),draft=row.jsonDrafts.get(draftKey);
     const nestedErrors=Object.entries(row.fields).filter(([field])=>field===key||field.startsWith(key+'.')).flatMap(([field,messages])=>messages.map(message=>field+': '+message));
-    const area=el('textarea',{id,rows:4,'aria-label':name+' · entry '+(state.rows.indexOf(row)+1),'aria-describedby':id+'-error','data-locked':locked,text:draft??JSON.stringify(value===undefined?{}:value,null,2)});
+    const area=el('textarea',{id,rows:4,'aria-label':name+' · entry '+(state.rows.indexOf(row)+1),'aria-describedby':id+'-error','data-locked':locked,text:draft??JSON.stringify(literalObject(schema)&&value===null?null:(value??{}),null,2)});
     errors.textContent=nestedErrors.join(' ');area.disabled=locked;
     area.addEventListener('input',()=>{
       const text=area.value;invalidate();row.jsonDrafts.set(draftKey,text);
@@ -906,6 +906,12 @@ function renderReviews() {
     else {
       const preview=previewFor(row),warning=duplicateWarning(preview);
       if(warning)detail.append(warning);
+      if ((row.key||state.data.key)==='core.company.create' && typeof preview.create_anyway?.reason==='string') {
+        detail.append(el('div',{class:'value-line'},[
+          el('p',{text:'Reason for creating another company'}),
+          el('p',{class:'verbatim',text:preview.create_anyway.reason.trim()})
+        ]));
+      }
       detail.append(facts(preview,row));
     }
     $('reviews').append(detail);

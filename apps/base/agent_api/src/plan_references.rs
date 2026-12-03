@@ -63,10 +63,7 @@ fn step(value: &Value) -> Option<usize> {
     (step > 0 && number == step.to_string()).then_some(step)
 }
 fn literal_object(schema: &Value) -> bool {
-    schema["additionalProperties"] == true
-        && schema["properties"]
-            .as_object()
-            .is_none_or(|fields| fields.is_empty())
+    schema["x-bilibi-literal-json"] == true
 }
 
 pub(crate) fn collect(

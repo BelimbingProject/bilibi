@@ -687,7 +687,10 @@ async fn check_create_parent(
         return Ok(None);
     };
     if !reaches(client, scope, parent).await? {
-        return Err(Error::Forbidden);
+        return Ok(Some(FieldError::new(
+            "parent_id",
+            "is outside your Company access",
+        )));
     }
     match require_writable(client, scope, parent, lock).await {
         Ok(_) => Ok(None),
