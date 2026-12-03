@@ -176,29 +176,30 @@ impl WriteHandler for Write {
                     number(input, "hours")?
                 ),
             };
-            owner()?.require(scope, POLICY_UPDATE, &target).await?;
+            let owner = owner()?;
+            let expected = &input["expected"];
+            match kind {
+                "mode" | "floor" => {
+                    owner
+                        .check_policy_snapshot_in(tx, scope, key(input)?, expected)
+                        .await?;
+                }
+                _ => owner.check_window_snapshot_in(tx, scope, expected).await?,
+            }
+            owner.require(scope, POLICY_UPDATE, &target).await?;
             match kind {
                 "mode" => {
-                    owner()?
-                        .check_policy_snapshot_in(tx, scope, key(input)?, &input["expected"])
-                        .await?;
-                    owner()?
+                    owner
                         .set_mode(tx, scope, key(input)?, choice(input)?)
                         .await?;
                 }
                 "floor" => {
-                    owner()?
-                        .check_policy_snapshot_in(tx, scope, key(input)?, &input["expected"])
-                        .await?;
-                    owner()?
+                    owner
                         .set_floor(tx, scope, key(input)?, floor(input)?)
                         .await?;
                 }
                 "window" => {
-                    owner()?
-                        .check_window_snapshot_in(tx, scope, &input["expected"])
-                        .await?;
-                    owner()?
+                    owner
                         .set_window(
                             tx,
                             scope,
@@ -208,10 +209,7 @@ impl WriteHandler for Write {
                         .await?;
                 }
                 _ => {
-                    owner()?
-                        .check_window_snapshot_in(tx, scope, &input["expected"])
-                        .await?;
-                    owner()?
+                    owner
                         .set_limits(
                             tx,
                             scope,

@@ -8,14 +8,14 @@ use bilibi_authz::{
     restrictions::FieldRestrictions,
 };
 use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
-use bilibi_database::{page_write, Db, Error};
+use bilibi_database::{page_write, Db, Error, MutationBoundary};
 use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_ui::{
     inline::InlineRead,
     page::{LiveBody, LiveInput, LiveRequest, LiveState, PageRequest, PageService},
 };
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 use tokio_postgres::Transaction;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -1032,14 +1032,72 @@ async fn main() -> Outcome {
         input: json!({"kind":"mode","key":"base.authz.principal_role.set","mode":"on","expected":expected}),
     }];
     plans.preview(&mut db, &authority, &protected).await?;
+    {
+        let waiting_pid: i32 = db
+            .get()
+            .await?
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await?
+            .get(0);
+        let boundary = app
+            .services
+            .get::<MutationBoundary>("base/database.mutations")?;
+        let mut editor = bilibi_walkthrough_fixture::checking().await?;
+        let mut edit = boundary
+            .begin(
+                &mut editor,
+                human.mutation_context("base.step_up.policy.update"),
+            )
+            .await?;
+        step_up
+            .set_mode(
+                &mut edit,
+                &human,
+                bilibi_step_up::POLICY_UPDATE,
+                Some(bilibi_step_up::Mode::EveryTime),
+            )
+            .await?;
+        let saving = plans.commit(&mut db, &scope, &authority, &protected);
+        tokio::pin!(saving);
+        let waiting_for_policy = async {
+            loop {
+                let blocked: bool = edit
+                    .sql()
+                    .query_one(
+                        "SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))",
+                        &[&waiting_pid],
+                    )
+                    .await?
+                    .get(0);
+                if blocked {
+                    return Ok::<(), Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            _ = &mut saving => return Err("policy write checked 2FA before the concurrent edit committed".into()),
+            blocked = tokio::time::timeout(Duration::from_secs(5), waiting_for_policy) => blocked??,
+        }
+        edit.commit().await?;
+        check(
+            "policy write waits for the concurrent edit and requires 2FA",
+            matches!(
+                saving.await,
+                Err(bilibi_agent_api::Error::Backend(Error::StepUpRequired {
+                    operation: bilibi_step_up::POLICY_UPDATE,
+                    ..
+                }))
+            ),
+        )?;
+    }
+    let mode: String = db.get().await?.query_one(
+        "SELECT payload->>'mode' FROM base_audit_actions WHERE tenant_id=$1 AND actor_id=$2 AND event='step_up.refused' AND payload->>'operation'=$3 ORDER BY id DESC LIMIT 1",
+        &[&human.tenant(), &human.user(), &bilibi_step_up::POLICY_UPDATE],
+    ).await?.get(0);
     check(
-        "2FA policy refuses a write without the required factor",
-        matches!(
-            plans.commit(&mut db, &scope, &authority, &protected).await,
-            Err(bilibi_agent_api::Error::Backend(
-                Error::StepUpRequired { .. }
-            ))
-        ),
+        "2FA refusal uses the newly committed policy",
+        mode == "every_time",
     )?;
     let protected_role = [PlannedOperation {
         key: ROLE.into(),
