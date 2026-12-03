@@ -114,13 +114,6 @@ impl Ownership {
             "to transfer installation ownership.".into()
         };
         step.code = render(&ProofInput::new("ownership-proof", "proof", methods))?;
-        step.secondary_actions = render(&Button {
-            id: "ownership-proof-cancel",
-            button_type: "button",
-            event: "cancel_ownership_review",
-            body: Html::text("Cancel"),
-            ..Default::default()
-        })?;
         step.actions = render(&Button {
             id: "ownership-proof-submit",
             button_type: "submit",
@@ -337,10 +330,6 @@ impl LiveState<Scope, Error> for Ownership {
                         self.query.clear();
                     }
                     "change_ownership_target" => self.selected = None,
-                    "cancel_ownership_review" => {
-                        self.pending = None;
-                        self.proof_error = None;
-                    }
                     "request_offer_ownership" => {
                         let target = self.selected.as_ref().cloned().ok_or(Error::Invalid)?;
                         self.pending = Some(Pending::Offer(target.0, target.1));
