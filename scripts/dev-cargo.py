@@ -290,8 +290,11 @@ def seed(target, layer, marker):
             missing = []
             for fingerprint, artifacts in units.items():
                 unit = [*(Path(artifact) for artifact in artifacts), Path(fingerprint)]
-                if all(not os.path.lexists(target / path) and not (target / path.parent).is_symlink()
-                       for path in unit):
+                if any((target / path.parent).is_symlink() for path in unit):
+                    continue
+                # A unit is never mixed: it is kept whole, or replaced whole from the layer.
+                present = [os.path.lexists(target / path) for path in unit]
+                if not all(present):
                     missing.append(unit)
             if missing:
                 with tempfile.TemporaryDirectory(prefix=".bilibi-seed-", dir=target.parent) as work:
@@ -301,6 +304,10 @@ def seed(target, layer, marker):
                         for path in unit:
                             destination = target / path
                             destination.parent.mkdir(parents=True, exist_ok=True)
+                            if destination.is_symlink() or destination.is_file():
+                                destination.unlink()
+                            elif destination.is_dir():
+                                shutil.rmtree(destination)
                             (stage / path).rename(destination)
                 os.utime(layer, follow_symlinks=False)
             marker.touch()
