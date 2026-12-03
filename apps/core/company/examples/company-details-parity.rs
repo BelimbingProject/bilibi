@@ -408,6 +408,169 @@ async fn main() -> Result<(), Error> {
         (&browser_history, &ai_history),
     );
 
+    println!("== shared activity rules");
+    let token = &manager_login.token;
+    let browser_version = version(&client, tenant, browser_id).await?;
+    send(
+        db,
+        &mut page,
+        &manager,
+        token,
+        json!({"type":"add_activity","value":"  Sales  ","version":browser_version.to_string()}),
+    )
+    .await?;
+    agent_update(
+        db,
+        &plans,
+        &agent,
+        &agent_scope,
+        agent_id,
+        version(&client, tenant, agent_id).await?,
+        "business_activities",
+        json!(["  Sales ", "Sales", " "]),
+    )
+    .await?;
+    let stored = |id: i64| {
+        let client = &client;
+        async move {
+            Ok::<Option<Value>, Error>(
+                client
+                    .query_one(
+                        "SELECT scope_activities FROM companies WHERE tenant_id=$1 AND id=$2",
+                        &[&tenant, &id],
+                    )
+                    .await?
+                    .get(0),
+            )
+        }
+    };
+    let (browser_stored, ai_stored) = (stored(browser_id).await?, stored(agent_id).await?);
+    checks.check(
+        "browser and AI store the same trimmed, deduplicated activities",
+        browser_stored == Some(json!(["Sales"])) && browser_stored == ai_stored,
+        (&browser_stored, &ai_stored),
+    );
+    let browser_history = history(&client, tenant, browser_id).await?;
+    let ai_history = history(&client, tenant, agent_id).await?;
+    checks.check(
+        "browser and AI retain the same history for normalised activities",
+        browser_history == ai_history && browser_history.len() == 5,
+        (&browser_history, &ai_history),
+    );
+
+    let before = version(&client, tenant, browser_id).await?;
+    for event in [
+        json!({"type":"save_structured_field","id":browser_id.to_string(),"field":"metadata","value":"{not json","version":before.to_string()}),
+        json!({"type":"save_legal_entity_type","id":browser_id.to_string(),"value":"abc","version":before.to_string()}),
+        json!({"type":"save_structured_field","id":browser_id.to_string(),"field":"metadata","value":"{}","version":"abc"}),
+        json!({"type":"add_activity","value":"Retail","version":"abc"}),
+        json!({"type":"add_activity","value":"   ","version":before.to_string()}),
+    ] {
+        let outcome = send(db, &mut page, &manager, token, event.clone()).await;
+        checks.check(
+            "page shows a field error for malformed input and saves nothing",
+            outcome.is_ok() && version(&client, tenant, browser_id).await? == before,
+            (&event, outcome.is_ok()),
+        );
+    }
+
+    let both = [PlannedOperation {
+        key: UPDATE.into(),
+        input: json!({
+            "company_id": agent_id,
+            "version": version(&client, tenant, agent_id).await?,
+            "fields": {"business_activities":["A"],"scope_activities":{"k":1}},
+        }),
+    }];
+    let both_preview = plans.preview(db, &agent, &both).await?;
+    checks.check(
+        "AI refuses business and scope activities in one patch",
+        both_preview["valid"] == false,
+        both_preview,
+    );
+
+    send(
+        db,
+        &mut page,
+        &manager,
+        token,
+        json!({"type":"request_remove_activity","index":"0"}),
+    )
+    .await?;
+    send(
+        db,
+        &mut page,
+        &manager,
+        token,
+        json!({"type":"remove_activity"}),
+    )
+    .await?;
+    agent_update(
+        db,
+        &plans,
+        &agent,
+        &agent_scope,
+        agent_id,
+        version(&client, tenant, agent_id).await?,
+        "business_activities",
+        Value::Null,
+    )
+    .await?;
+    send(
+        db,
+        &mut page,
+        &manager,
+        token,
+        json!({"type":"save_structured_field","id":browser_id.to_string(),"field":"scope_activities","value":"{\"k\":1}","version":version(&client, tenant, browser_id).await?.to_string()}),
+    )
+    .await?;
+    agent_update(
+        db,
+        &plans,
+        &agent,
+        &agent_scope,
+        agent_id,
+        version(&client, tenant, agent_id).await?,
+        "scope_activities",
+        json!({"k":1}),
+    )
+    .await?;
+    let replace = [PlannedOperation {
+        key: UPDATE.into(),
+        input: json!({
+            "company_id": agent_id,
+            "version": version(&client, tenant, agent_id).await?,
+            "fields": {"business_activities":["A"]},
+        }),
+    }];
+    let replace_preview = plans.preview(db, &agent, &replace).await?;
+    checks.check(
+        "AI refuses to replace structured scope data with activities",
+        replace_preview["valid"] == false,
+        replace_preview,
+    );
+    let browser_version = version(&client, tenant, browser_id).await?;
+    let refused = send(
+        db,
+        &mut page,
+        &manager,
+        token,
+        json!({"type":"add_activity","value":"A","version":browser_version.to_string()}),
+    )
+    .await;
+    checks.check(
+        "page refuses to replace structured scope data with activities",
+        refused.is_err() && version(&client, tenant, browser_id).await? == browser_version,
+        refused.is_err(),
+    );
+    let browser_history = history(&client, tenant, browser_id).await?;
+    let ai_history = history(&client, tenant, agent_id).await?;
+    checks.check(
+        "browser and AI retain the same history after the refusals",
+        browser_history == ai_history && browser_history.len() == 7,
+        (&browser_history, &ai_history),
+    );
+
     if checks.0 > 0 {
         return Err(format!("{} checks failed", checks.0).into());
     }

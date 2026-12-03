@@ -663,7 +663,8 @@ impl WriteHandler for Update {
                 )
                 .await?
                 .ok_or(bilibi_database::Error::NotFound)?;
-            let detail_changes = details.iter().map(|(field, to)| {
+            let mut detail_changes = Vec::new();
+            for (field, to) in &details {
                 let from = match field.as_str() {
                     "legal_entity_type_id" => json!(held_details.get::<_, Option<i64>>(0)),
                     "metadata" => held_details
@@ -677,8 +678,12 @@ impl WriteHandler for Update {
                         .unwrap_or(Value::Null),
                     _ => Value::Null,
                 };
-                json!({"field":field,"from":from,"to":to})
-            });
+                if field == "business_activities" {
+                    crate::page_data::activities_replaceable(&from)
+                        .map_err(|error| invalid(vec![error]))?;
+                }
+                detail_changes.push(json!({"field":field,"from":from,"to":to}));
+            }
             // The plan service gives preview a read adapter backed by its own
             // transaction. Keep contributor reads on that connection rather
             // than checking out another pool connection while holding it.
@@ -1174,6 +1179,12 @@ fn take_facts(
 fn take_details(
     fields: &mut crate::CompanyFieldValues,
 ) -> bilibi_agent_api::Result<Vec<(String, Value)>> {
+    if fields.contains_key("business_activities") && fields.contains_key("scope_activities") {
+        return Err(invalid(vec![FieldError::new(
+            "business_activities",
+            "cannot be combined with scope_activities in one patch",
+        )]));
+    }
     crate::page_data::DETAIL_FIELDS
         .into_iter()
         .filter_map(|field| fields.remove(field).map(|value| (field, value)))

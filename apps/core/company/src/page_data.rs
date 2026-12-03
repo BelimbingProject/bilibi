@@ -62,24 +62,26 @@ pub(crate) fn detail_value(
         "business_activities" => "business_activities",
         _ => "fields",
     };
+    let mut value = value.clone();
     let valid = match field {
         "legal_entity_type_id" => value.is_null() || value.as_i64().is_some_and(|id| id > 0),
         "metadata" => value.is_null() || value.is_object(),
         "scope_activities" => value.is_null() || value.is_object(),
-        "business_activities" => {
-            value.is_null()
-                || value.as_array().is_some_and(|activities| {
-                    activities.iter().all(|activity| {
-                        activity.as_str().is_some_and(|activity| {
-                            !activity.trim().is_empty() && activity.chars().count() <= 255
-                        })
-                    })
-                })
-        }
+        "business_activities" => match activity_names(&value) {
+            Some(names) => {
+                value = if names.is_empty() {
+                    Value::Null
+                } else {
+                    json!(names)
+                };
+                true
+            }
+            None => value.is_null(),
+        },
         _ => false,
     };
     if valid {
-        Ok(value.clone())
+        Ok(value)
     } else {
         Err(crate::FieldError::new(
             field_key,
@@ -96,6 +98,33 @@ pub(crate) fn detail_value(
     }
 }
 
+fn activity_names(value: &Value) -> Option<Vec<String>> {
+    let mut kept: Vec<String> = Vec::new();
+    for activity in value.as_array()? {
+        let name = activity.as_str()?.trim();
+        if name.chars().count() > 255 {
+            return None;
+        }
+        if !name.is_empty() && !kept.iter().any(|kept| kept == name) {
+            kept.push(name.to_owned());
+        }
+    }
+    Some(kept)
+}
+
+/// The page's activity list is an array; business activities never replace
+/// structured data held in the same column.
+pub(crate) fn activities_replaceable(stored: &Value) -> std::result::Result<(), crate::FieldError> {
+    if stored.is_null() || stored.is_array() {
+        Ok(())
+    } else {
+        Err(crate::FieldError::new(
+            "business_activities",
+            "cannot replace structured scope_activities; clear it first",
+        ))
+    }
+}
+
 /// The owner mutation for the Company's structured and reference details.
 pub(crate) async fn save_detail_in(
     tx: &mut bilibi_database::MutationTransaction<'_>,
@@ -107,7 +136,8 @@ pub(crate) async fn save_detail_in(
 ) -> std::result::Result<i64, crate::WriteError> {
     let value =
         detail_value(field, &value).map_err(|error| crate::WriteError::Invalid(vec![error]))?;
-    let field = if field == "business_activities" {
+    let activities = field == "business_activities";
+    let field = if activities {
         "scope_activities"
     } else {
         field
@@ -146,6 +176,9 @@ pub(crate) async fn save_detail_in(
         "scope_activities" => row.get::<_, Option<Value>>(3).unwrap_or(Value::Null),
         _ => return Err(Error::Invalid.into()),
     };
+    if activities {
+        activities_replaceable(&old).map_err(|error| crate::WriteError::Invalid(vec![error]))?;
+    }
     let tenant = scope.tenant();
     let field = field.to_owned();
     tx.mutate(move |sql| {

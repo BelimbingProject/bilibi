@@ -306,6 +306,7 @@ pub fn validate(entries: &[Entry]) -> bilibi_module_registry::Result<()> {
             "website",
             "revenue",
             "scope_activities",
+            "business_activities",
             "metadata",
             "version",
             // Live-page transport and form control keys.

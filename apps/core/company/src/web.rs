@@ -1425,14 +1425,24 @@ impl CompanyPage {
                     }
                     field
                 };
-                let value = if get("value").trim().is_empty() {
-                    Value::Null
+                let raw = get("value");
+                let value = if raw.trim().is_empty() {
+                    Some(Value::Null)
                 } else if field == "legal_entity_type_id" {
-                    Value::from(get("value").parse::<i64>().map_err(|_| Error::Invalid)?)
+                    raw.parse::<i64>().ok().map(Value::from)
                 } else {
-                    serde_json::from_str(get("value")).map_err(|_| Error::Invalid)?
+                    serde_json::from_str(raw).ok()
                 };
-                let version = get("version").parse::<i64>().map_err(|_| Error::Invalid)?;
+                let (Some(value), Ok(version)) = (value, get("version").parse::<i64>()) else {
+                    self.statuses.put(
+                        field,
+                        CommitStatus::Error(
+                            "The value was not saved. Check its format, length and references."
+                                .into(),
+                        ),
+                    );
+                    return Ok(None);
+                };
                 let event = get("type").to_owned();
                 let result = self
                     .contracts
@@ -1502,14 +1512,24 @@ impl CompanyPage {
                 } else {
                     let expected = if get("type") == "add_activity" {
                         let activity = get("value").trim();
-                        if activity.is_empty() || activity.chars().count() > 255 {
-                            return Err(Error::Invalid);
-                        }
+                        let (true, Ok(expected)) = (
+                            !activity.is_empty() && activity.chars().count() <= 255,
+                            get("version").parse::<i64>(),
+                        ) else {
+                            self.statuses.put(
+                                "scope_activities",
+                                CommitStatus::Error(
+                                    "The activity was not saved. Check its length and version."
+                                        .into(),
+                                ),
+                            );
+                            return Ok(None);
+                        };
                         let activity = Value::String(activity.into());
                         if !activities.contains(&activity) {
                             activities.push(activity);
                         }
-                        get("version").parse().map_err(|_| Error::Invalid)?
+                        expected
                     } else {
                         let (activity, version) =
                             self.pending_activity.take().ok_or(Error::Invalid)?;
