@@ -43,6 +43,9 @@ impl WriteHandler for Retain {
     fn audit_as_operation(&self) -> bool {
         true
     }
+    fn requires_single_owner_plan(&self) -> bool {
+        true
+    }
     fn owner(&self) -> &'static str {
         MODULE
     }
@@ -100,6 +103,9 @@ impl WriteHandler for Verify {
         false
     }
     fn audit_as_operation(&self) -> bool {
+        true
+    }
+    fn requires_single_owner_plan(&self) -> bool {
         true
     }
     fn owner(&self) -> &'static str {

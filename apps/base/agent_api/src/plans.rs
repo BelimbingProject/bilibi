@@ -308,6 +308,41 @@ impl Plans {
             requests_per_minute,
         })
     }
+    pub(crate) fn check_operation_mix(&self, operations: &[PlannedOperation]) -> Result<()> {
+        if let Some(restricted) = operations.iter().find(|op| {
+            self.registry.operations.get(op.key.as_str()).is_some_and(|registered| {
+                matches!(registered.definition.handler, Handler::SafeWrite(owner) if owner.requires_homogeneous_plan())
+            })
+        }) {
+            if operations.iter().any(|op| op.key != restricted.key) {
+                return Err(crate::invalid(
+                    "operations",
+                    format!("Submit {} and other operations in separate plans.", restricted.key),
+                ));
+            }
+        }
+        if let Some((restricted, owner)) = operations.iter().find_map(|op| {
+            let registered = self.registry.operations.get(op.key.as_str())?;
+            match registered.definition.handler {
+                Handler::SafeWrite(handler) if handler.requires_single_owner_plan() => {
+                    Some((op, handler.owner()))
+                }
+                _ => None,
+            }
+        }) {
+            if operations.iter().any(|op| {
+                !self.registry.operations.get(op.key.as_str()).is_some_and(|registered| {
+                    matches!(registered.definition.handler, Handler::SafeWrite(handler) if handler.owner() == owner)
+                })
+            }) {
+                return Err(crate::invalid(
+                    "operations",
+                    format!("Submit {} in a separate plan from other modules' writes.", restricted.key),
+                ));
+            }
+        }
+        Ok(())
+    }
     pub(crate) async fn shape(
         &self,
         tx: &Transaction<'_>,
@@ -337,18 +372,7 @@ impl Plans {
                 vec!["Change AI permissions or switch tenant or company in a separate plan.".into()],
             )])));
         }
-        if let Some(restricted) = operations.iter().find(|op| {
-            self.registry.operations.get(op.key.as_str()).is_some_and(|registered| {
-                matches!(registered.definition.handler, Handler::SafeWrite(owner) if owner.requires_homogeneous_plan())
-            })
-        }) {
-            if operations.iter().any(|op| op.key != restricted.key) {
-                return Err(crate::invalid(
-                    "operations",
-                    format!("Submit {} and other operations in separate plans.", restricted.key),
-                ));
-            }
-        }
+        self.check_operation_mix(operations)?;
         let encoded = canonical(
             &serde_json::to_value(operations).map_err(|_| bilibi_database::Error::Invalid)?,
         )

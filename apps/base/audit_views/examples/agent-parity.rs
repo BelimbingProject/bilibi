@@ -1,8 +1,5 @@
 //! Audit page and reviewed-write parity on a disposable migrated database.
-use bilibi_agent_api::{
-    page::{Call, PageContracts},
-    plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
-};
+use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_authz::grants::{Direct, Grants};
 use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
 use bilibi_database::Error;
@@ -43,30 +40,6 @@ fn check(label: &str, condition: bool) -> Outcome {
     } else {
         Err(label.to_owned().into())
     }
-}
-async fn page(
-    contracts: &PageContracts,
-    db: &mut bilibi_database::Db,
-    scope: &Scope,
-    token: &str,
-    service: &'static str,
-    event: &'static str,
-    key: &'static str,
-    input: Value,
-) -> Outcome<Value> {
-    Ok(contracts
-        .submit(
-            db,
-            &Call {
-                scope,
-                credential: token,
-                service,
-                event,
-                contract: key,
-            },
-            input,
-        )
-        .await?)
 }
 async fn reviewed(
     plans: &Plans,
@@ -157,9 +130,6 @@ async fn main() -> Outcome {
         claims,
     };
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
-    let contracts = app
-        .services
-        .get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
     const RETAIN: &str = "base.audit_views.action.retention";
     const VERIFY: &str = "base.audit_views.integrity.verify";
     let ids: Vec<i64> = db.get().await?.query("SELECT id FROM base_audit_actions WHERE tenant_id=$1 AND NOT is_retained ORDER BY id DESC LIMIT 2", &[&admin.tenant()]).await?.iter().map(|row| row.get(0)).collect();
@@ -187,6 +157,14 @@ async fn main() -> Outcome {
             scope: &admin,
             credential: &login.token,
             input: LiveInput::Refresh,
+        })
+        .await?;
+    actions
+        .update(LiveRequest {
+            db: &mut db,
+            scope: &admin,
+            credential: &login.token,
+            input: LiveInput::Params(&[("result".into(), "retained".into())].into()),
         })
         .await?;
     let click = json!({"type":"toggle_retain","id":ids[0].to_string(),"retained":"true"});
@@ -279,74 +257,54 @@ async fn main() -> Outcome {
         )
         .await?;
     const REMOVE_PARTITION: &str = "base.audit_views.partition.remove";
-    let boundary = app
-        .services
-        .get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
-    let settings = app
-        .services
-        .get::<bilibi_settings::Settings>("base/settings.store")?;
-    let month = "2019-01-01";
-    {
-        let mut client = bilibi_walkthrough_fixture::checking().await?;
-        client
-            .execute(
-                "SELECT base_audit_create_partition('actions',$1::text::date)",
-                &[&month],
-            )
-            .await?;
-        let mut tx = boundary
-            .begin(
-                &mut client,
-                admin.mutation_context("walkthrough.partition.settings"),
-            )
-            .await?;
-        settings
-            .put(
-                &mut tx,
-                &admin,
-                bilibi_settings::Target::Global,
-                bilibi_audit_views::RETENTION_DAYS,
-                json!(30),
-            )
-            .await?;
-        tx.commit().await?;
-    }
-    let mixed = [
-        PlannedOperation {
-            key: RETAIN.into(),
-            input: json!({"id":ids[1],"retained":false}),
-        },
-        PlannedOperation {
-            key: REMOVE_PARTITION.into(),
-            input: json!({"ledger":"actions","month":month,"reason":"Expired evidence month"}),
-        },
-    ];
-    check(
-        "mixed Audit plan is valid",
-        plans.preview(&mut db, &authority, &mixed).await?["valid"] == true,
-    )?;
-    plans.commit(&mut db, &agent, &authority, &mixed).await?;
-    let grouped_events: Vec<String> = db
-        .get()
-        .await?
-        .query(
-            "SELECT event FROM base_audit_actions WHERE tenant_id=$1 AND event=ANY($2) ORDER BY id",
-            &[&admin.tenant(), &&[RETAIN, REMOVE_PARTITION][..]],
-        )
-        .await?
-        .iter()
-        .map(|row| row.get(0))
-        .collect();
-    db.release();
-    check(
-        "the stale retain click adds no history and both mixed writes keep their event",
-        grouped_events == [RETAIN, RETAIN, RETAIN, REMOVE_PARTITION],
-    )?;
-
+    let partition = PlannedOperation {
+        key: REMOVE_PARTITION.into(),
+        input: json!({"ledger":"actions","month":"2019-01-01","reason":"Expired evidence month"}),
+    };
+    let other_owner = PlannedOperation {
+        key: "core.company.relationship_role.create".into(),
+        input: json!({"code":"audit_walkthrough","name":"Agent","inverse_name":"Principal"}),
+    };
     let denied_verify = [PlannedOperation {
         key: VERIFY.into(),
         input: json!({}),
     }];
+    for (restricted, other) in [
+        (&partition, &denied[0]),
+        (&partition, &denied_verify[0]),
+        (&partition, &other_owner),
+        (&denied[0], &other_owner),
+        (&denied_verify[0], &other_owner),
+    ] {
+        for operations in [
+            [restricted.clone(), other.clone()],
+            [other.clone(), restricted.clone()],
+        ] {
+            for result in [
+                plans.preview(&mut db, &authority, &operations).await,
+                plans.commit(&mut db, &agent, &authority, &operations).await,
+            ] {
+                check(
+                    &format!(
+                        "{} and {} require separate plans",
+                        restricted.key, other.key
+                    ),
+                    matches!(result, Err(bilibi_agent_api::Error::InvalidInput(fields))
+                    if fields.get("operations").is_some_and(|messages| messages.iter().any(
+                        |message| message.contains(&restricted.key) && message.contains("separate plan")
+                    ))),
+                )?;
+            }
+        }
+    }
+    check(
+        "standalone partition removal requires a company desk",
+        matches!(
+            plans.preview(&mut db, &authority, &[partition]).await,
+            Err(bilibi_agent_api::Error::Backend(Error::Forbidden))
+        ),
+    )?;
+
     check(
         "verification is valid before permission is revoked",
         plans.preview(&mut db, &authority, &denied_verify).await?["valid"] == true,
@@ -387,20 +345,38 @@ async fn main() -> Outcome {
     grants
         .set_direct(&mut db, &admin, admin.user(), "admin.audit.log.list", None)
         .await?;
-    let first = page(
-        &contracts,
-        &mut db,
-        &admin,
-        &login.token,
-        "base/audit_views.integrity",
-        "verify",
-        VERIFY,
-        json!({}),
-    )
-    .await?;
-    let first_id = first["result"]["id"]
-        .as_i64()
-        .ok_or("missing verification id")?;
+    let pages = app
+        .services
+        .get::<PageService<Scope, Error>>("base/audit_views.integrity")?;
+    let mut integrity = pages
+        .0
+        .mount(PageRequest {
+            db: &mut db,
+            operation: "integrity",
+            scope: Some(&admin),
+            path: &Default::default(),
+            query: &Default::default(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("missing Audit integrity page")?;
+    integrity
+        .update(LiveRequest {
+            db: &mut db,
+            scope: &admin,
+            credential: &login.token,
+            input: LiveInput::Event(&json!({"type":"verify"})),
+        })
+        .await?;
+    let first = bilibi_audit::latest_verification(&**db.get().await?)
+        .await?
+        .ok_or("Verify click did not create a run")?;
+    check(
+        "Verify click starts a run for the operator",
+        first.running() && first.requested_by == admin.user(),
+    )?;
+    let first_id = first.id;
     check_verification_job(
         &mut db,
         &admin,
@@ -418,8 +394,15 @@ async fn main() -> Outcome {
         {}
     }
     db.release();
-    let second = reviewed(&plans, &mut db, &agent, &authority, VERIFY, json!({})).await?;
-    let second_id = second["results"][0]["result"]["result"]["id"]
+    let audit_plan = [denied[0].clone(), denied_verify[0].clone()];
+    check(
+        "retention and verification can be reviewed together",
+        plans.preview(&mut db, &authority, &audit_plan).await?["valid"] == true,
+    )?;
+    let second = plans
+        .commit(&mut db, &agent, &authority, &audit_plan)
+        .await?;
+    let second_id = second["results"][1]["result"]["result"]["id"]
         .as_i64()
         .filter(|id| *id != first_id)
         .ok_or("missing new verification id")?;
@@ -435,18 +418,20 @@ async fn main() -> Outcome {
         "page and reviewed verification each record a start",
         count == 2,
     )?;
-    let events: i64 = db
+    let events: Vec<String> = db
         .get()
         .await?
-        .query_one(
-            "SELECT count(*) FROM base_audit_actions WHERE tenant_id=$1 AND event=$2",
-            &[&admin.tenant(), &VERIFY],
+        .query(
+            "SELECT event FROM base_audit_actions WHERE tenant_id=$1 AND event=ANY($2) ORDER BY id",
+            &[&admin.tenant(), &&[RETAIN, VERIFY][..]],
         )
         .await?
-        .get(0);
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
     check(
-        "page and reviewed verification record the same action",
-        events == 2,
+        "the page and the combined Audit plan record each operation's event",
+        events == [RETAIN, RETAIN, VERIFY, RETAIN, VERIFY],
     )?;
     println!("Audit parity walkthrough complete.");
     Ok(())

@@ -770,6 +770,7 @@ pub(crate) async fn open(
         }
     }
     if linked {
+        plans.check_operation_mix(&operations)?;
         preflight_links(registry, &operations)?;
     }
     let methods: Vec<_> = session.step_up.enrolled_methods(session.scope).await?

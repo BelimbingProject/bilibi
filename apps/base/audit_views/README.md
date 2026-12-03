@@ -151,8 +151,8 @@ Actions, Data Mutations and record history show "Client identity" separately fro
 | Result | Per ledger: rows checked and tenant chains, or the break with its tenant, link and row. Recorded as `audit.chain.verified` |
 | Stopped | A verification with no progress for 30 minutes shows as stopped once a new one is started |
 
-The page and AI Connect use these same operations. `examples/agent-parity.rs` checks their results, history and permission refusals on a disposable database.
+The page and AI Connect use these same operations. You can review retention changes and a verification together in AI Connect. Submit writes from other modules separately. `examples/agent-parity.rs` checks results, history and permission refusals on a disposable database.
 
 ## Partition removal
 
-Platform operators with `admin.audit.partition.delete` set `audit.partition_retention_days` in System Settings, list months through `base.audit_views.partitions`, then review and commit `base.audit_views.partition.remove` with the ledger, month and a reason. The preview shows how many rows will go and how many retained rows will stay. The operation rechecks the capability and the configured period in its audited transaction; a running verification blocks removal. Storage, checkpoints and the exemption are defined in [Audit](../audit/README.md#partition-retention).
+Platform operators with `admin.audit.partition.delete` set `audit.partition_retention_days` in System Settings, list months through `base.audit_views.partitions`, then review and commit `base.audit_views.partition.remove` with the ledger, month and a reason. Select a company desk in AI Connect and submit partition removals separately from other writes. The preview shows how many rows will go and how many retained rows will stay. The operation rechecks the capability and the configured period in its audited transaction. A running verification blocks removal. Storage, checkpoints and the retention exemption are defined in [Audit](../audit/README.md#partition-retention).

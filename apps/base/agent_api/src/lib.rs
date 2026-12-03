@@ -588,6 +588,9 @@ pub trait WriteHandler: Send + Sync {
     fn requires_homogeneous_plan(&self) -> bool {
         false
     }
+    fn requires_single_owner_plan(&self) -> bool {
+        false
+    }
     fn audit_as_operation(&self) -> bool {
         false
     }

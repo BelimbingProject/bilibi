@@ -233,20 +233,13 @@ impl Actions {
         id: Option<&str>,
         retained: Option<&str>,
     ) -> Result<()> {
-        let action = id.and_then(|id| id.parse::<i64>().ok()).and_then(|id| {
-            self.shown
-                .as_ref()?
-                .page
-                .entries
-                .iter()
-                .find(|action| action.id == id)
-        });
+        let id = id.and_then(|id| id.parse::<i64>().ok());
         let retained = retained.and_then(|value| value.parse::<bool>().ok());
-        let (Some(action), Some(retained)) = (action, retained) else {
+        let (Some(id), Some(retained)) = (id, retained) else {
             self.flash = Some(NOT_UPDATED.into());
             return Ok(());
         };
-        let input = json!({"id":action.id,"retained":retained});
+        let input = json!({"id":id,"retained":retained});
         let call = Call {
             scope,
             credential,
@@ -257,7 +250,7 @@ impl Actions {
         match self.pages.contracts.submit(db, &call, input).await {
             Ok(_) => {}
             Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => {
-                return Err(Error::Unauthorized)
+                return Err(Error::Unauthorized);
             }
             Err(
                 bilibi_agent_api::Error::Forbidden
