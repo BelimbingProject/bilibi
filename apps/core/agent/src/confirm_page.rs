@@ -101,6 +101,13 @@ impl ConfirmPage {
             .operation_label(&conf.operation)
             .unwrap_or(&conf.operation)
             .to_owned();
+        let operation_label = match (
+            self.pages.step_up.confirmation_target(&conf.operation),
+            conf.target_id,
+        ) {
+            (Some((_, label)), Some(id)) => format!("{operation_label}. {label} {id}"),
+            _ => operation_label,
+        };
         let connections = Html::render(&Button {
             id: "ai-confirm-connections",
             href: "/settings/ai-connections",

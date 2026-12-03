@@ -8,11 +8,11 @@ use super::*;
 use crate::account_agent::{LINK_SELF, UNLINK_SELF, UPDATE_ACCOUNT};
 use crate::{
     contributions::{DELETE, UPDATE},
-    Account, AccountError,
+    Account,
 };
 use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_authz::{
-    grants::{Assignment, Direct},
+    grants::Assignment,
     roles::{RoleSummary, UPDATE as UPDATE_ROLE},
     Effective, Reach,
 };
@@ -1237,6 +1237,47 @@ impl Detail {
         }
     }
 
+    async fn set_direct(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        event: &str,
+        key: &str,
+        rule: &str,
+    ) -> Result<()> {
+        let call = Call {
+            scope,
+            credential,
+            service: "core/user.pages",
+            event,
+            contract: bilibi_authz_agent::PRINCIPAL_CAPABILITY_SET,
+        };
+        match self
+            .pages
+            .contracts
+            .submit(
+                db,
+                &call,
+                json!({"user_id":self.id,"capability":key,"rule":rule}),
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(ContractError::Backend(error)) => Err(error),
+            Err(ContractError::Forbidden) => Err(Error::Forbidden),
+            Err(ContractError::InvalidInput(fields)) => Err(Error::Refused(
+                fields
+                    .values()
+                    .flatten()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )),
+            Err(_) => Err(Error::Invalid),
+        }
+    }
+
     async fn authz(
         &mut self,
         db: &mut Db,
@@ -1245,7 +1286,6 @@ impl Detail {
         event: &str,
         rule: AuthzRule,
     ) -> Result<()> {
-        let grants = self.pages.grants.clone();
         let forbidden = |rule: &AuthzRule| match rule {
             AuthzRule::RemoveRole { .. } | AuthzRule::SetRoles { .. } => MANAGE_ROLES_FORBIDDEN,
             _ => MANAGE_CAPS_FORBIDDEN,
@@ -1277,12 +1317,12 @@ impl Detail {
                 .await
             }
             AuthzRule::Deny(key) => {
-                grants
-                    .set_direct(db, scope, self.id, key, Some(Direct::Deny))
+                self.set_direct(db, scope, credential, event, key, "deny")
                     .await
             }
             AuthzRule::RemoveGrant(key) | AuthzRule::RemoveDenial(key) => {
-                grants.set_direct(db, scope, self.id, key, None).await
+                self.set_direct(db, scope, credential, event, key, "clear")
+                    .await
             }
         };
         match outcome {
@@ -1350,14 +1390,21 @@ impl Detail {
             "save_field" | LINK_SELF => self.save_field(db, scope, credential, value).await?,
             "clear-flash" => self.flash.dismiss(value.get("key").and_then(Value::as_str)),
             "send_recovery" => {
+                let call = Call {
+                    scope,
+                    credential,
+                    service: "core/user.pages",
+                    event: "send_recovery",
+                    contract: crate::recovery_agent::SEND,
+                };
                 match self
                     .pages
-                    .users
-                    .send_password_recovery(db, scope, self.id)
+                    .contracts
+                    .submit(db, &call, json!({"user_id":self.id}))
                     .await
                 {
-                    Ok(()) => self.flash.success("Recovery email requested."),
-                    Err(AccountError::Access(Error::Unauthorized)) => {
+                    Ok(_) => self.flash.success("Recovery email requested."),
+                    Err(ContractError::Backend(Error::Unauthorized)) => {
                         return Err(Error::Unauthorized);
                     }
                     Err(_) => self.flash.error("Recovery email could not be requested."),
@@ -1662,14 +1709,13 @@ impl Detail {
                             let mut granted = 0;
                             for key in &chosen {
                                 match self
-                                    .pages
-                                    .grants
                                     .set_direct(
                                         db,
                                         scope,
-                                        self.id,
+                                        credential,
+                                        "add_selected_capabilities",
                                         key,
-                                        Some(Direct::Allow(Reach::All)),
+                                        "allow",
                                     )
                                     .await
                                 {

@@ -1,6 +1,7 @@
 //! `/settings/ownership`: the two-person installation ownership review.
 use super::*;
 use crate::{OwnershipError, OwnershipState, OFFER_MINUTES};
+use bilibi_agent_api::page::Call;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     Alert, Button, ButtonVariant, Card, Form, Header, ProofInput, ProofMethod, RecordPicker,
@@ -27,7 +28,7 @@ struct View {
 
 enum Pending {
     Offer(i64, String),
-    Accept(crate::OwnershipOffer),
+    Accept(i64, String),
 }
 
 pub(crate) struct Ownership {
@@ -347,10 +348,17 @@ impl LiveState<Scope, Error> for Ownership {
                             .and_then(Value::as_str)
                             .unwrap_or_default();
                         let scope = request.scope.clone().presenting_step_up(proof);
+                        let call = Call {
+                            scope: &scope,
+                            credential: request.credential,
+                            service: "core/user.pages",
+                            event: "confirm_offer_ownership",
+                            contract: crate::ownership::START,
+                        };
                         match self
                             .pages
-                            .users
-                            .offer_ownership(request.db, &scope, *target)
+                            .contracts
+                            .submit(request.db, &call, serde_json::json!({"user_id":target}))
                             .await
                         {
                             Ok(_) => {
@@ -360,32 +368,31 @@ impl LiveState<Scope, Error> for Ownership {
                                     "Ownership offered. The named person has 15 minutes to accept.",
                                 );
                             }
-                            Err(error) => self.failure(error)?,
+                            Err(error) => {
+                                self.failure(crate::ownership_agent::page_error(error))?
+                            }
                         }
                     }
                     "request_accept_ownership" => {
                         let id = review_id(value)?;
-                        let state = self
+                        match self
                             .pages
                             .users
-                            .ownership_state(request.db, request.scope)
-                            .await?;
-                        if let Some(offer) = state
-                            .offer
-                            .filter(|offer| offer.id == id && offer.to_user == request.scope.user())
+                            .review_acceptance(request.db, request.scope, id)
+                            .await
                         {
-                            self.pending = Some(Pending::Accept(offer));
-                            self.proof_error = None;
-                        } else {
-                            self.pending = None;
-                            self.failure(OwnershipError::Unavailable)?;
+                            Ok(from) => {
+                                self.pending = Some(Pending::Accept(id, from));
+                                self.proof_error = None;
+                            }
+                            Err(error) => self.failure(error)?,
                         }
                     }
                     "confirm_accept_ownership" => {
-                        let Some(Pending::Accept(offer)) = &self.pending else {
+                        let Some(Pending::Accept(offer, _)) = &self.pending else {
                             return Err(Error::Invalid);
                         };
-                        if review_id(value)? != offer.id {
+                        if review_id(value)? != *offer {
                             return Err(Error::Invalid);
                         }
                         let proof = value
@@ -393,17 +400,26 @@ impl LiveState<Scope, Error> for Ownership {
                             .and_then(Value::as_str)
                             .unwrap_or_default();
                         let scope = request.scope.clone().presenting_step_up(proof);
+                        let call = Call {
+                            scope: &scope,
+                            credential: request.credential,
+                            service: "core/user.pages",
+                            event: "confirm_accept_ownership",
+                            contract: crate::ownership::ACCEPT,
+                        };
                         match self
                             .pages
-                            .users
-                            .accept_ownership(request.db, &scope, offer.id)
+                            .contracts
+                            .submit(request.db, &call, serde_json::json!({"offer_id":offer}))
                             .await
                         {
-                            Ok(()) => {
+                            Ok(_) => {
                                 self.pending = None;
                                 self.flash.success("You are now the installation owner.");
                             }
-                            Err(error) => self.failure(error)?,
+                            Err(error) => {
+                                self.failure(crate::ownership_agent::page_error(error))?
+                            }
                         }
                     }
                     _ => return Err(Error::Invalid),
@@ -420,16 +436,13 @@ impl LiveState<Scope, Error> for Ownership {
                     )
                     .await
                 }
-                Some(Pending::Accept(offer)) => {
+                Some(Pending::Accept(id, from)) => {
                     self.gate(
                         request.scope,
                         "confirm_accept_ownership",
                         "Accept ownership",
-                        &format!(
-                            "Accept installation ownership offer #{} from {}.",
-                            offer.id, offer.from_name
-                        ),
-                        offer.id,
+                        &format!("Accept installation ownership offer #{id} from {from}."),
+                        *id,
                     )
                     .await
                 }

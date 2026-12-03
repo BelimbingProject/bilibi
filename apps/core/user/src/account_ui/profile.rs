@@ -4,9 +4,10 @@
 //! landing choice is validated against the menu this account can open.
 use super::*;
 use crate::{
-    accounts::FieldError,
+    accounts::{profile_fields, FieldError},
     preference_operations::{LANDING_READ, LANDING_RESTORE, LANDING_SET},
-    AccountError, LandingPage,
+    profile_agent::{READ, REMOVE_IMAGE, UPDATE},
+    LandingPage,
 };
 use bilibi_agent_api::{page::Call, Error as OperationError};
 use bilibi_database::Db;
@@ -24,10 +25,10 @@ inventory::submit! { bilibi_module_registry::Contribution::new(
     bilibi_module_registry::Provenance { module: "core/user", source: file!(), line: line!() },
     &bilibi_module_registry::contributions::PageWrites {
         service: SERVICE,
-        contracts: &[("save_profile", LANDING_SET), ("save_profile", LANDING_RESTORE)],
-        pending: bilibi_module_registry::contributions::Pending::Temporary {
-            events: &["save_profile", "save_profile_image", "remove_profile_image"],
-            reason: "Name, email and picture writes use the User facade. The landing choice uses the reviewed operations in the same profile save.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
+        contracts: &[("save_profile", UPDATE), ("remove_profile_image", REMOVE_IMAGE), ("save_profile", LANDING_SET), ("save_profile", LANDING_RESTORE)],
+        pending: bilibi_module_registry::contributions::Pending::HumanOnly {
+            events: &["save_profile_image"],
+            reason: "Uploading a profile picture requires the image bytes and Media upload proof from the browser." },
     },
 ) }
 
@@ -58,6 +59,7 @@ pub(crate) struct Profile {
     pages: Pages,
     name: String,
     email: String,
+    profile_version: String,
     landing: String,
     saved_landing: String,
     landing_version: String,
@@ -72,6 +74,7 @@ impl Profile {
             pages,
             name: String::new(),
             email: String::new(),
+            profile_version: String::new(),
             landing: String::new(),
             saved_landing: String::new(),
             landing_version: String::new(),
@@ -88,28 +91,14 @@ impl Profile {
     /// Re-read from the domain, never the session seed: a save must show the
     /// values it stored.
     async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
-        let client = db.get().await?;
-        let row = client
-            .query_opt(
-                "SELECT u.name,i.email FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL",
-                &[&scope.tenant(), &scope.user()],
-            )
-            .await?
-            .ok_or(Error::Unauthorized)?;
-        self.name = row.get(0);
-        self.email = row.get(1);
-        db.release();
-        let landing = self
-            .pages
-            .contracts
-            .read(db, scope, LANDING_READ, &json!({}))
-            .await
-            .map_err(|error| match error {
-                OperationError::Backend(error) => error,
-                OperationError::Forbidden => Error::Forbidden,
-                _ => Error::Internal,
-            })?;
-        let landing = &landing["result"];
+        let profile = self.read(db, scope, READ).await?;
+        self.name = profile["name"].as_str().ok_or(Error::Internal)?.to_owned();
+        self.email = profile["email"].as_str().ok_or(Error::Internal)?.to_owned();
+        self.profile_version = profile["version"]
+            .as_str()
+            .ok_or(Error::Internal)?
+            .to_owned();
+        let landing = self.read(db, scope, LANDING_READ).await?;
         self.saved_landing = landing["menu_id"]
             .as_str()
             .ok_or(Error::Internal)?
@@ -122,6 +111,20 @@ impl Profile {
         self.loaded = true;
         Ok(())
     }
+    async fn read(&self, db: &mut Db, scope: &Scope, contract: &str) -> Result<Value> {
+        let reply = self
+            .pages
+            .contracts
+            .read(db, scope, contract, &json!({}))
+            .await
+            .map_err(|error| match error {
+                OperationError::Backend(error) => error,
+                OperationError::Forbidden => Error::Forbidden,
+                _ => Error::Internal,
+            })?;
+        Ok(reply["result"].clone())
+    }
+
     fn errors_for(&self, field: &str) -> Vec<String> {
         let label = match field {
             "name" => "Name",
@@ -239,7 +242,21 @@ impl Profile {
             body: Html::text("Save"),
             ..Button::default()
         })?;
-        let profile_body: Html = [name, email, landing].into_iter().collect();
+        let profile_version = render(
+            &Field::in_form("profile", "version")
+                .id("profile-version")
+                .kind(InputKind::Hidden)
+                .value(&self.profile_version),
+        )?;
+        let landing_version = render(
+            &Field::in_form("profile", "landing_version")
+                .id("profile-landing-version")
+                .kind(InputKind::Hidden)
+                .value(&self.landing_version),
+        )?;
+        let profile_body: Html = [name, email, landing, profile_version, landing_version]
+            .into_iter()
+            .collect();
         let profile_form = Form {
             id: "profile-form",
             event: "validate",
@@ -283,57 +300,39 @@ impl Profile {
         })
     }
     fn validate(&self) -> Vec<FieldError> {
-        let mut errors = Vec::new();
-        let name = self.name.trim();
-        if name.is_empty() {
-            errors.push(FieldError {
-                field: "name",
-                message: "can't be blank".into(),
-            });
-        } else if name.chars().count() > crate::accounts::NAME_MAX {
-            errors.push(FieldError {
-                field: "name",
-                message: "should be at most 255 character(s)".into(),
-            });
-        }
-        let email = self.email.trim();
-        if email.is_empty() {
-            errors.push(FieldError {
-                field: "email",
-                message: "can't be blank".into(),
-            });
-        } else if email.len() > 254
-            || email.chars().any(char::is_whitespace)
-            || !email
-                .split_once('@')
-                .is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty())
-        {
-            errors.push(FieldError {
-                field: "email",
-                message: "must be an email address".into(),
-            });
-        }
-        errors
+        profile_fields(&self.name, &self.email)
+            .err()
+            .unwrap_or_default()
     }
-    async fn save(&mut self, request: &mut LiveRequest<'_, Scope>) -> Result<()> {
+    async fn save(
+        &mut self,
+        request: &mut LiveRequest<'_, Scope>,
+        profile_version: &str,
+        landing_version: &str,
+    ) -> Result<()> {
         let previous = self.email.clone();
         let outcome = self
             .pages
-            .users
-            .update_profile(
+            .contracts
+            .submit(
                 request.db,
-                request.credential,
-                &request.scope.csrf,
-                &self.name,
-                &self.email,
+                &Call {
+                    scope: request.scope,
+                    credential: request.credential,
+                    service: SERVICE,
+                    event: "save_profile",
+                    contract: UPDATE,
+                },
+                json!({"version":profile_version,"name":self.name,"email":self.email}),
             )
             .await;
         match outcome {
             Ok(saved) => {
+                let email_changed = saved["result"]["email_changed"].as_bool().unwrap_or(false);
                 let landing = if self.landing == self.saved_landing {
                     Ok(())
                 } else {
-                    let mut input = json!({"version":self.landing_version});
+                    let mut input = json!({"version":landing_version});
                     let contract = if self.landing.is_empty() {
                         LANDING_RESTORE
                     } else {
@@ -360,7 +359,7 @@ impl Profile {
                 match landing {
                     Ok(()) => {
                         self.flash
-                            .success(if saved.email_changed && self.email != previous {
+                            .success(if email_changed && self.email != previous {
                                 "Profile saved. Your new email address is unverified."
                             } else {
                                 "Profile saved."
@@ -381,9 +380,23 @@ impl Profile {
                         .error("Your name and email were saved, but your page after sign-in was not. Reload and try again."),
                 }
             }
-            Err(AccountError::Validation(errors)) => self.errors = errors,
-            Err(AccountError::Access(Error::Unauthorized)) => return Err(Error::Unauthorized),
-            Err(AccountError::Access(Error::Forbidden)) => self
+            Err(OperationError::InvalidInput(fields)) => {
+                self.errors = fields
+                    .into_iter()
+                    .flat_map(|(field, messages)| {
+                        let field = match field.as_str() {
+                            "name" => "name",
+                            "email" => "email",
+                            _ => "profile",
+                        };
+                        messages
+                            .into_iter()
+                            .map(move |message| FieldError { field, message })
+                    })
+                    .collect()
+            }
+            Err(OperationError::Backend(Error::Unauthorized)) => return Err(Error::Unauthorized),
+            Err(OperationError::Forbidden | OperationError::Backend(Error::Forbidden)) => self
                 .flash
                 .error("Your profile was not saved. Check your access or try again."),
             Err(_) => {
@@ -438,13 +451,28 @@ impl Profile {
         Ok(())
     }
 
-    async fn remove_image(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
-        match self.pages.users.remove_profile_image(db, scope).await {
-            Ok(()) => {
+    async fn remove_image(&mut self, request: &mut LiveRequest<'_, Scope>) -> Result<()> {
+        match self
+            .pages
+            .contracts
+            .submit(
+                request.db,
+                &Call {
+                    scope: request.scope,
+                    credential: request.credential,
+                    service: SERVICE,
+                    event: "remove_profile_image",
+                    contract: REMOVE_IMAGE,
+                },
+                json!({}),
+            )
+            .await
+        {
+            Ok(_) => {
                 self.uploads.clear(PROFILE_IMAGE_UPLOAD);
                 self.flash.success("Profile picture removed.");
             }
-            Err(bilibi_media::Error::Database(Error::Unauthorized)) => {
+            Err(OperationError::Backend(Error::Unauthorized)) => {
                 return Err(Error::Unauthorized);
             }
             Err(_) => self
@@ -461,7 +489,7 @@ impl LiveState<Scope, Error> for Profile {
                 match event(value)? {
                     "clear-flash" => self.flash.dismiss(value.get("key").and_then(Value::as_str)),
                     "save_profile_image" => self.save_image(request.db, request.scope).await?,
-                    "remove_profile_image" => self.remove_image(request.db, request.scope).await?,
+                    "remove_profile_image" => self.remove_image(&mut request).await?,
                     action @ ("validate" | "save_profile") => {
                         if !self.loaded {
                             self.load(request.db, request.scope).await?;
@@ -472,13 +500,27 @@ impl LiveState<Scope, Error> for Profile {
                             bilibi_ui::params::FIELD_LIMIT,
                         )
                         .map_err(bilibi_database::Error::refused)?;
+                        let profile_version = fields.get("version").ok_or(Error::Invalid)?;
+                        let landing_version =
+                            fields.get("landing_version").ok_or(Error::Invalid)?;
+                        if profile_version != &self.profile_version
+                            || landing_version != &self.landing_version
+                        {
+                            self.load(request.db, request.scope).await?;
+                            self.errors.clear();
+                            self.flash.error(
+                                "Your settings changed. Review the current values and try again.",
+                            );
+                            return self.view(request.db, request.scope).await;
+                        }
                         self.name = fields.get("name").cloned().unwrap_or_default();
                         self.email = fields.get("email").cloned().unwrap_or_default();
                         self.landing = fields.get("landing_menu_id").cloned().unwrap_or_default();
                         self.errors = self.validate();
                         self.flash.clear();
                         if action == "save_profile" && self.errors.is_empty() {
-                            self.save(&mut request).await?;
+                            self.save(&mut request, profile_version, landing_version)
+                                .await?;
                         }
                     }
                     _ => return Err(Error::Invalid),

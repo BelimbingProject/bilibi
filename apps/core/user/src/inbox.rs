@@ -5,11 +5,13 @@
 //! never wakes them, and the bell's wake re-renders the bell alone, so a draft
 //! on the page underneath is never touched by a notification.
 use crate::{
+    notification_agent::{MARK_ALL_READ, MARK_READ},
     notifications::{self, Item, Status},
     web::Pages,
     UserService,
 };
 use askama::Template;
+use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Precision};
@@ -54,6 +56,14 @@ fn fragment(rendered: askama::Result<Html>) -> Result<Html> {
 /// A stored id travels as a button value; anything else is a bad intent.
 fn notification_id(value: &str) -> Result<i64> {
     params::positive_id(Some(value)).ok_or(Error::Invalid)
+}
+
+fn contract_error(error: ContractError) -> Error {
+    match error {
+        ContractError::Backend(error) => error,
+        ContractError::Forbidden => Error::Forbidden,
+        _ => Error::Invalid,
+    }
 }
 
 // ---- Bell -------------------------------------------------------------------
@@ -153,12 +163,14 @@ pub(crate) async fn render_bell(db: &mut Db, pages: &Pages, scope: &Scope) -> Re
 pub(crate) fn mount_bell(pages: &Pages) -> Box<dyn LiveState<Scope, Error>> {
     Box::new(Bell {
         users: pages.users.clone(),
+        contracts: pages.contracts.clone(),
         todo_tab: true,
     })
 }
 
 struct Bell {
     users: Arc<UserService>,
+    contracts: Arc<bilibi_agent_api::page::PageContracts>,
     todo_tab: bool,
 }
 
@@ -185,16 +197,38 @@ impl LiveState<Scope, Error> for Bell {
                         BellEvent::TodoTab => self.todo_tab = true,
                         BellEvent::NotificationsTab => self.todo_tab = false,
                         BellEvent::MarkAllRead => {
-                            self.users
-                                .mark_all_read(request.db, request.credential)
-                                .await?;
+                            self.contracts
+                                .submit(
+                                    request.db,
+                                    &Call {
+                                        scope: request.scope,
+                                        credential: request.credential,
+                                        service: "core/user.pages",
+                                        event: "mark_all_read",
+                                        contract: MARK_ALL_READ,
+                                    },
+                                    serde_json::json!({}),
+                                )
+                                .await
+                                .map_err(contract_error)?;
                         }
                         BellEvent::Visit { id } => {
-                            let item = self
-                                .users
-                                .mark_read(request.db, request.credential, notification_id(&id)?)
-                                .await?;
-                            redirect = item.url;
+                            let output = self
+                                .contracts
+                                .submit(
+                                    request.db,
+                                    &Call {
+                                        scope: request.scope,
+                                        credential: request.credential,
+                                        service: "core/user.pages",
+                                        event: "visit",
+                                        contract: MARK_READ,
+                                    },
+                                    serde_json::json!({"notification_id":notification_id(&id)?}),
+                                )
+                                .await
+                                .map_err(contract_error)?;
+                            redirect = output["result"]["url"].as_str().map(str::to_owned);
                         }
                     }
                 }
@@ -461,6 +495,7 @@ impl Inbox {
     async fn event(
         &mut self,
         db: &mut Db,
+        scope: &Scope,
         credential: &str,
         value: &Value,
     ) -> Result<Option<String>> {
@@ -468,14 +503,58 @@ impl Inbox {
         match get("type").ok_or(Error::Invalid)? {
             "mark_read" => {
                 let id = notification_id(get("id").ok_or(Error::Invalid)?)?;
-                self.users.mark_read(db, credential, id).await?;
+                self.pages
+                    .contracts
+                    .submit(
+                        db,
+                        &Call {
+                            scope,
+                            credential,
+                            service: "core/user.pages",
+                            event: "mark_read",
+                            contract: MARK_READ,
+                        },
+                        serde_json::json!({"notification_id":id}),
+                    )
+                    .await
+                    .map_err(contract_error)?;
             }
             "visit" => {
                 let id = notification_id(get("id").ok_or(Error::Invalid)?)?;
-                return Ok(self.users.mark_read(db, credential, id).await?.url);
+                let output = self
+                    .pages
+                    .contracts
+                    .submit(
+                        db,
+                        &Call {
+                            scope,
+                            credential,
+                            service: "core/user.pages",
+                            event: "visit",
+                            contract: MARK_READ,
+                        },
+                        serde_json::json!({"notification_id":id}),
+                    )
+                    .await
+                    .map_err(contract_error)?;
+                return Ok(output["result"]["url"].as_str().map(str::to_owned));
             }
             "mark_all_read" => {
-                self.users.mark_all_read(db, credential).await?;
+                self.pages
+                    .contracts
+                    .submit(
+                        db,
+                        &Call {
+                            scope,
+                            credential,
+                            service: "core/user.pages",
+                            event: "mark_all_read",
+                            contract: MARK_ALL_READ,
+                        },
+                        serde_json::json!({}),
+                    )
+                    .await
+                    .map_err(contract_error)?;
                 self.all_read = true;
             }
             "filters" => self.list.apply_filters(
@@ -505,7 +584,9 @@ impl LiveState<Scope, Error> for Inbox {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => self.list = parse(values)?,
                 LiveInput::Event(value) => {
-                    redirect = self.event(request.db, request.credential, value).await?
+                    redirect = self
+                        .event(request.db, request.scope, request.credential, value)
+                        .await?
                 }
             }
             let flash = FlashMap {

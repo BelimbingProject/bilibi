@@ -29,16 +29,20 @@ pub mod impersonation;
 mod inbox;
 mod invitations_agent;
 mod memberships;
+mod notification_agent;
 pub mod notifications;
 mod ownership;
+mod ownership_agent;
 mod panels;
 pub mod password;
 mod preference_operations;
 mod preferences;
 mod privacy;
+mod profile_agent;
 mod query_operations;
 mod query_ui;
 mod records;
+mod recovery_agent;
 mod reset;
 mod retention;
 mod scim;
@@ -357,8 +361,12 @@ inventory::submit! {
             bilibi_company::bind_work_access(users.clone())?;
             desks_agent::bind(users.clone())?;
             account_agent::bind(users.clone())?;
+            notification_agent::bind(users.clone())?;
+            recovery_agent::bind(users.clone())?;
+            ownership_agent::bind(users.clone())?;
             invitations_agent::bind(users.clone())?;
             preference_operations::bind(users.clone())?;
+            profile_agent::bind(users.clone())?;
             reset::bind(users.settings.clone())?;
             two_factor::bind(users.clone())?;
             sso::agent::bind(users.clone())?;
@@ -451,32 +459,6 @@ impl UserService {
         self.forget_external_session(db, &scope, token).await?;
         logout(db, &self.mutations, token, csrf, &self.sessions).await
     }
-    pub async fn mark_read(
-        &self,
-        db: &mut Db,
-        token: &str,
-        id: i64,
-    ) -> Result<notifications::Item> {
-        notifications::mark_read(
-            db,
-            token,
-            id,
-            &self.notifications,
-            &self.mutations,
-            &self.sessions,
-        )
-        .await
-    }
-    pub async fn mark_all_read(&self, db: &mut Db, token: &str) -> Result<u64> {
-        notifications::mark_all_read(
-            db,
-            token,
-            &self.notifications,
-            &self.mutations,
-            &self.sessions,
-        )
-        .await
-    }
 }
 
 // Role assignments use contracts. Other
@@ -484,13 +466,8 @@ impl UserService {
 // through the facade (`base/agent_api` page).
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "core/user.pages", bilibi_module_registry::Provenance { module: "core/user", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "core/user.pages",
-    contracts: &[("invite", crate::invitations_agent::CREATE), ("save_field", crate::account_agent::UPDATE_ACCOUNT), ("delete", crate::account_agent::REMOVE_MEMBERSHIP), ("unlink", crate::account_agent::UPDATE_ACCOUNT), ("link_account", crate::account_agent::UPDATE_ACCOUNT), ("assign_selected_roles", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("confirm_role_assignments", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("request_remove_role", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("remove_role", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("desk_assign_many", "core.user.desk.set"), ("desk_confirm_remove", "core.user.desk.set")],
+    contracts: &[("invite", crate::invitations_agent::CREATE), ("save_field", crate::account_agent::UPDATE_ACCOUNT), ("delete", crate::account_agent::REMOVE_MEMBERSHIP), ("unlink", crate::account_agent::UPDATE_ACCOUNT), ("link_account", crate::account_agent::UPDATE_ACCOUNT), ("assign_selected_roles", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("confirm_role_assignments", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("request_remove_role", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("remove_role", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("add_selected_capabilities", bilibi_authz_agent::PRINCIPAL_CAPABILITY_SET), ("request_deny_capability", bilibi_authz_agent::PRINCIPAL_CAPABILITY_SET), ("deny_capability", bilibi_authz_agent::PRINCIPAL_CAPABILITY_SET), ("request_remove_capability", bilibi_authz_agent::PRINCIPAL_CAPABILITY_SET), ("remove_capability", bilibi_authz_agent::PRINCIPAL_CAPABILITY_SET), ("send_recovery", crate::recovery_agent::SEND), ("confirm_offer_ownership", crate::ownership::START), ("confirm_accept_ownership", crate::ownership::ACCEPT), ("mark_read", crate::notification_agent::MARK_READ), ("mark_all_read", crate::notification_agent::MARK_ALL_READ), ("visit", crate::notification_agent::MARK_READ), ("desk_assign_many", "core.user.desk.set"), ("desk_confirm_remove", "core.user.desk.set")],
     pending: bilibi_module_registry::contributions::Pending::Multiple(&[
-        bilibi_module_registry::contributions::Pending::Temporary {
-            events: &["send_recovery", "add_selected_capabilities", "deny_capability", "remove_capability", "confirm_offer_ownership", "confirm_accept_ownership", "mark_read", "mark_all_read", "visit"],
-            reason: "Account administration and notification state still use the owner facade.",
-            issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
-        },
         bilibi_module_registry::contributions::Pending::HumanOnly {
             events: &[crate::account_agent::LINK_SELF, crate::account_agent::UNLINK_SELF],
             reason: "Changing the Person on your own account ends the session and AI connections used to authorize the change.",

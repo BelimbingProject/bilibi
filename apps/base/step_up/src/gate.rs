@@ -723,6 +723,10 @@ impl StepUp {
         self.declared(key).map(|declared| declared.operation.label)
     }
 
+    pub fn confirmation_target(&self, key: &str) -> Option<(&'static str, &'static str)> {
+        self.declared(key)?.operation.agent_target
+    }
+
     /// For an `always` operation whose confirmation form takes a code itself.
     /// A recent browser check (including enrollment) cannot replace that code.
     /// Missing codes are audited refusals; presented codes use the normal gate.
@@ -775,7 +779,7 @@ impl StepUp {
             return Err(Error::Invalid);
         }
         self.require_code(scope, key, target).await?;
-        self.open_agent_window(scope, connection, None).await?;
+        self.open_agent_window(scope, connection).await?;
         Ok(())
     }
 
@@ -786,6 +790,7 @@ impl StepUp {
     /// also proceed once without pasting a code into chat.
     pub async fn confirm_for_connection(
         &self,
+        tx: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
         connection: i64,
         key: &str,
@@ -795,6 +800,19 @@ impl StepUp {
             return Err(Error::Invalid);
         }
         let declared = self.declared(key).ok_or(Error::Internal)?;
+        let fresh_target = if declared.operation.agent_target.is_some() {
+            if scope.agent().is_some()
+                || scope.principal().is_some()
+                || !target
+                    .parse::<i64>()
+                    .is_ok_and(|id| id > 0 && id.to_string() == target)
+            {
+                return Err(Error::Invalid);
+            }
+            Some(target)
+        } else {
+            None
+        };
         let outcome = if scope.step_up_code().is_none() {
             let reason = if scope.impersonator().is_some() {
                 "impersonating"
@@ -813,8 +831,13 @@ impl StepUp {
                 .await?
         };
         if matches!(outcome, Outcome::Passed(_)) {
-            self.open_agent_window(scope, connection, Some(declared.operation.key))
-                .await?;
+            Self::write_agent_window(
+                tx,
+                scope,
+                connection,
+                Some((declared.operation.key, fresh_target)),
+            )
+            .await?;
         }
         self.audit_for_connection(
             scope,
@@ -889,6 +912,28 @@ impl StepUp {
         if providers.is_empty() {
             return Ok(Outcome::Refused("unavailable"));
         }
+        if let Some(agent) = scope
+            .agent()
+            .filter(|_| declared.operation.agent_target.is_some())
+        {
+            if self.enrolled_registered(scope).await?.is_empty() {
+                return Ok(Outcome::Refused("not_enrolled"));
+            }
+            let state = self
+                .consume_agent_fresh(
+                    scope,
+                    agent.connection(),
+                    declared.operation.key,
+                    Some(target),
+                    extend,
+                )
+                .await?;
+            return Ok(if state == WindowState::Holds {
+                Outcome::Passed("fresh_check")
+            } else {
+                Outcome::Refused("every_time")
+            });
+        }
         if let Some(code) = scope.step_up_code().filter(|_| extend) {
             // One action may need several checks (a role change and a
             // full-access role): the holder's code covers this whole request.
@@ -925,8 +970,7 @@ impl StepUp {
             if spent == Spent::Accepted {
                 code.mark_accepted();
                 if let Some(agent) = scope.agent() {
-                    self.open_agent_window(scope, agent.connection(), None)
-                        .await?;
+                    self.open_agent_window(scope, agent.connection()).await?;
                 }
             }
             return Ok(match spent {
@@ -967,6 +1011,7 @@ impl StepUp {
                             scope,
                             agent.connection(),
                             declared.operation.key,
+                            None,
                             extend,
                         )
                         .await?
@@ -990,8 +1035,14 @@ impl StepUp {
             // An agent's "ask every time" action needs a fresh code or a
             // single-use browser confirmation for that exact operation.
             (Some(agent), Mode::EveryTime) => {
-                self.consume_agent_fresh(scope, agent.connection(), declared.operation.key, extend)
-                    .await?
+                self.consume_agent_fresh(
+                    scope,
+                    agent.connection(),
+                    declared.operation.key,
+                    None,
+                    extend,
+                )
+                .await?
             }
             (Some(agent), _) => {
                 self.agent_window(
@@ -1050,17 +1101,22 @@ impl StepUp {
     }
 
     /// Opens (or restarts) the window of this agent connection for its
-    /// holder, after the holder's code was accepted. When `fresh_operation` is
-    /// given, also records a single-use 5-minute fresh check for that exact
-    /// operation.
-    async fn open_agent_window(
-        &self,
-        scope: &Scope,
-        connection: i64,
-        fresh_operation: Option<&str>,
-    ) -> Result<()> {
+    /// holder, after the holder's code was accepted.
+    async fn open_agent_window(&self, scope: &Scope, connection: i64) -> Result<()> {
         let unit = self.connection();
         let client = unit.try_get().await?;
+        Self::write_agent_window(&**client, scope, connection, None).await
+    }
+
+    async fn write_agent_window(
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        connection: i64,
+        fresh: Option<(&str, Option<&str>)>,
+    ) -> Result<()> {
+        let (fresh_operation, fresh_target) = fresh.map_or((None, None), |(operation, target)| {
+            (Some(operation), target)
+        });
         client
             .execute(
                 "DELETE FROM base_step_up_agent_windows WHERE tenant_id=$1 AND checked_at<now()-interval '1 day'",
@@ -1069,8 +1125,8 @@ impl StepUp {
             .await?;
         client
             .execute(
-                "INSERT INTO base_step_up_agent_windows(tenant_id,user_id,connection_id,checked_at,used_at,fresh_operation,fresh_until) VALUES($1,$2,$3,now(),now(),$4,CASE WHEN $4::text IS NOT NULL THEN now()+make_interval(secs => $5::double precision) END) ON CONFLICT ON CONSTRAINT base_step_up_agent_windows_pkey DO UPDATE SET checked_at=now(),used_at=now(),fresh_operation=EXCLUDED.fresh_operation,fresh_until=EXCLUDED.fresh_until",
-                &[&scope.tenant(), &scope.user(), &connection, &fresh_operation, &(policy::FRESH_SECONDS as f64)],
+                "INSERT INTO base_step_up_agent_windows(tenant_id,user_id,connection_id,checked_at,used_at,fresh_operation,fresh_until,fresh_target) VALUES($1,$2,$3,now(),now(),$4,CASE WHEN $4::text IS NOT NULL THEN now()+make_interval(secs => $5::double precision) END,$6) ON CONFLICT ON CONSTRAINT base_step_up_agent_windows_pkey DO UPDATE SET checked_at=now(),used_at=now(),fresh_operation=EXCLUDED.fresh_operation,fresh_until=EXCLUDED.fresh_until,fresh_target=EXCLUDED.fresh_target",
+                &[&scope.tenant(), &scope.user(), &connection, &fresh_operation, &(policy::FRESH_SECONDS as f64), &fresh_target],
             )
             .await?;
         Ok(())
@@ -1081,6 +1137,7 @@ impl StepUp {
         scope: &Scope,
         connection: i64,
         operation: &str,
+        target: Option<&str>,
         consume: bool,
     ) -> Result<WindowState> {
         let unit = self.connection();
@@ -1088,16 +1145,16 @@ impl StepUp {
         let matched = if consume {
             client
                 .execute(
-                    "UPDATE base_step_up_agent_windows SET fresh_operation=NULL,fresh_until=NULL WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3 AND fresh_operation=$4 AND fresh_until>now()",
-                    &[&scope.tenant(), &scope.user(), &connection, &operation],
+                    "UPDATE base_step_up_agent_windows SET fresh_operation=NULL,fresh_until=NULL,fresh_target=NULL WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3 AND fresh_operation=$4 AND fresh_target IS NOT DISTINCT FROM $5 AND fresh_until>now()",
+                    &[&scope.tenant(), &scope.user(), &connection, &operation, &target],
                 )
                 .await?
                 == 1
         } else {
             client
                 .query_opt(
-                    "SELECT 1 FROM base_step_up_agent_windows WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3 AND fresh_operation=$4 AND fresh_until>now()",
-                    &[&scope.tenant(), &scope.user(), &connection, &operation],
+                    "SELECT 1 FROM base_step_up_agent_windows WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3 AND fresh_operation=$4 AND fresh_target IS NOT DISTINCT FROM $5 AND fresh_until>now()",
+                    &[&scope.tenant(), &scope.user(), &connection, &operation, &target],
                 )
                 .await?
                 .is_some()

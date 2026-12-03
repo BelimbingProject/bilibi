@@ -30,7 +30,7 @@ This module gives pages and agents the same reviewed doors for authorization cha
 
 `base.authz_agent.role.create` takes `name`, optional `code` (else the one the Roles page suggests from the name), `description` and `company_id` (else the current company), and starts the role with `copy_from_role_id`'s capabilities at their own reach, the listed `capabilities` at all records, or nothing. A full-access role cannot be copied, and a portal or installation-owner capability is refused. `base.authz_agent.capability.list` lists what the person may grant (the Roles page's permission picker). A key's name does not say whether it is administration, so for "everything except administration" the guide steers an agent to copy a role that already draws that line rather than filter keys.
 
-`base.authz_agent.principal_capability.set` takes the same optional `reach` for rule `allow` only: it is the account's reach for the key, capping its roles and team roles. The review shows `current_reach` and `reach`, and the actor must hold the key at least that far.
+`base.authz_agent.principal_capability.set` takes the same optional `reach` for rule `allow` only: it is the account's reach for the key, capping its roles and team roles. The review shows `current_reach` and `reach`, and the actor must hold the key at least that far. Direct capability changes are tenant-wide and require no working desk. The User record and AI Connect both record the operation key in Audit.
 
 ## Field restrictions and 2FA policy
 

@@ -6,11 +6,9 @@
 //! Delivery is process-local and recipient-scoped: a committed write wakes the
 //! mounted live states of exactly the accounts it touched, through
 //! [`Notifications::subscribe`]. Web drops a wake addressed to anyone else.
-use bilibi_database::{
-    Change, Db, Error, MutationBoundary, MutationTransaction, Result as DbResult,
-};
+use bilibi_database::{Change, Error, MutationTransaction, Result as DbResult};
 use bilibi_notifications::Notice;
-use bilibi_security::{guard, Scope, Sessions};
+use bilibi_security::Scope;
 use bilibi_ui::page::{self, Subscription};
 use serde_json::json;
 use std::time::SystemTime;
@@ -142,6 +140,23 @@ pub async fn list(
     Ok(rows.iter().map(item).collect())
 }
 
+pub(crate) async fn get(
+    client: &impl GenericClient,
+    scope: &Scope,
+    id: i64,
+) -> DbResult<Option<Item>> {
+    Ok(client
+        .query_opt(
+            &format!(
+                "SELECT {COLUMNS} FROM notifications WHERE tenant_id=$1 AND user_id=$2 AND id=$3"
+            ),
+            &[&scope.tenant(), &scope.user(), &id],
+        )
+        .await?
+        .as_ref()
+        .map(item))
+}
+
 /// The sink's half of the boundary: one row per recipient, each refused
 /// unless it is an active account of the transaction's own tenant.
 pub(crate) async fn record(
@@ -234,23 +249,12 @@ async fn record_rows(
 /// Marks one of the actor's own notifications read and returns it; one
 /// already read is returned unchanged with no write. Another account's
 /// notification is `NotFound`, never a hint that it exists.
-pub async fn mark_read(
-    db: &mut Db,
-    token: &str,
+pub(crate) async fn mark_read_in(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
     id: i64,
     notifications: &Notifications,
-    mutations: &MutationBoundary,
-    sessions: &Sessions,
 ) -> DbResult<Item> {
-    let client = db.get_mut().await?;
-    let scope = guard(&**client, token, sessions).await?;
-    let mut tx = mutations
-        .begin(
-            &mut *client,
-            scope.mutation_context("notifications.mark_read"),
-        )
-        .await?;
-    let scope = guard(tx.sql(), token, sessions).await?;
     let (tenant, user) = (scope.tenant(), scope.user());
     let row = tx
         .sql()
@@ -262,7 +266,6 @@ pub async fn mark_read(
         .ok_or(Error::NotFound)?;
     let found = item(&row);
     if found.read {
-        tx.rollback().await?;
         return Ok(found);
     }
     tx.mutate(move |sql| {
@@ -286,7 +289,6 @@ pub async fn mark_read(
     .await?;
     let notifications = notifications.clone();
     tx.after_commit(move || notifications.changed(tenant, &[user]));
-    tx.commit().await?;
     Ok(Item {
         read: true,
         ..found
@@ -295,22 +297,11 @@ pub async fn mark_read(
 
 /// Marks every unread notification of the actor read in one audited bulk
 /// write, and returns how many changed.
-pub async fn mark_all_read(
-    db: &mut Db,
-    token: &str,
+pub(crate) async fn mark_all_read_in(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
     notifications: &Notifications,
-    mutations: &MutationBoundary,
-    sessions: &Sessions,
 ) -> DbResult<u64> {
-    let client = db.get_mut().await?;
-    let scope = guard(&**client, token, sessions).await?;
-    let mut tx = mutations
-        .begin(
-            &mut *client,
-            scope.mutation_context("notifications.mark_all_read"),
-        )
-        .await?;
-    let scope = guard(tx.sql(), token, sessions).await?;
     let (tenant, user) = (scope.tenant(), scope.user());
     // Lock the rows first so the bulk write changes exactly what was seen.
     let ids: Vec<i64> = tx
@@ -324,7 +315,6 @@ pub async fn mark_all_read(
         .map(|row| row.get(0))
         .collect();
     if ids.is_empty() {
-        tx.rollback().await?;
         return Ok(0);
     }
     let changed = tx
@@ -350,7 +340,6 @@ pub async fn mark_all_read(
         .await?;
     let notifications = notifications.clone();
     tx.after_commit(move || notifications.changed(tenant, &[user]));
-    tx.commit().await?;
     Ok(changed)
 }
 

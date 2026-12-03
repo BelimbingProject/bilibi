@@ -1,5 +1,5 @@
 //! Running proof of the two-person installation ownership transfer on a disposable database.
-use bilibi_database::Db;
+use bilibi_database::{Db, Error};
 use bilibi_security::Authentication;
 use bilibi_system::Instances;
 use bilibi_tenancy::{prove_owner, Scope};
@@ -146,9 +146,9 @@ async fn main() -> Result<()> {
     ensure(
         matches!(
             app.user.offer_ownership(db, &agent_owner, 7).await,
-            Err(OwnershipError::BrowserOnly)
+            Err(OwnershipError::Access(Error::StepUpRequired { .. }))
         ),
-        "an agent session cannot start a transfer",
+        "an agent must present the owner's live step-up proof to start a transfer",
     )?;
     let authentication = app
         .services
@@ -205,9 +205,9 @@ async fn main() -> Result<()> {
     ensure(
         matches!(
             app.user.accept_ownership(db, &agent_next, accepted).await,
-            Err(OwnershipError::BrowserOnly)
+            Err(OwnershipError::Access(Error::StepUpRequired { .. }))
         ),
-        "an agent session cannot accept a transfer",
+        "an agent must present the recipient's live step-up proof to accept a transfer",
     )?;
     let client = db.get().await?;
     let impersonated_next = authentication

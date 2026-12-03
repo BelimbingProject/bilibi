@@ -47,6 +47,10 @@ impl AccountLinks {
 /// refused.
 #[derive(Clone, Debug, Serialize)]
 pub struct Account {
+    #[serde(skip)]
+    pub(crate) identity_id: i64,
+    #[serde(skip)]
+    pub(crate) identity_active: bool,
     pub id: i64,
     pub name: String,
     pub email: String,
@@ -425,7 +429,7 @@ pub(crate) async fn read_account(
     lock: bool,
 ) -> Result<Option<Account>> {
     let sql = format!(
-        "SELECT u.id,u.name,i.email,u.status,i.email_verified_at,u.person_id,u.version,u.created_at,u.updated_at FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.deleted_at IS NULL{}",
+        "SELECT u.id,u.name,i.email,u.status,i.email_verified_at,u.person_id,u.version,u.created_at,u.updated_at,i.id,i.status='active' AND i.deleted_at IS NULL FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.deleted_at IS NULL{}",
         if lock { " FOR UPDATE" } else { "" }
     );
     client
@@ -434,6 +438,8 @@ pub(crate) async fn read_account(
         .map(|row| {
             let email_verified_at: Option<std::time::SystemTime> = row.get(4);
             Ok(Account {
+                identity_id: row.get(9),
+                identity_active: row.get(10),
                 id: row.get(0),
                 name: row.get(1),
                 email: row.get(2),

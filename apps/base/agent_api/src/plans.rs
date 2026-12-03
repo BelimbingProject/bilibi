@@ -867,10 +867,13 @@ impl Plans {
             return Err(bilibi_database::Error::Unauthorized.into());
         }
         let instance = Instance::resolve(&self.settings, tx.sql()).await?;
-        if audit_events.len() == operations.len() {
-            tx.commit_operations(&audit_events).await?;
-        } else {
+        if audit_events.is_empty() {
             tx.commit().await?;
+        } else {
+            if audit_events.len() < operations.len() {
+                audit_events.push("base.agent_api.write");
+            }
+            tx.commit_operations(&audit_events).await?;
         }
         let mut answer = json!({"instance":instance.agent_json(),"results":committed,"meta":{"content_notice":CONTENT_NOTICE}});
         if save_without_review {

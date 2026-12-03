@@ -52,7 +52,7 @@ bilibi-axi hello
 
 **Permissions.** `hello` prints the effective `permission` and `permission_label`. Pass `--without-review` only for **Save without asking** or **Full access**; **Ask before saving** refuses with `REVIEW_REQUIRED` and `settings_url` ([ADR 37](../../docs/architecture/decisions/37-save-without-asking-on-ai-connections.md)). Actions that always need 2FA still ask for it.
 
-**2FA.** When a commit answers `STEP_UP_REQUIRED`, the person can open the returned `confirm_url` in Bilibi (while the caller waits with `read core.agent.confirm.status confirm_id=… wait_seconds=25`) and then repeat the commit, or you can run the same commit with `--code-stdin`, giving the code on standard input (`bilibi-axi commit <ref> … --code-stdin`, then the code and Enter, or a pipe). The code is never an argument and never an environment variable, so it reaches no process list, shell history or inherited environment.
+**2FA.** When a commit answers `STEP_UP_REQUIRED`, show the person the returned `confirm_url` in Bilibi. Wait with `read core.agent.confirm.status confirm_id=… wait_seconds=25`, then repeat the commit after confirmation. If the operation [accepts a code on commit](../base/step_up/README.md#agent-flow), you can use `bilibi-axi commit <ref> … --code-stdin` and supply the code on standard input. This keeps the code out of arguments, shell history and inherited environment variables.
 
 ### What a failure means
 
