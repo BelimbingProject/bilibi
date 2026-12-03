@@ -7,8 +7,8 @@
 //! leaves the finished run's outcomes for the page to read as its flash.
 use super::*;
 use crate::{
-    Dataset, DatasetReport, DownloadFailure, DownloadStatus, FallbackCause, ImportError,
-    ImportOptions, Target,
+    refresh::{Observer, Outcome, Progress, Shared, OBSERVER},
+    DatasetReport, DownloadFailure, DownloadStatus, FallbackCause, ImportError, Target,
 };
 use bilibi_ui::{
     page::{Change, Subscription},
@@ -16,29 +16,6 @@ use bilibi_ui::{
 };
 use std::sync::Mutex;
 use tokio::sync::broadcast;
-
-/// One target's result: its report, or why it was not imported.
-pub(crate) struct Outcome {
-    pub target: Target,
-    pub result: std::result::Result<DatasetReport, ImportError>,
-}
-
-/// Where a run is: how many targets are done, of how many, and which one
-/// is being imported now.
-#[derive(Clone)]
-pub(crate) struct Progress {
-    pub done: usize,
-    pub total: usize,
-    pub current: Option<Target>,
-}
-
-#[derive(Default)]
-struct Shared {
-    total: usize,
-    current: Option<Target>,
-    outcomes: Vec<Outcome>,
-    finished: bool,
-}
 
 /// What `start` did.
 pub(crate) enum Started {
@@ -89,18 +66,15 @@ impl Run {
         if !self.busy {
             return None;
         }
-        let shared = self.lock();
+        let shared = self
+            .shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         Some(Progress {
             done: shared.outcomes.len(),
             total: shared.total,
             current: shared.current.clone(),
         })
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, Shared> {
-        self.shared
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Reads what the background run has done since the page last looked.
@@ -136,63 +110,46 @@ impl Run {
         }
     }
 
-    /// The page's `can_update` only shows the control. This asks again, and
-    /// each target's import asks with the sealed scope, so a grant revoked
-    /// after mount (or during the run) imports nothing more.
     pub async fn start(
         &mut self,
-        db: &Db,
+        request: &mut bilibi_ui::page::LiveRequest<'_, Scope>,
         pages: &Pages,
-        scope: &Scope,
-        targets: Vec<Target>,
+        event: &'static str,
+        contract: &'static str,
+        input: Value,
     ) -> Result<Started> {
         if self.busy {
             return Ok(Started::Busy);
         }
-        let client = db.get().await?;
-        match bilibi_authz::authorize_key(&**client, scope, UPDATE).await {
-            Ok(()) => {}
-            Err(Error::Forbidden) => return Ok(Started::Denied),
-            Err(error) => return Err(error),
-        }
-        self.busy = true;
-        self.seen = 0;
-        *self.lock() = Shared {
-            total: targets.len(),
-            ..Shared::default()
+        let observer = Observer {
+            shared: self.shared.clone(),
+            wake: self.wake.clone(),
         };
-        let importer = pages.importer.clone();
-        let scope = scope.clone();
-        let tenant = scope.tenant();
-        let shared = self.shared.clone();
-        let wake = self.wake.clone();
-        // The page polls the run; it never waits for it.
-        pages.background.spawn(
-            "the GeoNames update a page started",
-            move |mut db| async move {
-                let options = ImportOptions::default();
-                let lock = || {
-                    shared
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                };
-                for target in targets {
-                    lock().current = Some(target.clone());
-                    let _ = wake.send(Change { tenant, user: None });
-                    let result = importer
-                        .import_as(&mut db, &scope, target.clone(), &options)
-                        .await;
-                    let denied = matches!(result, Err(ImportError::Access(Error::Forbidden)));
-                    lock().outcomes.push(Outcome { target, result });
-                    if denied {
-                        break;
-                    }
-                }
-                lock().finished = true;
-                let _ = wake.send(Change { tenant, user: None });
-            },
-        );
-        Ok(Started::Ok)
+        let result = OBSERVER
+            .scope(
+                observer,
+                pages.submit::<Value>(
+                    request.db,
+                    request.scope,
+                    request.credential,
+                    event,
+                    contract,
+                    input,
+                ),
+            )
+            .await;
+        match result {
+            Ok(_) => {
+                self.busy = true;
+                self.seen = 0;
+                Ok(Started::Ok)
+            }
+            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
+                Ok(Started::Denied)
+            }
+            Err(ContractError::Backend(error)) => Err(error),
+            Err(_) => Err(Error::Internal),
+        }
     }
 
     /// A header button that spins while the run goes.
@@ -228,7 +185,7 @@ impl Run {
 
 /// What one screen's Update refreshes and how it names it.
 pub(crate) struct Spec {
-    pub dataset: Dataset,
+    pub contract: &'static str,
     /// The plural the messages open with: "Countries", "Admin1 divisions".
     pub noun: &'static str,
     pub button_id: &'static str,
@@ -284,14 +241,19 @@ impl Update {
 
     pub async fn start(
         &mut self,
-        db: &mut Db,
+        request: &mut bilibi_ui::page::LiveRequest<'_, Scope>,
         pages: &Pages,
-        scope: &Scope,
         flash: &mut Flash,
     ) -> Result<()> {
         if let Started::Denied = self
             .run
-            .start(db, pages, scope, vec![Target::Dataset(self.spec.dataset)])
+            .start(
+                request,
+                pages,
+                self.spec.event,
+                self.spec.contract,
+                serde_json::json!({}),
+            )
             .await?
         {
             flash.put(StatusKind::Error, self.spec.denied);

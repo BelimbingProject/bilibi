@@ -11,6 +11,7 @@ mod names;
 mod operations;
 mod query;
 mod reference_data;
+mod refresh;
 mod web;
 
 pub use contributions::{LIST, UPDATE, VIEW};
@@ -63,16 +64,19 @@ inventory::submit! {
                 Ok(geonames)
             } },
             Service { id: IMPORT_SERVICE, factory: |services| {
-                Ok(Arc::new(ReferenceImport::new(
+                let importer = Arc::new(ReferenceImport::new(
                     services.get::<Integration>(bilibi_integration::SERVICE)?,
-                )))
+                ));
+                refresh::bind(Arc::new(refresh::Refresh {
+                    importer: importer.clone(),
+                    background: services.get(bilibi_database::BACKGROUND)?,
+                }))?;
+                Ok(importer)
             } },
             Service { id: PAGES_SERVICE, factory: |services| {
                 Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(web::Pages {
                     geonames: services.get(SERVICE)?,
                     contracts: services.get(bilibi_agent_api::page::SERVICE)?,
-                    importer: services.get(IMPORT_SERVICE)?,
-                    background: services.get(bilibi_database::BACKGROUND)?,
                     display: services.get("base/datetime.display")?,
                     locales: services.get("base/locale.locales")?,
                 }))))
@@ -81,7 +85,6 @@ inventory::submit! {
     }
 }
 
-// The background import events remain temporary pending ADR 01 parity.
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "core/geonames.pages", bilibi_module_registry::Provenance { module: "core/geonames", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "core/geonames.pages",
     contracts: &[
@@ -90,8 +93,10 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
         ("save-postcode", operations::POSTCODE_NEW),
         ("save-postcode", operations::POSTCODE_EDIT),
         ("save-postcode-place", operations::POSTCODE_EDIT),
+        ("update-countries", refresh::COUNTRIES),
+        ("update-admin1", refresh::ADMIN1),
+        ("import-postcodes", refresh::POSTCODES),
+        ("update-postcodes", refresh::POSTCODES),
     ],
-    pending: bilibi_module_registry::contributions::Pending::Temporary {
-        events: &["import-postcodes", "update-countries", "update-admin1", "update-postcodes"],
-        reason: "ADR 01 follow-up: Geographic reference data imports.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
+    pending: bilibi_module_registry::contributions::Pending::None,
 }) }

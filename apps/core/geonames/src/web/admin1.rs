@@ -4,7 +4,7 @@
 //! (Belimbing `Geonames\Livewire\Admin1\Index::update`),
 //! which refreshes the Admin1 dataset from GeoNames in the background.
 use super::{update::Update, *};
-use crate::{Admin1Index, Dataset};
+use crate::{refresh, Admin1Index};
 use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, Subscription},
@@ -93,7 +93,7 @@ impl Admin1 {
             statuses: CommitStates::default(),
             shown: None,
             update: Update::new(update::Spec {
-                dataset: Dataset::Admin1,
+                contract: refresh::ADMIN1,
                 noun: "First-level divisions",
                 button_id: "admin1-update",
                 event: "update-admin1",
@@ -330,7 +330,7 @@ impl Admin1 {
 }
 
 impl LiveState<Scope, Error> for Admin1 {
-    fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+    fn update<'a>(&'a mut self, mut request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             // A finished Update has already changed the rows: this pass reads them.
             let settled = self.update.settle(&mut self.flash);
@@ -362,7 +362,7 @@ impl LiveState<Scope, Error> for Admin1 {
                         Some("page") => self.list.put_page(get("page")),
                         Some("update-admin1") => {
                             self.update
-                                .start(request.db, &self.pages, request.scope, &mut self.flash)
+                                .start(&mut request, &self.pages, &mut self.flash)
                                 .await?;
                             requery = false;
                         }

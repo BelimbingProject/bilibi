@@ -10,7 +10,7 @@ mod countries;
 mod postcodes;
 mod update;
 
-use crate::{Geonames, ReferenceImport, UPDATE};
+use crate::{Geonames, UPDATE};
 use askama::Template;
 use bilibi_agent_api::{
     page::{Call, PageContracts},
@@ -40,9 +40,6 @@ pub(crate) const PAGE_SIZES: [u64; 4] = crate::query::PAGE_SIZES;
 pub(crate) struct Pages {
     pub geonames: Arc<Geonames>,
     pub contracts: Arc<PageContracts>,
-    pub importer: Arc<ReferenceImport>,
-    /// Runs an update the page started and polls (ADR 38).
-    pub background: Arc<bilibi_database::Background>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
 }
