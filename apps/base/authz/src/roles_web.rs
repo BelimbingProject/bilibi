@@ -1144,15 +1144,47 @@ impl LiveState<Scope, Error> for RoleCreate {
                                     .push("is not a company you can create roles for".into());
                                 CreatedRole::Refused(errors)
                             } else {
-                                self.pages
-                                    .grants
-                                    .create_role_with_capabilities(
-                                        db,
-                                        request.scope,
-                                        &self.role,
-                                        &self.selected_capabilities,
-                                    )
-                                    .await?
+                                let errors = roles::validate(&self.role);
+                                if !errors.is_empty() {
+                                    CreatedRole::Refused(errors)
+                                } else {
+                                    let input = serde_json::json!({"company_id": self.role.company_id, "name": self.role.name, "code": self.role.code, "description": self.role.description, "capabilities": self.selected_capabilities});
+                                    match self
+                                        .pages
+                                        .writer
+                                        .get()?
+                                        .submit(
+                                            db,
+                                            request.scope,
+                                            request.credential,
+                                            "create-role",
+                                            "base.authz_agent.role.create",
+                                            input,
+                                        )
+                                        .await
+                                    {
+                                        Ok(result) => CreatedRole::Created(
+                                            result["result"]["role_id"]
+                                                .as_i64()
+                                                .ok_or(Error::Internal)?,
+                                        ),
+                                        Err(crate::PageWriteError::Fields(mut fields)) => {
+                                            CreatedRole::Refused(RoleErrors {
+                                                company_id: fields
+                                                    .remove("company_id")
+                                                    .unwrap_or_default(),
+                                                name: fields.remove("name").unwrap_or_default(),
+                                                code: fields.remove("code").unwrap_or_default(),
+                                                description: fields
+                                                    .remove("description")
+                                                    .unwrap_or_default(),
+                                            })
+                                        }
+                                        Err(crate::PageWriteError::Backend(error)) => {
+                                            return Err(error)
+                                        }
+                                    }
+                                }
                             };
                             match outcome {
                                 CreatedRole::Refused(errors) => self.errors = errors,

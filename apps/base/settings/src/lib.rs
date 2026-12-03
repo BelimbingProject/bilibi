@@ -437,6 +437,21 @@ impl Settings {
         client: &dyn ReadClient,
         keys: &[&str],
     ) -> Result<std::collections::BTreeMap<String, Value>> {
+        Ok(self
+            .get_versioned_globals(client, keys)
+            .await?
+            .into_iter()
+            .map(|(key, (value, _))| (key, value))
+            .collect())
+    }
+
+    /// Ambient global read with row versions for detecting changes after review.
+    /// A value supplied by the declared default has no row version.
+    pub async fn get_versioned_globals(
+        &self,
+        client: &dyn ReadClient,
+        keys: &[&str],
+    ) -> Result<std::collections::BTreeMap<String, (Value, Option<i64>)>> {
         if keys.len() > 512 {
             return Err(Error::Invalid);
         }
@@ -450,7 +465,7 @@ impl Settings {
         } else {
             client
                 .query(
-                    &format!("SELECT key,value,is_encrypted FROM base_settings WHERE key=ANY($1) AND {GLOBAL_SCOPE}"),
+                    &format!("SELECT key,value,is_encrypted,xmin::text::bigint AS version FROM base_settings WHERE key=ANY($1) AND {GLOBAL_SCOPE}"),
                     &[&keys],
                 )
                 .await?
@@ -462,7 +477,8 @@ impl Settings {
                 Some(row) => global_value(definition, row.get("value"), row.get("is_encrypted")),
                 None => global_value(definition, None, false),
             }?;
-            out.insert(key.to_owned(), value);
+            let version = found.map(|row| row.get("version"));
+            out.insert(key.to_owned(), (value, version));
         }
         Ok(out)
     }

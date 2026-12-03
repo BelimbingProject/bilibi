@@ -6,7 +6,9 @@ mod effective;
 pub mod field_catalog;
 pub mod fields;
 pub mod grants;
+mod page_writer;
 mod reach;
+pub use page_writer::{PageWrite, PageWriteError, PageWriter, PageWriterBinding};
 pub mod restrictions;
 mod restrictions_web;
 pub mod roles;
@@ -766,13 +768,14 @@ inventory::submit! { bilibi_module_registry::Module {
         services.get::<bilibi_tenancy::Authorization>("base/tenancy.authorization")?.bind(authorizer.clone())?;
         Ok(authorizer)
     }},
+    bilibi_module_registry::Service {id:"base/authz.page_writer",factory:|_| Ok(Arc::new(PageWriterBinding::default())) },
     bilibi_module_registry::Service {id:"base/authz.pages",factory:|services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
         display: services.get("base/datetime.display")?, locales: services.get("base/locale.locales")?,
         grants: services.get("base/authz.grants")?,
         restrictions: services.get("base/authz.field_restrictions")?,
         parties: services.get("base/tenancy.parties")?,
         step_up: services.get(bilibi_step_up::SERVICE)?,
-        mutations: services.get("base/database.mutations")?,
+        writer: services.get("base/authz.page_writer")?,
     })))) }],
 } }
 
@@ -903,12 +906,8 @@ inventory::submit! {
             action:bilibi_module_registry::contributions::SeedAction::Service {service:"base/authz.seeds",operation:"reconcile"} })
 }
 
-// ADR 01 gap, listed so it stays visible: these pages still write through
-// the facade rather than an operation contract (`base/agent_api` page).
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/authz.pages", bilibi_module_registry::Provenance { module: "base/authz", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "base/authz.pages",
-    contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Temporary {
-        events: &["create-role", "restrict", "save_roles", "remove", "confirm", "save_field"],
-        reason: "ADR 01 follow-up: Role creation, field restrictions and step-up policy administration.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
+    contracts: &[("create-role", "base.authz_agent.role.create"), ("restrict", "base.authz_agent.field_restriction.set"), ("save_roles", "base.authz_agent.field_restriction.set"), ("remove", "base.authz_agent.field_restriction.remove"), ("confirm", "base.authz_agent.step_up_policy.set"), ("save_field", "base.authz_agent.step_up_policy.set")],
+    pending: bilibi_module_registry::contributions::Pending::None,
 }) }

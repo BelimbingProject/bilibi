@@ -1,6 +1,6 @@
 # Base Authz Agent
 
-**Use it for:** the operation contracts that change grants and roles, shared by pages and agents.
+**Use it for:** shared operation contracts for grants, roles, field restrictions and 2FA policy.
 
 **Not for:** changing grants or roles from your own module.
 
@@ -8,11 +8,15 @@ This module gives pages and agents the same reviewed doors for authorization cha
 
 - Authz sits below Agent API, so these adapters live in a module above both, as Audit Views sits above Audit.
 
-| Operation | Capability | `Grants` call | Step-up operation(s) |
+| Operation | Capability | Owner call | Step-up operation(s) |
 |---|---|---|---|
 | `base.authz_agent.role.list` (read) | `admin.authz.role.list` | `roles::list` | — |
 | `base.authz_agent.capability.list` (read) | `admin.authz.role.list` | installed vocabulary and the actor's effective capabilities | — |
 | `base.authz_agent.role.create` | `admin.authz.role.create`, plus `admin.authz.role.update` when it starts with capabilities | `check_role_create` at review, `create_role_in` at commit | `base.authz.role_capability.set` when it starts with capabilities |
+| `base.authz_agent.field_restriction.read` (read) | `admin.authz.field.manage` | Authz field catalog and restriction snapshot | — |
+| `base.authz_agent.field_restriction.set` / `.remove` | `admin.authz.field.manage` | `put_many_mode_in` / `remove_in` | — |
+| `base.authz_agent.step_up_policy.read` (read) | `admin.authz.step-up.manage` | Step-up policy and window snapshot | — |
+| `base.authz_agent.step_up_policy.set` | `admin.authz.step-up.manage`, plus installation ownership for floors and limits | Step-up policy and window setters | `base.step_up.policy.update` |
 | `base.authz_agent.system_principal.list` (read) | `admin.authz.system-principal.list` | installed vocabulary and `effective_system` | — |
 | `base.authz_agent.system_principal.set` | list, then grant for allow/deny or revoke for clear | `set_system_in` | `base.authz.system_principal.set` |
 | `base.authz_agent.automation_consent.list` (read) | `admin.authz.system-principal.list` | `effective_system` | — |
@@ -27,6 +31,14 @@ This module gives pages and agents the same reviewed doors for authorization cha
 `base.authz_agent.role.create` takes `name`, optional `code` (else the one the Roles page suggests from the name), `description` and `company_id` (else the current company), and starts the role with `copy_from_role_id`'s capabilities at their own reach, the listed `capabilities` at all records, or nothing. A full-access role cannot be copied, and a portal or installation-owner capability is refused. `base.authz_agent.capability.list` lists what the person may grant (the Roles page's permission picker). A key's name does not say whether it is administration, so for "everything except administration" the guide steers an agent to copy a role that already draws that line rather than filter keys.
 
 `base.authz_agent.principal_capability.set` takes the same optional `reach` for rule `allow` only: it is the account's reach for the key, capping its roles and team roles. The review shows `current_reach` and `reach`, and the actor must hold the key at least that far.
+
+## Field restrictions and 2FA policy
+
+Read `base.authz_agent.field_restriction.read` to see the available fields, saved restrictions and role choices. Read again with the selected `[table_id, field_id]` pairs in `fields` to get the current `snapshot`. Review `.set` with `fields`, role IDs in `roles`, `mode` (`withhold` or `mask`) and the snapshot as `expected`. To remove a restriction, review `.remove` with one pair in `fields` and its snapshot as `expected`. Authz checks the current permission when saving. If the snapshot changes, review the change again. [Authorization owner contract](../authz/README.md)
+
+Read `base.authz_agent.step_up_policy.read` before changing 2FA. Review `.set` with `kind` (`mode`, `floor`, `window` or `limits`) and the matching policy or window `expected` snapshot from that read. Mode and floor take an operation key. Window and limits take `minutes` and `hours`. Only the installation owner can see the exact installation limits or change those limits and floors. Keep the window version from the snapshot so Bilibi can detect a change in the installation limits. Every policy change asks for `base.step_up.policy.update` 2FA and refuses a changed snapshot.
+
+Use one operation key per plan for role creation, field restriction changes and 2FA policy changes. This preserves the audit events used by the browser pages. A plan can change each field restriction or each 2FA rule at most once. Changes to the tenant window and installation limits share one slot in a plan.
 
 ## Automation access
 
@@ -60,7 +72,7 @@ Read `base.authz_agent.system_principal.list`, then review `base.authz_agent.sys
 
 ## Two-factor
 
-Every write is a step-up operation declared by Authz:
+Grant and role writes follow Authz step-up policy. Changing 2FA policy itself always asks for the existing policy-update check; field restrictions use their existing field-management permission:
 
 - A commit may answer `step_up_required`. The agent asks its person for a code and commits the same plan again with `step_up_code`.
 - The review lists the step-up keys under `step_up`.
@@ -73,5 +85,7 @@ Every write is a step-up operation declared by Authz:
 Direct grants and custom-role capability changes require authority without a company bound. Holding a capability within one company cannot be used to grant it across the tenant. Grant administration never adds a desk.
 
 ## Running proof
+
+`BILIBI_DISPOSABLE_AUTHZ_PARITY=yes cargo run -p bilibi-authz-agent --example administration-parity` checks role creation, restriction set and removal, 2FA policy, audit events and permission refusal through browser contracts and a real AI connection on a disposable migrated database.
 
 Use an empty disposable migrated database, run `seed-production` in Dev, then `BILIBI_PRINCIPAL_PROOF=disposable cargo run -p bilibi-web --example system-principal-grants` alongside the private running app at its exact `APP_ORIGIN`. The example installs the walkthrough fixture and prints reviewed grant/deny/clear results, undeclared bounds, insufficient authority, direct deny, stale review, tenant isolation, live step-up refusal, audit counts and Queue's refusal after withdrawal. It retains a denying scanner rule for browser inspection; clear it through Automation access when finished. No credentials or codes are printed.

@@ -15,7 +15,7 @@
 //! together; a capture failure prevents the write. Reads are fresh: a role
 //! revoked or a restriction removed takes effect at the next check.
 use crate::{authorize_key, field_catalog::FieldCatalog};
-use bilibi_database::{Change, Db, Error, MutationBoundary, Result};
+use bilibi_database::{Change, Db, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use serde_json::json;
 use std::{
@@ -27,6 +27,8 @@ use tokio_postgres::{GenericClient, Transaction};
 
 /// Capability every read and write of this service requires.
 pub const MANAGE: &str = "admin.authz.field.manage";
+pub const SET_EVENT: &str = "authz.field_restriction.set";
+pub const REMOVED_EVENT: &str = "authz.field_restriction.removed";
 /// At most this many fields in one bulk restriction.
 pub const MAX_FIELDS: usize = 200;
 /// At most this many roles named by one restriction.
@@ -117,7 +119,15 @@ impl FieldRestrictions {
     /// The tenant's roles, by name, for choosing whom a field is restricted for.
     pub async fn roles(&self, db: &Db, actor: &Scope) -> Result<Vec<RoleChoice>> {
         let client = db.get().await?;
-        self.administrator(&**client, actor).await?;
+        self.roles_on(&**client, actor).await
+    }
+
+    pub async fn roles_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        actor: &Scope,
+    ) -> Result<Vec<RoleChoice>> {
+        self.administrator(client, actor).await?;
         Ok(client
             .query(
                 "SELECT id,name,is_system FROM roles WHERE tenant_id=$1 ORDER BY lower(name),id",
@@ -136,9 +146,18 @@ impl FieldRestrictions {
     /// The tenant's restrictions, ordered by table label, field label and ids.
     pub async fn list(&self, db: &Db, actor: &Scope) -> Result<Vec<RestrictionSummary>> {
         let client = db.get().await?;
-        self.administrator(&**client, actor).await?;
         let catalog = crate::field_catalog::tenant_catalog(&**client, actor).await?;
-        list_in(&**client, actor.tenant(), &catalog).await
+        self.list_on(&**client, actor, &catalog).await
+    }
+
+    pub async fn list_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        actor: &Scope,
+        catalog: &FieldCatalog,
+    ) -> Result<Vec<RestrictionSummary>> {
+        self.administrator(client, actor).await?;
+        list_in(client, actor.tenant(), catalog).await
     }
 
     /// Restrict `field` of `table` for exactly `roles`, withheld, creating the
@@ -202,32 +221,31 @@ impl FieldRestrictions {
         roles: &[i64],
         mode: Mode,
     ) -> Result<Vec<RestrictionSummary>> {
-        let catalog = self.catalog(db, actor).await?;
-        let fields: BTreeSet<(String, String)> = fields.iter().cloned().collect();
-        let roles: BTreeSet<i64> = roles.iter().copied().collect();
-        if fields.is_empty()
-            || fields.len() > MAX_FIELDS
-            || roles.is_empty()
-            || roles.len() > MAX_ROLES
-            || roles.iter().any(|id| *id <= 0)
-            || !fields.iter().all(|(t, f)| catalog.restrictable(t, f))
-            || (mode == Mode::Mask
-                && !fields.iter().all(|(t, f)| {
-                    catalog
-                        .field(t, f)
-                        .is_some_and(|(_, f)| f.personal.is_some())
-                }))
-        {
-            return Err(Error::Invalid);
-        }
         let client = db.get_mut().await?;
         let mut tx = self
             .boundary
-            .begin(
-                &mut *client,
-                actor.mutation_context("authz.field_restriction.set"),
-            )
+            .begin(&mut *client, actor.mutation_context(SET_EVENT))
             .await?;
+        let summaries = self
+            .put_many_mode_in(&mut tx, actor, fields, roles, mode)
+            .await?;
+        tx.commit().await?;
+        Ok(summaries)
+    }
+
+    /// The same restriction write inside a caller-owned audited transaction.
+    pub async fn put_many_mode_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        actor: &Scope,
+        fields: &[(String, String)],
+        roles: &[i64],
+        mode: Mode,
+    ) -> Result<Vec<RestrictionSummary>> {
+        let catalog = crate::field_catalog::tenant_catalog(tx.sql(), actor).await?;
+        let fields: BTreeSet<(String, String)> = fields.iter().cloned().collect();
+        let roles: BTreeSet<i64> = roles.iter().copied().collect();
+        validate_input(&catalog, &fields, &roles, mode)?;
         self.administrator(tx.sql(), actor).await?;
         let tenant = actor.tenant();
         let keys: Vec<(String, String)> = fields.iter().cloned().collect();
@@ -294,7 +312,6 @@ impl FieldRestrictions {
         })
         .await?;
         let summaries = list_in(tx.sql(), tenant, &catalog).await?;
-        tx.commit().await?;
         Ok(summaries
             .into_iter()
             .filter(|s| fields.contains(&(s.table_id.clone(), s.field_id.clone())))
@@ -311,17 +328,29 @@ impl FieldRestrictions {
         table: &str,
         field: &str,
     ) -> Result<Removed> {
-        if table.is_empty() || table.len() > 200 || field.is_empty() || field.len() > 200 {
-            return Err(Error::Invalid);
-        }
         let client = db.get_mut().await?;
         let mut tx = self
             .boundary
-            .begin(
-                &mut *client,
-                actor.mutation_context("authz.field_restriction.removed"),
-            )
+            .begin(&mut *client, actor.mutation_context(REMOVED_EVENT))
             .await?;
+        let result = self.remove_in(&mut tx, actor, table, field).await?;
+        if result == Removed::Removed {
+            tx.commit().await?;
+        }
+        Ok(result)
+    }
+
+    /// Remove a restriction inside a caller-owned audited transaction.
+    pub async fn remove_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        actor: &Scope,
+        table: &str,
+        field: &str,
+    ) -> Result<Removed> {
+        if table.is_empty() || table.len() > 200 || field.is_empty() || field.len() > 200 {
+            return Err(Error::Invalid);
+        }
         self.administrator(tx.sql(), actor).await?;
         let tenant = actor.tenant();
         let (table, field) = (table.to_owned(), field.to_owned());
@@ -346,14 +375,74 @@ impl FieldRestrictions {
                 })
             })
             .await?;
-        if removed {
-            tx.commit().await?;
-            Ok(Removed::Removed)
+        Ok(if removed {
+            Removed::Removed
         } else {
-            // Nothing changed: no action is recorded for a no-op.
-            drop(tx);
-            Ok(Removed::NotFound)
+            Removed::NotFound
+        })
+    }
+
+    /// Validate the same field and role bounds before a reviewed write.
+    pub async fn validate_on(
+        &self,
+        sql: &(impl GenericClient + Sync),
+        actor: &Scope,
+        fields: &[(String, String)],
+        roles: &[i64],
+        mode: Mode,
+    ) -> Result<()> {
+        self.administrator(sql, actor).await?;
+        let catalog = crate::field_catalog::tenant_catalog(sql, actor).await?;
+        let fields: BTreeSet<_> = fields.iter().cloned().collect();
+        let roles: BTreeSet<_> = roles.iter().copied().collect();
+        validate_input(&catalog, &fields, &roles, mode)?;
+        let roles: Vec<_> = roles.into_iter().collect();
+        let known: i64 = sql
+            .query_one(
+                "SELECT count(*) FROM roles WHERE tenant_id=$1 AND id=ANY($2)",
+                &[&actor.tenant(), &roles],
+            )
+            .await?
+            .get(0);
+        if usize::try_from(known).ok() != Some(roles.len()) {
+            return Err(Error::Invalid);
         }
+        Ok(())
+    }
+
+    /// Current restriction rows for the selected fields, in stable order.
+    pub async fn snapshot_on(
+        &self,
+        sql: &(impl GenericClient + Sync),
+        actor: &Scope,
+        fields: &[(String, String)],
+    ) -> Result<serde_json::Value> {
+        self.administrator(sql, actor).await?;
+        let mut fields = fields.to_vec();
+        fields.sort();
+        fields.dedup();
+        let mut result = Vec::new();
+        for (table, field) in fields {
+            let rows = sql.query("SELECT role_id,mode FROM field_restrictions WHERE tenant_id=$1 AND table_id=$2 AND field_id=$3 ORDER BY role_id", &[&actor.tenant(), &table, &field]).await?;
+            result.push(json!({"table_id":table,"field_id":field,"rows":rows.iter().map(|row| json!({"role_id":row.get::<_,i64>(0),"mode":row.get::<_,String>(1)})).collect::<Vec<_>>()}));
+        }
+        Ok(json!(result))
+    }
+
+    /// Fence the reviewed snapshot under the same lock that serializes writes.
+    pub async fn check_snapshot_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        actor: &Scope,
+        fields: &[(String, String)],
+        expected: &serde_json::Value,
+    ) -> Result<()> {
+        self.administrator(tx.sql(), actor).await?;
+        lock(tx.sql(), actor.tenant()).await?;
+        if self.snapshot_on(tx.sql(), actor, fields).await? != *expected {
+            return Err(Error::Conflict);
+        }
+        Ok(())
     }
 
     /// The live administrator gate: an authenticated account of the tenant that
@@ -366,6 +455,32 @@ impl FieldRestrictions {
         self.authentication.reprove(client, actor).await?;
         authorize_key(client, actor, MANAGE).await
     }
+}
+
+fn validate_input(
+    catalog: &FieldCatalog,
+    fields: &BTreeSet<(String, String)>,
+    roles: &BTreeSet<i64>,
+    mode: Mode,
+) -> Result<()> {
+    if fields.is_empty()
+        || fields.len() > MAX_FIELDS
+        || roles.is_empty()
+        || roles.len() > MAX_ROLES
+        || roles.iter().any(|id| *id <= 0)
+        || !fields
+            .iter()
+            .all(|(table, field)| catalog.restrictable(table, field))
+        || (mode == Mode::Mask
+            && !fields.iter().all(|(table, field)| {
+                catalog
+                    .field(table, field)
+                    .is_some_and(|(_, field)| field.personal.is_some())
+            }))
+    {
+        return Err(Error::Invalid);
+    }
+    Ok(())
 }
 
 fn change(role: i64, table: &str, field: &str, old: bool, new: bool) -> Change {

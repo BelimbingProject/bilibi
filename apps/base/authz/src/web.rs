@@ -110,7 +110,7 @@ pub struct Pages {
     /// Names and proves the companies custom roles belong to.
     pub parties: Arc<bilibi_tenancy::PartyProofs>,
     pub step_up: Arc<bilibi_step_up::StepUp>,
-    pub mutations: Arc<bilibi_database::MutationBoundary>,
+    pub writer: Arc<crate::PageWriterBinding>,
 }
 impl Pages {
     async fn view(

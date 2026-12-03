@@ -7,11 +7,11 @@
 //! operation's capability, `Grants` re-proves it inside the write, and the
 //! escalation guard the account page applies holds here too (a role or a
 //! capability is grantable only by an actor who holds everything it grants; a
-//! full-access role only by a full-access actor). Every write is a Base
-//! Step-up operation declared by Authz, so an agent gets `step_up_required`
-//! and succeeds with its person's code.
+//! full-access role only by a full-access actor).
 mod consent;
+mod policy;
 mod principals;
+mod restrictions;
 mod web;
 
 use bilibi_agent_api::{
@@ -41,6 +41,47 @@ const STEP_UP_GRANT_ALL: &str = "base.authz.grant_all_role.assign";
 const STEP_UP_CAPABILITY: &str = "base.authz.principal_capability.set";
 const STEP_UP_ROLE_CAPABILITY: &str = "base.authz.role_capability.set";
 const STEP_UP_SYSTEM: &str = "base.authz.system_principal.set";
+
+struct PageWriter(Arc<bilibi_agent_api::page::PageContracts>);
+impl bilibi_authz::PageWriter for PageWriter {
+    fn submit<'a>(
+        &'a self,
+        db: &'a mut bilibi_database::Db,
+        scope: &'a Scope,
+        credential: &'a str,
+        event: &'a str,
+        contract: &'static str,
+        input: Value,
+    ) -> bilibi_authz::PageWrite<'a> {
+        Box::pin(async move {
+            let call = bilibi_agent_api::page::Call {
+                scope,
+                credential,
+                service: "base/authz.pages",
+                event,
+                contract,
+            };
+            self.0
+                .submit(db, &call, input)
+                .await
+                .map_err(|error| match error {
+                    bilibi_agent_api::Error::InvalidInput(fields) => {
+                        bilibi_authz::PageWriteError::Fields(fields)
+                    }
+                    bilibi_agent_api::Error::Backend(error) => {
+                        bilibi_authz::PageWriteError::Backend(error)
+                    }
+                    bilibi_agent_api::Error::Forbidden => {
+                        bilibi_authz::PageWriteError::Backend(Error::Forbidden)
+                    }
+                    bilibi_agent_api::Error::NotFound => {
+                        bilibi_authz::PageWriteError::Backend(Error::NotFound)
+                    }
+                    _ => bilibi_authz::PageWriteError::Backend(Error::Internal),
+                })
+        })
+    }
+}
 
 struct Bound {
     grants: Arc<Grants>,
@@ -526,12 +567,21 @@ async fn review(
 }
 
 impl WriteHandler for Write {
+    fn audit_event<'a>(&self, _operation: &'a str) -> Option<&'a str> {
+        matches!(self, Self::CreateRole).then_some(roles::CREATED_EVENT)
+    }
+    fn requires_homogeneous_plan(&self) -> bool {
+        matches!(self, Self::CreateRole)
+    }
     fn owner(&self) -> &'static str {
         "base/authz_agent"
     }
 
     fn requires_work_company(&self) -> bool {
-        !matches!(self, Self::AutomationConsent | Self::SystemPrincipal)
+        !matches!(
+            self,
+            Self::CreateRole | Self::AutomationConsent | Self::SystemPrincipal
+        )
     }
 
     fn preview<'a>(
@@ -767,9 +817,12 @@ inventory::submit! { Contribution::new(
 inventory::submit! {
     bilibi_module_registry::Module {
         id: "base/authz_agent", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/agent_api", "base/events", "base/schedule", "base/ui", "base/menu", "base/settings", "base/system"],
+        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/agent_api", "base/events", "base/schedule", "base/ui", "base/menu", "base/settings", "base/system", "base/step_up"],
         migrations: &[],
         services: &[bilibi_module_registry::Service { id: "base/authz_agent.binding", factory: |services| {
+            policy::bind(services.get(bilibi_step_up::SERVICE)?)?;
+            restrictions::bind(services.get("base/authz.field_restrictions")?)?;
+            services.get::<bilibi_authz::PageWriterBinding>("base/authz.page_writer")?.bind(Arc::new(PageWriter(services.get(bilibi_agent_api::page::SERVICE)?)))?;
             let bound = Bound {
                 grants: services.get("base/authz.grants")?,
                 schedules: consent::schedules(services.get("base/schedule.store")?),

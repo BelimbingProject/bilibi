@@ -232,6 +232,42 @@ pub struct Window {
     /// What the tenant stored (before the installation limits apply).
     pub tenant_window_minutes: i64,
     pub tenant_cap_hours: i64,
+    limit_versions: [Option<i64>; 2],
+}
+
+impl Window {
+    pub fn review_version(&self) -> String {
+        let [minutes, hours] = self.limit_versions;
+        format!(
+            "{}:{}:{}:{}",
+            self.tenant_window_minutes,
+            self.tenant_cap_hours,
+            minutes.unwrap_or_default(),
+            hours.unwrap_or_default()
+        )
+    }
+}
+
+/// Stored policy window for a reviewed change.
+pub async fn window_snapshot(
+    client: &dyn ProofClient,
+    scope: &Scope,
+    window: Window,
+) -> Result<Value> {
+    let mut snapshot = json!({
+        "tenant_window_minutes": window.tenant_window_minutes,
+        "tenant_cap_hours": window.tenant_cap_hours,
+        "version": window.review_version(),
+    });
+    match bilibi_tenancy::prove_owner(client, scope).await {
+        Ok(_) => {
+            snapshot["window_limit_minutes"] = json!(window.window_limit_minutes);
+            snapshot["cap_limit_hours"] = json!(window.cap_limit_hours);
+        }
+        Err(Error::Forbidden) => {}
+        Err(error) => return Err(error),
+    }
+    Ok(snapshot)
 }
 
 /// The installation owner supplies current enforcement policy. Missing binding fails closed.
@@ -1225,25 +1261,38 @@ impl StepUp {
     pub async fn window(&self, scope: &Scope) -> Result<Window> {
         let unit = self.connection();
         let client = unit.try_get().await?;
+        self.window_on(&**client, scope).await
+    }
+
+    /// Read the current window on the caller's connection.
+    pub async fn window_on(&self, client: &dyn ReadClient, scope: &Scope) -> Result<Window> {
         let int = |value: Value| value.as_i64().ok_or(Error::Internal);
-        let tenant_window = int(self
+        let mut tenant = self
             .settings
-            .get(&**client, scope, Target::Tenant, policy::WINDOW_KEY)
-            .await?
+            .resolve_many(
+                client,
+                scope,
+                Target::Tenant,
+                &[policy::WINDOW_KEY, policy::CAP_KEY],
+            )
+            .await?;
+        let tenant_window = int(tenant
+            .remove(policy::WINDOW_KEY)
+            .ok_or(Error::Internal)?
             .value)?;
-        let tenant_cap = int(self
+        let tenant_cap = int(tenant.remove(policy::CAP_KEY).ok_or(Error::Internal)?.value)?;
+        let mut limits = self
             .settings
-            .get(&**client, scope, Target::Tenant, policy::CAP_KEY)
-            .await?
-            .value)?;
-        let window_limit = int(self
-            .settings
-            .get_global(&**client, policy::WINDOW_LIMIT_KEY)
-            .await?)?;
-        let cap_limit = int(self
-            .settings
-            .get_global(&**client, policy::CAP_LIMIT_KEY)
-            .await?)?;
+            .get_versioned_globals(client, &[policy::WINDOW_LIMIT_KEY, policy::CAP_LIMIT_KEY])
+            .await?;
+        let (window_limit, window_limit_version) = limits
+            .remove(policy::WINDOW_LIMIT_KEY)
+            .ok_or(Error::Internal)?;
+        let (cap_limit, cap_limit_version) = limits
+            .remove(policy::CAP_LIMIT_KEY)
+            .ok_or(Error::Internal)?;
+        let window_limit = int(window_limit)?;
+        let cap_limit = int(cap_limit)?;
         let cap_hours = tenant_cap.min(cap_limit);
         Ok(Window {
             window_minutes: tenant_window.min(window_limit).min(cap_hours * 60),
@@ -1252,7 +1301,78 @@ impl StepUp {
             cap_limit_hours: cap_limit,
             tenant_window_minutes: tenant_window,
             tenant_cap_hours: tenant_cap,
+            limit_versions: [window_limit_version, cap_limit_version],
         })
+    }
+
+    /// The stored choices for an operation, used to fence a reviewed edit.
+    pub async fn policy_snapshot_on(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+        key: &str,
+    ) -> Result<Value> {
+        self.declared(key).ok_or(Error::NotFound)?;
+        let (choices, floors) = self.stored_on(client, scope).await?;
+        Ok(json!({"choice": choices.get(key), "floor": floors.get(key)}))
+    }
+
+    /// Stored snapshots for all declared operations, read in one policy query.
+    pub async fn policy_snapshots_on(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+    ) -> Result<Value> {
+        let (choices, floors) = self.stored_on(client, scope).await?;
+        let mut snapshots = Map::new();
+        for declared in self.catalog() {
+            let key = declared.operation.key;
+            snapshots.insert(
+                key.to_owned(),
+                json!({"choice": choices.get(key), "floor": floors.get(key)}),
+            );
+        }
+        Ok(Value::Object(snapshots))
+    }
+
+    /// Validate an operation choice using the same floor rules as the setter.
+    pub async fn validate_mode_on(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+        key: &str,
+        mode: Option<Mode>,
+    ) -> Result<()> {
+        let declared = self.declared(key).ok_or(Error::NotFound)?;
+        let (choices, floors) = self.stored_on(client, scope).await?;
+        validate_mode(declared, &choices, &floors, mode)
+    }
+
+    /// Validate a floor change before review.
+    pub fn validate_floor(&self, key: &str) -> Result<()> {
+        if self.declared(key).ok_or(Error::NotFound)?.operation.always {
+            return Err(Error::Conflict);
+        }
+        Ok(())
+    }
+
+    /// Validate window or installation-limit bounds before review.
+    pub async fn validate_window_on(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+        minutes: i64,
+        hours: i64,
+        limits: bool,
+    ) -> Result<()> {
+        let window = self.window_on(client, scope).await?;
+        validate_window(window, minutes, hours, limits)
+    }
+
+    /// Hold the installation and tenant policy locks for this transaction.
+    pub async fn lock_policy_in(&self, tx: &MutationTransaction<'_>, scope: &Scope) -> Result<()> {
+        lock_policy(tx, GLOBAL_POLICY).await?;
+        lock_policy(tx, scope.tenant()).await
     }
 
     /// Stores the tenant's choice for one operation (`None` follows the
@@ -1268,10 +1388,7 @@ impl StepUp {
         let declared = self.declared(key).ok_or(Error::NotFound)?;
         lock_policy(tx, scope.tenant()).await?;
         let (mut choices, floors) = self.stored_on(tx.sql(), scope).await?;
-        let (floor, _) = effective(declared, &choices, &floors);
-        if declared.operation.always || (floor && mode == Some(Mode::Off)) {
-            return Err(Error::Conflict);
-        }
+        validate_mode(declared, &choices, &floors, mode)?;
         match mode {
             Some(mode) => choices.insert(key.to_owned(), json!(mode.as_str())),
             None => choices.remove(key),
@@ -1297,9 +1414,7 @@ impl StepUp {
         key: &str,
         floor: Option<bool>,
     ) -> Result<()> {
-        if self.declared(key).ok_or(Error::NotFound)?.operation.always {
-            return Err(Error::Conflict);
-        }
+        self.validate_floor(key)?;
         lock_policy(tx, GLOBAL_POLICY).await?;
         let (_, mut floors) = self.stored_on(tx.sql(), scope).await?;
         match floor {
@@ -1326,15 +1441,8 @@ impl StepUp {
         window_minutes: i64,
         cap_hours: i64,
     ) -> Result<()> {
-        let limits = self.window(scope).await?;
-        if !in_range(window_minutes, policy::WINDOW_RANGE)
-            || !in_range(cap_hours, policy::CAP_RANGE)
-            || cap_hours * 60 < window_minutes
-            || window_minutes > limits.window_limit_minutes
-            || cap_hours > limits.cap_limit_hours
-        {
-            return Err(Error::Invalid);
-        }
+        let limits = self.window_on(tx.sql(), scope).await?;
+        validate_window(limits, window_minutes, cap_hours, false)?;
         self.settings
             .put(
                 tx,
@@ -1357,12 +1465,12 @@ impl StepUp {
         window_limit_minutes: i64,
         cap_limit_hours: i64,
     ) -> Result<()> {
-        if !in_range(window_limit_minutes, policy::WINDOW_RANGE)
-            || !in_range(cap_limit_hours, policy::CAP_RANGE)
-            || cap_limit_hours * 60 < window_limit_minutes
-        {
-            return Err(Error::Invalid);
-        }
+        validate_window(
+            self.window_on(tx.sql(), scope).await?,
+            window_limit_minutes,
+            cap_limit_hours,
+            true,
+        )?;
         self.settings
             .put(
                 tx,
@@ -1401,6 +1509,29 @@ pub async fn end_agent_windows(
 
 fn in_range(value: i64, (low, high): (i64, i64)) -> bool {
     (low..=high).contains(&value)
+}
+
+fn validate_mode(
+    declared: &Declared,
+    choices: &Map<String, Value>,
+    floors: &Map<String, Value>,
+    mode: Option<Mode>,
+) -> Result<()> {
+    let (floor, _) = effective(declared, choices, floors);
+    if declared.operation.always || (floor && mode == Some(Mode::Off)) {
+        return Err(Error::Conflict);
+    }
+    Ok(())
+}
+fn validate_window(window: Window, minutes: i64, hours: i64, limits: bool) -> Result<()> {
+    if !in_range(minutes, policy::WINDOW_RANGE)
+        || !in_range(hours, policy::CAP_RANGE)
+        || hours * 60 < minutes
+        || (!limits && (minutes > window.window_limit_minutes || hours > window.cap_limit_hours))
+    {
+        return Err(Error::Invalid);
+    }
+    Ok(())
 }
 
 /// (floor, effective mode) of one operation under stored choices and floors.

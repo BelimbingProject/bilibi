@@ -8,7 +8,7 @@ mod portal_roles;
 use crate::step_up;
 use crate::{
     authorize_key,
-    roles::{NewRole, RoleErrors},
+    roles::{NewRole, RoleErrors, CREATED_EVENT},
     vocabulary::{SystemRole, Vocabulary},
     Reach,
 };
@@ -684,7 +684,7 @@ impl Grants {
         let client = db.get_mut().await?;
         let mut tx = self
             .boundary
-            .begin(&mut *client, actor.mutation_context("authz.role.create"))
+            .begin(&mut *client, actor.mutation_context(CREATED_EVENT))
             .await?;
         let created = self
             .create_role_in(&mut tx, actor, role, &capabilities)

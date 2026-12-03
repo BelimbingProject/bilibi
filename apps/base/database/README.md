@@ -25,7 +25,7 @@ which the check leaves alone; never use it for business data.
 
 `commit_checked` applies a caller’s admission check after action capture and before PostgreSQL commit. A successful commit runs its post-commit callbacks before returning.
 
-`commit_operations` captures an action for each supplied operation key in order. Each action uses the transaction's attribution and trace with the operation key as its event. The transaction commits those actions with the business changes and skips capture of the transaction-level action.
+`commit_operations` captures an action for each supplied audit event key in order, using the transaction's attribution and trace. The transaction commits those actions with the business changes and skips capture of the transaction-level action.
 
 The authoritative API is [src/transaction.rs](src/transaction.rs). Audit binds its
 `Capture` implementation once through `MutationBoundary::bind_capture` during
