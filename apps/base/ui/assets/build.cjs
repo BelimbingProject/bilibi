@@ -6,10 +6,11 @@ const os = require('node:os');
 const { execFileSync } = require('node:child_process');
 
 const args = process.argv.slice(2);
-const check = args.length === 1 && args[0] === '--check';
-const explicitOutput = args.length === 2 && args[0] === '--output';
-if (args.length && !check && !explicitOutput) {
-  throw new Error('Usage: build-assets.sh [--check | --output <path>]');
+const check = args[0] === '--check';
+const outputArgs = check ? args.slice(1) : args;
+const explicitOutput = outputArgs.length === 2 && outputArgs[0] === '--output' && outputArgs[1] && !outputArgs[1].startsWith('-');
+if (outputArgs.length && !explicitOutput) {
+  throw new Error('Usage: build-assets.sh [--check] [--output <path>]');
 }
 
 // Tailwind skips gitignored mounts even under a listed directory. Scan each
@@ -48,8 +49,9 @@ try {
       console.error('UI CSS differs between builds. A utility used only by a mounted container belongs in a Platform component or assets/domain-candidates.txt. Commit source changes only; Domains own no CSS.');
       process.exitCode = 1;
     }
-  } else {
-    const artifact = explicitOutput ? path.resolve(args[1]) : path.join(__dirname, 'app.css');
+  }
+  if (!process.exitCode && (!check || explicitOutput)) {
+    const artifact = explicitOutput ? path.resolve(outputArgs[1]) : path.join(__dirname, 'app.css');
     fs.mkdirSync(path.dirname(artifact), { recursive: true });
     // Leave identical bytes untouched, avoiding unnecessary Rust rebuilds.
     if (!fs.existsSync(artifact) || !compiled.equals(fs.readFileSync(artifact))) {
