@@ -146,11 +146,12 @@ pub(crate) async fn save_detail_in(
     organisation::require_writable(tx.sql(), scope, id, true).await?;
     let row = tx
         .sql()
-        .query_one(
-            "SELECT version,legal_entity_type_id,metadata,scope_activities FROM companies WHERE tenant_id=$1 AND id=$2",
+        .query_opt(
+            "SELECT version,legal_entity_type_id,metadata,scope_activities FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE",
             &[&scope.tenant(), &id],
         )
-        .await?;
+        .await?
+        .ok_or(crate::WriteError::NotFound)?;
     if row.get::<_, i64>(0) != version {
         return Err(Error::Conflict.into());
     }
