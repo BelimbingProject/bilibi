@@ -6,7 +6,7 @@
 //! for a Domain or agent calling the facade) and record each row through the
 //! caller's mutation transaction.
 use crate::{
-    contributions::{CREATE, DELETE, UPDATE},
+    contributions::{CREATE, DELETE, LIST, UPDATE},
     FieldError, WriteError,
 };
 use bilibi_authz::authorize_operator;
@@ -197,7 +197,6 @@ pub struct TypeUpdate {
     pub name: String,
     pub category: Option<String>,
     pub description: Option<String>,
-    pub is_active: Option<bool>,
     pub version: i64,
 }
 #[derive(Clone, Debug)]
@@ -251,28 +250,117 @@ fn validate_category(errors: &mut Vec<FieldError>, category: &Option<String>) ->
     }
 }
 
-/// What a create would refuse before touching the catalog, for a dialog
-/// that validates as values change; the uniqueness of
-/// the code is only known at the write. `category` is checked for department
-/// types only.
-pub fn check_new(new: &NewType, category: bool) -> Vec<FieldError> {
-    let mut errors = Vec::new();
-    validate_code(&mut errors, &new.code);
-    validate_name(&mut errors, &new.name);
-    if category {
-        validate_category(&mut errors, &new.category);
-    }
-    errors
+pub(crate) async fn authorize_write(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    capability: &str,
+) -> Result<()> {
+    authorize_operator(client, scope, LIST).await?;
+    bilibi_authz::authorize_key(client, scope, capability).await
 }
-/// What an update would refuse: the name, and for a department type whose
-/// category is submitted, that category.
-pub fn check_update(update: &TypeUpdate, category: bool) -> Vec<FieldError> {
-    let mut errors = Vec::new();
-    validate_name(&mut errors, &update.name);
-    if category && update.category.is_some() {
-        validate_category(&mut errors, &update.category);
+
+fn checked_description(
+    errors: &mut Vec<FieldError>,
+    description: &Option<String>,
+) -> Option<String> {
+    let limit = bilibi_ui::params::FIELD_LIMIT;
+    if description
+        .as_ref()
+        .is_some_and(|value| value.chars().count() > limit)
+    {
+        errors.push(FieldError::new(
+            "description",
+            format!("should be at most {limit} character(s)"),
+        ));
     }
-    errors
+    clean(description)
+}
+
+fn checked_category(
+    errors: &mut Vec<FieldError>,
+    category: &Option<String>,
+    department: bool,
+    required: bool,
+) -> Option<String> {
+    if department {
+        (required || category.is_some()).then(|| validate_category(errors, category))
+    } else {
+        if category.is_some() {
+            errors.push(FieldError::new(
+                "category",
+                "is only available for department types",
+            ));
+        }
+        None
+    }
+}
+
+pub(crate) struct NewProposal {
+    pub code: String,
+    pub name: String,
+    pub category: Option<String>,
+    pub description: Option<String>,
+    pub is_active: bool,
+}
+
+pub(crate) fn normalize_new(
+    new: &NewType,
+    department: bool,
+) -> std::result::Result<NewProposal, Vec<FieldError>> {
+    let mut errors = Vec::new();
+    let proposal = NewProposal {
+        code: validate_code(&mut errors, &new.code),
+        name: validate_name(&mut errors, &new.name),
+        category: checked_category(&mut errors, &new.category, department, true),
+        description: checked_description(&mut errors, &new.description),
+        is_active: new.is_active.unwrap_or(true),
+    };
+    if errors.is_empty() {
+        Ok(proposal)
+    } else {
+        Err(errors)
+    }
+}
+
+pub(crate) fn normalize_update(
+    update: &TypeUpdate,
+    department: bool,
+) -> std::result::Result<TypeUpdate, Vec<FieldError>> {
+    let mut errors = Vec::new();
+    let proposal = TypeUpdate {
+        name: validate_name(&mut errors, &update.name),
+        category: checked_category(&mut errors, &update.category, department, false),
+        description: checked_description(&mut errors, &update.description),
+        version: update.version,
+    };
+    if errors.is_empty() {
+        Ok(proposal)
+    } else {
+        Err(errors)
+    }
+}
+
+pub fn check_new(new: &NewType, department: bool) -> Vec<FieldError> {
+    normalize_new(new, department).err().unwrap_or_default()
+}
+
+pub fn check_update(update: &TypeUpdate, department: bool) -> Vec<FieldError> {
+    normalize_update(update, department)
+        .err()
+        .unwrap_or_default()
+}
+
+pub(crate) fn check_availability(
+    current: bool,
+    requested: bool,
+) -> std::result::Result<(), WriteError> {
+    if current == requested {
+        return Err(WriteError::Invalid(vec![FieldError::new(
+            "is_active",
+            "must change the current availability",
+        )]));
+    }
+    Ok(())
 }
 
 /// `code` is unique across the catalog; the check runs after the advisory
@@ -308,21 +396,25 @@ pub async fn create_legal_entity_type(
     scope: &Scope,
     new: &NewType,
 ) -> Result<Outcome<LegalEntityType>> {
-    authorize_operator(tx.sql(), scope, CREATE).await?;
-    let mut errors = Vec::new();
-    let code = validate_code(&mut errors, &new.code);
-    let name = validate_name(&mut errors, &new.name);
-    let description = clean(&new.description);
-    if errors.is_empty() {
-        lock_code(tx.sql(), "company_legal_entity_types", &code).await?;
-        if code_taken(tx.sql(), false, &code).await? {
-            errors.push(FieldError::new("code", "has already been taken"));
-        }
+    authorize_write(tx.sql(), scope, CREATE).await?;
+    let new = match normalize_new(new, false) {
+        Ok(new) => new,
+        Err(errors) => return Ok(Outcome::Refused(errors)),
+    };
+    let NewProposal {
+        code,
+        name,
+        description,
+        is_active,
+        ..
+    } = new;
+    lock_code(tx.sql(), "company_legal_entity_types", &code).await?;
+    if code_taken(tx.sql(), false, &code).await? {
+        return Ok(Outcome::Refused(vec![FieldError::new(
+            "code",
+            "has already been taken",
+        )]));
     }
-    if !errors.is_empty() {
-        return Ok(Outcome::Refused(errors));
-    }
-    let is_active = new.is_active.unwrap_or(true);
     let created = tx
         .mutate(move |sql| {
             Box::pin(async move {
@@ -341,22 +433,25 @@ pub async fn create_department_type(
     scope: &Scope,
     new: &NewType,
 ) -> Result<Outcome<DepartmentType>> {
-    authorize_operator(tx.sql(), scope, CREATE).await?;
-    let mut errors = Vec::new();
-    let code = validate_code(&mut errors, &new.code);
-    let name = validate_name(&mut errors, &new.name);
-    let category = validate_category(&mut errors, &new.category);
-    let description = clean(&new.description);
-    if errors.is_empty() {
-        lock_code(tx.sql(), "company_department_types", &code).await?;
-        if code_taken(tx.sql(), true, &code).await? {
-            errors.push(FieldError::new("code", "has already been taken"));
-        }
+    authorize_write(tx.sql(), scope, CREATE).await?;
+    let new = match normalize_new(new, true) {
+        Ok(new) => new,
+        Err(errors) => return Ok(Outcome::Refused(errors)),
+    };
+    let NewProposal {
+        code,
+        name,
+        category,
+        description,
+        is_active,
+    } = new;
+    lock_code(tx.sql(), "company_department_types", &code).await?;
+    if code_taken(tx.sql(), true, &code).await? {
+        return Ok(Outcome::Refused(vec![FieldError::new(
+            "code",
+            "has already been taken",
+        )]));
     }
-    if !errors.is_empty() {
-        return Ok(Outcome::Refused(errors));
-    }
-    let is_active = new.is_active.unwrap_or(true);
     let created = tx
         .mutate(move |sql| {
             Box::pin(async move {
@@ -402,7 +497,7 @@ pub async fn update_legal_entity_type(
     id: i64,
     update: &TypeUpdate,
 ) -> std::result::Result<Outcome<LegalEntityType>, WriteError> {
-    authorize_operator(tx.sql(), scope, UPDATE).await?;
+    authorize_write(tx.sql(), scope, UPDATE).await?;
     let row = lock_version(
         tx.sql(),
         "company_legal_entity_types",
@@ -412,17 +507,16 @@ pub async fn update_legal_entity_type(
     )
     .await?;
     let before = LegalEntityType::from_row(&row);
-    let mut errors = Vec::new();
-    let name = validate_name(&mut errors, &update.name);
-    if !errors.is_empty() {
-        return Ok(Outcome::Refused(errors));
-    }
-    let description = clean(&update.description);
-    let is_active = update.is_active.unwrap_or(before.is_active);
+    let update = match normalize_update(update, false) {
+        Ok(update) => update,
+        Err(errors) => return Ok(Outcome::Refused(errors)),
+    };
+    let name = update.name;
+    let description = update.description;
     let saved = tx
         .mutate(move |sql| {
             Box::pin(async move {
-                let row = sql.query_one(&format!("UPDATE company_legal_entity_types SET name=$2,description=$3,is_active=$4,version=version+1,updated_at=now() WHERE id=$1 RETURNING {LEGAL_COLUMNS}"), &[&id,&name,&description,&is_active]).await?;
+                let row = sql.query_one(&format!("UPDATE company_legal_entity_types SET name=$2,description=$3,version=version+1,updated_at=now() WHERE id=$1 RETURNING {LEGAL_COLUMNS}"), &[&id,&name,&description]).await?;
                 let saved = LegalEntityType::from_row(&row);
                 let change = Change { kind: "company.legal_entity_type".into(), id, old: before.to_json(), new: saved.to_json() };
                 Ok((saved, vec![change]))
@@ -438,7 +532,7 @@ pub async fn update_department_type(
     id: i64,
     update: &TypeUpdate,
 ) -> std::result::Result<Outcome<DepartmentType>, WriteError> {
-    authorize_operator(tx.sql(), scope, UPDATE).await?;
+    authorize_write(tx.sql(), scope, UPDATE).await?;
     let row = lock_version(
         tx.sql(),
         "company_department_types",
@@ -448,22 +542,17 @@ pub async fn update_department_type(
     )
     .await?;
     let before = DepartmentType::from_row(&row);
-    let mut errors = Vec::new();
-    let name = validate_name(&mut errors, &update.name);
-    let category = if update.category.is_some() {
-        validate_category(&mut errors, &update.category)
-    } else {
-        before.category.clone()
+    let update = match normalize_update(update, true) {
+        Ok(update) => update,
+        Err(errors) => return Ok(Outcome::Refused(errors)),
     };
-    if !errors.is_empty() {
-        return Ok(Outcome::Refused(errors));
-    }
-    let description = clean(&update.description);
-    let is_active = update.is_active.unwrap_or(before.is_active);
+    let name = update.name;
+    let description = update.description;
+    let category = update.category.unwrap_or_else(|| before.category.clone());
     let saved = tx
         .mutate(move |sql| {
             Box::pin(async move {
-                let row = sql.query_one(&format!("UPDATE company_department_types SET name=$2,category=$3,description=$4,is_active=$5,version=version+1,updated_at=now() WHERE id=$1 RETURNING {DEPARTMENT_COLUMNS}"), &[&id,&name,&category,&description,&is_active]).await?;
+                let row = sql.query_one(&format!("UPDATE company_department_types SET name=$2,category=$3,description=$4,version=version+1,updated_at=now() WHERE id=$1 RETURNING {DEPARTMENT_COLUMNS}"), &[&id,&name,&category,&description]).await?;
                 let saved = DepartmentType::from_row(&row);
                 let change = Change { kind: "company.department_type".into(), id, old: before.to_json(), new: saved.to_json() };
                 Ok((saved, vec![change]))
@@ -481,21 +570,28 @@ pub async fn set_legal_entity_type_availability(
     version: i64,
     is_active: bool,
 ) -> std::result::Result<LegalEntityType, WriteError> {
-    authorize_operator(tx.sql(), scope, UPDATE).await?;
-    let current = get_legal_entity_type(tx.sql(), id)
-        .await?
-        .ok_or(WriteError::NotFound)?;
-    let update = TypeUpdate {
-        name: current.name.clone(),
-        category: None,
-        description: current.description.clone(),
-        is_active: Some(is_active),
+    authorize_write(tx.sql(), scope, UPDATE).await?;
+    let row = lock_version(
+        tx.sql(),
+        "company_legal_entity_types",
+        LEGAL_COLUMNS,
+        id,
         version,
-    };
-    match update_legal_entity_type(tx, scope, id, &update).await? {
-        Outcome::Saved(saved) => Ok(saved),
-        Outcome::Refused(errors) => Err(WriteError::Invalid(errors)),
-    }
+    )
+    .await?;
+    let before = LegalEntityType::from_row(&row);
+    check_availability(before.is_active, is_active)?;
+    Ok(tx.mutate(move |sql| {
+        Box::pin(async move {
+            let row = sql.query_one(
+                &format!("UPDATE company_legal_entity_types SET is_active=$2,version=version+1,updated_at=now() WHERE id=$1 RETURNING {LEGAL_COLUMNS}"),
+                &[&id, &is_active],
+            ).await?;
+            let saved = LegalEntityType::from_row(&row);
+            let change = Change { kind: "company.legal_entity_type".into(), id, old: before.to_json(), new: saved.to_json() };
+            Ok((saved, vec![change]))
+        })
+    }).await?)
 }
 pub async fn set_department_type_availability(
     tx: &mut MutationTransaction<'_>,
@@ -504,21 +600,28 @@ pub async fn set_department_type_availability(
     version: i64,
     is_active: bool,
 ) -> std::result::Result<DepartmentType, WriteError> {
-    authorize_operator(tx.sql(), scope, UPDATE).await?;
-    let current = get_department_type(tx.sql(), id)
-        .await?
-        .ok_or(WriteError::NotFound)?;
-    let update = TypeUpdate {
-        name: current.name.clone(),
-        category: None,
-        description: current.description.clone(),
-        is_active: Some(is_active),
+    authorize_write(tx.sql(), scope, UPDATE).await?;
+    let row = lock_version(
+        tx.sql(),
+        "company_department_types",
+        DEPARTMENT_COLUMNS,
+        id,
         version,
-    };
-    match update_department_type(tx, scope, id, &update).await? {
-        Outcome::Saved(saved) => Ok(saved),
-        Outcome::Refused(errors) => Err(WriteError::Invalid(errors)),
-    }
+    )
+    .await?;
+    let before = DepartmentType::from_row(&row);
+    check_availability(before.is_active, is_active)?;
+    Ok(tx.mutate(move |sql| {
+        Box::pin(async move {
+            let row = sql.query_one(
+                &format!("UPDATE company_department_types SET is_active=$2,version=version+1,updated_at=now() WHERE id=$1 RETURNING {DEPARTMENT_COLUMNS}"),
+                &[&id, &is_active],
+            ).await?;
+            let saved = DepartmentType::from_row(&row);
+            let change = Change { kind: "company.department_type".into(), id, old: before.to_json(), new: saved.to_json() };
+            Ok((saved, vec![change]))
+        })
+    }).await?)
 }
 
 /// Deletes a type nothing uses (`InUse` while a live company or any
@@ -529,7 +632,7 @@ pub async fn delete_legal_entity_type(
     id: i64,
     version: i64,
 ) -> std::result::Result<(), WriteError> {
-    authorize_operator(tx.sql(), scope, DELETE).await?;
+    authorize_write(tx.sql(), scope, DELETE).await?;
     let row = lock_version(
         tx.sql(),
         "company_legal_entity_types",
@@ -562,7 +665,7 @@ pub async fn delete_department_type(
     id: i64,
     version: i64,
 ) -> std::result::Result<(), WriteError> {
-    authorize_operator(tx.sql(), scope, DELETE).await?;
+    authorize_write(tx.sql(), scope, DELETE).await?;
     let row = lock_version(
         tx.sql(),
         "company_department_types",

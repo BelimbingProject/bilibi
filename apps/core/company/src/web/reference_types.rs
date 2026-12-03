@@ -386,7 +386,6 @@ impl ReferenceTypes {
             name: text("name").unwrap_or_default(),
             category: if category { text("category") } else { None },
             description: text("description"),
-            is_active: None,
             version,
         }
     }

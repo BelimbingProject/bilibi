@@ -209,7 +209,20 @@ impl Departments {
 
     async fn open_new(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         let client = db.get().await?;
-        let types = departments::available_types(&**client, scope, self.company_id).await?;
+        let types = match departments::available_types(&**client, scope, self.company_id).await {
+            Ok(types) => types,
+            Err(WriteError::Archived) => {
+                self.flash.put(StatusKind::Error, ARCHIVED);
+                return Ok(());
+            }
+            Err(WriteError::Access(Error::Forbidden)) => {
+                self.flash.put(StatusKind::Error, DENIED);
+                return Ok(());
+            }
+            Err(WriteError::NotFound) => return Err(Error::NotFound),
+            Err(WriteError::Access(error)) => return Err(error),
+            Err(_) => return Err(Error::Internal),
+        };
         self.flash.clear();
         self.dialog = Some(Dialog::New {
             values: HashMap::from([("status".into(), "active".into())]),

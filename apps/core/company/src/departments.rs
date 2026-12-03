@@ -111,10 +111,8 @@ pub async fn available_types(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     company_id: i64,
-) -> Result<Vec<crate::reference_types::DepartmentType>> {
-    bilibi_authz::authorize_key(client, scope, VIEW).await?;
-    require_live(client, scope, company_id).await?;
-    crate::setup::admit(client, scope, company_id).await?;
+) -> std::result::Result<Vec<crate::reference_types::DepartmentType>, WriteError> {
+    authorize_add(client, scope, company_id, false).await?;
     let existing: Vec<i64> = client
         .query(
             "SELECT department_type_id FROM company_departments WHERE tenant_id=$1 AND company_id=$2",
@@ -138,6 +136,18 @@ pub async fn available_types(
         .collect())
 }
 
+async fn authorize_add(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    lock: bool,
+) -> std::result::Result<(), WriteError> {
+    bilibi_authz::authorize_key(client, scope, VIEW).await?;
+    authorize_target(client, scope, company_id, UPDATE).await?;
+    require_writable(client, scope, company_id, lock).await?;
+    Ok(())
+}
+
 #[derive(Clone, Debug)]
 pub enum Outcome {
     Saved(Department),
@@ -152,8 +162,7 @@ pub async fn create(
     department_type_id: i64,
     status: &str,
 ) -> std::result::Result<Outcome, WriteError> {
-    authorize_target(tx.sql(), scope, company_id, UPDATE).await?;
-    require_writable(tx.sql(), scope, company_id, true).await?;
+    authorize_add(tx.sql(), scope, company_id, true).await?;
     let mut errors = Vec::new();
     if !STATUSES.contains(&status) {
         errors.push(FieldError::new("status", "is invalid"));

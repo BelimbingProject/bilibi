@@ -24,6 +24,7 @@ const REFERENCE_UPDATE: &str = "core.company.reference_type.update";
 const REFERENCE_TOGGLE: &str = "core.company.reference_type.toggle";
 const REFERENCE_DELETE: &str = "core.company.reference_type.delete";
 const DEPARTMENT_LIST: &str = "core.company.department.list";
+const DEPARTMENT_AVAILABLE_TYPES: &str = "core.company.department.available_types";
 const DEPARTMENT_CREATE: &str = "core.company.department.create";
 const DEPARTMENT_STATUS: &str = "core.company.department.change_status";
 const DEPARTMENT_HEAD: &str = "core.company.department.set_head";
@@ -167,6 +168,73 @@ impl Browser<'_> {
             })
             .await?)
     }
+}
+
+async fn submit_form(body: &LiveBody, form_id: &str, values: Value) -> Result<Value, Error> {
+    let dir = std::env::current_dir()?.join("company-administration-browser");
+    std::fs::create_dir_all(&dir)?;
+    let page = dir.join("form.html");
+    let live = bilibi_ui::Assets::get("/assets/live.js").ok_or("Live browser asset missing")?;
+    std::fs::write(dir.join("live.js"), &live.bytes)?;
+    std::fs::write(
+        &page,
+        format!(
+            r#"<!doctype html><meta charset="utf-8">
+        <main data-live data-live-socket="ws://localhost/live">{}</main>
+        <script id="submitted-intent" type="application/json"></script>
+        <script>
+        window.WebSocket = class {{
+            static OPEN = 1;
+            readyState = 1;
+            send(wire) {{
+                const intent = JSON.parse(wire);
+                if (intent.type === 'event') document.getElementById('submitted-intent').textContent = wire;
+            }}
+        }};
+        </script>
+        <script src="live.js"></script>
+        <script>
+        const form = document.getElementById({});
+        for (const [name, value] of Object.entries({})) {{
+            const field = form.elements.namedItem(name);
+            field.value = value;
+        }}
+        form.requestSubmit(form.querySelector('button[type=submit]'));
+        </script>"#,
+            body.html,
+            json!(form_id),
+            values
+        ),
+    )?;
+    let chromium = std::env::var_os("WALKTHROUGH_CHROMIUM").unwrap_or_else(|| "chromium".into());
+    let mut command = tokio::process::Command::new(chromium);
+    command
+        .args([
+            "--headless",
+            "--no-sandbox",
+            "--disable-gpu",
+            "--disable-background-networking",
+            "--no-first-run",
+            "--dump-dom",
+        ])
+        .arg(format!("--user-data-dir={}", dir.join("profile").display()))
+        .arg(format!("file://{}", page.display()))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(25), command.output()).await??;
+    if !output.status.success() {
+        return Err(format!("Chromium could not submit {form_id}: {}", output.status).into());
+    }
+    let html = String::from_utf8(output.stdout)?;
+    let wire = html
+        .split_once(r#"<script id="submitted-intent" type="application/json">"#)
+        .and_then(|(_, rest)| rest.split_once("</script>"))
+        .map(|(wire, _)| wire)
+        .filter(|wire| !wire.is_empty())
+        .ok_or_else(|| format!("{form_id} did not send a live submit event"))?;
+    let intent: Value = serde_json::from_str(wire)?;
+    Ok(intent["payload"].clone())
 }
 
 async fn history(
@@ -316,21 +384,21 @@ async fn main() -> Result<(), Error> {
         ),
     ] {
         let mut catalog = browser.mount(db, page, HashMap::new()).await?;
+        let form_id = format!("{}-form", kind.replace('_', "-"));
         let mut browser_create = json!({
-            "type":"create_reference_type",
             format!("{kind}[code]"):"PARITY_BROWSER",
-            format!("{kind}[name]"):"Parity Browser",
-            format!("{kind}[is_active]"):"true"
+            format!("{kind}[name]"):"Parity Browser"
         });
         let mut agent_create = json!({"kind":kind,"code":"PARITY_AGENT","name":"Parity Agent"});
         if kind == "department_type" {
             browser_create["department_type[category]"] = json!("operational");
             agent_create["category"] = json!("operational");
         }
-        browser
+        let form = browser
             .send(db, &mut catalog, Some(json!({"type":"new"})))
             .await?;
-        browser.send(db, &mut catalog, Some(browser_create)).await?;
+        let submitted = submit_form(&form, &form_id, browser_create).await?;
+        browser.send(db, &mut catalog, Some(submitted)).await?;
         let agent_type = ai_write(
             db,
             &plans,
@@ -363,22 +431,35 @@ async fn main() -> Result<(), Error> {
         assert_eq!(browser_type["is_active"], true);
         assert!(browser_type["description"].is_null());
 
-        browser
+        let form = browser
             .send(
                 db,
                 &mut catalog,
                 Some(json!({"type":"edit","id":browser_id.to_string()})),
             )
             .await?;
-        let mut browser_update =
-            json!({"type":"update_reference_type", format!("{kind}[name]"):"Parity renamed"});
-        let mut agent_update =
-            json!({"kind":kind,"id":agent_id,"version":version,"name":"Parity renamed"});
+        let mut browser_update = json!({format!("{kind}[name]"):"Parity renamed"});
+        let mut agent_update = json!({"kind":kind,"id":agent_id,"version":version,"name":" Parity renamed ", "description":" "});
         if kind == "department_type" {
             browser_update["department_type[category]"] = json!("administrative");
             agent_update["category"] = json!("administrative");
         }
-        browser.send(db, &mut catalog, Some(browser_update)).await?;
+        let submitted = submit_form(&form, &form_id, browser_update).await?;
+        browser.send(db, &mut catalog, Some(submitted)).await?;
+        let padded_update = [PlannedOperation {
+            key: REFERENCE_UPDATE.into(),
+            input: agent_update.clone(),
+        }];
+        let review = plans.preview(db, &agent, &padded_update).await?;
+        let changes = review["results"][0]["preview"]["result"]["changes"]
+            .as_array()
+            .ok_or("reference edit preview missing")?;
+        assert!(changes
+            .iter()
+            .any(|change| change["field"] == "name" && change["to"] == "Parity renamed"));
+        assert!(changes
+            .iter()
+            .any(|change| change["field"] == "description" && change["to"].is_null()));
         let edited = ai_write(
             db,
             &plans,
@@ -401,20 +482,38 @@ async fn main() -> Result<(), Error> {
             assert_eq!(plans.preview(db, &agent, &in_use).await?["valid"], false);
         }
         if kind == "department_type" {
-            browser
+            let options = result(
+                &registry
+                    .read(
+                        db,
+                        &agent_scope,
+                        DEPARTMENT_AVAILABLE_TYPES,
+                        &json!({"company_id":1}),
+                    )
+                    .await?,
+            );
+            let choices = options
+                .as_array()
+                .ok_or("department type choices missing")?;
+            assert!(choices
+                .iter()
+                .any(|entry| entry["id"] == agent_id && entry["name"] == "Parity renamed"));
+            assert!(!choices
+                .iter()
+                .any(|entry| entry["code"] == "ENG" || entry["code"] == "OPS"));
+            let form = browser
                 .send(db, &mut departments, Some(json!({"type":"new"})))
                 .await?;
-            browser
-                .send(
-                    db,
-                    &mut departments,
-                    Some(json!({
-                        "type":"create_department",
-                        "department[department_type_id]":browser_id.to_string(),
-                        "department[status]":"active"
-                    })),
-                )
-                .await?;
+            let submitted = submit_form(
+                &form,
+                "department-form",
+                json!({
+                    "department[department_type_id]":browser_id.to_string(),
+                    "department[status]":"active"
+                }),
+            )
+            .await?;
+            browser.send(db, &mut departments, Some(submitted)).await?;
             let browser_department: i64 = client.query_one(
                 "SELECT id FROM company_departments WHERE tenant_id=$1 AND company_id=1 AND department_type_id=$2",
                 &[&tenant, &browser_id],
@@ -591,6 +690,15 @@ async fn main() -> Result<(), Error> {
                 Some(json!({"type":"toggle_active","id":browser_id.to_string()})),
             )
             .await?;
+        let same_state = [PlannedOperation {
+            key: REFERENCE_TOGGLE.into(),
+            input: json!({"kind":kind,"id":agent_id,"version":edited["version"],"is_active":true}),
+        }];
+        let refused = plans.preview(db, &agent, &same_state).await?;
+        assert_eq!(
+            refused["results"][0]["error"]["fields"]["is_active"][0],
+            "must change the current availability"
+        );
         let changed = ai_write(
             db,
             &plans,

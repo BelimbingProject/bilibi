@@ -17,6 +17,7 @@ use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 
 pub(crate) const DEPARTMENT_LIST: &str = "core.company.department.list";
+pub(crate) const DEPARTMENT_AVAILABLE_TYPES: &str = "core.company.department.available_types";
 pub(crate) const DEPARTMENT_CREATE: &str = "core.company.department.create";
 pub(crate) const DEPARTMENT_STATUS: &str = "core.company.department.change_status";
 pub(crate) const DEPARTMENT_HEAD: &str = "core.company.department.set_head";
@@ -109,6 +110,34 @@ impl ReadHandler for DepartmentList {
     }
 }
 
+struct DepartmentAvailableTypes;
+impl ReadHandler for DepartmentAvailableTypes {
+    fn owner(&self) -> &'static str {
+        "core/company"
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company_id = positive(input, "company_id")?;
+            let available =
+                departments::available_types(client.sql_client().await?, scope, company_id)
+                    .await
+                    .map_err(write_error)?;
+            Ok(json!(available
+                .into_iter()
+                .map(|row| json!({
+                    "id":row.id,"code":row.code,"name":row.name,"category":row.category
+                }))
+                .collect::<Vec<_>>())
+            .into())
+        })
+    }
+}
+
 struct DepartmentCreate;
 impl WriteHandler for DepartmentCreate {
     fn audit_as_operation(&self) -> bool {
@@ -136,12 +165,14 @@ impl WriteHandler for DepartmentCreate {
             let company_id = positive(input, "company_id")?;
             let department_type_id = positive(input, "department_type_id")?;
             let status = input["status"].as_str().unwrap_or("active");
-            preview_department_target(client, scope, company_id).await?;
             if !departments::STATUSES.contains(&status) {
                 return Err(invalid(vec![FieldError::new("status", "is invalid")]));
             }
             let sql = client.sql_client().await?;
-            let available = departments::available_types(sql, scope, company_id).await?;
+            let available = departments::available_types(sql, scope, company_id)
+                .await
+                .map_err(write_error)?;
+            reserve_writable_company(client, company_id, "company_id")?;
             let department_type = available
                 .into_iter()
                 .find(|entry| entry.id == department_type_id)
@@ -444,12 +475,11 @@ impl ReferenceKind {
     }
 }
 
-fn new_reference(input: &Value, kind: ReferenceKind) -> NewType {
+fn new_reference(input: &Value) -> NewType {
     NewType {
         code: text(input, "code").unwrap_or_default(),
         name: text(input, "name").unwrap_or_default(),
-        category: matches!(kind, ReferenceKind::Department)
-            .then(|| text(input, "category").unwrap_or_default()),
+        category: text(input, "category"),
         description: text(input, "description"),
         is_active: input["is_active"].as_bool(),
     }
@@ -457,10 +487,12 @@ fn new_reference(input: &Value, kind: ReferenceKind) -> NewType {
 fn reference_update(input: &Value, kind: ReferenceKind) -> bilibi_agent_api::Result<TypeUpdate> {
     Ok(TypeUpdate {
         name: text(input, "name").unwrap_or_default(),
-        category: matches!(kind, ReferenceKind::Department)
-            .then(|| text(input, "category").unwrap_or_default()),
+        category: if matches!(kind, ReferenceKind::Department) {
+            Some(text(input, "category").unwrap_or_default())
+        } else {
+            text(input, "category")
+        },
         description: text(input, "description"),
-        is_active: None,
         version: positive(input, "version")?,
     })
 }
@@ -512,14 +544,13 @@ impl WriteHandler for ReferenceCreate {
         Box::pin(async move {
             let kind = ReferenceKind::parse(input)?;
             let sql = client.sql_client().await?;
-            bilibi_authz::authorize_operator(sql, scope, crate::CREATE).await?;
-            let new = new_reference(input, kind);
-            let errors =
-                reference_types::check_new(&new, matches!(kind, ReferenceKind::Department));
-            if !errors.is_empty() {
-                return Err(invalid(errors));
-            }
-            let code = new.code.trim();
+            reference_types::authorize_write(sql, scope, crate::CREATE).await?;
+            let new = reference_types::normalize_new(
+                &new_reference(input),
+                matches!(kind, ReferenceKind::Department),
+            )
+            .map_err(invalid)?;
+            let code = &new.code;
             if reference_types::code_taken(sql, matches!(kind, ReferenceKind::Department), code)
                 .await?
             {
@@ -538,7 +569,16 @@ impl WriteHandler for ReferenceCreate {
                     "is already used by an earlier operation",
                 )]));
             }
-            Ok(json!({"summary":"Create a company reference type","kind":kind.key(),"changes":[{"field":"code","from":null,"to":new.code},{"field":"name","from":null,"to":new.name},{"field":"category","from":null,"to":new.category},{"field":"description","from":null,"to":new.description},{"field":"is_active","from":null,"to":new.is_active.unwrap_or(true)}]}).into())
+            let mut changes = vec![
+                json!({"field":"code","from":null,"to":new.code}),
+                json!({"field":"name","from":null,"to":new.name}),
+                json!({"field":"description","from":null,"to":new.description}),
+                json!({"field":"is_active","from":null,"to":new.is_active}),
+            ];
+            if let Some(category) = new.category {
+                changes.push(json!({"field":"category","from":null,"to":category}));
+            }
+            Ok(json!({"summary":"Create a company reference type","kind":kind.key(),"changes":changes}).into())
         })
     }
     fn commit<'a>(
@@ -549,7 +589,7 @@ impl WriteHandler for ReferenceCreate {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let kind = ReferenceKind::parse(input)?;
-            let new = new_reference(input, kind);
+            let new = new_reference(input);
             let value = match kind {
                 ReferenceKind::LegalEntity => {
                     match reference_types::create_legal_entity_type(tx, scope, &new).await? {
@@ -605,23 +645,30 @@ impl WriteHandler for ReferenceUpdate {
             let id = positive(input, "id")?;
             let update = reference_update(input, kind)?;
             let sql = client.sql_client().await?;
-            bilibi_authz::authorize_operator(sql, scope, crate::UPDATE).await?;
+            reference_types::authorize_write(sql, scope, crate::UPDATE).await?;
             let before = reference_snapshot(sql, kind, id).await?;
             if before["version"].as_i64() != Some(update.version) {
                 return Err(bilibi_database::Error::Conflict.into());
             }
-            let errors =
-                reference_types::check_update(&update, matches!(kind, ReferenceKind::Department));
-            if !errors.is_empty() {
-                return Err(invalid(errors));
-            }
+            let update = reference_types::normalize_update(
+                &update,
+                matches!(kind, ReferenceKind::Department),
+            )
+            .map_err(invalid)?;
             if !client.reserve_preview_value(
                 "core.company.reference_type",
                 &format!("{}:{id}", kind.key()),
             ) {
                 return Err(bilibi_database::Error::Conflict.into());
             }
-            Ok(json!({"summary":"Update a company reference type","kind":kind.key(),"id":id,"changes":[{"field":"name","from":before["name"],"to":update.name},{"field":"category","from":before["category"],"to":update.category},{"field":"description","from":before["description"],"to":update.description}]}).into())
+            let mut changes = vec![
+                json!({"field":"name","from":before["name"],"to":update.name}),
+                json!({"field":"description","from":before["description"],"to":update.description}),
+            ];
+            if let Some(category) = update.category {
+                changes.push(json!({"field":"category","from":before["category"],"to":category}));
+            }
+            Ok(json!({"summary":"Update a company reference type","kind":kind.key(),"id":id,"changes":changes}).into())
         })
     }
     fn commit<'a>(
@@ -687,11 +734,15 @@ impl WriteHandler for ReferenceToggle {
                 .as_bool()
                 .ok_or_else(|| invalid(vec![FieldError::new("is_active", "must be a boolean")]))?;
             let sql = client.sql_client().await?;
-            bilibi_authz::authorize_operator(sql, scope, crate::UPDATE).await?;
+            reference_types::authorize_write(sql, scope, crate::UPDATE).await?;
             let before = reference_snapshot(sql, kind, id).await?;
             if before["version"] != version {
                 return Err(bilibi_database::Error::Conflict.into());
             }
+            let current = before["is_active"]
+                .as_bool()
+                .ok_or(bilibi_database::Error::Internal)?;
+            reference_types::check_availability(current, is_active).map_err(write_error)?;
             if !client.reserve_preview_value(
                 "core.company.reference_type",
                 &format!("{}:{id}", kind.key()),
@@ -762,7 +813,7 @@ impl WriteHandler for ReferenceDelete {
             let id = positive(input, "id")?;
             let version = positive(input, "version")?;
             let sql = client.sql_client().await?;
-            bilibi_authz::authorize_operator(sql, scope, crate::DELETE).await?;
+            reference_types::authorize_write(sql, scope, crate::DELETE).await?;
             let before = reference_snapshot(sql, kind, id).await?;
             if before["version"] != version {
                 return Err(bilibi_database::Error::Conflict.into());
@@ -963,10 +1014,10 @@ fn reference_list_schema() -> Value {
     json!({"type":"object","required":["kind"],"properties":{"kind":{"type":"string","enum":["legal_entity_type","department_type"]}}})
 }
 fn reference_create_schema() -> Value {
-    json!({"type":"object","required":["kind","code","name"],"properties":{"kind":{"type":"string","enum":["legal_entity_type","department_type"]},"code":{"type":"string","maxLength":255},"name":{"type":"string","maxLength":255},"category":{"type":"string","enum":reference_types::CATEGORIES},"description":{"type":"string","maxLength":10000},"is_active":{"type":"boolean"}}})
+    json!({"type":"object","required":["kind","code","name"],"properties":{"kind":{"type":"string","enum":["legal_entity_type","department_type"]},"code":{"type":"string","maxLength":255},"name":{"type":"string","maxLength":255},"category":{"type":"string","enum":reference_types::CATEGORIES},"description":{"type":"string","maxLength":bilibi_ui::params::FIELD_LIMIT},"is_active":{"type":"boolean"}}})
 }
 fn reference_update_schema() -> Value {
-    json!({"type":"object","required":["kind","id","version","name"],"properties":{"kind":{"type":"string","enum":["legal_entity_type","department_type"]},"id":{"type":"integer","minimum":1},"version":{"type":"integer","minimum":1},"name":{"type":"string","maxLength":255},"category":{"type":"string","enum":reference_types::CATEGORIES},"description":{"type":"string","maxLength":10000}}})
+    json!({"type":"object","required":["kind","id","version","name"],"properties":{"kind":{"type":"string","enum":["legal_entity_type","department_type"]},"id":{"type":"integer","minimum":1},"version":{"type":"integer","minimum":1},"name":{"type":"string","maxLength":255},"category":{"type":"string","enum":reference_types::CATEGORIES},"description":{"type":"string","maxLength":bilibi_ui::params::FIELD_LIMIT}}})
 }
 fn reference_delete_schema() -> Value {
     json!({"type":"object","required":["kind","id","version"],"properties":{"kind":{"type":"string","enum":["legal_entity_type","department_type"]},"id":{"type":"integer","minimum":1},"version":{"type":"integer","minimum":1}}})
@@ -1001,6 +1052,7 @@ fn list_output() -> Value {
 inventory::submit! { Contribution::new(DEFINITIONS, "core/company.administration-agent", Provenance { module: "core/company", source: file!(), line: line!() }, &Definitions {
     operations: &[
         Operation { key: DEPARTMENT_LIST, title: "List a company's departments", summary: "Read departments with their type, status, head and version.", keywords: &["department", "division", "head"], capability: crate::VIEW, input: department_list_schema, output: list_output, handler: Handler::Read(&DepartmentList), channels: Channels::Every, step_up: &[] },
+        Operation { key: DEPARTMENT_AVAILABLE_TYPES, title: "List available department types", summary: "Read active types that can be added to this company.", keywords: &["department", "type", "add"], capability: crate::UPDATE, input: department_list_schema, output: list_output, handler: Handler::Read(&DepartmentAvailableTypes), channels: Channels::Every, step_up: &[] },
         Operation { key: DEPARTMENT_CREATE, title: "Add a department", summary: "Add one available department type to a writable company.", keywords: &["department", "division", "add"], capability: crate::UPDATE, input: department_create_schema, output: data_output, handler: Handler::SafeWrite(&DepartmentCreate), channels: Channels::Every, step_up: &[] },
         Operation { key: DEPARTMENT_STATUS, title: "Change a department's status", summary: "Activate, suspend or deactivate a department using its current version.", keywords: &["department", "status"], capability: crate::UPDATE, input: department_status_schema, output: data_output, handler: Handler::SafeWrite(&DepartmentStatus), channels: Channels::Every, step_up: &[] },
         Operation { key: DEPARTMENT_HEAD, title: "Set a department head", summary: "Appoint an eligible affiliation or clear the current head.", keywords: &["department", "head", "lead"], capability: crate::UPDATE, input: department_head_schema, output: data_output, handler: Handler::SafeWrite(&DepartmentHead), channels: Channels::Every, step_up: &[] },
@@ -1013,5 +1065,5 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/company.administration
         Operation { key: PRIMARY_DESIGNATE, title: "Designate the primary company", summary: "Choose the platform operator tenant's primary company when none is set.", keywords: &["primary", "operator", "setup"], capability: crate::UPDATE, input: primary_schema, output: data_output, handler: Handler::SafeWrite(&PrimaryDesignate), channels: Channels::Every, step_up: &[] },
         Operation { key: PRIMARY_CREATE, title: "Create the primary company", summary: "Create and assign the platform operator tenant's first primary company atomically.", keywords: &["primary", "operator", "setup"], capability: crate::CREATE, input: primary_create_schema, output: data_output, handler: Handler::SafeWrite(&PrimaryCreate), channels: Channels::Every, step_up: &[] },
     ],
-    guides: &[Guide { key: "core.company.administration", title: "Company administration", summary: "Departments, reference types and the primary company.", keywords: &["department", "legal entity", "primary", "operator"], capability: crate::LIST, body: "Use core.company.department.list before changing a department, and send its current version with status, head or removal requests. Department heads are affiliation IDs offered for that company. Use core.company.reference_type.list to get the version before editing, setting availability or deleting a type. Send is_active as the intended state when setting availability. Reference types are installation-wide and require platform-operator standing as well as the action's live capability. Use core.company.primary.designate or core.company.primary.create only while the platform operator tenant has no primary company." }],
+    guides: &[Guide { key: "core.company.administration", title: "Company administration", summary: "Departments, reference types and the primary company.", keywords: &["department", "legal entity", "primary", "operator"], capability: crate::LIST, body: "Use core.company.department.available_types to choose a type to add. Use core.company.department.list before changing a department, and send its current version with status, head or removal requests. Department heads are affiliation IDs offered for that company. Use core.company.reference_type.list to get the version before editing, setting availability or deleting a type. Send is_active as the intended state when setting availability. Reference types are installation-wide and require platform-operator standing, Company list access and the action's live capability. Use core.company.primary.designate or core.company.primary.create only while the platform operator tenant has no primary company." }],
 }) }
