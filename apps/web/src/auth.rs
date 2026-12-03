@@ -470,9 +470,10 @@ pub async fn home(
     // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
-    let target = tenant_entry(&headers);
+    let raw_target = tenant_entry(&headers);
     let signed_in = signed_in(db, &app, &headers).await;
-    if target.is_some() && query.contains_key("cancel-tenant-entry") && signed_in {
+    let target = raw_target.filter(|_| signed_in);
+    if target.is_some() && query.contains_key("cancel-tenant-entry") {
         let mut response = Redirect::to(WORKSPACE).into_response();
         clear_tenant_entry(&mut response);
         return Ok(response);
@@ -483,7 +484,7 @@ pub async fn home(
     let key = flash_key(&headers);
     let mut form = LoginForm {
         session_expired: key == Some(FLASH_EXPIRED),
-        reauthenticating: target.is_some() && signed_in,
+        reauthenticating: target.is_some(),
         ..LoginForm::default()
     };
     if let Some(public) = query.get("sso") {
@@ -501,6 +502,9 @@ pub async fn home(
     let mut response = login_card(db, &app, form, flash, StatusCode::OK).await?;
     if key.is_some() {
         clear_flash(&mut response);
+    }
+    if raw_target.is_some() && !signed_in {
+        clear_tenant_entry(&mut response);
     }
     Ok(response)
 }
@@ -562,9 +566,19 @@ pub async fn login(
     let mut unit = app.pool.open();
     let db = &mut unit;
     origin(&app, &headers)?;
+    let raw_target = tenant_entry(&headers);
+    let signed_in = signed_in(db, &app, &headers).await;
+    let target = raw_target.filter(|_| signed_in);
+    let stale_target = raw_target.is_some() && !signed_in;
+    let finish_card = |mut response: Response| {
+        if stale_target {
+            clear_tenant_entry(&mut response);
+        }
+        response
+    };
     let mut form = LoginForm {
         email: bounded(&submission.email),
-        reauthenticating: tenant_entry(&headers).is_some(),
+        reauthenticating: target.is_some(),
         ..LoginForm::default()
     };
     if let Some(public) = query.get("sso") {
@@ -574,14 +588,16 @@ pub async fn login(
     form.email_errors = validate_email(&form.email);
     form.password_errors = validate_required(&submission.password);
     if !(form.email_errors.is_empty() && form.password_errors.is_empty()) {
-        return login_card(
-            db,
-            &app,
-            form,
-            FlashMap::default(),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        )
-        .await;
+        return Ok(finish_card(
+            login_card(
+                db,
+                &app,
+                form,
+                FlashMap::default(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            )
+            .await?,
+        ));
     }
     // Per sender, before any account is looked at, so trying one password
     // across many accounts (or unknown ones) is bounded too. The OAuth and
@@ -593,16 +609,18 @@ pub async fn login(
     let per_minute = app.user.sign_in_per_sender(db).await?;
     if !app.api.admit_person("sign-in", address, per_minute) {
         form.form_error = SIGN_IN_THROTTLED.into();
-        return login_card(
-            db,
-            &app,
-            form,
-            FlashMap::default(),
-            StatusCode::TOO_MANY_REQUESTS,
-        )
-        .await;
+        return Ok(finish_card(
+            login_card(
+                db,
+                &app,
+                form,
+                FlashMap::default(),
+                StatusCode::TOO_MANY_REQUESTS,
+            )
+            .await?,
+        ));
     }
-    let admission = match tenant_entry(&headers) {
+    let admission = match target {
         Some(target) => {
             app.user
                 .login_to_tenant(db, target, &form.email, &submission.password)
@@ -617,13 +635,16 @@ pub async fn login(
             // Keep the old session cookie during target-bound
             // reauthentication so admission can retire that exact session.
             // A normal sign-in has no old session to preserve.
-            if tenant_entry(&headers).is_none() {
+            if target.is_none() {
                 response.headers_mut().append(
                     header::SET_COOKIE,
                     HeaderValue::from_static(
                         "__Host-bilibi_session=; HttpOnly; SameSite=Lax; Secure; Path=/; Max-Age=0",
                     ),
                 );
+                if stale_target {
+                    clear_tenant_entry(&mut response);
+                }
             }
             Ok(response)
         }
@@ -634,28 +655,36 @@ pub async fn login(
             // assistive technology and the email field's own error line.
             form.form_error = CREDENTIALS_REJECTED.into();
             form.email_errors = vec![CREDENTIALS_REJECTED.into()];
-            login_card(
-                db,
-                &app,
-                form,
-                FlashMap::default(),
-                StatusCode::UNAUTHORIZED,
-            )
-            .await
+            Ok(finish_card(
+                login_card(
+                    db,
+                    &app,
+                    form,
+                    FlashMap::default(),
+                    StatusCode::UNAUTHORIZED,
+                )
+                .await?,
+            ))
         }
         // A right credential on a frozen account: announced alone, so the
         // holder learns why.
         Err(CredentialError::CompanyArchived) => {
             form.form_error = COMPANY_ARCHIVED.into();
-            login_card(db, &app, form, FlashMap::default(), StatusCode::FORBIDDEN).await
+            Ok(finish_card(
+                login_card(db, &app, form, FlashMap::default(), StatusCode::FORBIDDEN).await?,
+            ))
         }
         Err(CredentialError::WorkspaceUnavailable) => {
             form.form_error = WORKSPACE_UNAVAILABLE.into();
-            login_card(db, &app, form, FlashMap::default(), StatusCode::FORBIDDEN).await
+            Ok(finish_card(
+                login_card(db, &app, form, FlashMap::default(), StatusCode::FORBIDDEN).await?,
+            ))
         }
         Err(error @ CredentialError::CompanySignInRequired) => {
             form.form_error = error.to_string();
-            login_card(db, &app, form, FlashMap::default(), StatusCode::FORBIDDEN).await
+            Ok(finish_card(
+                login_card(db, &app, form, FlashMap::default(), StatusCode::FORBIDDEN).await?,
+            ))
         }
         Err(CredentialError::Other(error)) => Err(error.into()),
         Err(_) => Err(Error::Internal.into()),
@@ -698,8 +727,12 @@ async fn admitted(
     session: bilibi_user::Login,
 ) -> std::result::Result<Response, HttpError> {
     let new_scope = app.security.guard(db, &session.token).await?;
-    let mut tenant_switched = tenant_entry(headers).is_some();
-    if let Some(target) = tenant_entry(headers) {
+    let active_target = match tenant_entry(headers) {
+        Some(target) if signed_in(db, app, headers).await => Some(target),
+        _ => None,
+    };
+    let mut tenant_switched = active_target.is_some();
+    if let Some(target) = active_target {
         if new_scope.tenant() != target {
             return Err(Error::Forbidden.into());
         }

@@ -1289,6 +1289,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         connection: provider_connection,
         tenant: remembered_provider_actor.tenant(),
         user: remembered_provider_actor.user(),
+        identity: None,
         organisation: remembered_provider_actor.actor().organisation(),
         person: remembered_provider_actor.actor().person(),
         enabled_session: Some(bilibi_base::session::session_id("walkthrough-1-6")),
@@ -2415,6 +2416,201 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         return Err(Error::Internal.into());
     }
     println!("replaced connection clears enabled_session_id and lists enabled=false");
+
+    println!("\n== cross-tenant portable AI Connect continuity ==");
+    let sessions = services.get::<bilibi_base::session::Sessions>(bilibi_base::session::SERVICE)?;
+    db.get()
+        .await?
+        .batch_execute(
+            "INSERT INTO users(id,tenant_id,identity_id,name) VALUES(9002,2,1,'Ada Manager') ON CONFLICT DO NOTHING;
+             INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(2,5,'admin.user.delete') ON CONFLICT DO NOTHING;",
+        )
+        .await?;
+    let origin_login = users
+        .login(
+            db,
+            "manager@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let origin_browser = {
+        let client = db.get().await?;
+        sessions.activity(&**client, &origin_login.token).await?
+    };
+    let (xt_id, xt_tokens) = connect(db, &grants, &origin_browser, "Cross-tenant Claude").await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_connections SET permission_level='skip_review' WHERE id=$1",
+            &[&xt_id],
+        )
+        .await?;
+    let switched_login = match users
+        .choose_tenant(
+            db,
+            &origin_login.token,
+            &origin_login.csrf,
+            2,
+            &RequestInfo::default(),
+        )
+        .await?
+    {
+        bilibi_user::TenantEntry::Entered(login) => login,
+        _ => return Err(Error::Internal.into()),
+    };
+    if switched_login.token == origin_login.token {
+        return Err(Error::Internal.into());
+    }
+    let switched_browser = {
+        let client = db.get().await?;
+        sessions.activity(&**client, &switched_login.token).await?
+    };
+    if (switched_browser.tenant(), switched_browser.user()) != (2, 9002) {
+        return Err(Error::Internal.into());
+    }
+    let xt_in_tenant2 = grants
+        .list_connections(db, &switched_browser)
+        .await?
+        .into_iter()
+        .find(|row| row.id == xt_id)
+        .ok_or(Error::Internal)?;
+    if !xt_in_tenant2.enabled
+        || xt_in_tenant2.permission != bilibi_tenancy::AgentPermission::Review
+        || xt_in_tenant2.working_in.is_some()
+        || !xt_in_tenant2.working_available
+    {
+        return Err(Error::Internal.into());
+    }
+    let mut xt_status_page = pages
+        .0
+        .mount(bilibi_ui::page::PageRequest {
+            db,
+            operation: "ai_status",
+            scope: Some(&switched_browser),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    let xt_status_html = xt_status_page
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &switched_browser,
+            credential: &switched_login.token,
+            input: bilibi_ui::page::LiveInput::Refresh,
+            db,
+        })
+        .await?
+        .html;
+    if !xt_status_html.contains("Cross-tenant Claude")
+        || !xt_status_html.contains("Ask before saving")
+        || xt_status_html.contains("AI · Direct save")
+    {
+        return Err(Error::Internal.into());
+    }
+    let xt_claims = grants
+        .authenticate(db, &xt_tokens.access_token, None)
+        .await?;
+    if xt_claims.identity != Some(1) || !grants.session_switch_on(db, &xt_claims).await? {
+        return Err(Error::Internal.into());
+    }
+    let xt_agent_scope = grants.seal(db, &xt_claims, "xt-switched", None).await?;
+    if (xt_agent_scope.tenant(), xt_agent_scope.user()) != (2, 9002)
+        || xt_agent_scope.agent().map(|a| a.permission())
+            != Some(bilibi_tenancy::AgentPermission::Review)
+    {
+        return Err(Error::Internal.into());
+    }
+    println!(
+        "portable choose_tenant preserves enabled connection, moves working tenant, and resets permission to review: true"
+    );
+
+    let (t2_origin_id, t2_origin_tokens) =
+        connect(db, &grants, &switched_browser, "Approved in Tenant 2").await?;
+    let sso_session_id = bilibi_base::session::session_id("walkthrough-sso-2-9002");
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO sessions(id,tenant_id,user_id,csrf,expires_at,authentication_authority,authentication_tenant_id,authentication_provider_id,authentication_company_id) VALUES($1,2,9002,'sso-csrf',now()+interval '24 hours','tenant_sso',2,1,100) ON CONFLICT (id) DO NOTHING",
+            &[&sso_session_id],
+        )
+        .await?;
+    let sso_browser = {
+        let client = db.get().await?;
+        sessions
+            .activity(&**client, "walkthrough-sso-2-9002")
+            .await?
+    };
+    if grants
+        .list_connections(db, &sso_browser)
+        .await?
+        .iter()
+        .any(|row| row.id == xt_id || row.id == t2_origin_id)
+        || !matches!(
+            grants.set_enabled(db, &sso_browser, xt_id, false).await,
+            Err(OAuthError::Other(Error::NotFound)) | Err(OAuthError::NotFound)
+        )
+    {
+        return Err(Error::Internal.into());
+    }
+    println!("tenant_sso session cannot see or control portable AI connections: true");
+
+    let returned_token = "walkthrough-portable-return-1";
+    let returned_session_id = bilibi_base::session::session_id(returned_token);
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO sessions(id,tenant_id,user_id,csrf,expires_at,authentication_authority) VALUES($1,1,1,'ret-csrf',now()+interval '24 hours','portable') ON CONFLICT (id) DO NOTHING",
+            &[&returned_session_id],
+        )
+        .await?;
+    users
+        .retire_replaced_session(db, &switched_login.token, returned_token)
+        .await?;
+    let returned_claims = grants
+        .authenticate(db, &t2_origin_tokens.access_token, None)
+        .await?;
+    if !grants.session_switch_on(db, &returned_claims).await? {
+        return Err(Error::Internal.into());
+    }
+    let returned_scope = grants
+        .seal(db, &returned_claims, "xt-returned", None)
+        .await?;
+    if (returned_scope.tenant(), returned_scope.user()) != (1, 1) {
+        return Err(Error::Internal.into());
+    }
+    println!("retire_replaced_session rotates portable AI connections onto new session: true");
+
+    users.remove_membership(db, &other, 9002).await?;
+    if grants
+        .authenticate(db, &t2_origin_tokens.access_token, None)
+        .await
+        .is_ok()
+    {
+        return Err(Error::Internal.into());
+    }
+    let still_live = grants.list_connections(db, &actor).await?;
+    if !still_live
+        .iter()
+        .any(|row| row.id == xt_id && row.revoked_at.is_none())
+        || still_live
+            .iter()
+            .any(|row| row.id == t2_origin_id && row.revoked_at.is_none())
+    {
+        return Err(Error::Internal.into());
+    }
+    db.get()
+        .await?
+        .execute("DELETE FROM sessions WHERE id=$1", &[&sso_session_id])
+        .await?;
+    db.get()
+        .await?
+        .execute("DELETE FROM users WHERE tenant_id=2 AND id=9002", &[])
+        .await?;
+    println!(
+        "remove_membership in second tenant revokes AI connections homed there and keeps others: true"
+    );
 
     println!("\n== audit evidence ==");
     for row in db.get().await?

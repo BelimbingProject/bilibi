@@ -194,7 +194,7 @@ pub(crate) async fn request_in(
     let name: String = row.get(1);
     let email: String = row.get(2);
     let account = format!("{name} <{email}>");
-    if let Some(row) = tx.sql().query_opt("SELECT requested_at FROM user_two_factor_reset_requests WHERE identity_id=$1 AND closed_at IS NULL AND requested_at>clock_timestamp()-interval '24 hours' ORDER BY requested_at DESC LIMIT 1", &[&identity]).await? {
+    if let Some(row) = tx.sql().query_opt("SELECT r.requested_at FROM user_two_factor_reset_requests r JOIN users u ON u.tenant_id=r.tenant_id AND u.id=r.user_id JOIN tenants t ON t.id=r.tenant_id WHERE r.identity_id=$1 AND r.closed_at IS NULL AND u.deleted_at IS NULL AND u.status='active' AND t.deleted_at IS NULL AND t.status='active' AND r.requested_at>clock_timestamp()-interval '24 hours' ORDER BY r.requested_at DESC LIMIT 1", &[&identity]).await? {
         return Ok(RequestOutcome { created: false, requested_at: row.get(0), recipient: String::new() });
     }
     let admins = administrators(tx.sql(), scope.tenant()).await?;
@@ -383,6 +383,29 @@ pub(super) async fn close_requests(
         let changes = rows.iter().map(|row| Change {kind:"user_two_factor_reset_request".into(),id:row.get(0),old:json!({"status":"open","tenant_id":row.get::<_,i64>(1)}),new:json!({"status":"closed","tenant_id":row.get::<_,i64>(1),"closed_by_user_id":actor})}).collect();
         Ok((rows.len(), changes))
     })).await
+}
+
+pub(crate) async fn close_membership_requests(
+    sql: &(impl tokio_postgres::GenericClient + Sync),
+    tenant: i64,
+    user: i64,
+    actor: Option<i64>,
+) -> std::result::Result<Vec<Change>, tokio_postgres::Error> {
+    let rows = sql
+        .query(
+            "UPDATE user_two_factor_reset_requests SET closed_at=now(),closed_by_user_id=$3 WHERE tenant_id=$1 AND user_id=$2 AND closed_at IS NULL RETURNING id",
+            &[&tenant, &user, &actor],
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| Change {
+            kind: "user_two_factor_reset_request".into(),
+            id: row.get(0),
+            old: json!({"status": "open", "tenant_id": tenant}),
+            new: json!({"status": "closed", "tenant_id": tenant, "closed_by_user_id": actor, "reason": "membership_removed"}),
+        })
+        .collect())
 }
 
 #[derive(Template)]

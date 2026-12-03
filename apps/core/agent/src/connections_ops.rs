@@ -562,7 +562,7 @@ inventory::submit! {
                 Operation {
                     key: LIST_CONNECTIONS,
                     title: "List AI connections",
-                    summary: "List your own AI connections in this tenant, including on/off or revoked status, permission level, approval browser, last use, and observed client identities.",
+                    summary: "List your own AI connections across your portable sign-in (or in this tenant for company sign-in sessions), including on/off or revoked status, permission level, approval browser, last use, and observed client identities.",
                     keywords: &["ai", "connection", "connections", "mcp", "oauth", "switch", "revoke"],
                     capability: SIGNED_IN,
                     input: list_input_schema,
@@ -574,7 +574,7 @@ inventory::submit! {
                 Operation {
                     key: SWITCH_OFF_CONNECTION,
                     title: "Switch off an AI connection",
-                    summary: "Turn off one of your other live AI connections in this tenant, cancelling pending confirmations and reviews on its current session while keeping its stored permission. The calling AI connection cannot switch itself off.",
+                    summary: "Turn off one of your other live AI connections, cancelling pending confirmations and reviews on its current session while keeping its stored permission. The calling AI connection cannot switch itself off.",
                     keywords: &["ai", "connection", "switch off", "pause", "disable", "mcp"],
                     capability: SIGNED_IN,
                     input: connection_id_input_schema,
@@ -586,7 +586,7 @@ inventory::submit! {
                 Operation {
                     key: REVOKE_CONNECTION,
                     title: "Revoke an AI connection",
-                    summary: "Permanently revoke one of your other live AI connections in this tenant, deleting all access and refresh tokens and cancelling pending confirmations and reviews. The calling AI connection cannot revoke itself.",
+                    summary: "Permanently revoke one of your other live AI connections, deleting all access and refresh tokens and cancelling pending confirmations and reviews. The calling AI connection cannot revoke itself.",
                     keywords: &["ai", "connection", "revoke", "disconnect", "remove", "mcp"],
                     capability: SIGNED_IN,
                     input: connection_id_input_schema,
@@ -639,8 +639,7 @@ inventory::submit! {
 
 struct EndReview {
     id: i64,
-    tenant: i64,
-    user: i64,
+    recipients: Vec<(i64, i64)>,
     previous: Option<String>,
     cancelled: Vec<String>,
     at: SystemTime,
@@ -656,22 +655,27 @@ impl AgentAccess {
         id: i64,
     ) -> std::result::Result<ConnectionWriteOutcome, OAuthError> {
         own_connection_access(scope)?;
-        let (tenant, user) = (scope.tenant(), scope.user());
+        let owner = self.viewer_connections_owner(tx.sql(), scope).await?;
+        let (owner_t, owner_u, owner_id) =
+            (owner.tenant(), owner.user(), owner.portable_identity());
         let outcome = tx.mutate(move |sql| Box::pin(async move {
             let row = sql.query_opt(
-                "WITH previous AS (SELECT enabled_session_id,permission_level,agent_id,COALESCE(display_label,agent_id) AS label FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL FOR UPDATE), updated AS (UPDATE core_agent_connections AS connection SET enabled_session_id=NULL,updated_at=now() FROM previous WHERE connection.id=$1 RETURNING previous.enabled_session_id AS previous_session_id,previous.permission_level AS old_permission,connection.permission_level AS new_permission,previous.agent_id,previous.label) SELECT previous_session_id,old_permission,new_permission,agent_id,label FROM updated",
-                &[&id, &tenant, &user],
+                "WITH previous AS (SELECT tenant_id,user_id,identity_id,enabled_session_id,permission_level,agent_id,COALESCE(display_label,agent_id) AS label FROM core_agent_connections WHERE id=$1 AND (($4::bigint IS NOT NULL AND identity_id=$4) OR (identity_id IS NULL AND tenant_id=$2 AND user_id=$3)) AND revoked_at IS NULL FOR UPDATE), updated AS (UPDATE core_agent_connections AS connection SET enabled_session_id=NULL,updated_at=now() FROM previous WHERE connection.id=$1 RETURNING previous.tenant_id,previous.user_id,previous.identity_id,previous.enabled_session_id AS previous_session_id,previous.permission_level AS old_permission,connection.permission_level AS new_permission,previous.agent_id,previous.label) SELECT tenant_id,user_id,identity_id,previous_session_id,old_permission,new_permission,agent_id,label FROM updated",
+                &[&id, &owner_t, &owner_u, &owner_id],
             ).await?.ok_or(Error::NotFound)?;
-            let (previous, old_permission, new_permission, agent_id, label): (Option<String>, String, String, String, String) =
-                (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4));
+            let (conn_t, conn_u, conn_id, previous, old_permission, new_permission, agent_id, label): (i64, i64, Option<i64>, Option<String>, String, String, String, String) =
+                (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4), row.get(5), row.get(6), row.get(7));
             let cancelled = if previous.is_some() { confirmations::cancel_pending_in(sql, &[id]).await? } else { Vec::new() };
-            Ok(((previous.clone(), cancelled, agent_id, label), vec![change("agent_connection", id, json!({"enabled":previous.is_some(),"permission":old_permission}), json!({"enabled":false,"session_bound":false,"permission":new_permission}))]))
+            Ok(((conn_t, conn_u, conn_id, previous.clone(), cancelled, agent_id, label), vec![change("agent_connection", id, json!({"enabled":previous.is_some(),"permission":old_permission}), json!({"enabled":false,"session_bound":false,"permission":new_permission}))]))
         })).await;
-        let (previous, cancelled, agent_id, label) = match outcome {
+        let (conn_t, conn_u, conn_id, previous, cancelled, agent_id, label) = match outcome {
             Ok(v) => v,
             Err(Error::NotFound) => return Err(OAuthError::NotFound),
             Err(e) => return Err(e.into()),
         };
+        let recipients = self
+            .connection_owner_recipients(tx.sql(), conn_t, conn_u, conn_id)
+            .await?;
         let at: SystemTime = tx
             .sql()
             .query_one("SELECT clock_timestamp()", &[])
@@ -681,8 +685,7 @@ impl AgentAccess {
             tx,
             EndReview {
                 id,
-                tenant,
-                user,
+                recipients,
                 previous,
                 cancelled,
                 at,
@@ -704,22 +707,28 @@ impl AgentAccess {
         id: i64,
     ) -> std::result::Result<ConnectionWriteOutcome, OAuthError> {
         own_connection_access(scope)?;
-        let (tenant, user) = (scope.tenant(), scope.user());
+        let owner = self.viewer_connections_owner(tx.sql(), scope).await?;
+        let (owner_t, owner_u, owner_id) =
+            (owner.tenant(), owner.user(), owner.portable_identity());
         let outcome = tx.mutate(move |sql| Box::pin(async move {
             let row = sql.query_opt(
-                "SELECT agent_id,COALESCE(display_label,agent_id),enabled_session_id FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL FOR UPDATE",
-                &[&id, &tenant, &user],
+                "SELECT tenant_id,user_id,identity_id,agent_id,COALESCE(display_label,agent_id),enabled_session_id FROM core_agent_connections WHERE id=$1 AND (($4::bigint IS NOT NULL AND identity_id=$4) OR (identity_id IS NULL AND tenant_id=$2 AND user_id=$3)) AND revoked_at IS NULL FOR UPDATE",
+                &[&id, &owner_t, &owner_u, &owner_id],
             ).await?.ok_or(Error::NotFound)?;
-            let (agent_id, label, previous): (String, String, Option<String>) = (row.get(0), row.get(1), row.get(2));
-            let (changes, cancelled) = revoke_rows(sql, tenant, user, Some(id), "turned_off").await?;
+            let (conn_t, conn_u, conn_id, agent_id, label, previous): (i64, i64, Option<i64>, String, String, Option<String>) =
+                (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4), row.get(5));
+            let (changes, cancelled) = revoke_rows(sql, conn_t, conn_u, Some(id), "turned_off").await?;
             if changes.is_empty() { return Err(Error::NotFound); }
-            Ok(((agent_id, label, previous, cancelled), changes))
+            Ok(((conn_t, conn_u, conn_id, agent_id, label, previous, cancelled), changes))
         })).await;
-        let (agent_id, label, previous, cancelled) = match outcome {
+        let (conn_t, conn_u, conn_id, agent_id, label, previous, cancelled) = match outcome {
             Ok(v) => v,
             Err(Error::NotFound) => return Err(OAuthError::NotFound),
             Err(e) => return Err(e.into()),
         };
+        let recipients = self
+            .connection_owner_recipients(tx.sql(), conn_t, conn_u, conn_id)
+            .await?;
         let at: SystemTime = tx
             .sql()
             .query_one("SELECT clock_timestamp()", &[])
@@ -729,8 +738,7 @@ impl AgentAccess {
             tx,
             EndReview {
                 id,
-                tenant,
-                user,
+                recipients,
                 previous,
                 cancelled,
                 at,
@@ -756,10 +764,12 @@ impl AgentAccess {
             for cid in end.cancelled {
                 let _ = confirmations.send(cid);
             }
-            let _ = connections.send(bilibi_ui::page::Change {
-                tenant: end.tenant,
-                user: Some(end.user),
-            });
+            for (tenant, user) in end.recipients {
+                let _ = connections.send(bilibi_ui::page::Change {
+                    tenant,
+                    user: Some(user),
+                });
+            }
             if let Some(session) = end.previous {
                 background.spawn(end.task_name, move |db| async move {
                     let _ = reviews

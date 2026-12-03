@@ -110,8 +110,15 @@ impl UserService {
             .query_opt(
                 "SELECT i.id,u.tenant_id,u.id,u.name,i.email FROM user_identities i
                  JOIN LATERAL (
-                   SELECT u.tenant_id,u.id,u.name FROM users u WHERE u.identity_id=i.id
-                   ORDER BY (u.tenant_id=i.last_tenant_id) DESC,(u.deleted_at IS NULL) DESC,u.tenant_id,u.id LIMIT 1
+                   SELECT u.tenant_id,u.id,u.name FROM users u
+                   JOIN tenants t ON t.id=u.tenant_id
+                   LEFT JOIN platform_operator o ON o.singleton AND o.tenant_id=u.tenant_id
+                   WHERE u.identity_id=i.id
+                   ORDER BY (u.deleted_at IS NULL AND u.status='active' AND t.deleted_at IS NULL AND t.status='active') DESC,
+                            (u.deleted_at IS NULL) DESC,
+                            (o.tenant_id IS NOT NULL) DESC,
+                            (u.tenant_id=i.last_tenant_id) DESC,
+                            u.tenant_id,u.id LIMIT 1
                  ) u ON true
                  WHERE i.kind='staff' AND i.status='active' AND i.deleted_at IS NULL AND lower(i.email)=$1
                  LIMIT 1",

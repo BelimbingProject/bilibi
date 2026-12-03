@@ -287,3 +287,32 @@ impl LiveState<Scope, Error> for ConfirmPage {
         })
     }
 }
+
+impl crate::AgentAccess {
+    /// Enrolled 2FA methods for the scope a confirmation will verify against.
+    pub(crate) async fn confirmation_enrolled_methods(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        conf: &Confirmation,
+    ) -> bilibi_database::Result<Vec<bilibi_step_up::Method>> {
+        if (conf.step_up_tenant, conf.step_up_user) == (scope.tenant(), scope.user()) {
+            return self.step_up.enrolled_methods(scope).await;
+        }
+        let target_scope = {
+            let client = db.get().await?;
+            match self
+                .users
+                .acting_scope(&**client, scope, conf.step_up_tenant, conf.step_up_user)
+                .await
+            {
+                Ok(target) => target,
+                Err(Error::Unauthorized | Error::Forbidden | Error::NotFound | Error::Invalid) => {
+                    return Ok(Vec::new());
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        self.step_up.enrolled_methods(&target_scope).await
+    }
+}

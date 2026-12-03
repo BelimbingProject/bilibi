@@ -438,12 +438,59 @@ async fn finish_reset_request() -> Result<(), CredentialError> {
     password::verify("", None).await?;
     Ok(())
 }
-/// The account a forgotten-password request mails and its link redeems for:
-/// per sign-in under the address, the one `identity::password_identity`
-/// signs in to (last used, then the lowest live tenant), so a removed
-/// or suspended last tenant never strands the request. Columns: account,
-/// tenant, account name, address, identity, live token digest.
-const RESET_ACCOUNT: &str = "SELECT DISTINCT ON (i.id) u.id,u.tenant_id,u.name,i.email,i.id,r.token_hash FROM user_identities i JOIN users u ON u.identity_id=i.id JOIN tenants t ON t.id=u.tenant_id LEFT JOIN password_reset_tokens r ON r.identity_id=i.id AND r.expires_at>now() WHERE lower(i.email)=$1 AND i.kind=$2 AND u.kind=$2 AND ($3::bigint IS NULL OR i.tenant_id=$3) AND i.deleted_at IS NULL AND i.status='active' AND u.deleted_at IS NULL AND u.status='active' AND t.deleted_at IS NULL AND t.status='active' ORDER BY i.id,(u.tenant_id=i.last_tenant_id) DESC,u.tenant_id LIMIT 2";
+/// Candidate memberships for a forgotten-password request or link redemption:
+/// ordered like `identity::password_identity` (last used, then platform
+/// operator, then lowest live tenant), so a removed, suspended or frozen last
+/// tenant falls through to a live membership. Columns: account, tenant,
+/// account name, address, identity, live token digest.
+const RESET_CANDIDATES: &str = "SELECT u.id,u.tenant_id,u.name,i.email,i.id,r.token_hash FROM user_identities i JOIN users u ON u.identity_id=i.id JOIN tenants t ON t.id=u.tenant_id LEFT JOIN platform_operator o ON o.singleton AND o.tenant_id=u.tenant_id LEFT JOIN password_reset_tokens r ON r.identity_id=i.id AND r.expires_at>now() WHERE lower(i.email)=$1 AND i.kind=$2 AND u.kind=$2 AND ($3::bigint IS NULL OR i.tenant_id=$3) AND i.deleted_at IS NULL AND i.status='active' AND u.deleted_at IS NULL AND u.status='active' AND t.deleted_at IS NULL AND t.status='active' ORDER BY i.id,(u.tenant_id=i.last_tenant_id) DESC,(o.tenant_id IS NOT NULL) DESC,u.tenant_id";
+
+struct ResetCandidate {
+    user: i64,
+    tenant: i64,
+    name: String,
+    email: String,
+    identity: i64,
+    token_hash: Option<Vec<u8>>,
+}
+
+async fn live_reset_candidate(
+    client: &dyn ReadClient,
+    audience: Audience,
+    email: &str,
+) -> Result<Option<ResetCandidate>, Error> {
+    let rows = client
+        .query(
+            RESET_CANDIDATES,
+            &[&email, &audience.kind().as_str(), &audience.tenant()],
+        )
+        .await?;
+    let Some(first) = rows.first() else {
+        return Ok(None);
+    };
+    let identity: i64 = first.get(4);
+    if rows.iter().any(|row| row.get::<_, i64>(4) != identity) {
+        return Ok(None);
+    }
+    for row in rows {
+        let user: i64 = row.get(0);
+        let tenant: i64 = row.get(1);
+        if matches!(
+            crate::identity::standing(client, tenant, user).await?,
+            crate::identity::Standing::Live(_)
+        ) {
+            return Ok(Some(ResetCandidate {
+                user,
+                tenant,
+                name: row.get(2),
+                email: row.get(3),
+                identity,
+                token_hash: row.get(5),
+            }));
+        }
+    }
+    Ok(None)
+}
 
 fn encode_component(value: &str) -> String {
     value
@@ -590,28 +637,15 @@ impl UserService {
         // sign-ins under one address, possible only for customers) is
         // treated as unknown rather than guessed; a frozen account
         // (archived company, retired identity) is unknown here too.
-        let candidates = client
-            .query(
-                RESET_ACCOUNT,
-                &[&email, &audience.kind().as_str(), &audience.tenant()],
-            )
-            .await
-            .map_err(Error::from)?;
-        let [account] = &candidates[..] else {
+        let Some(candidate) = live_reset_candidate(&**client, audience, &email).await? else {
             return finish_reset_request().await;
         };
-        let (user, tenant, name, address): (i64, i64, String, String) = (
-            account.get(0),
-            account.get(1),
-            account.get(2),
-            account.get(3),
+        let (user, tenant, name, address) = (
+            candidate.user,
+            candidate.tenant,
+            candidate.name,
+            candidate.email,
         );
-        if !matches!(
-            crate::identity::standing(&**client, tenant, user).await?,
-            crate::identity::Standing::Live(_)
-        ) {
-            return finish_reset_request().await;
-        }
         db.release();
         let mail = self.reset_mail();
         let wording = self
@@ -785,25 +819,14 @@ async fn reset_account(
     email: &str,
     presented: &[u8],
 ) -> Result<Option<(i64, i64, i64)>, Error> {
-    let accounts = client
-        .query(
-            RESET_ACCOUNT,
-            &[&email, &audience.kind().as_str(), &audience.tenant()],
-        )
-        .await?;
-    let [account] = &accounts[..] else {
+    let Some(candidate) = live_reset_candidate(client, audience, email).await? else {
         return Ok(None);
     };
-    let stored: Option<Vec<u8>> = account.get(5);
-    if !stored.is_some_and(|stored| bool::from(stored.ct_eq(presented))) {
+    if !candidate
+        .token_hash
+        .is_some_and(|stored| bool::from(stored.ct_eq(presented)))
+    {
         return Ok(None);
     }
-    let (user, tenant) = (account.get(0), account.get(1));
-    if !matches!(
-        crate::identity::standing(client, tenant, user).await?,
-        crate::identity::Standing::Live(_)
-    ) {
-        return Ok(None);
-    }
-    Ok(Some((user, tenant, account.get(4))))
+    Ok(Some((candidate.user, candidate.tenant, candidate.identity)))
 }
