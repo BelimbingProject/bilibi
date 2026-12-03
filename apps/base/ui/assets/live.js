@@ -399,7 +399,7 @@
       const sameQuery = destination.search === expected.search;
       const actionCompleted = !gate.dataset.stepUpPrompt && !destination.search;
       if (destination.origin === expected.origin && destination.pathname === expected.pathname && (sameQuery || actionCompleted)) {
-        if (location.pathname !== expected.pathname || location.search !== expected.search) {
+        if (location.pathname !== expected.pathname) {
           location.assign(expected.href);
           return;
         }

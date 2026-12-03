@@ -1510,26 +1510,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 credential: &delegated_login.token,
                 input: LiveInput::Event(&json!({"type": "restore_defaults"})),
             })
-            .await?;
+            .await;
         ensure(
-            refused_restore.html.contains("/settings/two-factor")
-                || refused_restore
-                    .notice
-                    .contains("No 2FA method is available"),
+            matches!(
+                refused_restore,
+                Err(Error::StepUpRequired {
+                    reason: "not_enrolled",
+                    ..
+                })
+            ),
             &format!(
-                "unenrolled delegated restore must refuse for 2FA, got notice={:?}",
-                refused_restore.notice
+                "unenrolled delegated restore must ask for 2FA setup, got {:?}",
+                refused_restore.as_ref().map(|reply| &reply.notice)
             ),
         )?;
-        if refused_restore.html.contains("/settings/two-factor") {
-            live.update(LiveRequest {
-                db,
-                scope: &delegated,
-                credential: &delegated_login.token,
-                input: LiveInput::Event(&json!({"type": "cancel_setting"})),
-            })
-            .await?;
-        }
         let remaining_after_unenrolled: i64 = {
             let client = db.get().await?;
             client
