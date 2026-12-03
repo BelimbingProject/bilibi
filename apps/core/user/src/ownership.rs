@@ -13,11 +13,13 @@ pub const OFFER_MINUTES: i64 = 15;
 
 bilibi_step_up::declare!(
     "core/user",
-    bilibi_step_up::Operation::new(START, "Offer installation ownership").always()
+    bilibi_step_up::Operation::new(START, "Offer installation ownership")
+        .confirm_target("user_id", "Account number")
 );
 bilibi_step_up::declare!(
     "core/user",
-    bilibi_step_up::Operation::new(ACCEPT, "Accept installation ownership").always()
+    bilibi_step_up::Operation::new(ACCEPT, "Accept installation ownership")
+        .confirm_target("offer_id", "Offer number")
 );
 
 #[derive(Clone, Debug)]
@@ -135,17 +137,61 @@ pub(crate) async fn expire_offers(
     Ok(())
 }
 
+pub(crate) async fn require_no_pending_offer(
+    sql: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+) -> std::result::Result<(), OwnershipError> {
+    let pending: bool = sql.query_one(
+        "SELECT EXISTS(SELECT 1 FROM user_ownership_transfers WHERE tenant_id=$1 AND from_user_id=$2 AND status='pending' AND expires_at>clock_timestamp())",
+        &[&scope.tenant(), &scope.user()],
+    ).await?.get(0);
+    if pending {
+        return Err(OwnershipError::Pending);
+    }
+    Ok(())
+}
+
+pub(crate) async fn pending_acceptance(
+    sql: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    offer: i64,
+) -> std::result::Result<String, OwnershipError> {
+    let row = sql
+        .query_opt(
+            "SELECT f.name,x.status,x.expires_at<=clock_timestamp() FROM user_ownership_transfers x
+         JOIN user_bootstrap b ON b.id=1 AND b.tenant_id=x.tenant_id AND b.user_id=x.from_user_id
+         JOIN users f ON f.tenant_id=x.tenant_id AND f.id=x.from_user_id
+         WHERE x.id=$1 AND x.tenant_id=$2 AND x.to_user_id=$3",
+            &[&offer, &scope.tenant(), &scope.user()],
+        )
+        .await?
+        .ok_or(OwnershipError::Unavailable)?;
+    match (row.get::<_, &str>(1), row.get::<_, bool>(2)) {
+        ("expired", _) | ("pending", true) => Err(OwnershipError::Expired),
+        ("pending", false) => Ok(row.get(0)),
+        _ => Err(OwnershipError::Unavailable),
+    }
+}
+
 impl UserService {
     pub async fn ownership_state(&self, db: &Db, scope: &Scope) -> Result<OwnershipState> {
         let client = db.get().await.map_err(Error::from)?;
-        let scope = self.fresh(&**client, scope).await?;
+        self.ownership_state_on(&**client, scope).await
+    }
+
+    pub(crate) async fn ownership_state_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+    ) -> Result<OwnershipState> {
+        let scope = self.fresh(client, scope).await?;
         if not_impersonated(&scope).is_err() {
             return Ok(OwnershipState {
                 is_owner: false,
                 offer: None,
             });
         }
-        let is_owner = match bilibi_tenancy::prove_owner(&**client, &scope).await {
+        let is_owner = match bilibi_tenancy::prove_owner(client, &scope).await {
             Ok(_) => true,
             Err(Error::Forbidden) => false,
             Err(error) => return Err(error),
@@ -172,6 +218,18 @@ impl UserService {
                 to_name: row.get(3),
             });
         Ok(OwnershipState { is_owner, offer })
+    }
+
+    pub(crate) async fn review_acceptance(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        offer: i64,
+    ) -> std::result::Result<String, OwnershipError> {
+        let client = db.get().await.map_err(Error::from)?;
+        let scope = self.fresh(&**client, scope).await?;
+        not_impersonated(&scope)?;
+        pending_acceptance(&**client, &scope, offer).await
     }
 
     pub(crate) async fn ownership_candidates(
@@ -250,15 +308,10 @@ impl UserService {
             .await?;
         offer_recipient(tx.sql(), scope, target).await?;
         expire_offers(tx, scope.tenant(), scope.user()).await?;
-        let pending: bool = tx
-            .sql()
-            .query_one(
-                "SELECT EXISTS(SELECT 1 FROM user_ownership_transfers WHERE tenant_id=$1 AND status='pending')",
-                &[&scope.tenant()],
-            )
-            .await?
-            .get(0);
-        if pending {
+        if tx.sql().query_one(
+            "SELECT EXISTS(SELECT 1 FROM user_ownership_transfers WHERE tenant_id=$1 AND status='pending')",
+            &[&scope.tenant()],
+        ).await?.get(0) {
             return Err(OwnershipError::Pending);
         }
         let tenant = scope.tenant();
@@ -341,14 +394,7 @@ impl UserService {
             .await?
             .ok_or(OwnershipError::Target)?
             .email;
-        let row = tx.sql().query_opt(
-            "SELECT expires_at>clock_timestamp() FROM user_ownership_transfers
-             WHERE id=$1 AND tenant_id=$2 AND to_user_id=$3 AND from_user_id=$4 AND status='pending'",
-            &[&offer, &scope.tenant(), &to, &from],
-        ).await?.ok_or(OwnershipError::Unavailable)?;
-        if !row.get::<_, bool>(0) {
-            return Err(OwnershipError::Expired);
-        }
+        pending_acceptance(tx.sql(), &scope, offer).await?;
         let old_email: String = receipt.get(1);
         let tenant = scope.tenant();
         tx.sql()

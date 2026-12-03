@@ -26,6 +26,7 @@ pub struct Operation {
     /// The setting this operation guards: the settings editor asks for it
     /// before it changes, clears or restores that setting.
     pub setting: Option<&'static str>,
+    pub agent_target: Option<(&'static str, &'static str)>,
 }
 impl Operation {
     /// On by default, not part of the floor.
@@ -37,6 +38,7 @@ impl Operation {
             floor: false,
             always: false,
             setting: None,
+            agent_target: None,
         }
     }
     /// Guards changing one setting in the settings editor (use with
@@ -45,6 +47,12 @@ impl Operation {
         Self {
             setting: Some(key),
             ..self
+        }
+    }
+    pub const fn confirm_target(self, field: &'static str, label: &'static str) -> Self {
+        Self {
+            agent_target: Some((field, label)),
+            ..self.always()
         }
     }
     pub const fn off_by_default(self) -> Self {

@@ -1,7 +1,7 @@
 //! `/settings/ownership`: the two-person installation ownership review.
 use super::*;
 use crate::{OwnershipError, OwnershipState, OFFER_MINUTES};
-use bilibi_agent_api::{page::Call, Error as OperationError};
+use bilibi_agent_api::page::Call;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     Alert, Button, ButtonVariant, Card, Form, Header, ProofInput, ProofMethod, RecordPicker,
@@ -28,7 +28,7 @@ struct View {
 
 enum Pending {
     Offer(i64, String),
-    Accept(crate::OwnershipOffer),
+    Accept(i64, String),
 }
 
 pub(crate) struct Ownership {
@@ -368,41 +368,31 @@ impl LiveState<Scope, Error> for Ownership {
                                     "Ownership offered. The named person has 15 minutes to accept.",
                                 );
                             }
-                            Err(OperationError::Backend(error)) => {
-                                self.failure(OwnershipError::Access(error))?
+                            Err(error) => {
+                                self.failure(crate::ownership_agent::page_error(error))?
                             }
-                            Err(OperationError::Forbidden) => {
-                                self.failure(OwnershipError::Access(Error::Forbidden))?
-                            }
-                            Err(OperationError::InvalidInput(_)) => {
-                                self.failure(OwnershipError::Target)?
-                            }
-                            Err(_) => self.failure(OwnershipError::Access(Error::Invalid))?,
                         }
                     }
                     "request_accept_ownership" => {
                         let id = review_id(value)?;
-                        let state = self
+                        match self
                             .pages
                             .users
-                            .ownership_state(request.db, request.scope)
-                            .await?;
-                        if let Some(offer) = state
-                            .offer
-                            .filter(|offer| offer.id == id && offer.to_user == request.scope.user())
+                            .review_acceptance(request.db, request.scope, id)
+                            .await
                         {
-                            self.pending = Some(Pending::Accept(offer));
-                            self.proof_error = None;
-                        } else {
-                            self.pending = None;
-                            self.failure(OwnershipError::Unavailable)?;
+                            Ok(from) => {
+                                self.pending = Some(Pending::Accept(id, from));
+                                self.proof_error = None;
+                            }
+                            Err(error) => self.failure(error)?,
                         }
                     }
                     "confirm_accept_ownership" => {
-                        let Some(Pending::Accept(offer)) = &self.pending else {
+                        let Some(Pending::Accept(offer, _)) = &self.pending else {
                             return Err(Error::Invalid);
                         };
-                        if review_id(value)? != offer.id {
+                        if review_id(value)? != *offer {
                             return Err(Error::Invalid);
                         }
                         let proof = value
@@ -420,23 +410,16 @@ impl LiveState<Scope, Error> for Ownership {
                         match self
                             .pages
                             .contracts
-                            .submit(request.db, &call, serde_json::json!({"offer_id":offer.id}))
+                            .submit(request.db, &call, serde_json::json!({"offer_id":offer}))
                             .await
                         {
                             Ok(_) => {
                                 self.pending = None;
                                 self.flash.success("You are now the installation owner.");
                             }
-                            Err(OperationError::Backend(error)) => {
-                                self.failure(OwnershipError::Access(error))?
+                            Err(error) => {
+                                self.failure(crate::ownership_agent::page_error(error))?
                             }
-                            Err(OperationError::Forbidden) => {
-                                self.failure(OwnershipError::Access(Error::Forbidden))?
-                            }
-                            Err(OperationError::InvalidInput(_)) => {
-                                self.failure(OwnershipError::Unavailable)?
-                            }
-                            Err(_) => self.failure(OwnershipError::Access(Error::Invalid))?,
                         }
                     }
                     _ => return Err(Error::Invalid),
@@ -453,16 +436,13 @@ impl LiveState<Scope, Error> for Ownership {
                     )
                     .await
                 }
-                Some(Pending::Accept(offer)) => {
+                Some(Pending::Accept(id, from)) => {
                     self.gate(
                         request.scope,
                         "confirm_accept_ownership",
                         "Accept ownership",
-                        &format!(
-                            "Accept installation ownership offer #{} from {}.",
-                            offer.id, offer.from_name
-                        ),
-                        offer.id,
+                        &format!("Accept installation ownership offer #{id} from {from}."),
+                        *id,
                     )
                     .await
                 }

@@ -71,7 +71,7 @@ A tenant-setup scope (the platform operator on another tenant's setup, `Scope::s
 - **Working in another tenant:** Full access may ask for 2FA once even when you have a browser window open in that tenant. After you confirm, the connection has a sliding window there.
 - **Customers.** A customer's portal session proves the same way: the window is on its session row, and the prompt and setup are the portal's pages (`apps/core/portal/README.md`, "Second sign-in step"). An owner writes nothing different for a customer: declare the operation and call `require` with the customer's scope.
 - **Window:** sliding. Each protected action inside it restarts it. The cap counts from the check and wins.
-- **Ask every time:** each action needs its own check. One browser check made within 5 minutes covers one such action. At Full access the agent can use the holding browser session’s fresh check; any agent can instead supply a fresh `step_up_code` or use a browser confirmation at `/ai/confirm/{id}` (`confirm_for_connection`), which leaves a single-use 5-minute check for that exact operation key.
+- **Ask every time:** each action needs its own check. One browser check made within 5 minutes covers one such action. At Full access the agent can use the holding browser session’s fresh check; any agent can instead supply a fresh `step_up_code` or use a browser confirmation at `/ai/confirm/{id}` (`confirm_for_connection`), which leaves a single-use 5-minute check for that exact operation key. An operation declared with `confirm_target` requires a Bilibi confirmation for the specific record, even at Full access.
 - **Codes:** a presented code is verified and used in one step, for the operation and target of the first check that meets it. It then covers the rest of that one request, for example a role change that also gives full access, or every operation in one committed plan. In any later request the same code is refused.
 - **Never:** an impersonating operator or an agent cannot satisfy step-up with anything but the account holder's own code.
 - **Protected browser content:** the host renders the shell and `StepUpGate`, not the protected page owner. After proof, the live transport mounts the requested page in place with its address and filters unchanged. A protected action replaces its source content with the same gate (confirmed, or enrolled through the provider's compact setup card) until proof succeeds; the person repeats the action under the owner's normal checks, with `data-preserve-newer-draft` forms restored in place.
@@ -110,7 +110,7 @@ On the web `required` replaces `code_required`. `refusal(operation, reason)` bui
 
 | Method | Use |
 |---|---|
-| `confirm_for_connection(scope, connection, key, target)` | Browser confirmation for an AI connection: spends the code, opens that connection's window, and leaves one 5-minute check for `key` so an every-time operation passes once (migration `base-step-up-002-agent-fresh-check`) |
+| `confirm_for_connection(scope, connection, key, target)` | Browser confirmation for an AI connection: spends the code, opens that connection's window, and leaves one 5-minute check for `key` so an every-time operation passes once. For `confirm_target` operations, the check also stores and matches the target |
 | `require_code_for_connection(scope, connection, key, target)` | `require_code` for an `.always()` operation, then opens that connection's window |
 | `operation_label(key)` | The declared label, for a confirmation screen |
 

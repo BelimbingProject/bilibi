@@ -6,7 +6,7 @@ use bilibi_agent_api::{
 };
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{Channel, Scope};
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
 
@@ -58,8 +58,7 @@ impl ReadHandler for List {
             Ok(json!({
                 "page":page,"page_size":PAGE_SIZE,"count":count,
                 "notifications":items.into_iter().map(|item| json!({
-                    "id":item.id,"kind":item.kind,"title":item.title,"body":item.body,
-                    "url":item.url,"read":item.read
+                    "id":item.id,"kind":item.kind,"title":item.title,"created_at":item.created_at,"read":item.read
                 })).collect::<Vec<_>>()
             })
             .into())
@@ -98,7 +97,7 @@ impl WriteHandler for Write {
                     let found = notifications::get(client.sql_client().await?, scope, wanted)
                         .await?
                         .ok_or(Error::NotFound)?;
-                    Ok(json!({"summary":format!("Mark notification {} as read",found.title),"notification_id":wanted,"already_read":found.read}).into())
+                    Ok(json!({"summary":"Mark this notification as read","notification_id":wanted,"already_read":found.read}).into())
                 }
                 Self::All => {
                     let unread = notifications::unread(client.sql_client().await?, scope).await?;
@@ -120,7 +119,12 @@ impl WriteHandler for Write {
                     let item =
                         notifications::mark_read_in(tx, scope, id(input)?, &users()?.notifications)
                             .await?;
-                    Ok(json!({"notification_id":item.id,"read":item.read,"url":item.url,"path":"/notifications"}).into())
+                    let mut result =
+                        json!({"notification_id":item.id,"read":item.read,"path":"/notifications"});
+                    if scope.channel() == Channel::Web && scope.agent().is_none() {
+                        result["url"] = json!(item.url);
+                    }
+                    Ok(result.into())
                 }
                 Self::All => {
                     let changed =

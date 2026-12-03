@@ -29,29 +29,27 @@ fn positive(input: &Value, field: &str) -> bilibi_agent_api::Result<i64> {
 }
 fn ownership_error(error: OwnershipError) -> bilibi_agent_api::Error {
     match error {
-        OwnershipError::Target => bilibi_agent_api::invalid("user_id", error.to_string()),
-        OwnershipError::Unavailable | OwnershipError::Expired => {
-            bilibi_agent_api::invalid("offer_id", error.to_string())
-        }
         OwnershipError::Access(error) => error.into(),
         other => Error::Refused(other.to_string()).into(),
     }
 }
 
-async fn state_on(
-    client: &(impl tokio_postgres::GenericClient + Sync),
-    scope: &Scope,
-) -> bilibi_agent_api::Result<Value> {
-    let is_owner = match bilibi_tenancy::prove_owner(client, scope).await {
-        Ok(_) => true,
-        Err(Error::Forbidden) => false,
-        Err(error) => return Err(error.into()),
-    };
-    let offer = client.query_opt(
-        "SELECT x.id,x.from_user_id,f.name,x.to_user_id,t.name,x.expires_at FROM user_ownership_transfers x JOIN users f ON f.tenant_id=x.tenant_id AND f.id=x.from_user_id JOIN users t ON t.tenant_id=x.tenant_id AND t.id=x.to_user_id WHERE x.tenant_id=$1 AND x.status='pending' AND x.expires_at>clock_timestamp() AND (x.from_user_id=$2 OR x.to_user_id=$2) ORDER BY x.id DESC LIMIT 1",
-        &[&scope.tenant(),&scope.user()],
-    ).await.map_err(Error::from)?.map(|row| json!({"id":row.get::<_,i64>(0),"from_user_id":row.get::<_,i64>(1),"from_name":row.get::<_,String>(2),"to_user_id":row.get::<_,i64>(3),"to_name":row.get::<_,String>(4),"expires_at":row.get::<_,std::time::SystemTime>(5)}));
-    Ok(json!({"is_owner":is_owner,"offer":offer}))
+pub(crate) fn page_error(error: bilibi_agent_api::Error) -> OwnershipError {
+    match error {
+        bilibi_agent_api::Error::Backend(Error::Refused(message)) => [
+            OwnershipError::Pending,
+            OwnershipError::Expired,
+            OwnershipError::Unavailable,
+            OwnershipError::Target,
+            OwnershipError::BrowserOnly,
+        ]
+        .into_iter()
+        .find(|refusal| refusal.to_string() == message)
+        .unwrap_or(OwnershipError::Access(Error::Refused(message))),
+        bilibi_agent_api::Error::Backend(error) => OwnershipError::Access(error),
+        bilibi_agent_api::Error::Forbidden => OwnershipError::Access(Error::Forbidden),
+        _ => OwnershipError::Access(Error::Invalid),
+    }
 }
 
 struct Read;
@@ -65,7 +63,15 @@ impl ReadHandler for Read {
         scope: &'a Scope,
         _input: &'a Value,
     ) -> OperationFuture<'a> {
-        Box::pin(async move { Ok(state_on(client.sql_client().await?, scope).await?.into()) })
+        Box::pin(async move {
+            let state = users()?
+                .ownership_state_on(client.sql_client().await?, scope)
+                .await?;
+            Ok(
+                json!({"is_owner":state.is_owner,"offer_id":state.offer.map(|offer| offer.id)})
+                    .into(),
+            )
+        })
     }
 }
 
@@ -98,26 +104,16 @@ impl WriteHandler for Write {
                     let recipient = ownership::offer_recipient(sql, owner.scope(), target)
                         .await
                         .map_err(ownership_error)?;
-                    let pending: bool = sql.query_one("SELECT EXISTS(SELECT 1 FROM user_ownership_transfers WHERE tenant_id=$1 AND status='pending' AND expires_at>clock_timestamp())", &[&scope.tenant()]).await.map_err(Error::from)?.get(0);
-                    if pending {
-                        return Err(Error::Refused(
-                            "Another ownership offer is still waiting".into(),
-                        )
-                        .into());
-                    }
+                    ownership::require_no_pending_offer(sql, owner.scope())
+                        .await
+                        .map_err(ownership_error)?;
                     Ok(json!({"summary":format!("Offer installation ownership to {}",recipient.name),"user_id":target,"name":recipient.name,"email":recipient.email,"expires_in_minutes":OFFER_MINUTES,"step_up":[ownership::START]}).into())
                 }
                 Self::Accept => {
                     let offer = positive(input, "offer_id")?;
-                    let exists = sql.query_opt("SELECT f.name FROM user_ownership_transfers x JOIN user_bootstrap b ON b.id=1 AND b.tenant_id=x.tenant_id AND b.user_id=x.from_user_id JOIN users f ON f.tenant_id=x.tenant_id AND f.id=x.from_user_id WHERE x.id=$1 AND x.tenant_id=$2 AND x.to_user_id=$3 AND x.status='pending' AND x.expires_at>clock_timestamp()", &[&offer,&scope.tenant(),&scope.user()]).await.map_err(Error::from)?;
-                    let from: String = exists
-                        .ok_or_else(|| {
-                            bilibi_agent_api::invalid(
-                                "offer_id",
-                                "is not a current ownership offer to this account",
-                            )
-                        })?
-                        .get(0);
+                    let from = ownership::pending_acceptance(sql, scope, offer)
+                        .await
+                        .map_err(ownership_error)?;
                     Ok(json!({"summary":format!("Accept installation ownership from {from}"),"offer_id":offer,"step_up":[ownership::ACCEPT]}).into())
                 }
             }
@@ -166,10 +162,13 @@ fn accept() -> Value {
 fn output() -> Value {
     json!({"type":"object"})
 }
+fn reviewed_output() -> Value {
+    json!({"type":"object","x-plan-only":true,"description":"Review the exact account or offer with plan and complete the confirmation in Bilibi before retrying commit."})
+}
 inventory::submit! { Contribution::new(DEFINITIONS,"core/user.ownership-transfer",Provenance{module:"core/user",source:file!(),line:line!()},&Definitions{
     operations:&[
         Operation{key:"core.user.ownership_transfer.read",title:"Read installation ownership",summary:"Read whether you are the installation owner and any current offer involving your account.",keywords:&["owner","ownership","transfer"],capability:SIGNED_IN,input:empty,output,handler:Handler::Read(&Read),channels:Channels::Every,step_up:&[]},
-        Operation{key:ownership::START,title:"Offer installation ownership",summary:"Offer the installation's highest authority to another active staff account for 15 minutes.",keywords:&["owner","ownership","transfer","offer"],capability:SIGNED_IN,input:start,output,handler:Handler::SafeWrite(&Write::Start),channels:Channels::Every,step_up:&[ownership::START]},
-        Operation{key:ownership::ACCEPT,title:"Accept installation ownership",summary:"Accept a current ownership offer addressed to your account.",keywords:&["owner","ownership","transfer","accept"],capability:SIGNED_IN,input:accept,output,handler:Handler::SafeWrite(&Write::Accept),channels:Channels::Every,step_up:&[ownership::ACCEPT]},
+        Operation{key:ownership::START,title:"Offer installation ownership",summary:"Offer the installation's highest authority to another active staff account for 15 minutes.",keywords:&["owner","ownership","transfer","offer"],capability:SIGNED_IN,input:start,output:reviewed_output,handler:Handler::SafeWrite(&Write::Start),channels:Channels::Every,step_up:&[ownership::START]},
+        Operation{key:ownership::ACCEPT,title:"Accept installation ownership",summary:"Accept a current ownership offer addressed to your account.",keywords:&["owner","ownership","transfer","accept"],capability:SIGNED_IN,input:accept,output:reviewed_output,handler:Handler::SafeWrite(&Write::Accept),channels:Channels::Every,step_up:&[ownership::ACCEPT]},
     ],guides:&[],
 })}

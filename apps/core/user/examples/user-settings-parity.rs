@@ -183,11 +183,16 @@ impl<'a> Agent<'a> {
         &self,
         db: &mut Db,
         plans: &Plans,
+        users: &bilibi_user::UserService,
         browser: &mut Account,
         operation: PlannedOperation,
     ) -> Result<Value> {
         let request = self.request(None);
         let scope = request.scope(db).await?;
+        let target = operation.input["user_id"]
+            .as_i64()
+            .or_else(|| operation.input["offer_id"].as_i64())
+            .ok_or("ownership confirmation target")?;
         let operations = [operation];
         let Err(bilibi_agent_api::Error::Backend(Error::StepUpRequired { operation, reason })) =
             plans.commit(db, &scope, &request, &operations).await
@@ -208,11 +213,25 @@ impl<'a> Agent<'a> {
             .submit_confirmation(db, &browser.scope, &confirmation.id, &code)
             .await?;
         ensure(
-            confirmed.status == "confirmed",
+            confirmed.status == "confirmed" && confirmed.target_id == Some(target),
             "the holder confirmed in Bilibi",
         )?;
         let retry = self.request(None);
         let scope = retry.scope(db).await?;
+        let changed_target = if operations[0].input["user_id"].is_i64() {
+            users.offer_ownership(db, &scope, 4).await.map(|_| ())
+        } else {
+            users.accept_ownership(db, &scope, target + 1).await
+        };
+        ensure(
+            matches!(
+                changed_target,
+                Err(bilibi_user::OwnershipError::Access(
+                    Error::StepUpRequired { .. }
+                ))
+            ),
+            "the confirmation cannot authorize another account or offer",
+        )?;
         Ok(plans.commit(db, &scope, &retry, &operations).await?)
     }
 
@@ -262,6 +281,31 @@ async fn page_submit(
             input,
         )
         .await?)
+}
+
+fn find_notice<'a>(reply: &'a Value, title: &str) -> Result<&'a Value> {
+    reply["result"]["notifications"]
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["title"] == title))
+        .ok_or_else(|| format!("missing notification {title}").into())
+}
+
+async fn recovery_mail(
+    mailbox: &bilibi_mail::Mailbox,
+    before: usize,
+) -> Result<bilibi_mail::Parsed> {
+    for _ in 0..50 {
+        let entries = mailbox.entries()?;
+        if entries.len() > before {
+            let wire = mailbox.read(&entries[0].id)?;
+            return Ok(bilibi_mail::parse(
+                wire.as_bytes(),
+                &bilibi_mail::ParseLimits::default(),
+            )?);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err("recovery email did not arrive".into())
 }
 
 async fn action_count(client: &tokio_postgres::Client, key: &str) -> Result<i64> {
@@ -413,7 +457,10 @@ async fn main() -> Result<()> {
         "AI Connect cannot replace the portable email without browser credential ownership",
     )?;
 
+    let mailbox = bilibi_mail::Mailbox::new(std::env::var("BILIBI_MAIL_DIR")?.into(), 100);
+    let mut original_link = None;
     for by_agent in [false, true] {
+        let before = mailbox.entries()?.len();
         if by_agent {
             owner_agent
                 .commit(
@@ -437,7 +484,59 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
+        let mail = recovery_mail(&mailbox, before).await?;
+        ensure(
+            mail.to.len() == 1
+                && mail.to[0].email == "viewer@example.test"
+                && mail.subject.as_deref() == Some("Recover your sign-in"),
+            "recovery mail is delivered to the verified fixture recipient",
+        )?;
+        let token = mail
+            .text
+            .as_deref()
+            .unwrap_or_default()
+            .lines()
+            .find_map(|line| line.split_once("/reset-password/").map(|(_, link)| link))
+            .and_then(|link| link.split_once('?').map(|(token, _)| token));
+        if by_agent {
+            ensure(
+                token.is_none(),
+                "a repeat recovery respects the reset-link throttle",
+            )?;
+        } else {
+            original_link = Some(
+                token
+                    .ok_or("a reset link in the recovery message")?
+                    .to_owned(),
+            );
+        }
+        ensure(
+            app.user
+                .reset_link_valid(
+                    db,
+                    "viewer@example.test",
+                    original_link.as_deref().ok_or("original reset link")?,
+                )
+                .await?,
+            "the issued reset link remains valid for the verified recipient",
+        )?;
     }
+
+    let token = original_link.as_deref().ok_or("original reset link")?;
+    app.user
+        .reset_password(
+            db,
+            "viewer@example.test",
+            token,
+            "Recovery: new password 28!",
+        )
+        .await?;
+    ensure(
+        !app.user
+            .reset_link_valid(db, "viewer@example.test", token)
+            .await?,
+        "redeeming the recovery link consumes it",
+    )?;
 
     let client = db.get().await?;
     let update =
@@ -482,7 +581,13 @@ async fn main() -> Result<()> {
         json!({"user_id":7,"capability":"admin.user.view","rule":"allow"}),
     )
     .await?;
-    println!("PASS browser direct-capability contract committed");
+    let rule = "SELECT is_allowed,reach FROM principal_capabilities WHERE tenant_id=1 AND user_id=7 AND capability='admin.user.view'";
+    let state = bilibi_walkthrough_fixture::checking().await?;
+    let granted = state.query_one(rule, &[]).await?;
+    ensure(
+        granted.get::<_, bool>(0) && granted.get::<_, String>(1) == "all",
+        "the browser saved the exact direct allow rule",
+    )?;
     administrator_agent
         .commit(
             db,
@@ -492,6 +597,10 @@ async fn main() -> Result<()> {
             Some(administrator.proof().await),
         )
         .await?;
+    ensure(
+        state.query_opt(rule, &[]).await?.is_none(),
+        "AI Connect cleared that direct rule",
+    )?;
 
     let boundary = app
         .services
@@ -510,7 +619,9 @@ async fn main() -> Result<()> {
             &mut tx,
             &owner.scope,
             &[owner.scope.user()],
-            &Notice::new("Browser notice"),
+            &Notice::new("Browser notice")
+                .body("Browser-only text")
+                .url("/settings/profile"),
         )
         .await?;
     boundary
@@ -518,7 +629,9 @@ async fn main() -> Result<()> {
             &mut tx,
             &owner.scope,
             &[owner.scope.user()],
-            &Notice::new("Agent notice"),
+            &Notice::new("Agent notice")
+                .body("Browser-only text")
+                .url("/settings/profile"),
         )
         .await?;
     tx.commit().await?;
@@ -526,26 +639,34 @@ async fn main() -> Result<()> {
     let listed = contracts
         .read(db, &owner.scope, "core.user.notification.list", &json!({}))
         .await?;
-    let ids: Vec<i64> = listed["result"]["notifications"]
-        .as_array()
-        .ok_or("notifications")?
-        .iter()
-        .take(2)
-        .filter_map(|item| item["id"].as_i64())
-        .collect();
-    ensure(ids.len() == 2, "two own notifications are available")?;
-    page_submit(
+    let mut ids = Vec::new();
+    for title in ["Browser notice", "Agent notice"] {
+        let item = find_notice(&listed, title)?;
+        ensure(
+            item["read"] == false
+                && item.get("created_at").is_some()
+                && item.get("body").is_none()
+                && item.get("url").is_none(),
+            "each named notice starts unread and AI discovery omits body and destination",
+        )?;
+        ids.push(item["id"].as_i64().ok_or("notice ID")?);
+    }
+    let visit = page_submit(
         db,
         &contracts,
         &owner,
         &owner.scope,
         "core/user.pages",
-        "mark_read",
+        "visit",
         "core.user.notification.mark_read",
         json!({"notification_id":ids[0]}),
     )
     .await?;
-    owner_agent
+    ensure(
+        visit["result"]["url"] == "/settings/profile",
+        "browser Visit keeps the notice destination",
+    )?;
+    let marked = owner_agent
         .commit(
             db,
             &plans,
@@ -554,10 +675,43 @@ async fn main() -> Result<()> {
             None,
         )
         .await?;
+    ensure(
+        marked["results"][0]["result"]["result"]
+            .get("url")
+            .is_none(),
+        "AI marking a notice never returns its destination",
+    )?;
+    let refreshed = contracts
+        .read(db, &owner.scope, "core.user.notification.list", &json!({}))
+        .await?;
+    for title in ["Browser notice", "Agent notice"] {
+        let item = find_notice(&refreshed, title)?;
+        ensure(item["read"] == true, "each named notice was marked read")?;
+    }
 
     let client = db.get().await?;
     client.execute("INSERT INTO user_bootstrap(id,tenant_name,company_name,company_code,admin_email,tenant_id,user_id,company_id,affiliation_settled_at) SELECT 1,t.name,c.name,c.code,i.email,t.id,u.id,c.id,now() FROM tenants t JOIN platform_operator o ON o.tenant_id=t.id AND o.singleton JOIN tenant_primary_companies pc ON pc.tenant_id=t.id JOIN companies c ON c.tenant_id=t.id AND c.id=pc.company_id JOIN users u ON u.tenant_id=t.id AND u.id=1 JOIN user_identities i ON i.id=u.identity_id ON CONFLICT(id) DO NOTHING", &[]).await?;
     db.release();
+    let sessions = app
+        .services
+        .get::<bilibi_session::Sessions>("base/session.sessions")?;
+    let client = db.get().await?;
+    sessions.step_up(&**client, &owner.scope).await?;
+    db.release();
+    let full = owner_agent
+        .request(None)
+        .scope(db)
+        .await?
+        .with_agent_permission(bilibi_tenancy::AgentPermission::Full);
+    ensure(
+        matches!(
+            app.user.offer_ownership(db, &full, 7).await,
+            Err(bilibi_user::OwnershipError::Access(
+                Error::StepUpRequired { .. }
+            ))
+        ),
+        "Full access cannot reuse an unrelated browser check for ownership",
+    )?;
     let start = PlannedOperation {
         key: "core.user.ownership_transfer.start".into(),
         input: json!({"user_id":7}),
@@ -574,7 +728,7 @@ async fn main() -> Result<()> {
         "the ownership offer names the fixture recipient and sign-in address",
     )?;
     let offer = owner_agent
-        .confirm_and_commit(db, &plans, &mut owner, start)
+        .confirm_and_commit(db, &plans, &app.user, &mut owner, start)
         .await?;
     let offer_id = offer["results"][0]["result"]["result"]["offer_id"]
         .as_i64()
@@ -591,7 +745,7 @@ async fn main() -> Result<()> {
         "the named recipient can review the offer",
     )?;
     next_agent
-        .confirm_and_commit(db, &plans, &mut next, accept)
+        .confirm_and_commit(db, &plans, &app.user, &mut next, accept)
         .await?;
 
     let client = bilibi_walkthrough_fixture::checking().await?;

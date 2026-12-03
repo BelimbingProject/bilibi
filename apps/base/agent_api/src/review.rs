@@ -738,7 +738,7 @@ pub(crate) async fn open(
                 return Err(crate::invalid(
                     &format!("operations[{}].key", descriptions.len() + 1),
                     format!(
-                        "`{}` moves the AI connection that calls it, so it never opens a review card. Use plan, then commit after the person approves.",
+                        "`{}` requires plan and commit. Show the person the plan and wait for their approval before committing.",
                         op.key
                     ),
                 ));

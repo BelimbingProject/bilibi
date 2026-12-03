@@ -32,6 +32,7 @@ pub struct Confirmation {
     pub app_name: String,
     pub kind: String,
     pub operation: String,
+    pub target_id: Option<i64>,
     pub reason: String,
     pub step_up_tenant: i64,
     pub step_up_user: i64,
@@ -208,6 +209,20 @@ impl AgentAccess {
         {
             return Err(OAuthError::InvalidRequest);
         }
+        let target_id = if let Some((field, _)) = self.step_up.confirmation_target(operation) {
+            let mut matching = operations.iter().filter(|op| op.key == operation);
+            let target = matching
+                .next()
+                .and_then(|op| op.input[field].as_i64())
+                .filter(|id| *id > 0)
+                .ok_or(OAuthError::InvalidRequest)?;
+            if matching.next().is_some() {
+                return Err(OAuthError::InvalidRequest);
+            }
+            Some(target)
+        } else {
+            None
+        };
         let client = db.get().await?;
         let connection = self
             .connection(&**client, agent.connection(), false)
@@ -250,7 +265,7 @@ impl AgentAccess {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let row = client
             .query_one(
-                "INSERT INTO core_agent_confirmations(id,tenant_id,user_id,step_up_tenant_id,step_up_user_id,connection_id,connection_tenant_id,connection_user_id,browser_session_hash,kind,operation,reason,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'step_up',$10,$11,now()+make_interval(secs => $12::double precision)) RETURNING expires_at",
+                "INSERT INTO core_agent_confirmations(id,tenant_id,user_id,step_up_tenant_id,step_up_user_id,connection_id,connection_tenant_id,connection_user_id,browser_session_hash,kind,operation,reason,expires_at,target_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'step_up',$10,$11,now()+make_interval(secs => $12::double precision),$13) RETURNING expires_at",
                 &[
                     &id,
                     &scope.tenant(),
@@ -264,6 +279,7 @@ impl AgentAccess {
                     &operation,
                     &reason,
                     &CONFIRM_LIFETIME_SECONDS,
+                    &target_id,
                 ],
             )
             .await?;
@@ -454,7 +470,7 @@ impl AgentAccess {
         let owner = self.viewer_connections_owner(&**client, scope).await?;
         let row = client
             .query_opt(
-                "SELECT c.connection_id,conn.tenant_id,conn.user_id,c.browser_session_hash,c.kind,c.operation,c.reason,c.requested_permission,c.status,c.expires_at,c.expires_at<=now() AS expired,COALESCE(conn.display_label,conn.agent_id),conn.revoked_at IS NULL AS live,conn.enabled_session_id,c.step_up_tenant_id,c.step_up_user_id,t.name,c.tenant_id,c.user_id,conn.identity_id FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id LEFT JOIN tenants t ON t.id=c.step_up_tenant_id AND c.step_up_tenant_id<>$2 WHERE c.id=$1",
+                "SELECT c.connection_id,conn.tenant_id,conn.user_id,c.browser_session_hash,c.kind,c.operation,c.reason,c.requested_permission,c.status,c.expires_at,c.expires_at<=now() AS expired,COALESCE(conn.display_label,conn.agent_id),conn.revoked_at IS NULL AS live,conn.enabled_session_id,c.step_up_tenant_id,c.step_up_user_id,t.name,c.tenant_id,c.user_id,conn.identity_id,c.target_id FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id LEFT JOIN tenants t ON t.id=c.step_up_tenant_id AND c.step_up_tenant_id<>$2 WHERE c.id=$1",
                 &[&id, &scope.tenant()],
             )
             .await?
@@ -568,6 +584,7 @@ impl AgentAccess {
             app_name,
             kind,
             operation,
+            target_id: row.get(20),
             reason,
             step_up_tenant,
             step_up_user,
@@ -649,7 +666,7 @@ impl AgentAccess {
         let row = tx
             .sql()
             .query_opt(
-                "SELECT browser_session_hash,kind,operation,step_up_tenant_id,step_up_user_id,requested_permission,status,expires_at<=now() AS expired FROM core_agent_confirmations WHERE id=$1 FOR UPDATE",
+                "SELECT browser_session_hash,kind,operation,step_up_tenant_id,step_up_user_id,requested_permission,status,expires_at<=now() AS expired,target_id FROM core_agent_confirmations WHERE id=$1 FOR UPDATE",
                 &[&id],
             )
             .await?;
@@ -770,7 +787,11 @@ impl AgentAccess {
             }
         }
 
-        let target = format!("agent_connection:{connection_id}");
+        let target_id: Option<i64> = row.get(8);
+        let target = target_id.map_or_else(
+            || format!("agent_connection:{connection_id}"),
+            |id| id.to_string(),
+        );
         let step_up_result = if kind == "permission" {
             self.step_up
                 .require_code_for_connection(
