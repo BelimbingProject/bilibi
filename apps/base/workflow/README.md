@@ -521,7 +521,7 @@ submitting the same entry in a second tab answers "This record changed"; a
 direct denial of `companies.update` for the admin answers "Your role does not
 allow this action." while the page stays usable; two rapid submissions of one
 rendering raise `action_count` once (`show 4 1`) and one request row.
-`cargo run -p bilibi-web -- run` serves the same route without the owner.
+Use the fixture command above to verify the page in a browser.
 
 ## Committed transition delivery
 

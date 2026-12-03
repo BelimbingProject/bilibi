@@ -59,10 +59,10 @@ impl ApprovalContract {
         client: &dyn OperationClient,
         scope: &Scope,
         input: &Value,
-    ) -> bilibi_database::Result<()> {
+    ) -> bilibi_database::Result<Option<i64>> {
         let query=match self.kind {
-            ApprovalContractKind::RevokeDelegation=>Some(("SELECT case_key FROM base_workflow_approval_delegations WHERE tenant_id=$1 AND id=$2",number(input,"delegation")?)),
-            ApprovalContractKind::Review=>Some(("SELECT case_key FROM base_workflow_control_exceptions WHERE tenant_id=$1 AND id=$2",number(input,"exception")?)),
+            ApprovalContractKind::RevokeDelegation=>Some(("SELECT case_key,NULL::bigint FROM base_workflow_approval_delegations WHERE tenant_id=$1 AND id=$2",number(input,"delegation")?)),
+            ApprovalContractKind::Review=>Some(("SELECT case_key,subject_id FROM base_workflow_control_exceptions WHERE tenant_id=$1 AND id=$2",number(input,"exception")?)),
             _=>None,
         };
         if let Some((sql, id)) = query {
@@ -73,8 +73,9 @@ impl ApprovalContract {
             if row.get::<_, String>(0) != self.case {
                 return Err(Error::Forbidden);
             }
+            return Ok(row.get(1));
         }
-        Ok(())
+        Ok(None)
     }
     fn engine(&self) -> bilibi_database::Result<&Engine> {
         self.engine.get().map(Arc::as_ref).ok_or(Error::Internal)
@@ -112,7 +113,7 @@ impl WriteHandler for ApprovalContract {
                     ApprovalContractKind::Review | ApprovalContractKind::Decision { .. }
                 ),
             )?;
-            self.check_target(client, scope, input).await?;
+            let target_subject = self.check_target(client, scope, input).await?;
             let review = match self.kind {
                 ApprovalContractKind::Decision { .. } => {
                     let item = engine
@@ -139,6 +140,12 @@ impl WriteHandler for ApprovalContract {
                         reason,
                         input["approve"] != true || item.approval_reason_required,
                     )?;
+                    engine.reserve_subject_lock(
+                        client,
+                        &item.request.subject_type,
+                        item.request.subject_id,
+                    )?;
+                    crate::runs::human::reserve_request_lock(client, scope, text(input, "key")?);
                     json!({"label":item.label,"summary":item.summary,"owner_url":item.owner_url,"company":item.request.company,"request":item.request.id,"revision":item.request.revision,"version":item.request.version,"subject_version":item.subject_version,"decision":input["approve"],"reason":input["reason"],"stage":input["stage"],"seat":input["seat"],"routing_version":item.request.routing_version,"owner_input":input["input"]})
                 }
                 ApprovalContractKind::Policy => {
@@ -169,7 +176,20 @@ impl WriteHandler for ApprovalContract {
                     {
                         return Err(Error::Conflict.into());
                     }
+                    engine.reserve_subject_lock(
+                        client,
+                        &history.request.subject_type,
+                        history.request.subject_id,
+                    )?;
                     json!({"request":history.request,"reason":input["reason"]})
+                }
+                ApprovalContractKind::Review => {
+                    engine.reserve_subject_lock(
+                        client,
+                        case.subject,
+                        target_subject.ok_or(Error::NotFound)?,
+                    )?;
+                    input.clone()
                 }
                 // These inputs are exact, bounded operation schemas. Commit
                 // performs live company/identity/independence checks.

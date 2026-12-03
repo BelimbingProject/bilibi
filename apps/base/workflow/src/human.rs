@@ -10,8 +10,10 @@ use crate::{
     definitions::{HumanAction, OwnedSubject},
     intent::{self, Intent},
 };
+use bilibi_agent_api::OperationClient;
 use bilibi_database::Db;
 use coordination::{completable, finish_item, Finish};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 /// One human action submission. The page echoes the subject version and, for
@@ -145,11 +147,39 @@ pub(crate) struct Saved {
     result: Option<Value>,
     completed: bool,
 }
+fn request_lock_id(tenant: i64, key: &str) -> i64 {
+    let digest = Sha256::new()
+        .chain_update("workflow.human_action")
+        .chain_update(tenant.to_be_bytes())
+        .chain_update(key)
+        .finalize();
+    let mut bytes = [0; 8];
+    bytes.copy_from_slice(&digest[..8]);
+    i64::from_be_bytes(bytes)
+}
+
+async fn lock_action_key(sql: &Transaction<'_>, lock_id: i64) -> Result<()> {
+    sql.execute("SELECT pg_advisory_xact_lock($1)", &[&lock_id])
+        .await?;
+    Ok(())
+}
+
+pub(crate) fn reserve_request_lock(client: &dyn OperationClient, scope: &Scope, key: &str) {
+    client.reserve_plan_lock(
+        "base/workflow.request".into(),
+        request_lock_id(scope.tenant(), key),
+        Box::new(|sql, _, lock_id| {
+            Box::pin(async move { Ok(lock_action_key(sql, lock_id).await?) })
+        }),
+    );
+}
+
 pub(crate) async fn lock_request(
     sql: &Transaction<'_>,
     tenant: i64,
     key: &str,
 ) -> Result<Option<Saved>> {
+    lock_action_key(sql, request_lock_id(tenant, key)).await?;
     read_request(sql, tenant, key, Load::Lock).await
 }
 
@@ -188,6 +218,26 @@ fn public(action: &HumanAction) -> AvailableAction {
     }
 }
 impl Engine {
+    pub(crate) fn reserve_subject_lock(
+        &self,
+        client: &dyn OperationClient,
+        kind: &str,
+        id: i64,
+    ) -> Result<()> {
+        let owner = self.registry.owned_subject(kind)?;
+        client.reserve_plan_lock(
+            format!("base/workflow.record.{}", owner.key),
+            id,
+            Box::new(move |sql, scope, id| {
+                Box::pin(async move {
+                    owner.adapter.load(sql, scope, id, Load::Lock).await?;
+                    Ok(())
+                })
+            }),
+        );
+        Ok(())
+    }
+
     /// Lists every action whose capability the signed-in actor holds and, for
     /// a work-bound action, each due available item of a running run of this
     /// subject. Owner business eligibility is not proved here: availability
@@ -278,6 +328,10 @@ impl Engine {
             .load(sql, &scope, owner, id, Load::Read, Operation::ExecuteAction)
             .await?;
         bilibi_authz::authorize_key(sql, &scope, action.capability).await?;
+        owner
+            .adapter
+            .authorize(sql, &scope, &subject, Operation::Read)
+            .await?;
         if prior_intent {
             return Ok(json!({"record":id,"replay":true}));
         }
@@ -290,10 +344,6 @@ impl Engine {
             let result = self.replay_result(&scope, owner, id, &saved, request)?;
             return Ok(json!({"record":id,"replay":result}));
         }
-        owner
-            .adapter
-            .authorize(sql, &scope, &subject, Operation::Read)
-            .await?;
         binding?;
         let entry = AvailableAction {
             process_run_id: request.process_run_id,
@@ -391,19 +441,6 @@ impl Engine {
         id: i64,
         request: ActionRequest,
     ) -> Result<ActionResult> {
-        self.execute_action_with_capability_in(tx, scope, kind, id, request, None)
-            .await
-    }
-
-    pub(crate) async fn execute_action_with_capability_in(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
-        kind: &str,
-        id: i64,
-        request: ActionRequest,
-        reviewed_capability: Option<&'static str>,
-    ) -> Result<ActionResult> {
         let canonical = self
             .registry
             .owned_subject(kind)
@@ -414,9 +451,22 @@ impl Engine {
                 && case.decisions.iter().any(|a| a.key == request.action_key)
         }) {
             return self
-                .execute_approval_in(tx, scope, *case, id, request, reviewed_capability)
+                .execute_approval_in(tx, scope, *case, id, request)
                 .await;
         }
+        self.execute_human_action_in(tx, scope, kind, id, request, None)
+            .await
+    }
+
+    pub(crate) async fn execute_human_action_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        kind: &str,
+        id: i64,
+        request: ActionRequest,
+        reviewed_capability: Option<&'static str>,
+    ) -> Result<ActionResult> {
         let context = tx.context().clone();
         let engine = self.clone();
         let scope = scope.clone();
@@ -437,6 +487,10 @@ impl Engine {
                     .await?;
                 if let Some(capability) = reviewed_capability {
                     bilibi_authz::authorize_key(sql, &scope, capability).await?;
+                    owner
+                        .adapter
+                        .authorize(sql, &scope, &subject, Operation::Read)
+                        .await?;
                 }
                 bilibi_authz::authorize_key(sql, &scope, action.capability).await?;
                 let mut changes = Vec::new();

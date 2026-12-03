@@ -42,6 +42,62 @@ impl PlanAuthority for Agent<'_> {
         })
     }
 }
+async fn submit_page_action(
+    pages: &PageService<Scope, bilibi_database::Error>,
+    db: &mut Db,
+    scope: &Scope,
+    credential: &str,
+    record_id: i64,
+    action_key: &str,
+    work_item_id: Option<i64>,
+) -> Result<(), Failure> {
+    let path = HashMap::from([("id".into(), record_id.to_string())]);
+    let mut page = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "reference",
+            scope: Some(scope),
+            path: &path,
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("page missing")?;
+    let html = page
+        .update(LiveRequest {
+            db,
+            scope,
+            credential,
+            input: LiveInput::Refresh,
+        })
+        .await?
+        .html;
+    let action = format!("name=\"action\" value=\"{action_key}\"");
+    let work = work_item_id.map(|id| format!("name=\"work_item_id\" value=\"{id}\""));
+    let key = html
+        .split("<form ")
+        .filter_map(|form| form.split_once("</form>").map(|(form, _)| form))
+        .find(|form| form.contains(&action) && work.as_ref().is_none_or(|work| form.contains(work)))
+        .and_then(|form| form.split_once("name=\"idempotency_key\" value=\""))
+        .and_then(|(_, key)| key.split('"').next())
+        .ok_or("action key missing")?;
+    let event = json!({"type":"execute","action":action_key,"idempotency_key":key,"work_item_id":work_item_id});
+    let result = page
+        .update(LiveRequest {
+            db,
+            scope,
+            credential,
+            input: LiveInput::Event(&event),
+        })
+        .await?;
+    if !result.html.contains("Action completed.") {
+        return Err("browser action failed".into());
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Failure> {
     if std::env::var("BILIBI_DISPOSABLE_WORKFLOW_DEMO").as_deref() != Ok("yes") {
@@ -70,7 +126,7 @@ async fn main() -> Result<(), Failure> {
     let client = db.get().await?;
     client
         .execute(
-            "INSERT INTO workflow_reference_records(id,tenant_id) VALUES(1,1),(2,1),(3,1)",
+            "INSERT INTO workflow_reference_records(id,tenant_id) VALUES(1,1),(2,1),(3,1),(4,1),(5,1)",
             &[],
         )
         .await?;
@@ -78,46 +134,16 @@ async fn main() -> Result<(), Failure> {
     let pages = app
         .services
         .get::<PageService<Scope, bilibi_database::Error>>("base/workflow.pages")?;
-    let path = HashMap::from([("id".into(), "1".into())]);
-    let mut page = pages
-        .0
-        .mount(PageRequest {
-            db,
-            operation: "reference",
-            scope: Some(&scope),
-            path: &path,
-            query: &HashMap::new(),
-            body: &[],
-            framed: false,
-        })
-        .await?
-        .ok_or("page missing")?;
-    let html = page
-        .update(LiveRequest {
-            db,
-            scope: &scope,
-            credential: &login.token,
-            input: LiveInput::Refresh,
-        })
-        .await?
-        .html;
-    let key = html
-        .split("name=\"idempotency_key\" value=\"")
-        .nth(1)
-        .and_then(|s| s.split('"').next())
-        .ok_or("action key missing")?;
-    let event = json!({"type":"execute","action":"reference.acknowledge","idempotency_key":key});
-    let result = page
-        .update(LiveRequest {
-            db,
-            scope: &scope,
-            credential: &login.token,
-            input: LiveInput::Event(&event),
-        })
-        .await?;
-    if !result.html.contains("Action completed.") {
-        return Err("browser action failed".into());
-    }
+    submit_page_action(
+        &pages,
+        db,
+        &scope,
+        &login.token,
+        1,
+        "reference.acknowledge",
+        None,
+    )
+    .await?;
     println!("Connecting AI");
     let access = app.services.get::<AgentAccess>("core/agent.grants")?;
     let device = access
@@ -277,6 +303,97 @@ async fn main() -> Result<(), Failure> {
         return Err("waived work should be refused as stale".into());
     }
 
+    for record_id in [4, 5] {
+        let run = engine
+            .start_run(
+                db,
+                &scope,
+                "reference.human",
+                "reference.record",
+                record_id,
+                StartOptions::new(format!("workflow-parity-review-{record_id}")),
+            )
+            .await?;
+        let offered = engine
+            .available_actions(db, &scope, "reference.record", record_id)
+            .await?;
+        let review = offered
+            .actions
+            .iter()
+            .find(|action| action.key == "reference.review.submit")
+            .ok_or("work-bound review action missing")?;
+        let item_id = review.work_item_id.ok_or("due review item missing")?;
+        if record_id == 4 {
+            submit_page_action(
+                &pages,
+                db,
+                &scope,
+                &login.token,
+                record_id,
+                &review.key,
+                Some(item_id),
+            )
+            .await?;
+        } else {
+            let completion = [PlannedOperation {
+                key: op[0].key.clone(),
+                input: json!({"id":record_id,"request":{
+                    "action_key":review.key,
+                    "idempotency_key":"workflow-parity-ai-review",
+                    "expected_subject_version":offered.subject_version,
+                    "process_run_id":run.id,
+                    "work_item_id":item_id,
+                    "expected_work_version":review.work_version
+                }}),
+            }];
+            if plans.preview(db, &agent, &completion).await?["valid"] != true {
+                return Err("available AI review should preview successfully".into());
+            }
+            plans.commit(db, &agent_scope, &agent, &completion).await?;
+            plans.commit(db, &agent_scope, &agent, &completion).await?;
+        }
+        let state = engine.get_run(db, &scope, run.id).await?;
+        if !state
+            .work_items
+            .iter()
+            .any(|item| item.id == item_id && item.status == "completed")
+        {
+            return Err("submitted review item should complete".into());
+        }
+        let events = engine.run_events(db, &scope, run.id, None, 20).await?;
+        let completions: Vec<_> = events
+            .entries
+            .iter()
+            .filter(|event| event.kind == "work.completed" && event.work_item_id == Some(item_id))
+            .collect();
+        let requests = db
+            .get()
+            .await?
+            .query(
+                "SELECT id FROM base_workflow_human_action_requests
+             WHERE tenant_id=$1 AND subject_id=$2 AND process_run_id=$3
+               AND work_item_id=$4 AND completed_at IS NOT NULL",
+                &[&scope.tenant(), &record_id, &run.id, &item_id],
+            )
+            .await?;
+        if completions.len() != 1 || requests.len() != 1 {
+            return Err("review should produce one completion and one saved request".into());
+        }
+        let request_id: i64 = requests[0].get(0);
+        let expected = json!({
+            "action_key":"reference.review.submit","request_id":request_id,
+            "actor_type":"user","actor_id":scope.user(),"source":"human_action"
+        });
+        if completions[0]
+            .payload
+            .as_ref()
+            .map(|payload| &payload["human_action"])
+            != Some(&expected)
+        {
+            return Err("review event should identify its saved request and actor".into());
+        }
+    }
+
     let client = db.get().await?;
     client.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed,reach) VALUES($1,$2,'companies.update',false,'all')", &[&scope.tenant(),&scope.user()]).await?;
     let denied = [PlannedOperation {
@@ -285,6 +402,20 @@ async fn main() -> Result<(), Failure> {
     }];
     if plans.preview(db, &agent, &denied).await?["valid"] != false {
         return Err("permission refusal failed".into());
+    }
+    db.get()
+        .await?
+        .execute(
+            "UPDATE principal_capabilities SET capability='companies.view'
+         WHERE tenant_id=$1 AND user_id=$2 AND capability='companies.update' AND NOT is_allowed",
+            &[&scope.tenant(), &scope.user()],
+        )
+        .await?;
+    let unreadable = plans.preview(db, &agent, &op).await?;
+    if unreadable["results"][0]["error"]["code"] != "missing_capability"
+        || plans.commit(db, &agent_scope, &agent, &op).await.is_ok()
+    {
+        return Err("replay should refuse after owner read access is revoked".into());
     }
     println!("PASS browser and AI actions, request history, retry and permission refusal");
     Ok(())

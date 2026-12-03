@@ -1,5 +1,5 @@
 //! Reviewed actions for the disposable Workflow reference page.
-use crate::{ActionRequest, Engine, Load, Operation};
+use crate::{runs::human::reserve_request_lock, ActionRequest, AvailableActions, Engine};
 use bilibi_agent_api::{Channels, OperationClient, OperationFuture, ReadHandler, WriteHandler};
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_tenancy::{Channel, Scope};
@@ -9,6 +9,15 @@ use std::sync::{Arc, OnceLock};
 
 pub(crate) const READ: &str = "base.workflow.reference.actions";
 pub(crate) const EXECUTE: &str = "base.workflow.reference.execute";
+const ACTIONS: [&str; 2] = ["reference.acknowledge", "reference.review.submit"];
+
+pub(crate) fn reference_actions(mut available: AvailableActions) -> AvailableActions {
+    available
+        .actions
+        .retain(|action| ACTIONS.contains(&action.key.as_str()));
+    available
+}
+
 struct Contract(OnceLock<Arc<Engine>>);
 static CONTRACT: Contract = Contract(OnceLock::new());
 pub(crate) fn bind(engine: Arc<Engine>) -> bilibi_module_registry::Result<()> {
@@ -38,6 +47,9 @@ struct ReferenceRequest {
 fn request(input: &Value) -> bilibi_database::Result<ActionRequest> {
     let wire: ReferenceRequest =
         serde_json::from_value(input["request"].clone()).map_err(|_| Error::Invalid)?;
+    if !ACTIONS.contains(&wire.action_key.as_str()) {
+        return Err(Error::Invalid);
+    }
     let mut request = ActionRequest::new(
         wire.action_key,
         wire.idempotency_key,
@@ -52,6 +64,9 @@ impl ReadHandler for Contract {
     fn owner(&self) -> &'static str {
         "base/workflow"
     }
+    fn describes_write(&self) -> Option<&'static str> {
+        Some(EXECUTE)
+    }
     fn requires_transaction(&self) -> bool {
         true
     }
@@ -65,12 +80,10 @@ impl ReadHandler for Contract {
             let engine = self.0.get().ok_or(Error::Internal)?;
             let sql = client.transaction().ok_or(Error::Internal)?;
             bilibi_authz::authorize_key(sql, scope, crate::web::APPROVE).await?;
-            Ok(json!(
-                engine
-                    .available_actions_on(sql, scope, crate::web::SUBJECT, id(input)?)
-                    .await?
-            )
-            .into())
+            let available = engine
+                .available_actions_on(sql, scope, crate::web::SUBJECT, id(input)?)
+                .await?;
+            Ok(json!(reference_actions(available)).into())
         })
     }
 }
@@ -109,16 +122,8 @@ impl WriteHandler for Contract {
                 client.reserve_preview_value("workflow.reference.request", key);
                 client.reserve_preview_value("workflow.reference.intent", &intent);
             }
-            client.reserve_plan_row("base/workflow", id, |sql, scope, id| {
-                Box::pin(async move {
-                    let engine = CONTRACT.0.get().ok_or(Error::Internal)?;
-                    let owner = engine.registry.owned_subject(crate::web::SUBJECT)?;
-                    engine
-                        .load(sql, scope, owner, id, Load::Lock, Operation::ExecuteAction)
-                        .await?;
-                    Ok(())
-                })
-            });
+            engine.reserve_subject_lock(client, subject, id)?;
+            reserve_request_lock(client, scope, key);
             Ok(preview.into())
         })
     }
@@ -131,7 +136,7 @@ impl WriteHandler for Contract {
         Box::pin(async move {
             let engine = self.0.get().ok_or(Error::Internal)?;
             let result = engine
-                .execute_action_with_capability_in(
+                .execute_human_action_in(
                     tx,
                     scope,
                     crate::web::SUBJECT,
@@ -149,7 +154,7 @@ fn read_schema() -> Value {
     json!({"type":"object","required":["id"],"properties":{"id":{"type":"integer","minimum":1}}})
 }
 fn write_schema() -> Value {
-    json!({"type":"object","required":["id","request"],"properties":{"id":{"type":"integer","minimum":1},"request":{"type":"object","required":["action_key","idempotency_key","expected_subject_version"],"properties":{"action_key":{"type":"string","maxLength":200},"idempotency_key":{"type":"string","maxLength":200},"expected_subject_version":{"type":"integer","minimum":0},"process_run_id":{"type":"integer","minimum":1,"nullable":true},"work_item_id":{"type":"integer","minimum":1,"nullable":true},"expected_work_version":{"type":"integer","minimum":1,"nullable":true}}}}})
+    json!({"type":"object","required":["id","request"],"properties":{"id":{"type":"integer","minimum":1},"request":{"type":"object","required":["action_key","idempotency_key","expected_subject_version"],"properties":{"action_key":{"type":"string","enum":ACTIONS},"idempotency_key":{"type":"string","maxLength":200},"expected_subject_version":{"type":"integer","minimum":0},"process_run_id":{"type":"integer","minimum":1,"nullable":true},"work_item_id":{"type":"integer","minimum":1,"nullable":true},"expected_work_version":{"type":"integer","minimum":1,"nullable":true}}}}})
 }
 const REFERENCE_CHANNELS: Channels = Channels::Only {
     channels: &[Channel::Web, Channel::Api, Channel::Mcp],
@@ -162,7 +167,7 @@ static OPERATIONS: &[bilibi_agent_api::Operation] = &[
         title: "Workflow reference actions",
         summary: "List available actions for a reference record.",
         keywords: &["workflow", "actions"],
-        capability: bilibi_agent_api::SIGNED_IN,
+        capability: crate::web::APPROVE,
         input: read_schema,
         output: || json!({"type":"object"}),
         handler: bilibi_agent_api::Handler::Read(&CONTRACT),

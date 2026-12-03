@@ -717,12 +717,13 @@ impl Plans {
                     .await?;
             }
         }
-        if let Some(owner) = owners
+        let single_owner = owners
             .first()
             .filter(|_| operations.len() > 1 && owners.len() == 1)
-        {
-            reservations.lock_rows(tx.sql(), &work_scope, owner).await?;
-        }
+            .copied();
+        reservations
+            .lock_rows(tx.sql(), &work_scope, single_owner)
+            .await?;
         let mut committed = Vec::new();
         for (index, op) in operations.iter().enumerate() {
             let registered = self

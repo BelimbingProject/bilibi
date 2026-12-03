@@ -550,7 +550,6 @@ impl Engine {
         case: ApprovalCase,
         id: i64,
         action_request: ActionRequest,
-        reviewed_capability: Option<&'static str>,
     ) -> Result<ActionResult> {
         let engine = self.clone();
         let scope = scope.clone();
@@ -560,9 +559,6 @@ impl Engine {
             if case.forbid_impersonation && scope.impersonator().is_some() {return Err(Error::Forbidden);}
             let owner=engine.registry.owned_subject(case.subject)?;
             let subject=engine.load(tx.sql(),&scope,owner,id,Load::Lock,Operation::Read).await?;
-            if let Some(capability) = reviewed_capability {
-                bilibi_authz::authorize_key(tx.sql(), &scope, capability).await?;
-            }
             let action=engine.registry.human_actions(owner).find(|a|a.key==action_request.action_key).ok_or(Error::NotFound)?;
             action_request.validate(&action)?;
             bilibi_authz::authorize_key(tx.sql(),&scope,action.capability).await?;

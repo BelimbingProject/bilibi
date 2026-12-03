@@ -208,7 +208,11 @@ impl State {
                     &PendingQuery::new(WORK_LIMIT).subject(SUBJECT, id),
                 )
                 .await?;
-            Ok::<_, Error>((available, history.entries, work.entries))
+            Ok::<_, Error>((
+                crate::reference_contract::reference_actions(available),
+                history.entries,
+                work.entries,
+            ))
         }
         .await;
         match loaded {
