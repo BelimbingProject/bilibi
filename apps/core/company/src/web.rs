@@ -14,7 +14,7 @@ mod reference_types;
 pub(super) mod relationships;
 mod setup;
 mod views;
-use crate::{lifecycle::Operation, CreateOutcome, Edit, FieldError, Params};
+use crate::{lifecycle::Operation, CreateOutcome, FieldError, Params};
 use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_database::{Db, Error, Result};
 use bilibi_grid::{PageColumns, PageViews};
@@ -1425,38 +1425,67 @@ impl CompanyPage {
                     }
                     field
                 };
-                let edit = Edit {
-                    id,
-                    field: field.into(),
-                    value: get("value").into(),
-                    version: get("version").parse().map_err(|_| Error::Invalid)?,
+                let raw = get("value");
+                let value = if raw.trim().is_empty() {
+                    Some(Value::Null)
+                } else if field == "legal_entity_type_id" {
+                    raw.parse::<i64>().ok().map(Value::from)
+                } else {
+                    serde_json::from_str(raw).ok()
                 };
-                let result = self.company.save_fact(db, scope, credential, &edit).await;
+                let (Some(value), Ok(version)) = (value, get("version").parse::<i64>()) else {
+                    self.statuses.put(
+                        field,
+                        CommitStatus::Error(
+                            "The value was not saved. Check its format, length and references."
+                                .into(),
+                        ),
+                    );
+                    return Ok(None);
+                };
+                let event = get("type").to_owned();
+                let result = self
+                    .contracts
+                    .submit(
+                        db,
+                        &Call {
+                            scope,
+                            credential,
+                            service: "core/company.pages",
+                            event: &event,
+                            contract: "core.company.update",
+                        },
+                        serde_json::json!({
+                            "company_id": id,
+                            "version": version,
+                            "fields": {(field): value},
+                        }),
+                    )
+                    .await;
                 let status = match result {
-                    Ok(()) => CommitStatus::Saved,
-                    Err(crate::WriteError::Access(Error::Unauthorized)) => {
+                    Ok(_) => CommitStatus::Saved,
+                    Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => {
                         return Err(Error::Unauthorized);
                     }
-                    Err(crate::WriteError::Access(Error::Forbidden)) => {
+                    Err(
+                        bilibi_agent_api::Error::Forbidden
+                        | bilibi_agent_api::Error::Backend(Error::Forbidden | Error::NotFound),
+                    ) => {
                         self.notice="You no longer have permission to change this company, or the company is archived.".into();
                         CommitStatus::Error(self.notice.clone())
                     }
-                    Err(crate::WriteError::Access(Error::Conflict)) => CommitStatus::stale(
+                    Err(bilibi_agent_api::Error::Backend(Error::Conflict)) => CommitStatus::stale(
                         "The record changed. Your draft is kept; reload before saving.",
                     ),
-                    Err(crate::WriteError::Access(Error::Invalid)) => CommitStatus::Error(
+                    Err(bilibi_agent_api::Error::Backend(Error::Invalid)) => CommitStatus::Error(
                         "The value was not saved. Check its format, length and references.".into(),
                     ),
-                    Err(crate::WriteError::Invalid(errors)) => CommitStatus::Error(
-                        errors
-                            .into_iter()
-                            .map(|e| e.message)
-                            .collect::<Vec<_>>()
-                            .join(" "),
+                    Err(bilibi_agent_api::Error::InvalidInput(errors)) => CommitStatus::Error(
+                        errors.into_values().flatten().collect::<Vec<_>>().join(" "),
                     ),
                     Err(_) => CommitStatus::failure(),
                 };
-                self.statuses.put(edit.field, status);
+                self.statuses.put(field, status);
             }
             "add_activity" | "request_remove_activity" | "remove_activity"
                 if self.operation == "detail" =>
@@ -1483,41 +1512,73 @@ impl CompanyPage {
                 } else {
                     let expected = if get("type") == "add_activity" {
                         let activity = get("value").trim();
-                        if activity.is_empty() || activity.chars().count() > 255 {
-                            return Err(Error::Invalid);
-                        }
+                        let (true, Ok(expected)) = (
+                            !activity.is_empty() && activity.chars().count() <= 255,
+                            get("version").parse::<i64>(),
+                        ) else {
+                            self.statuses.put(
+                                "scope_activities",
+                                CommitStatus::Error(
+                                    "The activity was not saved. Check its length and version."
+                                        .into(),
+                                ),
+                            );
+                            return Ok(None);
+                        };
                         let activity = Value::String(activity.into());
                         if !activities.contains(&activity) {
                             activities.push(activity);
                         }
-                        get("version").parse().map_err(|_| Error::Invalid)?
+                        expected
                     } else {
                         let (activity, version) =
                             self.pending_activity.take().ok_or(Error::Invalid)?;
                         activities.retain(|v| v.as_str() != Some(&activity));
                         version
                     };
-                    let edit = Edit {
-                        id,
-                        field: "scope_activities".into(),
-                        value: if activities.is_empty() {
-                            String::new()
-                        } else {
-                            serde_json::to_string(&activities).map_err(|_| Error::Internal)?
-                        },
-                        version: expected,
+                    let value = if activities.is_empty() {
+                        Value::Null
+                    } else {
+                        Value::Array(activities)
                     };
                     db.release();
-                    let status = match self.company.save_fact(db, scope, credential, &edit).await {
-                        Ok(()) => CommitStatus::Saved,
-                        Err(crate::WriteError::Access(Error::Unauthorized)) => {
+                    let event = get("type").to_owned();
+                    let result = self
+                        .contracts
+                        .submit(
+                            db,
+                            &Call {
+                                scope,
+                                credential,
+                                service: "core/company.pages",
+                                event: &event,
+                                contract: "core.company.update",
+                            },
+                            serde_json::json!({
+                                "company_id": id,
+                                "version": expected,
+                                "fields": {"business_activities": value},
+                            }),
+                        )
+                        .await;
+                    let status = match result {
+                        Ok(_) => CommitStatus::Saved,
+                        Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => {
                             return Err(Error::Unauthorized);
                         }
-                        Err(crate::WriteError::Access(Error::Conflict)) => CommitStatus::stale(
-                            "The record changed. Reload before changing its activities.",
-                        ),
-                        Err(crate::WriteError::Access(Error::Forbidden)) => CommitStatus::Error(
+                        Err(bilibi_agent_api::Error::Backend(Error::Conflict)) => {
+                            CommitStatus::stale(
+                                "The record changed. Reload before changing its activities.",
+                            )
+                        }
+                        Err(
+                            bilibi_agent_api::Error::Forbidden
+                            | bilibi_agent_api::Error::Backend(Error::Forbidden | Error::NotFound),
+                        ) => CommitStatus::Error(
                             "The activity was not saved: this company is read-only.".into(),
+                        ),
+                        Err(bilibi_agent_api::Error::InvalidInput(errors)) => CommitStatus::Error(
+                            errors.into_values().flatten().collect::<Vec<_>>().join(" "),
                         ),
                         Err(_) => CommitStatus::failure(),
                     };
