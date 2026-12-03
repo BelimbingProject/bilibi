@@ -207,7 +207,7 @@ write using the supplied Company version, a nonempty `fields`
 patch, null to clear an optional field, and commit-time reach, restriction,
 version and value checks). Its `fields` take the Company's own facts (`name`, `code`, `legal_name`, `registration_number`, `tax_id`, `jurisdiction`, `email`, `phone`, `website`, `revenue`), `legal_entity_type_id`, `metadata`, `business_activities` for a list of names, and `scope_activities` for structured data beside contributed and custom fields. The record page's legal entity picker, structured editor and business-activity add and remove actions call this same operation through `PageContracts`. Each own fact goes through the page's inline edit (`edit_in`) on the plan's transaction, structured and reference details go through `save_detail_in`, and contributed fields follow at the resulting version. Preview refuses a `code` another company holds or an earlier step of the plan reserved, an unknown Legal Entity Type, or malformed structured data. Preview requires Company view permission before it
 shows before/after values;
-the result returns the Company ID, new version and path for Get readback. The
+the result returns the Company ID, new version and path for Get readback; Get also returns `metadata` and `scope_activities`. [The details walkthrough](examples/company-details-parity.rs) checks that the page and an authenticated AI Connect connection record the same history for these writes. The
 `core.company` guide documents both. A restricted
 field arrives as `{"restricted": true}`. The handlers read through a pool
 bound once by the service factory.
