@@ -130,6 +130,7 @@ WALKTHROUGHS=(
   'base|operator-settings|apps/base/settings_editor|operator-settings-walkthrough|seed|BILIBI_DISPOSABLE_OPERATOR_SETTINGS_DEMO=yes|-'
   'base|session-agent|apps/base/session_agent|session-agent-walkthrough|seed|BILIBI_DISPOSABLE_SESSION_AGENT_DEMO=yes|-'
   'base|system-agent|apps/base/system_agent|system-agent-walkthrough|seed|BILIBI_DISPOSABLE_SYSTEM_AGENT_DEMO=yes|-'
+  'base|workflow-parity|apps/web|workflow-parity|migrate|BILIBI_DISPOSABLE_WORKFLOW_DEMO=yes|-'
   'base|workflow-owner|apps/base/workflow|owner|migrate|BILIBI_DISPOSABLE_WORKFLOW_DEMO=yes -MAIL_HOST|init;available 4 1;approve 4 1;history 4 1;proof-delivery 4 2;proof-maintenance 4;approval-init 4;proof-bell 4;proof-email 4'
 
   'privacy|privacy-requests|apps/base/privacy|requests-walkthrough|none|BILIBI_DISPOSABLE_PRIVACY_DEMO=yes BILIBI_PRIVACY_DEMO_ROOT=@/privacy BILIBI_PRIVACY_DEMO_CHROMIUM=@chromium PUBLIC_ORIGIN=https://privacy-public.localhost|seed;-'

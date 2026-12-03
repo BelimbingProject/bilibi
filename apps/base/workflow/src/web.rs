@@ -1,28 +1,12 @@
-//! `/workflow/reference/{id}` (`base/workflow.pages`, operation `reference`):
-//! the generic Workflow action and history adapter.
-//!
-//! It is the documented owner integration: a screen reads
-//! `Engine::available_actions`, `history` and `pending_work`, renders each
-//! offered action as a form that echoes its `ActionRequest` fields, and runs
-//! `Engine::execute_action` on submit. The page never writes the owner row,
-//! never completes work itself and never carries the actor, tenant or
-//! capability: the gate is what makes a double-click, a resend after a
-//! reconnect or a stale page safe. Each offered action is rendered with a
-//! fresh idempotency key; two submissions of one rendering replay the first
-//! result instead of acting twice, and a submission against a record another
-//! session changed conflicts with the versions the page echoed.
-//!
-//! The route requires `admin.reference.record.approve`, which this module
-//! declares and grants to no system role. The `reference.record` subject is
-//! contributed only by the disposable fixture executables (see README), so a
-//! production install answers the generic "Workflow could not complete
-//! the request. Refresh the page and review the record." here.
+//! Browser adapter for the disposable Workflow reference page.
+//! See the module README, “Reference page and owner integration”.
 use crate::{
     history::Fact,
     pending::{PendingEntry, PendingQuery},
     ActionRequest, AvailableAction, Engine,
 };
 use askama::Template;
+use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
 use bilibi_locale::Locales;
@@ -35,7 +19,9 @@ use bilibi_ui::{
     BuiltinColumn, Cell, ColumnType, ColumnsOutcome, EmptyState, FlashMap, FlexRow, FlexTable,
     Html, Instant, ListColumns, StatusKind, TableEmpty,
 };
+use hmac::{Hmac, KeyInit, Mac};
 use serde_json::Value;
+use sha2::Sha256;
 use std::{collections::HashMap, sync::Arc};
 
 /// The route capability. Declared in the vocabulary; no system role holds it.
@@ -51,6 +37,7 @@ const WORK_LIMIT: i64 = 50;
 #[derive(Clone)]
 pub struct Pages {
     pub engine: Arc<Engine>,
+    pub contracts: Arc<PageContracts>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
 }
@@ -78,9 +65,6 @@ impl Failure {
             }
         }
     }
-    /// A kernel refusal while loading the record. An unregistered subject
-    /// kind (`Invalid`) is the production answer, and it gets
-    /// its generic copy rather than "not available", so it is `Other`.
     fn on_load(error: &Error) -> Self {
         match error {
             Error::NotFound => Self::SubjectNotFound,
@@ -105,12 +89,71 @@ struct Offered {
     idempotency_key: String,
 }
 impl Offered {
-    fn new(entry: AvailableAction) -> Self {
-        Self {
+    fn new(entry: AvailableAction, scope: &Scope, id: i64, version: i64) -> Result<Self> {
+        let request = ActionRequest::new(
+            &entry.key,
+            format!("reference:{}", uuid::Uuid::new_v4()),
+            version,
+        )
+        .for_entry(&entry);
+        let idempotency_key = format!(
+            "{}:{}:{}:{}:{}",
+            request.idempotency_key,
+            version,
+            request.process_run_id.unwrap_or(0),
+            request.expected_work_version.unwrap_or(0),
+            offer_tag(scope, id, &request)?,
+        );
+        Ok(Self {
             entry,
-            idempotency_key: format!("reference:{}", uuid::Uuid::new_v4()),
-        }
+            idempotency_key,
+        })
     }
+}
+
+fn offer_tag(scope: &Scope, id: i64, request: &ActionRequest) -> Result<String> {
+    let secret = scope
+        .browser_session_fingerprint()
+        .ok_or(Error::Unauthorized)?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret).map_err(|_| Error::Internal)?;
+    let message = serde_json::to_vec(&(
+        "workflow.reference.offer",
+        scope.tenant(),
+        scope.user(),
+        id,
+        request,
+    ))
+    .map_err(|_| Error::Internal)?;
+    mac.update(&message);
+    Ok(mac
+        .finalize()
+        .into_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+fn offered_request(scope: &Scope, id: i64, event: &Value) -> Option<ActionRequest> {
+    let token = event["idempotency_key"]
+        .as_str()
+        .filter(|token| token.len() <= 180)?;
+    let [prefix, nonce, version, run, work_version, tag] = token.split(':').collect::<Vec<_>>()[..]
+    else {
+        return None;
+    };
+    if prefix != "reference" || uuid::Uuid::parse_str(nonce).is_err() {
+        return None;
+    }
+    let mut request = ActionRequest::new(
+        event["action"].as_str()?,
+        format!("reference:{nonce}"),
+        version.parse().ok()?,
+    );
+    request.process_run_id = positive(run);
+    request.work_item_id = value(event, "work_item_id").and_then(|id| positive(&id));
+    request.expected_work_version = positive(work_version);
+    let expected = offer_tag(scope, id, &request).ok()?;
+    crate::intent::same(&expected, tag).then_some(request)
 }
 
 /// A cell for the page's own fragments of the built-in columns.
@@ -137,7 +180,6 @@ pub struct State {
     pages: Pages,
     /// `None` when the address was not a positive integer.
     id: Option<i64>,
-    subject_version: Option<i64>,
     actions: Vec<Offered>,
     history: Vec<Fact>,
     work: Vec<PendingEntry>,
@@ -172,7 +214,6 @@ impl State {
         Ok(Self {
             pages: pages.clone(),
             id: path.get("id").and_then(|id| positive(id)),
-            subject_version: None,
             actions: vec![],
             history: vec![],
             work: vec![],
@@ -211,13 +252,20 @@ impl State {
                     &PendingQuery::new(WORK_LIMIT).subject(SUBJECT, id),
                 )
                 .await?;
-            Ok::<_, Error>((available, history.entries, work.entries))
+            Ok::<_, Error>((
+                crate::reference_contract::reference_actions(available),
+                history.entries,
+                work.entries,
+            ))
         }
         .await;
         match loaded {
             Ok((available, history, work)) => {
-                self.subject_version = Some(available.subject_version);
-                self.actions = available.actions.into_iter().map(Offered::new).collect();
+                self.actions = available
+                    .actions
+                    .into_iter()
+                    .map(|entry| Offered::new(entry, scope, id, available.subject_version))
+                    .collect::<Result<_>>()?;
                 self.history = history;
                 self.work = work;
                 self.failure = None;
@@ -230,7 +278,6 @@ impl State {
     }
     fn empty(&mut self, failure: Failure) -> Result<()> {
         self.failure = Some(failure);
-        self.subject_version = None;
         self.actions.clear();
         self.history.clear();
         self.work.clear();
@@ -244,49 +291,45 @@ impl State {
             .load(&self.history, |f| f.id.to_string());
     }
 
-    /// The action must still be one this rendering
-    /// offered; the kernel decides everything else under the subject lock.
-    async fn execute(&mut self, db: &mut Db, scope: &Scope, event: &Value) -> Result<()> {
-        let key = value(event, "action").unwrap_or_default();
-        let work_item_id = value(event, "work_item_id").and_then(|id| positive(&id));
-        let idempotency_key = value(event, "idempotency_key").unwrap_or_default();
-        let (Some(id), Some(version)) = (self.id, self.subject_version) else {
-            self.failure = Some(Failure::StaleAction);
-            return Ok(());
-        };
-        let Some(offered) = self
-            .actions
-            .iter()
-            .find(|o| o.entry.key == key && o.entry.work_item_id == work_item_id)
+    async fn execute(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        event: &Value,
+    ) -> Result<()> {
+        let Some((id, request)) = self
+            .id
+            .and_then(|id| offered_request(scope, id, event).map(|request| (id, request)))
         else {
             self.failure = Some(Failure::StaleAction);
             return Ok(());
         };
-        // The key is the one this page rendered for the action, or the one an
-        // earlier rendering did: a resend of a submission already answered
-        // replays its result. Anything else is not a page submission.
-        if !idempotency_key.starts_with("reference:")
-            || idempotency_key.len() != "reference:".len() + 36
-            || uuid::Uuid::parse_str(&idempotency_key["reference:".len()..]).is_err()
-        {
-            self.failure = Some(Failure::StaleAction);
-            return Ok(());
-        }
-        let request = ActionRequest::new(&offered.entry.key, idempotency_key, version)
-            .for_entry(&offered.entry);
-        match self
-            .pages
-            .engine
-            .execute_action(db, scope, SUBJECT, id, request)
-            .await
-        {
+        let input = serde_json::json!({"id": id, "request": {
+            "action_key": request.action_key, "idempotency_key": request.idempotency_key,
+            "expected_subject_version": request.expected_subject_version,
+            "process_run_id": request.process_run_id, "work_item_id": request.work_item_id,
+            "expected_work_version": request.expected_work_version
+        }});
+        let call = Call {
+            scope,
+            credential,
+            service: "base/workflow.pages",
+            event: "execute",
+            contract: crate::reference_contract::EXECUTE,
+        };
+        match self.pages.contracts.submit(db, &call, input).await {
             Ok(_) => {
                 self.flash = Some((StatusKind::Success, "Action completed.".into()));
                 self.load(db, scope).await
             }
-            Err(Error::Unauthorized) => Err(Error::Unauthorized),
-            Err(error) => {
+            Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => Err(Error::Unauthorized),
+            Err(bilibi_agent_api::Error::Backend(error)) => {
                 self.failure = Some(Failure::on_execute(&error));
+                Ok(())
+            }
+            Err(_) => {
+                self.failure = Some(Failure::Other);
                 Ok(())
             }
         }
@@ -452,7 +495,10 @@ impl LiveState<Scope, Error> for State {
             match request.input {
                 LiveInput::Refresh | LiveInput::Params(_) => self.load(request.db, scope).await?,
                 LiveInput::Event(event) => match value(event, "type").as_deref() {
-                    Some("execute") => self.execute(request.db, scope, event).await?,
+                    Some("execute") => {
+                        self.execute(request.db, scope, request.credential, event)
+                            .await?
+                    }
                     Some("clear_failure") => self.failure = None,
                     Some("clear-flash") => {
                         if self.flash.as_ref().is_some_and(|(kind, _)| {

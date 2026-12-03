@@ -337,6 +337,18 @@ impl Plans {
                 vec!["Change AI permissions or switch tenant or company in a separate plan.".into()],
             )])));
         }
+        if let Some(restricted) = operations.iter().find(|op| {
+            self.registry.operations.get(op.key.as_str()).is_some_and(|registered| {
+                matches!(registered.definition.handler, Handler::SafeWrite(owner) if owner.requires_homogeneous_plan())
+            })
+        }) {
+            if operations.iter().any(|op| op.key != restricted.key) {
+                return Err(crate::invalid(
+                    "operations",
+                    format!("Submit {} and other operations in separate plans.", restricted.key),
+                ));
+            }
+        }
         let encoded = canonical(
             &serde_json::to_value(operations).map_err(|_| bilibi_database::Error::Invalid)?,
         )
@@ -690,6 +702,11 @@ impl Plans {
         } else {
             work_scope
         };
+        let audit_each = operations.iter().all(|op| {
+            self.registry.operations.get(op.key.as_str()).is_some_and(|registered| {
+                matches!(registered.definition.handler, Handler::SafeWrite(owner) if owner.audit_as_operation())
+            })
+        });
         let context = self.transaction_context(&work_scope, operations, "base.agent_api.write")?;
         let mut tx = self.boundary.adopt(tx, context)?;
         let (results, valid, reservations) = self
@@ -799,7 +816,12 @@ impl Plans {
             return Err(bilibi_database::Error::Unauthorized.into());
         }
         let instance = Instance::resolve(&self.settings, tx.sql()).await?;
-        tx.commit().await?;
+        if audit_each {
+            let actions: Vec<_> = operations.iter().map(|op| op.key.as_str()).collect();
+            tx.commit_operations(&actions).await?;
+        } else {
+            tx.commit().await?;
+        }
         let mut answer = json!({"instance":instance.agent_json(),"results":committed,"meta":{"content_notice":CONTENT_NOTICE}});
         if save_without_review {
             if let Some(permission) = work_scope.agent().map(|agent| agent.permission()) {

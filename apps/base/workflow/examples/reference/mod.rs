@@ -18,6 +18,31 @@ use tokio_postgres::Transaction;
 mod followup;
 pub mod proofs;
 pub const SYSTEM_PRINCIPAL: &str = "reference-workflow";
+use bilibi_workflow::ReferencePage;
+inventory::submit! {
+    Registration::new(
+        bilibi_agent_api::DEFINITIONS,
+        "base/workflow.reference-contract",
+        Provenance { module: "base/workflow", source: file!(), line: line!() },
+        &ReferencePage::DEFINITIONS,
+    )
+}
+inventory::submit! {
+    Registration::new(
+        bilibi_module_registry::contributions::ROUTES,
+        "base/workflow.reference",
+        Provenance { module: "base/workflow", source: file!(), line: line!() },
+        &ReferencePage::ROUTE,
+    )
+}
+inventory::submit! {
+    Registration::new(
+        bilibi_module_registry::contributions::PAGE_WRITES,
+        "base/workflow.pages",
+        Provenance { module: "base/workflow", source: file!(), line: line!() },
+        &ReferencePage::PAGE_WRITES,
+    )
+}
 struct Owner;
 impl SubjectAdapter for Owner {
     fn maintenance_load<'a>(

@@ -170,23 +170,11 @@ the seed. Seed inserts are not audit rows, like every production seed. The
 
 ## Human actions
 
-Use `Engine::available_actions` and `execute_action`, never a hand-rolled
-button handler that writes the owner row and completes work itself: the gate
-is what makes a double-click, a retry or a stale page safe.
+Read available actions through `Engine::available_actions` and have the write contract call the Workflow gate. The gate makes a double-click, a retry and a stale page safe. See the [reference page](#reference-page-and-owner-integration) for the browser and AI Connect integration.
 
-`available_actions(scope, kind, id)` returns the subject version and every
-contributed action whose capability the signed-in actor holds. An action with
-an `executor` appears once per due, `available` work item of that executor key
-in a running run of the subject, carrying the run, item and work version.
-Availability is not authorization: owner eligibility is proved only when the
-action executes.
+`available_actions(scope, kind, id)` returns the subject version and every contributed action whose capability the signed-in actor holds. An action with an `executor` appears once per due, `available` work item of that executor key in a running run of the subject, carrying the run, item and work version. The reviewed write checks the owner's rules during preview and checks again under lock when it executes.
 
-The page echoes an `ActionRequest { action_key, idempotency_key,
-expected_subject_version, payload, process_run_id, work_item_id,
-expected_work_version }` (`ActionRequest::new(...).for_entry(&entry)`); it
-never carries the actor, tenant or capability. The payload is a JSON object or
-array without floats, and the request is at most 65,536 encoded bytes. A
-work-bound action needs the whole binding; any other action refuses one.
+The write contract passes an `ActionRequest` and takes the actor and tenant from the live scope. Build the request from the offered action and subject version with `ActionRequest::new(...).for_entry(&entry)`. The payload is a JSON object or array without floats, and the request is at most 65,536 encoded bytes. A work-bound action needs the run, work item and work version. Other actions refuse a work binding.
 
 `execute_action(scope, kind, id, request)`, or `execute_action_in(&mut
 MutationTransaction, ...)` inside the owner's transaction, re-authenticates
@@ -478,31 +466,17 @@ generic action, pending-work and history adapter, and the pattern an owner scree
 - Read through the facade only: `available_actions` (the subject version and
   the offered entries), `history` and `pending_work` narrowed to the subject.
   The page never queries the owner table, Workflow tables or the request log.
-- Render each offered entry as a form that echoes the `ActionRequest` fields:
-  the action key, the work item for a work-bound entry and an idempotency key
-  the server issued for that rendering (`reference:<uuid>`). The actor, tenant,
-  capability and versions are never client values; the mounted state supplies
-  `expected_subject_version` and `for_entry` the work binding it was shown.
-- Submit through `execute_action` and reload from the facade on success. Map
-  the kernel's refusals to the page's copy (`Failure` in `src/web.rs`): a
-  `Conflict` is "This record changed. Refresh the page and try again.", a
-  `Forbidden` is "Your role does not allow this action.", an entry no longer in
-  the rendered list is "That action is no longer available. Refresh the page.",
-  a `NotFound` subject is "This record is not available.", and an
-  unregistered subject kind gets the generic "Workflow could not complete
-  the request. Refresh the page and review the record."
-  Only `Unauthorized` propagates, so the host clears the page.
-- Two submissions of one rendering (a double-click, a resend after a reconnect)
-  carry the same key: the second replays the first result and the owner effect
-  happens once. A submission against versions another session moved conflicts.
+- Render each action as a form with a signed offer. The offer binds the browser session, record, action, idempotency key, subject version and any run, work item and work version. The server verifies the offer when the form is submitted.
+- Submit through `base.workflow.reference.execute` and reload from the facade on success. The page and AI Connect call the same Workflow owner and check reference approval again after locking the record. An invalid offer shows “That action is no longer available. Refresh the page.” A stale version shows “This record changed. Refresh the page and try again.” A missing permission shows “Your role does not allow this action.” A missing record shows “This record is not available.” Only `Unauthorized` propagates to the host, which clears the page.
+- A signed offer carries the original versions across a reconnect. Resending a completed action with the same offer returns the saved result, including after completed work leaves the action list. The owner applies the action only once.
 - The two lists are `ListColumns` over built-in columns through the shared
   `FlexTable`; the `When` column keeps its typed timestamp.
 
-The route requires `admin.reference.record.approve`, which this module declares
-and grants to no system role; the fixture admin holds it through grant-all. The
-`reference.record` subject is contributed only by the fixture executables, so
-a production install shows the generic "Workflow could not complete the request. Refresh the page and review the record." there; do not turn
-the page into a generic workflow administration product.
+The disposable fixtures register the reference route and the AI Connect operations together with the `reference.record` subject. The route and both operations require `admin.reference.record.approve`. The fixture admin holds it through grant-all.
+
+In AI Connect, read `base.workflow.reference.actions` for the current subject version and available actions. Use the returned run, work item and work version for a work-bound action. Use `describe` for the input schema for the reviewed `base.workflow.reference.execute` write. Keep reference actions in their own plan. Use the same idempotency key to retry the same submission. Preview marks a retry with `replay: true` and commit returns the saved result.
+
+Run `BILIBI_DISPOSABLE_WORKFLOW_DEMO=yes cargo run -p bilibi-web --example workflow-parity --locked` on a disposable database to compare the page and AI results, audit history, retries and a permission refusal.
 
 To run the page against the disposable reference owner, in a fresh disposable
 database after `init` (and optionally `start-human 4 1` for a work-bound
@@ -523,7 +497,6 @@ submitting the same entry in a second tab answers "This record changed"; a
 direct denial of `companies.update` for the admin answers "Your role does not
 allow this action." while the page stays usable; two rapid submissions of one
 rendering raise `action_count` once (`show 4 1`) and one request row.
-`cargo run -p bilibi-web -- run` serves the same route without the owner.
 
 ## Committed transition delivery
 

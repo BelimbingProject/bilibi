@@ -96,6 +96,7 @@ pub trait OperationClient: bilibi_tenancy::ReadClient {
         false
     }
     fn reserve_plan_row(&self, _kind: &'static str, _id: i64, _lock: PlanRowLock) {}
+    fn reserve_plan_lock(&self, _owner: &'static str, _group: String, _id: i64, _lock: PlanLock) {}
     fn preview_links(&self, _kind: &'static str, _source: i64) -> BTreeMap<i64, bool> {
         BTreeMap::new()
     }
@@ -113,13 +114,19 @@ impl<T: GenericClient + Sync> OperationClient for T {
 pub type ReservedValues = BTreeSet<(String, String)>;
 pub type PlanRowLock =
     for<'a> fn(&'a tokio_postgres::Transaction<'_>, &'a Scope, i64) -> OperationFuture<'a, ()>;
+pub type PlanLock = Box<
+    dyn for<'a> Fn(&'a tokio_postgres::Transaction<'_>, &'a Scope, i64) -> OperationFuture<'a, ()>
+        + Send
+        + Sync,
+>;
+type PlanLocks = BTreeMap<(&'static str, String, i64), PlanLock>;
 type PreviewLinks = BTreeMap<(&'static str, i64), BTreeMap<i64, bool>>;
 
 #[derive(Default)]
 pub struct PreviewReservations<'a> {
     prior: Option<&'a ReservedValues>,
     added: Mutex<BTreeMap<(String, String), bool>>,
-    rows: Mutex<BTreeMap<(&'static str, i64), PlanRowLock>>,
+    rows: Mutex<PlanLocks>,
     links: Mutex<PreviewLinks>,
 }
 
@@ -130,7 +137,7 @@ impl PreviewReservations<'_> {
         scope: &Scope,
         owner: &str,
     ) -> Result<()> {
-        for ((module, id), lock) in self
+        for ((module, _, id), lock) in self
             .rows
             .into_inner()
             .map_err(|_| bilibi_database::Error::Internal)?
@@ -202,11 +209,14 @@ impl OperationClient for TransactionRead<'_, '_, '_> {
             .contains_key(&(namespace.to_owned(), value.to_owned()))
     }
     fn reserve_plan_row(&self, kind: &'static str, id: i64, lock: PlanRowLock) {
+        self.reserve_plan_lock(kind, String::new(), id, Box::new(lock));
+    }
+    fn reserve_plan_lock(&self, owner: &'static str, group: String, id: i64, lock: PlanLock) {
         self.1
             .rows
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert((kind, id), lock);
+            .insert((owner, group, id), lock);
     }
     fn preview_links(&self, kind: &'static str, source: i64) -> BTreeMap<i64, bool> {
         self.1
@@ -357,6 +367,9 @@ pub fn outbound_refused() -> Error {
 /// identity fields. They must apply owner authorization and field restrictions.
 pub trait ReadHandler: Send + Sync {
     fn owner(&self) -> &'static str;
+    fn describes_write(&self) -> Option<&'static str> {
+        None
+    }
     fn requires_transaction(&self) -> bool {
         false
     }
@@ -562,6 +575,12 @@ pub trait WriteHandler: Send + Sync {
         _input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async { Err(Error::ChannelNotAllowed) })
+    }
+    fn requires_homogeneous_plan(&self) -> bool {
+        false
+    }
+    fn audit_as_operation(&self) -> bool {
+        false
     }
     fn lock_before_plan<'a>(
         &'a self,
@@ -823,7 +842,15 @@ impl RegisteredDefinitions {
                 )?;
                 let handler_owner = match op.handler {
                     Handler::Read(handler) => {
-                        if !reach::read(op.capability) {
+                        let shares_write_capability =
+                            handler.describes_write().is_some_and(|key| {
+                                definitions.operations.iter().any(|write| {
+                                    write.key == key
+                                        && write.capability == op.capability
+                                        && matches!(write.handler, Handler::SafeWrite(_))
+                                })
+                            });
+                        if !reach::read(op.capability) && !shares_write_capability {
                             return Err(contribution_error(format!(
                                 "read operation {} uses a write capability",
                                 op.key

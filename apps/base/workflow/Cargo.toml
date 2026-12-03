@@ -26,6 +26,7 @@ bilibi-system.workspace = true
 bilibi-datetime = { path = "../datetime" }
 bilibi-locale = { path = "../locale" }
 askama.workspace = true
+hmac.workspace = true
 jiff = { version = "0.2.38", features = ["tzdb-bundle-always"] }
 tokio-postgres.workspace = true
 serde.workspace = true

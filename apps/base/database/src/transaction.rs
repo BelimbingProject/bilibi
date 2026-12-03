@@ -337,6 +337,23 @@ impl<'a> MutationTransaction<'a> {
         guard.1 = result.is_ok();
         result
     }
+    async fn record_operation(&mut self, action: &str) -> Result<()> {
+        if self.poisoned
+            || self
+                .continuation_failed
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(Error::Internal);
+        }
+        self.poisoned = true;
+        let mut context = self.context.clone();
+        context.action = action.into();
+        context.validate()?;
+        let result = crate::timing::timed(self.capture.action(&self.tx, &context)).await;
+        self.poisoned = result.is_err();
+        result
+    }
+
     pub async fn record(&mut self, change: Change) -> Result<()> {
         if self.poisoned
             || self
@@ -440,6 +457,24 @@ impl<'a> MutationTransaction<'a> {
     }
 
     pub async fn commit_checked(self, before_commit: impl FnOnce() -> Result<()>) -> Result<()> {
+        self.finish_commit(before_commit, true).await
+    }
+
+    pub async fn commit_operations(mut self, actions: &[&str]) -> Result<()> {
+        if actions.is_empty() {
+            return Err(Error::Invalid);
+        }
+        for action in actions {
+            self.record_operation(action).await?;
+        }
+        self.finish_commit(|| Ok(()), false).await
+    }
+
+    async fn finish_commit(
+        self,
+        before_commit: impl FnOnce() -> Result<()>,
+        record_context: bool,
+    ) -> Result<()> {
         if self.poisoned
             || self
                 .continuation_failed
@@ -448,7 +483,9 @@ impl<'a> MutationTransaction<'a> {
             self.rollback().await?;
             return Err(Error::Internal);
         }
-        crate::timing::timed(self.capture.action(&self.tx, &self.context)).await?;
+        if record_context {
+            crate::timing::timed(self.capture.action(&self.tx, &self.context)).await?;
+        }
         before_commit()?;
         crate::timing::timed(self.tx.commit()).await?;
         let callbacks = self
