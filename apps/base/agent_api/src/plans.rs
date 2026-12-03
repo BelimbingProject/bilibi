@@ -690,7 +690,13 @@ impl Plans {
         } else {
             work_scope
         };
-        let context = self.transaction_context(&work_scope, operations, "base.agent_api.write")?;
+        let action = match operations {
+            [operation] if self.registry.operations.get(operation.key.as_str()).is_some_and(|registered| {
+                matches!(registered.definition.handler, Handler::SafeWrite(owner) if owner.audit_as_operation())
+            }) => operation.key.as_str(),
+            _ => "base.agent_api.write",
+        };
+        let context = self.transaction_context(&work_scope, operations, action)?;
         let mut tx = self.boundary.adopt(tx, context)?;
         let (results, valid, reservations) = self
             .previews(
@@ -721,9 +727,11 @@ impl Plans {
             .first()
             .filter(|_| operations.len() > 1 && owners.len() == 1)
             .copied();
-        reservations
-            .lock_rows(tx.sql(), &work_scope, single_owner)
-            .await?;
+        if operations.len() > 1 {
+            reservations
+                .lock_rows(tx.sql(), &work_scope, single_owner)
+                .await?;
+        }
         let mut committed = Vec::new();
         for (index, op) in operations.iter().enumerate() {
             let registered = self

@@ -245,7 +245,7 @@ impl Engine {
             .map(|(_, c)| *c)
             .ok_or(Error::NotFound)
     }
-    fn adapter(&self, key: &str) -> Result<Arc<dyn ApprovalAdapter>> {
+    pub(super) fn adapter(&self, key: &str) -> Result<Arc<dyn ApprovalAdapter>> {
         self.approval
             .bindings
             .lock()
@@ -318,6 +318,27 @@ impl Engine {
         }
         Ok(())
     }
+    async fn policy_lock_id(
+        sql: &Transaction<'_>,
+        scope: &Scope,
+        company: i64,
+        case: &str,
+    ) -> Result<i64> {
+        let key = format!("workflow.approval:{}:{company}:{case}", scope.tenant());
+        Ok(sql
+            .query_one("SELECT hashtextextended($1,0)", &[&key])
+            .await?
+            .get(0))
+    }
+    async fn lock_policy_id(sql: &Transaction<'_>, id: i64, exclusive: bool) -> Result<()> {
+        let query = if exclusive {
+            "SELECT pg_advisory_xact_lock($1)"
+        } else {
+            "SELECT pg_advisory_xact_lock_shared($1)"
+        };
+        sql.query_one(query, &[&id]).await?;
+        Ok(())
+    }
     async fn policy_lock(
         sql: &Transaction<'_>,
         scope: &Scope,
@@ -325,13 +346,30 @@ impl Engine {
         case: &str,
         exclusive: bool,
     ) -> Result<()> {
-        let key = format!("workflow.approval:{}:{company}:{case}", scope.tenant());
-        let query = if exclusive {
-            "SELECT pg_advisory_xact_lock(hashtextextended($1,0))"
-        } else {
-            "SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))"
-        };
-        sql.query_one(query, &[&key]).await?;
+        Self::lock_policy_id(
+            sql,
+            Self::policy_lock_id(sql, scope, company, case).await?,
+            exclusive,
+        )
+        .await
+    }
+    pub(super) async fn reserve_policy_lock(
+        client: &dyn bilibi_agent_api::OperationClient,
+        scope: &Scope,
+        company: i64,
+        case: &str,
+        exclusive: bool,
+    ) -> Result<()> {
+        let sql = client.transaction().ok_or(Error::Internal)?;
+        let id = Self::policy_lock_id(sql, scope, company, case).await?;
+        client.reserve_plan_lock(
+            "base/workflow.policy".into(),
+            id,
+            exclusive,
+            Box::new(move |sql, _, id| {
+                Box::pin(async move { Ok(Self::lock_policy_id(sql, id, exclusive).await?) })
+            }),
+        );
         Ok(())
     }
     async fn current_policy(

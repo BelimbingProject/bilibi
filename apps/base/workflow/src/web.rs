@@ -245,8 +245,6 @@ impl State {
             .load(&self.history, |f| f.id.to_string());
     }
 
-    /// The action must still be one this rendering
-    /// offered; the kernel decides everything else under the subject lock.
     async fn execute(
         &mut self,
         db: &mut Db,
@@ -261,17 +259,6 @@ impl State {
             self.failure = Some(Failure::StaleAction);
             return Ok(());
         };
-        let Some(offered) = self
-            .actions
-            .iter()
-            .find(|o| o.entry.key == key && o.entry.work_item_id == work_item_id)
-        else {
-            self.failure = Some(Failure::StaleAction);
-            return Ok(());
-        };
-        // The key is the one this page rendered for the action, or the one an
-        // earlier rendering did: a resend of a submission already answered
-        // replays its result. Anything else is not a page submission.
         if !idempotency_key.starts_with("reference:")
             || idempotency_key.len() != "reference:".len() + 36
             || uuid::Uuid::parse_str(&idempotency_key["reference:".len()..]).is_err()
@@ -279,8 +266,33 @@ impl State {
             self.failure = Some(Failure::StaleAction);
             return Ok(());
         }
-        let request = ActionRequest::new(&offered.entry.key, idempotency_key, version)
-            .for_entry(&offered.entry);
+        let request = match self.actions.iter().find(|offer| {
+            offer.idempotency_key == idempotency_key
+                && offer.entry.key == key
+                && offer.entry.work_item_id == work_item_id
+        }) {
+            Some(offer) => {
+                ActionRequest::new(&key, idempotency_key, version).for_entry(&offer.entry)
+            }
+            None => match self
+                .pages
+                .engine
+                .saved_browser_action(
+                    db,
+                    scope,
+                    id,
+                    (&key, idempotency_key, work_item_id),
+                    version,
+                )
+                .await?
+            {
+                Some(request) => request,
+                None => {
+                    self.failure = Some(Failure::StaleAction);
+                    return Ok(());
+                }
+            },
+        };
         let input = serde_json::json!({"id": id, "request": {
             "action_key": request.action_key, "idempotency_key": request.idempotency_key,
             "expected_subject_version": request.expected_subject_version,

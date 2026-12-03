@@ -1,5 +1,8 @@
 //! Reviewed actions for the disposable Workflow reference page.
-use crate::{runs::human::reserve_request_lock, ActionRequest, AvailableActions, Engine};
+use crate::{
+    runs::human::{reserve_request_lock, reserve_subject_version},
+    ActionRequest, AvailableActions, Engine,
+};
 use bilibi_agent_api::{Channels, OperationClient, OperationFuture, ReadHandler, WriteHandler};
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_tenancy::{Channel, Scope};
@@ -88,6 +91,9 @@ impl ReadHandler for Contract {
     }
 }
 impl WriteHandler for Contract {
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
     fn requires_work_company(&self) -> bool {
         false
     }
@@ -116,9 +122,7 @@ impl WriteHandler for Contract {
                 .preview_action_on(sql, scope, subject, id, &request, prior_intent)
                 .await?;
             if preview.get("replay").is_none() {
-                if !client.reserve_preview_value(subject, &id.to_string()) {
-                    return Err(Error::Conflict.into());
-                }
+                reserve_subject_version(client, subject, id, true)?;
                 client.reserve_preview_value("workflow.reference.request", key);
                 client.reserve_preview_value("workflow.reference.intent", &intent);
             }

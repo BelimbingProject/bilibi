@@ -84,16 +84,21 @@ async fn submit_page_action(
         .and_then(|(_, key)| key.split('"').next())
         .ok_or("action key missing")?;
     let event = json!({"type":"execute","action":action_key,"idempotency_key":key,"work_item_id":work_item_id});
-    let result = page
-        .update(LiveRequest {
-            db,
-            scope,
-            credential,
-            input: LiveInput::Event(&event),
-        })
-        .await?;
-    if !result.html.contains("Action completed.") {
-        return Err("browser action failed".into());
+    let submissions = if work_item_id.is_some() { 2 } else { 1 };
+    for _ in 0..submissions {
+        let result = page
+            .update(LiveRequest {
+                db,
+                scope,
+                credential,
+                input: LiveInput::Event(&event),
+            })
+            .await?;
+        if !result.html.contains("Action completed.")
+            || result.html.contains("id=\"workflow-reference-failure\"")
+        {
+            return Err("browser action or its retry failed".into());
+        }
     }
     Ok(())
 }
@@ -201,16 +206,17 @@ async fn main() -> Result<(), Failure> {
     let client = db.get().await?;
     let actions = client
         .query(
-            "SELECT actor_id, payload->>'agent_connection' FROM base_audit_actions
-             WHERE tenant_id=$1 AND event='base.workflow.reference.execute'
+            "SELECT actor_id, payload->>'agent_connection', event FROM base_audit_actions
+             WHERE tenant_id=$1 AND event IN ('base.workflow.reference.execute','base.agent_api.write')
              ORDER BY id",
             &[&scope.tenant()],
         )
         .await?;
     if actions.len() != 2
-        || actions
-            .iter()
-            .any(|row| row.get::<_, i64>(0) != scope.user())
+        || actions.iter().any(|row| {
+            row.get::<_, i64>(0) != scope.user()
+                || row.get::<_, String>(2) != "base.workflow.reference.execute"
+        })
         || actions[0].get::<_, Option<String>>(1).is_some()
         || actions[1].get::<_, Option<String>>(1) != Some(agent.claims.connection.to_string())
     {
