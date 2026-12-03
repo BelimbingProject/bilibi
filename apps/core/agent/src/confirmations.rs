@@ -756,8 +756,8 @@ impl AgentAccess {
                 tx.rollback().await?;
                 let _ = client
                     .execute(
-                        "UPDATE core_agent_confirmations SET status='cancelled',ended_at=now() WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND status='pending'",
-                        &[&id, &tenant, &user],
+                        "UPDATE core_agent_confirmations SET status='cancelled',ended_at=now() WHERE id=$1 AND status='pending'",
+                        &[&id],
                     )
                     .await;
                 let _ = self.confirmations.send(id.to_owned());
