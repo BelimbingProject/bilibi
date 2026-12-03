@@ -243,7 +243,7 @@ impl WriteHandler for SetPermission {
                 })));
             }
             let (created, cancelled) = access
-                .create_permission_confirmation_in(tx.sql(), scope, scope, &connection, requested)
+                .create_permission_confirmation_in(tx, scope, scope, &connection, requested)
                 .await
                 .map_err(|error| match error {
                     OAuthError::InvalidRequest => invalid("level", "Choose a higher level."),

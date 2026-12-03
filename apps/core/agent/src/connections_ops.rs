@@ -631,7 +631,7 @@ inventory::submit! {
                     "role_cap",
                     "cancel_role_cap",
                 ],
-                reason: "Creating or approving a connection, switching it on, 2FA confirmation and review card decisions belong to the person.",
+                reason: "The person approves connections, switches them on, confirms 2FA and decides whether to save reviewed changes.",
             },
         },
     )

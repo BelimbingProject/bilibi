@@ -1649,7 +1649,7 @@ impl AgentAccess {
         }
         let cap_scope = cap_scope.as_ref().unwrap_or(scope);
         let (created, cancelled) = self
-            .create_permission_confirmation_in(tx.sql(), scope, cap_scope, &connection, requested)
+            .create_permission_confirmation_in(&tx, scope, cap_scope, &connection, requested)
             .await?;
         tx.commit().await?;
         self.notify_confirmations(cancelled);

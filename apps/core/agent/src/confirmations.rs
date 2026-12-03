@@ -9,7 +9,7 @@ use crate::{
     change, self_service, working, AgentAccess, Connection, OAuthError, STEP_UP_PERMISSION,
 };
 use bilibi_agent_api::plans::PlannedOperation;
-use bilibi_database::{Db, Error};
+use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_tenancy::{AgentPermission, Scope};
 use serde_json::{json, Value};
 use std::time::{Duration, SystemTime};
@@ -127,11 +127,62 @@ impl AgentAccess {
         }
     }
 
+    pub(crate) async fn cancel_capped_raises_in(
+        &self,
+        sql: &Transaction<'_>,
+        scope: &Scope,
+        lowered_cap: AgentPermission,
+    ) -> bilibi_database::Result<Vec<String>> {
+        let tenant = scope.tenant();
+        let pending = sql
+            .query(
+                "SELECT c.id,c.requested_permission,conn.id,conn.tenant_id,conn.user_id,conn.enabled_session_id,conn.acting_tenant_id,conn.acting_user_id,conn.acting_company_id,conn.identity_id FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id WHERE c.step_up_tenant_id=$1 AND c.kind='permission' AND c.status='pending'",
+                &[&tenant],
+            )
+            .await?;
+        let mut ids = Vec::<String>::new();
+        for row in pending {
+            let requested =
+                crate::permission_from_code(row.get::<_, &str>(1)).map_err(|_| Error::Internal)?;
+            if requested <= lowered_cap {
+                continue;
+            }
+            let target = working::WorkingTarget {
+                connection_id: row.get(2),
+                tenant: row.get(3),
+                user: row.get(4),
+                enabled_session: row.get(5),
+                acting: row.get::<_, Option<i64>>(6).zip(row.get(7)),
+                acting_company: row.get(8),
+                identity: row.get(9),
+            };
+            let allowed = match self.working_scope_for(sql, &target).await {
+                Ok(working) => {
+                    requested
+                        <= crate::role_caps::effective_cap(sql, &self.settings, &working).await?
+                }
+                Err(OAuthError::TenantUnavailable | OAuthError::InvalidGrant) => false,
+                Err(OAuthError::Other(error)) => return Err(error),
+                Err(_) => return Err(Error::Internal),
+            };
+            if !allowed {
+                ids.push(row.get(0));
+            }
+        }
+        let cancelled = sql
+            .query(
+                "UPDATE core_agent_confirmations SET status='cancelled',ended_at=now() WHERE step_up_tenant_id=$1 AND id=ANY($2) AND status='pending' RETURNING id",
+                &[&tenant, &ids],
+            )
+            .await?;
+        Ok(cancelled.into_iter().map(|row| row.get(0)).collect())
+    }
+
     /// Records a pending permission raise inside an open write transaction,
     /// cancelling any superseded request for the same connection.
     pub(crate) async fn create_permission_confirmation_in(
         &self,
-        sql: &Transaction<'_>,
+        tx: &MutationTransaction<'_>,
         scope: &Scope,
         cap_scope: &Scope,
         connection: &Connection,
@@ -151,6 +202,10 @@ impl AgentAccess {
         if requested <= connection.permission || requested == AgentPermission::Review {
             return Err(OAuthError::InvalidRequest);
         }
+        self.settings
+            .lock_tenant_override(tx, cap_scope, crate::ROLE_PERMISSION_CAPS)
+            .await?;
+        let sql = tx.sql();
         let cap = crate::role_caps::effective_cap(sql, &self.settings, cap_scope).await?;
         if requested > cap {
             return Err(OAuthError::PermissionCapped(cap));

@@ -650,7 +650,12 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?;
     let status_input = json!({"confirm_id": browser_confirm, "wait_seconds": 0});
     let pending = registry
-        .read(db, &review_scope, "core.agent.confirm.status", &status_input)
+        .read(
+            db,
+            &review_scope,
+            "core.agent.confirm.status",
+            &status_input,
+        )
         .await?;
     if unchanged["results"][0]["result"]["result"]["status"] != "unchanged"
         || pending["result"]["status"] != "pending"
@@ -668,8 +673,30 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             }],
         )
         .await?;
+    plans
+        .commit(
+            db,
+            &review_scope,
+            &authority,
+            &[PlannedOperation {
+                key: bilibi_agent::SET_ROLE_CAP.into(),
+                input: json!({"role_code": "ops_custom", "level": "skip_review"}),
+            }],
+        )
+        .await?;
+    let restored_scope = grants.seal(db, &full_claims, "cap-restored", None).await?;
+    if restored_scope.agent().map(|agent| agent.permission_cap())
+        != Some(bilibi_tenancy::AgentPermission::SkipReview)
+    {
+        return Err(Error::Internal.into());
+    }
     let cancelled = registry
-        .read(db, &review_scope, "core.agent.confirm.status", &status_input)
+        .read(
+            db,
+            &restored_scope,
+            "core.agent.confirm.status",
+            &status_input,
+        )
         .await?;
     let stored: String = db
         .get()

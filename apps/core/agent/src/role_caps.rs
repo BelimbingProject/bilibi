@@ -234,6 +234,10 @@ pub(crate) async fn set_role_cap_in(
     let mut caps = read_caps(tx.sql(), &access.settings, scope.tenant())
         .await
         .map_err(AgentError::Backend)?;
+    let previous = caps
+        .get(&role.code)
+        .copied()
+        .unwrap_or(AgentPermission::Full);
     if level == AgentPermission::Full {
         caps.remove(&role.code);
     } else {
@@ -262,22 +266,19 @@ pub(crate) async fn set_role_cap_in(
             .await
             .map_err(AgentError::Backend)?;
     }
-    let pending_confirmations: Vec<String> = tx
-        .sql()
-        .query(
-            "SELECT id FROM core_agent_confirmations WHERE step_up_tenant_id=$1 AND kind='permission' AND status='pending'",
-            &[&scope.tenant()],
-        )
-        .await
-        .map_err(|error| AgentError::Backend(error.into()))?
-        .into_iter()
-        .map(|row| row.get(0))
-        .collect();
+    let cancelled = if level < previous {
+        access
+            .cancel_capped_raises_in(tx.sql(), scope, level)
+            .await
+            .map_err(AgentError::Backend)?
+    } else {
+        Vec::new()
+    };
     let tenant = scope.tenant();
     let connections = access.connections.clone();
     let confirmations = access.confirmations.clone();
     tx.after_commit(move || {
-        for confirm_id in pending_confirmations {
+        for confirm_id in cancelled {
             let _ = confirmations.send(confirm_id);
         }
         let _ = connections.send(bilibi_ui::page::Change { tenant, user: None });
