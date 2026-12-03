@@ -78,16 +78,6 @@ impl Ending for Told {
     }
 }
 
-/// Transactions the database has finished so far, commits and rollbacks.
-async fn finished(client: &tokio_postgres::Client) -> Result<i64> {
-    Ok(client
-        .query_one(
-            "SELECT (xact_commit+xact_rollback)::bigint FROM pg_stat_database WHERE datname=current_database()",
-            &[],
-        )
-        .await?
-        .get(0))
-}
 /// A job's state and attempt.
 async fn state(client: &tokio_postgres::Client, job: i64) -> Result<(String, i32)> {
     let row = client
@@ -217,15 +207,40 @@ async fn main() -> Result<()> {
     )?;
 
     println!("== an empty queue is polled, not spun on");
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let before = finished(&client).await?;
+    // Count the slot's UPDATE statements even when they affect no rows.
+    // A sequence is visible immediately, without waiting for database statistics.
+    client
+        .batch_execute(
+            "CREATE SEQUENCE queue_walkthrough_idle_updates;
+             CREATE FUNCTION queue_walkthrough_count_update() RETURNS trigger
+             LANGUAGE plpgsql AS $$
+             BEGIN
+                 PERFORM nextval('queue_walkthrough_idle_updates');
+                 RETURN NULL;
+             END;
+             $$;
+             CREATE TRIGGER queue_walkthrough_count_update
+             AFTER UPDATE ON base_queue_jobs FOR EACH STATEMENT
+             EXECUTE FUNCTION queue_walkthrough_count_update();",
+        )
+        .await?;
     tokio::time::sleep(Duration::from_secs(3)).await;
-    let after = finished(&client).await?;
-    println!("{} transactions in 3 idle seconds", after - before);
+    let updates: i64 = client
+        .query_one(
+            "SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM queue_walkthrough_idle_updates",
+            &[],
+        )
+        .await?
+        .get(0);
+    println!("{updates} queue updates in 3 idle seconds");
+    // Each poll tries lease recovery and a claim. Allow up to six polls.
     check(
         "idle, a slot claims about once a second, not in a loop",
-        after - before < 100,
+        (1..=12).contains(&updates),
     )?;
+    client
+        .batch_execute("DROP TRIGGER queue_walkthrough_count_update ON base_queue_jobs")
+        .await?;
 
     println!("== a failing job still waits its backoff");
     let mut tx = boundary
