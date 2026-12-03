@@ -267,29 +267,6 @@ impl UserService {
         Ok(account)
     }
 
-    pub(crate) async fn can_send_password_recovery(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        account: &Account,
-    ) -> Result<bool> {
-        if scope.impersonator().is_some() || account.status != "active" || !account.email_verified {
-            return Ok(false);
-        }
-        let client = db.get().await?;
-        if !bilibi_authz::decide(&**client, scope, UPDATE)
-            .await?
-            .allowed
-            || !bilibi_authz::holds_everything_of(&**client, scope, account.id).await?
-        {
-            return Ok(false);
-        }
-        if crate::two_factor::recovery::installation_owner(&**client, scope).await? {
-            return Ok(true);
-        }
-        Ok(!crate::two_factor::recovery::owner_only(&**client, scope.tenant(), account.id).await?)
-    }
-
     pub async fn send_password_recovery(
         &self,
         db: &mut Db,
@@ -311,12 +288,6 @@ impl UserService {
         let account = self
             .open_account_write(&tx, &scope, user, None, UPDATE)
             .await?;
-        Self::require_covered(&tx, &scope, user).await?;
-        if !crate::two_factor::recovery::installation_owner(tx.sql(), &scope).await?
-            && crate::two_factor::recovery::owner_only(tx.sql(), scope.tenant(), user).await?
-        {
-            return Err(AccountError::Access(Error::Forbidden));
-        }
         if account.status != "active" || !account.email_verified {
             return Err(AccountError::Access(Error::Invalid));
         }

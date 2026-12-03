@@ -92,7 +92,7 @@ async fn notification_administrators(
 
 pub(crate) const OWNER_ONLY: &str = "(u.kind='customer' OR EXISTS(SELECT 1 FROM users owner JOIN user_bootstrap b ON b.tenant_id=owner.tenant_id AND b.user_id=owner.id WHERE owner.identity_id=u.identity_id) OR EXISTS(SELECT 1 FROM users other WHERE other.identity_id=u.identity_id AND other.tenant_id<>u.tenant_id AND other.deleted_at IS NULL))";
 
-pub(crate) async fn owner_only(
+async fn owner_only(
     client: &impl tokio_postgres::GenericClient,
     tenant: i64,
     user: i64,

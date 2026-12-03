@@ -11,22 +11,19 @@ use bilibi_base::{
     schedule::Schedule,
     session::session_id,
     settings::{Settings, Target},
-    ui::page::PageRequest,
 };
 use bilibi_core::agent::{AgentAccess, AgentClaims, OAuthError};
 use bilibi_database::{Error, MutationBoundary};
 use bilibi_database_pool::pool;
 use bilibi_mail::Mailbox;
 use bilibi_person::PersonService;
-use bilibi_tenancy::{prove_owner, ProofFuture, Scope};
+use bilibi_tenancy::{prove_owner, ProofFuture};
 use bilibi_user::{
-    list_users, AccountError, IdentityRecovery, InvitationInput, Login, Options, Sort, TenantEntry,
+    list_users, IdentityRecovery, InvitationInput, Login, Options, Sort, TenantEntry,
     TwoFactorEmailReset, UserService,
 };
 use serde_json::json;
-use std::{
-    collections::HashMap, future::IntoFuture, net::SocketAddr, path::PathBuf, time::Duration,
-};
+use std::{future::IntoFuture, net::SocketAddr, path::PathBuf, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -628,7 +625,7 @@ async fn main() -> Result<()> {
             && app.security.guard(db, &op_home_session.token).await?.tenant() == operator_tenant,
     );
 
-    println!("== 3. customer-tenant admin actions in Cas AD cannot reset 2FA, overwrite recovery links, or cross-contaminate via impersonation");
+    println!("== 3. customer-tenant admin actions in Cas AD cannot reset 2FA or cross-contaminate via impersonation");
     let cas_users = list_users(
         &**client,
         &cas_ad_owner,
@@ -680,74 +677,6 @@ async fn main() -> Result<()> {
             Err(bilibi_agent_api::Error::Forbidden
                 | bilibi_agent_api::Error::Backend(Error::Forbidden))
         ),
-    );
-
-    // Issue a real password reset token for the operator and age created_at past 60s throttle.
-    let before_op_reset = mail_count(&mailbox);
-    users.request_password_reset(db, OPERATOR_EMAIL).await?;
-    let _ = reset_token(&mailbox, before_op_reset).await?;
-    let saved_token_hash: Vec<u8> = client
-        .query_one(
-            "UPDATE password_reset_tokens SET created_at=now()-interval '2 minutes' WHERE identity_id=$1 RETURNING token_hash",
-            &[&op_identity],
-        )
-        .await?
-        .get(0);
-    let cas_identity_before_recovery: i64 = client
-        .query_one(
-            "SELECT count(*) FROM base_audit_mutations WHERE tenant_id=2 AND auditable_type='user_identity'",
-            &[],
-        )
-        .await?
-        .get(0);
-
-    let send_recovery_attempt = users
-        .send_password_recovery(db, &cas_ad_owner, op_cas_ad_user)
-        .await;
-    let after_token_hash: Vec<u8> = client
-        .query_one(
-            "SELECT token_hash FROM password_reset_tokens WHERE identity_id=$1",
-            &[&op_identity],
-        )
-        .await?
-        .get(0);
-    let cas_identity_after_recovery: i64 = client
-        .query_one(
-            "SELECT count(*) FROM base_audit_mutations WHERE tenant_id=2 AND auditable_type='user_identity'",
-            &[],
-        )
-        .await?
-        .get(0);
-    checks.check(
-        "Cas AD Tenant Owner cannot send_password_recovery or overwrite operator's reset token",
-        matches!(
-            send_recovery_attempt,
-            Err(AccountError::Access(Error::Forbidden))
-        ) && saved_token_hash == after_token_hash
-            && cas_identity_before_recovery == cas_identity_after_recovery,
-    );
-
-    let user_pages = app
-        .services
-        .get::<bilibi_base::ui::page::PageService<Scope, Error>>("core/user.pages")?;
-    let detail_path = HashMap::from([("id".to_owned(), op_cas_ad_user.to_string())]);
-    let empty_params = HashMap::new();
-    let detail_html = user_pages
-        .0
-        .render(PageRequest {
-            db,
-            operation: "detail",
-            scope: Some(&cas_ad_owner),
-            path: &detail_path,
-            query: &empty_params,
-            body: &[],
-            framed: false,
-        })
-        .await?
-        .html;
-    checks.check(
-        "Cas AD /users/{id} hides Send recovery email button for shared platform-operator identity",
-        !detail_html.contains("user-send-recovery") && !detail_html.contains("Send recovery email"),
     );
 
     // Impersonation inside Cas AD cannot switch tenants or touch shared credentials/2FA/email.

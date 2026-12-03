@@ -33,7 +33,7 @@ Base Records kind `user` names and links staff accounts through the same tenant,
 | `reset_password(email, token, new)` | Consumes the one-time token for the same account choice as the request, replaces the password, ends every session of the sign-in in every tenant; a frozen account's link is as invalid as an unknown one |
 | `account(scope, user)` | One account of the tenant with its `AccountLinks`, version and timestamps; `admin.user.view` |
 | `link_person(scope, user, person)` / `unlink(scope, user)` | The account binder's commands; `admin.user.update`. See below |
-| `update_account` / `send_password_recovery` / `remove_membership` | Tenant membership administration (`src/accounts.rs`): rename with `admin.user.update`, send a recovery link for a covered single-tenant membership, or remove with `admin.user.delete`. Shared credentials are not a customer-administrator operation. See "Account administration" |
+| `update_account` / `remove_membership` | Tenant membership administration (`src/accounts.rs`): rename with `admin.user.update`, or remove with `admin.user.delete`. Shared credentials are not an administrator operation. See "Account administration" |
 | `invite_member` / `pending_member_invitation` / `revoke_member_invitation` / `member_invitation` / `accept_member_invitation` / `accept_new_member_invitation` | Prepare or revoke a tenant account, read the safe facts for its emailed page and accept it with an existing or new sign-in. See "Membership invitations" |
 | `update_profile(token, csrf, name, email)` / `landing_pages` / `landing_choice` / `landing_route` | The signed-in account's own profile and landing page; no capability |
 | `send_email_verification(token, csrf)` / `verify_email(link)` | Signed link to the account's current address; clicking proves mailbox control |
@@ -226,13 +226,12 @@ Agents use `core.user.landing.read` for the reachable menu pages and current cho
 
 ### Who may change whose account
 
-Shared password, sign-in email and 2FA writes are not customer-administrator operations. Recovery-email requests and membership removal apply the escalation guard, and customer administrators cannot request recovery links for multi-tenant or bootstrap-owner identities.
+Shared password, sign-in email and 2FA writes are not customer-administrator operations. Membership removal still applies the existing escalation guard.
 
 | Write | Also needs | Refusal |
 |---|---|---|
 | `remove_membership` | The actor holds everything the account holds | `AccountError::Outranked` |
-| `send_password_recovery` | The actor holds everything the account holds, and either the actor is the installation owner or the identity belongs only to this tenant and is not the bootstrap owner | `AccountError::Outranked`, `AccountError::Access(Error::Forbidden)` |
-| `update_account`, `send_password_recovery`, `remove_membership`, `invite_member` | A session that is not impersonating | `AccountError::Impersonating`; an invitation answers `InvitationError::Access(Error::Refused(..))` |
+| `update_account`, `remove_membership`, `invite_member` | A session that is not impersonating | `AccountError::Impersonating`; an invitation answers `InvitationError::Access(Error::Refused(..))` |
 
 - "Holds everything" is `bilibi_authz::holds_everything_of`: every capability the account holds tenant-wide, in the actor's current company and in each company where it has a company role, and a full-access role only for an actor with one. It is the rule Authz already applies to giving a role (`apps/base/authz/README.md`).
 - A User Editor manages ordinary memberships but cannot delete an administrator's membership or write anyone's shared credentials.

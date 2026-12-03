@@ -325,7 +325,7 @@ pub(crate) async fn password_identity(
     let tenant = audience.tenant();
     let rows = client
         .query(
-            "SELECT u.id,u.tenant_id,i.password_hash,(o.tenant_id IS NOT NULL) FROM user_identities i JOIN users u ON u.identity_id=i.id JOIN tenants t ON t.id=u.tenant_id LEFT JOIN platform_operator o ON o.singleton AND o.tenant_id=u.tenant_id WHERE lower(i.email)=$1 AND i.deleted_at IS NULL AND i.status='active' AND u.deleted_at IS NULL AND u.status='active' AND t.deleted_at IS NULL AND t.status='active' AND i.kind=$2 AND u.kind=$2 AND ($3::bigint IS NULL OR i.tenant_id=$3) AND ($4::bigint IS NULL OR u.tenant_id=$4) ORDER BY (u.tenant_id=i.last_tenant_id) DESC,(o.tenant_id IS NOT NULL) DESC,u.tenant_id",
+            "SELECT u.id,u.tenant_id,i.password_hash FROM user_identities i JOIN users u ON u.identity_id=i.id JOIN tenants t ON t.id=u.tenant_id LEFT JOIN platform_operator o ON o.singleton AND o.tenant_id=u.tenant_id WHERE lower(i.email)=$1 AND i.deleted_at IS NULL AND i.status='active' AND u.deleted_at IS NULL AND u.status='active' AND t.deleted_at IS NULL AND t.status='active' AND i.kind=$2 AND u.kind=$2 AND ($3::bigint IS NULL OR i.tenant_id=$3) AND ($4::bigint IS NULL OR u.tenant_id=$4) ORDER BY (u.tenant_id=i.last_tenant_id) DESC,(o.tenant_id IS NOT NULL) DESC,u.tenant_id",
             &[&email, &audience.kind().as_str(), &tenant, &target_tenant],
         )
         .await
@@ -343,11 +343,6 @@ pub(crate) async fn password_identity(
         return Err(CredentialError::Rejected);
     }
     if !matched {
-        let count_row = rows
-            .iter()
-            .find(|row| row.get::<_, bool>(3))
-            .unwrap_or(first);
-        let (count_user, count_tenant): (i64, i64) = (count_row.get(0), count_row.get(1));
         let limits = users.sign_in_limits(&**client).await?;
         db.release();
         // Counted after the answer: the audited writes (and at the limit
@@ -358,12 +353,12 @@ pub(crate) async fn password_identity(
             .background
             .spawn("counting a wrong password", move |mut db| async move {
                 if let Err(error) = mail
-                    .sign_in_failed(&mut db, count_tenant, count_user, limits)
+                    .sign_in_failed(&mut db, first_tenant, first_user, limits)
                     .await
                 {
                     bilibi_module_registry::server_log!(
                         Error,
-                        "sign-in: a wrong password for user {count_user} was not counted: {error}"
+                        "sign-in: a wrong password for user {first_user} was not counted: {error}"
                     );
                 }
             });

@@ -217,7 +217,6 @@ struct AccessUi {
 struct Loaded {
     account: Account,
     can_manage: bool,
-    can_send_recovery: bool,
     can_manage_roles: bool,
     can_delete: bool,
     person: Option<(String, bool)>,
@@ -275,11 +274,6 @@ impl Detail {
     async fn load(&self, db: &Db, scope: &Scope) -> Result<Loaded> {
         let account = self.pages.users.account(db, scope, self.id).await?;
         let can_manage = self.pages.allowed(db, scope, UPDATE).await?;
-        let can_send_recovery = self
-            .pages
-            .users
-            .can_send_password_recovery(db, scope, &account)
-            .await?;
         let can_manage_roles = self.pages.allowed(db, scope, UPDATE_ROLE).await?;
         let can_delete = self.pages.allowed(db, scope, DELETE).await?;
         let person = match account.links.person {
@@ -298,7 +292,6 @@ impl Detail {
         Ok(Loaded {
             account,
             can_manage,
-            can_send_recovery,
             can_manage_roles,
             can_delete,
             person,
@@ -1014,7 +1007,11 @@ impl Detail {
             subtitle: &subtitle,
             actions: render(&Actions {
                 impersonate: self.impersonate(db, scope).await?,
-                recovery: if loaded.can_send_recovery {
+                recovery: if loaded.can_edit()
+                    && account.status == "active"
+                    && account.email_verified
+                    && scope.impersonator().is_none()
+                {
                     render(&Button {
                         id: "user-send-recovery",
                         button_type: "button",
