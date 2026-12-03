@@ -1052,6 +1052,12 @@ async fn main() -> Result<(), Error> {
             &[&agent.claims.connection, &tenant],
         )
         .await?;
+    client
+        .execute(
+            "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES($1,$2,$3)",
+            &[&tenant, &1_i64, &1_i64],
+        )
+        .await?;
     let review_scope = access.seal(db, &agent.claims, Agent::NAME, None).await?;
     let registry = app
         .services
@@ -1119,6 +1125,69 @@ async fn main() -> Result<(), Error> {
         "equivalent numbers in both structured fields can be saved inline",
         saved_decimal["result"]["structuredContent"]["results"][0]["result"]["result"]["record"]["id"].is_i64(),
         saved_decimal,
+    );
+    let contact_caps = vec![
+        "admin.affiliation.create",
+        "admin.person.create",
+        bilibi_company::TENANT_WIDE,
+    ];
+    client
+        .execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
+         SELECT $1,$2,capability,true FROM unnest($3::text[]) AS capability
+         ON CONFLICT (tenant_id,user_id,capability) DO UPDATE SET is_allowed=true",
+            &[&tenant, &manager.user(), &contact_caps],
+        )
+        .await?;
+    let first = json!({"key":CREATE,"input":{"name":format!("Reviewed Employer {stamp}")}});
+    let second = json!({"key":CREATE,"input":{"name":format!("Alternate Organisation {stamp}")}});
+    let contact = json!({"key":"core.affiliation.contact.create","input":{
+        "name":format!("Reviewed Contact {stamp}"),"organisation_id":{"$ref":"1.id"},"title":""
+    }});
+    let request = tool(
+        "review_entries",
+        json!({"operations":[first,second,contact]}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(opened_linked) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
+    else {
+        return Err("missing linked Company review".into());
+    };
+    let linked_id = opened_linked["result"]["structuredContent"]["review_id"]
+        .as_str()
+        .ok_or_else(|| format!("missing linked review ID: {opened_linked}"))?;
+    for operations in [json!([second, contact]), json!([second, first, contact])] {
+        let request = tool(
+            "commit",
+            json!({"review_id":linked_id,"operations":operations}),
+        );
+        let bilibi_agent_api::mcp::Outcome::Reply(refusal) =
+            bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
+        else {
+            return Err("missing linked Company refusal".into());
+        };
+        checks.check(
+            "inline approval refuses a linked payload that changes the affiliation target",
+            refusal["result"]["structuredContent"]["error"] == "forbidden",
+            refusal,
+        );
+    }
+    let request = tool(
+        "commit",
+        json!({"review_id":linked_id,"operations":[first,second,contact]}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(saved_linked) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
+    else {
+        return Err("missing ordered linked Company commit".into());
+    };
+    let results = &saved_linked["result"]["structuredContent"]["results"];
+    let employer_id = &results[0]["result"]["result"]["record"]["id"];
+    checks.check(
+        "the original linked order affiliates the contact with the reviewed employer",
+        employer_id.is_i64()
+            && results[2]["result"]["result"]["affiliation"]["organisation_id"] == *employer_id,
+        saved_linked,
     );
     let request = tool(
         "review_entries",

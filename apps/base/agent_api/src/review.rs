@@ -271,11 +271,15 @@ impl Reviews {
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let committed = json!(committed);
         let row = client.query_one(
-            "WITH RECURSIVE original AS MATERIALIZED (
-                SELECT operation, position
+            "WITH RECURSIVE pending AS (
+                SELECT original_operations, card->'linked' = 'true'::jsonb AS linked
                 FROM base_agent_api_reviews
-                CROSS JOIN LATERAL jsonb_array_elements(original_operations) WITH ORDINALITY AS entry(operation, position)
                 WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused')
+            ), original AS MATERIALIZED (
+                SELECT operation, position
+                FROM pending
+                CROSS JOIN LATERAL jsonb_array_elements(original_operations) WITH ORDINALITY AS entry(operation, position)
+                WHERE linked IS NOT TRUE
             ), submitted AS MATERIALIZED (
                 SELECT operation, step FROM jsonb_array_elements($6::jsonb) WITH ORDINALITY AS entry(operation, step)
             ), matched(step, position) AS (
@@ -289,7 +293,8 @@ impl Reviews {
                     ORDER BY original.position LIMIT 1
                 ) AS next
             )
-            SELECT EXISTS (SELECT 1 FROM matched WHERE step=jsonb_array_length($6::jsonb))",
+            SELECT EXISTS (SELECT 1 FROM pending WHERE linked AND original_operations=$6::jsonb)
+                OR EXISTS (SELECT 1 FROM matched WHERE step=jsonb_array_length($6::jsonb))",
             &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session, &committed],
         ).await.map_err(bilibi_database::Error::from)?;
         Ok(row.get(0))
