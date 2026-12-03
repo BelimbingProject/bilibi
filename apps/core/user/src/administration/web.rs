@@ -16,8 +16,9 @@ use super::{
     list_users, Entry, Membership, Options, Sort, MAX_PAGE, MAX_ROLE_IDS, MAX_SEARCH_BYTES,
     PAGE_SIZES,
 };
-use crate::{contributions, AccountError, UserService};
+use crate::{contributions, UserService};
 use askama::Template;
+use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
 use bilibi_grid::{Outcome, PageColumns, PageViews};
@@ -1170,34 +1171,30 @@ impl Index {
                 let Some(entry) = self.pending_delete.take() else {
                     return Ok(());
                 };
+                let call = Call {
+                    scope,
+                    credential,
+                    service: super::SERVICE,
+                    event: "delete",
+                    contract: crate::account_agent::REMOVE_MEMBERSHIP,
+                };
                 match self
                     .pages
-                    .users
-                    .remove_membership(db, scope, entry.id)
+                    .contracts
+                    .submit(db, &call, json!({"user_id":entry.id}))
                     .await
                 {
-                    Ok(()) => self
+                    Ok(_) => self
                         .flash
                         .success(format!("{}'s membership was removed.", entry.name)),
-                    Err(AccountError::Access(Error::Forbidden)) => self
-                        .flash
-                        .error("You do not have permission to remove users."),
-                    Err(AccountError::OwnAccount) => {
-                        self.flash.error("You cannot remove your own membership.")
+                    Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
+                        self.flash
+                            .error("You do not have permission to remove users.")
                     }
-                    Err(AccountError::Outranked) => self.flash.error(format!(
-                        "You cannot remove {}: they have permissions you do not have.",
-                        entry.name
-                    )),
-                    Err(AccountError::Impersonating) => self
-                        .flash
-                        .error("Accounts cannot be changed while viewing as someone else."),
-                    Err(AccountError::Archived) => self.flash.error(format!(
-                        "{} was not removed because their company is archived.",
-                        entry.name
-                    )),
-                    Err(AccountError::NotFound) => self.flash.error("That user no longer exists."),
-                    Err(AccountError::Access(error)) => return Err(error),
+                    Err(ContractError::Backend(Error::Unauthorized)) => {
+                        return Err(Error::Unauthorized)
+                    }
+                    Err(ContractError::Backend(Error::Refused(reason))) => self.flash.error(reason),
                     Err(_) => self.flash.error(format!(
                         "{} was not removed. Reload the page and try again.",
                         entry.name

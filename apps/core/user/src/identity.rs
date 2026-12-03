@@ -582,11 +582,27 @@ impl UserService {
             .mutations
             .begin(&mut *client, scope.mutation_context(action))
             .await?;
+        let links = self
+            .set_person_link_in(&mut tx, scope, user, person, expected)
+            .await?;
+        tx.commit().await?;
+        Ok(links)
+    }
+
+    /// Replaces a Person link in a caller-owned reviewed transaction.
+    pub(crate) async fn set_person_link_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        user: i64,
+        person: Option<PersonId>,
+        expected: Option<Option<PersonId>>,
+    ) -> std::result::Result<AccountLinks, LinkError> {
         let scope = self.fresh(tx.sql(), scope).await?;
         bilibi_authz::authorize_key(tx.sql(), &scope, UPDATE).await?;
 
         if let Some(person) = person {
-            bilibi_person::lock_for_account_binding(&tx, &scope, person)
+            bilibi_person::lock_for_account_binding(tx, &scope, person)
                 .await
                 .map_err(|error| match error {
                     Error::NotFound => LinkError::NotFound,
@@ -600,12 +616,10 @@ impl UserService {
             return Err(Error::Conflict.into());
         }
         if account.links.person == person {
-            tx.rollback().await?;
             return Ok(account.links);
         }
         let links = AccountLinks { person };
-        let links = save_links(self, &mut tx, account.id, account.links, links).await?;
-        tx.commit().await?;
+        let links = save_links(self, tx, account.id, account.links, links).await?;
         Ok(links)
     }
 }

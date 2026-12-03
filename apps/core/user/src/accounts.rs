@@ -219,6 +219,31 @@ impl UserService {
         if scope.impersonator().is_some() {
             return Err(AccountError::Impersonating);
         }
+        let client = db.get_mut().await.map_err(Error::from)?;
+        let mut tx = self
+            .mutations
+            .begin(&mut *client, scope.mutation_context("user.update"))
+            .await?;
+        let account = self
+            .update_account_in(&mut tx, scope, user, version, field, value)
+            .await?;
+        tx.commit().await?;
+        Ok(account)
+    }
+
+    /// Replaces an account fact in a caller-owned reviewed transaction.
+    pub(crate) async fn update_account_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        user: i64,
+        version: i64,
+        field: AccountField,
+        value: &str,
+    ) -> std::result::Result<Account, AccountError> {
+        if scope.impersonator().is_some() {
+            return Err(AccountError::Impersonating);
+        }
         let value = match field {
             AccountField::Name => {
                 if let Some(error) = validate_name(value) {
@@ -227,18 +252,12 @@ impl UserService {
                 value.trim().to_owned()
             }
         };
-        let client = db.get_mut().await.map_err(Error::from)?;
-        let mut tx = self
-            .mutations
-            .begin(&mut *client, scope.mutation_context("user.update"))
-            .await?;
         let scope = self.fresh(tx.sql(), scope).await?;
         let account = self
-            .open_account_write(&tx, &scope, user, Some(version), UPDATE)
+            .open_account_write(tx, &scope, user, Some(version), UPDATE)
             .await?;
         let current = account.name.clone();
         if current == value {
-            tx.rollback().await?;
             return Ok(account);
         }
         let tenant = scope.tenant();
@@ -263,7 +282,6 @@ impl UserService {
         let account = read_account(tx.sql(), &scope, user, false)
             .await?
             .ok_or(AccountError::NotFound)?;
-        tx.commit().await?;
         Ok(account)
     }
 
@@ -315,22 +333,34 @@ impl UserService {
         scope: &Scope,
         user: i64,
     ) -> std::result::Result<(), AccountError> {
+        let client = db.get_mut().await.map_err(Error::from)?;
+        let mut tx = self
+            .mutations
+            .begin(&mut *client, scope.mutation_context("user.delete"))
+            .await?;
+        self.remove_membership_in(&mut tx, scope, user).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Removes a tenant membership in a caller-owned reviewed transaction.
+    pub(crate) async fn remove_membership_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        user: i64,
+    ) -> std::result::Result<(), AccountError> {
         if scope.impersonator().is_some() {
             return Err(AccountError::Impersonating);
         }
         if scope.user() == user {
             return Err(AccountError::OwnAccount);
         }
-        let client = db.get_mut().await.map_err(Error::from)?;
-        let mut tx = self
-            .mutations
-            .begin(&mut *client, scope.mutation_context("user.delete"))
-            .await?;
         let scope = self.fresh(tx.sql(), scope).await?;
         let account = self
-            .open_account_write(&tx, &scope, user, None, DELETE)
+            .open_account_write(tx, &scope, user, None, DELETE)
             .await?;
-        Self::require_covered(&tx, &scope, user).await?;
+        Self::require_covered(tx, &scope, user).await?;
         let tenant = scope.tenant();
         let actor = scope.user();
         tx
@@ -372,10 +402,9 @@ impl UserService {
                 })
             })
             .await?;
-        let ended = self.sessions.revoke(&mut tx, user, None).await?;
+        let ended = self.sessions.revoke(tx, user, None).await?;
         let sessions = self.sessions.clone();
         tx.after_commit(move || sessions.announce(ended));
-        tx.commit().await?;
         Ok(())
     }
 

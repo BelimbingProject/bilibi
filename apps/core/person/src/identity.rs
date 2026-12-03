@@ -760,6 +760,20 @@ pub async fn ensure_platform_orchestrator(
 /// transaction's Person lock through its own affiliation or account write.
 /// Contains no contact data. User owns optional staff account links and any
 /// separate desk write; Affiliation owns company-position links.
+pub async fn check_account_binding(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    id: PersonId,
+) -> Result<()> {
+    let person = raw(client, scope, id, false).await?;
+    if person.retired_at.is_some() || person.system_key.is_some() {
+        return Err(Error::Forbidden);
+    }
+    Ok(())
+}
+
+/// The commit-time form of [`check_account_binding`], with a row lock held
+/// through the caller's account mutation.
 pub async fn lock_for_account_binding<'tx>(
     tx: &'tx MutationTransaction<'_>,
     scope: &Scope,

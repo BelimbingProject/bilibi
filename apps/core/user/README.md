@@ -209,10 +209,10 @@ Agents use `core.user.landing.read` for the reachable menu pages and current cho
 
 `/users/{id}` (`admin.user.view`) is the read-first membership page. An actor holding `admin.user.update` may edit the tenant-owned name and Person; desks need `admin.user.desk.manage` and company management, and roles need `admin.authz.role.update`. The shared sign-in email is read-only; password and 2FA controls do not exist.
 
-- Name commits through `update_account`, which carries the row's
+- Name commits through the reviewed `core.user.account.update` operation and its `update_account_in` owner path, which carries the row's
   `version` (migration `008-accounts.sql`): a stale draft is refused rather
   than applied over another operator's save. The refusal is worded on the fact.
-- Person is an inline choice: `link_person` assigns it and `unlink` removes it. A changed Person ends the account's sessions. The same **Company access** panel used on the person's record appears on the account record; holders of `admin.user.view` and `admin.company.view` can view a linked staff account's desks there even without `core.person.view`.
+- Person is an inline choice through the same `core.user.account.update` operation: a Person ID assigns it and `null` removes it through `set_person_link_in`. A changed Person ends the account's sessions. The same **Company access** panel used on the person's record appears on the account record; holders of `admin.user.view` and `admin.company.view` can view a linked staff account's desks there even without `core.person.view`.
 - Roles & Permissions panel over Authz: assignments in a shared flexible table, including their company, purpose, current state and [validity dates](../../base/authz/README.md#company-and-engagement-assignments) under **Valid from** and **Valid until**; a Roles picker with optional company/date bounds, filtered by the escalation guard (a role is
   grantable only by an actor holding everything it grants;
   `bilibi_authz::roles::grants_of`), the Effective Permissions disclosure
@@ -222,7 +222,16 @@ Agents use `core.user.landing.read` for the reachable menu pages and current cho
   writes use `Grants::set_direct`. Both authorize themselves; a change to the acting account's own access confirms
   first through the shared dialog. Each absent control states its reason
   where it would be.
-- Remove (`admin.user.delete`, `remove_membership`) confirms through the shared dialog, never removes the actor's own membership, closes any open 2FA reset requests filed from that membership and always retires only this tenant's membership. It never deletes or disables the portable identity. The page returns to `/users`.
+- Remove (`admin.user.delete`) confirms through the shared dialog and submits `core.user.membership.remove` to `remove_membership_in`, never removes the actor's own membership, closes any open 2FA reset requests filed from that membership and always retires only this tenant's membership. It never deletes or disables the portable identity. The page returns to `/users`.
+
+AI Connect and the browser share the reviewed account-administration contracts in `src/account_agent.rs`:
+
+| Operation | Owner path | Capability |
+|---|---|---|
+| `core.user.account.update` | `update_account_in` for the name; `set_person_link_in` for the Person | `admin.user.update` |
+| `core.user.membership.remove` | `remove_membership_in` | `admin.user.delete` |
+
+Both operations re-prove the sealed actor, authorize on their reviewed transaction and repeat the version, Person-binding and escalation checks at commit. `account-administration-parity` proves browser/AI results and history, plus live permission refusal for both operations, on a disposable database.
 
 ### Who may change whose account
 
@@ -236,7 +245,7 @@ Shared password, sign-in email and 2FA writes are not customer-administrator ope
 - "Holds everything" is `bilibi_authz::holds_everything_of`: every capability the account holds tenant-wide, in the actor's current company and in each company where it has a company role, and a full-access role only for an actor with one. It is the rule Authz already applies to giving a role (`apps/base/authz/README.md`).
 - A User Editor manages ordinary memberships but cannot delete an administrator's membership or write anyone's shared credentials.
 - Renaming another account needs only `admin.user.update`.
-- Proof: `identity-walkthrough` (`BILIBI_IDENTITY_DEMO=disposable`, on a freshly migrated database) runs the membership and impersonation refusals.
+- Proof: `identity-walkthrough` (`BILIBI_IDENTITY_DEMO=disposable`, on a freshly migrated database) runs the membership and impersonation refusals. `account-administration-parity` (`BILIBI_USER_DEMO=disposable`) proves the shared browser and AI Connect contracts.
 
 
 The header carries the record-history panel (`audit.record-history`, kind
