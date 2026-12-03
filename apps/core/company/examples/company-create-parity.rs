@@ -1125,6 +1125,33 @@ async fn main() -> Result<(), Error> {
             && receipt["results"][0]["result"]["result"]["record"]["metadata"].is_null(),
         (permission, trace, values),
     );
+    let request = tool(
+        "review_outcome",
+        json!({"review_id":review_id,"status":"saved",
+            "outcome":{"final_operations":[{"key":CREATE,"input":edited}]}}),
+    );
+    let completed = send(
+        db,
+        &mut browser_review,
+        &manager,
+        &login.token,
+        &json!({"type":"app-frame","bridge":request.to_string()}),
+    )
+    .await?;
+    let request = tool("review_status", json!({"review_id":review_id}));
+    let bilibi_agent_api::mcp::Outcome::Reply(status) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
+    else {
+        return Err("missing status for edited Company review".into());
+    };
+    checks.check(
+        "completion and status both report an edited Company review as edited and saved",
+        completed.events.iter().any(|(name, event)| {
+            *name == "app-frame"
+                && event["message"]["result"]["structuredContent"]["status"] == "edited_and_saved"
+        }) && status["result"]["structuredContent"]["status"] == "edited_and_saved",
+        status,
+    );
     if checks.0 > 0 {
         return Err(format!("{} checks failed", checks.0).into());
     }

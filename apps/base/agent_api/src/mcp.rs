@@ -466,7 +466,7 @@ async fn invoke(
                 .remove("outcome")
                 .filter(Value::is_object)
                 .ok_or_else(mismatch)?;
-            session
+            let status = session
                 .reviews
                 .finish_agent(db, session.scope, &review_id, &status, outcome)
                 .await?;

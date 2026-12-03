@@ -205,7 +205,7 @@ impl Reviews {
         id: &str,
         status: &str,
         outcome: Value,
-    ) -> Result<()> {
+    ) -> Result<String> {
         let agent = scope.agent().ok_or(Error::Forbidden)?;
         let session = agent
             .browser_session_fingerprint()
@@ -286,7 +286,7 @@ impl Reviews {
         session: &[u8],
         status: &str,
         outcome: Value,
-    ) -> Result<()> {
+    ) -> Result<String> {
         if !matches!(
             status,
             "saved" | "edited_and_saved" | "cancelled" | "refused" | "uncertain"
@@ -299,15 +299,12 @@ impl Reviews {
         }
         let terminal = status != "refused";
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
-        let changed = client.execute(
-            "UPDATE base_agent_api_reviews SET status=CASE WHEN $6 IN ('saved','edited_and_saved') THEN CASE WHEN original_operations=($7::jsonb)->'final_operations' THEN 'saved' ELSE 'edited_and_saved' END ELSE $6 END,outcome=$7,ended_at=CASE WHEN $8 THEN clock_timestamp() END,card=CASE WHEN $8 THEN '{}'::jsonb ELSE card END,original_operations=CASE WHEN $8 THEN '[]'::jsonb ELSE original_operations END WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused')",
+        let row = client.query_opt(
+            "UPDATE base_agent_api_reviews SET status=CASE WHEN $6 IN ('saved','edited_and_saved') THEN CASE WHEN original_operations=($7::jsonb)->'final_operations' THEN 'saved' ELSE 'edited_and_saved' END ELSE $6 END,outcome=$7,ended_at=CASE WHEN $8 THEN clock_timestamp() END,card=CASE WHEN $8 THEN '{}'::jsonb ELSE card END,original_operations=CASE WHEN $8 THEN '[]'::jsonb ELSE original_operations END WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused') RETURNING status",
             &[&id, &scope.tenant(), &scope.user(), &connection, &session, &status, &outcome, &terminal],
-        ).await.map_err(bilibi_database::Error::from)?;
-        if changed != 1 {
-            return Err(Error::Forbidden);
-        }
+        ).await.map_err(bilibi_database::Error::from)?.ok_or(Error::Forbidden)?;
         let _ = self.changed.send(id.to_owned());
-        Ok(())
+        Ok(row.get(0))
     }
 
     /// End reviews when the connection switch moves away from the session
