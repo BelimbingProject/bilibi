@@ -216,6 +216,7 @@ impl Pages {
             code_edited: false,
             errors: Vec::new(),
             duplicate_candidates: Vec::new(),
+            duplicate_review_revision: 0,
             duplicate_columns: ListColumns::mount(
                 "company-duplicates",
                 create::duplicate_builtins(),
@@ -481,6 +482,7 @@ struct CompanyPage {
     code_edited: bool,
     errors: Vec<FieldError>,
     duplicate_candidates: Vec<crate::DuplicateCandidate>,
+    duplicate_review_revision: u64,
     duplicate_columns: ListColumns,
     duplicate_reason: String,
     confirming_duplicate: bool,
@@ -1069,6 +1071,7 @@ impl CompanyPage {
                         && !crate::duplicates::can_list(&**client, scope).await?
                     {
                         self.duplicate_candidates.clear();
+                        self.duplicate_review_revision += 1;
                     }
                 }
                 create::create(
@@ -1081,6 +1084,7 @@ impl CompanyPage {
                         candidates: &self.duplicate_candidates,
                         columns: &self.duplicate_columns,
                         confirming: self.confirming_duplicate,
+                        confirm_key: &self.duplicate_review_revision.to_string(),
                         likely: self.duplicate_likely,
                         reason: &self.duplicate_reason,
                         parent: self.parent_picker(),
@@ -1133,6 +1137,7 @@ impl CompanyPage {
     }
 
     fn show_duplicate_review(&mut self, review: &Value) {
+        self.duplicate_review_revision += 1;
         let facts = &review["results"][0]["preview"]["result"];
         self.duplicate_likely = facts["duplicates_likely"].as_bool().unwrap_or(false);
         if !self.duplicate_likely {
@@ -1823,7 +1828,10 @@ impl CompanyPage {
             }
             "create_company" | "confirm_create_anyway" if self.operation == "create" => {
                 let anyway = get("type") == "confirm_create_anyway";
-                if anyway && !self.confirming_duplicate {
+                if anyway
+                    && (!self.confirming_duplicate
+                        || get("key").parse::<u64>().ok() != Some(self.duplicate_review_revision))
+                {
                     return Ok(None);
                 }
                 let client = db.get_mut().await?;

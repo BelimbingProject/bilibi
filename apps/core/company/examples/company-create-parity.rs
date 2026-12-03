@@ -113,6 +113,17 @@ async fn send(
         .await?)
 }
 
+fn confirm_button(page: &LiveBody) -> Result<Value, Error> {
+    let key = page
+        .html
+        .split('<')
+        .find(|tag| tag.contains("id=\"company-duplicate-confirm-confirm\""))
+        .and_then(|tag| tag.split_once("data-value-key=\""))
+        .and_then(|(_, attr)| attr.split('"').next())
+        .ok_or("missing confirmation snapshot key")?;
+    Ok(json!({"type":"confirm_create_anyway","key":key}))
+}
+
 async fn create_baseline(
     db: &mut Db,
     companies: &CompanyService,
@@ -409,7 +420,7 @@ async fn main() -> Result<(), Error> {
         &mut archived_parent_page,
         &manager,
         &login.token,
-        &json!({"type":"confirm_create_anyway"}),
+        &confirm_button(&parent_review)?,
     )
     .await?;
     checks.check(
@@ -484,7 +495,7 @@ async fn main() -> Result<(), Error> {
             &[&tenant],
         )
         .await?;
-    send(
+    let before_list_revocation = send(
         db,
         &mut page,
         &manager,
@@ -499,8 +510,14 @@ async fn main() -> Result<(), Error> {
             &[&tenant, &manager.user(), &bilibi_company::LIST],
         )
         .await?;
-    let confirm = json!({"type":"confirm_create_anyway"});
-    let hidden = send(db, &mut page, &manager, &login.token, &confirm).await?;
+    let hidden = send(
+        db,
+        &mut page,
+        &manager,
+        &login.token,
+        &confirm_button(&before_list_revocation)?,
+    )
+    .await?;
     checks.check(
         "a refused confirmation after List revocation hides the old match",
         hidden.redirect.is_none() && !hidden.html.as_str().contains(&browser_name),
@@ -531,7 +548,7 @@ async fn main() -> Result<(), Error> {
             &[&tenant, &manager.user(), &bilibi_company::LIST],
         )
         .await?;
-    send(
+    let before_late_match = send(
         db,
         &mut page,
         &manager,
@@ -569,20 +586,33 @@ async fn main() -> Result<(), Error> {
         &json!({"type":"duplicate_reason","reason":REASON}),
     )
     .await?;
-    let refreshed = send(db, &mut page, &manager, &login.token, &confirm).await?;
+    let stale_click = confirm_button(&before_late_match)?;
+    let refreshed = send(db, &mut page, &manager, &login.token, &stale_click).await?;
+    let queued = send(db, &mut page, &manager, &login.token, &stale_click).await?;
+    let premature = client
+        .query_opt(
+            "SELECT id FROM companies WHERE tenant_id=$1 AND code=$2",
+            &[&tenant, &format!("browser_new_{stamp}")],
+        )
+        .await?;
+    checks.check(
+        "a queued click cannot confirm a refreshed candidate set",
+        queued.redirect.is_none() && premature.is_none(),
+        (queued.redirect, premature),
+    );
     checks.check(
         "a refused stale confirmation shows the current registration matches",
         refreshed.redirect.is_none()
             && refreshed.html.as_str().contains(&browser_name)
             && refreshed.html.as_str().contains(&late_name),
-        refreshed.redirect,
+        &refreshed.redirect,
     );
     let browser_result = send(
         db,
         &mut page,
         &manager,
         &login.token,
-        &json!({"type":"confirm_create_anyway"}),
+        &confirm_button(&refreshed)?,
     )
     .await?;
     let browser_id: i64 = client
@@ -750,7 +780,14 @@ async fn main() -> Result<(), Error> {
                 &[&tenant, &vanished_id],
             )
             .await?;
-        let vanished = send(db, &mut vanished_page, &manager, &login.token, &confirm).await?;
+        let vanished = send(
+            db,
+            &mut vanished_page,
+            &manager,
+            &login.token,
+            &confirm_button(&opened)?,
+        )
+        .await?;
         let preview = plans.preview(db, &agent, &override_plan).await?;
         let commit = plans.commit(db, &agent_scope, &agent, &override_plan).await;
         let created = client
@@ -914,6 +951,142 @@ async fn main() -> Result<(), Error> {
             &[&tenant, &manager.user(), &bilibi_company::CREATE],
         )
         .await?;
+
+    println!("== edited Company review through the browser bridge");
+    client
+        .execute(
+            "UPDATE core_agent_connections SET permission_level='skip_review'
+         WHERE id=$1 AND tenant_id=$2",
+            &[&agent.claims.connection, &tenant],
+        )
+        .await?;
+    let review_scope = access.seal(db, &agent.claims, Agent::NAME, None).await?;
+    let registry = app
+        .services
+        .get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
+    let reviews = app
+        .services
+        .get::<bilibi_agent_api::Reviews>("base/agent_api.reviews")?;
+    let step_up = app
+        .services
+        .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?;
+    let session = || bilibi_agent_api::mcp::Session {
+        scope: &review_scope,
+        authority: &agent,
+        step_up: &step_up,
+        reviews: &reviews,
+    };
+    let tool = |name: &str, arguments: Value| {
+        json!({
+            "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments},
+        })
+    };
+    let request = tool(
+        "review_entries",
+        json!({"key":CREATE,"entries":[{
+            "name":"Invalid review draft","metadata":{"nested":[{"a\0b":true}]},
+            "scope_activities":{"name":"a\0b"},
+            "create_anyway":{"reason":"a\0b","candidate_ids":[]}
+        }]}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(nul_reply) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
+    else {
+        return Err("missing NUL review-draft response".into());
+    };
+    let fields = &nul_reply["result"]["structuredContent"]["fields"];
+    checks.check(
+        "opening a review refuses NULs in either structured field or the reason before storage",
+        ["metadata", "scope_activities", "create_anyway"]
+            .iter()
+            .all(|field| fields[*field].is_array()),
+        &nul_reply,
+    );
+    let draft = json!({
+        "name":format!("Browser approved {stamp}"),"registration_number":agent_registration,
+        "code":format!("browser_approved_{stamp}"),"metadata":{"remove":"before approval"},
+    });
+    let request = tool("review_entries", json!({"key":CREATE,"entries":[draft]}));
+    let bilibi_agent_api::mcp::Outcome::Reply(opened_review) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
+    else {
+        return Err("missing opened review".into());
+    };
+    let review_id = opened_review["result"]["structuredContent"]["review_id"]
+        .as_str()
+        .ok_or("missing browser review ID")?;
+    let mut edited = draft;
+    edited
+        .as_object_mut()
+        .ok_or("expected review draft object")?
+        .remove("metadata");
+    edited["create_anyway"] = json!({"reason":REASON,"candidate_ids":[agent_baseline]});
+    let request = tool(
+        "commit",
+        json!({"review_id":review_id,
+        "operations":[{"key":CREATE,"input":edited}]}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(external) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
+    else {
+        return Err("missing external commit response".into());
+    };
+    checks.check(
+        "an edited external approval cannot fall back to a direct save",
+        review_scope
+            .agent()
+            .is_some_and(|agent| agent.permission().skips_review())
+            && external["result"]["structuredContent"]["error"] == "browser_review_required",
+        external,
+    );
+    let browser_pages = app.services.get::<Pages>("core/agent.pages")?;
+    let mut browser_review = browser_pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "review",
+            scope: Some(&manager),
+            path: &HashMap::from([("review".into(), review_id.to_owned())]),
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("could not mount trusted browser review")?;
+    let saved = send(
+        db,
+        &mut browser_review,
+        &manager,
+        &login.token,
+        &json!({"type":"app-frame","bridge":request.to_string()}),
+    )
+    .await?;
+    let receipt = saved
+        .events
+        .iter()
+        .find(|(name, _)| *name == "app-frame")
+        .map(|(_, event)| &event["message"]["result"]["structuredContent"])
+        .ok_or("missing browser review receipt")?;
+    let saved_id = receipt["results"][0]["result"]["result"]["record"]["id"]
+        .as_i64()
+        .ok_or_else(|| format!("browser bridge did not commit: {receipt}"))?;
+    let audit = client
+        .query_one(
+            "SELECT agent_permission,trace_id,new_values FROM base_audit_mutations
+         WHERE tenant_id=$1 AND auditable_type='company' AND auditable_id=$2 AND event='created'",
+            &[&tenant, &saved_id.to_string()],
+        )
+        .await?;
+    let (permission, trace, values): (Option<String>, Option<String>, Value) =
+        (audit.get(0), audit.get(1), audit.get(2));
+    checks.check(
+        "the trusted bridge audits the edited Company write as reviewed",
+        permission.is_none()
+            && trace == Some(format!("review-{review_id}"))
+            && values["create_anyway"] == json!({"reason":REASON,"candidate_ids":[agent_baseline]})
+            && receipt["results"][0]["result"]["result"]["record"]["metadata"].is_null(),
+        (permission, trace, values),
+    );
 
     if checks.0 > 0 {
         return Err(format!("{} checks failed", checks.0).into());

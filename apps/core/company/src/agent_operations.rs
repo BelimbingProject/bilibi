@@ -408,6 +408,33 @@ impl WriteHandler for Create {
     fn owner(&self) -> &'static str {
         "core/company"
     }
+    fn check_review_draft<'a>(
+        &'a self,
+        _client: &'a dyn OperationClient,
+        _scope: &'a Scope,
+        input: &'a Value,
+        _review_schema: &'a mut Value,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = bilibi_agent_api::Result<()>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let mut errors: Vec<_> = ["scope_activities", "metadata"]
+                .into_iter()
+                .filter(|field| crate::page_data::contains_nul(&input[*field]))
+                .map(|field| FieldError::new(field, "must not contain a NUL character"))
+                .collect();
+            errors.extend(
+                input["create_anyway"]["reason"]
+                    .as_str()
+                    .and_then(crate::duplicates::reason_storage_error),
+            );
+            if errors.is_empty() {
+                Ok(())
+            } else {
+                Err(invalid(errors))
+            }
+        })
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

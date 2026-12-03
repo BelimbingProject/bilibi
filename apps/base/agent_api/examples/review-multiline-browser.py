@@ -30,7 +30,7 @@ const companyInput = {
 };
 const emptyCompanyInput = {name:'Empty JSON Company',metadata:{},scope_activities:{}};
 const duplicateReason = 'Separate legal entities after review';
-let frame, stage = -1, corrected = false, cleared = false, reasonEntered = false;
+let frame, stage = -1, corrected = false, cleared = false, reasonEntered = false, lockToggled = false;
 const structuredFields = ['metadata','scope_activities'];
 const companyDraft = () => {
   const draft = {...(stage === 4 ? emptyCompanyInput : companyInput)};
@@ -82,7 +82,8 @@ addEventListener('message', event => {
             properties:{name:{type:'string'},metadata:openObject,scope_activities:openObject,
               create_anyway:{type:'object',properties:{reason:{type:'string'},candidate_ids:{type:'array',items:{type:'integer'}}}}},
             required:['name']}},
-          entries:[companyDraft()],instance,plan_max_operations:10,mcp_requests_per_minute:600,review_max_entries:100
+          entries:stage === 6 ? [companyDraft(),{name:'Other Company'}] : [companyDraft()],instance,plan_max_operations:10,mcp_requests_per_minute:600,review_max_entries:100,
+          ...(stage === 5 ? {review_id:'original-review'} : {})
         }}});
         return;
       }
@@ -99,6 +100,29 @@ addEventListener('message', event => {
     } else if (method === 'tools/call' && params.name === 'plan') {
       const [operation] = params.arguments.operations;
       const input = operation.input;
+      if (stage === 6) {
+        expect(JSON.stringify(input) === JSON.stringify(companyDraft()),
+          'An excluded row must keep the original override and structured fields.');
+        reply({structuredContent:{valid:true,instance,results:[0,1].map(index=>({index,valid:true,preview:{}}))}});
+        if (lockToggled) result.textContent = 'PASS: saved-query and Company JSON review';
+        else when('#approve[aria-disabled="false"]', () => {
+          const doc=frame.contentDocument;
+          const toggle=checked=>{
+            const include=doc.querySelector('input[aria-label="Include entry 1"]');
+            include.checked=checked;
+            include.dispatchEvent(new frame.contentWindow.Event('change',{bubbles:true}));
+          };
+          toggle(false);
+          for (const label of ['Clear Metadata','Clear Scope Activities','Clear Create Anyway']) {
+            const clear=[...doc.querySelectorAll('tr[data-state="excluded"] button')].find(control=>control.textContent===label);
+            expect(clear?.disabled,'Excluded rows must disable '+label+'.');
+            clear.dispatchEvent(new frame.contentWindow.MouseEvent('click',{bubbles:true}));
+          }
+          lockToggled=true;
+          toggle(true);
+        });
+        return;
+      }
       if (stage >= 3) {
         expect(JSON.stringify(input) === JSON.stringify(companyDraft()),'Planning dropped literal Company JSON.');
         const changes = structuredFields.filter(field => Object.hasOwn(input,field))
@@ -218,9 +242,19 @@ addEventListener('message', event => {
           when('#approve[aria-disabled="false"]', button => button.click());
         }
       });
+    } else if (method === 'tools/call' && params.name === 'review_entries' && stage === 5) {
+      expect(params.arguments.replaces === 'original-review' &&
+        JSON.stringify(params.arguments.entries) === JSON.stringify([companyDraft()]),
+        'The edited approval must transfer the checked draft into the Bilibi browser review.');
+      reply({structuredContent:{review_id:'replacement-review',review_url:location.origin+'/ai/reviews/replacement-review'}});
+      when('#status a', link => {
+        expect(link.pathname === '/ai/reviews/replacement-review','The handoff must open the replacement review.');
+        next();
+      });
     } else if (method === 'tools/call' && params.name === 'commit') {
       const {input} = params.arguments.operations[0];
       if (stage >= 3) {
+        expect(stage !== 5,'An edited review must never commit through the external host.');
         expect(JSON.stringify(input) === JSON.stringify(companyDraft()),'Approval dropped literal Company JSON.');
         reply({structuredContent:{instance,results:[{result:{record:{id:1,...input}}}]}});
         when('#reviews .receipt', () => {
@@ -230,8 +264,7 @@ addEventListener('message', event => {
             expect(JSON.stringify(json[label]) === JSON.stringify(companyDraft()[key]),
               'The receipt omitted or mislabeled '+label+'.');
           }
-          if (stage < 5) next();
-          else result.textContent = 'PASS: saved-query and Company JSON review';
+          next();
         });
         return;
       }

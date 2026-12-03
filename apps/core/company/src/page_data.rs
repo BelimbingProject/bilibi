@@ -100,7 +100,7 @@ pub(crate) fn validate_create_context(
         .collect()
 }
 
-fn contains_nul(value: &Value) -> bool {
+pub(super) fn contains_nul(value: &Value) -> bool {
     match value {
         Value::String(text) => text.contains('\0'),
         Value::Array(items) => items.iter().any(contains_nul),

@@ -198,6 +198,7 @@ const unwrap = value => value && Object.hasOwn(value,'result') ? value.result : 
 function el(tag, attributes={}, children=[]) {
   const node=document.createElement(tag);
   for(const [key,value] of Object.entries(attributes)) {
+    if(key==='data-locked'&&typeof value==='boolean'){node.dataset.locked=String(value);continue;}
     if(value===undefined || value===null || value===false) continue;
     if(key==='text') node.textContent=value;
     else if(key.startsWith('on')) node.addEventListener(key.slice(2),value);
@@ -210,7 +211,7 @@ const CHECK_DELAY=700, STATUS_EVERY=15000;
 const state={ data:null, rows:[], fields:[], plans:[], busy:false, saving:false, planning:false, stopRequested:false, cancelled:false, uncertain:false, finished:false, replaced:false, revision:0, plansRevision:-1, checkTimer:0, recheck:false, checkProblem:null, checkFailed:null, checkStopped:false, statusAt:0, next:0, nextToolAt:0, choices:new Map(), stepup:false, renderedRows:RENDER_STEP, renderedReviews:RENDER_STEP };
 const pending=new Map();
 const prefix=Array.from(crypto.getRandomValues(new Uint8Array(12)),b=>b.toString(16).padStart(2,'0')).join('');
-let sequence=0, hostOrigin=null, host={};
+let sequence=0, hostOrigin=null, host={}, browserReview=false;
 function post(message) { parent.postMessage(message,hostOrigin && hostOrigin!=='null'?hostOrigin:'*'); }
 function request(method,params) {
   return new Promise((resolve,reject)=>{
@@ -358,6 +359,10 @@ function editedInput(schema,input,changes) {
   }
   return next;
 }
+function reviewInputKey(operations) {
+  return JSON.stringify(operations,(_,value)=>value&&typeof value==='object'&&!Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(key=>[key,value[key]])) : value);
+}
 function newRow(input={},operation=state.data.operation) {
   if((operation.key==='base.settings_editor.tenant.set'||operation.key==='base.settings_editor.company.set')&&
       (!Array.isArray(operation.input.properties.key.enum)||
@@ -385,6 +390,7 @@ async function opened(answer) {
   if(data===undefined) {const text=answer?.content?.find(c=>c.type==='text');data=text?JSON.parse(text.text):{};}
   if(answer?.isError||!data.operation)throw new Error(data.error||'Bilibi could not open this review.');
   const rows=data.operations?data.operations.map((op,index)=>({...newRow(op.input,data.descriptions[index]),key:op.key,operation:data.descriptions[index]})):data.entries.map(input=>newRow(input,data.operation));
+  state.originalOperations=reviewInputKey(data.operations||data.entries.map(input=>({key:data.key,input})));
   delete data.entries;delete data.operations;state.data=data;state.rows=rows;state.renderedRows=Math.min(RENDER_STEP,state.rows.length);applyHost({});state.fields=fields(data.operation.input);
   banner(data.instance);
   $('title').textContent=data.linked?'Review linked steps':data.operation.title;
@@ -490,7 +496,9 @@ function control(row,schema,path,required=false,position={}) {
   const locked=restrictedDraft(row,schema,key,value)||row.state==='done'||row.state==='excluded';
   const errors=el('span',{class:'error',id:id+'-error',text:(row.fields[key]||[]).join(' ')});
   row.placed?.add(key);
+  const canChange=()=>!locked&&!state.busy&&!terminal()&&row.state==='draft';
   function change(value) {
+    if(!canChange())return;
     if(path.length===1) {
       try{row.input=editedInput(root,row.input,{[key]:value});}
       catch(error){renderEditor();status(error.message,'warning');return;}
@@ -518,6 +526,7 @@ function control(row,schema,path,required=false,position={}) {
     const area=el('textarea',{id,rows:4,'aria-label':name+' · entry '+(state.rows.indexOf(row)+1),'aria-describedby':id+'-error','data-locked':locked,text:draft??(literalObject(schema)?(value===undefined?'':JSON.stringify(value,null,2)):JSON.stringify(value??{},null,2))});
     errors.textContent=nestedErrors.join(' ');area.disabled=locked;
     area.addEventListener('input',()=>{
+      if(!canChange())return;
       const text=area.value;invalidate();row.jsonDrafts.set(draftKey,text);
       try {
         const parsed=JSON.parse(text);
@@ -527,7 +536,7 @@ function control(row,schema,path,required=false,position={}) {
     });
     box.append(area,errors);
     if(literalObject(schema)&&!required&&(value!==undefined||draft!==undefined))box.append(el('button',{
-      type:'button',text:'Clear '+name,'data-locked':locked,onclick:()=>{row.jsonDrafts.delete(draftKey);change(undefined);renderEditor();}
+      type:'button',text:'Clear '+name,'data-locked':locked,onclick:()=>{if(!canChange())return;row.jsonDrafts.delete(draftKey);change(undefined);renderEditor();}
     }));
     if(schema.description)box.append(el('span',{class:'muted',text:schema.description}));return box;
   }
@@ -544,7 +553,7 @@ function control(row,schema,path,required=false,position={}) {
     const items=Array.isArray(value)?value:[];
     for(let i=0;i<items.length;i++) {
       const item=control(row,schema.items,[...path,i],true,position);
-      item.append(el('button',{type:'button',text:'Remove item','data-locked':locked,onclick:()=>{items.splice(i,1);change(items);renderEditor();}}));list.append(item);
+      item.append(el('button',{type:'button',text:'Remove item','data-locked':locked,onclick:()=>{change(items.filter((_,index)=>index!==i));renderEditor();}}));list.append(item);
     }
     box.append(list,el('button',{type:'button',text:'+ Add item','data-locked':locked,onclick:()=>{change([...items,schema.items.type==='object'?{}:schema.items.type==='boolean'?false:'']);renderEditor();}}));return box;
   }
@@ -1087,10 +1096,28 @@ function explainBlocked() {
   const invalid=$('editor').querySelector('[aria-invalid=true]');
   if(invalid){(invalid.matches('fieldset')?invalid.querySelector('input'):invalid)?.focus();}
 }
+async function continueCompanyReview(operations) {
+  busy(true);
+  try {
+    const args=state.data.linked?{operations}:{key:state.data.key,entries:operations.map(op=>op.input)};
+    const answer=await tool('review_entries',{...args,replaces:state.data.review_id});
+    if(answer.failed||!answer.body.review_url)throw new Error(errorText(answer.body));
+    const link=recordLink(answer.body.review_url,'Open the edited review in Bilibi');
+    if(!link)throw new Error('The edited review link is unavailable.');
+    markReplaced({replaced_by:answer.body.review_id});
+    status('Approve the edited changes in Bilibi.');
+    $('status').append(link);
+  }catch(error){status(error.message,'danger');}
+  finally{busy(false);}
+}
 async function approve(stepUpCode) {
   if(!approveState().ready)return explainBlocked();
   const pending=state.plans.slice(state.next),total=pending.reduce((n,p)=>n+p.rows.length,0),positions=new Map(state.rows.map((row,index)=>[row,index+1]));let savedThisRun=0;
   const finalOperations=outcomeOperations(state.rows.filter(row=>row.state==='draft'));
+  if(!browserReview&&state.data.review_id&&finalOperations.some(op=>op.key==='core.company.create')
+    &&reviewInputKey(finalOperations)!==state.originalOperations) {
+    await continueCompanyReview(finalOperations);return;
+  }
   state.saving=true;busy(true);$('progress').hidden=false;$('progress').max=total;$('progress').value=0;
   for(const batch of pending)for(const row of batch.rows) {
     row.saveError=null;row.approved=new Map();
@@ -1168,7 +1195,7 @@ $('fullscreen').addEventListener('click',async()=>{
   }catch(error){status('The host could not expand this review. You can keep editing here.','warning');}
 });
 request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'bilibi-review-entries',version:'1'},appCapabilities:{availableDisplayModes:['inline','fullscreen']}})
-  .then(result=>{applyHost(result.hostContext||{});notify('ui/notifications/initialized');})
+  .then(result=>{browserReview=result.hostInfo?.name==='bilibi-browser'&&hostOrigin===location.origin;applyHost(result.hostContext||{});notify('ui/notifications/initialized');})
   .catch(error=>status('Open this review in a host that supports MCP Apps. '+error.message,'warning'));
 })();
 </script></body></html>

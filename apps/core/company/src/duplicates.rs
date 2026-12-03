@@ -337,6 +337,15 @@ pub(super) async fn requires_reason(client: &dyn ReadClient, scope: &Scope) -> R
     Ok(policy::get(client, scope, "company.duplicates.on_create").await? == "require_reason")
 }
 
+pub(super) fn reason_storage_error(reason: &str) -> Option<FieldError> {
+    reason.contains('\0').then(|| {
+        FieldError::new(
+            "create_anyway",
+            "The reason must not contain a NUL character.",
+        )
+    })
+}
+
 pub async fn check_create(
     client: &dyn ReadClient,
     scope: &Scope,
@@ -344,11 +353,8 @@ pub async fn check_create(
     preview_matches: Option<&CreateMatches>,
 ) -> Result<Vec<FieldError>> {
     if let Some(anyway) = &new.create_anyway {
-        if anyway.reason.contains('\0') {
-            return Ok(vec![FieldError::new(
-                "create_anyway",
-                "The reason must not contain a NUL character.",
-            )]);
+        if let Some(error) = reason_storage_error(&anyway.reason) {
+            return Ok(vec![error]);
         }
         if !(1..=500).contains(&anyway.reason.trim().chars().count())
             || anyway.candidate_ids.len() > 100

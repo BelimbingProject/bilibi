@@ -25,7 +25,8 @@ struct CreateBody {
 
 #[derive(Template)]
 #[template(path = "duplicate_confirm.html")]
-struct DuplicateConfirm {
+struct DuplicateConfirm<'a> {
+    confirm_key: &'a str,
     body: Html,
 }
 
@@ -35,6 +36,7 @@ pub(super) struct CreateState<'a> {
     pub candidates: &'a [crate::DuplicateCandidate],
     pub columns: &'a ListColumns,
     pub confirming: bool,
+    pub confirm_key: &'a str,
     pub likely: bool,
     pub reason: &'a str,
     pub parent: ParentPicker<'a>,
@@ -71,6 +73,7 @@ pub(super) async fn create(
         candidates,
         columns,
         confirming,
+        confirm_key,
         likely,
         reason,
         parent,
@@ -530,6 +533,7 @@ pub(super) async fn create(
         })?;
         candidate_body.push(&body);
         render(&DuplicateConfirm {
+            confirm_key,
             body: std::mem::replace(&mut candidate_body, Html::EMPTY),
         })?
     } else {

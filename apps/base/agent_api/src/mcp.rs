@@ -424,6 +424,15 @@ async fn invoke(
                     {
                         crate::plans::CommitReview::ReviewedCard
                     } else {
+                        if operations
+                            .iter()
+                            .any(|operation| operation.key == "core.company.create")
+                        {
+                            return Err(Invoke::Refusal(json!({
+                                "error":"browser_review_required",
+                                "message":"Open the edited Company review in Bilibi to approve it."
+                            })));
+                        }
                         crate::plans::CommitReview::Standard
                     }
                 }
