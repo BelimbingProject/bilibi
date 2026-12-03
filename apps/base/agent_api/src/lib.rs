@@ -96,7 +96,7 @@ pub trait OperationClient: bilibi_tenancy::ReadClient {
         false
     }
     fn reserve_plan_row(&self, _kind: &'static str, _id: i64, _lock: PlanRowLock) {}
-    fn reserve_plan_lock(&self, _group: String, _id: i64, _exclusive: bool, _lock: PlanLock) {}
+    fn reserve_plan_lock(&self, _group: String, _id: i64, _lock: PlanLock) {}
     fn preview_links(&self, _kind: &'static str, _source: i64) -> BTreeMap<i64, bool> {
         BTreeMap::new()
     }
@@ -119,7 +119,7 @@ pub type PlanLock = Box<
         + Send
         + Sync,
 >;
-type PlanLocks = BTreeMap<(Option<&'static str>, String, i64), (bool, PlanLock)>;
+type PlanLocks = BTreeMap<(Option<&'static str>, String, i64), PlanLock>;
 type PreviewLinks = BTreeMap<(&'static str, i64), BTreeMap<i64, bool>>;
 
 #[derive(Default)]
@@ -136,13 +136,14 @@ impl PreviewReservations<'_> {
         tx: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
         owner: Option<&str>,
+        include_declared: bool,
     ) -> Result<()> {
-        for ((module, _, id), (_, lock)) in self
+        for ((module, _, id), lock) in self
             .rows
             .into_inner()
             .map_err(|_| bilibi_database::Error::Internal)?
         {
-            if module.is_none() || module == owner {
+            if module.map_or(include_declared, |module| Some(module) == owner) {
                 lock(tx, scope, id).await?;
             }
         }
@@ -213,20 +214,14 @@ impl OperationClient for TransactionRead<'_, '_, '_> {
             .rows
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert((Some(kind), String::new(), id), (true, Box::new(lock)));
+            .insert((Some(kind), String::new(), id), Box::new(lock));
     }
-    fn reserve_plan_lock(&self, group: String, id: i64, exclusive: bool, lock: PlanLock) {
-        use std::collections::btree_map::Entry;
-        let mut rows = self.1.rows.lock().unwrap_or_else(|e| e.into_inner());
-        match rows.entry((None, group, id)) {
-            Entry::Vacant(entry) => {
-                entry.insert((exclusive, lock));
-            }
-            Entry::Occupied(mut entry) if exclusive && !entry.get().0 => {
-                *entry.get_mut() = (exclusive, lock);
-            }
-            Entry::Occupied(_) => {}
-        }
+    fn reserve_plan_lock(&self, group: String, id: i64, lock: PlanLock) {
+        self.1
+            .rows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((None, group, id), lock);
     }
     fn preview_links(&self, kind: &'static str, source: i64) -> BTreeMap<i64, bool> {
         self.1
@@ -585,6 +580,9 @@ pub trait WriteHandler: Send + Sync {
         _input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async { Err(Error::ChannelNotAllowed) })
+    }
+    fn declares_plan_locks(&self) -> bool {
+        false
     }
     fn audit_as_operation(&self) -> bool {
         false

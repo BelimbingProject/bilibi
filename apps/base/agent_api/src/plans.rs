@@ -690,13 +690,20 @@ impl Plans {
         } else {
             work_scope
         };
-        let action = match operations {
-            [operation] if self.registry.operations.get(operation.key.as_str()).is_some_and(|registered| {
-                matches!(registered.definition.handler, Handler::SafeWrite(owner) if owner.audit_as_operation())
-            }) => operation.key.as_str(),
-            _ => "base.agent_api.write",
-        };
-        let context = self.transaction_context(&work_scope, operations, action)?;
+        let mut handlers = operations.iter().map(|op| {
+            self.registry
+                .operations
+                .get(op.key.as_str())
+                .and_then(|registered| match registered.definition.handler {
+                    Handler::SafeWrite(owner) => Some(owner),
+                    _ => None,
+                })
+        });
+        let audit_each = handlers
+            .clone()
+            .all(|owner| owner.is_some_and(|owner| owner.audit_as_operation()));
+        let prelock = handlers.all(|owner| owner.is_some_and(|owner| owner.declares_plan_locks()));
+        let context = self.transaction_context(&work_scope, operations, "base.agent_api.write")?;
         let mut tx = self.boundary.adopt(tx, context)?;
         let (results, valid, reservations) = self
             .previews(
@@ -729,7 +736,7 @@ impl Plans {
             .copied();
         if operations.len() > 1 {
             reservations
-                .lock_rows(tx.sql(), &work_scope, single_owner)
+                .lock_rows(tx.sql(), &work_scope, single_owner, prelock)
                 .await?;
         }
         let mut committed = Vec::new();
@@ -750,6 +757,9 @@ impl Plans {
             let result = owner
                 .commit_prepared(&mut tx, &work_scope, &input, staged)
                 .await?;
+            if !audit_each && owner.audit_as_operation() {
+                tx.record_operation(&op.key).await?;
+            }
             committed.push(json!({"index":index,"key":op.key,"created":owner.creates(),"result":result.envelope(&op.key)}));
         }
         // Reprove the credential and workplace after owner execution, including
@@ -808,7 +818,12 @@ impl Plans {
             return Err(bilibi_database::Error::Unauthorized.into());
         }
         let instance = Instance::resolve(&self.settings, tx.sql()).await?;
-        tx.commit().await?;
+        if audit_each {
+            let actions: Vec<_> = operations.iter().map(|op| op.key.as_str()).collect();
+            tx.commit_operations(&actions).await?;
+        } else {
+            tx.commit().await?;
+        }
         let mut answer = json!({"instance":instance.agent_json(),"results":committed,"meta":{"content_notice":CONTENT_NOTICE}});
         if save_without_review {
             if let Some(permission) = work_scope.agent().map(|agent| agent.permission()) {

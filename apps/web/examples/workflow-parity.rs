@@ -52,6 +52,20 @@ async fn submit_page_action(
     work_item_id: Option<i64>,
 ) -> Result<(), Failure> {
     let path = HashMap::from([("id".into(), record_id.to_string())]);
+    let query = HashMap::new();
+    let html = pages
+        .0
+        .render(PageRequest {
+            db,
+            operation: "reference",
+            scope: Some(scope),
+            path: &path,
+            query: &query,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .html;
     let mut page = pages
         .0
         .mount(PageRequest {
@@ -59,21 +73,12 @@ async fn submit_page_action(
             operation: "reference",
             scope: Some(scope),
             path: &path,
-            query: &HashMap::new(),
+            query: &query,
             body: &[],
             framed: false,
         })
         .await?
         .ok_or("page missing")?;
-    let html = page
-        .update(LiveRequest {
-            db,
-            scope,
-            credential,
-            input: LiveInput::Refresh,
-        })
-        .await?
-        .html;
     let action = format!("name=\"action\" value=\"{action_key}\"");
     let work = work_item_id.map(|id| format!("name=\"work_item_id\" value=\"{id}\""));
     let key = html
@@ -131,7 +136,7 @@ async fn main() -> Result<(), Failure> {
     let client = db.get().await?;
     client
         .execute(
-            "INSERT INTO workflow_reference_records(id,tenant_id) VALUES(1,1),(2,1),(3,1),(4,1),(5,1)",
+            "INSERT INTO workflow_reference_records(id,tenant_id) VALUES(1,1),(2,1),(3,1),(4,1),(5,1),(6,1),(7,1)",
             &[],
         )
         .await?;
@@ -398,6 +403,41 @@ async fn main() -> Result<(), Failure> {
         {
             return Err("review event should identify its saved request and actor".into());
         }
+    }
+
+    let audit_start: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT COALESCE(max(id),0) FROM base_audit_actions WHERE tenant_id=$1",
+            &[&scope.tenant()],
+        )
+        .await?
+        .get(0);
+    let batch = [7, 6].map(|id| PlannedOperation {
+        key: op[0].key.clone(),
+        input: json!({"id":id,"request":{
+            "action_key":"reference.acknowledge",
+            "idempotency_key":format!("workflow-parity-batch-{id}"),
+            "expected_subject_version":0
+        }}),
+    });
+    plans.commit(db, &agent_scope, &agent, &batch).await?;
+    let audit_batch = db.get().await?.query(
+        "SELECT actor_id, payload->>'agent_connection', event FROM base_audit_actions
+         WHERE tenant_id=$1 AND id>$2 AND event IN ('base.workflow.reference.execute','base.agent_api.write')",
+        &[&scope.tenant(), &audit_start],
+    ).await?;
+    if audit_batch.len() != 2
+        || audit_batch.iter().any(|row| {
+            row.get::<_, i64>(0) != scope.user()
+                || row.get::<_, Option<String>>(1) != Some(agent.claims.connection.to_string())
+                || row.get::<_, String>(2) != "base.workflow.reference.execute"
+        })
+    {
+        return Err(
+            "a two-step batch should capture exactly two attributed Workflow actions".into(),
+        );
     }
 
     let client = db.get().await?;

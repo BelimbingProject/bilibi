@@ -168,7 +168,6 @@ pub(crate) fn reserve_request_lock(client: &dyn OperationClient, scope: &Scope, 
     client.reserve_plan_lock(
         "base/workflow.request".into(),
         request_lock_id(scope.tenant(), key),
-        true,
         Box::new(|sql, _, lock_id| {
             Box::pin(async move { Ok(lock_action_key(sql, lock_id).await?) })
         }),
@@ -180,12 +179,11 @@ pub(crate) async fn lock_request(
     tenant: i64,
     key: &str,
 ) -> Result<Option<Saved>> {
-    lock_action_key(sql, request_lock_id(tenant, key)).await?;
     read_request(sql, tenant, key, Load::Lock).await
 }
 
 async fn read_request(
-    sql: &(impl tokio_postgres::GenericClient + Sync),
+    sql: &Transaction<'_>,
     tenant: i64,
     key: &str,
     mode: Load,
@@ -243,33 +241,6 @@ fn public(action: &HumanAction) -> AvailableAction {
     }
 }
 impl Engine {
-    pub(crate) async fn saved_browser_action(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        id: i64,
-        (action, key, item): (&str, String, Option<i64>),
-        version: i64,
-    ) -> Result<Option<ActionRequest>> {
-        let client = db.get().await?;
-        let Some(saved) = read_request(&**client, scope.tenant(), &key, Load::Read).await? else {
-            return Ok(None);
-        };
-        if saved.work_item_id != item || !saved.completed {
-            return Ok(None);
-        }
-        let mut request = ActionRequest::new(action, key, version);
-        request.process_run_id = saved.process_run_id;
-        request.work_item_id = item;
-        request.expected_work_version = item.map(|_| 1);
-        let owner = self.registry.owned_subject(crate::web::SUBJECT)?;
-        match self.replay_result(scope, owner, id, &saved, &request) {
-            Ok(_) => Ok(Some(request)),
-            Err(Error::Conflict) => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
-
     pub(crate) fn reserve_subject_lock(
         &self,
         client: &dyn OperationClient,
@@ -280,7 +251,6 @@ impl Engine {
         client.reserve_plan_lock(
             format!("base/workflow.owner.{}", owner.key),
             id,
-            true,
             Box::new(move |sql, scope, id| {
                 Box::pin(async move {
                     owner.adapter.load(sql, scope, id, Load::Lock).await?;
@@ -539,6 +509,11 @@ impl Engine {
                     .load(sql, &scope, owner, id, Load::Lock, Operation::ExecuteAction)
                     .await?;
                 if let Some(capability) = reviewed_capability {
+                    lock_action_key(
+                        sql,
+                        request_lock_id(scope.tenant(), &request.idempotency_key),
+                    )
+                    .await?;
                     bilibi_authz::authorize_key(sql, &scope, capability).await?;
                     owner
                         .adapter

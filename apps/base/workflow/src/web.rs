@@ -34,7 +34,9 @@ use bilibi_ui::{
     BuiltinColumn, Cell, ColumnType, ColumnsOutcome, EmptyState, FlashMap, FlexRow, FlexTable,
     Html, Instant, ListColumns, StatusKind, TableEmpty,
 };
+use hmac::{Hmac, KeyInit, Mac};
 use serde_json::Value;
+use sha2::Sha256;
 use std::{collections::HashMap, sync::Arc};
 
 /// The route capability. Declared in the vocabulary; no system role holds it.
@@ -102,12 +104,71 @@ struct Offered {
     idempotency_key: String,
 }
 impl Offered {
-    fn new(entry: AvailableAction) -> Self {
-        Self {
+    fn new(entry: AvailableAction, scope: &Scope, id: i64, version: i64) -> Result<Self> {
+        let request = ActionRequest::new(
+            &entry.key,
+            format!("reference:{}", uuid::Uuid::new_v4()),
+            version,
+        )
+        .for_entry(&entry);
+        let idempotency_key = format!(
+            "{}:{}:{}:{}:{}",
+            request.idempotency_key,
+            version,
+            request.process_run_id.unwrap_or(0),
+            request.expected_work_version.unwrap_or(0),
+            offer_tag(scope, id, &request)?,
+        );
+        Ok(Self {
             entry,
-            idempotency_key: format!("reference:{}", uuid::Uuid::new_v4()),
-        }
+            idempotency_key,
+        })
     }
+}
+
+fn offer_tag(scope: &Scope, id: i64, request: &ActionRequest) -> Result<String> {
+    let secret = scope
+        .browser_session_fingerprint()
+        .ok_or(Error::Unauthorized)?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret).map_err(|_| Error::Internal)?;
+    let message = serde_json::to_vec(&(
+        "workflow.reference.offer",
+        scope.tenant(),
+        scope.user(),
+        id,
+        request,
+    ))
+    .map_err(|_| Error::Internal)?;
+    mac.update(&message);
+    Ok(mac
+        .finalize()
+        .into_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+fn offered_request(scope: &Scope, id: i64, event: &Value) -> Option<ActionRequest> {
+    let token = event["idempotency_key"]
+        .as_str()
+        .filter(|token| token.len() <= 180)?;
+    let [prefix, nonce, version, run, work_version, tag] = token.split(':').collect::<Vec<_>>()[..]
+    else {
+        return None;
+    };
+    if prefix != "reference" || uuid::Uuid::parse_str(nonce).is_err() {
+        return None;
+    }
+    let mut request = ActionRequest::new(
+        event["action"].as_str()?,
+        format!("reference:{nonce}"),
+        version.parse().ok()?,
+    );
+    request.process_run_id = positive(run);
+    request.work_item_id = value(event, "work_item_id").and_then(|id| positive(&id));
+    request.expected_work_version = positive(work_version);
+    let expected = offer_tag(scope, id, &request).ok()?;
+    crate::intent::same(&expected, tag).then_some(request)
 }
 
 /// A cell for the page's own fragments of the built-in columns.
@@ -134,7 +195,6 @@ pub struct State {
     pages: Pages,
     /// `None` when the address was not a positive integer.
     id: Option<i64>,
-    subject_version: Option<i64>,
     actions: Vec<Offered>,
     history: Vec<Fact>,
     work: Vec<PendingEntry>,
@@ -169,7 +229,6 @@ impl State {
         Ok(Self {
             pages: pages.clone(),
             id: path.get("id").and_then(|id| positive(id)),
-            subject_version: None,
             actions: vec![],
             history: vec![],
             work: vec![],
@@ -217,8 +276,11 @@ impl State {
         .await;
         match loaded {
             Ok((available, history, work)) => {
-                self.subject_version = Some(available.subject_version);
-                self.actions = available.actions.into_iter().map(Offered::new).collect();
+                self.actions = available
+                    .actions
+                    .into_iter()
+                    .map(|entry| Offered::new(entry, scope, id, available.subject_version))
+                    .collect::<Result<_>>()?;
                 self.history = history;
                 self.work = work;
                 self.failure = None;
@@ -231,7 +293,6 @@ impl State {
     }
     fn empty(&mut self, failure: Failure) -> Result<()> {
         self.failure = Some(failure);
-        self.subject_version = None;
         self.actions.clear();
         self.history.clear();
         self.work.clear();
@@ -252,46 +313,12 @@ impl State {
         credential: &str,
         event: &Value,
     ) -> Result<()> {
-        let key = value(event, "action").unwrap_or_default();
-        let work_item_id = value(event, "work_item_id").and_then(|id| positive(&id));
-        let idempotency_key = value(event, "idempotency_key").unwrap_or_default();
-        let (Some(id), Some(version)) = (self.id, self.subject_version) else {
+        let Some((id, request)) = self
+            .id
+            .and_then(|id| offered_request(scope, id, event).map(|request| (id, request)))
+        else {
             self.failure = Some(Failure::StaleAction);
             return Ok(());
-        };
-        if !idempotency_key.starts_with("reference:")
-            || idempotency_key.len() != "reference:".len() + 36
-            || uuid::Uuid::parse_str(&idempotency_key["reference:".len()..]).is_err()
-        {
-            self.failure = Some(Failure::StaleAction);
-            return Ok(());
-        }
-        let request = match self.actions.iter().find(|offer| {
-            offer.idempotency_key == idempotency_key
-                && offer.entry.key == key
-                && offer.entry.work_item_id == work_item_id
-        }) {
-            Some(offer) => {
-                ActionRequest::new(&key, idempotency_key, version).for_entry(&offer.entry)
-            }
-            None => match self
-                .pages
-                .engine
-                .saved_browser_action(
-                    db,
-                    scope,
-                    id,
-                    (&key, idempotency_key, work_item_id),
-                    version,
-                )
-                .await?
-            {
-                Some(request) => request,
-                None => {
-                    self.failure = Some(Failure::StaleAction);
-                    return Ok(());
-                }
-            },
         };
         let input = serde_json::json!({"id": id, "request": {
             "action_key": request.action_key, "idempotency_key": request.idempotency_key,

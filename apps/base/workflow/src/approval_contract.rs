@@ -1,9 +1,6 @@
 //! Statically authorized approval contracts, shared by all calling doors.
 //! Extends Workflow actions using Bilibi ADR 01's reviewed writes.
-use crate::{
-    runs::human::{reserve_request_lock, reserve_subject_version},
-    ApprovalAccess, ApprovalPolicy, Engine,
-};
+use crate::{runs::human::reserve_subject_version, ApprovalPolicy, Engine};
 use bilibi_agent_api::{OperationClient, OperationFuture, WriteHandler};
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_tenancy::Scope;
@@ -19,12 +16,6 @@ pub enum ApprovalContractKind {
     RevokeDelegation,
     Review,
 }
-struct ApprovalTarget {
-    company: i64,
-    subject: Option<i64>,
-    grantor: Option<i64>,
-}
-
 /// One instance per statically declared owner operation. Bind during service
 /// installation; the owner and case cannot change while requests are running.
 pub struct ApprovalContract {
@@ -68,10 +59,10 @@ impl ApprovalContract {
         client: &dyn OperationClient,
         scope: &Scope,
         input: &Value,
-    ) -> bilibi_database::Result<Option<ApprovalTarget>> {
+    ) -> bilibi_database::Result<()> {
         let query=match self.kind {
-            ApprovalContractKind::RevokeDelegation=>Some(("SELECT case_key,company_id,NULL::bigint,grantor FROM base_workflow_approval_delegations WHERE tenant_id=$1 AND id=$2",number(input,"delegation")?)),
-            ApprovalContractKind::Review=>Some(("SELECT case_key,company_id,subject_id,NULL::bigint FROM base_workflow_control_exceptions WHERE tenant_id=$1 AND id=$2",number(input,"exception")?)),
+            ApprovalContractKind::RevokeDelegation=>Some(("SELECT case_key FROM base_workflow_approval_delegations WHERE tenant_id=$1 AND id=$2",number(input,"delegation")?)),
+            ApprovalContractKind::Review=>Some(("SELECT case_key FROM base_workflow_control_exceptions WHERE tenant_id=$1 AND id=$2",number(input,"exception")?)),
             _=>None,
         };
         if let Some((sql, id)) = query {
@@ -82,13 +73,8 @@ impl ApprovalContract {
             if row.get::<_, String>(0) != self.case {
                 return Err(Error::Forbidden);
             }
-            return Ok(Some(ApprovalTarget {
-                company: row.get(1),
-                subject: row.get(2),
-                grantor: row.get(3),
-            }));
         }
-        Ok(None)
+        Ok(())
     }
     fn engine(&self) -> bilibi_database::Result<&Engine> {
         self.engine.get().map(Arc::as_ref).ok_or(Error::Internal)
@@ -126,7 +112,7 @@ impl WriteHandler for ApprovalContract {
                     ApprovalContractKind::Review | ApprovalContractKind::Decision { .. }
                 ),
             )?;
-            let target = self.check_target(client, scope, input).await?;
+            self.check_target(client, scope, input).await?;
             let review = match self.kind {
                 ApprovalContractKind::Decision { .. } => {
                     let item = engine
@@ -159,20 +145,6 @@ impl WriteHandler for ApprovalContract {
                         item.request.subject_id,
                         false,
                     )?;
-                    Engine::reserve_policy_lock(
-                        client,
-                        scope,
-                        item.request.company,
-                        self.case,
-                        false,
-                    )
-                    .await?;
-                    engine.reserve_subject_lock(
-                        client,
-                        &item.request.subject_type,
-                        item.request.subject_id,
-                    )?;
-                    reserve_request_lock(client, scope, text(input, "key")?);
                     json!({"label":item.label,"summary":item.summary,"owner_url":item.owner_url,"company":item.request.company,"request":item.request.id,"revision":item.request.revision,"version":item.request.version,"subject_version":item.subject_version,"decision":input["approve"],"reason":input["reason"],"stage":input["stage"],"seat":input["seat"],"routing_version":item.request.routing_version,"owner_input":input["input"]})
                 }
                 ApprovalContractKind::Policy => {
@@ -190,14 +162,6 @@ impl WriteHandler for ApprovalContract {
                     if current.unwrap_or(0) != number(input, "expected")? {
                         return Err(Error::Conflict.into());
                     }
-                    Engine::reserve_policy_lock(
-                        client,
-                        scope,
-                        number(input, "company")?,
-                        self.case,
-                        true,
-                    )
-                    .await?;
                     json!({"case":self.case,"company":input["company"],"before":current,"policy":policy,"explanation":policy.explanation(),"reason":input["reason"]})
                 }
                 ApprovalContractKind::Recall => {
@@ -217,47 +181,11 @@ impl WriteHandler for ApprovalContract {
                         history.request.subject_id,
                         false,
                     )?;
-                    Engine::reserve_policy_lock(
-                        client,
-                        scope,
-                        history.request.company,
-                        self.case,
-                        false,
-                    )
-                    .await?;
-                    engine.reserve_subject_lock(
-                        client,
-                        &history.request.subject_type,
-                        history.request.subject_id,
-                    )?;
                     json!({"request":history.request,"reason":input["reason"]})
                 }
-                ApprovalContractKind::Review => {
-                    let target = target.ok_or(Error::NotFound)?;
-                    engine
-                        .adapter(self.case)?
-                        .authorize_company(sql, scope, target.company, ApprovalAccess::Review)
-                        .await?;
-                    engine.reserve_subject_lock(
-                        client,
-                        case.subject,
-                        target.subject.ok_or(Error::NotFound)?,
-                    )?;
-                    input.clone()
-                }
-                ApprovalContractKind::Delegate | ApprovalContractKind::RevokeDelegation => {
-                    let company = match target {
-                        Some(target) if target.grantor == Some(scope.user()) => target.company,
-                        Some(_) => return Err(Error::Forbidden.into()),
-                        None => number(input, "company")?,
-                    };
-                    engine
-                        .adapter(self.case)?
-                        .authorize_company(sql, scope, company, ApprovalAccess::Delegate)
-                        .await?;
-                    Engine::reserve_policy_lock(client, scope, company, self.case, true).await?;
-                    input.clone()
-                }
+                // These inputs are exact, bounded operation schemas. Commit
+                // performs live company/identity/independence checks.
+                _ => input.clone(),
             };
             Ok(review.into())
         })

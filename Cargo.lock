@@ -2569,6 +2569,7 @@ dependencies = [
  "bilibi-ui",
  "bilibi-walkthrough-fixture",
  "bilibi-web",
+ "hmac 0.13.0",
  "inventory",
  "jiff",
  "serde",

@@ -91,6 +91,9 @@ impl ReadHandler for Contract {
     }
 }
 impl WriteHandler for Contract {
+    fn declares_plan_locks(&self) -> bool {
+        true
+    }
     fn audit_as_operation(&self) -> bool {
         true
     }
@@ -149,7 +152,6 @@ impl WriteHandler for Contract {
                     Some(crate::web::APPROVE),
                 )
                 .await?;
-            tx.record_operation(EXECUTE).await?;
             Ok(json!(result).into())
         })
     }
