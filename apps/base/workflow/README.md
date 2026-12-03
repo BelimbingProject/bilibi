@@ -483,7 +483,7 @@ generic action, pending-work and history adapter, and the pattern an owner scree
   the server issued for that rendering (`reference:<uuid>`). The actor, tenant,
   capability and versions are never client values; the mounted state supplies
   `expected_subject_version` and `for_entry` the work binding it was shown.
-- Submit through `base.workflow.reference.execute` and reload from the facade on success. The reviewed contract calls `execute_action_in` on the same transaction for the page and AI Connect. Map
+- Submit through `base.workflow.reference.execute` and reload from the facade on success. The page and AI Connect call the same Workflow owner and check reference approval again after locking the record. Map
   the kernel's refusals to the page's copy (`Failure` in `src/web.rs`): a
   `Conflict` is "This record changed. Refresh the page and try again.", a
   `Forbidden` is "Your role does not allow this action.", an entry no longer in

@@ -391,6 +391,19 @@ impl Engine {
         id: i64,
         request: ActionRequest,
     ) -> Result<ActionResult> {
+        self.execute_action_with_capability_in(tx, scope, kind, id, request, None)
+            .await
+    }
+
+    pub(crate) async fn execute_action_with_capability_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        kind: &str,
+        id: i64,
+        request: ActionRequest,
+        reviewed_capability: Option<&'static str>,
+    ) -> Result<ActionResult> {
         let canonical = self
             .registry
             .owned_subject(kind)
@@ -401,7 +414,7 @@ impl Engine {
                 && case.decisions.iter().any(|a| a.key == request.action_key)
         }) {
             return self
-                .execute_approval_in(tx, scope, *case, id, request)
+                .execute_approval_in(tx, scope, *case, id, request, reviewed_capability)
                 .await;
         }
         let context = tx.context().clone();
@@ -422,6 +435,9 @@ impl Engine {
                 let subject = engine
                     .load(sql, &scope, owner, id, Load::Lock, Operation::ExecuteAction)
                     .await?;
+                if let Some(capability) = reviewed_capability {
+                    bilibi_authz::authorize_key(sql, &scope, capability).await?;
+                }
                 bilibi_authz::authorize_key(sql, &scope, action.capability).await?;
                 let mut changes = Vec::new();
                 let result =

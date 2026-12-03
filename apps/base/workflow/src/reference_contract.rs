@@ -1,8 +1,8 @@
 //! Reviewed actions for the disposable Workflow reference page.
-use crate::{ActionRequest, Engine};
-use bilibi_agent_api::{OperationClient, OperationFuture, ReadHandler, WriteHandler};
+use crate::{ActionRequest, Engine, Load, Operation};
+use bilibi_agent_api::{Channels, OperationClient, OperationFuture, ReadHandler, WriteHandler};
 use bilibi_database::{Error, MutationTransaction};
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{Channel, Scope};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
@@ -109,6 +109,16 @@ impl WriteHandler for Contract {
                 client.reserve_preview_value("workflow.reference.request", key);
                 client.reserve_preview_value("workflow.reference.intent", &intent);
             }
+            client.reserve_plan_row("base/workflow", id, |sql, scope, id| {
+                Box::pin(async move {
+                    let engine = CONTRACT.0.get().ok_or(Error::Internal)?;
+                    let owner = engine.registry.owned_subject(crate::web::SUBJECT)?;
+                    engine
+                        .load(sql, scope, owner, id, Load::Lock, Operation::ExecuteAction)
+                        .await?;
+                    Ok(())
+                })
+            });
             Ok(preview.into())
         })
     }
@@ -121,7 +131,14 @@ impl WriteHandler for Contract {
         Box::pin(async move {
             let engine = self.0.get().ok_or(Error::Internal)?;
             let result = engine
-                .execute_action_in(tx, scope, crate::web::SUBJECT, id(input)?, request(input)?)
+                .execute_action_with_capability_in(
+                    tx,
+                    scope,
+                    crate::web::SUBJECT,
+                    id(input)?,
+                    request(input)?,
+                    Some(crate::web::APPROVE),
+                )
                 .await?;
             tx.record_operation(EXECUTE).await?;
             Ok(json!(result).into())
@@ -134,6 +151,11 @@ fn read_schema() -> Value {
 fn write_schema() -> Value {
     json!({"type":"object","required":["id","request"],"properties":{"id":{"type":"integer","minimum":1},"request":{"type":"object","required":["action_key","idempotency_key","expected_subject_version"],"properties":{"action_key":{"type":"string","maxLength":200},"idempotency_key":{"type":"string","maxLength":200},"expected_subject_version":{"type":"integer","minimum":0},"process_run_id":{"type":"integer","minimum":1,"nullable":true},"work_item_id":{"type":"integer","minimum":1,"nullable":true},"expected_work_version":{"type":"integer","minimum":1,"nullable":true}}}}})
 }
+const REFERENCE_CHANNELS: Channels = Channels::Only {
+    channels: &[Channel::Web, Channel::Api, Channel::Mcp],
+    reason: "The fixture serves interactive Workflow actions.",
+};
+
 static OPERATIONS: &[bilibi_agent_api::Operation] = &[
     bilibi_agent_api::Operation {
         key: READ,
@@ -144,7 +166,7 @@ static OPERATIONS: &[bilibi_agent_api::Operation] = &[
         input: read_schema,
         output: || json!({"type":"object"}),
         handler: bilibi_agent_api::Handler::Read(&CONTRACT),
-        channels: bilibi_agent_api::Channels::Every,
+        channels: REFERENCE_CHANNELS,
         step_up: &[],
     },
     bilibi_agent_api::Operation {
@@ -156,7 +178,7 @@ static OPERATIONS: &[bilibi_agent_api::Operation] = &[
         input: write_schema,
         output: || json!({"type":"object"}),
         handler: bilibi_agent_api::Handler::SafeWrite(&CONTRACT),
-        channels: bilibi_agent_api::Channels::Every,
+        channels: REFERENCE_CHANNELS,
         step_up: &[],
     },
 ];

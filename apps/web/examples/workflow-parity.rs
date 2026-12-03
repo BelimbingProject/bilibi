@@ -210,12 +210,23 @@ async fn main() -> Result<(), Failure> {
     if count != 2 {
         return Err("request history differs".into());
     }
-    let audit = client.query("SELECT auditable_id,old_values,new_values FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='reference.human_action' AND auditable_id IN ('1','2') ORDER BY auditable_id", &[]).await?;
+    let audit = client
+        .query(
+            "SELECT auditable_id,event,old_values,new_values FROM base_audit_mutations
+             WHERE tenant_id=$1 AND auditable_type='reference.human_action'
+               AND auditable_id IN ('1','2') ORDER BY auditable_id",
+            &[&scope.tenant()],
+        )
+        .await?;
     if audit.len() != 2
-        || audit[0].get::<_, serde_json::Value>(1) != audit[1].get::<_, serde_json::Value>(1)
-        || audit[0].get::<_, serde_json::Value>(2) != audit[1].get::<_, serde_json::Value>(2)
+        || audit.iter().zip(["1", "2"]).any(|(row, id)| {
+            row.get::<_, String>(0) != id
+                || row.get::<_, String>(1) != "updated"
+                || row.get::<_, serde_json::Value>(2) != json!({"version":0})
+                || row.get::<_, serde_json::Value>(3) != json!({"version":1,"action_count":1})
+        })
     {
-        return Err("audit history differs".into());
+        return Err("audit history should show one increment for each record".into());
     }
     let run = engine
         .start_run(
