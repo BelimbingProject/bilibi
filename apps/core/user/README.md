@@ -12,7 +12,9 @@ disposable database to see the after-commit fan-out. The anonymous sign-in,
 forgot-password and reset-password
 pages belong to the Web host.
 
-The bell separates **To do** from **Notifications**, with a count on each tab and a combined bell count. The badges show 99+ above 99 and mark bounded counts with +. Owners supply actionable rows through [Base Notifications](../../base/notifications/README.md), not a dependency from the shell to Workflow. Nonempty to-do groups name their list and link to it only when more items exist. Reading or clearing notifications leaves to-dos alone; their owner's normal action completes them. The page, bell and AI Connect use `core.user.notification.mark_read` or `.mark_all_read`; both operations name only the sealed account's own rows and record the same `notification` history. AI Connect can list notification IDs, kinds, creation times and read states. Open a notice in the browser to see its title, read its message or follow its link.
+The bell separates **To do** from **Notifications**, with a count on each tab and a combined bell count. The badges show 99+ above 99 and mark bounded counts with +. Owners supply actionable rows through [Base Notifications](../../base/notifications/README.md), not a dependency from the shell to Workflow. Nonempty to-do groups name their list and link to it only when more items exist. Reading or clearing notifications leaves to-dos alone; their owner's normal action completes them.
+
+The page, bell and AI Connect use `core.user.notification.mark_read` or `core.user.notification.mark_all_read` to mark the signed-in account's notifications as read. They record the same history. Use `core.user.notification.list` to find notification IDs, kinds, creation times and read states in pages of 50. Open a notification in the browser to read its title and message or follow its link.
 
 A `user_identities` row owns one login address, password, verification state, reset token, sign-in attempts, pending admissions and second-factor enrollment. A `users` row is the tenant-owned account that acts there. Staff identities are installation-wide and may have one live account per tenant; customer identities stay bound to one tenant and never become memberships. [ADR 21](../../../docs/architecture/decisions/21-one-sign-in-several-tenant-memberships.md) records the complete boundary. Invitation administration, acceptance and switching between tenants are built, including the second-factor and company-sign-in handoff.
 
@@ -189,15 +191,9 @@ The account binder locks any Person being assigned before it locks the account. 
 
 `/settings/profile`, `/settings/password` (`src/web.rs`, `templates/password.html`), `/settings/two-factor` (below) and `/settings/appearance` are the signed-in account's own settings inside the shell, on the settings layout of `base/ui/templates/settings.html` with the typed `bilibi_ui::SettingsTab` (adapted to the shared horizontal tabs). Open **My settings** in the account panel at the bottom of the sidebar to start at Profile. AI Connect uses the same layout in `core/agent`. The password page is live: the form submits as the `change-password` event carrying its field values, the state keeps the field errors of the last attempt (`can't be blank`, the password policy, `does not match password`, `is incorrect`), and a success or failure is a flash in the page until dismissed. The route needs a session and no capability; the current password proves the holder inside `change_password`.
 
-`/settings/profile` (`src/account_ui/profile.rs`) is
-the account's own name, email and landing page. The account is the
-sealed actor's, never a submitted id; `core.user.profile.read` supplies a version that covers the name and shared sign-in email. `core.user.profile.update` calls `update_profile_in`, normalizes the email,
-refuses a taken one (`has already been taken`) and leaves a changed address
-unverified, which the saved flash says. A shared-email change requires a portable browser session as credential-ownership proof; a tenant-SSO session and AI Connect can change the name but cannot change the portable email, and SCIM `userName` is tenant-local provisioning data. The landing page is the user-scope
-setting `ui.landing_menu_id` (`accounts::LANDING_KEY`, contributed in
-`contributions.rs`): the select offers exactly the menu pages the account can
-open (`landing_pages`, the menu contributions read through the account's
-effective capabilities). Profile saves the choice through the same reviewed set or restore operation as the connector. The Web host asks `landing_route` where to go after sign-in and opens the workspace when the choice is unset or unreachable.
+`/settings/profile` (`src/account_ui/profile.rs`) shows the signed-in account's name, email and landing page. To change the name through AI Connect, use `core.user.profile.read` and send the returned version and current email with the new name to `core.user.profile.update`. The same operation saves the browser form. Bilibi checks the version against the current membership and sign-in email before saving. Changing the shared sign-in email requires a portable browser session to prove ownership. Bilibi normalizes the email, rejects an address already in use and leaves a changed address unverified. SCIM `userName` is tenant-local provisioning data.
+
+The landing page is the user-scope setting `ui.landing_menu_id` (`accounts::LANDING_KEY`, contributed in `contributions.rs`). The select offers exactly the menu pages the account can open (`landing_pages`, the menu contributions read through the account's effective capabilities). Profile saves the choice through the same reviewed set or restore operation as the connector. The Web host asks `landing_route` where to go after sign-in and opens the workspace when the choice is unset or unreachable.
 
 The same page uploads or removes the account's own `ui.profile_image_asset_id`. Media accepts at most 1 MiB of byte-inspected PNG, JPEG or WebP data and serves it through a signed stream link; the sidebar uses the fixed-size picture and returns to the account's initials when it is absent or unreadable. Upload stays browser-only because it requires the image bytes and Media upload proof. The page and AI Connect both use `core.user.profile.remove_image` to remove the saved picture.
 
@@ -216,7 +212,7 @@ Agents use `core.user.landing.read` for the reachable menu pages and current cho
   (`effective_capabilities_of`, grouped by domain; blue for a direct grant,
   red for a deny rule) with deny/remove controls and the Add Capabilities
   picker. Role writes use `base.authz_agent.principal_role.set`; direct-capability
-  writes use `base.authz_agent.principal_capability.set`. Both pages and AI Connect reach the same `Grants` owner, live escalation check and 2FA policy; a change to the acting account's own access confirms
+  writes use `base.authz_agent.principal_capability.set`. See [Authz Agent](../../base/authz_agent/README.md#an-agent-never-exceeds-its-person) for the shared permission checks. A change to the acting account's own access confirms
   first through the shared dialog. Each absent control states its reason
   where it would be.
 - Remove opens a confirmation and returns to `/users` after saving. Removal ends the sessions and AI connections for this membership and closes its open 2FA reset requests. The portable sign-in and memberships in other workspaces are kept.
@@ -229,7 +225,9 @@ AI Connect and the browser share these account-administration contracts. The ope
 | `core.user.membership.remove` | `remove_membership_in` | `admin.user.delete` |
 | `core.user.recovery.send` | `send_password_recovery_in` and `ResetMail::prepare_admin_recovery_in` | `admin.user.update` |
 
-For an update, supply the member ID, the current version and either a name or a Person ID. Use `null` as the Person ID to unlink. Assigning a Person also requires permission to list Contacts (`admin.person.list`), including when starting from a Contact record. To remove a member, supply the member ID. Both operations recheck the applicable permissions and rules when they save. You can combine edits and removals for different members in one AI plan. Use a separate plan for other work, such as creating a Contact.
+For an update, supply the member ID, the current version and either a name or a Person ID. Use `null` as the Person ID to unlink. Assigning a Person also requires permission to list Contacts (`admin.person.list`), including when starting from a Contact record. To remove a member, supply the member ID. You can combine edits and removals for different members in one AI plan. Use a separate plan for other work, such as creating a Contact or sending recovery email.
+
+**Send recovery email** takes the member ID and is available for active members with a verified sign-in email. Bilibi rechecks those conditions when saving and sends the message after commit. The member completes the password reset through their mailbox.
 
 Change or clear the Person on your own account from Users or Contacts in the browser, because changing the link ends the session and AI connection used to authorize it. The browser uses the same account owner to check and record the change.
 
@@ -240,7 +238,7 @@ Shared password, sign-in email and 2FA writes are not customer-administrator ope
 | Write | Also needs | Refusal |
 |---|---|---|
 | Remove a membership | The target is another member and the actor holds every permission that member holds | `AccountError::OwnAccount` or `AccountError::Outranked` |
-| Rename, link or unlink a Person, remove a membership, or invite a member | A session that is not impersonating | The owner refuses the write. |
+| Rename, link or unlink a Person, remove a membership, invite a member, or send recovery email | A session that is not impersonating | The owner refuses the write. |
 
 - "Holds everything" is `bilibi_authz::holds_everything_of`: every capability the account holds tenant-wide, in the actor's current company and in each company where it has a company role, and a full-access role only for an actor with one. It is the rule Authz already applies to giving a role (`apps/base/authz/README.md`).
 - A User Editor manages ordinary memberships but cannot delete an administrator's membership or write anyone's shared credentials.
@@ -301,7 +299,9 @@ Recovery requires an existing receipt. It updates that receipt, expires pending 
 
 The owner reviews the recipient by name, sign-in address and account number. The account privacy store retains offers as ownership evidence and exports each subject’s participation, dates and recorded status. The exported transfer record omits the other participant’s identity.
 
-For a planned handover, open **Account → My settings → Ownership** (`/settings/ownership`). The current owner selects another active staff account in the platform operator tenant and confirms the offer with a fresh 2FA code. The named recipient receives an inbox notice and has 15 minutes to accept with their own fresh code before the offer expires. The page and AI Connect use `core.user.ownership_transfer.start` and `.accept`; each rechecks the owner or named recipient and the live always-on 2FA operation at commit. On AI Connect, review ownership changes using plan and commit. The person confirms in Bilibi for the named account number or offer number. That confirmation covers one retry for the same account or offer. Impersonated sessions and system principals are refused.
+For a planned handover, open **Account → My settings → Ownership** (`/settings/ownership`). The current owner selects another active staff account in the platform operator tenant and confirms the offer with a fresh 2FA code. The named recipient receives an inbox notice and has 15 minutes to accept with their own fresh code before the offer expires.
+
+The page and AI Connect use `core.user.ownership_transfer.start` and `core.user.ownership_transfer.accept`. In AI Connect, `core.user.ownership_transfer.read` shows whether you are the owner and the ID of any current offer involving your account. Use `plan` and `commit` for the transfer. The owner confirms the recipient account number in Bilibi, and the recipient confirms the offer number in Bilibi. Each commit rechecks the person’s authority and [2FA confirmation](../../base/step_up/README.md#agent-flow). Impersonated sessions and system principals are refused.
 
 The acceptance review binds to the specific offer shown. Acceptance locks the live `user_bootstrap` receipt, rechecks the offer's participants, status and deadline, and updates the receipt and offer in one `MutationBoundary`. Both changes share that audit boundary, and both accounts keep their roles and ordinary membership data. See [Software access](../../base/software/README.md#access) for the permissions that follow the receipt.
 
