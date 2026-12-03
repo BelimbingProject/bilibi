@@ -150,7 +150,7 @@ function shownFields(schema,value={},row,path=[]) {
   return fields(schema).filter(([key,child])=>{
     if(!path.length&&!choiceAvailable(schema,value,key))return false;
     const childPath=[...path,key],error=row.fields[childPath.join('.')];
-    if(error?.length)return true;
+    if(error?.length||row.reenter.some(field=>field.length>=childPath.length&&childPath.every((part,index)=>part===field[index])))return true;
     // A link to a record an earlier step creates is always shown, even in an internal field.
     if(!literalObject(child)&&value?.[key]?.$ref)return true;
     if(!path.length&&key==='create_anyway'&&companyCreate(row))return hasValue(value?.[key]);
@@ -359,17 +359,16 @@ function editedInput(schema,input,changes) {
   }
   return next;
 }
-function reviewInputKey(operations) {
-  return JSON.stringify(operations,(_,value)=>value&&typeof value==='object'&&!Array.isArray(value)
-    ? Object.fromEntries(Object.keys(value).sort().map(key=>[key,value[key]])) : value);
-}
 function newRow(input={},operation=state.data.operation) {
   if((operation.key==='base.settings_editor.tenant.set'||operation.key==='base.settings_editor.company.set')&&
       (!Array.isArray(operation.input.properties.key.enum)||
        operation.input.properties.value['x-bilibi-review-requires-choice']!=='key')) {
     throw new Error('Reopen this review to load the available setting keys.');
   }
-  const row={input:clone(editedInput(operation.input,{},input)),edited:new Set(),unresolved:new Map(),jsonDrafts:new Map(),state:'draft',fields:{},preview:null,error:null};
+  const row={input:clone(editedInput(operation.input,{},input)),edited:new Set(),unresolved:new Map(),jsonDrafts:new Map(),state:'draft',fields:{},preview:null,error:null,reenter:[]};
+  visitWriteOnly(operation.input,row.input,(object,key,path)=>{
+    if(object[key]===null)row.reenter.push(path);
+  });
   // What the review opened with for each labelled choice, so a later change stands out.
   row.opened=new Map();
   for(const [key,schema] of Object.entries(operation.input.properties||{}))if(schema.type==='boolean'&&schema['x-bilibi-boolean-labels']&&typeof row.input[key]==='boolean')row.opened.set(key,row.input[key]);
@@ -390,7 +389,6 @@ async function opened(answer) {
   if(data===undefined) {const text=answer?.content?.find(c=>c.type==='text');data=text?JSON.parse(text.text):{};}
   if(answer?.isError||!data.operation)throw new Error(data.error||'Bilibi could not open this review.');
   const rows=data.operations?data.operations.map((op,index)=>({...newRow(op.input,data.descriptions[index]),key:op.key,operation:data.descriptions[index]})):data.entries.map(input=>newRow(input,data.operation));
-  state.originalOperations=reviewInputKey(data.operations||data.entries.map(input=>({key:data.key,input})));
   delete data.entries;delete data.operations;state.data=data;state.rows=rows;state.renderedRows=Math.min(RENDER_STEP,state.rows.length);applyHost({});state.fields=fields(data.operation.input);
   banner(data.instance);
   $('title').textContent=data.linked?'Review linked steps':data.operation.title;
@@ -446,12 +444,16 @@ function plannedInput(row) {
   }
   prune(schemaFor(row),input,[]);return input;
 }
-function scrubWriteOnly(schema,value) {
+function visitWriteOnly(schema,value,visit,path=[]) {
   if(!schema||value===null||typeof value!=='object')return;
-  if(schema.type==='array') {if(Array.isArray(value))for(const item of value)scrubWriteOnly(schema.items,item);return;}
+  if(schema.type==='array') {if(Array.isArray(value))value.forEach((item,index)=>visitWriteOnly(schema.items,item,visit,[...path,index]));return;}
   for(const [key,child]of Object.entries(schema.properties||{}))if(Object.hasOwn(value,key)) {
-    if(child.writeOnly)delete value[key];else scrubWriteOnly(child,value[key]);
+    const childPath=[...path,key];
+    if(child.writeOnly)visit(value,key,childPath);else visitWriteOnly(child,value[key],visit,childPath);
   }
+}
+function scrubWriteOnly(schema,value) {
+  visitWriteOnly(schema,value,(object,key)=>delete object[key]);
 }
 function scrubRows(rows) {
   if(!state.data)return;
@@ -973,6 +975,22 @@ async function check() {
   const revision=state.revision;
   const rows=state.rows.filter(row=>row.state==='draft'),limit=state.data.plan_max_operations;
   if(!rows.length)return buttons();
+  const reentry=rows.filter(row=>row.reenter.length);
+  if(reentry.length&&!browserReview) {
+    state.checkProblem='Open this review in Bilibi to re-enter the write-only fields.';
+    status(state.checkProblem,'warning');
+    const link=recordLink(state.data.review_url,'Open the review in Bilibi');
+    if(link)$('status').append(link);
+    return buttons();
+  }
+  for(const row of reentry) {
+    const input=plannedInput(row);
+    const missing=row.reenter.find(path=>!hasValue(getValue(input,path)));
+    if(missing) {
+      state.checkProblem=entryWord()+' '+(state.rows.indexOf(row)+1)+': re-enter '+label(missing.at(-1))+'.';
+      status(state.checkProblem,'warning');return buttons();
+    }
+  }
   const plans=[];let refused=0,checked=0,stopped=false,stale=false;
   state.planning=true;state.stopRequested=false;state.checkFailed=null;state.checkStopped=false;
   if(rows.length>limit){$('progress').hidden=false;$('progress').max=rows.length;$('progress').value=0;}
@@ -1096,8 +1114,12 @@ function explainBlocked() {
   const invalid=$('editor').querySelector('[aria-invalid=true]');
   if(invalid){(invalid.matches('fieldset')?invalid.querySelector('input'):invalid)?.focus();}
 }
-async function continueCompanyReview(operations) {
-  busy(true);
+async function continueCompanyReview() {
+  const operations=state.plans.slice(state.next).flatMap(batch=>batch.operations.map((op,index)=>{
+    const input=clone(op.input);
+    visitWriteOnly(schemaFor(batch.rows[index]),input,(object,key)=>{object[key]=null;});
+    return {key:op.key,input};
+  }));
   try {
     const args=state.data.linked?{operations}:{key:state.data.key,entries:operations.map(op=>op.input)};
     const answer=await tool('review_entries',{...args,replaces:state.data.review_id});
@@ -1107,17 +1129,12 @@ async function continueCompanyReview(operations) {
     markReplaced({replaced_by:answer.body.review_id});
     status('Approve the edited changes in Bilibi.');
     $('status').append(link);
-  }catch(error){status(error.message,'danger');}
-  finally{busy(false);}
+  }catch(error){if(await stillCurrent())status(error.message,'danger');}
 }
 async function approve(stepUpCode) {
   if(!approveState().ready)return explainBlocked();
   const pending=state.plans.slice(state.next),total=pending.reduce((n,p)=>n+p.rows.length,0),positions=new Map(state.rows.map((row,index)=>[row,index+1]));let savedThisRun=0;
   const finalOperations=outcomeOperations(state.rows.filter(row=>row.state==='draft'));
-  if(!browserReview&&state.data.review_id&&finalOperations.some(op=>op.key==='core.company.create')
-    &&reviewInputKey(finalOperations)!==state.originalOperations) {
-    await continueCompanyReview(finalOperations);return;
-  }
   state.saving=true;busy(true);$('progress').hidden=false;$('progress').max=total;$('progress').value=0;
   for(const batch of pending)for(const row of batch.rows) {
     row.saveError=null;row.approved=new Map();
@@ -1143,6 +1160,9 @@ async function approve(stepUpCode) {
         $('status').append(el('button',{text:'Ask assistant to verify',onclick:()=>request('ui/message',{role:'user',content:[{type:'text',text:'Verify the uncertain '+state.data.key+' review on '+state.data.instance.label+' through reads before proposing another write.'}]}).catch(()=>status('The host could not send the message. Ask your assistant to verify through reads.','warning'))}));return;
       }finally{delete args.step_up_code;}
       if(answer.failed) {
+        if(!browserReview&&answer.body.error==='browser_review_required') {
+          await continueCompanyReview();return;
+        }
         if(answer.body.error==='step_up_required') {showStepup(answer.body);status('Your current 2FA code is needed to continue.','warning');return;}
         let marked=false;
         for(const result of answer.body.results||[])if(result.valid===false){const row=batch.rows[result.index];if(row){row.error=result.error;row.saveError=result.error;row.fields=result.error?.fields||{};marked=true;}}

@@ -30,6 +30,10 @@ const companyInput = {
 };
 const emptyCompanyInput = {name:'Empty JSON Company',metadata:{},scope_activities:{}};
 const duplicateReason = 'Separate legal entities after review';
+const companyKey = 'core.company.create';
+const companion = {key:'core.user.sso.update',title:'Edit provider',input:{type:'object',
+  properties:{client_secret:{type:'string',writeOnly:true}}}};
+const companionInput = {configuration:'provider configuration'};
 let frame, stage = -1, corrected = false, cleared = false, reasonEntered = false, lockToggled = false;
 const structuredFields = ['metadata','scope_activities'];
 const companyDraft = () => {
@@ -74,17 +78,32 @@ addEventListener('message', event => {
   const reply = value => send({id,result:value});
   try {
     if (method === 'ui/initialize') {
-      reply({hostContext:{}});
+      reply({hostContext:{},...(stage === 7 ? {hostInfo:{name:'bilibi-browser'}} : {})});
     } else if (method === 'ui/notifications/initialized') {
       if (stage >= 3) {
-        send({method:'ui/notifications/tool-result',params:{structuredContent:{
-          key:'core.company.create',operation:{title:'Create company',input:{type:'object',
+        const operation = {title:'Create company',input:{type:'object',
             properties:{name:{type:'string'},metadata:openObject,scope_activities:openObject,
               create_anyway:{type:'object',properties:{reason:{type:'string'},candidate_ids:{type:'array',items:{type:'integer'}}}}},
-            required:['name']}},
+            required:['name']}};
+        send({method:'ui/notifications/tool-result',params:{structuredContent:{
+          key:companyKey,operation,
           entries:stage === 6 ? [companyDraft(),{name:'Other Company'}] : [companyDraft()],instance,plan_max_operations:10,mcp_requests_per_minute:600,review_max_entries:100,
-          ...(stage === 5 ? {review_id:'original-review'} : {})
+          ...(stage === 6 ? {review_id:'subset-review'} : {}),
+          ...([5,7].includes(stage) ? {
+            review_id:stage === 5 ? 'original-review' : 'replacement-review',
+            linked:true,descriptions:[operation,stage === 5 ?
+              {...companion,input:{...companion.input,required:['client_secret']}} : companion],
+            operations:[{key:companyKey,input:companyDraft()},
+              {key:companion.key,input:{...companionInput,...(stage === 7 ? {client_secret:null} : {})}}]
+          } : {})
         }}});
+        if (stage === 7) when('#approve-reason[data-tone="problem"]', node => {
+          expect(node.textContent.includes('re-enter Client Secret'),'The trusted card must ask for re-entry.');
+          const password=frame.contentDocument.querySelector('input[type="password"]');
+          expect(password?.value === '','The saved draft must contain no secret.');
+          password.value='re-entered example value';
+          password.dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
+        });
         return;
       }
       const key = 'core.user.database_query.' + (stage === 2 ? 'duplicate' : 'update');
@@ -100,11 +119,18 @@ addEventListener('message', event => {
     } else if (method === 'tools/call' && params.name === 'plan') {
       const [operation] = params.arguments.operations;
       const input = operation.input;
+      if (stage === 7) {
+        expect(params.arguments.operations[1].input.client_secret === 're-entered example value',
+          'The replacement must not check with an omitted write-only edit.');
+        reply({structuredContent:{valid:true,instance,results:[{index:0,valid:true,preview:{}},{index:1,valid:true,preview:{}}]}});
+        when('#approve[aria-disabled="false"]', button => button.click());
+        return;
+      }
       if (stage === 6) {
         expect(JSON.stringify(input) === JSON.stringify(companyDraft()),
           'An excluded row must keep the original override and structured fields.');
-        reply({structuredContent:{valid:true,instance,results:[0,1].map(index=>({index,valid:true,preview:{}}))}});
-        if (lockToggled) result.textContent = 'PASS: saved-query and Company JSON review';
+        reply({structuredContent:{valid:true,instance,results:params.arguments.operations.map((_,index)=>({index,valid:true,preview:{}}))}});
+        if (lockToggled) when('#approve[aria-disabled="false"]', button => button.click());
         else when('#approve[aria-disabled="false"]', () => {
           const doc=frame.contentDocument;
           const toggle=checked=>{
@@ -120,6 +146,9 @@ addEventListener('message', event => {
           }
           lockToggled=true;
           toggle(true);
+          const second=doc.querySelector('input[aria-label="Include entry 2"]');
+          second.checked=false;
+          second.dispatchEvent(new frame.contentWindow.Event('change',{bubbles:true}));
         });
         return;
       }
@@ -128,11 +157,13 @@ addEventListener('message', event => {
         const changes = structuredFields.filter(field => Object.hasOwn(input,field))
           .map(field => ({field,from:null,to:input[field]}));
         const reasonRequired = stage === 5 && !reasonEntered;
-        reply({structuredContent:{valid:true,instance,results:[{index:0,valid:true,preview:{
+        const results=[{index:0,valid:true,preview:{
           changes,create_anyway:input.create_anyway,duplicates_likely:true,
           duplicate_confirmation_required:reasonRequired,
           duplicate_candidates:stage === 4 ? null : [{id:7,name:'Same Name'},{id:9,name:'Same Name'}]
-        }}]}});
+        }}];
+        if(stage===5)results.push({index:1,valid:true,preview:{}});
+        reply({structuredContent:{valid:true,instance,results}});
         if (reasonRequired) {
           when('#reviews article form', form => {
             const approve=frame.contentDocument.querySelector('#approve');
@@ -143,6 +174,9 @@ addEventListener('message', event => {
             reasonEntered=true;
             form.querySelector('textarea').value=duplicateReason;
             form.requestSubmit();
+            const password=frame.contentDocument.querySelector('input[type="password"]');
+            password.value='original example value';
+            password.dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
           });
           return;
         }
@@ -244,7 +278,10 @@ addEventListener('message', event => {
       });
     } else if (method === 'tools/call' && params.name === 'review_entries' && stage === 5) {
       expect(params.arguments.replaces === 'original-review' &&
-        JSON.stringify(params.arguments.entries) === JSON.stringify([companyDraft()]),
+        JSON.stringify(params.arguments.operations) === JSON.stringify([
+          {key:companyKey,input:companyDraft()},
+          {key:companion.key,input:{...companionInput,client_secret:null}}
+        ]),
         'The edited approval must transfer the checked draft into the Bilibi browser review.');
       reply({structuredContent:{review_id:'replacement-review',review_url:location.origin+'/ai/reviews/replacement-review'}});
       when('#status a', link => {
@@ -253,8 +290,28 @@ addEventListener('message', event => {
       });
     } else if (method === 'tools/call' && params.name === 'commit') {
       const {input} = params.arguments.operations[0];
+      if (stage === 7) {
+        expect(params.arguments.operations[1].input.client_secret === 're-entered example value',
+          'The approved replacement must include the re-entered value.');
+        reply({structuredContent:{instance,results:[{result:{id:1}},{result:{id:2}}]}});
+        result.textContent = 'PASS: saved-query and Company JSON review';
+        return;
+      }
+      if (stage === 6) {
+        expect(params.arguments.review_id === 'subset-review' && params.arguments.operations.length === 1 &&
+          JSON.stringify(input) === JSON.stringify(companyDraft()),
+          'The untouched subset must keep inline approval and preserve its draft.');
+        reply({structuredContent:{instance,results:[{result:{id:1}}]}});
+        next();
+        return;
+      }
+      if (stage === 5) {
+        expect(params.arguments.operations[1].input.client_secret === 'original example value',
+          'The checked operation contained an entered write-only edit.');
+        reply({isError:true,structuredContent:{error:'browser_review_required'}});
+        return;
+      }
       if (stage >= 3) {
-        expect(stage !== 5,'An edited review must never commit through the external host.');
         expect(JSON.stringify(input) === JSON.stringify(companyDraft()),'Approval dropped literal Company JSON.');
         reply({structuredContent:{instance,results:[{result:{record:{id:1,...input}}}]}});
         when('#reviews .receipt', () => {

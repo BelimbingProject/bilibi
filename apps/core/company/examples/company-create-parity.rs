@@ -1039,6 +1039,23 @@ async fn main() -> Result<(), Error> {
             && external["result"]["structuredContent"]["error"] == "browser_review_required",
         external,
     );
+    let replacement = tool(
+        "review_entries",
+        json!({"replaces":review_id,"key":CREATE,"entries":[edited]}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(opened_replacement) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &replacement).await
+    else {
+        return Err("missing replacement review response".into());
+    };
+    let replacement_id = opened_replacement["result"]["structuredContent"]["review_id"]
+        .as_str()
+        .ok_or("replacement review did not open")?;
+    let request = tool(
+        "commit",
+        json!({"review_id":replacement_id,
+        "operations":[{"key":CREATE,"input":edited}]}),
+    );
     let browser_pages = app.services.get::<Pages>("core/agent.pages")?;
     let mut browser_review = browser_pages
         .0
@@ -1046,7 +1063,7 @@ async fn main() -> Result<(), Error> {
             db,
             operation: "review",
             scope: Some(&manager),
-            path: &HashMap::from([("review".into(), review_id.to_owned())]),
+            path: &HashMap::from([("review".into(), replacement_id.to_owned())]),
             query: &HashMap::new(),
             body: &[],
             framed: false,
@@ -1082,10 +1099,36 @@ async fn main() -> Result<(), Error> {
     checks.check(
         "the trusted bridge audits the edited Company write as reviewed",
         permission.is_none()
-            && trace == Some(format!("review-{review_id}"))
+            && trace == Some(format!("review-{replacement_id}"))
             && values["create_anyway"] == json!({"reason":REASON,"candidate_ids":[agent_baseline]})
             && receipt["results"][0]["result"]["result"]["record"]["metadata"].is_null(),
         (permission, trace, values),
+    );
+    let finished = tool(
+        "review_outcome",
+        json!({"review_id":replacement_id,"status":"saved",
+        "outcome":{"final_operations":[{"key":CREATE,"input":edited}]}}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(finished) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &finished).await
+    else {
+        return Err("missing completed review response".into());
+    };
+    let repeated = tool(
+        "review_entries",
+        json!({"replaces":replacement_id,"key":CREATE,"entries":[edited]}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(repeated) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &repeated).await
+    else {
+        return Err("missing stale replacement response".into());
+    };
+    checks.check(
+        "a stale card cannot open an actionable replacement after the browser saves",
+        finished["result"]["structuredContent"]["status"] == "saved"
+            && repeated["result"]["isError"] == true
+            && repeated["result"]["structuredContent"]["review_id"].is_null(),
+        (finished, repeated),
     );
 
     if checks.0 > 0 {

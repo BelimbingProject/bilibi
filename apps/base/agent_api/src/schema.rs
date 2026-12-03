@@ -10,11 +10,11 @@ const MAX_DEPTH: usize = 32;
 
 /// Removes schema-marked write-only fields before an input is persisted or
 /// returned. The owner still receives the original input for preview/commit.
-pub(crate) fn scrub_write_only(schema: &Value, value: &mut Value) {
+pub(crate) fn scrub_write_only(schema: &Value, value: &mut Value, keep_reentry: bool) {
     if schema["type"] == "array" {
         if let Some(items) = value.as_array_mut() {
             for item in items {
-                scrub_write_only(&schema["items"], item);
+                scrub_write_only(&schema["items"], item, keep_reentry);
             }
         }
         return;
@@ -27,9 +27,11 @@ pub(crate) fn scrub_write_only(schema: &Value, value: &mut Value) {
     };
     for (key, child) in properties {
         if child["writeOnly"] == true {
-            object.remove(key);
+            if !keep_reentry || !object.get(key).is_some_and(Value::is_null) {
+                object.remove(key);
+            }
         } else if let Some(value) = object.get_mut(key) {
-            scrub_write_only(child, value);
+            scrub_write_only(child, value, keep_reentry);
         }
     }
 }

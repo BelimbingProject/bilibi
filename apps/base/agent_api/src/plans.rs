@@ -587,7 +587,11 @@ impl Plans {
                     .as_str()
                     .and_then(|key| self.registry.operations.get(key))
                 {
-                    crate::schema::scrub_write_only(&registered.input, &mut operation["input"]);
+                    crate::schema::scrub_write_only(
+                        &registered.input,
+                        &mut operation["input"],
+                        false,
+                    );
                 }
             }
         }

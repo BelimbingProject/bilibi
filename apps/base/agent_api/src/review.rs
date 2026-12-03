@@ -125,8 +125,7 @@ impl Reviews {
 
     /// Store a new review and, in the same transaction, end the pending
     /// review it `replaces` (same account and AI connection), so only the
-    /// newer one stays actionable. A replaced review that already ended, or
-    /// belongs to someone else, is left alone.
+    /// newer one stays actionable.
     async fn create(
         &self,
         db: &mut Db,
@@ -151,15 +150,20 @@ impl Reviews {
             "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,agent_self_report,client_identity) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session, card, operations, &report, &client_identity],
         ).await.map_err(bilibi_database::Error::from)?;
-        let replaced = match replaces {
-            Some(old) => tx.execute(
-                "UPDATE base_agent_api_reviews SET status='replaced',outcome=jsonb_build_object('reason','A newer review replaced this one.','replaced_by',$5::text),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND id<>$5 AND status IN ('open','refused')",
-                &[&old, &scope.tenant(), &scope.user(), &agent.connection(), &id],
-            ).await.map_err(bilibi_database::Error::from)? == 1,
-            None => false,
-        };
+        if let Some(old) = replaces {
+            let updated = tx.execute(
+                "UPDATE base_agent_api_reviews SET status='replaced',outcome=jsonb_build_object('reason','A newer review replaced this one.','replaced_by',$5::text),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND id<>$5 AND status IN ('open','refused') AND browser_session_hash=$6",
+                &[&old, &scope.tenant(), &scope.user(), &agent.connection(), &id, &session],
+            ).await.map_err(bilibi_database::Error::from)?;
+            if updated != 1 {
+                return Err(crate::invalid(
+                    "replaces",
+                    "The earlier review is no longer pending in this session.",
+                ));
+            }
+        }
         tx.commit().await.map_err(bilibi_database::Error::from)?;
-        if let (true, Some(old)) = (replaced, replaces) {
+        if let Some(old) = replaces {
             let _ = self.changed.send(old.to_owned());
         }
         Ok(())
@@ -493,22 +497,27 @@ fn operations_match_original(
 fn redact_review(card: &mut Value, operations: &mut Value) {
     let descriptions = card["descriptions"].clone();
     let default_description = card["operation"].clone();
+    let reentry = card.get("replaces").is_some();
     if let Some(items) = operations.as_array_mut() {
         for (index, operation) in items.iter_mut().enumerate() {
             let description = descriptions.get(index).unwrap_or(&default_description);
-            crate::schema::scrub_write_only(&description["input"], &mut operation["input"]);
+            crate::schema::scrub_write_only(&description["input"], &mut operation["input"], false);
         }
     }
     if let Some(entries) = card["entries"].as_array_mut() {
         for (index, entry) in entries.iter_mut().enumerate() {
             let description = descriptions.get(index).unwrap_or(&default_description);
-            crate::schema::scrub_write_only(&description["input"], entry);
+            crate::schema::scrub_write_only(&description["input"], entry, reentry);
         }
     }
     if let Some(items) = card["operations"].as_array_mut() {
         for (index, operation) in items.iter_mut().enumerate() {
             let description = descriptions.get(index).unwrap_or(&default_description);
-            crate::schema::scrub_write_only(&description["input"], &mut operation["input"]);
+            crate::schema::scrub_write_only(
+                &description["input"],
+                &mut operation["input"],
+                reentry,
+            );
         }
     }
 }
