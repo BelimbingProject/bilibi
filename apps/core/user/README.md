@@ -191,9 +191,9 @@ The account binder locks any Person being assigned before it locks the account. 
 
 `/settings/profile`, `/settings/password` (`src/web.rs`, `templates/password.html`), `/settings/two-factor` (below) and `/settings/appearance` are the signed-in account's own settings inside the shell, on the settings layout of `base/ui/templates/settings.html` with the typed `bilibi_ui::SettingsTab` (adapted to the shared horizontal tabs). Open **My settings** in the account panel at the bottom of the sidebar to start at Profile. AI Connect uses the same layout in `core/agent`. The password page is live: the form submits as the `change-password` event carrying its field values, the state keeps the field errors of the last attempt (`can't be blank`, the password policy, `does not match password`, `is incorrect`), and a success or failure is a flash in the page until dismissed. The route needs a session and no capability; the current password proves the holder inside `change_password`.
 
-`/settings/profile` (`src/account_ui/profile.rs`) shows the signed-in account's name, email and landing page. To change the name through AI Connect, use `core.user.profile.read` and send the returned version and current email with the new name to `core.user.profile.update`. The same operation saves the browser form. Bilibi checks the version against the current membership and sign-in email before saving. Changing the shared sign-in email requires a portable browser session to prove ownership. Bilibi normalizes the email, rejects an address already in use and leaves a changed address unverified. SCIM `userName` is tenant-local provisioning data.
+`/settings/profile` (`src/account_ui/profile.rs`) shows the signed-in account's name, email and landing page. To change the name through AI Connect, use `core.user.profile.read` and send the returned version and current email with the new name to `core.user.profile.update`. The same operation saves the browser form. Bilibi checks the version against the current membership and sign-in email before saving. To change the shared sign-in email, open Profile in your own portable browser session so Bilibi can prove you hold that sign-in. Bilibi normalizes the email, rejects an address already in use and leaves a changed address unverified. SCIM `userName` is tenant-local provisioning data.
 
-The landing page is the user-scope setting `ui.landing_menu_id` (`accounts::LANDING_KEY`, contributed in `contributions.rs`). The select offers exactly the menu pages the account can open (`landing_pages`, the menu contributions read through the account's effective capabilities). Profile saves the choice through the same reviewed set or restore operation as the connector. The Web host asks `landing_route` where to go after sign-in and opens the workspace when the choice is unset or unreachable.
+The landing page is the user-scope setting `ui.landing_menu_id` (`accounts::LANDING_KEY`, contributed in `contributions.rs`). The select offers exactly the menu pages the account can open (`landing_pages`, the menu contributions read through the account's effective capabilities). Profile saves the choice through the same reviewed set or restore operation as the connector. The browser sends both versions from the submitted form so an older queued save cannot reuse versions from a later reload. The Web host asks `landing_route` where to go after sign-in and opens the workspace when the choice is unset or unreachable.
 
 The same page uploads or removes the account's own `ui.profile_image_asset_id`. Media accepts at most 1 MiB of byte-inspected PNG, JPEG or WebP data and serves it through a signed stream link; the sidebar uses the fixed-size picture and returns to the account's initials when it is absent or unreadable. Upload stays browser-only because it requires the image bytes and Media upload proof. The page and AI Connect both use `core.user.profile.remove_image` to remove the saved picture.
 
@@ -227,7 +227,7 @@ AI Connect and the browser share these account-administration contracts. The ope
 
 For an update, supply the member ID, the current version and either a name or a Person ID. Use `null` as the Person ID to unlink. Assigning a Person also requires permission to list Contacts (`admin.person.list`), including when starting from a Contact record. To remove a member, supply the member ID. You can combine edits and removals for different members in one AI plan. Use a separate plan for other work, such as creating a Contact or sending recovery email.
 
-**Send recovery email** takes the member ID and is available for active members with a verified sign-in email. Bilibi rechecks those conditions when saving and sends the message after commit. The member completes the password reset through their mailbox.
+**Send recovery email** takes the member ID. The membership and sign-in must both be active, and the email address must be verified. Bilibi rechecks those conditions when saving and sends the message after commit. The member completes the password reset through their mailbox. If Bilibi issued a reset link in the past minute, the message directs the member to **Forgot your password?** on the sign-in page.
 
 Change or clear the Person on your own account from Users or Contacts in the browser, because changing the link ends the session and AI connection used to authorize it. The browser uses the same account owner to check and record the change.
 
@@ -386,12 +386,7 @@ A subscriber's Cargo manifest names `bilibi-user` so the publisher is linked (AD
 
 ## Audit
 
-Credential writes are audited as kind `user_identity` with marker values
-(`"password_hash":"replaced"`), never a hash; the audit layer redacts the field
-name as well. Reset and verification are attributed to the account that proved
-the token; issuing and withdrawing a reset token (`user.reset_requested`,
-`user.reset_withdrawn`) to the `sign-in` principal, with `"reset_token":"issued"`
-or `"withdrawn"`, never the token or its digest.
+Credential writes are audited as kind `user_identity` with marker values (`"password_hash":"replaced"`). Audit redacts hash fields and records no reset token or digest. Reset and verification are attributed to the account that proved the token. The `sign-in` principal records self-service token issuance as `user.reset_requested` and withdrawal after a failed delivery as `user.reset_withdrawn`. Issuance through **Send recovery email** is recorded under the requesting administrator as `core.user.recovery.send`. Token changes carry an `issued` or `withdrawn` marker.
 
 ## Sign-in attempt limits
 
