@@ -153,6 +153,7 @@ function shownFields(schema,value={},row,path=[]) {
     if(error?.length)return true;
     // A link to a record an earlier step creates is always shown, even in an internal field.
     if(!literalObject(child)&&value?.[key]?.$ref)return true;
+    if(!path.length&&key==='create_anyway'&&companyCreate(row))return hasValue(value?.[key]);
     if(internalFields.has(key))return false;
     // A labelled choice (such as Private or Shared) is always shown, so its effect is explicit.
     if(!path.length&&schema.properties[key]['x-bilibi-boolean-labels'])return true;
@@ -281,6 +282,8 @@ new ResizeObserver(()=>notify('ui/notifications/size-changed',{height:Math.ceil(
 function busy(value) {state.busy=value;buttons();}
 const terminal=()=>state.cancelled||state.uncertain||state.finished||state.replaced;
 const entryWord=()=>state.data?.linked?'Step':'Entry';
+const companyCreate=row=>(row.key||state.data.key)==='core.company.create';
+const needsDuplicateReason=row=>row.state==='draft'&&companyCreate(row)&&previewFor(row).duplicate_confirmation_required===true;
 // Why Approve cannot save now, and what to do next; ready only for the exact checked revision.
 function approveState() {
   if(!state.data)return {ready:false,reason:'Connecting to Bilibi…'};
@@ -303,6 +306,8 @@ function approveState() {
     const what=first?label(first[0].split('.').at(-1))+': '+[].concat(first[1]).join(' '):errorText(row.error);
     return {ready:false,problem:true,reason:entryWord()+' '+(index+1)+' needs a change: '+what+(/[.!?]$/.test(what)?'':'.')+(refused.length>1?' ('+refused.length+' '+(state.data.linked?'steps':'entries')+' need changes.)':'')+' Fix the marked field.'};
   }
+  const duplicate=state.rows.findIndex(needsDuplicateReason);
+  if(duplicate>=0)return {ready:false,problem:true,reason:entryWord()+' '+(duplicate+1)+' needs a duplicate reason. Review the matches and enter a reason.'};
   if(!state.plans.length||state.plansRevision!==state.revision)return {ready:false,reason:'Checking your latest edits…'};
   const count=state.plans.reduce((n,p)=>n+p.rows.length,0);
   return {ready:true,reason:'Ready: saves '+count+' '+(count===1?'entry':'entries')+' on '+state.data.instance.label+(state.data.linked||state.plans.length===1?' in one step.':' in '+state.plans.length+' batches.')};
@@ -510,7 +515,7 @@ function control(row,schema,path,required=false,position={}) {
   if(schema.type==='object'&&schema.additionalProperties===true) {
     const draftKey=pathKey(path),draft=row.jsonDrafts.get(draftKey);
     const nestedErrors=Object.entries(row.fields).filter(([field])=>field===key||field.startsWith(key+'.')).flatMap(([field,messages])=>messages.map(message=>field+': '+message));
-    const area=el('textarea',{id,rows:4,'aria-label':name+' · entry '+(state.rows.indexOf(row)+1),'aria-describedby':id+'-error','data-locked':locked,text:draft??JSON.stringify(literalObject(schema)&&value===null?null:(value??{}),null,2)});
+    const area=el('textarea',{id,rows:4,'aria-label':name+' · entry '+(state.rows.indexOf(row)+1),'aria-describedby':id+'-error','data-locked':locked,text:draft??(literalObject(schema)?(value===undefined?'':JSON.stringify(value,null,2)):JSON.stringify(value??{},null,2))});
     errors.textContent=nestedErrors.join(' ');area.disabled=locked;
     area.addEventListener('input',()=>{
       const text=area.value;invalidate();row.jsonDrafts.set(draftKey,text);
@@ -520,7 +525,11 @@ function control(row,schema,path,required=false,position={}) {
         row.jsonDrafts.delete(draftKey);change(parsed);errors.textContent='';area.setAttribute('aria-invalid','false');
       } catch(error) {errors.textContent='Enter a valid JSON object.';area.setAttribute('aria-invalid','true');}
     });
-    box.append(area,errors);if(schema.description)box.append(el('span',{class:'muted',text:schema.description}));return box;
+    box.append(area,errors);
+    if(literalObject(schema)&&!required&&(value!==undefined||draft!==undefined))box.append(el('button',{
+      type:'button',text:'Clear '+name,'data-locked':locked,onclick:()=>{row.jsonDrafts.delete(draftKey);change(undefined);renderEditor();}
+    }));
+    if(schema.description)box.append(el('span',{class:'muted',text:schema.description}));return box;
   }
   if(schema.type==='object') {
     box.classList.add('field-group');
@@ -785,7 +794,7 @@ async function waitUntilRequest(deadline,checked,total,message='') {
 function reserveRequest() {
   state.nextToolAt=Date.now()+Math.ceil(60_000/state.data.mcp_requests_per_minute);
 }
-const previewInternals=new Set([...internalFields,'meta','references','location','admin1','localities','postcodes','kinds','organisation_id','person_id','company_id','address_id','affiliation_id','created_at','updated_at','restricted','kind','owner','duplicates_likely','duplicate_candidates','notice']);
+const previewInternals=new Set([...internalFields,'meta','references','location','admin1','localities','postcodes','kinds','organisation_id','person_id','company_id','address_id','affiliation_id','created_at','updated_at','restricted','kind','owner','duplicates_likely','duplicate_candidates','duplicate_confirmation_required','notice']);
 function valueText(value) {
   if(restricted(value))return 'Restricted';
   if(value===null||value===undefined||value==='')return 'Empty';
@@ -867,6 +876,36 @@ function duplicateWarning(preview) {
   const matches=candidates.map(candidate=>candidate.name||candidate.label||candidate.company?.name).filter(Boolean);
   return el('p',{class:'clear-note',text:'Possible duplicate'+(matches.length?': '+matches.join(', '):' found. Check the existing record before approving.')});
 }
+function companyDuplicateReview(row,preview,index) {
+  const candidates=preview.duplicate_candidates||[];
+  const override=preview.create_anyway;
+  const audited=Array.isArray(preview.duplicate_candidates)?(override?.candidate_ids||[]):[];
+  if(!preview.duplicates_likely&&!override)return null;
+  const panel=el('div',{class:'value-line'});
+  const title=candidate=>(candidate.name||'Company')+' (#'+candidate.id+')';
+  const suggestions=candidates.filter(candidate=>!audited.includes(candidate.id));
+  if(suggestions.length)panel.append(el('p',{class:'clear-note',text:'Possible duplicates: '+suggestions.map(title).join(', ')}));
+  else if(preview.duplicates_likely&&!candidates.length)panel.append(el('p',{class:'clear-note',text:'Possible duplicate found.'}));
+  if(override) {
+    const records=audited.map(id=>title(candidates.find(candidate=>candidate.id===id)||{id}));
+    panel.append(el('p',{text:'Reason for creating another company'}),el('p',{class:'verbatim',text:override.reason}),
+      el('p',{text:records.length?'Companies recorded in history: '+records.join(', '):'No company IDs will be recorded in history.'}));
+  } else if(needsDuplicateReason(row)) {
+    const id='duplicate-reason-'+index;
+    const reason=el('textarea',{id,rows:2,maxlength:500,required:true});
+    const form=el('form',{},[el('label',{for:id,text:'Reason for creating another company'}),reason,
+      el('button',{type:'submit',text:'Review this reason'})]);
+    form.addEventListener('submit',event=>{
+      event.preventDefault();
+      if(state.busy||state.planning||state.checkTimer||terminal()||row.state!=='draft')return;
+      if(!reason.value.trim()){reason.focus();return;}
+      row.input.create_anyway={reason:reason.value,candidate_ids:candidates.map(candidate=>candidate.id)};
+      invalidate();renderEditor();
+    });
+    panel.append(form);
+  }
+  return panel;
+}
 const recordLink=(path,text)=>{
   try {
     const url=new URL(path,state.data.instance.origin);
@@ -902,14 +941,9 @@ function renderReviews() {
     const detail=el('article',{},[el('h2',{text:(index+1)+'. '+(state.data.linked?stepTitle(row):row.operation?.title||state.data.operation.title)+(row.state==='done'?' · Saved':'')})]);
     if(row.error)detail.append(el('p',{class:'error',text:errorText(row.error)}));
     else {
-      const preview=previewFor(row),warning=duplicateWarning(preview);
-      if(warning)detail.append(warning);
-      if ((row.key||state.data.key)==='core.company.create' && typeof preview.create_anyway?.reason==='string') {
-        detail.append(el('div',{class:'value-line'},[
-          el('p',{text:'Reason for creating another company'}),
-          el('p',{class:'verbatim',text:preview.create_anyway.reason})
-        ]));
-      }
+      const preview=previewFor(row);
+      const duplicate=companyCreate(row)?companyDuplicateReview(row,preview,index):duplicateWarning(preview);
+      if(duplicate)detail.append(duplicate);
       detail.append(facts(preview,row));
     }
     $('reviews').append(detail);
@@ -983,13 +1017,14 @@ async function check() {
       $('reviews').hidden=true;
       status('Stopped after checking '+checked+' of '+rows.length+' entries. Press Check again, or edit an entry, to check again.','warning');return;
     }
-    if(!refused){state.plans=plans;state.plansRevision=revision;state.next=0;}
-    else {
+    const needsReason=rows.some(needsDuplicateReason);
+    if(!refused&&!needsReason){state.plans=plans;state.plansRevision=revision;state.next=0;}
+    else if(refused) {
       // Tell the model once per distinct refusal, not on every automatic check.
       const refusal=JSON.stringify(contextRows(state.rows));
       if(refusal!==state.lastRefusal){state.lastRefusal=refusal;context('Review entries were refused on '+state.data.instance.label+(state.data.linked?'. Correct the linked steps before planning again.':'. Correct or exclude them before planning again.'),{rows:contextRows(state.rows)});}
     }
-    status(refused?refused+' '+(refused===1?(state.data.linked?'step needs':'entry needs'):(state.data.linked?'steps need':'entries need'))+' a change. Fix the marked fields'+(state.data.linked?'':' or untick the entry')+'; the review checks again as you edit.':rows.length+' '+(rows.length===1?'entry is':'entries are')+' ready on '+state.data.instance.label+'. Review every change below, then approve.',refused?'warning':'info');
+    status(refused?refused+' '+(refused===1?(state.data.linked?'step needs':'entry needs'):(state.data.linked?'steps need':'entries need'))+' a change. Fix the marked fields'+(state.data.linked?'':' or untick the entry')+'; the review checks again as you edit.':needsReason?'Review the possible duplicates and enter a reason before approving.':rows.length+' '+(rows.length===1?'entry is':'entries are')+' ready on '+state.data.instance.label+'. Review every change below, then approve.',refused?'warning':'info');
   }catch(error){
     if(revision!==state.revision){stale=true;return;}
     discardPlans();state.checkFailed=error.message;status('The check could not finish: '+error.message+' Your edits are kept. Press Check again.','danger');

@@ -429,14 +429,9 @@ impl WriteHandler for Create {
         &'a self,
         tx: &'a tokio_postgres::Transaction<'_>,
         scope: &'a Scope,
-        input: &'a Value,
+        _input: &'a Value,
     ) -> OperationFuture<'a, ()> {
-        Box::pin(async move {
-            if input["parent_id"].is_i64() {
-                crate::hierarchy::lock(tx, scope).await?;
-            }
-            Ok(())
-        })
+        Box::pin(async move { Ok(crate::hierarchy::lock(tx, scope).await?) })
     }
     fn commit<'a>(
         &'a self,
@@ -531,6 +526,9 @@ impl Create {
             } else {
                 None
             };
+            let confirmation_required = new.create_anyway.is_none()
+                && matches.as_ref().is_some_and(|matches| matches.likely)
+                && crate::duplicates::requires_reason(client, scope).await?;
             if !generated
                 && !client.reserve_explicit_preview_code("core.company.code", &company.code)
             {
@@ -584,7 +582,7 @@ impl Create {
             if let Some(parent) = company.parent_id {
                 ParentChanges::record_create(client, parent);
             }
-            Ok(json!({"summary":"Create company","changes":changes,"duplicate_candidates":matches.as_ref().and_then(|matches| matches.candidates.as_ref()),"duplicates_likely":matches.as_ref().is_some_and(|matches| matches.likely),"create_anyway":new.create_anyway.filter(|_| discover_duplicates)}).into())
+            Ok(json!({"summary":"Create company","changes":changes,"duplicate_candidates":matches.as_ref().and_then(|matches| matches.candidates.as_ref()),"duplicates_likely":matches.as_ref().is_some_and(|matches| matches.likely),"create_anyway":new.create_anyway.filter(|_| discover_duplicates),"duplicate_confirmation_required":confirmation_required}).into())
         })
     }
 }

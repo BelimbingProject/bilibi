@@ -30,11 +30,16 @@ const companyInput = {
 };
 const emptyCompanyInput = {name:'Empty JSON Company',metadata:{},scope_activities:{}};
 const duplicateReason = 'Separate legal entities after review';
-const companyDraft = () => ({
-  ...(stage === 4 ? emptyCompanyInput : companyInput),
-  create_anyway:{reason:duplicateReason,candidate_ids:stage === 4 ? [] : [7]},
-});
-let frame, stage = -1, corrected = false;
+let frame, stage = -1, corrected = false, cleared = false, reasonEntered = false;
+const structuredFields = ['metadata','scope_activities'];
+const companyDraft = () => {
+  const draft = {...(stage === 4 ? emptyCompanyInput : companyInput)};
+  if (stage === 4 && cleared) structuredFields.forEach(key => delete draft[key]);
+  if (stage !== 5 || reasonEntered) draft.create_anyway = {
+    reason:duplicateReason,candidate_ids:stage === 4 ? [] : stage === 5 ? [7,9] : [7],
+  };
+  return draft;
+};
 
 function expect(value, message) {
   if (!value) throw new Error(message);
@@ -96,23 +101,63 @@ addEventListener('message', event => {
       const input = operation.input;
       if (stage >= 3) {
         expect(JSON.stringify(input) === JSON.stringify(companyDraft()),'Planning dropped literal Company JSON.');
-        const changes = ['metadata','scope_activities'].map(field => ({field,from:null,to:input[field]}));
+        const changes = structuredFields.filter(field => Object.hasOwn(input,field))
+          .map(field => ({field,from:null,to:input[field]}));
+        const reasonRequired = stage === 5 && !reasonEntered;
         reply({structuredContent:{valid:true,instance,results:[{index:0,valid:true,preview:{
           changes,create_anyway:input.create_anyway,duplicates_likely:true,
-          duplicate_candidates:stage === 4 ? null : [{id:7,name:'Reviewed Company Seven'}]
+          duplicate_confirmation_required:reasonRequired,
+          duplicate_candidates:stage === 4 ? null : [{id:7,name:'Same Name'},{id:9,name:'Same Name'}]
         }}]}});
+        if (reasonRequired) {
+          when('#reviews article form', form => {
+            const approve=frame.contentDocument.querySelector('#approve');
+            expect(approve.getAttribute('aria-disabled')==='true',
+              'The required override must block approval.');
+            expect(frame.contentDocument.querySelector('#reviews article').textContent.includes('Same Name (#7), Same Name (#9)'),
+              'The blocked review must still show the suggested matches.');
+            reasonEntered=true;
+            form.querySelector('textarea').value=duplicateReason;
+            form.requestSubmit();
+          });
+          return;
+        }
         when('#approve[aria-disabled="false"]', button => {
-          for (const key of ['metadata','scope_activities']) {
-            const field = frame.contentDocument.querySelector('#field-0-'+key);
-            expect(field?.tagName === 'TEXTAREA' && !field.disabled &&
-              JSON.stringify(JSON.parse(field.value)) === JSON.stringify(companyDraft()[key]),
-              'Literal Company JSON was not editable.');
+          const doc=frame.contentDocument;
+          for (const key of structuredFields) {
+            const field=doc.querySelector('#field-0-'+key);
+            if (stage === 4 && cleared) {
+              expect(field?.value === '', 'Clearing must omit the field instead of setting an empty object.');
+            } else {
+              expect(field?.tagName === 'TEXTAREA' && !field.disabled &&
+                JSON.stringify(JSON.parse(field.value)) === JSON.stringify(companyDraft()[key]),
+                'Literal Company JSON was not editable.');
+            }
           }
-          const review=frame.contentDocument.querySelector('#reviews article').textContent;
+          const review=doc.querySelector('#reviews article').textContent;
           expect(review.includes('Reason for creating another company') && review.includes(duplicateReason),
             'The audit reason must be visible before approval.');
-          expect(review.includes('Reviewed Company Seven') === (stage === 3),
-            'The approval view must show only candidates supplied by the owner.');
+          if (stage === 3) {
+            expect(review.includes('Companies recorded in history: Same Name (#7)') &&
+              review.includes('Possible duplicates: Same Name (#9)'),
+              'Audit records and suggestions with the same name must be distinguishable.');
+          } else if (stage === 4) {
+            expect(!review.includes('Same Name') && !review.includes('#7') &&
+              review.includes('No company IDs will be recorded in history.'),
+              'A redacted review must keep the reason and withhold company identities.');
+            if (!cleared) {
+              for (const label of ['Clear Metadata','Clear Scope Activities']) {
+                const clear=[...doc.querySelectorAll('#editor button')].find(control=>control.textContent===label);
+                expect(clear && !clear.disabled,'Optional structured fields must be clearable.');
+                clear.click();
+              }
+              cleared=true;
+              return;
+            }
+          } else {
+            expect(review.includes('Companies recorded in history: Same Name (#7), Same Name (#9)'),
+              'Approval after entering a reason must list both audited records.');
+          }
           button.click();
         });
         return;
@@ -185,7 +230,7 @@ addEventListener('message', event => {
             expect(JSON.stringify(json[label]) === JSON.stringify(companyDraft()[key]),
               'The receipt omitted or mislabeled '+label+'.');
           }
-          if (stage === 3) next();
+          if (stage < 5) next();
           else result.textContent = 'PASS: saved-query and Company JSON review';
         });
         return;
@@ -242,7 +287,7 @@ if __name__ == "__main__":
     with serve() as origin, tempfile.TemporaryDirectory(dir=".") as profile:
         run = subprocess.run(
             ["chromium", "--headless", "--no-sandbox", "--disable-dev-shm-usage",
-             f"--user-data-dir={profile}", "--dump-dom", "--virtual-time-budget=8000", origin],
+             f"--user-data-dir={profile}", "--dump-dom", "--virtual-time-budget=12000", origin],
             text=True, capture_output=True, timeout=40, check=True,
         )
     expected = '<output id="result">PASS: saved-query and Company JSON review</output>'

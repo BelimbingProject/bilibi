@@ -621,8 +621,10 @@ async fn main() -> Result<(), Error> {
         .filter_map(|candidate| candidate["id"].as_i64())
         .collect::<Vec<_>>();
     checks.check(
-        "AI preview names the seeded exact registration match",
-        candidates == [agent_baseline],
+        "AI preview names the exact match and requests confirmation",
+        candidates == [agent_baseline]
+            && preview["results"][0]["preview"]["result"]["duplicate_confirmation_required"]
+                == true,
         candidates,
     );
     let refused = plans.commit(db, &agent_scope, &agent, &first).await;
@@ -639,8 +641,12 @@ async fn main() -> Result<(), Error> {
     }];
     let reviewed = plans.preview(db, &agent, &operation).await?;
     checks.check(
-        "AI Connect reviews the duplicate create under the live owner rules",
-        reviewed["valid"] == true,
+        "AI Connect can approve after reviewing the required override",
+        reviewed["valid"] == true
+            && reviewed["results"][0]["preview"]["result"]["duplicate_confirmation_required"]
+                == false
+            && reviewed["results"][0]["preview"]["result"]["create_anyway"]
+                == json!({"candidate_ids":[agent_baseline],"reason":REASON}),
         &reviewed,
     );
     let committed = plans.commit(db, &agent_scope, &agent, &operation).await?;

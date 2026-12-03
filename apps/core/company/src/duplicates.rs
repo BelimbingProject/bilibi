@@ -333,6 +333,10 @@ async fn find(
     Ok(candidates)
 }
 
+pub(super) async fn requires_reason(client: &dyn ReadClient, scope: &Scope) -> Result<bool> {
+    Ok(policy::get(client, scope, "company.duplicates.on_create").await? == "require_reason")
+}
+
 pub async fn check_create(
     client: &dyn ReadClient,
     scope: &Scope,
@@ -356,8 +360,7 @@ pub async fn check_create(
             )]);
         }
     }
-    let require_reason =
-        policy::get(client, scope, "company.duplicates.on_create").await? == "require_reason";
+    let require_reason = requires_reason(client, scope).await?;
     let fresh;
     let matches = match preview_matches {
         Some(matches) => Some(matches),
