@@ -66,7 +66,34 @@ impl ReadHandler for Read {
             };
             let snapshot = owner()?.snapshot_on(tx, scope, &selected).await?;
             let catalog = bilibi_authz::field_catalog::tenant_catalog(tx, scope).await?;
-            Ok(json!({"snapshot":snapshot,"catalog":catalog.tables().iter().map(|t|json!({"table_id":t.id,"label":t.label,"fields":t.fields.iter().map(|f|json!({"field_id":f.id,"label":f.label,"maskable":f.personal.is_some()})).collect::<Vec<_>>()})).collect::<Vec<_>>()}).into())
+            let restrictions: Vec<_> = owner()?.list_on(tx, scope, &catalog).await?
+                .into_iter().map(|row| json!({
+                    "table_id":row.table_id,"table_label":row.table_label,
+                    "field_id":row.field_id,"field_label":row.field_label,
+                    "restrictable":row.restrictable,"maskable":row.maskable,
+                    "mode":row.mode.as_str(),"role_ids":row.role_ids,"role_names":row.role_names,
+                })).collect();
+            let roles: Vec<_> = owner()?
+                .roles_on(tx, scope)
+                .await?
+                .into_iter()
+                .map(|role| {
+                    json!({
+                        "id":role.id,"name":role.name,"is_system":role.is_system,
+                    })
+                })
+                .collect();
+            let catalog: Vec<_> = catalog
+                .tables()
+                .iter()
+                .map(|table| {
+                    let fields: Vec<_> = table.fields.iter().map(|field| json!({
+                    "field_id":field.id,"label":field.label,"maskable":field.personal.is_some(),
+                })).collect();
+                    json!({"table_id":table.id,"label":table.label,"fields":fields})
+                })
+                .collect();
+            Ok(json!({"snapshot":snapshot,"catalog":catalog,"restrictions":restrictions,"roles":roles}).into())
         })
     }
 }
@@ -111,6 +138,15 @@ impl WriteHandler for Write {
                 .await?;
             if before != input["expected"] {
                 return Err(Error::Conflict.into());
+            }
+            for (table, field) in fields.iter().collect::<std::collections::BTreeSet<_>>() {
+                let subject = format!("{}:{table}{field}", table.len());
+                if !client.reserve_preview_value("authz.field-restriction", &subject) {
+                    return Err(bilibi_agent_api::invalid(
+                        "fields",
+                        "Review each field restriction once per plan.",
+                    ));
+                }
             }
             Ok(json!({"summary":if self.0 { "Remove field restriction" } else { "Change field restrictions" },"fields":fields,"before":before,"roles":input.get("roles"),"mode":input.get("mode")}).into())
         })

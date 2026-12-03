@@ -119,7 +119,15 @@ impl FieldRestrictions {
     /// The tenant's roles, by name, for choosing whom a field is restricted for.
     pub async fn roles(&self, db: &Db, actor: &Scope) -> Result<Vec<RoleChoice>> {
         let client = db.get().await?;
-        self.administrator(&**client, actor).await?;
+        self.roles_on(&**client, actor).await
+    }
+
+    pub async fn roles_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        actor: &Scope,
+    ) -> Result<Vec<RoleChoice>> {
+        self.administrator(client, actor).await?;
         Ok(client
             .query(
                 "SELECT id,name,is_system FROM roles WHERE tenant_id=$1 ORDER BY lower(name),id",
@@ -138,9 +146,18 @@ impl FieldRestrictions {
     /// The tenant's restrictions, ordered by table label, field label and ids.
     pub async fn list(&self, db: &Db, actor: &Scope) -> Result<Vec<RestrictionSummary>> {
         let client = db.get().await?;
-        self.administrator(&**client, actor).await?;
         let catalog = crate::field_catalog::tenant_catalog(&**client, actor).await?;
-        list_in(&**client, actor.tenant(), &catalog).await
+        self.list_on(&**client, actor, &catalog).await
+    }
+
+    pub async fn list_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        actor: &Scope,
+        catalog: &FieldCatalog,
+    ) -> Result<Vec<RestrictionSummary>> {
+        self.administrator(client, actor).await?;
+        list_in(client, actor.tenant(), catalog).await
     }
 
     /// Restrict `field` of `table` for exactly `roles`, withheld, creating the

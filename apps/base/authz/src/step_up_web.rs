@@ -137,7 +137,7 @@ impl Setting {
     fn dom(self) -> String {
         format!("step-up-{}", self.name().replace('_', "-"))
     }
-    /// The stored value, which the editor shows and carries back as its version.
+    /// The stored value, which the editor shows.
     fn stored(self, window: &Window) -> i64 {
         match self {
             Self::Minutes => window.tenant_window_minutes,
@@ -181,13 +181,13 @@ impl Setting {
                 window.cap_limit_hours
             };
             if value > limit {
-                return Some(format!(
-                    "cannot be more than {limit}, the longest this server allows"
-                ));
+                return Some("must fit within the limit set by the server owner".into());
             }
         }
         (hours * 60 < minutes).then(|| {
-            if self.minutes() {
+            if !self.limit() {
+                "must fit the other window setting".into()
+            } else if self.minutes() {
                 format!("cannot be longer than the {hours} hours before always asking again")
             } else {
                 format!("cannot be shorter than the {minutes} minutes before asking again")
@@ -369,7 +369,7 @@ impl StepUpPolicy {
         }
         let step_up = self.pages.step_up.clone();
         let window = step_up.window(scope).await?;
-        if version != setting.stored(&window).to_string() {
+        if version != window.review_version() {
             return Ok(CommitStatus::Error(
                 "Someone else changed this setting meanwhile. Check the value shown and enter yours again."
                     .into(),
@@ -534,6 +534,7 @@ impl StepUpPolicy {
     }
 
     fn facts(&self, id: &'static str, settings: &[Setting], window: &Window) -> Result<Html> {
+        let version = window.review_version();
         let items = settings
             .iter()
             .map(|&setting| {
@@ -548,7 +549,7 @@ impl StepUpPolicy {
                             setting.label(),
                             &stored,
                         )
-                        .version(&stored)
+                        .version(&version)
                         .hint(setting.hint())
                         .status(self.statuses.get(setting.name())),
                     })?,

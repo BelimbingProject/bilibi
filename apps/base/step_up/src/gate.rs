@@ -232,6 +232,20 @@ pub struct Window {
     /// What the tenant stored (before the installation limits apply).
     pub tenant_window_minutes: i64,
     pub tenant_cap_hours: i64,
+    limit_versions: [Option<i64>; 2],
+}
+
+impl Window {
+    pub fn review_version(&self) -> String {
+        let [minutes, hours] = self.limit_versions;
+        format!(
+            "{}:{}:{}:{}",
+            self.tenant_window_minutes,
+            self.tenant_cap_hours,
+            minutes.unwrap_or_default(),
+            hours.unwrap_or_default()
+        )
+    }
 }
 
 /// Stored policy window for a reviewed change.
@@ -243,6 +257,7 @@ pub async fn window_snapshot(
     let mut snapshot = json!({
         "tenant_window_minutes": window.tenant_window_minutes,
         "tenant_cap_hours": window.tenant_cap_hours,
+        "version": window.review_version(),
     });
     match bilibi_tenancy::prove_owner(client, scope).await {
         Ok(_) => {
@@ -1252,24 +1267,32 @@ impl StepUp {
     /// Read the current window on the caller's connection.
     pub async fn window_on(&self, client: &dyn ReadClient, scope: &Scope) -> Result<Window> {
         let int = |value: Value| value.as_i64().ok_or(Error::Internal);
-        let tenant_window = int(self
+        let mut tenant = self
             .settings
-            .get(client, scope, Target::Tenant, policy::WINDOW_KEY)
-            .await?
+            .resolve_many(
+                client,
+                scope,
+                Target::Tenant,
+                &[policy::WINDOW_KEY, policy::CAP_KEY],
+            )
+            .await?;
+        let tenant_window = int(tenant
+            .remove(policy::WINDOW_KEY)
+            .ok_or(Error::Internal)?
             .value)?;
-        let tenant_cap = int(self
+        let tenant_cap = int(tenant.remove(policy::CAP_KEY).ok_or(Error::Internal)?.value)?;
+        let mut limits = self
             .settings
-            .get(client, scope, Target::Tenant, policy::CAP_KEY)
-            .await?
-            .value)?;
-        let window_limit = int(self
-            .settings
-            .get_global(client, policy::WINDOW_LIMIT_KEY)
-            .await?)?;
-        let cap_limit = int(self
-            .settings
-            .get_global(client, policy::CAP_LIMIT_KEY)
-            .await?)?;
+            .get_versioned_globals(client, &[policy::WINDOW_LIMIT_KEY, policy::CAP_LIMIT_KEY])
+            .await?;
+        let (window_limit, window_limit_version) = limits
+            .remove(policy::WINDOW_LIMIT_KEY)
+            .ok_or(Error::Internal)?;
+        let (cap_limit, cap_limit_version) = limits
+            .remove(policy::CAP_LIMIT_KEY)
+            .ok_or(Error::Internal)?;
+        let window_limit = int(window_limit)?;
+        let cap_limit = int(cap_limit)?;
         let cap_hours = tenant_cap.min(cap_limit);
         Ok(Window {
             window_minutes: tenant_window.min(window_limit).min(cap_hours * 60),
@@ -1278,6 +1301,7 @@ impl StepUp {
             cap_limit_hours: cap_limit,
             tenant_window_minutes: tenant_window,
             tenant_cap_hours: tenant_cap,
+            limit_versions: [window_limit_version, cap_limit_version],
         })
     }
 
@@ -1443,7 +1467,7 @@ impl StepUp {
         window_minutes: i64,
         cap_hours: i64,
     ) -> Result<()> {
-        let limits = self.window(scope).await?;
+        let limits = self.window_on(tx.sql(), scope).await?;
         validate_window(limits, window_minutes, cap_hours, false)?;
         self.settings
             .put(

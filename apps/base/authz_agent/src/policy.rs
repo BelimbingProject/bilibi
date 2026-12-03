@@ -133,6 +133,16 @@ impl WriteHandler for Write {
             if before != input["expected"] {
                 return Err(Error::Conflict.into());
             }
+            let reserved = match kind {
+                "mode" | "floor" => client.reserve_preview_value("authz.step-up.rule", key(input)?),
+                _ => client.reserve_preview_value("authz.step-up.window", "window"),
+            };
+            if !reserved {
+                return Err(bilibi_agent_api::invalid(
+                    "kind",
+                    "Review each 2FA rule or window once per plan.",
+                ));
+            }
             Ok(json!({"summary":"Change 2FA requirements", "kind":kind,"key":input.get("key"),"before":before,"mode":input.get("mode"),"floor":input.get("floor"),"minutes":input.get("minutes"),"hours":input.get("hours"),"step_up":[POLICY_UPDATE]}).into())
         })
     }

@@ -1,6 +1,6 @@
 //! Role, field restriction and 2FA policy parity on a disposable database.
 use bilibi_agent_api::{
-    page::{Call, PageContracts},
+    page::PageContracts,
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
 };
 use bilibi_authz::{
@@ -8,9 +8,14 @@ use bilibi_authz::{
     restrictions::FieldRestrictions,
 };
 use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
-use bilibi_database::{Db, Error};
+use bilibi_database::{page_write, Db, Error};
 use bilibi_tenancy::{ProofFuture, Scope};
+use bilibi_ui::{
+    inline::InlineRead,
+    page::{LiveBody, LiveInput, LiveRequest, LiveState, PageRequest, PageService},
+};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use tokio_postgres::Transaction;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -46,29 +51,113 @@ fn check(label: &str, ok: bool) -> Outcome {
         Err(label.to_owned().into())
     }
 }
-async fn page(
-    contracts: &PageContracts,
-    db: &mut Db,
-    scope: &Scope,
-    token: &str,
-    event: &str,
-    key: &'static str,
-    input: Value,
-) -> Outcome<Value> {
-    Ok(contracts
-        .submit(
-            db,
-            &Call {
-                scope,
-                credential: token,
-                service: "base/authz.pages",
-                event,
-                contract: key,
-            },
-            input,
-        )
-        .await?)
+const PAGE_SERVICE: &str = "base/authz.pages";
+
+struct Browser<'a> {
+    pages: &'a PageService<Scope, Error>,
+    contracts: &'a PageContracts,
+    scope: &'a Scope,
+    token: &'a str,
 }
+
+impl Browser<'_> {
+    async fn mount(
+        &self,
+        db: &mut Db,
+        operation: &'static str,
+        query: HashMap<String, String>,
+    ) -> Outcome<Box<dyn LiveState<Scope, Error>>> {
+        Ok(self
+            .pages
+            .0
+            .mount(PageRequest {
+                db,
+                operation,
+                scope: Some(self.scope),
+                path: &Default::default(),
+                query: &query,
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .ok_or("missing authorization page")?)
+    }
+
+    async fn event(
+        &self,
+        db: &mut Db,
+        page: &mut dyn LiveState<Scope, Error>,
+        value: Value,
+    ) -> Result<LiveBody, Error> {
+        let name = value["type"].as_str().ok_or(Error::Invalid)?;
+        page_write::during(
+            page_write::Event {
+                service: PAGE_SERVICE,
+                name: name.to_owned(),
+                permit: self.contracts.permit(PAGE_SERVICE, name),
+            },
+            page.update(LiveRequest {
+                db,
+                scope: self.scope,
+                credential: self.token,
+                input: LiveInput::Event(&value),
+            }),
+        )
+        .await
+    }
+
+    async fn version(
+        &self,
+        db: &mut Db,
+        page: &mut dyn LiveState<Scope, Error>,
+        field: &str,
+        original: i64,
+    ) -> Outcome<String> {
+        let id = format!("step-up-{}", field.replace('_', "-"));
+        let (body, read) = InlineRead {
+            fact: id.clone(),
+            id,
+            field: field.into(),
+            event: "save_field".into(),
+            original: original.to_string(),
+            ..InlineRead::default()
+        }
+        .during(page.update(LiveRequest {
+            db,
+            scope: self.scope,
+            credential: self.token,
+            input: LiveInput::Refresh,
+        }))
+        .await;
+        body?;
+        check(
+            "inline editor sees the expected original value",
+            !read.conflict,
+        )?;
+        Ok(read.version.ok_or("missing inline editor version")?)
+    }
+
+    async fn save_window(
+        &self,
+        db: &mut Db,
+        page: &mut dyn LiveState<Scope, Error>,
+        field: &str,
+        original: i64,
+        value: i64,
+    ) -> Outcome {
+        let version = self.version(db, page, field, original).await?;
+        self.event(
+            db,
+            page,
+            json!({
+                "type":"save_field","field":field,"value":value.to_string(),"version":version,
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+}
+
 async fn agent(
     plans: &Plans,
     db: &mut Db,
@@ -132,6 +221,15 @@ async fn main() -> Outcome {
     let pages = app
         .services
         .get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
+    let authz_pages = app
+        .services
+        .get::<PageService<Scope, Error>>(PAGE_SERVICE)?;
+    let browser = Browser {
+        pages: &authz_pages,
+        contracts: &pages,
+        scope: &human,
+        token: &login.token,
+    };
     let registry = app
         .services
         .get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
@@ -173,27 +271,48 @@ async fn main() -> Outcome {
     const FIELD: &str = "base.authz_agent.field_restriction.set";
     const REMOVE: &str = "base.authz_agent.field_restriction.remove";
     const POLICY: &str = "base.authz_agent.step_up_policy.set";
-    let expected = json!({"tenant_window_minutes":30,"tenant_cap_hours":6});
+    let read_window = &policy["result"]["window"];
     check(
-        "tenant administrator reads only the tenant window",
-        policy["result"]["window"] == expected,
+        "tenant administrator reads the tenant window and a version only",
+        read_window
+            .as_object()
+            .is_some_and(|window| window.len() == 3)
+            && read_window["tenant_window_minutes"] == 30
+            && read_window["tenant_cap_hours"] == 6
+            && read_window["version"].is_string(),
     )?;
-    page(
-        &pages,
-        &mut db,
-        &human,
-        &login.token,
-        "save_field",
-        POLICY,
-        json!({"kind":"window","minutes":25,"hours":5,"expected":expected}),
-    )
-    .await?;
+    let mut settings = browser
+        .mount(
+            &mut db,
+            "step-up",
+            [("tab".into(), "settings".into())].into(),
+        )
+        .await?;
+    browser
+        .save_window(&mut db, &mut *settings, "window_minutes", 30, 25)
+        .await?;
     let window = step_up.window(&human).await?;
     check(
-        "browser saves the tenant window",
+        "browser saves the tenant window and preserves the other value",
+        window.tenant_window_minutes == 25 && window.tenant_cap_hours == 6,
+    )?;
+    browser
+        .save_window(&mut db, &mut *settings, "cap_hours", 6, 5)
+        .await?;
+    let window = step_up.window(&human).await?;
+    check(
+        "browser saves the tenant cap and preserves the window",
         window.tenant_window_minutes == 25 && window.tenant_cap_hours == 5,
     )?;
-    let expected = json!({"tenant_window_minutes":25,"tenant_cap_hours":5});
+    let expected = registry
+        .read(
+            &mut db,
+            &scope,
+            "base.authz_agent.step_up_policy.read",
+            &json!({}),
+        )
+        .await?["result"]["window"]
+        .clone();
     let operations = [PlannedOperation {
         key: POLICY.into(),
         input: json!({"kind":"window","minutes":20,"hours":4,"expected":expected}),
@@ -203,6 +322,17 @@ async fn main() -> Outcome {
         "tenant administrator reviews only the tenant window",
         review["valid"] == true && review["results"][0]["preview"]["result"]["before"] == expected,
     )?;
+    check(
+        "review refuses two writes to the same window",
+        plans
+            .preview(
+                &mut db,
+                &authority,
+                &[operations[0].clone(), operations[0].clone()],
+            )
+            .await?["results"][1]["error"]["code"]
+            == "invalid_input",
+    )?;
     plans
         .commit(&mut db, &scope, &authority, &operations)
         .await?;
@@ -211,18 +341,89 @@ async fn main() -> Outcome {
         "agent saves the tenant window",
         window.tenant_window_minutes == 20 && window.tenant_cap_hours == 4,
     )?;
+    let sql = db.get().await?;
+    sql.execute(
+        "UPDATE base_settings SET value='60'::jsonb WHERE tenant_id=$1 AND scope_type='tenant' AND key='step_up.window_minutes'",
+        &[&human.tenant()],
+    ).await?;
+    sql.execute(
+        "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES ('step_up.window_limit_minutes',0,'global',0,'30'::jsonb,false)",
+        &[],
+    ).await?;
+    db.release();
+    let before = registry
+        .read(
+            &mut db,
+            &scope,
+            "base.authz_agent.step_up_policy.read",
+            &json!({}),
+        )
+        .await?["result"]["window"]
+        .clone();
+    let version = browser
+        .version(&mut db, &mut *settings, "cap_hours", 4)
+        .await?;
+    let stale = [PlannedOperation {
+        key: POLICY.into(),
+        input: json!({"kind":"window","minutes":30,"hours":5,"expected":before}),
+    }];
+    check(
+        "review accepts the window before its installation limit changes",
+        plans.preview(&mut db, &authority, &stale).await?["valid"] == true,
+    )?;
+    db.get().await?.execute(
+        "UPDATE base_settings SET value='60'::jsonb WHERE tenant_id=0 AND scope_type='global' AND key='step_up.window_limit_minutes'",
+        &[],
+    ).await?;
+    db.release();
+    check(
+        "a changed installation limit refuses the reviewed agent window",
+        matches!(plans.commit(&mut db, &scope, &authority, &stale).await,
+            Err(bilibi_agent_api::Error::PlanRejected(ref results))
+            if results[0]["error"]["reason"] == "record_changed"),
+    )?;
+    browser
+        .event(
+            &mut db,
+            &mut *settings,
+            json!({
+                "type":"save_field","field":"cap_hours","value":"5","version":version,
+            }),
+        )
+        .await?;
+    let window = step_up.window(&human).await?;
+    check(
+        "a changed installation limit leaves both reviewed tenant values intact",
+        window.tenant_window_minutes == 60 && window.tenant_cap_hours == 4,
+    )?;
+    let sql = db.get().await?;
+    sql.execute(
+        "UPDATE base_settings SET value='20'::jsonb WHERE tenant_id=$1 AND scope_type='tenant' AND key='step_up.window_minutes'",
+        &[&human.tenant()],
+    ).await?;
+    sql.execute(
+        "DELETE FROM base_settings WHERE tenant_id=0 AND scope_type='global' AND key='step_up.window_limit_minutes'",
+        &[],
+    ).await?;
+    db.release();
     db.get().await?.execute("INSERT INTO user_bootstrap(id,tenant_name,company_name,company_code,admin_email,tenant_id,user_id,company_id,affiliation_settled_at) SELECT 1,t.name,c.name,c.code,i.email,t.id,u.id,c.id,now() FROM tenants t JOIN platform_operator o ON o.tenant_id=t.id AND o.singleton JOIN tenant_primary_companies pc ON pc.tenant_id=t.id JOIN companies c ON c.tenant_id=t.id AND c.id=pc.company_id JOIN users u ON u.tenant_id=t.id AND u.id=$1 JOIN user_identities i ON i.id=u.identity_id", &[&human.user()]).await?;
     db.release();
-    let role_page = page(
-        &pages,
-        &mut db,
-        &human,
-        &login.token,
-        "create-role",
-        ROLE,
-        json!({"name":"Browser parity role","company_id":1,"capabilities":[]}),
-    )
-    .await?;
+    let mut roles_page = browser
+        .mount(&mut db, "role-create", HashMap::new())
+        .await?;
+    let created = browser.event(&mut db, &mut *roles_page, json!({
+        "type":"create-role","role[name]":"Browser parity role","role[company_id]":"company:1",
+    })).await?;
+    let role_id: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT id FROM roles WHERE tenant_id=$1 AND name=$2",
+            &[&human.tenant(), &"Browser parity role"],
+        )
+        .await?
+        .get(0);
+    db.release();
     let role_agent = agent(
         &plans,
         &mut db,
@@ -232,16 +433,19 @@ async fn main() -> Outcome {
         json!({"name":"Agent parity role","company_id":1,"capabilities":[]}),
     )
     .await?;
+    let agent_role_id = role_agent["results"][0]["result"]["result"]["role_id"]
+        .as_i64()
+        .ok_or("missing agent role ID")?;
     check(
         "browser and agent create roles",
-        role_page["result"]["role_id"].is_i64()
-            && role_agent["results"][0]["result"]["result"]["role_id"].is_i64(),
+        created.redirect.as_deref() == Some(format!("/authz/roles/{role_id}").as_str())
+            && agent_role_id != role_id,
     )?;
-    let role_id = role_page["result"]["role_id"].as_i64().ok_or("role id")?;
     let catalog = {
         let client = db.get().await?;
         bilibi_authz::field_catalog::tenant_catalog(&**client, &human).await?
     };
+    let seeded = restrictions.list(&db, &human).await?;
     db.release();
     let fields: Vec<(String, String)> = catalog
         .tables()
@@ -251,110 +455,160 @@ async fn main() -> Outcome {
                 .iter()
                 .map(move |f| (t.id.to_owned(), f.id.to_string()))
         })
+        .filter(|(table, field)| {
+            !seeded
+                .iter()
+                .any(|row| &row.table_id == table && &row.field_id == field)
+        })
         .take(2)
         .collect();
     check("two restrictable fields available", fields.len() == 2)?;
-    for (index, field) in fields.iter().enumerate() {
-        let selected = vec![field.clone()];
-        let expected = {
-            let client = db.get().await?;
-            restrictions
-                .snapshot_on(&**client, &human, &selected)
-                .await?
-        };
-        db.release();
-        let input =
-            json!({"fields":selected,"roles":[role_id],"mode":"withhold","expected":expected});
-        if index == 0 {
-            page(
-                &pages,
-                &mut db,
-                &human,
-                &login.token,
-                "restrict",
-                FIELD,
-                input,
-            )
-            .await?;
-        } else {
-            agent(&plans, &mut db, &scope, &authority, FIELD, input).await?;
-        }
+    let mut fields_page = browser
+        .mount(&mut db, "field-restrictions", HashMap::new())
+        .await?;
+    let browser_field = format!("{}.{}", fields[0].0, fields[0].1);
+    for event in [
+        json!({"type":"new"}),
+        json!({
+            "type":"validate","restriction[role_ids][]":role_id.to_string(),
+            "restriction[table_ids][]":fields[0].0,"restriction[field_keys][]":browser_field,
+            "restriction[mode]":"withhold",
+        }),
+        json!({"type":"restrict"}),
+    ] {
+        browser.event(&mut db, &mut *fields_page, event).await?;
     }
-    let count: i64 = db
-        .get()
-        .await?
-        .query_one(
-            "SELECT count(*) FROM field_restrictions WHERE tenant_id=$1 AND role_id=$2",
-            &[&human.tenant(), &role_id],
-        )
-        .await?
-        .get(0);
-    check("both paths persist field restrictions", count == 2)?;
+    let selected = vec![fields[1].clone()];
+    let expected = {
+        let client = db.get().await?;
+        restrictions
+            .snapshot_on(&**client, &human, &selected)
+            .await?
+    };
     db.release();
-    for (index, field) in fields.iter().enumerate() {
-        let selected = vec![field.clone()];
-        let expected = {
-            let client = db.get().await?;
-            restrictions
-                .snapshot_on(&**client, &human, &selected)
-                .await?
-        };
-        db.release();
-        let input = json!({"fields":selected,"expected":expected});
-        if index == 0 {
-            page(
-                &pages,
-                &mut db,
-                &human,
-                &login.token,
-                "remove",
-                REMOVE,
-                input,
-            )
-            .await?;
-        } else {
-            agent(&plans, &mut db, &scope, &authority, REMOVE, input).await?;
-        }
-    }
-    let count: i64 = db
-        .get()
-        .await?
-        .query_one(
-            "SELECT count(*) FROM field_restrictions WHERE tenant_id=$1 AND role_id=$2",
-            &[&human.tenant(), &role_id],
-        )
-        .await?
-        .get(0);
-    check("both paths remove field restrictions", count == 0)?;
+    let field_input = json!({
+        "fields":selected,"roles":[role_id],"mode":"withhold","expected":expected,
+    });
+    let field_step = PlannedOperation {
+        key: FIELD.into(),
+        input: field_input.clone(),
+    };
+    let repeated_field = [field_step.clone(), field_step];
+    check(
+        "review refuses overlapping field restriction writes",
+        plans.preview(&mut db, &authority, &repeated_field).await?["results"][1]["error"]["code"]
+            == "invalid_input",
+    )?;
+    agent(&plans, &mut db, &scope, &authority, FIELD, field_input).await?;
+    let rows = restrictions.list(&db, &human).await?;
+    check(
+        "both paths persist field restrictions",
+        fields.iter().all(|(table, field)| {
+            rows.iter().any(|row| {
+                &row.table_id == table && &row.field_id == field && row.role_ids == [role_id]
+            })
+        }),
+    )?;
     db.release();
-    for (index, key) in [
-        "base.authz.principal_role.set",
-        "base.authz.role_capability.set",
-    ]
-    .iter()
-    .enumerate()
-    {
-        let expected = {
-            let client = db.get().await?;
-            step_up.policy_snapshot_on(&**client, &human, key).await?
-        };
-        db.release();
-        let input = json!({"kind":"mode","key":key,"mode":"every_time","expected":expected});
-        if index == 0 {
-            page(
-                &pages,
-                &mut db,
-                &human,
-                &login.token,
-                "confirm",
-                POLICY,
-                input,
-            )
-            .await?;
-        } else {
-            agent(&plans, &mut db, &scope, &authority, POLICY, input).await?;
-        }
+    for event in [
+        json!({"type":"edit","key":browser_field}),
+        json!({"type":"validate","restriction[role_ids][]":agent_role_id.to_string()}),
+        json!({"type":"save_roles"}),
+    ] {
+        browser.event(&mut db, &mut *fields_page, event).await?;
     }
+    let rows = restrictions.list(&db, &human).await?;
+    check(
+        "browser edits the selected restriction",
+        rows.iter().any(|row| {
+            row.table_id == fields[0].0
+                && row.field_id == fields[0].1
+                && row.role_ids == [agent_role_id]
+        }),
+    )?;
+    db.release();
+    browser
+        .event(
+            &mut db,
+            &mut *fields_page,
+            json!({
+                "type":"request_remove","key":browser_field,
+            }),
+        )
+        .await?;
+    browser
+        .event(&mut db, &mut *fields_page, json!({"type":"remove"}))
+        .await?;
+    let rows = restrictions.list(&db, &human).await?;
+    check(
+        "browser removes its selected field restriction",
+        !rows
+            .iter()
+            .any(|row| row.table_id == fields[0].0 && row.field_id == fields[0].1),
+    )?;
+    let expected = {
+        let client = db.get().await?;
+        restrictions
+            .snapshot_on(&**client, &human, &selected)
+            .await?
+    };
+    db.release();
+    agent(
+        &plans,
+        &mut db,
+        &scope,
+        &authority,
+        REMOVE,
+        json!({
+            "fields":selected,"expected":expected,
+        }),
+    )
+    .await?;
+    check(
+        "agent removes its selected field restriction",
+        !restrictions
+            .list(&db, &human)
+            .await?
+            .iter()
+            .any(|row| row.table_id == fields[1].0 && row.field_id == fields[1].1),
+    )?;
+    db.release();
+    let mut policy_page = browser
+        .mount(
+            &mut db,
+            "step-up",
+            [("tab".into(), "actions".into())].into(),
+        )
+        .await?;
+    browser
+        .event(
+            &mut db,
+            &mut *policy_page,
+            json!({
+                "type":"request_every_time","key":"base.authz.principal_role.set",
+            }),
+        )
+        .await?;
+    browser
+        .event(&mut db, &mut *policy_page, json!({"type":"confirm"}))
+        .await?;
+    let key = "base.authz.role_capability.set";
+    let expected = {
+        let client = db.get().await?;
+        step_up.policy_snapshot_on(&**client, &human, key).await?
+    };
+    db.release();
+    agent(
+        &plans,
+        &mut db,
+        &scope,
+        &authority,
+        POLICY,
+        json!({
+            "kind":"mode","key":key,"mode":"every_time","expected":expected,
+        }),
+    )
+    .await?;
     let modes = step_up.rules(&human).await?;
     check(
         "both paths save 2FA operation policies",
@@ -380,16 +634,36 @@ async fn main() -> Outcome {
         db.release();
         let input = json!({"kind":"floor","key":key,"floor":floor,"expected":expected});
         if label == "browser" {
-            page(
-                &pages,
-                &mut db,
-                &human,
-                &login.token,
-                "confirm",
-                POLICY,
-                input,
-            )
-            .await?;
+            let overlap = [
+                PlannedOperation {
+                    key: POLICY.into(),
+                    input: json!({
+                        "kind":"mode","key":key,"mode":"every_time","expected":expected,
+                    }),
+                },
+                PlannedOperation {
+                    key: POLICY.into(),
+                    input: input.clone(),
+                },
+            ];
+            let review = plans.preview(&mut db, &authority, &overlap).await?;
+            check(
+                "review refuses overlapping mode and floor changes",
+                review["results"][0]["valid"] == true
+                    && review["results"][1]["error"]["code"] == "invalid_input",
+            )?;
+            browser
+                .event(
+                    &mut db,
+                    &mut *policy_page,
+                    json!({
+                        "type":"request_lock","key":key,
+                    }),
+                )
+                .await?;
+            browser
+                .event(&mut db, &mut *policy_page, json!({"type":"confirm"}))
+                .await?;
         } else {
             agent(&plans, &mut db, &scope, &authority, POLICY, input).await?;
         }
@@ -403,54 +677,66 @@ async fn main() -> Outcome {
             saved["floor"] == floor,
         )?;
     }
-    let mut prior_limits = (720, 24);
-    for (label, minutes, hours) in [("browser", 600, 20), ("agent", 500, 18)] {
-        let (previous_minutes, previous_hours) = prior_limits;
-        let expected = json!({
-            "tenant_window_minutes":20,"tenant_cap_hours":4,
-            "window_limit_minutes":previous_minutes,"cap_limit_hours":previous_hours,
-        });
-        let policy = registry
-            .read(
-                &mut db,
-                &scope,
-                "base.authz_agent.step_up_policy.read",
-                &json!({}),
-            )
-            .await?;
-        check(
-            "installation owner reads both limits",
-            policy["result"]["window"] == expected,
-        )?;
-        let input = json!({"kind":"limits","minutes":minutes,"hours":hours,"expected":expected});
-        if label == "browser" {
-            page(
-                &pages,
-                &mut db,
-                &human,
-                &login.token,
-                "save_field",
-                POLICY,
-                input,
-            )
-            .await?;
-        } else {
-            agent(&plans, &mut db, &scope, &authority, POLICY, input).await?;
-        }
-        let window = step_up.window(&human).await?;
-        check(
-            &format!("{label} saves the installation limits"),
-            window.window_limit_minutes == minutes && window.cap_limit_hours == hours,
-        )?;
-        prior_limits = (minutes, hours);
-    }
-    let expected_events = [
-        ("authz.field_restriction.removed", 1),
-        ("authz.field_restriction.set", 1),
-        ("authz.role.create", 1),
-        ("base.step_up.policy.update", 4),
+    browser
+        .save_window(&mut db, &mut *settings, "window_limit_minutes", 720, 600)
+        .await?;
+    let window = step_up.window(&human).await?;
+    check(
+        "browser saves the installation limit and preserves the other value",
+        window.window_limit_minutes == 600 && window.cap_limit_hours == 24,
+    )?;
+    browser
+        .save_window(&mut db, &mut *settings, "cap_limit_hours", 24, 21)
+        .await?;
+    let window = step_up.window(&human).await?;
+    check(
+        "browser saves the installation cap and preserves the window limit",
+        window.window_limit_minutes == 600 && window.cap_limit_hours == 21,
+    )?;
+    let policy = registry
+        .read(
+            &mut db,
+            &scope,
+            "base.authz_agent.step_up_policy.read",
+            &json!({}),
+        )
+        .await?;
+    let expected = &policy["result"]["window"];
+    check(
+        "installation owner reads both limits",
+        expected["window_limit_minutes"] == 600 && expected["cap_limit_hours"] == 21,
+    )?;
+    let limits_input = json!({"kind":"limits","minutes":500,"hours":18,"expected":expected});
+    let window_input = json!({"kind":"window","minutes":18,"hours":4,"expected":expected});
+    let overlap = [
+        PlannedOperation {
+            key: POLICY.into(),
+            input: limits_input.clone(),
+        },
+        PlannedOperation {
+            key: POLICY.into(),
+            input: window_input,
+        },
     ];
-    let keys: Vec<_> = expected_events.iter().map(|(event, _)| *event).collect();
+    let review = plans.preview(&mut db, &authority, &overlap).await?;
+    check(
+        "review refuses overlapping installation and tenant window changes",
+        review["results"][0]["valid"] == true
+            && review["results"][1]["error"]["code"] == "invalid_input",
+    )?;
+    agent(&plans, &mut db, &scope, &authority, POLICY, limits_input).await?;
+    let window = step_up.window(&human).await?;
+    check(
+        "agent saves both installation limits",
+        window.window_limit_minutes == 500 && window.cap_limit_hours == 18,
+    )?;
+    let expected_events = [
+        ("authz.field_restriction.removed", 1, 1),
+        ("authz.field_restriction.set", 2, 1),
+        ("authz.role.create", 1, 1),
+        ("base.step_up.policy.update", 6, 4),
+    ];
+    let keys: Vec<_> = expected_events.iter().map(|(event, _, _)| *event).collect();
     let events: Vec<(String, i64, i64)> = db
         .get()
         .await?
@@ -467,9 +753,80 @@ async fn main() -> Outcome {
         events
             .iter()
             .map(|(event, browser, agent)| (event.as_str(), *browser, *agent))
-            .eq(expected_events.map(|(event, count)| (event, count, count))),
+            .eq(expected_events),
     )?;
     db.release();
+    db.get().await?.execute(
+        "INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id) VALUES($1,$2,'retired_table','retired_field')",
+        &[&human.tenant(), &role_id],
+    ).await?;
+    db.release();
+    grants
+        .set_direct(
+            &mut db,
+            &human,
+            human.user(),
+            "admin.authz.role.list",
+            Some(Direct::Deny),
+        )
+        .await?;
+    let inventory = registry
+        .read(
+            &mut db,
+            &scope,
+            "base.authz_agent.field_restriction.read",
+            &json!({}),
+        )
+        .await?;
+    check(
+        "field managers discover stale restrictions and role choices without role list access",
+        inventory["result"]["restrictions"]
+            .as_array()
+            .is_some_and(|rows| {
+                rows.iter().any(|row| {
+                    row["table_id"] == "retired_table"
+                        && row["field_id"] == "retired_field"
+                        && row["restrictable"] == false
+                        && row["role_ids"] == json!([role_id])
+                })
+            })
+            && inventory["result"]["roles"].as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row["id"] == role_id && row["name"] == "Browser parity role")
+            }),
+    )?;
+    let selected = json!([["retired_table", "retired_field"]]);
+    let stale = registry
+        .read(
+            &mut db,
+            &scope,
+            "base.authz_agent.field_restriction.read",
+            &json!({"fields":selected}),
+        )
+        .await?;
+    agent(
+        &plans,
+        &mut db,
+        &scope,
+        &authority,
+        REMOVE,
+        json!({
+            "fields":selected,"expected":stale["result"]["snapshot"],
+        }),
+    )
+    .await?;
+    check(
+        "agent removes the discovered stale restriction",
+        !restrictions
+            .list(&db, &human)
+            .await?
+            .iter()
+            .any(|row| row.table_id == "retired_table" && row.field_id == "retired_field"),
+    )?;
+    db.release();
+    grants
+        .set_direct(&mut db, &human, human.user(), "admin.authz.role.list", None)
+        .await?;
     let selected = vec![fields[0].clone()];
     let expected = {
         let client = db.get().await?;
@@ -700,14 +1057,16 @@ async fn main() -> Outcome {
             ))
         ),
     )?;
-    let call = Call {
-        scope: &human,
-        credential: &login.token,
-        service: "base/authz.pages",
-        event: "create-role",
-        contract: ROLE,
-    };
-    check("role creation with permissions requires 2FA on the browser path", matches!(pages.submit(&mut db, &call, json!({"name":"Protected browser role","company_id":1,"capabilities":["admin.company.view"]})).await, Err(bilibi_agent_api::Error::Backend(Error::StepUpRequired { .. }))))?;
+    let mut roles_page = browser
+        .mount(&mut db, "role-create", HashMap::new())
+        .await?;
+    check(
+        "role creation with permissions requires 2FA on the browser path",
+        matches!(browser.event(&mut db, &mut *roles_page, json!({
+            "type":"create-role","role[name]":"Protected browser role","role[company_id]":"company:1",
+            "capability_keys[]":["admin.company.view"],
+        })).await, Err(Error::StepUpRequired { .. })),
+    )?;
     println!("Authorization parity walkthrough complete.");
     Ok(())
 }
