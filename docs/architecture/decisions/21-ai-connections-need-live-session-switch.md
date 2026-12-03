@@ -12,7 +12,7 @@ Each connection has its own on/off switch. Approval or switching it on records t
 
 Every AI request checks the connection, account, permissions and the recorded session. The session check reads the idle and absolute limits without recording browser activity. Signing out, session expiry and account credential resets therefore switch access off without a cleanup job. A job already accepted continues under the normal background-job rules.
 
-An editable AI review may open as a Bilibi browser page when the AI host cannot render MCP Apps. That page opens only in the exact session holding the connection's switch and uses the same Agent API card and operation contracts as the inline frame. Its URL contains an unguessable one-review id but no credential. A transfer, switch-off, sign-out or session expiry refuses it.
+The browser review uses the same Agent API card and operation contracts as the inline frame. It checks the live switch on the originating connection. See [editable write reviews](../../../apps/base/agent_api/README.md#editable-write-reviews) for when the browser is needed and how access is checked.
 
 The status-bar AI panel and the AI Connect page show one switch per connection. [DESIGN.md](../../../DESIGN.md#shell) describes the tag's states. Changes use the existing live connection-update channel, so the account's other open pages update too. A session's end (sign-out, termination or pruned expiry) wakes only the holders' panels, and an open panel re-checks once a minute for a session that lapsed unpruned.
 

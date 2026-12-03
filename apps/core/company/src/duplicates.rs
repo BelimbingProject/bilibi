@@ -1,6 +1,6 @@
 //! Company duplicate candidates.
 use crate::organisation::trimmed;
-use crate::{CompanyService, FieldError, NewCompany, policy};
+use crate::{policy, CompanyService, FieldError, NewCompany};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::{ReadClient, Scope};
