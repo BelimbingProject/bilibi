@@ -203,11 +203,24 @@ async fn preview_update_on(
             json!({"summary":format!("Rename {label} to {name}"),"user_id":user,"version":wanted_version,"field":"name","name":name})
         }
         Change::Person(person) => {
-            let summary = match person {
-                Some(id) => format!("Link {label} to Person {}", id.get()),
-                None => format!("Unlink the Person from {label}"),
+            let (summary, person_link) = match person {
+                Some(id) => (
+                    format!("Link {label} to Person {}", id.get()),
+                    format!("Link to Person {}", id.get()),
+                ),
+                None => (
+                    format!("Unlink the Person from {label}"),
+                    "Unlink Person".into(),
+                ),
             };
-            json!({"summary":summary,"user_id":user,"version":wanted_version,"field":"person_id","person_id":person.map(PersonId::get)})
+            json!({
+                "summary": summary,
+                "user_id": user,
+                "version": wanted_version,
+                "field": "person_id",
+                "person_id": person.map(PersonId::get),
+                "person_link": person_link,
+            })
         }
     };
     Ok(preview.into())
