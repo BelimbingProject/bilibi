@@ -184,6 +184,18 @@ pub struct Recipient {
 /// insert and audit evidence stay bounded.
 pub const BATCH_MAX: usize = 1000;
 
+/// Does an active suppression for one of `reasons` stop this one recipient
+/// of a required message on `channel` (`Consent::suppressed_on`)? The
+/// contact is the person, the address, or both.
+#[derive(Clone, Debug)]
+pub struct SuppressionCheck {
+    /// The company on whose behalf the message would be sent.
+    pub company_id: i64,
+    pub contact: Contact,
+    pub channel: Channel,
+    pub reasons: Vec<Reason>,
+}
+
 /// One consent decision to record: a new version for its person or address,
 /// purpose and channel.
 #[derive(Clone, Debug)]

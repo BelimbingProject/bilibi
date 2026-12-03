@@ -24,8 +24,8 @@ pub use contributions::{
 };
 pub use model::{
     normalise, Answer, Batch, Capture, Channel, Contact, DecisionInput, FieldError, NewAddress,
-    Question, Reason, Recipient, Refusal, Source, SuppressionInput, ADDRESS_MAX, BATCH_MAX,
-    EVIDENCE_MAX, KEY_MAX, LIFT_REASON_MAX,
+    Question, Reason, Recipient, Refusal, Source, SuppressionCheck, SuppressionInput, ADDRESS_MAX,
+    BATCH_MAX, EVIDENCE_MAX, KEY_MAX, LIFT_REASON_MAX,
 };
 pub use portal::{PortalDecision, PortalDecisionInput, PortalStanding};
 
@@ -670,6 +670,54 @@ impl Consent {
         bilibi_company::authorize_work_target(client, &scope, company_id, SUPPRESSIONS_VIEW)
             .await?;
         store::suppressions(client, &scope, company_id, filter).await
+    }
+
+    /// Whether an active suppression for one of `check.reasons` stops this
+    /// one recipient on the channel: the person, the address, or the
+    /// address's keyed hash after an erasure. For a required message (an
+    /// invitation, a reminder), which `check` would also ask consent of. It
+    /// answers yes or no, shows no suppression and logs nothing, so a sender
+    /// needs no `core.consent.suppressions.view`. Runs on the caller's
+    /// connection or transaction. Needs `core.consent.check` and work in the
+    /// company.
+    pub async fn suppressed_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        check: &SuppressionCheck,
+    ) -> WriteResult<bool> {
+        let scope = self.fresh(client, scope).await?;
+        bilibi_authz::authorize_proof(client, &scope, CHECK).await?;
+        let mut errors = Vec::new();
+        if check.channel == Channel::Any {
+            errors.push(model::field(
+                "channel",
+                "must be the channel the message is sent on",
+            ));
+        }
+        if check.reasons.is_empty() {
+            errors.push(model::field("reasons", "must name at least one reason"));
+        }
+        let contact = model::contact(&check.contact, check.channel, true, &mut errors);
+        invalid(errors)?;
+        bilibi_company::authorize_work_target(client, &scope, check.company_id, CHECK).await?;
+        let hash = self
+            .address_hashes(client, &scope, &[&contact])
+            .await?
+            .into_iter()
+            .next()
+            .flatten();
+        let suppressed = store::suppressed(
+            client,
+            &scope,
+            check.company_id,
+            check.channel,
+            &check.reasons,
+            &contact,
+            hash.as_deref(),
+        )
+        .await?;
+        Ok(suppressed)
     }
 }
 

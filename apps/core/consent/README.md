@@ -6,7 +6,7 @@ Core Consent keeps one company-scoped answer to whether a person may be contacte
 
 **A sender checks Consent immediately before dispatch.** A queue-time answer is never permission to send later. The check reads the current decisions and suppressions, records a new answer, and leaves delivery idempotency with the sender.
 
-An invoice, payslip, security notice or other required business message does not use Consent. The business module proves that the message is required through its own operation. A caller cannot bypass Consent by naming an elective message `transactional`.
+An invoice, payslip, security notice or other required business message does not ask Consent's eligibility check. The business module proves that the message is required through its own operation. A caller cannot bypass Consent by naming an elective message `transactional`. A required message that must still stop at a hard bounce or a complaint (an Activity invitation or reminder) asks [`suppressed_on`](#suppression-only-check) instead.
 
 Consent owns decisions, withdrawals, evidence, purpose and channel scope, company-scoped suppressions, eligibility checks, and the panel on a person's record. A Domain owns campaigns, journeys, contact-pressure rules, preference-centre presentation and provider integrations.
 
@@ -90,6 +90,16 @@ All tables carry `tenant_id` and `company_id`. A subject is either one Core pers
 
 **A dispatch check takes a shared lock for its company.** Archiving takes the same lock exclusively and waits for the sender to commit. Concurrent checks and ordinary company writes can continue. Recording, suppressing and lifting still hold the company row with `FOR NO KEY UPDATE`.
 
+## Suppression-only check
+
+**`suppressed_on` answers whether an active suppression for one of the requested reasons stops one recipient of a required message: `true` or `false`, nothing else.**
+
+- Input: `SuppressionCheck { company_id, contact, channel, reasons }`. The contact is a person, an address, or both; the channel is the one the message goes on (not `any`); at least one reason.
+- Matches: the person, the normalised address, or the address's keyed hash after an erasure, in that company and tenant, on that channel, still active. Consent decisions and purposes are not read.
+- Private: no suppression row, id or evidence comes back, and nothing is logged.
+- Access: `core.consent.check` and work in the company, proved again on the caller's connection or transaction, which it reads (no second pooled connection). The Suppressions list key `core.consent.suppressions.view` is not needed, so an Activity organizer (Staff) can ask.
+- Runtime proof: `cargo run -p bilibi-consent --example suppression-check-proof --locked` (`seed` first, `BILIBI_DISPOSABLE_CONSENT_DEMO=yes`) on a disposable database, or `scripts/run-walkthroughs.sh consent-suppression-check`. A Staff organizer without the list key is refused the list, passes an unsuppressed guest, and is stopped at hard-bounced and complained-about addresses and people; an unrequested reason, another channel, another company, a lifted suppression and tenant 2's rows stop nothing; no desk, another tenant's company, invalid input and a revoked role are refused.
+
 ## Facade
 
 The crate root exports `Consent`, its inputs and its result types. Every method takes a sealed `Scope` (the `portal_*` methods a sealed `PortalScope`) and rechecks access.
@@ -100,13 +110,14 @@ The crate root exports `Consent`, its inputs and its result types. Every method 
 | `check_many` | `check` for up to 1,000 recipients of one message, in one pass |
 | `preview` | Show the answer now without logging it |
 | `preview_on` | `preview` on the caller's connection or transaction, for a caller that holds one (a queue job deciding whether to send); same access rule and answer, nothing logged |
+| `suppressed_on` | Whether an active suppression for one of the requested reasons stops one recipient of a required message, on the caller's connection or transaction ([Suppression-only check](#suppression-only-check)) |
 | `record` | Add a grant or withdrawal with evidence |
 | `suppress` | Add an active suppression; repeating the same suppression is idempotent |
 | `lift` | Lift a suppression with a reason |
 | `suppression` | Read the one suppression about to be lifted (`core.consent.manage`) |
 | `for_person`, `history` | Read current standing and evidence for one company and person |
 | `suppressions` | Read the company suppression list (`core.consent.suppressions.view`) |
-| `suppressions_on` | `suppressions` on the caller's connection or transaction, for a sender checking them in its dispatch transaction; same access rule and answer |
+| `suppressions_on` | `suppressions` on the caller's connection or transaction; same access rule and answer. A sender asking about one recipient uses `suppressed_on` |
 | `portal_for_person`, `portal_history`, `portal_purposes` | With `core.consent.portal.manage`, customers can read active purposes, their current decisions and the default, and their decision history for the primary sending company. Each decision shows the purpose, channel, version, choice, time, source, and capture method. |
 | `portal_record_in` | Customer-scoped `PortalScope` write in the caller's `MutationTransaction` (`PortalScope::mutation_context`), recording the customer's own per-purpose, per-channel decision against the tenant's primary sending company with `Source::Portal`, `Capture::Web`, the fixed evidence "given through the portal" and `actor_role = customer` (`core.consent.portal.manage`); it locks the customer's account and re-proves it before the insert, so a revoked customer records nothing |
 
@@ -116,7 +127,7 @@ The public capability keys:
 | --- | --- | --- | --- |
 | `core.consent.view` | The Consent panel on a contact: `for_person`, `history`, `preview`, the purposes | Yes | Yes |
 | `core.consent.record` | Recording a grant or withdrawal | Yes | Yes |
-| `core.consent.check` | `check`, `check_many` and `suppress` | Yes | Yes |
+| `core.consent.check` | `check`, `check_many`, `suppressed_on` and `suppress` | Yes | Yes |
 | `core.consent.suppressions.view` | The Suppressions page under Administration: `suppressions`, `suppressions_on` | Yes | No |
 | `core.consent.manage` | Lifting a suppression, on the panel or the page, and the Consent setting | Yes | No |
 | `core.consent.portal.manage` | Customer portal door (`portal_for_person`, `portal_history`, `portal_purposes`, `portal_record_in`); portal audience, extended onto `portal_customer` | No | No |

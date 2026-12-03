@@ -169,6 +169,7 @@ WALKTHROUGHS=(
   'core|company-low-findings|apps/core/company|company-low-findings-proof|migrate|BILIBI_COMPANY_DEMO=disposable|-'
   'core|company-details-parity|apps/core/company|company-details-parity|migrate|BILIBI_COMPANY_DEMO=disposable|-'
   'core|consent-dispatch-check|apps/core/consent|dispatch-check-proof|none|BILIBI_DISPOSABLE_CONSENT_DEMO=yes|seed;-'
+  'core|consent-suppression-check|apps/core/consent|suppression-check-proof|none|BILIBI_DISPOSABLE_CONSENT_DEMO=yes|seed;-'
   'core|consent-search-retention|apps/core/consent|search-retention-proof|none|BILIBI_DISPOSABLE_CONSENT_DEMO=yes|seed;-'
   'core|consent-portal|apps/core/consent|portal-consent-walkthrough|migrate|BILIBI_CONSENT_PORTAL_DEMO=disposable|-'
   'core|currency|apps/core/currency|currency-walkthrough|seed|BILIBI_CURRENCY_DEMO=disposable|-'
