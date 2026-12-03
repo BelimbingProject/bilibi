@@ -146,37 +146,16 @@ impl ResetMail {
         let row = tx
             .sql()
             .query_opt(
-                "SELECT i.id,u.name,i.email,EXISTS(SELECT 1 FROM password_reset_tokens r WHERE r.identity_id=i.id AND r.created_at>now()-make_interval(secs => $3::double precision)) FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active' AND i.email_verified_at IS NOT NULL FOR UPDATE OF i",
-                &[&tenant, &user, &RESET_THROTTLE_SECONDS],
+                "SELECT u.name,i.email FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active' AND i.email_verified_at IS NOT NULL FOR UPDATE OF i",
+                &[&tenant, &user],
             )
             .await?
             .ok_or(Error::Invalid)?;
-        let identity: i64 = row.get(0);
-        let name: String = row.get(1);
-        let address: String = row.get(2);
-        let recent: bool = row.get(3);
-        let token = (!recent).then(random_token).transpose()?;
-        if let Some(token) = &token {
-            let hash = digest(token);
-            let lifetime = self
-                .settings
-                .get_global(tx.sql(), RESET_LIFETIME)
-                .await?
-                .as_i64()
-                .ok_or(Error::Internal)? as f64
-                * 60.0;
-            tx.mutate(move |sql| {
-                Box::pin(async move {
-                    sql.execute(
-                        "INSERT INTO password_reset_tokens(identity_id,token_hash,created_at,expires_at) VALUES($1,$2,now(),now()+make_interval(secs => $3::double precision)) ON CONFLICT(identity_id) DO UPDATE SET token_hash=excluded.token_hash,created_at=excluded.created_at,expires_at=excluded.expires_at",
-                        &[&identity, &hash, &lifetime],
-                    )
-                    .await?;
-                    Ok(((), vec![token_change(identity, "issued")]))
-                })
-            })
+        let name: String = row.get(0);
+        let address: String = row.get(1);
+        let token = self
+            .issue_token_in(tx, tenant, user, &address, true)
             .await?;
-        }
         let reset = token
             .as_deref()
             .map(|token| (token, reset_link(&self.origin, &address, token)));
@@ -218,10 +197,7 @@ impl ResetMail {
         tenant: i64,
         user: i64,
         address: &str,
-        verified: bool,
     ) -> Result<Option<String>, Error> {
-        let token = random_token()?;
-        let hash = digest(&token);
         let client = db.get_mut().await?;
         let mut tx = self
             .mutations
@@ -230,6 +206,27 @@ impl ResetMail {
                 Context::system(tenant, PRINCIPAL, "user.reset_requested"),
             )
             .await?;
+        let token = self
+            .issue_token_in(&mut tx, tenant, user, address, false)
+            .await?;
+        if token.is_some() {
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
+        }
+        Ok(token)
+    }
+
+    async fn issue_token_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        tenant: i64,
+        user: i64,
+        address: &str,
+        verified: bool,
+    ) -> Result<Option<String>, Error> {
+        let token = random_token()?;
+        let hash = digest(&token);
         let lifetime = self
             .settings
             .get_global(tx.sql(), RESET_LIFETIME)
@@ -237,37 +234,18 @@ impl ResetMail {
             .as_i64()
             .ok_or(Error::Internal)? as f64
             * 60.0;
-        let address = address.to_owned();
         let issued = tx
-            .mutate(move |sql| {
-                Box::pin(async move {
-                    let identity: i64 = sql
-                        .query_opt(
-                            "INSERT INTO password_reset_tokens(identity_id,token_hash,created_at,expires_at) SELECT i.id,$3,now(),now()+make_interval(secs => $4::double precision) FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active' AND i.deleted_at IS NULL AND i.status='active' AND i.email=$6 AND (NOT $7 OR i.email_verified_at IS NOT NULL) ON CONFLICT (identity_id) DO UPDATE SET token_hash=excluded.token_hash,created_at=excluded.created_at,expires_at=excluded.expires_at WHERE password_reset_tokens.created_at<=now()-make_interval(secs => $5::double precision) RETURNING identity_id",
-                            &[&tenant, &user, &hash, &lifetime, &RESET_THROTTLE_SECONDS, &address, &verified],
-                        )
-                        .await?
-                        .ok_or(Error::Conflict)?
-                        .get(0);
-                    Ok((
-                        (),
-                        vec![token_change(identity, "issued")],
-                    ))
-                })
-            })
-            .await;
-        match issued {
-            Ok(()) => {
-                tx.commit().await?;
-                Ok(Some(token))
-            }
-            // Throttled: a token issued within the last minute stands.
-            Err(Error::Conflict) => {
-                tx.rollback().await?;
-                Ok(None)
-            }
-            Err(error) => Err(error),
-        }
+            .sql()
+            .query_opt(
+                "INSERT INTO password_reset_tokens(identity_id,token_hash,created_at,expires_at) SELECT i.id,$3,now(),now()+make_interval(secs => $4::double precision) FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active' AND i.deleted_at IS NULL AND i.status='active' AND i.email=$6 AND (NOT $7 OR i.email_verified_at IS NOT NULL) ON CONFLICT (identity_id) DO UPDATE SET token_hash=excluded.token_hash,created_at=excluded.created_at,expires_at=excluded.expires_at WHERE password_reset_tokens.created_at<=now()-make_interval(secs => $5::double precision) RETURNING identity_id",
+                &[&tenant, &user, &hash, &lifetime, &RESET_THROTTLE_SECONDS, &address, &verified],
+            )
+            .await?;
+        let Some(row) = issued else {
+            return Ok(None);
+        };
+        tx.record(token_change(row.get(0), "issued")).await?;
+        Ok(Some(token))
     }
 
     /// Delivers `message` after the caller returns; a failed delivery
@@ -372,7 +350,7 @@ impl ResetMail {
             crate::wording::SIGN_IN_LOCKED,
             &[("duration", Fact::Text(&duration))],
         )?;
-        let token = self.issue_token(db, tenant, user, &address, false).await?;
+        let token = self.issue_token(db, tenant, user, &address).await?;
         let reset = token
             .as_deref()
             .map(|token| (token, reset_link(&self.origin, &address, token)));
@@ -402,7 +380,7 @@ impl ResetMail {
         name: &str,
         address: &str,
     ) -> Result<ClaimMail, Error> {
-        let Some(token) = self.issue_token(db, tenant, user, address, false).await? else {
+        let Some(token) = self.issue_token(db, tenant, user, address).await? else {
             return Ok(ClaimMail::RecentlySent);
         };
         let origin = &self.origin;
@@ -676,7 +654,7 @@ impl UserService {
         let wording = self
             .templates
             .platform_wording(crate::wording::PASSWORD_RESET, &[])?;
-        let Some(token) = mail.issue_token(db, tenant, user, &address, false).await? else {
+        let Some(token) = mail.issue_token(db, tenant, user, &address).await? else {
             return finish_reset_request().await;
         };
         let link = match public {

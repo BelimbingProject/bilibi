@@ -16,6 +16,7 @@ use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_security::Scope;
 use bilibi_settings::Target;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use tokio_postgres::GenericClient;
 
@@ -129,6 +130,28 @@ pub(crate) fn validate_email(email: &str) -> std::result::Result<String, FieldEr
         Err(field_error("email", EMAIL_FORMAT))
     }
 }
+pub(crate) fn profile_fields(
+    name: &str,
+    email: &str,
+) -> std::result::Result<(String, String), Vec<FieldError>> {
+    let name_error = validate_name(name);
+    match (name_error, validate_email(email)) {
+        (None, Ok(email)) => Ok((name.trim().to_owned(), email)),
+        (name_error, email) => Err(name_error.into_iter().chain(email.err()).collect()),
+    }
+}
+
+pub(crate) fn profile_version(scope: &Scope, account: &Account) -> String {
+    Sha256::digest(
+        json!([scope.tenant(), account.id, account.version, account.email])
+            .to_string()
+            .as_bytes(),
+    )
+    .iter()
+    .map(|byte| format!("{byte:02x}"))
+    .collect()
+}
+
 pub(crate) fn validate_password(password: &str) -> Option<FieldError> {
     if password.is_empty() {
         Some(field_error("password", BLANK))
@@ -318,6 +341,7 @@ impl UserService {
         let account = self
             .open_account_write(tx, &scope, user, None, UPDATE)
             .await?;
+        bilibi_authz::authorize_key(tx.sql(), &scope, UPDATE).await?;
         if account.status != "active" || !account.email_verified {
             return Err(AccountError::Access(Error::Invalid));
         }
@@ -441,30 +465,17 @@ impl UserService {
         &self,
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
-        version: Option<i64>,
+        version: Option<&str>,
         name: &str,
         email: &str,
     ) -> std::result::Result<ProfileOutcome, AccountError> {
-        let mut errors = Vec::new();
-        errors.extend(validate_name(name));
-        let email = match validate_email(email) {
-            Ok(email) => Some(email),
-            Err(error) => {
-                errors.push(error);
-                None
-            }
-        };
-        if !errors.is_empty() {
-            return Err(AccountError::Validation(errors));
-        }
-        let email = email.expect("validated");
-        let name = name.trim().to_owned();
+        let (name, email) = profile_fields(name, email).map_err(AccountError::Validation)?;
         let scope = self.fresh(tx.sql(), scope).await?;
         let user = scope.user();
         let account = read_account(tx.sql(), &scope, user, true)
             .await?
             .ok_or(Error::Unauthorized)?;
-        if version.is_some_and(|wanted| wanted != account.version) {
+        if version.is_some_and(|wanted| wanted != profile_version(&scope, &account)) {
             return Err(AccountError::Conflict);
         }
         let email_changed = account.email != email;
@@ -667,30 +678,20 @@ impl UserService {
 
     /// Removes the signed-in account's picture choice. The old Media object is
     /// retained for the same lifecycle reason as a replaced portal logo.
-    pub async fn remove_profile_image(
+    pub(crate) async fn remove_profile_image_in(
         &self,
-        db: &mut Db,
+        tx: &mut MutationTransaction<'_>,
         scope: &Scope,
-    ) -> std::result::Result<(), bilibi_media::Error> {
-        let client = db.get_mut().await.map_err(Error::from)?;
-        let scope = self.fresh(&**client, scope).await?;
-        let mut tx = self
-            .mutations
-            .begin(
-                &mut *client,
-                scope.mutation_context("user.profile-image.remove"),
-            )
-            .await?;
+    ) -> Result<()> {
+        let scope = self.fresh(tx.sql(), scope).await?;
         self.settings
             .delete(
-                &mut tx,
+                tx,
                 &scope,
                 Target::User { company: None },
                 crate::PROFILE_IMAGE_KEY,
             )
-            .await?;
-        tx.commit().await?;
-        Ok(())
+            .await
     }
 
     /// Where a fresh sign-in goes (Web's seam): the chosen landing page when

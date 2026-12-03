@@ -96,6 +96,19 @@ pub(crate) async fn active_staff(
     Ok(Some(identity))
 }
 
+pub(crate) async fn offer_recipient(
+    client: &tokio_postgres::Transaction<'_>,
+    scope: &Scope,
+    target: i64,
+) -> std::result::Result<bilibi_security::AccountIdentity, OwnershipError> {
+    if target == scope.user() {
+        return Err(OwnershipError::Target);
+    }
+    active_staff(client, scope.tenant(), target)
+        .await?
+        .ok_or(OwnershipError::Target)
+}
+
 pub(crate) async fn expire_offers(
     tx: &mut bilibi_database::MutationTransaction<'_>,
     tenant: i64,
@@ -184,6 +197,22 @@ impl UserService {
         .await?)
     }
 
+    async fn confirm_ownership(
+        &self,
+        scope: &Scope,
+        operation: &str,
+        target: i64,
+    ) -> std::result::Result<(), OwnershipError> {
+        not_impersonated(scope)?;
+        let target = target.to_string();
+        if scope.agent().is_some() {
+            self.step_up.require(scope, operation, &target).await?;
+        } else {
+            self.step_up.require_code(scope, operation, &target).await?;
+        }
+        Ok(())
+    }
+
     pub async fn offer_ownership(
         &self,
         db: &mut Db,
@@ -209,10 +238,7 @@ impl UserService {
         scope: &Scope,
         target: i64,
     ) -> std::result::Result<i64, OwnershipError> {
-        not_impersonated(scope)?;
-        self.step_up
-            .require_code(scope, START, &target.to_string())
-            .await?;
+        self.confirm_ownership(scope, START, target).await?;
         let owner = bilibi_tenancy::prove_owner(tx.sql(), scope).await?;
         let scope = owner.scope();
         not_impersonated(scope)?;
@@ -222,13 +248,7 @@ impl UserService {
                 &[&"core/user.ownership-transfer"],
             )
             .await?;
-        if target == scope.user()
-            || active_staff(tx.sql(), scope.tenant(), target)
-                .await?
-                .is_none()
-        {
-            return Err(OwnershipError::Target);
-        }
+        offer_recipient(tx.sql(), scope, target).await?;
         expire_offers(tx, scope.tenant(), scope.user()).await?;
         let pending: bool = tx
             .sql()
@@ -302,10 +322,7 @@ impl UserService {
         scope: &Scope,
         offer: i64,
     ) -> std::result::Result<(), OwnershipError> {
-        not_impersonated(scope)?;
-        self.step_up
-            .require_code(scope, ACCEPT, &offer.to_string())
-            .await?;
+        self.confirm_ownership(scope, ACCEPT, offer).await?;
         let scope = self.fresh(tx.sql(), scope).await?;
         not_impersonated(&scope)?;
         let receipt = tx

@@ -191,7 +191,7 @@ The account binder locks any Person being assigned before it locks the account. 
 
 `/settings/profile` (`src/account_ui/profile.rs`) is
 the account's own name, email and landing page. The account is the
-sealed actor's, never a submitted id; `core.user.profile.read` supplies the version and `core.user.profile.update` calls `update_profile_in`, normalizes the email,
+sealed actor's, never a submitted id; `core.user.profile.read` supplies a version that covers the name and shared sign-in email. `core.user.profile.update` calls `update_profile_in`, normalizes the email,
 refuses a taken one (`has already been taken`) and leaves a changed address
 unverified, which the saved flash says. A shared-email change requires a portable browser session as credential-ownership proof; a tenant-SSO session and AI Connect can change the name but cannot change the portable email, and SCIM `userName` is tenant-local provisioning data. The landing page is the user-scope
 setting `ui.landing_menu_id` (`accounts::LANDING_KEY`, contributed in
@@ -199,7 +199,7 @@ setting `ui.landing_menu_id` (`accounts::LANDING_KEY`, contributed in
 open (`landing_pages`, the menu contributions read through the account's
 effective capabilities). Profile saves the choice through the same reviewed set or restore operation as the connector. The Web host asks `landing_route` where to go after sign-in and opens the workspace when the choice is unset or unreachable.
 
-The same page uploads or removes the account's own `ui.profile_image_asset_id`. Media accepts at most 1 MiB of byte-inspected PNG, JPEG or WebP data and serves it through a signed stream link; the sidebar uses the fixed-size picture and returns to the account's initials when it is absent or unreadable. These two events stay browser-only because the browser owns the uploaded bytes and Media proof; AI Connect cannot claim that artifact.
+The same page uploads or removes the account's own `ui.profile_image_asset_id`. Media accepts at most 1 MiB of byte-inspected PNG, JPEG or WebP data and serves it through a signed stream link; the sidebar uses the fixed-size picture and returns to the account's initials when it is absent or unreadable. Upload stays browser-only because it requires the image bytes and Media upload proof. The page and AI Connect both use `core.user.profile.remove_image` to remove the saved picture.
 
 Agents use `core.user.landing.read` for the reachable menu pages and current choice, then `core.user.landing.set` or `core.user.landing.restore` with its version. Use `core.user.pins.read` for the account's ordered shortcuts, `core.user.pins.set` to set that list and `core.user.pins.restore` to clear the list or remove one pin by ID. The existing shell and profile actions enforce the same owner rules. The account can remove a pin or restore the landing default under My settings › Customisations.
 

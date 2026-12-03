@@ -90,22 +90,14 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let sql = client.sql_client().await?;
+            let sql = client.transaction().ok_or(Error::Internal)?;
             match self {
                 Self::Start => {
-                    bilibi_tenancy::prove_owner(sql, scope).await?;
+                    let owner = bilibi_tenancy::prove_owner(sql, scope).await?;
                     let target = positive(input, "user_id")?;
-                    let tx = client.transaction().ok_or(Error::Internal)?;
-                    if target == scope.user()
-                        || ownership::active_staff(tx, scope.tenant(), target)
-                            .await?
-                            .is_none()
-                    {
-                        return Err(bilibi_agent_api::invalid(
-                            "user_id",
-                            "choose another active staff account in the operator tenant",
-                        ));
-                    }
+                    let recipient = ownership::offer_recipient(sql, owner.scope(), target)
+                        .await
+                        .map_err(ownership_error)?;
                     let pending: bool = sql.query_one("SELECT EXISTS(SELECT 1 FROM user_ownership_transfers WHERE tenant_id=$1 AND status='pending' AND expires_at>clock_timestamp())", &[&scope.tenant()]).await.map_err(Error::from)?.get(0);
                     if pending {
                         return Err(Error::Refused(
@@ -113,7 +105,7 @@ impl WriteHandler for Write {
                         )
                         .into());
                     }
-                    Ok(json!({"summary":format!("Offer installation ownership to user {target}"),"user_id":target,"expires_in_minutes":OFFER_MINUTES,"step_up":[ownership::START]}).into())
+                    Ok(json!({"summary":format!("Offer installation ownership to {}",recipient.name),"user_id":target,"name":recipient.name,"email":recipient.email,"expires_in_minutes":OFFER_MINUTES,"step_up":[ownership::START]}).into())
                 }
                 Self::Accept => {
                     let offer = positive(input, "offer_id")?;

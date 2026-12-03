@@ -220,7 +220,7 @@ For locks that several steps can take in different orders, owners reserve them d
 
 A handler can restrict which writes share a plan. `WriteHandler::requires_homogeneous_plan` requires every step to use the handler's operation key or one listed in `plan_companions`. When two operations declare this restriction and can share a plan, each must list the other. `WriteHandler::requires_single_owner_plan` requires every step to be a safe write from the same owner. These checks run before owner previews, on commit, and when a linked review opens.
 
-When every handler in a reviewed plan supplies an audit event, the plan records an event for each operation. A handler can use the operation key with `WriteHandler::audit_as_operation` or keep an existing event key with `WriteHandler::audit_event`. Plans with any handler that supplies no event use `base.agent_api.write`. A browser submission uses the event supplied by its handler, defaulting to the operation key. [Per-operation action capture](../database/README.md)
+A reviewed plan records an audit event for each operation whose handler supplies an event key. A handler can use the operation key with `WriteHandler::audit_as_operation` or keep an existing event key with `WriteHandler::audit_event`. If the plan includes any other writes, it records one `base.agent_api.write` action for those writes. A browser submission uses the event supplied by the handler, defaulting to the operation key. See [per-operation action capture](../database/README.md).
 
 The non-business reference write demonstrates version fencing and audited
 mutation. There is no product UI; the HTTP endpoints are the host's `/api/v1`

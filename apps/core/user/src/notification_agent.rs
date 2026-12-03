@@ -34,6 +34,8 @@ fn id(input: &Value) -> bilibi_agent_api::Result<i64> {
         .ok_or_else(|| bilibi_agent_api::invalid("notification_id", "must be a positive id"))
 }
 
+const PAGE_SIZE: i64 = 50;
+
 struct List;
 impl ReadHandler for List {
     fn owner(&self) -> &'static str {
@@ -47,15 +49,14 @@ impl ReadHandler for List {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let status = notifications::Status::parse(input["status"].as_str().unwrap_or("all"));
-            let page = input["page"].as_i64().unwrap_or(1).clamp(1, 1_000_000);
-            let page_size = input["page_size"].as_i64().unwrap_or(50).clamp(1, 100);
+            let page = input["page"].as_i64().unwrap_or(1);
+            let status = notifications::Status::All;
             let sql = client.sql_client().await?;
             let items =
-                notifications::list(sql, scope, status, page_size, (page - 1) * page_size).await?;
+                notifications::list(sql, scope, status, PAGE_SIZE, (page - 1) * PAGE_SIZE).await?;
             let count = notifications::count(sql, scope, status).await?;
             Ok(json!({
-                "status":status.key(),"page":page,"page_size":page_size,"count":count,
+                "page":page,"page_size":PAGE_SIZE,"count":count,
                 "notifications":items.into_iter().map(|item| json!({
                     "id":item.id,"kind":item.kind,"title":item.title,"body":item.body,
                     "url":item.url,"read":item.read
@@ -132,7 +133,7 @@ impl WriteHandler for Write {
 }
 
 fn list_schema() -> Value {
-    json!({"type":"object","properties":{"status":{"type":"string","enum":["all","unread","read"]},"page":{"type":"integer","minimum":1,"maximum":1000000},"page_size":{"type":"integer","minimum":1,"maximum":100}}})
+    json!({"type":"object","properties":{"page":{"type":"integer","minimum":1,"maximum":1000000}}})
 }
 fn one_schema() -> Value {
     json!({"type":"object","required":["notification_id"],"properties":{"notification_id":{"type":"integer","minimum":1}}})

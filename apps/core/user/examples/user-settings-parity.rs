@@ -170,6 +170,52 @@ impl<'a> Agent<'a> {
         })
     }
 
+    fn request(&self, proof: Option<String>) -> AgentRequest<'_> {
+        AgentRequest {
+            access: self.access,
+            claims: &self.claims,
+            trace: uuid::Uuid::new_v4().to_string(),
+            proof,
+        }
+    }
+
+    async fn confirm_and_commit(
+        &self,
+        db: &mut Db,
+        plans: &Plans,
+        browser: &mut Account,
+        operation: PlannedOperation,
+    ) -> Result<Value> {
+        let request = self.request(None);
+        let scope = request.scope(db).await?;
+        let operations = [operation];
+        let Err(bilibi_agent_api::Error::Backend(Error::StepUpRequired { operation, reason })) =
+            plans.commit(db, &scope, &request, &operations).await
+        else {
+            return Err("ownership must require fresh 2FA on the AI connection".into());
+        };
+        ensure(
+            operation == operations[0].key,
+            "the refusal names the ownership operation",
+        )?;
+        let confirmation = self
+            .access
+            .create_step_up_confirmation(db, &scope, operation, reason, &operations)
+            .await?;
+        let code = browser.proof().await;
+        let confirmed = self
+            .access
+            .submit_confirmation(db, &browser.scope, &confirmation.id, &code)
+            .await?;
+        ensure(
+            confirmed.status == "confirmed",
+            "the holder confirmed in Bilibi",
+        )?;
+        let retry = self.request(None);
+        let scope = retry.scope(db).await?;
+        Ok(plans.commit(db, &scope, &retry, &operations).await?)
+    }
+
     async fn commit(
         &self,
         db: &mut Db,
@@ -182,23 +228,12 @@ impl<'a> Agent<'a> {
             key: key.into(),
             input,
         }];
-        let preview_request = AgentRequest {
-            access: self.access,
-            claims: &self.claims,
-            trace: uuid::Uuid::new_v4().to_string(),
-            proof: None,
-        };
-        let preview = plans.preview(db, &preview_request, &operations).await?;
+        let preview = plans.preview(db, &self.request(None), &operations).await?;
         ensure(
             preview["valid"] == true,
             &format!("{key} has a valid AI review"),
         )?;
-        let request = AgentRequest {
-            access: self.access,
-            claims: &self.claims,
-            trace: uuid::Uuid::new_v4().to_string(),
-            proof,
-        };
+        let request = self.request(proof);
         let scope = request.scope(db).await?;
         Ok(plans.commit(db, &scope, &request, &operations).await?)
     }
@@ -295,18 +330,74 @@ async fn main() -> Result<()> {
         json!({"version":profile["result"]["version"],"name":"Browser Profile","email":profile["result"]["email"]}),
     )
     .await?;
+    let stale = contracts
+        .read(db, &owner.scope, "core.user.profile.read", &json!({}))
+        .await?;
+    db.get().await?.execute(
+        "UPDATE user_identities SET email=$1 WHERE id=(SELECT identity_id FROM users WHERE tenant_id=1 AND id=1)",
+        &[&"manager@intranet"],
+    ).await?;
+    let stale_save = page_submit(
+        db, &contracts, &owner, &owner.scope, "core/user.profile", "save_profile",
+        "core.user.profile.update",
+        json!({"version":stale["result"]["version"],"name":"Stale Profile","email":stale["result"]["email"]}),
+    ).await;
+    ensure(
+        matches!(stale_save, Err(error) if matches!(error.downcast_ref::<bilibi_agent_api::Error>(), Some(bilibi_agent_api::Error::Backend(Error::Conflict)))),
+        "a profile form opened before a shared sign-in email change is stale",
+    )?;
+
     let profile = contracts
         .read(db, &owner.scope, "core.user.profile.read", &json!({}))
         .await?;
-    owner_agent
-        .commit(
-            db,
-            &plans,
-            "core.user.profile.update",
-            json!({"version":profile["result"]["version"],"name":"Agent Profile","email":profile["result"]["email"]}),
-            None,
-        )
+    ensure(
+        profile["result"]["email"] == "manager@intranet"
+            && profile["result"]["name"] == "Browser Profile",
+        "the stale save left the shared email and membership name intact",
+    )?;
+    let landing = contracts
+        .read(db, &owner.scope, "core.user.landing.read", &json!({}))
         .await?;
+    let menu_id = landing["result"]["pages"]
+        .as_array()
+        .and_then(|pages| {
+            pages
+                .iter()
+                .find(|page| page["id"] != landing["result"]["menu_id"])
+        })
+        .and_then(|page| page["id"].as_str())
+        .ok_or("a reachable landing page in the fixture")?;
+    let operations = [
+        PlannedOperation {
+            key: "core.user.profile.update".into(),
+            input: json!({"version":profile["result"]["version"],"name":format!("{}Agent Profile", " ".repeat(255)),"email":" manager@intranet "}),
+        },
+        PlannedOperation {
+            key: "core.user.landing.set".into(),
+            input: json!({"version":landing["result"]["version"],"menu_id":menu_id}),
+        },
+    ];
+    let request = owner_agent.request(None);
+    let preview = plans.preview(db, &request, &operations).await?;
+    ensure(
+        preview["valid"] == true,
+        "the mixed plan accepts the normalized name and local sign-in address",
+    )?;
+    let scope = request.scope(db).await?;
+    let history = bilibi_walkthrough_fixture::checking().await?;
+    let profile_actions = action_count(&history, "core.user.profile.update").await?;
+    let other_actions = action_count(&history, "base.agent_api.write").await?;
+    let saved = plans.commit(db, &scope, &request, &operations).await?;
+    ensure(
+        saved["results"][0]["result"]["result"]["name"] == "Agent Profile"
+            && saved["results"][1]["result"]["result"]["after"] == menu_id,
+        "the mixed plan saved the normalized name and landing choice",
+    )?;
+    ensure(
+        action_count(&history, "core.user.profile.update").await? == profile_actions + 1
+            && action_count(&history, "base.agent_api.write").await? == other_actions + 1,
+        "the mixed plan records the profile event and one plan event",
+    )?;
     let profile = contracts
         .read(db, &owner.scope, "core.user.profile.read", &json!({}))
         .await?;
@@ -467,41 +558,80 @@ async fn main() -> Result<()> {
     let client = db.get().await?;
     client.execute("INSERT INTO user_bootstrap(id,tenant_name,company_name,company_code,admin_email,tenant_id,user_id,company_id,affiliation_settled_at) SELECT 1,t.name,c.name,c.code,i.email,t.id,u.id,c.id,now() FROM tenants t JOIN platform_operator o ON o.tenant_id=t.id AND o.singleton JOIN tenant_primary_companies pc ON pc.tenant_id=t.id JOIN companies c ON c.tenant_id=t.id AND c.id=pc.company_id JOIN users u ON u.tenant_id=t.id AND u.id=1 JOIN user_identities i ON i.id=u.identity_id ON CONFLICT(id) DO NOTHING", &[]).await?;
     db.release();
-    let owner_scope = owner.scope.clone().presenting_step_up(&owner.proof().await);
-    let offer = page_submit(
-        db,
-        &contracts,
-        &owner,
-        &owner_scope,
-        "core/user.pages",
-        "confirm_offer_ownership",
-        "core.user.ownership_transfer.start",
-        json!({"user_id":7}),
-    )
-    .await?;
-    let offer_id = offer["result"]["offer_id"].as_i64().ok_or("offer id")?;
+    let start = PlannedOperation {
+        key: "core.user.ownership_transfer.start".into(),
+        input: json!({"user_id":7}),
+    };
+    let preview = plans
+        .preview(db, &owner_agent.request(None), std::slice::from_ref(&start))
+        .await?;
+    let recipient = &preview["results"][0]["preview"]["result"];
+    ensure(
+        preview["valid"] == true
+            && recipient["user_id"] == 7
+            && recipient["name"] == "Kim Contractor"
+            && recipient["email"] == "contractor@example.test",
+        "the ownership offer names the fixture recipient and sign-in address",
+    )?;
+    let offer = owner_agent
+        .confirm_and_commit(db, &plans, &mut owner, start)
+        .await?;
+    let offer_id = offer["results"][0]["result"]["result"]["offer_id"]
+        .as_i64()
+        .ok_or("offer id")?;
+    let accept = PlannedOperation {
+        key: "core.user.ownership_transfer.accept".into(),
+        input: json!({"offer_id":offer_id}),
+    };
+    let review = plans
+        .preview(db, &next_agent.request(None), std::slice::from_ref(&accept))
+        .await?;
+    ensure(
+        review["valid"] == true,
+        "the named recipient can review the offer",
+    )?;
     next_agent
-        .commit(
-            db,
-            &plans,
-            "core.user.ownership_transfer.accept",
-            json!({"offer_id":offer_id}),
-            Some(next.proof().await),
-        )
+        .confirm_and_commit(db, &plans, &mut next, accept)
         .await?;
 
-    let denied = owner_agent
-        .commit(
-            db,
-            &plans,
-            "core.user.ownership_transfer.start",
-            json!({"user_id":5}),
-            Some(owner.proof().await),
-        )
-        .await;
-    ensure(denied.is_err(), "the former owner is refused live")?;
-
     let client = bilibi_walkthrough_fixture::checking().await?;
+    let state_sql = "SELECT b.user_id,x.status,
+        (SELECT count(*) FROM user_ownership_transfers WHERE tenant_id=1 AND status='pending')
+        FROM user_bootstrap b JOIN user_ownership_transfers x ON x.tenant_id=b.tenant_id AND x.id=$1
+        WHERE b.tenant_id=1 AND b.id=1";
+    let before = client.query_one(state_sql, &[&offer_id]).await?;
+    ensure(
+        before.get::<_, i64>(0) == 7
+            && before.get::<_, String>(1) == "accepted"
+            && before.get::<_, i64>(2) == 0,
+        "the transfer replaced the receipt and accepted the offer",
+    )?;
+    let operations = [PlannedOperation {
+        key: "core.user.ownership_transfer.start".into(),
+        input: json!({"user_id":4}),
+    }];
+    let review = plans
+        .preview(db, &next_agent.request(None), &operations)
+        .await?;
+    ensure(
+        review["valid"] == true,
+        "the new owner can offer ownership to the fixture administrator",
+    )?;
+    let request = owner_agent.request(None);
+    let scope = request.scope(db).await?;
+    let denied = plans.commit(db, &scope, &request, &operations).await;
+    ensure(
+        matches!(denied, Err(bilibi_agent_api::Error::PlanRejected(results)) if results[0]["error"]["code"] == "missing_capability"),
+        "the former owner is refused live for loss of ownership",
+    )?;
+    let after = client.query_one(state_sql, &[&offer_id]).await?;
+    ensure(
+        after.get::<_, i64>(0) == 7
+            && after.get::<_, String>(1) == "accepted"
+            && after.get::<_, i64>(2) == 0,
+        "the refusal left the ownership receipt and offer state intact",
+    )?;
+
     for (key, minimum) in [
         ("core.user.profile.update", 2),
         ("core.user.recovery.send", 2),

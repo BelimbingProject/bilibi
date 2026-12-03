@@ -4,8 +4,9 @@
 //! landing choice is validated against the menu this account can open.
 use super::*;
 use crate::{
-    accounts::FieldError,
+    accounts::{profile_fields, FieldError},
     preference_operations::{LANDING_READ, LANDING_RESTORE, LANDING_SET},
+    profile_agent::{READ, REMOVE_IMAGE, UPDATE},
     LandingPage,
 };
 use bilibi_agent_api::{page::Call, Error as OperationError};
@@ -24,10 +25,10 @@ inventory::submit! { bilibi_module_registry::Contribution::new(
     bilibi_module_registry::Provenance { module: "core/user", source: file!(), line: line!() },
     &bilibi_module_registry::contributions::PageWrites {
         service: SERVICE,
-        contracts: &[("save_profile", crate::profile_agent::UPDATE), ("save_profile", LANDING_SET), ("save_profile", LANDING_RESTORE)],
+        contracts: &[("save_profile", UPDATE), ("remove_profile_image", REMOVE_IMAGE), ("save_profile", LANDING_SET), ("save_profile", LANDING_RESTORE)],
         pending: bilibi_module_registry::contributions::Pending::HumanOnly {
-            events: &["save_profile_image", "remove_profile_image"],
-            reason: "The browser owns the uploaded image bytes and their Media upload proof; AI Connect cannot supply or remove that browser-held artifact." },
+            events: &["save_profile_image"],
+            reason: "Uploading a profile picture requires the image bytes and Media upload proof from the browser." },
     },
 ) }
 
@@ -58,7 +59,7 @@ pub(crate) struct Profile {
     pages: Pages,
     name: String,
     email: String,
-    profile_version: i64,
+    profile_version: String,
     landing: String,
     saved_landing: String,
     landing_version: String,
@@ -73,7 +74,7 @@ impl Profile {
             pages,
             name: String::new(),
             email: String::new(),
-            profile_version: 0,
+            profile_version: String::new(),
             landing: String::new(),
             saved_landing: String::new(),
             landing_version: String::new(),
@@ -90,29 +91,14 @@ impl Profile {
     /// Re-read from the domain, never the session seed: a save must show the
     /// values it stored.
     async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
-        let client = db.get().await?;
-        let row = client
-            .query_opt(
-                "SELECT u.name,i.email,u.version FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL",
-                &[&scope.tenant(), &scope.user()],
-            )
-            .await?
-            .ok_or(Error::Unauthorized)?;
-        self.name = row.get(0);
-        self.email = row.get(1);
-        self.profile_version = row.get(2);
-        db.release();
-        let landing = self
-            .pages
-            .contracts
-            .read(db, scope, LANDING_READ, &json!({}))
-            .await
-            .map_err(|error| match error {
-                OperationError::Backend(error) => error,
-                OperationError::Forbidden => Error::Forbidden,
-                _ => Error::Internal,
-            })?;
-        let landing = &landing["result"];
+        let profile = self.read(db, scope, READ).await?;
+        self.name = profile["name"].as_str().ok_or(Error::Internal)?.to_owned();
+        self.email = profile["email"].as_str().ok_or(Error::Internal)?.to_owned();
+        self.profile_version = profile["version"]
+            .as_str()
+            .ok_or(Error::Internal)?
+            .to_owned();
+        let landing = self.read(db, scope, LANDING_READ).await?;
         self.saved_landing = landing["menu_id"]
             .as_str()
             .ok_or(Error::Internal)?
@@ -125,6 +111,20 @@ impl Profile {
         self.loaded = true;
         Ok(())
     }
+    async fn read(&self, db: &mut Db, scope: &Scope, contract: &str) -> Result<Value> {
+        let reply = self
+            .pages
+            .contracts
+            .read(db, scope, contract, &json!({}))
+            .await
+            .map_err(|error| match error {
+                OperationError::Backend(error) => error,
+                OperationError::Forbidden => Error::Forbidden,
+                _ => Error::Internal,
+            })?;
+        Ok(reply["result"].clone())
+    }
+
     fn errors_for(&self, field: &str) -> Vec<String> {
         let label = match field {
             "name" => "Name",
@@ -286,37 +286,9 @@ impl Profile {
         })
     }
     fn validate(&self) -> Vec<FieldError> {
-        let mut errors = Vec::new();
-        let name = self.name.trim();
-        if name.is_empty() {
-            errors.push(FieldError {
-                field: "name",
-                message: "can't be blank".into(),
-            });
-        } else if name.chars().count() > crate::accounts::NAME_MAX {
-            errors.push(FieldError {
-                field: "name",
-                message: "should be at most 255 character(s)".into(),
-            });
-        }
-        let email = self.email.trim();
-        if email.is_empty() {
-            errors.push(FieldError {
-                field: "email",
-                message: "can't be blank".into(),
-            });
-        } else if email.len() > 254
-            || email.chars().any(char::is_whitespace)
-            || !email
-                .split_once('@')
-                .is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty())
-        {
-            errors.push(FieldError {
-                field: "email",
-                message: "must be an email address".into(),
-            });
-        }
-        errors
+        profile_fields(&self.name, &self.email)
+            .err()
+            .unwrap_or_default()
     }
     async fn save(&mut self, request: &mut LiveRequest<'_, Scope>) -> Result<()> {
         let previous = self.email.clone();
@@ -330,7 +302,7 @@ impl Profile {
                     credential: request.credential,
                     service: SERVICE,
                     event: "save_profile",
-                    contract: crate::profile_agent::UPDATE,
+                    contract: UPDATE,
                 },
                 json!({"version":self.profile_version,"name":self.name,"email":self.email}),
             )
@@ -460,13 +432,28 @@ impl Profile {
         Ok(())
     }
 
-    async fn remove_image(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
-        match self.pages.users.remove_profile_image(db, scope).await {
-            Ok(()) => {
+    async fn remove_image(&mut self, request: &mut LiveRequest<'_, Scope>) -> Result<()> {
+        match self
+            .pages
+            .contracts
+            .submit(
+                request.db,
+                &Call {
+                    scope: request.scope,
+                    credential: request.credential,
+                    service: SERVICE,
+                    event: "remove_profile_image",
+                    contract: REMOVE_IMAGE,
+                },
+                json!({}),
+            )
+            .await
+        {
+            Ok(_) => {
                 self.uploads.clear(PROFILE_IMAGE_UPLOAD);
                 self.flash.success("Profile picture removed.");
             }
-            Err(bilibi_media::Error::Database(Error::Unauthorized)) => {
+            Err(OperationError::Backend(Error::Unauthorized)) => {
                 return Err(Error::Unauthorized);
             }
             Err(_) => self
@@ -483,7 +470,7 @@ impl LiveState<Scope, Error> for Profile {
                 match event(value)? {
                     "clear-flash" => self.flash.dismiss(value.get("key").and_then(Value::as_str)),
                     "save_profile_image" => self.save_image(request.db, request.scope).await?,
-                    "remove_profile_image" => self.remove_image(request.db, request.scope).await?,
+                    "remove_profile_image" => self.remove_image(&mut request).await?,
                     action @ ("validate" | "save_profile") => {
                         if !self.loaded {
                             self.load(request.db, request.scope).await?;

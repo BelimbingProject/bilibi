@@ -1,6 +1,6 @@
 //! Reviewed self-profile operation shared by My settings and AI Connect.
 use crate::{
-    accounts::{email_taken, validate_email, validate_name},
+    accounts::{email_taken, profile_fields, profile_version},
     identity::read_account,
     AccountError, UserService,
 };
@@ -19,6 +19,7 @@ use std::{
 
 pub(crate) const READ: &str = "core.user.profile.read";
 pub(crate) const UPDATE: &str = "core.user.profile.update";
+pub(crate) const REMOVE_IMAGE: &str = "core.user.profile.remove_image";
 
 static USERS: OnceLock<Arc<UserService>> = OnceLock::new();
 
@@ -32,42 +33,17 @@ fn users() -> bilibi_agent_api::Result<&'static Arc<UserService>> {
     USERS.get().ok_or_else(|| Error::Internal.into())
 }
 
-fn version(input: &Value) -> bilibi_agent_api::Result<i64> {
-    input["version"]
-        .as_i64()
-        .filter(|value| *value > 0)
-        .ok_or_else(|| {
-            bilibi_agent_api::invalid(
-                "version",
-                "must be the positive version from core.user.profile.read",
-            )
-        })
+fn version(input: &Value) -> bilibi_agent_api::Result<&str> {
+    input["version"].as_str().ok_or_else(|| {
+        bilibi_agent_api::invalid("version", "use the version from core.user.profile.read")
+    })
 }
 
-fn fields(input: &Value) -> bilibi_agent_api::Result<(String, String)> {
-    let name = input["name"].as_str().unwrap_or_default();
-    let email = input["email"].as_str().unwrap_or_default();
-    let mut errors: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    if let Some(error) = validate_name(name) {
-        errors
-            .entry(error.field.into())
-            .or_default()
-            .push(error.message);
-    }
-    let email = match validate_email(email) {
-        Ok(email) => email,
-        Err(error) => {
-            errors
-                .entry(error.field.into())
-                .or_default()
-                .push(error.message);
-            String::new()
-        }
-    };
-    if !errors.is_empty() {
-        return Err(bilibi_agent_api::Error::InvalidInput(errors));
-    }
-    Ok((name.trim().to_owned(), email))
+fn fields(input: &Value) -> (&str, &str) {
+    (
+        input["name"].as_str().unwrap_or_default(),
+        input["email"].as_str().unwrap_or_default(),
+    )
 }
 
 fn account_error(error: AccountError) -> bilibi_agent_api::Error {
@@ -92,7 +68,7 @@ async fn current(
     client: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
 ) -> bilibi_agent_api::Result<crate::Account> {
-    read_account(client, scope, scope.user(), true)
+    read_account(client, scope, scope.user(), false)
         .await?
         .ok_or(Error::Unauthorized.into())
 }
@@ -110,7 +86,7 @@ impl ReadHandler for Read {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let account = current(client.sql_client().await?, scope).await?;
-            Ok(json!({"name":account.name,"email":account.email,"version":account.version}).into())
+            Ok(json!({"name":account.name,"email":account.email,"version":profile_version(scope, &account)}).into())
         })
     }
 }
@@ -121,9 +97,12 @@ async fn preview_update_on(
     scope: &Scope,
     input: &Value,
 ) -> bilibi_agent_api::Result<bilibi_agent_api::json::Output> {
-    let (name, email) = fields(input)?;
+    let (name, email) = fields(input);
+    let (name, email) = profile_fields(name, email)
+        .map_err(|errors| account_error(AccountError::Validation(errors)))?;
     let account = current(sql, scope).await?;
-    if account.version != version(input)? {
+    let current_version = profile_version(scope, &account);
+    if current_version != version(input)? {
         return Err(Error::Conflict.into());
     }
     let email_changed = account.email != email;
@@ -136,7 +115,7 @@ async fn preview_update_on(
             return Err(bilibi_agent_api::invalid("email", "has already been taken"));
         }
     }
-    Ok(json!({"summary":"Update my profile details","name":name,"email":email,"email_changed":email_changed,"version":account.version,"credential_ownership_proof":if email_changed {"portable browser session"} else {"not required"}}).into())
+    Ok(json!({"summary":"Update my profile details","name":name,"email":email,"email_changed":email_changed,"version":current_version,"credential_ownership_proof":if email_changed {"portable browser session"} else {"not required"}}).into())
 }
 
 impl WriteHandler for Update {
@@ -170,13 +149,45 @@ impl WriteHandler for Update {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let (name, email) = fields(input)?;
+            let (name, email) = fields(input);
             let outcome = users()?
-                .update_profile_in(tx, scope, Some(version(input)?), &name, &email)
+                .update_profile_in(tx, scope, Some(version(input)?), name, email)
                 .await
                 .map_err(account_error)?;
             let account = current(tx.sql(), scope).await?;
-            Ok(json!({"name":account.name,"email":account.email,"version":account.version,"email_changed":outcome.email_changed,"path":"/settings/profile"}).into())
+            Ok(json!({"name":account.name,"email":account.email,"version":profile_version(scope, &account),"email_changed":outcome.email_changed,"path":"/settings/profile"}).into())
+        })
+    }
+}
+
+struct RemoveImage;
+impl WriteHandler for RemoveImage {
+    fn owner(&self) -> &'static str {
+        "core/user"
+    }
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+    fn requires_work_company(&self) -> bool {
+        false
+    }
+    fn preview<'a>(
+        &'a self,
+        _client: &'a dyn OperationClient,
+        _scope: &'a Scope,
+        _input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async { Ok(json!({"summary":"Remove my profile picture"}).into()) })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        _input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            users()?.remove_profile_image_in(tx, scope).await?;
+            Ok(json!({"path":"/settings/profile"}).into())
         })
     }
 }
@@ -185,7 +196,7 @@ fn empty_schema() -> Value {
     json!({"type":"object","properties":{}})
 }
 fn update_schema() -> Value {
-    json!({"type":"object","required":["version","name","email"],"properties":{"version":{"type":"integer","minimum":1},"name":{"type":"string","maxLength":255},"email":{"type":"string","maxLength":254,"format":"email"}}})
+    json!({"type":"object","required":["version","name","email"],"properties":{"version":{"type":"string","maxLength":64},"name":{"type":"string"},"email":{"type":"string"}}})
 }
 fn output() -> Value {
     json!({"type":"object"})
@@ -195,5 +206,6 @@ inventory::submit! { Contribution::new(DEFINITIONS,"core/user.profile",Provenanc
     operations:&[
         Operation{key:READ,title:"Read my profile",summary:"Read your name, sign-in email and current version before editing your profile.",keywords:&["profile","name","email","me"],capability:SIGNED_IN,input:empty_schema,output,handler:Handler::Read(&Read),channels:Channels::Every,step_up:&[]},
         Operation{key:UPDATE,title:"Update my profile",summary:"Change your name or portable sign-in email. An email change requires the portable browser credential that owns the shared identity.",keywords:&["profile","name","email","me"],capability:SIGNED_IN,input:update_schema,output,handler:Handler::SafeWrite(&Update),channels:Channels::Every,step_up:&[]},
+        Operation{key:REMOVE_IMAGE,title:"Remove my profile picture",summary:"Clear your profile picture and show your initials.",keywords:&["profile","picture","image"],capability:SIGNED_IN,input:empty_schema,output,handler:Handler::SafeWrite(&RemoveImage),channels:Channels::Every,step_up:&[]},
     ],guides:&[],
 })}
