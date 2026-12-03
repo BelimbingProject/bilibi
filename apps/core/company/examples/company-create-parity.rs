@@ -1212,8 +1212,8 @@ async fn main() -> Result<(), Error> {
     checks.check(
         "the original linked order affiliates the contact with the reviewed employer",
         results[2]["result"]["result"]["affiliation"]["organisation_id"] == employer_id
-            && results[2]["result"]["result"]["affiliation"]["effective_from"].is_null()
-            && results[2]["result"]["result"]["affiliation"]["effective_to"].is_null(),
+            && results[2]["result"]["result"]["affiliation"]["dates"]["effective_from"].is_null()
+            && results[2]["result"]["result"]["affiliation"]["dates"]["effective_to"].is_null(),
         &saved_linked,
     );
     let request = tool(
@@ -1252,6 +1252,49 @@ async fn main() -> Result<(), Error> {
         "linked review opening preserves invalid document dates for the owner to refuse",
         steps[3]["input"]["publish_date"] == " " && steps[3]["input"]["expires_on"] == " ",
         &dated_review,
+    );
+    let person = json!({"key":"core.person.create","input":{
+        "name":format!("Ordinary linked review {stamp}"),"kind":"human"
+    }});
+    let mut affiliation = json!({"key":"core.affiliation.create","input":{
+        "person_id":{"$ref":"1.id"},"organisation_id":employer_id,
+        "title":"Assistant","effective_to":" "
+    }});
+    let ordinary_review = tool("review_entries", json!({"operations":[person,affiliation]}));
+    let bilibi_agent_api::mcp::Outcome::Reply(ordinary_review) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &ordinary_review)
+            .await
+    else {
+        return Err("missing ordinary linked review".into());
+    };
+    let ordinary_card = &ordinary_review["result"]["structuredContent"];
+    let ordinary_id = ordinary_card["review_id"]
+        .as_str()
+        .ok_or_else(|| format!("missing ordinary review ID: {ordinary_review}"))?;
+    checks.check(
+        "an ordinary linked review retains a blank affiliation date in its original draft",
+        ordinary_card["operations"][1]["input"]["effective_to"] == " ",
+        ordinary_card,
+    );
+    affiliation["input"]["effective_to"] = json!("2027-01-01");
+    affiliation["input"]["title"] = json!("Director");
+    let request = tool(
+        "commit",
+        json!({"review_id":ordinary_id,"operations":[person,affiliation]}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(ordinary_commit) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
+    else {
+        return Err("missing ordinary linked commit".into());
+    };
+    let saved = &ordinary_commit["result"]["structuredContent"]["results"];
+    checks.check(
+        "an edited ordinary linked approval saves the title and links the newly created person",
+        saved[0]["result"]["result"]["id"].is_i64()
+            && saved[1]["result"]["result"]["person_id"] == saved[0]["result"]["result"]["id"]
+            && saved[1]["result"]["result"]["title"] == "Director"
+            && saved[1]["result"]["result"]["dates"]["effective_to"] == "2027-01-01",
+        ordinary_commit,
     );
     let request = tool(
         "review_entries",

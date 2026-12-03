@@ -30,14 +30,15 @@ const companyInput = {
 };
 const emptyCompanyInput = {name:'Empty JSON Company',metadata:{},scope_activities:{}};
 const duplicateReason = 'Separate legal entities after review';
+const correctedReason = 'Separate legal entities in different jurisdictions';
 let frame, stage = -1, corrected = false, objectsEntered = false, jsonRecovered = false, reasonStage = 0, clearing = false, checkedOperations;
 const structuredFields = ['metadata','scope_activities'];
 const companyDraft = () => {
   if(stage===10) return objectsEntered ? companyInput : {name:companyInput.name};
   if(stage===13) return {...companyInput,create_anyway:{reason:duplicateReason,candidate_ids:[]}};
   const draft = {...(stage === 4 ? emptyCompanyInput : companyInput)};
-  if (stage === 3 || stage === 4 || ([6,7].includes(stage) && reasonStage===2)) draft.create_anyway = {
-    reason:duplicateReason,candidate_ids:stage===4?[]:[6,7].includes(stage)?[7,9]:[7],
+  if (stage === 3 || stage === 4 || ([6,7].includes(stage) && reasonStage>=2)) draft.create_anyway = {
+    reason:stage===6&&reasonStage===3?correctedReason:duplicateReason,candidate_ids:stage===4?[]:[6,7].includes(stage)?[7,9]:[7],
   };
   return draft;
 };
@@ -248,11 +249,11 @@ addEventListener('message', event => {
           duplicate_confirmation_required:reasonRequired,
           duplicate_candidates:stage === 4 ? null : [{id:7,name:'Same Name'},{id:9,name:'Same Name'}]
         }}]}});
-        when(reasonRequired || ([6,7].includes(stage)&&reasonStage!==2) ? '#reviews:not(.stale) article' : '#approve[aria-disabled="false"]', () => {
+        when(reasonRequired || ([6,7].includes(stage)&&reasonStage<2) ? '#reviews:not(.stale) article' : '#approve[aria-disabled="false"]', () => {
           const doc=frame.contentDocument;
           const article=doc.querySelector('#reviews article');
           const approve=doc.querySelector('#approve');
-          if([6,7].includes(stage)&&reasonStage!==2) {
+          if([6,7].includes(stage)&&reasonStage<2) {
             const form=article.querySelector('form'), area=form?.querySelector('textarea');
             expect(area,'The signed-in review must offer a duplicate reason.');
             if(reasonStage===0) {
@@ -266,6 +267,22 @@ addEventListener('message', event => {
             }
             expect(area.value===duplicateReason,'A repeated dry run must preserve the typed reason.');
             reasonStage=2;
+            form.requestSubmit();
+            return;
+          }
+          if(stage===6&&reasonStage===2) {
+            const summary=article.querySelector('details summary');
+            expect(summary?.textContent==='Edit reason','An accepted reason must be editable in Bilibi.');
+            summary.click();
+            const form=article.querySelector('details[open] form'), area=form?.querySelector('textarea');
+            expect(area?.value===duplicateReason,'Reopening must show the accepted reason.');
+            area.value='';
+            area.dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
+            expect(approve.getAttribute('aria-disabled')==='true','Erasing the accepted reason must block approval.');
+            area.value=correctedReason;
+            area.dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
+            expect(approve.getAttribute('aria-disabled')==='true','A changed reason needs another dry run.');
+            reasonStage=3;
             form.requestSubmit();
             return;
           }
@@ -289,7 +306,7 @@ addEventListener('message', event => {
           }
           expect(approve.getAttribute('aria-disabled')==='false',
             'The reviewed override or optional suggestion must allow approval.');
-          if(input.create_anyway) expect(article.textContent.includes(duplicateReason),
+          if(input.create_anyway) expect(article.textContent.includes(input.create_anyway.reason),
             'The duplicate reason must be visible before approval.');
           if(stage===3) expect(article.textContent.includes('Companies recorded in history: Same Name (#7)') &&
             article.textContent.includes('Possible duplicates: Same Name (#9)'),
