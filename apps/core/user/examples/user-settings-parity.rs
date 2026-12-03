@@ -9,6 +9,7 @@ use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_
 use bilibi_database::{Db, Error};
 use bilibi_notifications::{Notice, NotificationBoundary};
 use bilibi_tenancy::{ProofFuture, Scope};
+use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio_postgres::Transaction;
@@ -207,6 +208,53 @@ impl<'a> Agent<'a> {
             .access
             .create_step_up_confirmation(db, &scope, operation, reason, &operations)
             .await?;
+        let confirmation = if operations[0].input["user_id"].is_i64() {
+            let checker = bilibi_walkthrough_fixture::checking().await?;
+            checker.batch_execute(
+                "CREATE FUNCTION walkthrough_refuse_confirmation() RETURNS trigger LANGUAGE plpgsql AS $$
+                 BEGIN RAISE EXCEPTION 'fixture refuses confirmation audit'; END $$;
+                 CREATE TRIGGER walkthrough_refuse_confirmation BEFORE INSERT ON base_audit_actions
+                 FOR EACH ROW WHEN (NEW.event='agent_access.confirmation.confirm')
+                 EXECUTE FUNCTION walkthrough_refuse_confirmation()",
+            ).await?;
+            let code = browser.proof().await;
+            let refused = self
+                .access
+                .submit_confirmation(db, &browser.scope, &confirmation.id, &code)
+                .await;
+            checker
+                .batch_execute(
+                    "DROP TRIGGER walkthrough_refuse_confirmation ON base_audit_actions;
+                 DROP FUNCTION walkthrough_refuse_confirmation()",
+                )
+                .await?;
+            ensure(
+                refused.is_err(),
+                "a refused audit rolls back ownership confirmation",
+            )?;
+            let cancelled = self
+                .access
+                .cancel_confirmation(db, &browser.scope, &confirmation.id)
+                .await?;
+            ensure(
+                cancelled.status == "cancelled",
+                "the rolled-back confirmation can still be cancelled",
+            )?;
+            ensure(
+                matches!(
+                    plans.commit(db, &scope, &request, &operations).await,
+                    Err(bilibi_agent_api::Error::Backend(
+                        Error::StepUpRequired { .. }
+                    ))
+                ),
+                "a rolled-back confirmation leaves no usable ownership proof",
+            )?;
+            self.access
+                .create_step_up_confirmation(db, &scope, operation, reason, &operations)
+                .await?
+        } else {
+            confirmation
+        };
         let code = browser.proof().await;
         let confirmed = self
             .access
@@ -374,22 +422,59 @@ async fn main() -> Result<()> {
         json!({"version":profile["result"]["version"],"name":"Browser Profile","email":profile["result"]["email"]}),
     )
     .await?;
-    let stale = contracts
-        .read(db, &owner.scope, "core.user.profile.read", &json!({}))
+    let page = app
+        .services
+        .get::<PageService<Scope, Error>>("core/user.profile")?;
+    let mut live = page
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "profile",
+            scope: Some(&owner.scope),
+            path: &Default::default(),
+            query: &Default::default(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("mounted profile page")?;
+    let form = live
+        .update(LiveRequest {
+            db,
+            scope: &owner.scope,
+            credential: &owner.token,
+            input: LiveInput::Refresh,
+        })
         .await?;
+    let hidden = |name: &str| {
+        form.html
+            .split_once(&format!("name=\"profile[{name}]\" value=\""))
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(value, _)| value)
+            .ok_or("version in rendered profile form")
+    };
+    let mut stale = json!({
+        "type":"save_profile",
+        "profile[name]":"Stale Profile",
+        "profile[email]":"manager@example.test",
+        "profile[landing_menu_id]":"",
+        "profile[version]":hidden("version")?,
+        "profile[landing_version]":hidden("landing_version")?,
+    });
     db.get().await?.execute(
         "UPDATE user_identities SET email=$1 WHERE id=(SELECT identity_id FROM users WHERE tenant_id=1 AND id=1)",
         &[&"manager@intranet"],
     ).await?;
-    let stale_save = page_submit(
-        db, &contracts, &owner, &owner.scope, "core/user.profile", "save_profile",
-        "core.user.profile.update",
-        json!({"version":stale["result"]["version"],"name":"Stale Profile","email":stale["result"]["email"]}),
-    ).await;
-    ensure(
-        matches!(stale_save, Err(error) if matches!(error.downcast_ref::<bilibi_agent_api::Error>(), Some(bilibi_agent_api::Error::Backend(Error::Conflict)))),
-        "a profile form opened before a shared sign-in email change is stale",
-    )?;
+    for event in ["save_profile", "validate", "save_profile"] {
+        stale["type"] = json!(event);
+        live.update(LiveRequest {
+            db,
+            scope: &owner.scope,
+            credential: &owner.token,
+            input: LiveInput::Event(&stale),
+        })
+        .await?;
+    }
 
     let profile = contracts
         .read(db, &owner.scope, "core.user.profile.read", &json!({}))

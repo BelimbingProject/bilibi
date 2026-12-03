@@ -1,5 +1,8 @@
 //! Reviewed administrator-requested password recovery.
-use crate::{accounts::reject_impersonation, contributions::UPDATE, AccountError, UserService};
+use crate::{
+    accounts::reject_impersonation, contributions::UPDATE, identity::read_account, AccountError,
+    UserService,
+};
 use bilibi_agent_api::{
     Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
     DEFINITIONS,
@@ -49,6 +52,9 @@ impl WriteHandler for Send {
     fn requires_work_company(&self) -> bool {
         false
     }
+    fn requires_single_owner_plan(&self) -> bool {
+        true
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -61,9 +67,25 @@ impl WriteHandler for Send {
             bilibi_authz::authorize_key(sql, scope, UPDATE).await?;
             let id = user(input)?;
             let account = users()?.account_on(sql, scope, id).await?;
-            if account.status != "active" || !account.email_verified {
+            if account.status != "active" || !account.identity_active || !account.email_verified {
                 return Err(Error::Invalid.into());
             }
+            client.reserve_plan_lock(
+                self.owner(),
+                String::new(),
+                account.identity_id,
+                Box::new(move |tx, scope, identity| {
+                    Box::pin(async move {
+                        let locked = read_account(tx, scope, id, true)
+                            .await?
+                            .ok_or(Error::NotFound)?;
+                        if locked.identity_id != identity {
+                            return Err(Error::Conflict.into());
+                        }
+                        Ok(())
+                    })
+                }),
+            );
             Ok(json!({"summary":format!("Send a recovery email to {}",account.name),"user_id":id,"name":account.name,"verified_email":true}).into())
         })
     }

@@ -310,26 +310,6 @@ impl UserService {
         Ok(account)
     }
 
-    pub async fn send_password_recovery(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        user: i64,
-    ) -> std::result::Result<(), AccountError> {
-        reject_impersonation(scope)?;
-        let client = db.get_mut().await.map_err(Error::from)?;
-        let mut tx = self
-            .mutations
-            .begin(
-                &mut *client,
-                scope.mutation_context("user.recovery_requested"),
-            )
-            .await?;
-        self.send_password_recovery_in(&mut tx, scope, user).await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
     pub(crate) async fn send_password_recovery_in(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -342,11 +322,11 @@ impl UserService {
             .open_account_write(tx, &scope, user, None, UPDATE)
             .await?;
         bilibi_authz::authorize_key(tx.sql(), &scope, UPDATE).await?;
-        if account.status != "active" || !account.email_verified {
+        if account.status != "active" || !account.identity_active || !account.email_verified {
             return Err(AccountError::Access(Error::Invalid));
         }
         self.reset_mail()
-            .prepare_admin_recovery_in(tx, scope.tenant(), user)
+            .prepare_admin_recovery_in(tx, &scope, account)
             .await?;
         Ok(())
     }

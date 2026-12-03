@@ -242,7 +242,21 @@ impl Profile {
             body: Html::text("Save"),
             ..Button::default()
         })?;
-        let profile_body: Html = [name, email, landing].into_iter().collect();
+        let profile_version = render(
+            &Field::in_form("profile", "version")
+                .id("profile-version")
+                .kind(InputKind::Hidden)
+                .value(&self.profile_version),
+        )?;
+        let landing_version = render(
+            &Field::in_form("profile", "landing_version")
+                .id("profile-landing-version")
+                .kind(InputKind::Hidden)
+                .value(&self.landing_version),
+        )?;
+        let profile_body: Html = [name, email, landing, profile_version, landing_version]
+            .into_iter()
+            .collect();
         let profile_form = Form {
             id: "profile-form",
             event: "validate",
@@ -290,7 +304,12 @@ impl Profile {
             .err()
             .unwrap_or_default()
     }
-    async fn save(&mut self, request: &mut LiveRequest<'_, Scope>) -> Result<()> {
+    async fn save(
+        &mut self,
+        request: &mut LiveRequest<'_, Scope>,
+        profile_version: &str,
+        landing_version: &str,
+    ) -> Result<()> {
         let previous = self.email.clone();
         let outcome = self
             .pages
@@ -304,7 +323,7 @@ impl Profile {
                     event: "save_profile",
                     contract: UPDATE,
                 },
-                json!({"version":self.profile_version,"name":self.name,"email":self.email}),
+                json!({"version":profile_version,"name":self.name,"email":self.email}),
             )
             .await;
         match outcome {
@@ -313,7 +332,7 @@ impl Profile {
                 let landing = if self.landing == self.saved_landing {
                     Ok(())
                 } else {
-                    let mut input = json!({"version":self.landing_version});
+                    let mut input = json!({"version":landing_version});
                     let contract = if self.landing.is_empty() {
                         LANDING_RESTORE
                     } else {
@@ -481,13 +500,27 @@ impl LiveState<Scope, Error> for Profile {
                             bilibi_ui::params::FIELD_LIMIT,
                         )
                         .map_err(bilibi_database::Error::refused)?;
+                        let profile_version = fields.get("version").ok_or(Error::Invalid)?;
+                        let landing_version =
+                            fields.get("landing_version").ok_or(Error::Invalid)?;
+                        if profile_version != &self.profile_version
+                            || landing_version != &self.landing_version
+                        {
+                            self.load(request.db, request.scope).await?;
+                            self.errors.clear();
+                            self.flash.error(
+                                "Your settings changed. Review the current values and try again.",
+                            );
+                            return self.view(request.db, request.scope).await;
+                        }
                         self.name = fields.get("name").cloned().unwrap_or_default();
                         self.email = fields.get("email").cloned().unwrap_or_default();
                         self.landing = fields.get("landing_menu_id").cloned().unwrap_or_default();
                         self.errors = self.validate();
                         self.flash.clear();
                         if action == "save_profile" && self.errors.is_empty() {
-                            self.save(&mut request).await?;
+                            self.save(&mut request, profile_version, landing_version)
+                                .await?;
                         }
                     }
                     _ => return Err(Error::Invalid),

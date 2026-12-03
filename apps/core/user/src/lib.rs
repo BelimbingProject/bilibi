@@ -459,32 +459,6 @@ impl UserService {
         self.forget_external_session(db, &scope, token).await?;
         logout(db, &self.mutations, token, csrf, &self.sessions).await
     }
-    pub async fn mark_read(
-        &self,
-        db: &mut Db,
-        token: &str,
-        id: i64,
-    ) -> Result<notifications::Item> {
-        notifications::mark_read(
-            db,
-            token,
-            id,
-            &self.notifications,
-            &self.mutations,
-            &self.sessions,
-        )
-        .await
-    }
-    pub async fn mark_all_read(&self, db: &mut Db, token: &str) -> Result<u64> {
-        notifications::mark_all_read(
-            db,
-            token,
-            &self.notifications,
-            &self.mutations,
-            &self.sessions,
-        )
-        .await
-    }
 }
 
 // Role assignments use contracts. Other

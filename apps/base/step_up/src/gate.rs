@@ -779,7 +779,7 @@ impl StepUp {
             return Err(Error::Invalid);
         }
         self.require_code(scope, key, target).await?;
-        self.open_agent_window(scope, connection, None).await?;
+        self.open_agent_window(scope, connection).await?;
         Ok(())
     }
 
@@ -790,6 +790,7 @@ impl StepUp {
     /// also proceed once without pasting a code into chat.
     pub async fn confirm_for_connection(
         &self,
+        tx: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
         connection: i64,
         key: &str,
@@ -830,7 +831,8 @@ impl StepUp {
                 .await?
         };
         if matches!(outcome, Outcome::Passed(_)) {
-            self.open_agent_window(
+            Self::write_agent_window(
+                tx,
                 scope,
                 connection,
                 Some((declared.operation.key, fresh_target)),
@@ -968,8 +970,7 @@ impl StepUp {
             if spent == Spent::Accepted {
                 code.mark_accepted();
                 if let Some(agent) = scope.agent() {
-                    self.open_agent_window(scope, agent.connection(), None)
-                        .await?;
+                    self.open_agent_window(scope, agent.connection()).await?;
                 }
             }
             return Ok(match spent {
@@ -1100,11 +1101,15 @@ impl StepUp {
     }
 
     /// Opens (or restarts) the window of this agent connection for its
-    /// holder, after the holder's code was accepted. When `fresh_operation` is
-    /// given, also records a single-use 5-minute fresh check for that exact
-    /// operation.
-    async fn open_agent_window(
-        &self,
+    /// holder, after the holder's code was accepted.
+    async fn open_agent_window(&self, scope: &Scope, connection: i64) -> Result<()> {
+        let unit = self.connection();
+        let client = unit.try_get().await?;
+        Self::write_agent_window(&**client, scope, connection, None).await
+    }
+
+    async fn write_agent_window(
+        client: &(impl tokio_postgres::GenericClient + Sync),
         scope: &Scope,
         connection: i64,
         fresh: Option<(&str, Option<&str>)>,
@@ -1112,8 +1117,6 @@ impl StepUp {
         let (fresh_operation, fresh_target) = fresh.map_or((None, None), |(operation, target)| {
             (Some(operation), target)
         });
-        let unit = self.connection();
-        let client = unit.try_get().await?;
         client
             .execute(
                 "DELETE FROM base_step_up_agent_windows WHERE tenant_id=$1 AND checked_at<now()-interval '1 day'",

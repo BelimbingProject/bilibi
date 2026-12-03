@@ -6,11 +6,9 @@
 //! Delivery is process-local and recipient-scoped: a committed write wakes the
 //! mounted live states of exactly the accounts it touched, through
 //! [`Notifications::subscribe`]. Web drops a wake addressed to anyone else.
-use bilibi_database::{
-    Change, Db, Error, MutationBoundary, MutationTransaction, Result as DbResult,
-};
+use bilibi_database::{Change, Error, MutationTransaction, Result as DbResult};
 use bilibi_notifications::Notice;
-use bilibi_security::{guard, Scope, Sessions};
+use bilibi_security::Scope;
 use bilibi_ui::page::{self, Subscription};
 use serde_json::json;
 use std::time::SystemTime;
@@ -251,28 +249,6 @@ async fn record_rows(
 /// Marks one of the actor's own notifications read and returns it; one
 /// already read is returned unchanged with no write. Another account's
 /// notification is `NotFound`, never a hint that it exists.
-pub async fn mark_read(
-    db: &mut Db,
-    token: &str,
-    id: i64,
-    notifications: &Notifications,
-    mutations: &MutationBoundary,
-    sessions: &Sessions,
-) -> DbResult<Item> {
-    let client = db.get_mut().await?;
-    let scope = guard(&**client, token, sessions).await?;
-    let mut tx = mutations
-        .begin(
-            &mut *client,
-            scope.mutation_context("notifications.mark_read"),
-        )
-        .await?;
-    let scope = guard(tx.sql(), token, sessions).await?;
-    let found = mark_read_in(&mut tx, &scope, id, notifications).await?;
-    tx.commit().await?;
-    Ok(found)
-}
-
 pub(crate) async fn mark_read_in(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
@@ -321,27 +297,6 @@ pub(crate) async fn mark_read_in(
 
 /// Marks every unread notification of the actor read in one audited bulk
 /// write, and returns how many changed.
-pub async fn mark_all_read(
-    db: &mut Db,
-    token: &str,
-    notifications: &Notifications,
-    mutations: &MutationBoundary,
-    sessions: &Sessions,
-) -> DbResult<u64> {
-    let client = db.get_mut().await?;
-    let scope = guard(&**client, token, sessions).await?;
-    let mut tx = mutations
-        .begin(
-            &mut *client,
-            scope.mutation_context("notifications.mark_all_read"),
-        )
-        .await?;
-    let scope = guard(tx.sql(), token, sessions).await?;
-    let changed = mark_all_read_in(&mut tx, &scope, notifications).await?;
-    tx.commit().await?;
-    Ok(changed)
-}
-
 pub(crate) async fn mark_all_read_in(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,

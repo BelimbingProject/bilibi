@@ -111,7 +111,7 @@ On the web `required` replaces `code_required`. `refusal(operation, reason)` bui
 
 | Method | Use |
 |---|---|
-| `confirm_for_connection(scope, connection, key, target)` | Browser confirmation for an AI connection: spends the code, opens that connection's window, and leaves one 5-minute check for `key` so an every-time operation passes once. For `confirm_target` operations, the check also stores and matches the target |
+| `confirm_for_connection(tx, scope, connection, key, target)` | Browser confirmation for an AI connection: spends the code, opens that connection's window, and leaves one 5-minute check for `key` so an every-time operation passes once. The check commits with the browser confirmation. For `confirm_target` operations, it also stores and matches the target |
 | `require_code_for_connection(scope, connection, key, target)` | `require_code` for an `.always()` operation, then opens that connection's window |
 | `operation_label(key)` | The declared label, for a confirmation screen |
 

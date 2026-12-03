@@ -803,7 +803,7 @@ impl AgentAccess {
                 .await
         } else {
             self.step_up
-                .confirm_for_connection(&presenting, connection_id, &operation, &target)
+                .confirm_for_connection(tx.sql(), &presenting, connection_id, &operation, &target)
                 .await
         };
         if let Err(error) = step_up_result {

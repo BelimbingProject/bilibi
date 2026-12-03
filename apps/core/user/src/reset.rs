@@ -126,15 +126,14 @@ async fn lock_reset_identity(
     tenant: i64,
     user: i64,
     address: &str,
-    verified: bool,
 ) -> Result<Option<i64>, Error> {
     Ok(sql
         .query_opt(
             "SELECT i.id FROM users u JOIN user_identities i ON i.id=u.identity_id
          WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active'
            AND i.deleted_at IS NULL AND i.status='active' AND lower(i.email)=lower($3)
-           AND (NOT $4 OR i.email_verified_at IS NOT NULL) FOR UPDATE OF i",
-            &[&tenant, &user, &address, &verified],
+           FOR UPDATE OF i",
+            &[&tenant, &user, &address],
         )
         .await?
         .map(|row| row.get(0)))
@@ -159,22 +158,14 @@ impl ResetMail {
     pub(crate) async fn prepare_admin_recovery_in(
         &self,
         tx: &mut MutationTransaction<'_>,
-        tenant: i64,
-        user: i64,
+        scope: &Scope,
+        account: crate::Account,
     ) -> Result<(), Error> {
-        let row = tx
-            .sql()
-            .query_opt(
-                "SELECT u.name,i.email FROM users u JOIN user_identities i ON i.id=u.identity_id AND i.deleted_at IS NULL AND i.status='active' WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL AND u.status='active' AND i.email_verified_at IS NOT NULL FOR UPDATE OF i",
-                &[&tenant, &user],
-            )
-            .await?
-            .ok_or(Error::Invalid)?;
-        let name: String = row.get(0);
-        let address: String = row.get(1);
-        let token = self
-            .issue_token_in(tx, tenant, user, &address, true)
-            .await?;
+        let tenant = scope.tenant();
+        let user = account.id;
+        let name = account.name;
+        let address = account.email;
+        let token = self.issue_token_in(tx, account.identity_id).await?;
         let reset = token
             .as_deref()
             .map(|token| (token, reset_link(&self.origin, &address, token)));
@@ -225,9 +216,11 @@ impl ResetMail {
                 Context::system(tenant, PRINCIPAL, "user.reset_requested"),
             )
             .await?;
-        let token = self
-            .issue_token_in(&mut tx, tenant, user, address, false)
-            .await?;
+        let Some(identity) = lock_reset_identity(tx.sql(), tenant, user, address).await? else {
+            tx.rollback().await?;
+            return Ok(None);
+        };
+        let token = self.issue_token_in(&mut tx, identity).await?;
         if token.is_some() {
             tx.commit().await?;
         } else {
@@ -239,15 +232,8 @@ impl ResetMail {
     async fn issue_token_in(
         &self,
         tx: &mut MutationTransaction<'_>,
-        tenant: i64,
-        user: i64,
-        address: &str,
-        verified: bool,
+        identity: i64,
     ) -> Result<Option<String>, Error> {
-        let Some(identity) = lock_reset_identity(tx.sql(), tenant, user, address, verified).await?
-        else {
-            return Ok(None);
-        };
         let token = random_token()?;
         let hash = digest(&token);
         let lifetime = self
@@ -784,7 +770,7 @@ impl UserService {
                 Context::user(tenant, user, "user.reset_password"),
             )
             .await?;
-        if lock_reset_identity(tx.sql(), tenant, user, &email, false).await? != Some(identity) {
+        if lock_reset_identity(tx.sql(), tenant, user, &email).await? != Some(identity) {
             return Err(CredentialError::InvalidOrExpiredToken);
         }
         let claimed = tx
