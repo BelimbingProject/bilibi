@@ -91,7 +91,7 @@ On **Create role**, select the **Company** the role is for and enter a **Label**
 - **What is selected:** only the permissions the picker offers you, which are the ones you hold with `all` reach. The rest of the source role is left out, so everything selected is visible and can be unticked.
 - **Who may copy:** `admin.authz.role.create` to open the page and `admin.authz.role.view` to read the source role.
 
-The role and selected permissions are saved in one audited transaction. Initial permissions are granted with `all` reach and use the same authorization and reach checks as a role grant. Creating a role with permissions requires one role-capability step-up check before the write transaction. The create transaction rechecks authorization and grant bounds.
+The role and selected permissions are saved in one audited transaction. Initial permissions are granted with `all` reach and use the same authorization and reach checks as a role grant. Creating a role with permissions requires one role-capability step-up check. The create transaction rechecks authorization and grant bounds. The page and AI Connect both call `base.authz_agent.role.create`.
 
 `base/authz.grants` exposes audited custom-role creation, role assignments, custom-role capability
 changes, direct overrides, and system grants. It checks the administrator and
@@ -122,7 +122,7 @@ The route and every live event require `admin.authz.field.manage`; the service
 re-checks it inside each write, so a grant revoked while the page is open is
 refused and the host clears the page. Rows whose table the installed catalog no
 longer offers (a restriction on a table its module stopped contributing) stay
-listed by id, can be removed and cannot be re-restricted.
+listed by id, can be removed and cannot be re-restricted. The page and AI Connect share the reviewed field-restriction operations described in [Authz Agent](../authz_agent/README.md#field-restrictions-and-2fa-policy).
 
 **Mask mode (ADR 05).** A restricted field has one mode for all its roles (migration `base-authz-013-field-masks`): `withhold`, as above, or `mask`, offered on the screen only for fields the catalog marks personal (`CatalogField::personal`). A role that withholds wins over one that masks. `restrictions_for` and `fields::restricted` still return masked fields too, so a caller that only removes restricted fields never shows a masked value in full. A caller that shows partial values asks `fields::masks_for(table)` (or `fields::masked`, `fields::masked_by_record_type`) for each masked field's kind and uses `fields::partial(kind, value)` or `fields::apply_masks`. Writes and searches refuse a masked field like a withheld one. Revealing a full value is `base/privacy`'s (`apps/base/privacy/README.md`).
 
@@ -204,7 +204,7 @@ Authz is a Base Step-up consumer (`src/step_up.rs`, `apps/base/step_up/README.md
   - Two tabs, kept in the address as `tab`: **Settings** (the default) and **Actions**.
   - Settings: the tenant's window ("Minutes before asking again") and cap ("Hours before always asking again") as inline facts that save when committed; for the installation owner, the installation maxima ("Longest time any organisation may choose").
   - Actions: one FlexTable row per declared operation, with module, label, default, this tenant's state and the floor lock. Confirmed changes: off, on, ask every time, back to default; for the installation owner, the floor.
-  - Every change rechecks the capability in its audited transaction and first passes step-up itself (`base.step_up.policy.update`).
+  - Every change rechecks the capability in its audited transaction and first passes step-up itself (`base.step_up.policy.update`). The page and AI Connect share `base.authz_agent.step_up_policy.set`, with a snapshot that refuses stale changes.
 - `examples/p6-authz.rs` changes grants from a console. Run it only on a disposable database whose saved instance role is Dev; `BILIBI_ENV=development` supplies that role during its first install seed.
 - Agents reach the same writes: `base/authz_agent` adds reviewed-plan agent operations over the `*_in` variants (`assign_role_with_in` for role assignments, `assign_role_in`, `set_direct_in`, `set_role_capability_in`), which run inside the plan's transaction. See `apps/base/authz_agent/README.md`.
 - The account page (`core/user`) passes `Error::StepUpRequired` up, so the host sends the browser to confirm and back.

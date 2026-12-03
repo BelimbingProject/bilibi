@@ -234,6 +234,11 @@ pub struct Window {
     pub tenant_cap_hours: i64,
 }
 
+/// Stored policy window and installation limits for a reviewed change.
+pub fn window_snapshot(window: Window) -> Value {
+    json!({"tenant_window_minutes":window.tenant_window_minutes,"tenant_cap_hours":window.tenant_cap_hours,"window_limit_minutes":window.window_limit_minutes,"cap_limit_hours":window.cap_limit_hours})
+}
+
 /// The installation owner supplies current enforcement policy. Missing binding fails closed.
 pub trait Enforcement: Send + Sync {
     /// Read on Step-up's own connection (`client`), which it holds for the
@@ -1225,24 +1230,29 @@ impl StepUp {
     pub async fn window(&self, scope: &Scope) -> Result<Window> {
         let unit = self.connection();
         let client = unit.try_get().await?;
+        self.window_on(&**client, scope).await
+    }
+
+    /// Read the current window on the caller's connection.
+    pub async fn window_on(&self, client: &dyn ReadClient, scope: &Scope) -> Result<Window> {
         let int = |value: Value| value.as_i64().ok_or(Error::Internal);
         let tenant_window = int(self
             .settings
-            .get(&**client, scope, Target::Tenant, policy::WINDOW_KEY)
+            .get(client, scope, Target::Tenant, policy::WINDOW_KEY)
             .await?
             .value)?;
         let tenant_cap = int(self
             .settings
-            .get(&**client, scope, Target::Tenant, policy::CAP_KEY)
+            .get(client, scope, Target::Tenant, policy::CAP_KEY)
             .await?
             .value)?;
         let window_limit = int(self
             .settings
-            .get_global(&**client, policy::WINDOW_LIMIT_KEY)
+            .get_global(client, policy::WINDOW_LIMIT_KEY)
             .await?)?;
         let cap_limit = int(self
             .settings
-            .get_global(&**client, policy::CAP_LIMIT_KEY)
+            .get_global(client, policy::CAP_LIMIT_KEY)
             .await?)?;
         let cap_hours = tenant_cap.min(cap_limit);
         Ok(Window {
@@ -1253,6 +1263,101 @@ impl StepUp {
             tenant_window_minutes: tenant_window,
             tenant_cap_hours: tenant_cap,
         })
+    }
+
+    /// The stored choices for an operation, used to fence a reviewed edit.
+    pub async fn policy_snapshot_on(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+        key: &str,
+    ) -> Result<Value> {
+        self.declared(key).ok_or(Error::NotFound)?;
+        let (choices, floors) = self.stored_on(client, scope).await?;
+        Ok(json!({"choice": choices.get(key), "floor": floors.get(key)}))
+    }
+
+    /// Stored snapshots for all declared operations, read in one policy query.
+    pub async fn policy_snapshots_on(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+    ) -> Result<Value> {
+        let (choices, floors) = self.stored_on(client, scope).await?;
+        let mut snapshots = Map::new();
+        for declared in self.catalog() {
+            let key = declared.operation.key;
+            snapshots.insert(
+                key.to_owned(),
+                json!({"choice": choices.get(key), "floor": floors.get(key)}),
+            );
+        }
+        Ok(Value::Object(snapshots))
+    }
+
+    /// Validate an operation choice using the same floor rules as the setter.
+    pub async fn validate_mode_on(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+        key: &str,
+        mode: Option<Mode>,
+    ) -> Result<()> {
+        let declared = self.declared(key).ok_or(Error::NotFound)?;
+        let (choices, floors) = self.stored_on(client, scope).await?;
+        validate_mode(declared, &choices, &floors, mode)
+    }
+
+    /// Validate a floor change before review.
+    pub fn validate_floor(&self, key: &str) -> Result<()> {
+        if self.declared(key).ok_or(Error::NotFound)?.operation.always {
+            return Err(Error::Conflict);
+        }
+        Ok(())
+    }
+
+    /// Validate window or installation-limit bounds before review.
+    pub async fn validate_window_on(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+        minutes: i64,
+        hours: i64,
+        limits: bool,
+    ) -> Result<()> {
+        let window = self.window_on(client, scope).await?;
+        validate_window(window, minutes, hours, limits)
+    }
+
+    /// Lock policy writes and refuse a change to facts that were reviewed earlier.
+    pub async fn check_policy_snapshot_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        key: &str,
+        expected: &Value,
+    ) -> Result<()> {
+        lock_policy(tx, GLOBAL_POLICY).await?;
+        lock_policy(tx, scope.tenant()).await?;
+        if self.policy_snapshot_on(tx.sql(), scope, key).await? != *expected {
+            return Err(Error::Conflict);
+        }
+        Ok(())
+    }
+
+    /// Lock window writes and compare the values the person reviewed.
+    pub async fn check_window_snapshot_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        expected: &Value,
+    ) -> Result<()> {
+        lock_policy(tx, GLOBAL_POLICY).await?;
+        lock_policy(tx, scope.tenant()).await?;
+        if window_snapshot(self.window_on(tx.sql(), scope).await?) != *expected {
+            return Err(Error::Conflict);
+        }
+        Ok(())
     }
 
     /// Stores the tenant's choice for one operation (`None` follows the
@@ -1268,10 +1373,7 @@ impl StepUp {
         let declared = self.declared(key).ok_or(Error::NotFound)?;
         lock_policy(tx, scope.tenant()).await?;
         let (mut choices, floors) = self.stored_on(tx.sql(), scope).await?;
-        let (floor, _) = effective(declared, &choices, &floors);
-        if declared.operation.always || (floor && mode == Some(Mode::Off)) {
-            return Err(Error::Conflict);
-        }
+        validate_mode(declared, &choices, &floors, mode)?;
         match mode {
             Some(mode) => choices.insert(key.to_owned(), json!(mode.as_str())),
             None => choices.remove(key),
@@ -1297,9 +1399,7 @@ impl StepUp {
         key: &str,
         floor: Option<bool>,
     ) -> Result<()> {
-        if self.declared(key).ok_or(Error::NotFound)?.operation.always {
-            return Err(Error::Conflict);
-        }
+        self.validate_floor(key)?;
         lock_policy(tx, GLOBAL_POLICY).await?;
         let (_, mut floors) = self.stored_on(tx.sql(), scope).await?;
         match floor {
@@ -1327,14 +1427,7 @@ impl StepUp {
         cap_hours: i64,
     ) -> Result<()> {
         let limits = self.window(scope).await?;
-        if !in_range(window_minutes, policy::WINDOW_RANGE)
-            || !in_range(cap_hours, policy::CAP_RANGE)
-            || cap_hours * 60 < window_minutes
-            || window_minutes > limits.window_limit_minutes
-            || cap_hours > limits.cap_limit_hours
-        {
-            return Err(Error::Invalid);
-        }
+        validate_window(limits, window_minutes, cap_hours, false)?;
         self.settings
             .put(
                 tx,
@@ -1357,12 +1450,12 @@ impl StepUp {
         window_limit_minutes: i64,
         cap_limit_hours: i64,
     ) -> Result<()> {
-        if !in_range(window_limit_minutes, policy::WINDOW_RANGE)
-            || !in_range(cap_limit_hours, policy::CAP_RANGE)
-            || cap_limit_hours * 60 < window_limit_minutes
-        {
-            return Err(Error::Invalid);
-        }
+        validate_window(
+            self.window_on(tx.sql(), scope).await?,
+            window_limit_minutes,
+            cap_limit_hours,
+            true,
+        )?;
         self.settings
             .put(
                 tx,
@@ -1401,6 +1494,29 @@ pub async fn end_agent_windows(
 
 fn in_range(value: i64, (low, high): (i64, i64)) -> bool {
     (low..=high).contains(&value)
+}
+
+fn validate_mode(
+    declared: &Declared,
+    choices: &Map<String, Value>,
+    floors: &Map<String, Value>,
+    mode: Option<Mode>,
+) -> Result<()> {
+    let (floor, _) = effective(declared, choices, floors);
+    if declared.operation.always || (floor && mode == Some(Mode::Off)) {
+        return Err(Error::Conflict);
+    }
+    Ok(())
+}
+fn validate_window(window: Window, minutes: i64, hours: i64, limits: bool) -> Result<()> {
+    if !in_range(minutes, policy::WINDOW_RANGE)
+        || !in_range(hours, policy::CAP_RANGE)
+        || hours * 60 < minutes
+        || (!limits && (minutes > window.window_limit_minutes || hours > window.cap_limit_hours))
+    {
+        return Err(Error::Invalid);
+    }
+    Ok(())
 }
 
 /// (floor, effective mode) of one operation under stored choices and floors.

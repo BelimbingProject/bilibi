@@ -11,9 +11,9 @@ mod policy;
 
 pub use declaration::{Operation, OPERATIONS};
 pub use gate::{
-    end_agent_windows, Availability, Challenge, Declared, Enforcement, FactorAccount, Lifecycle,
-    Method, MethodChoice, Provider, Purpose, Rule, SessionProof, SessionProvider, Spent, StepUp,
-    Window, WindowState,
+    end_agent_windows, window_snapshot, Availability, Challenge, Declared, Enforcement,
+    FactorAccount, Lifecycle, Method, MethodChoice, Provider, Purpose, Rule, SessionProof,
+    SessionProvider, Spent, StepUp, Window, WindowState,
 };
 pub use policy::{Mode, CAP_RANGE, WINDOW_RANGE};
 #[doc(hidden)]

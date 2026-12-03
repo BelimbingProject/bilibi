@@ -22,7 +22,7 @@
 //! restriction on a table its module stopped contributing) stay
 //! listed with their ids, can be removed, and cannot be re-restricted.
 use crate::field_catalog::FieldCatalog;
-use crate::restrictions::{Mode, Removed, RestrictionSummary, RoleChoice};
+use crate::restrictions::{Mode, RestrictionSummary, RoleChoice};
 use crate::web::{render, Pages, TextCell, WhenCell};
 use askama::Template;
 use bilibi_database::Db;
@@ -131,6 +131,7 @@ pub(crate) struct Screen {
     catalog: FieldCatalog,
     roles: Vec<RoleChoice>,
     restrictions: Vec<RestrictionSummary>,
+    reviewed: Vec<RestrictionSummary>,
     dialog: Dialog,
     pending_removal: Option<RestrictionSummary>,
     selection: Selection,
@@ -146,6 +147,7 @@ impl Screen {
             catalog: FieldCatalog::default(),
             roles: Vec::new(),
             restrictions: Vec::new(),
+            reviewed: Vec::new(),
             dialog: Dialog::None,
             pending_removal: None,
             selection: Selection::default(),
@@ -344,17 +346,25 @@ impl Screen {
 
     // --- events --------------------------------------------------------------
 
-    async fn event(&mut self, db: &mut Db, scope: &Scope, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
             "new" => {
                 self.flash = None;
+                self.reviewed = self.restrictions.clone();
                 self.dialog = Dialog::Add;
                 self.selection = Selection::default();
             }
             "edit" => {
                 if let Some(restriction) = get("key").and_then(|key| self.find(key)) {
                     if restriction.restrictable {
+                        self.reviewed = vec![restriction.clone()];
                         self.flash = None;
                         self.selection = Selection {
                             role_ids: restriction.role_ids.iter().map(i64::to_string).collect(),
@@ -390,17 +400,18 @@ impl Screen {
                     self.normalize(selection);
                 }
             }
-            "restrict" => self.restrict(db, scope).await?,
-            "save_roles" => self.save_roles(db, scope).await?,
+            "restrict" => self.restrict(db, scope, credential).await?,
+            "save_roles" => self.save_roles(db, scope, credential).await?,
             // Asked from the list or from the edit dialog; the edit dialog
             // closes so the confirmation is the one dialog open.
             "request_remove" => {
                 let restriction = get("key").and_then(|key| self.find(key));
                 self.close_dialog();
+                self.reviewed = restriction.clone().into_iter().collect();
                 self.pending_removal = restriction;
             }
             "cancel_remove" => self.pending_removal = None,
-            "remove" => self.remove(db, scope).await?,
+            "remove" => self.remove(db, scope, credential).await?,
             "grid" => {
                 let values: HashMap<String, String> = value
                     .as_object()
@@ -416,7 +427,74 @@ impl Screen {
         Ok(())
     }
 
-    async fn restrict(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+    fn expected(&self, fields: &[(String, String)]) -> Value {
+        let mut fields = fields.to_vec();
+        fields.sort();
+        fields.dedup();
+        serde_json::json!(fields
+            .iter()
+            .map(|(table, field)| {
+                let rows = self
+                    .reviewed
+                    .iter()
+                    .find(|r| &r.table_id == table && &r.field_id == field)
+                    .map(|r| {
+                        let mut roles = r.role_ids.clone();
+                        roles.sort_unstable();
+                        roles
+                            .into_iter()
+                            .map(|role| serde_json::json!({"role_id":role,"mode":r.mode.as_str()}))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                serde_json::json!({"table_id":table,"field_id":field,"rows":rows})
+            })
+            .collect::<Vec<_>>())
+    }
+
+    async fn save(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        event: &str,
+        fields: Vec<(String, String)>,
+        roles: Vec<i64>,
+        mode: Mode,
+    ) -> Result<()> {
+        let input = serde_json::json!({"fields":fields,"roles":roles,"mode":mode.as_str(),"expected":self.expected(&fields)});
+        match self
+            .pages
+            .writer
+            .get()?
+            .submit(
+                db,
+                scope,
+                credential,
+                event,
+                "base.authz_agent.field_restriction.set",
+                input,
+            )
+            .await
+        {
+            Ok(_) => {
+                self.close_dialog();
+                self.load(db, scope).await?;
+                let saved = self
+                    .restrictions
+                    .iter()
+                    .filter(|r| fields.contains(&(r.table_id.clone(), r.field_id.clone())))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                self.flash(StatusKind::Success, saved_message(&saved));
+                Ok(())
+            }
+            Err(crate::PageWriteError::Backend(error)) => self.refusal(error, &roles),
+            Err(crate::PageWriteError::Fields(_)) => self.refusal(Error::Invalid, &roles),
+        }
+    }
+
+    async fn restrict(&mut self, db: &mut Db, scope: &Scope, credential: &str) -> Result<()> {
         if !matches!(self.dialog, Dialog::Add) {
             return Ok(());
         }
@@ -429,22 +507,11 @@ impl Screen {
         } else {
             Mode::Withhold
         };
-        match self
-            .pages
-            .restrictions
-            .put_many_mode(db, scope, &fields, &roles, mode)
+        self.save(db, scope, credential, "restrict", fields, roles, mode)
             .await
-        {
-            Ok(saved) => {
-                self.flash(StatusKind::Success, saved_message(&saved));
-                self.close_dialog();
-                self.load(db, scope).await
-            }
-            Err(error) => self.refusal(error, &roles),
-        }
     }
 
-    async fn save_roles(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+    async fn save_roles(&mut self, db: &mut Db, scope: &Scope, credential: &str) -> Result<()> {
         let Dialog::Edit(restriction) = &self.dialog else {
             return Ok(());
         };
@@ -452,25 +519,14 @@ impl Screen {
         if roles.is_empty() {
             return Ok(());
         }
-        let (table, field) = (restriction.table_id.clone(), restriction.field_id.clone());
+        let fields = vec![(restriction.table_id.clone(), restriction.field_id.clone())];
         let mode = if restriction.maskable {
             self.mode()
         } else {
             Mode::Withhold
         };
-        match self
-            .pages
-            .restrictions
-            .put_mode(db, scope, &table, &field, &roles, mode)
+        self.save(db, scope, credential, "save_roles", fields, roles, mode)
             .await
-        {
-            Ok(saved) => {
-                self.flash(StatusKind::Success, saved_message(&[saved]));
-                self.close_dialog();
-                self.load(db, scope).await
-            }
-            Err(error) => self.refusal(error, &roles),
-        }
     }
 
     /// A refused or failed write is a flash in the open dialog, never a
@@ -495,25 +551,39 @@ impl Screen {
         Ok(())
     }
 
-    async fn remove(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+    async fn remove(&mut self, db: &mut Db, scope: &Scope, credential: &str) -> Result<()> {
         let Some(restriction) = self.pending_removal.take() else {
             return Ok(());
         };
+        let fields = vec![(restriction.table_id.clone(), restriction.field_id.clone())];
+        let input = serde_json::json!({"fields":fields,"expected":self.expected(&fields)});
         match self
             .pages
-            .restrictions
-            .remove(db, scope, &restriction.table_id, &restriction.field_id)
+            .writer
+            .get()?
+            .submit(
+                db,
+                scope,
+                credential,
+                "remove",
+                "base.authz_agent.field_restriction.remove",
+                input,
+            )
             .await
         {
-            Ok(Removed::Removed) => self.flash(
+            Ok(_) => self.flash(
                 StatusKind::Success,
                 format!("{} is no longer restricted.", subject(&restriction)),
             ),
-            Ok(Removed::NotFound) => {
+            Err(crate::PageWriteError::Backend(Error::NotFound)) => {
                 self.flash(StatusKind::Info, "That restriction was already removed.")
             }
-            Err(Error::Unauthorized) => return Err(Error::Unauthorized),
-            Err(Error::Forbidden) => self.flash(StatusKind::Error, DENIED),
+            Err(crate::PageWriteError::Backend(Error::Unauthorized)) => {
+                return Err(Error::Unauthorized)
+            }
+            Err(crate::PageWriteError::Backend(Error::Forbidden)) => {
+                self.flash(StatusKind::Error, DENIED)
+            }
             Err(_) => self.flash(StatusKind::Error, "The restriction could not be removed."),
         }
         self.load(db, scope).await
@@ -753,7 +823,10 @@ impl LiveState<Scope, Error> for Screen {
             let before = self.flash.clone();
             match request.input {
                 LiveInput::Refresh | LiveInput::Params(_) => self.load(db, request.scope).await?,
-                LiveInput::Event(value) => self.event(db, request.scope, value).await?,
+                LiveInput::Event(value) => {
+                    self.event(db, request.scope, request.credential, value)
+                        .await?
+                }
             }
             let html = self.body(db, request.scope).await?;
             let notice = match &self.flash {

@@ -15,7 +15,7 @@ use crate::web::{render, Pages, TextCell};
 use askama::Template;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
-use bilibi_step_up::{Mode, Rule, Window, CAP_RANGE, POLICY_UPDATE, WINDOW_RANGE};
+use bilibi_step_up::{Mode, Rule, Window, CAP_RANGE, WINDOW_RANGE};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::FILTERS_FORM,
@@ -208,6 +208,7 @@ pub(crate) struct StepUpPolicy {
     state: ListState,
     columns: ListColumns,
     pending: Option<Pending>,
+    pending_expected: Option<serde_json::Value>,
     flash: Option<(StatusKind, String)>,
     statuses: CommitStates,
 }
@@ -244,6 +245,7 @@ impl StepUpPolicy {
             state: parse(query)?,
             columns: columns(),
             pending: None,
+            pending_expected: None,
             flash: None,
             statuses: CommitStates::default(),
         })
@@ -264,40 +266,64 @@ impl StepUpPolicy {
 
     /// One confirmed change: capability again inside the transaction, then
     /// step-up for changing the policy itself, then the audited write.
-    async fn apply(&mut self, db: &mut Db, scope: &Scope, pending: Pending) -> Result<()> {
-        let target = match &pending {
-            Pending::Mode { key, mode } => {
-                format!("{key} tenant:{}", mode.map_or("default", Mode::as_str))
-            }
-            Pending::Floor { key, floor } => format!("{key} floor:{floor:?}"),
-        };
+    async fn apply(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        pending: Pending,
+        expected: serde_json::Value,
+    ) -> Result<()> {
         if matches!(pending, Pending::Floor { .. }) && !self.owner(db, scope).await? {
             return Err(Error::Forbidden);
         }
-        let step_up = self.pages.step_up.clone();
-        let client = db.get_mut().await?;
-        let mut tx = self
-            .pages
-            .mutations
-            .begin(&mut *client, scope.mutation_context(POLICY_UPDATE))
-            .await?;
-        crate::authorize_key(tx.sql(), scope, MANAGE).await?;
-        step_up.require(scope, POLICY_UPDATE, &target).await?;
-        let written = match &pending {
-            Pending::Mode { key, mode } => step_up.set_mode(&mut tx, scope, key, *mode).await,
-            Pending::Floor { key, floor } => step_up.set_floor(&mut tx, scope, key, *floor).await,
+        let key = match &pending {
+            Pending::Mode { key, .. } | Pending::Floor { key, .. } => key.clone(),
         };
+        let input = match &pending {
+            Pending::Mode { key, mode } => {
+                serde_json::json!({"kind":"mode","key":key,"mode":mode.map(Mode::as_str),"expected":expected.clone()})
+            }
+            Pending::Floor { key, floor } => {
+                serde_json::json!({"kind":"floor","key":key,"floor":floor,"expected":expected.clone()})
+            }
+        };
+        let written = self
+            .pages
+            .writer
+            .get()?
+            .submit(
+                db,
+                scope,
+                credential,
+                "confirm",
+                "base.authz_agent.step_up_policy.set",
+                input,
+            )
+            .await
+            .map(|_| ())
+            .map_err(|error| match error {
+                crate::PageWriteError::Backend(error) => error,
+                crate::PageWriteError::Fields(_) => Error::Invalid,
+            });
         match written {
             Ok(()) => {
-                tx.commit().await?;
                 self.flash = Some((StatusKind::Success, "2FA requirement saved.".into()));
             }
             Err(Error::Conflict) => {
-                self.flash = Some((
-                    StatusKind::Error,
+                let current = {
+                    let client = db.get().await?;
+                    self.pages
+                        .step_up
+                        .policy_snapshot_on(&**client, scope, &key)
+                        .await?
+                };
+                let message = if current != expected {
+                    "Someone else changed this requirement. Check it and try again."
+                } else {
                     "This action requires 2FA for all organisations and cannot be turned off here."
-                        .into(),
-                ));
+                };
+                self.flash = Some((StatusKind::Error, message.into()));
             }
             Err(error) => return Err(error),
         }
@@ -310,6 +336,7 @@ impl StepUpPolicy {
         &mut self,
         db: &mut Db,
         scope: &Scope,
+        credential: &str,
         value: &serde_json::Value,
     ) -> Result<()> {
         let setting = value["field"]
@@ -318,7 +345,9 @@ impl StepUpPolicy {
             .ok_or(Error::Invalid)?;
         let submitted = value["value"].as_str().ok_or(Error::Invalid)?.trim();
         let version = value["version"].as_str().unwrap_or_default();
-        let status = self.write(db, scope, setting, submitted, version).await?;
+        let status = self
+            .write(db, scope, credential, setting, submitted, version)
+            .await?;
         self.statuses.put(setting.name(), status);
         Ok(())
     }
@@ -327,6 +356,7 @@ impl StepUpPolicy {
         &self,
         db: &mut Db,
         scope: &Scope,
+        credential: &str,
         setting: Setting,
         submitted: &str,
         version: &str,
@@ -356,39 +386,29 @@ impl StepUpPolicy {
             return Ok(refusal(&problem));
         }
         let (minutes, hours) = setting.pair(&window, value);
-        let client = db.get_mut().await?;
-        let mut tx = self
+        let input = serde_json::json!({"kind":if setting.limit() {"limits"} else {"window"},"minutes":minutes,"hours":hours,"expected":bilibi_step_up::window_snapshot(window)});
+        let written = self
             .pages
-            .mutations
-            .begin(&mut *client, scope.mutation_context(POLICY_UPDATE))
-            .await?;
-        match crate::authorize_key(tx.sql(), scope, MANAGE).await {
-            Err(Error::Forbidden) => {
-                return Ok(CommitStatus::Error(
-                    "You do not have permission to change 2FA settings.".into(),
-                ))
-            }
-            other => other?,
-        }
-        let target = format!(
-            "{} window:{minutes}m cap:{hours}h",
-            if setting.limit() {
-                "installation"
-            } else {
-                "tenant"
-            }
-        );
-        step_up.require(scope, POLICY_UPDATE, &target).await?;
-        let written = if setting.limit() {
-            step_up.set_limits(&mut tx, scope, minutes, hours).await
-        } else {
-            step_up.set_window(&mut tx, scope, minutes, hours).await
-        };
+            .writer
+            .get()?
+            .submit(
+                db,
+                scope,
+                credential,
+                "save_field",
+                "base.authz_agent.step_up_policy.set",
+                input,
+            )
+            .await
+            .map(|_| ())
+            .map_err(|error| match error {
+                crate::PageWriteError::Backend(error) => error,
+                crate::PageWriteError::Fields(_) => Error::Invalid,
+            });
         match written {
-            Ok(()) => {
-                tx.commit().await?;
-                Ok(CommitStatus::Saved)
-            }
+            Ok(()) => Ok(CommitStatus::Saved),
+            Err(Error::Forbidden) => Ok(CommitStatus::Error("You do not have permission to change 2FA settings.".into())),
+            Err(Error::Conflict) => Ok(CommitStatus::Error("Someone else changed this setting meanwhile. Check the value shown and enter yours again.".into())),
             // A pair stored before the server's longest was lowered.
             Err(Error::Invalid) => Ok(refusal(
                 "does not fit the other setting and the longest this server allows",
@@ -773,6 +793,15 @@ impl LiveState<Scope, Error> for StepUpPolicy {
                             let name = get("key").ok_or(Error::Invalid)?;
                             self.pages.step_up.declared(name).ok_or(Error::Invalid)?;
                             let key = name.to_owned();
+                            let expected = {
+                                let client = db.get().await?;
+                                self.pages
+                                    .step_up
+                                    .policy_snapshot_on(&**client, scope, &key)
+                                    .await?
+                            };
+                            db.release();
+                            self.pending_expected = Some(expected);
                             self.flash = None;
                             self.pending = Some(match &event["request_".len()..] {
                                 "default" => Pending::Mode { key, mode: None },
@@ -791,12 +820,21 @@ impl LiveState<Scope, Error> for StepUpPolicy {
                             });
                         }
                         Some("confirm") => {
-                            if let Some(pending) = self.pending.take() {
-                                self.apply(db, scope, pending).await?;
+                            if let (Some(pending), Some(expected)) =
+                                (self.pending.take(), self.pending_expected.take())
+                            {
+                                self.apply(db, scope, request.credential, pending, expected)
+                                    .await?;
                             }
                         }
-                        Some("cancel") => self.pending = None,
-                        Some("save_field") => self.save_setting(db, scope, value).await?,
+                        Some("cancel") => {
+                            self.pending = None;
+                            self.pending_expected = None;
+                        }
+                        Some("save_field") => {
+                            self.save_setting(db, scope, request.credential, value)
+                                .await?
+                        }
                         Some("filters") => {
                             self.state.apply_filters(
                                 &params::form_values_checked(

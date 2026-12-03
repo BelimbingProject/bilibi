@@ -16,6 +16,7 @@ bilibi-module-registry.workspace = true
 bilibi-schedule.workspace = true
 bilibi-settings.workspace = true
 bilibi-system.workspace = true
+bilibi-step-up.workspace = true
 bilibi-tenancy.workspace = true
 bilibi-ui.workspace = true
 inventory.workspace = true
@@ -24,3 +25,11 @@ tokio-postgres.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+bilibi-database-pool.workspace = true
+bilibi-web.workspace = true
+bilibi-walkthrough-fixture = { path = "../../../fixtures/walkthrough" }
+bilibi-base = { path = ".." }
+bilibi-core = { path = "../../core" }
+tokio.workspace = true
