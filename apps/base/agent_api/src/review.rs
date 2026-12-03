@@ -686,7 +686,31 @@ pub(crate) async fn open(
             ))
         }
     };
-    let (operations, linked) = draft(input)?;
+    let (mut operations, linked) = draft(input)?;
+    if linked && operations.iter().any(|op| op.key == "core.company.create") {
+        for op in &mut operations {
+            if !matches!(
+                op.key.as_str(),
+                "core.affiliation.create"
+                    | "core.affiliation.contact.create"
+                    | "core.affiliation.update"
+            ) {
+                continue;
+            }
+            let Some(input) = op.input.as_object_mut() else {
+                continue;
+            };
+            for field in ["effective_from", "effective_to"] {
+                if input
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .is_some_and(|date| date.trim().is_empty())
+                {
+                    input.remove(field);
+                }
+            }
+        }
+    }
     if operations.len() > review_max_entries {
         return Err(too_many("operations"));
     }

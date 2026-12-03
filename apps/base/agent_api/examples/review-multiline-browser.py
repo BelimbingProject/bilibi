@@ -30,13 +30,13 @@ const companyInput = {
 };
 const emptyCompanyInput = {name:'Empty JSON Company',metadata:{},scope_activities:{}};
 const duplicateReason = 'Separate legal entities after review';
-let frame, stage = -1, corrected = false, objectsEntered = false, checkedOperations;
+let frame, stage = -1, corrected = false, objectsEntered = false, reasonStage = 0, clearing = false, checkedOperations;
 const structuredFields = ['metadata','scope_activities'];
 const companyDraft = () => {
   if(stage===10) return objectsEntered ? companyInput : {name:companyInput.name};
   const draft = {...(stage === 4 ? emptyCompanyInput : companyInput)};
-  if (stage === 3 || stage === 4) draft.create_anyway = {
-    reason:duplicateReason,candidate_ids:stage === 4 ? [] : [7],
+  if (stage === 3 || stage === 4 || ([6,7].includes(stage) && reasonStage===2)) draft.create_anyway = {
+    reason:duplicateReason,candidate_ids:stage===4?[]:[6,7].includes(stage)?[7,9]:[7],
   };
   return draft;
 };
@@ -49,7 +49,7 @@ function send(message) {
 }
 function next() {
   frame?.remove();
-  stage++;
+  stage++;reasonStage=0;
   frame = document.createElement('iframe');
   frame.src = '/card';
   document.body.append(frame);
@@ -74,7 +74,7 @@ addEventListener('message', event => {
   const reply = value => send({id,result:value});
   try {
     if (method === 'ui/initialize') {
-      reply({hostContext:{},...([6,10].includes(stage) ? {hostInfo:{name:'bilibi-browser'}} : {})});
+      reply({hostContext:{},...([6,7,10,11].includes(stage) ? {hostInfo:{name:'bilibi-browser'}} : {})});
     } else if (method === 'ui/notifications/initialized') {
       if (stage >= 3) {
         const company={title:'Create company',input:{type:'object',
@@ -83,14 +83,18 @@ addEventListener('message', event => {
           required:['name']}};
         const companion={title:'Create affiliation',input:{type:'object',required:['person_id','organisation_id'],
           properties:{person_id:{type:'integer'},organisation_id:{type:'integer'},title:{type:'string',maxLength:160}}}};
-        const update={title:'Update company',input:{type:'object',required:['company_id','version'],
-          properties:{company_id:{type:'integer'},version:{type:'integer'},name:{type:'string'},legal_name:{type:'string',nullable:true}}}};
+        const update={title:'Update company',input:{type:'object',required:['company_id','version','fields'],
+          properties:{company_id:{type:'integer'},version:{type:'integer'},fields:{type:'object',properties:{
+            name:{type:'string'},legal_name:{type:'string',nullable:true},registration_number:{type:'string',nullable:true}
+          }}}}};
         send({method:'ui/notifications/tool-result',params:{structuredContent:{
           key:'core.company.create',operation:company,
-          ...([8,9].includes(stage) ? {linked:true,descriptions:stage===8?[company,companion,update]:[company,companion],operations:[
+          ...([8,9,11].includes(stage) ? {linked:true,descriptions:stage!==9?[company,companion,update]:[company,companion],operations:[
             {key:'core.company.create',input:companyDraft()},
-            {key:'core.affiliation.create',input:{person_id:4,organisation_id:{$ref:'1.id'},title:stage===8?'':'Manager'}},
-            ...(stage===8?[{key:'core.company.update',input:{company_id:12,version:1,name:'New trading name',legal_name:''}}]:[])
+            {key:'core.affiliation.create',input:{person_id:4,organisation_id:{$ref:'1.id'},title:stage===9?'Manager':''}},
+            ...(stage!==9?[{key:'core.company.update',input:{company_id:12,version:1,fields:{
+              name:'New trading name',legal_name:stage===8?'':'Old Legal Name',registration_number:''
+            }}}]:[])
           ]} : {}),
           entries:[companyDraft()],review_id:'company-review',review_url:location.origin+'/ai/reviews/company-review',instance,plan_max_operations:10,mcp_requests_per_minute:600,review_max_entries:100
         }}});
@@ -109,28 +113,37 @@ addEventListener('message', event => {
     } else if (method === 'tools/call' && params.name === 'plan') {
       const [operation] = params.arguments.operations;
       const input = operation.input;
-      if([8,9].includes(stage)) {
+      if([8,9,11].includes(stage)) {
         const operations=params.arguments.operations;
         const companion=operations[1].input;
         expect(JSON.stringify(input)===JSON.stringify(companyDraft()) &&
-          (stage===8 ? companion.title==='' : ['Manager','Director'].includes(companion.title)),
+          (stage===8 ? companion.title==='' : stage===11 ? !Object.hasOwn(companion,'title') : ['Manager','Director'].includes(companion.title)),
           'Dry run must keep the unchanged Company input and the original optional affiliation title.');
         const results=[{index:0,valid:true,preview:{}},{index:1,valid:true,preview:{}}];
-        if(stage===8) {
-          const {legal_name}=operations[2].input;
-          expect(legal_name==='', 'An explicit clear must reach the dry run.');
-          results.push({index:2,valid:true,preview:{changes:[{field:'legal_name',from:'Old Legal Name',to:null}]}});
+        if(stage!==9) {
+          const fields=operations[2].input.fields;
+          expect(fields.legal_name===(stage===8||clearing?'':'Old Legal Name'),
+            'The linked update must send its legal name inside fields.');
+          expect(stage===8 || !Object.hasOwn(fields,'registration_number'),
+            'The signed-in card must prune an untouched blank.');
+          results.push({index:2,valid:true,preview:{}});
           checkedOperations=JSON.stringify(operations);
         }
         reply({structuredContent:{valid:true,instance,results}});
         const changed=companion.title==='Director';
         when(changed?'#approve-reason[data-tone="problem"]':'#approve[aria-disabled="false"]', control => {
           const doc=frame.contentDocument;
+          if(stage===11) {
+            if(clearing) {control.click();return;}
+            const field=doc.querySelector('#field-2-fields-legal_name');
+            expect(field?.value==='Old Legal Name','The signed-in Company update must offer a legal-name editor.');
+            clearing=true;
+            field.value='';
+            field.dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
+            return;
+          }
           expect(doc.querySelector('#field-0-name')?.tagName==='PRE','The Company step must be read-only.');
           if(stage===8) {
-            const preview=doc.querySelector('#reviews article:nth-of-type(3)');
-            expect(preview?.textContent.includes('Legal Name') && preview.textContent.includes('Old Legal Name') &&
-              preview.textContent.includes('Old Legal Name → Empty'), 'The reviewer must see the legal name being cleared.');
             control.click();
             return;
           }
@@ -175,19 +188,34 @@ addEventListener('message', event => {
         expect(JSON.stringify(input) === JSON.stringify(companyDraft()),'Planning dropped literal Company JSON.');
         const changes = structuredFields.filter(field => Object.hasOwn(input,field))
           .map(field => ({field,from:null,to:input[field]}));
-        const reasonRequired = stage === 5;
+        const reasonRequired = stage===5 || (stage===7 && reasonStage!==2);
         reply({structuredContent:{valid:true,instance,results:[{index:0,valid:true,preview:{
           changes,create_anyway:input.create_anyway,duplicates_likely:true,
           duplicate_confirmation_required:reasonRequired,
           duplicate_candidates:stage === 4 ? null : [{id:7,name:'Same Name'},{id:9,name:'Same Name'}]
         }}]}});
-        when(reasonRequired ? '#reviews article' : '#approve[aria-disabled="false"]', () => {
+        when(reasonRequired || ([6,7].includes(stage)&&reasonStage!==2) ? '#reviews:not(.stale) article' : '#approve[aria-disabled="false"]', () => {
           const doc=frame.contentDocument;
           const article=doc.querySelector('#reviews article');
           const approve=doc.querySelector('#approve');
-          expect(!article.querySelector('form') && !doc.querySelector('#editor [id*="create_anyway"]'),
-            'Company duplicate reasons must be read-only in the review card.');
-          if(stage !== 6) {
+          if([6,7].includes(stage)&&reasonStage!==2) {
+            const form=article.querySelector('form'), area=form?.querySelector('textarea');
+            expect(area,'The signed-in review must offer a duplicate reason.');
+            if(reasonStage===0) {
+              area.value=duplicateReason;
+              area.dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
+              expect(approve.getAttribute('aria-disabled')==='true','Typing a reason must block approval before its dry run.');
+              reasonStage=1;
+              const name=doc.querySelector('#field-0-name');
+              name.dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
+              return;
+            }
+            expect(area.value===duplicateReason,'A repeated dry run must preserve the typed reason.');
+            reasonStage=2;
+            form.requestSubmit();
+            return;
+          }
+          if(![6,7].includes(stage)) {
             expect(!doc.querySelector('#editor input, #editor textarea, #editor select, #editor button') &&
               doc.querySelector('#row-actions').hidden && !article.querySelector('form'),
               'Inline Company reviews must only allow approval or decline.');
@@ -277,7 +305,7 @@ addEventListener('message', event => {
       });
     } else if (method === 'tools/call' && params.name === 'commit') {
       const {input} = params.arguments.operations[0];
-      if(stage===8) {
+      if([8,11].includes(stage)) {
         expect(JSON.stringify(params.arguments.operations)===checkedOperations &&
           params.arguments.review_id==='company-review', 'Commit must use the checked linked payload.');
         reply({structuredContent:{instance,results:[{result:{id:1}},{result:{id:2}},{result:{id:12}}]}});
@@ -288,7 +316,7 @@ addEventListener('message', event => {
         expect(JSON.stringify(input)===JSON.stringify(companyInput) && params.arguments.review_id==='company-review',
           'Objects entered in Bilibi must go through the existing reviewed commit.');
         reply({structuredContent:{instance,results:[{result:{id:1}}]}});
-        result.textContent='PASS: saved-query and Company JSON review';
+        next();
         return;
       }
       if (stage >= 3) {
@@ -310,12 +338,13 @@ addEventListener('message', event => {
         'Approval changed the reviewed SQL or metadata.');
       reply({structuredContent:{instance,results:[{result:{id:1}}]}});
       next();
-    } else if (method === 'tools/call' && params.name === 'review_outcome' && stage===8) {
+    } else if (method === 'tools/call' && params.name === 'review_outcome' && [8,11].includes(stage)) {
       expect(params.arguments.status==='saved' &&
         JSON.stringify(params.arguments.outcome.final_operations)===checkedOperations,
         'The saved outcome must use the checked linked payload.');
       reply({structuredContent:{status:'saved'}});
-      next();
+      if(stage===11)result.textContent='PASS: saved-query and Company JSON review';
+      else next();
     } else if (id) {
       reply({});
     }

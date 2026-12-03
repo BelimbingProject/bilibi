@@ -6,11 +6,11 @@
 //! ```
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_company::{CompanyService, CreateOutcome, NewCompany, SERVICE};
-use bilibi_core::agent::{AgentAccess, AgentClaims, CLIENT_ID, Decision, OAuthError};
+use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
 use bilibi_database::{Db, MutationBoundary};
 use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_ui::page::{LiveBody, LiveInput, LiveRequest, LiveState, PageRequest, PageService};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{collections::HashMap, time::Duration};
 use tokio_postgres::Transaction;
 
@@ -1123,7 +1123,9 @@ async fn main() -> Result<(), Error> {
     };
     checks.check(
         "equivalent numbers in both structured fields can be saved inline",
-        saved_decimal["result"]["structuredContent"]["results"][0]["result"]["result"]["record"]["id"].is_i64(),
+        saved_decimal["result"]["structuredContent"]["results"][0]["result"]["result"]["record"]
+            ["id"]
+            .is_i64(),
         saved_decimal,
     );
     let contact_caps = vec![
@@ -1139,11 +1141,20 @@ async fn main() -> Result<(), Error> {
             &[&tenant, &manager.user(), &contact_caps],
         )
         .await?;
-    let first = json!({"key":CREATE,"input":{"name":format!("Reviewed Employer {stamp}")}});
+    let first = json!({"key":CREATE,"input":{
+        "name":format!("Reviewed Employer {stamp}"),"legal_name":"Held Legal Name"
+    }});
     let second = json!({"key":CREATE,"input":{"name":format!("Alternate Organisation {stamp}")}});
     let contact = json!({"key":"core.affiliation.contact.create","input":{
-        "name":format!("Reviewed Contact {stamp}"),"organisation_id":{"$ref":"1.id"},"title":""
+        "name":format!("Reviewed Contact {stamp}"),"organisation_id":{"$ref":"1.id"},"title":"",
+        "effective_from":"","effective_to":" "
     }});
+    let mut canonical_contact = contact.clone();
+    let input = canonical_contact["input"]
+        .as_object_mut()
+        .ok_or("missing contact input")?;
+    input.remove("effective_from");
+    input.remove("effective_to");
     let request = tool(
         "review_entries",
         json!({"operations":[first,second,contact]}),
@@ -1156,7 +1167,15 @@ async fn main() -> Result<(), Error> {
     let linked_id = opened_linked["result"]["structuredContent"]["review_id"]
         .as_str()
         .ok_or_else(|| format!("missing linked review ID: {opened_linked}"))?;
-    for operations in [json!([second, contact]), json!([second, first, contact])] {
+    checks.check(
+        "the card opens with both blank affiliation dates omitted and the optional title intact",
+        opened_linked["result"]["structuredContent"]["operations"][2] == canonical_contact,
+        &opened_linked,
+    );
+    for operations in [
+        json!([second, canonical_contact]),
+        json!([second, first, canonical_contact]),
+    ] {
         let request = tool(
             "commit",
             json!({"review_id":linked_id,"operations":operations}),
@@ -1174,7 +1193,7 @@ async fn main() -> Result<(), Error> {
     }
     let request = tool(
         "commit",
-        json!({"review_id":linked_id,"operations":[first,second,contact]}),
+        json!({"review_id":linked_id,"operations":[first,second,canonical_contact]}),
     );
     let bilibi_agent_api::mcp::Outcome::Reply(saved_linked) =
         bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
@@ -1182,12 +1201,19 @@ async fn main() -> Result<(), Error> {
         return Err("missing ordered linked Company commit".into());
     };
     let results = &saved_linked["result"]["structuredContent"]["results"];
-    let employer_id = &results[0]["result"]["result"]["record"]["id"];
+    let employer = &results[0]["result"]["result"]["record"];
+    let employer_id = employer["id"]
+        .as_i64()
+        .ok_or_else(|| format!("missing employer: {saved_linked}"))?;
+    let employer_version = employer["version"]
+        .as_i64()
+        .ok_or("missing employer version")?;
     checks.check(
         "the original linked order affiliates the contact with the reviewed employer",
-        employer_id.is_i64()
-            && results[2]["result"]["result"]["affiliation"]["organisation_id"] == *employer_id,
-        saved_linked,
+        results[2]["result"]["result"]["affiliation"]["organisation_id"] == employer_id
+            && results[2]["result"]["result"]["affiliation"]["effective_from"].is_null()
+            && results[2]["result"]["result"]["affiliation"]["effective_to"].is_null(),
+        &saved_linked,
     );
     let request = tool(
         "review_entries",
@@ -1214,7 +1240,15 @@ async fn main() -> Result<(), Error> {
         "name":format!("Browser approved {stamp}"),"registration_number":agent_registration,
         "code":format!("browser_approved_{stamp}"),"metadata":{"remove":"before approval"},
     });
-    let request = tool("review_entries", json!({"key":CREATE,"entries":[draft]}));
+    let renamed = format!("Renamed Employer {stamp}");
+    let update = json!({"key":"core.company.update","input":{
+        "company_id":employer_id,"version":employer_version,
+        "fields":{"name":renamed,"legal_name":""}
+    }});
+    let request = tool(
+        "review_entries",
+        json!({"operations":[{"key":CREATE,"input":draft},update]}),
+    );
     let bilibi_agent_api::mcp::Outcome::Reply(opened_review) =
         bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
     else {
@@ -1229,10 +1263,10 @@ async fn main() -> Result<(), Error> {
         .ok_or("expected review draft object")?
         .remove("metadata");
     edited["create_anyway"] = json!({"reason":REASON,"candidate_ids":[agent_baseline]});
+    let checked_operations = json!([{"key":CREATE,"input":edited},update]);
     let request = tool(
         "commit",
-        json!({"review_id":review_id,
-        "operations":[{"key":CREATE,"input":edited}]}),
+        json!({"review_id":review_id,"operations":checked_operations}),
     );
     let bilibi_agent_api::mcp::Outcome::Reply(external) =
         bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
@@ -1261,6 +1295,30 @@ async fn main() -> Result<(), Error> {
         })
         .await?
         .ok_or("could not mount trusted browser review")?;
+    let plan = tool("plan", json!({"operations":checked_operations}));
+    let preview = send(
+        db,
+        &mut browser_review,
+        &manager,
+        &login.token,
+        &json!({"type":"app-frame","bridge":plan.to_string()}),
+    )
+    .await?;
+    let plan = preview
+        .events
+        .iter()
+        .find(|(name, _)| *name == "app-frame")
+        .map(|(_, event)| &event["message"]["result"]["structuredContent"])
+        .ok_or("missing browser dry run")?;
+    let changes = &plan["results"][1]["preview"]["result"]["changes"];
+    checks.check(
+        "the registered Company update previews clearing the held legal name",
+        plan["valid"] == true
+            && changes.as_array().is_some_and(|changes| {
+                changes.contains(&json!({"field":"legal_name","from":"Held Legal Name","to":null}))
+            }),
+        plan,
+    );
     let saved = send(
         db,
         &mut browser_review,
@@ -1278,6 +1336,18 @@ async fn main() -> Result<(), Error> {
     let saved_id = receipt["results"][0]["result"]["result"]["record"]["id"]
         .as_i64()
         .ok_or_else(|| format!("browser bridge did not commit: {receipt}"))?;
+    let updated = client
+        .query_one(
+            "SELECT name,legal_name FROM companies WHERE tenant_id=$1 AND id=$2",
+            &[&tenant, &employer_id],
+        )
+        .await?;
+    let facts: (String, Option<String>) = (updated.get(0), updated.get(1));
+    checks.check(
+        "the reviewed linked update saves the new name and clears the legal name",
+        facts == (renamed, None),
+        facts,
+    );
     let audit = client
         .query_one(
             "SELECT agent_permission,trace_id,new_values FROM base_audit_mutations
@@ -1298,7 +1368,7 @@ async fn main() -> Result<(), Error> {
     let request = tool(
         "review_outcome",
         json!({"review_id":review_id,"status":"saved",
-            "outcome":{"final_operations":[{"key":CREATE,"input":edited}]}}),
+            "outcome":{"final_operations":checked_operations}}),
     );
     let completed = send(
         db,
