@@ -427,7 +427,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     ).await?;
     // Verify per-role caps via core.agent.role_cap.list/.set (built-in + custom roles,
     // multi-role highest cap, direct deny on manage capability, immediate lowering,
-    // direct-save refusal and permission.set refusal).
+    // direct-save refusal, permission.set refusal, and pending confirmation cancellation).
     let listed_caps = registry
         .read(db, &full_scope, bilibi_agent::LIST_ROLE_CAPS, &json!({}))
         .await?;
@@ -562,51 +562,125 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             &[&bilibi_agent::MANAGE_PERMISSION_CAPS],
         )
         .await?;
-    // An AI may lower its own permission, but it cannot raise it or create a confirmation.
-    db.get()
-        .await?
-        .execute(
-            "UPDATE core_agent_connections SET permission_level='review' WHERE id=$1",
-            &[&connection_id],
-        )
+    let keep_review = [PlannedOperation {
+        key: "core.agent.permission.set".into(),
+        input: json!({"level": "review"}),
+    }];
+    let lowered = plans
+        .commit(db, &multi_capped, &authority, &keep_review)
         .await?;
+    if lowered["results"][0]["result"]["result"]["status"] != "changed" {
+        return Err(Error::Internal.into());
+    }
+
     let review_scope = grants.seal(db, &full_claims, "before-raise", None).await?;
-    let confirmations_before = db
-        .get()
-        .await?
-        .query_one(
-            "SELECT count(*) FROM core_agent_confirmations WHERE connection_id=$1",
-            &[&connection_id],
-        )
-        .await?
-        .get::<_, i64>(0);
     let raise = [PlannedOperation {
         key: "core.agent.permission.set".into(),
         input: json!({"level": "skip_review"}),
     }];
     let raise_preview = plans.preview(db, &authority, &raise).await?;
-    let raise_commit = plans.commit(db, &review_scope, &authority, &raise).await;
-    println!(
-        "AI permission raise refused without confirmation: {}",
-        raise_preview["valid"] == false
-            && matches!(&raise_commit, Err(bilibi_agent_api::Error::PlanRejected(_)))
-    );
-    if raise_preview["valid"] != false
-        || !matches!(&raise_commit, Err(bilibi_agent_api::Error::PlanRejected(_)))
+    let raise_commit = plans.commit(db, &review_scope, &authority, &raise).await?;
+    let result = &raise_commit["results"][0]["result"]["result"];
+    let agent_confirm = result["confirm_id"].as_str().ok_or(Error::Internal)?;
+    if raise_preview["valid"] != true
+        || result["status"] != "confirmation_required"
+        || result["permission"] != "review"
+        || result["requested_permission"] != "skip_review"
+        || !result["confirm_url"]
+            .as_str()
+            .is_some_and(|url| url.ends_with(&format!("/ai/confirm/{agent_confirm}")))
     {
         return Err(Error::Internal.into());
     }
-    let unchanged = db
+    let agent_status = registry
+        .read(
+            db,
+            &review_scope,
+            "core.agent.confirm.status",
+            &json!({"confirm_id": agent_confirm, "wait_seconds": 0}),
+        )
+        .await?;
+    if agent_status["result"]["status"] != "pending" {
+        return Err(Error::Internal.into());
+    }
+
+    let pages = services.get::<bilibi_ui::page::PageService<Scope, Error>>("core/agent.pages")?;
+    let empty = std::collections::HashMap::new();
+    let mut page = pages
+        .0
+        .mount(bilibi_ui::page::PageRequest {
+            db,
+            operation: "connections",
+            scope: Some(&actor),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    let open = json!({"type":"permission", "id":connection_id.to_string()});
+    page.update(bilibi_ui::page::LiveRequest {
+        scope: &actor,
+        credential: "walkthrough-1-1",
+        input: bilibi_ui::page::LiveInput::Event(&open),
+        db,
+    })
+    .await?;
+    let raise_event = json!({"type":"confirm_permission", "level":"skip_review"});
+    let browser_raise = page
+        .update(bilibi_ui::page::LiveRequest {
+            scope: &actor,
+            credential: "walkthrough-1-1",
+            input: bilibi_ui::page::LiveInput::Event(&raise_event),
+            db,
+        })
+        .await?;
+    let (_, browser_confirm) = browser_raise
+        .redirect
+        .as_deref()
+        .and_then(|url| url.rsplit_once("/ai/confirm/"))
+        .ok_or(Error::Internal)?;
+    if browser_confirm == agent_confirm {
+        return Err(Error::Internal.into());
+    }
+
+    let unchanged = plans
+        .commit(db, &review_scope, &authority, &keep_review)
+        .await?;
+    let status_input = json!({"confirm_id": browser_confirm, "wait_seconds": 0});
+    let pending = registry
+        .read(db, &review_scope, "core.agent.confirm.status", &status_input)
+        .await?;
+    if unchanged["results"][0]["result"]["result"]["status"] != "unchanged"
+        || pending["result"]["status"] != "pending"
+    {
+        return Err(Error::Internal.into());
+    }
+    plans
+        .commit(
+            db,
+            &review_scope,
+            &authority,
+            &[PlannedOperation {
+                key: bilibi_agent::SET_ROLE_CAP.into(),
+                input: json!({"role_code": "ops_custom", "level": "review"}),
+            }],
+        )
+        .await?;
+    let cancelled = registry
+        .read(db, &review_scope, "core.agent.confirm.status", &status_input)
+        .await?;
+    let stored: String = db
         .get()
         .await?
         .query_one(
-            "SELECT permission_level, (SELECT count(*) FROM core_agent_confirmations WHERE connection_id=$1) FROM core_agent_connections WHERE id=$1",
+            "SELECT permission_level FROM core_agent_connections WHERE id=$1",
             &[&connection_id],
         )
-        .await?;
-    if unchanged.get::<_, String>(0) != "review"
-        || unchanged.get::<_, i64>(1) != confirmations_before
-    {
+        .await?
+        .get(0);
+    if cancelled["result"]["status"] != "cancelled" || stored != "review" {
         return Err(Error::Internal.into());
     }
     // Restore core_admin to full, remove temporary custom role, and restore connection permission.
@@ -1038,8 +1112,6 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             &[],
         )
         .await?;
-    let pages = services.get::<bilibi_ui::page::PageService<Scope, Error>>("core/agent.pages")?;
-    let empty = std::collections::HashMap::new();
     let mut status = pages
         .0
         .mount(bilibi_ui::page::PageRequest {
@@ -1081,7 +1153,6 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         })
         .await?
         .ok_or(Error::Internal)?;
-    let open = json!({"type":"permission", "id":connection_id.to_string()});
     let lower = json!({"type":"confirm_permission", "level":"review"});
     let raise = json!({"type":"confirm_permission", "level":"full"});
     let chooser = page
