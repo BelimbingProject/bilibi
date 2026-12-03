@@ -31,6 +31,18 @@ struct Agent<'a> {
     claims: AgentClaims,
 }
 
+struct AgentRequest<'a> {
+    access: &'a AgentAccess,
+    claims: &'a AgentClaims,
+    trace: String,
+}
+
+impl AgentRequest<'_> {
+    async fn scope(&self, db: &mut Db) -> Result<Scope, Error> {
+        Ok(self.access.seal(db, self.claims, &self.trace, None).await?)
+    }
+}
+
 impl Agent<'_> {
     const NAME: &str = "Account administration parity walkthrough";
 
@@ -38,7 +50,7 @@ impl Agent<'_> {
         access: &'a AgentAccess,
         db: &mut Db,
         browser: &Scope,
-    ) -> Result<(Agent<'a>, Scope), Error> {
+    ) -> Result<Agent<'a>, Error> {
         let device = access.start_device(db, CLIENT_ID, Self::NAME).await?;
         access
             .decide(db, browser, &device.user_code, Decision::Approve)
@@ -46,17 +58,24 @@ impl Agent<'_> {
         tokio::time::sleep(Duration::from_secs(device.interval.try_into()?)).await;
         let tokens = access.exchange(db, CLIENT_ID, &device.device_code).await?;
         let claims = access.authenticate(db, &tokens.access_token, None).await?;
-        let scope = access.seal(db, &claims, Self::NAME, None).await?;
-        Ok((Agent { access, claims }, scope))
+        Ok(Agent { access, claims })
+    }
+
+    fn request(&self) -> AgentRequest<'_> {
+        AgentRequest {
+            access: self.access,
+            claims: &self.claims,
+            trace: uuid::Uuid::new_v4().to_string(),
+        }
     }
 }
 
-impl PlanAuthority for Agent<'_> {
+impl PlanAuthority for AgentRequest<'_> {
     fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
         Box::pin(async move {
             let scope = self
                 .access
-                .prove(tx, &self.claims, true, Self::NAME, None)
+                .prove(tx, self.claims, true, &self.trace, None)
                 .await
                 .map_err(|error| match error {
                     OAuthError::Other(error) => error,
@@ -115,23 +134,21 @@ async fn send(
     scope: &Scope,
     credential: &str,
     event: Value,
-) -> Result<(), Error> {
-    state
+) -> Result<bilibi_ui::page::LiveBody, Error> {
+    Ok(state
         .update(LiveRequest {
             db,
             scope,
             credential,
             input: LiveInput::Event(&event),
         })
-        .await?;
-    Ok(())
+        .await?)
 }
 
 async fn commit(
     db: &mut Db,
     plans: &Plans,
     agent: &Agent<'_>,
-    scope: &Scope,
     key: &str,
     input: Value,
 ) -> Result<Value, Error> {
@@ -139,11 +156,13 @@ async fn commit(
         key: key.into(),
         input,
     }];
-    let preview = plans.preview(db, agent, &operations).await?;
+    let preview = plans.preview(db, &agent.request(), &operations).await?;
     if preview["valid"] != true {
         return Err(format!("invalid preview: {preview}").into());
     }
-    let result = plans.commit(db, scope, agent, &operations).await?;
+    let request = agent.request();
+    let scope = request.scope(db).await?;
+    let result = plans.commit(db, &scope, &request, &operations).await?;
     Ok(result)
 }
 
@@ -179,15 +198,18 @@ fn expected_history(
     original_name: &str,
     name: &str,
     person: i64,
+    replacement: i64,
     email: &str,
 ) -> Vec<(Option<String>, Value, Value)> {
     let linked = json!({"person_id":person});
     let unlinked = json!({"person_id":null});
+    let replacement = json!({"person_id":replacement});
     [
         (UPDATE, json!({"name":original_name}), json!({"name":name})),
         (UPDATE, linked.clone(), unlinked.clone()),
         (UPDATE, unlinked.clone(), linked.clone()),
-        (UPDATE, linked, unlinked),
+        (UPDATE, linked, replacement.clone()),
+        (UPDATE, replacement, unlinked),
         (
             REMOVE,
             json!({"email":email,"deleted_at":null}),
@@ -260,7 +282,7 @@ async fn main() -> Result<(), Error> {
     let browser = app.security.guard(db, &login.token).await?;
     let tenant = browser.tenant();
     let client = bilibi_walkthrough_fixture::checking().await?;
-    let (agent, agent_scope) = Agent::connect(&access, db, &browser).await?;
+    let agent = Agent::connect(&access, db, &browser).await?;
     let mut checks = Checks::default();
 
     // Give two initially unlinked fixture users equivalent Person links.
@@ -281,12 +303,14 @@ async fn main() -> Result<(), Error> {
         input: json!({"user_id":2,"version":member_version,"name":"Must not save"}),
     }];
     assert_eq!(
-        plans.preview(db, &agent, &denied_update).await?["valid"],
+        plans.preview(db, &agent.request(), &denied_update).await?["valid"],
         true
     );
     deny(&client, tenant, browser.user(), "admin.user.update").await?;
     send(db, &mut page, &browser, &login.token, json!({"type":"save_field","field":"name","id":"2","value":"Must not save","version":member_version.to_string()})).await?;
-    let denied = plans.commit(db, &agent_scope, &agent, &denied_update).await;
+    let request = agent.request();
+    let scope = request.scope(db).await?;
+    let denied = plans.commit(db, &scope, &request, &denied_update).await;
     checks.check(
         "browser and AI recheck update permission when saving",
         matches!(&denied, Err(ContractError::PlanRejected(reasons))
@@ -301,7 +325,7 @@ async fn main() -> Result<(), Error> {
         input: json!({"user_id":2}),
     }];
     assert_eq!(
-        plans.preview(db, &agent, &denied_remove).await?["valid"],
+        plans.preview(db, &agent.request(), &denied_remove).await?["valid"],
         true
     );
     send(
@@ -321,7 +345,9 @@ async fn main() -> Result<(), Error> {
         json!({"type":"delete"}),
     )
     .await?;
-    let denied = plans.commit(db, &agent_scope, &agent, &denied_remove).await;
+    let request = agent.request();
+    let scope = request.scope(db).await?;
+    let denied = plans.commit(db, &scope, &request, &denied_remove).await;
     let status: String = client
         .query_one(
             "SELECT status FROM users WHERE tenant_id=$1 AND id=2",
@@ -365,7 +391,7 @@ async fn main() -> Result<(), Error> {
         let preview = plans
             .preview(
                 db,
-                &agent,
+                &agent.request(),
                 &[PlannedOperation {
                     key: key.into(),
                     input,
@@ -381,6 +407,7 @@ async fn main() -> Result<(), Error> {
             &preview,
         );
     }
+    let agent_scope = agent.request().scope(db).await?;
     let read = registry
         .read(db, &agent_scope, READ, &json!({"user_id":2}))
         .await;
@@ -394,6 +421,64 @@ async fn main() -> Result<(), Error> {
     );
     allow_again(&client, tenant, browser.user(), "admin.user.view").await?;
     allow_again(&client, tenant, 2, "admin.user.view").await?;
+
+    let assign = [PlannedOperation {
+        key: UPDATE.into(),
+        input: json!({"user_id":2,"version":member_version,"person_id":201}),
+    }];
+    assert_eq!(
+        plans.preview(db, &agent.request(), &assign).await?["valid"],
+        true
+    );
+    deny(&client, tenant, browser.user(), "admin.person.list").await?;
+    let preview = plans.preview(db, &agent.request(), &assign).await?;
+    let request = agent.request();
+    let scope = request.scope(db).await?;
+    let denied = plans.commit(db, &scope, &request, &assign).await;
+    checks.check(
+        "Person assignment preview and commit require permission to list Contacts",
+        preview["results"][0]["error"]["code"] == "missing_capability"
+            && matches!(&denied, Err(ContractError::PlanRejected(result))
+                if result[0]["error"]["code"] == "missing_capability")
+            && version(&client, tenant, 2).await? == member_version,
+        (&preview, &denied),
+    );
+    allow_again(&client, tenant, browser.user(), "admin.person.list").await?;
+
+    let accounts = [
+        PlannedOperation {
+            key: UPDATE.into(),
+            input: json!({"user_id":2,"version":member_version,"name":"Reviewed name"}),
+        },
+        PlannedOperation {
+            key: REMOVE.into(),
+            input: json!({"user_id":3}),
+        },
+    ];
+    checks.check(
+        "one plan can combine account updates and membership removals",
+        plans.preview(db, &agent.request(), &accounts).await?["valid"] == true,
+        (),
+    );
+    for account in accounts {
+        let mixed = [
+            PlannedOperation {
+                key: "core.person.create".into(),
+                input: json!({"name":"New Contact","kind":"human"}),
+            },
+            account,
+        ];
+        let preview = plans.preview(db, &agent.request(), &mixed).await;
+        let request = agent.request();
+        let scope = request.scope(db).await?;
+        let saved = plans.commit(db, &scope, &request, &mixed).await;
+        checks.check(
+            "account operations reject plans containing unrelated writes",
+            matches!(&preview, Err(ContractError::InvalidInput(fields)) if fields.contains_key("operations"))
+                && matches!(&saved, Err(ContractError::InvalidInput(fields)) if fields.contains_key("operations")),
+            (&preview, &saved),
+        );
+    }
 
     println!("== browser path");
     send(
@@ -473,6 +558,39 @@ async fn main() -> Result<(), Error> {
         json!({"type":"request_unlink","id":"2"}),
     )
     .await?;
+    let linked_version = version(&client, tenant, 2).await?;
+    send(
+        db,
+        &mut page,
+        &browser,
+        &login.token,
+        json!({"type":"save_field","field":"person","id":"2","value":"201","version":linked_version.to_string()}),
+    )
+    .await?;
+    let outcome = send(
+        db,
+        &mut panel,
+        &browser,
+        &login.token,
+        json!({"type":"unlink"}),
+    )
+    .await?;
+    let replacement: Option<i64> = client
+        .query_one(
+            "SELECT person_id FROM users WHERE tenant_id=$1 AND id=2",
+            &[&tenant],
+        )
+        .await?
+        .get(0);
+    checks.check(
+        "a stale Contact confirmation reports a conflict and leaves the replacement link intact",
+        replacement == Some(201)
+            && version(&client, tenant, 2).await? == linked_version + 1
+            && outcome
+                .html
+                .contains("That account has changed. Review the link and try again."),
+        replacement,
+    );
     send(
         db,
         &mut page,
@@ -489,20 +607,6 @@ async fn main() -> Result<(), Error> {
         json!({"type":"unlink"}),
     )
     .await?;
-    let unlinked_version = version(&client, tenant, 2).await?;
-    send(
-        db,
-        &mut panel,
-        &browser,
-        &login.token,
-        json!({"type":"unlink"}),
-    )
-    .await?;
-    checks.check(
-        "a stale Contact confirmation leaves the account version intact",
-        version(&client, tenant, 2).await? == unlinked_version,
-        unlinked_version,
-    );
     send(
         db,
         &mut page,
@@ -521,6 +625,7 @@ async fn main() -> Result<(), Error> {
     .await?;
 
     println!("== AI Connect path");
+    let agent_scope = agent.request().scope(db).await?;
     let read = registry
         .read(db, &agent_scope, READ, &json!({"user_id":3}))
         .await?;
@@ -534,12 +639,12 @@ async fn main() -> Result<(), Error> {
         db,
         &plans,
         &agent,
-        &agent_scope,
         UPDATE,
         json!({"user_id":3,"version":read_version,"name":"Agent parity member"}),
     )
     .await?;
-    for person in [None, Some(201), None] {
+    for person in [None, Some(201), Some(200), None] {
+        let agent_scope = agent.request().scope(db).await?;
         let read = registry
             .read(db, &agent_scope, READ, &json!({"user_id":3}))
             .await?;
@@ -547,21 +652,12 @@ async fn main() -> Result<(), Error> {
             db,
             &plans,
             &agent,
-            &agent_scope,
             UPDATE,
             json!({"user_id":3,"version":read["result"]["version"],"person_id":person}),
         )
         .await?;
     }
-    commit(
-        db,
-        &plans,
-        &agent,
-        &agent_scope,
-        REMOVE,
-        json!({"user_id":3}),
-    )
-    .await?;
+    commit(db, &plans, &agent, REMOVE, json!({"user_id":3})).await?;
 
     let rows = client
         .query(
@@ -598,6 +694,7 @@ async fn main() -> Result<(), Error> {
                 "Lee Viewer",
                 "Browser parity member",
                 200,
+                201,
                 "viewer@example.test",
             )
             && agent_history
@@ -605,6 +702,7 @@ async fn main() -> Result<(), Error> {
                     "Sam Staff",
                     "Agent parity member",
                     201,
+                    200,
                     "staff@example.test",
                 ),
         (&browser_history, &agent_history),
@@ -612,6 +710,30 @@ async fn main() -> Result<(), Error> {
 
     println!("== self-change and tenant-wide access");
     let user = browser.user();
+    let own_version = version(&client, tenant, user).await?;
+    for person in [None, Some(200)] {
+        let operations = [PlannedOperation {
+            key: UPDATE.into(),
+            input: json!({"user_id":user,"version":own_version,"person_id":person}),
+        }];
+        let preview = plans.preview(db, &agent.request(), &operations).await?;
+        let request = agent.request();
+        let scope = request.scope(db).await?;
+        let saved = plans.commit(db, &scope, &request, &operations).await;
+        let refusal = json!(
+            "Change the Person for your own account on the Users or Contacts page in Bilibi."
+        );
+        checks.check(
+            "AI redirects self-link and self-unlink to the browser",
+            preview["valid"] == false
+                && preview["results"][0]["error"]["fields"]["person_id"][0] == refusal
+                && matches!(&saved, Err(ContractError::PlanRejected(result))
+                    if result[0]["error"]["fields"]["person_id"][0] == refusal)
+                && version(&client, tenant, user).await? == own_version,
+            (&preview, &saved),
+        );
+    }
+
     let mut own_page = mount(db, &pages, &browser, "detail", user).await?;
     send(
         db,
@@ -626,7 +748,7 @@ async fn main() -> Result<(), Error> {
         &mut own_page,
         &browser,
         &login.token,
-        json!({"type":"unlink"}),
+        json!({"type":"unlink_self"}),
     )
     .await?;
     checks.check(
@@ -634,7 +756,7 @@ async fn main() -> Result<(), Error> {
         matches!(
             app.security.guard(db, &login.token).await,
             Err(DbError::Unauthorized)
-        ),
+        ) && version(&client, tenant, user).await? == own_version + 1,
         (),
     );
     let login = app
@@ -647,26 +769,19 @@ async fn main() -> Result<(), Error> {
         .await?;
     let browser = app.security.guard(db, &login.token).await?;
     assert!(browser.actor().person().is_none() && browser.current_company().is_none());
-    let (agent, agent_scope) = Agent::connect(&access, db, &browser).await?;
+    let agent = Agent::connect(&access, db, &browser).await?;
     let own_version = version(&client, tenant, user).await?;
     commit(
         db,
         &plans,
         &agent,
-        &agent_scope,
         UPDATE,
-        json!({"user_id":user,"version":own_version,"person_id":1}),
+        json!({"user_id":user,"version":own_version,"name":"Deskless manager"}),
     )
     .await?;
     checks.check(
-        "AI self-link works without a desk and ends the submitting connection",
-        matches!(
-            agent
-                .access
-                .seal(db, &agent.claims, Agent::NAME, None)
-                .await,
-            Err(OAuthError::InvalidToken)
-        ) && version(&client, tenant, user).await? == own_version + 1,
+        "AI can rename a member without a desk",
+        version(&client, tenant, user).await? == own_version + 1,
         (),
     );
 

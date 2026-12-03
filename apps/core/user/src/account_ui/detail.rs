@@ -5,6 +5,7 @@
 //! Desks are managed through the shared panel. Every write asks Authz and the
 //! owners again; the mount-time flags only decide what renders.
 use super::*;
+use crate::account_agent::{LINK_SELF, UNLINK_SELF, UPDATE_ACCOUNT};
 use crate::{
     contributions::{DELETE, UPDATE},
     Account, AccountError,
@@ -354,6 +355,9 @@ impl Detail {
             &person_value,
         );
         person_field = person_field.allow_empty();
+        if scope.user() == self.id {
+            person_field.save_event = LINK_SELF.into();
+        }
         let person_editor = match &loaded.persons {
             Some(persons) if person_editable => {
                 let mut options: Vec<Choice> = persons
@@ -934,7 +938,7 @@ impl Detail {
         })
     }
 
-    fn dialog(&self, loaded: &Loaded) -> Result<Html> {
+    fn dialog(&self, scope: &Scope, loaded: &Loaded) -> Result<Html> {
         let name = &loaded.account.name;
         Ok(match &self.pending {
             None => Html::EMPTY,
@@ -953,7 +957,7 @@ impl Detail {
                 detail: "The person, affiliations and desks are kept and can be linked again. The account then has no workplace, and its open sessions end.",
                 confirm: "Unlink",
                 working: "Unlinking…",
-                confirm_event: "unlink",
+                confirm_event: if scope.user() == self.id { UNLINK_SELF } else { "unlink" },
                 cancel_event: "cancel_unlink",
             })?,
             Some(Pending::Authz(rule)) => {
@@ -1068,7 +1072,7 @@ impl Detail {
             access,
             links,
             danger,
-            dialog: self.dialog(&loaded)?,
+            dialog: self.dialog(scope, &loaded)?,
         })?;
         Ok(LiveBody {
             html: render(&bilibi_ui::Page {
@@ -1149,11 +1153,11 @@ impl Detail {
             scope,
             credential,
             service: "core/user.pages",
-            event: "save_field",
-            contract: crate::account_agent::UPDATE_ACCOUNT,
+            event: event(value)?,
+            contract: UPDATE_ACCOUNT,
         };
         match field.as_str() {
-            "name" => {
+            "name" if call.event == "save_field" => {
                 let result = self
                     .pages
                     .contracts
@@ -1167,21 +1171,14 @@ impl Detail {
             }
             "person" => {
                 let person = if submitted.trim().is_empty() {
-                    serde_json::Value::Null
+                    None
                 } else {
-                    json!(submitted
-                        .trim()
-                        .parse::<i64>()
-                        .map_err(|_| Error::Invalid)?)
+                    let id = submitted.trim().parse().map_err(|_| Error::Invalid)?;
+                    Some(bilibi_party_ids::PersonId::new(id).map_err(|_| Error::Invalid)?)
                 };
                 let result = self
                     .pages
-                    .contracts
-                    .submit(
-                        db,
-                        &call,
-                        json!({"user_id":self.id,"version":version,"person_id":person}),
-                    )
+                    .submit_person_link(db, &call, self.id, version, person)
                     .await;
                 let label = self.choice_label(db, scope, "person", &submitted).await;
                 self.fact_outcome("person", "Person", &label, result)
@@ -1350,7 +1347,7 @@ impl Detail {
         value: &Value,
     ) -> Result<()> {
         match event(value)? {
-            "save_field" => self.save_field(db, scope, credential, value).await?,
+            "save_field" | LINK_SELF => self.save_field(db, scope, credential, value).await?,
             "clear-flash" => self.flash.dismiss(value.get("key").and_then(Value::as_str)),
             "send_recovery" => {
                 match self
@@ -1430,7 +1427,7 @@ impl Detail {
                     }
                 }
             }
-            "unlink" => {
+            "unlink" | UNLINK_SELF => {
                 if let Some(Pending::Unlink {
                     person,
                     name,
@@ -1441,17 +1438,12 @@ impl Detail {
                         scope,
                         credential,
                         service: "core/user.pages",
-                        event: "unlink",
-                        contract: crate::account_agent::UPDATE_ACCOUNT,
+                        event: event(value)?,
+                        contract: UPDATE_ACCOUNT,
                     };
                     match self
                         .pages
-                        .contracts
-                        .submit(
-                            db,
-                            &call,
-                            json!({"user_id":self.id,"version":version,"person_id":null}),
-                        )
+                        .submit_person_link(db, &call, self.id, version, None)
                         .await
                     {
                         Ok(_) => self

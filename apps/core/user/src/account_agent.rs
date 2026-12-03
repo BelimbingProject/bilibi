@@ -21,6 +21,8 @@ use std::{
 
 pub(crate) const UPDATE_ACCOUNT: &str = "core.user.account.update";
 pub(crate) const REMOVE_MEMBERSHIP: &str = "core.user.membership.remove";
+pub(crate) const LINK_SELF: &str = "link_self";
+pub(crate) const UNLINK_SELF: &str = "unlink_self";
 
 static USERS: OnceLock<Arc<UserService>> = OnceLock::new();
 
@@ -103,7 +105,7 @@ fn account_error(error: AccountError) -> bilibi_agent_api::Error {
     }
 }
 
-fn link_error(error: LinkError) -> bilibi_agent_api::Error {
+pub(crate) fn link_error(error: LinkError) -> bilibi_agent_api::Error {
     match error {
         LinkError::NotFound => bilibi_agent_api::invalid("person_id", "is not available to link"),
         LinkError::Access(error) => error.into(),
@@ -150,6 +152,16 @@ async fn visible_name(
     }
 }
 
+fn reject_self_binding(scope: &Scope, user: i64) -> bilibi_agent_api::Result<()> {
+    if scope.user() == user {
+        return Err(bilibi_agent_api::invalid(
+            "person_id",
+            "Change the Person for your own account on the Users or Contacts page in Bilibi.",
+        ));
+    }
+    Ok(())
+}
+
 struct Update;
 
 async fn preview_update_on(
@@ -163,6 +175,9 @@ async fn preview_update_on(
     let scope = users()?.fresh(sql, scope).await?;
     reject_impersonation(&scope).map_err(account_error)?;
     bilibi_authz::authorize_key(sql, &scope, UPDATE).await?;
+    if matches!(&change, Change::Person(_)) {
+        reject_self_binding(&scope, user)?;
+    }
     let account = read_account(sql, &scope, user, false)
         .await?
         .ok_or_else(|| bilibi_agent_api::invalid("user_id", "is not an active member"))?;
@@ -170,6 +185,7 @@ async fn preview_update_on(
         return Err(Error::Conflict.into());
     }
     if let Change::Person(Some(person)) = &change {
+        bilibi_authz::authorize_key(sql, &scope, bilibi_person::LIST).await?;
         bilibi_person::check_account_binding(sql, &scope, *person)
             .await
             .map_err(|error| match error {
@@ -210,8 +226,12 @@ impl WriteHandler for Update {
         false
     }
 
-    fn ends_credential(&self, scope: &Scope, input: &Value) -> bool {
-        input["user_id"].as_i64() == Some(scope.user()) && input.get("person_id").is_some()
+    fn requires_homogeneous_plan(&self) -> bool {
+        true
+    }
+
+    fn plan_companions(&self) -> &'static [&'static str] {
+        &[REMOVE_MEMBERSHIP]
     }
 
     fn preview<'a>(
@@ -253,6 +273,7 @@ impl WriteHandler for Update {
                     Ok(json!({"user_id":user,"version":account.version,"name":account.name,"path":format!("/users/{user}")}).into())
                 }
                 Change::Person(person) => {
+                    reject_self_binding(scope, user)?;
                     let (links, version) = users()?
                         .set_person_link_in(tx, scope, user, person, Some(wanted_version))
                         .await
@@ -309,6 +330,14 @@ impl WriteHandler for Remove {
         false
     }
 
+    fn requires_homogeneous_plan(&self) -> bool {
+        true
+    }
+
+    fn plan_companions(&self) -> &'static [&'static str] {
+        &[UPDATE_ACCOUNT]
+    }
+
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -360,8 +389,8 @@ fn output() -> Value {
 inventory::submit! { Contribution::new(DEFINITIONS,"core/user.account-administration",Provenance{module:"core/user",source:file!(),line:line!()},&Definitions {
     operations:&[
         Operation {key:"core.user.account.read",title:"Read a member's account version",summary:"Read the current version of a workspace member for editing their name or Person link.",keywords:&["user","member","account","version"],capability:VIEW,input:user_schema,output,handler:Handler::Read(&Read),channels:Channels::Every,step_up:&[]},
-        Operation {key:UPDATE_ACCOUNT,title:"Edit a user",summary:"Rename a workspace member, link them to a Person, or unlink that Person. Use the current account version; changing the Person ends that account's sessions.",keywords:&["user","member","name","person","link","unlink"],capability:UPDATE,input:update_schema,output,handler:Handler::SafeWrite(&Update),channels:Channels::Every,step_up:&[]},
+        Operation {key:UPDATE_ACCOUNT,title:"Edit a user",summary:"Rename a workspace member, link them to a Person, or unlink that Person. Use the current account version. Change your own Person link in the browser.",keywords:&["user","member","name","person","link","unlink"],capability:UPDATE,input:update_schema,output,handler:Handler::SafeWrite(&Update),channels:Channels::Every,step_up:&[]},
         Operation {key:REMOVE_MEMBERSHIP,title:"Remove a member",summary:"Remove another person's membership from this workspace while keeping their portable identity and memberships elsewhere. You must hold everything they hold.",keywords:&["user","member","remove","delete","offboard"],capability:DELETE,input:user_schema,output,handler:Handler::SafeWrite(&Remove),channels:Channels::Every,step_up:&[]},
     ],
-    guides:&[Guide {key:"core.user.account_administration",title:"Managing workspace members",summary:"Rename, link or unlink, and remove workspace members through reviewed operations.",keywords:&["user","member","account","person","remove"],capability:UPDATE,body:"Use core.user.account.update with the current version from core.user.account.read to rename a member or set person_id (null unlinks). A Person link changes the account's workplace identity and ends its open sessions. Submit a change to your own Person link on its own. Use core.user.membership.remove to remove another member only when you hold every permission they hold; it keeps their portable identity and other workspace memberships. Neither operation runs while viewing as someone else."}],
+    guides:&[Guide {key:"core.user.account_administration",title:"Managing workspace members",summary:"Rename, link or unlink, and remove workspace members through reviewed operations.",keywords:&["user","member","account","person","remove"],capability:UPDATE,body:"Use core.user.account.update with the current version from core.user.account.read to rename a member or set person_id (null unlinks). A Person link changes the account's workplace identity and ends its open sessions. Change the Person for your own account in the browser. Keep account changes and membership removals in a separate plan from other operations. Use core.user.membership.remove to remove another member only when you hold every permission they hold; it keeps their portable identity and other workspace memberships. Neither operation runs while viewing as someone else."}],
 }) }

@@ -596,6 +596,27 @@ impl UserService {
         Ok(links)
     }
 
+    pub(crate) async fn set_own_person(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        version: i64,
+        person: Option<PersonId>,
+    ) -> std::result::Result<(), LinkError> {
+        let client = db.get_mut().await.map_err(Error::from)?;
+        let mut tx = self
+            .mutations
+            .begin(
+                &mut *client,
+                scope.mutation_context(crate::account_agent::UPDATE_ACCOUNT),
+            )
+            .await?;
+        self.set_person_link_in(&mut tx, scope, scope.user(), person, Some(version))
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Replaces a Person link in a caller-owned reviewed transaction.
     pub(crate) async fn set_person_link_in(
         &self,
@@ -611,6 +632,7 @@ impl UserService {
         bilibi_authz::authorize_key(tx.sql(), &scope, UPDATE).await?;
 
         if let Some(person) = person {
+            bilibi_authz::authorize_key(tx.sql(), &scope, bilibi_person::LIST).await?;
             bilibi_person::lock_for_account_binding(tx, &scope, person)
                 .await
                 .map_err(|error| match error {
@@ -626,6 +648,9 @@ impl UserService {
         }
         if account.links.person == person {
             return Ok((account.links, account.version));
+        }
+        if user == scope.user() {
+            self.sessions.hold_current(tx.sql(), &scope).await?;
         }
         let links =
             save_links(self, tx, account.id, account.links, AccountLinks { person }).await?;

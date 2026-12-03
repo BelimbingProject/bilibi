@@ -231,7 +231,9 @@ AI Connect and the browser share the reviewed account-administration contracts i
 | `core.user.account.update` | `update_account_in` for the name; `set_person_link_in` for the Person | `admin.user.update` |
 | `core.user.membership.remove` | `remove_membership_in` | `admin.user.delete` |
 
-Both writes recheck permissions during commit, along with the version, Person eligibility or removal rules that apply. Submit a change to your own Person link on its own because it ends your sessions and AI connections. `account-administration-parity` proves browser/AI results and history, plus live permission refusal for both operations, on a disposable database.
+You can combine member edits and removals in one AI plan. Use a separate plan for other work, such as creating a Contact. Assigning a Person also requires permission to list Contacts (`admin.person.list`). Both writes recheck permissions during commit, along with the version, Person eligibility or removal rules that apply.
+
+Change or clear the Person on your own account from Users or Contacts in the browser. This ends your sessions and AI connections. The browser uses the same account owner to check and record the change. `account-administration-parity` checks browser and AI results, history and live permissions on a disposable database.
 
 ### Who may change whose account
 

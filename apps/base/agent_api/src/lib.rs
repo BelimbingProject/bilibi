@@ -585,11 +585,11 @@ pub trait WriteHandler: Send + Sync {
     ) -> OperationFuture<'a> {
         Box::pin(async { Err(Error::ChannelNotAllowed) })
     }
-    fn ends_credential(&self, _scope: &Scope, _input: &Value) -> bool {
-        false
-    }
     fn requires_homogeneous_plan(&self) -> bool {
         false
+    }
+    fn plan_companions(&self) -> &'static [&'static str] {
+        &[]
     }
     fn requires_single_owner_plan(&self) -> bool {
         false
@@ -1199,7 +1199,7 @@ impl Registry {
                 AppSource::ReviewEntries => {
                     return Err(contribution_error(
                         "only base/agent_api owns the review editor",
-                    ));
+                    ))
                 }
             }
             registry.apps.insert(

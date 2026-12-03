@@ -492,6 +492,10 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
             issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
         },
         bilibi_module_registry::contributions::Pending::HumanOnly {
+            events: &[crate::account_agent::LINK_SELF, crate::account_agent::UNLINK_SELF],
+            reason: "Changing the Person on your own account ends the session and AI connections used to authorize the change.",
+        },
+        bilibi_module_registry::contributions::Pending::HumanOnly {
             events: &["change-password", "start", "confirm", "move", "verify"],
             reason: "Password changes and authenticator setup and verification require the account holder.",
         },
