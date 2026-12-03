@@ -182,10 +182,7 @@ saved outcome. A refusal (`CreateOutcome::Refused`, `Outcome::Refused`) lists
   need `.update` (purge `.delete`), the actor's reach and an unarchived
   company; a document's reference must name the company it is filed under.
   Use these, not a hand-rolled check, for any file attached to a company.
-- `reference_types`: list/get, create, update (versioned), toggle active and
-  delete, which refuses a type a live company or a department uses (`InUse`).
-- `departments`: list, available types, create, status update (versioned)
-  and delete, each beginning with the writable-company guard.
+- `reference_types` and `departments` own the rules for [reference-type and department changes](#reference-type-and-department-pages-k4).
 - `primary::assign` locks the tenant row, then the company row, judges the
   company under that lock (archived refused) and assigns or transfers.
 
@@ -212,7 +209,7 @@ bound once by the service factory.
 
 `core.company.company.change_status` is the reviewed operation behind **Company status** on the Company record page. Read the current `version` with `core.company.get`, then supply the company record `id`, that `version`, the `operation` (`activate`, `reactivate`, `suspend` or `archive`) and an optional `reason`. The operation keeps the selected desk. Preview requires Company view permission and checks the [lifecycle rules](#lifecycle-and-customer-account-freeze-k2). Commit rechecks the transition and returns the company ID, new status, version and record path.
 
-Company administration also shares reviewed operations with its browser pages. `core.company.department.list` reads a company's departments. `core.company.department.available_types` returns the active, unused choices for an authorized Add Department action. `core.company.department.create`, `.change_status`, `.set_head` and `.delete` call the department owner functions, with current versions required for status and head changes and department removal. `core.company.reference_type.list`, `.create`, `.update`, `.toggle` and `.delete` manage the installation-wide Legal Entity Type and Department Type catalogs; writes require live platform-operator standing, Company list access and the named capability. `core.company.primary.designate` is the operator setup action for choosing the first primary company and `core.company.primary.create` creates and assigns one in a single transaction. Both refuse when a primary company already exists. Reference edits and deletions require the current version, and availability changes require the current version and the opposite state. The `core.company.administration` guide describes the inputs. The browser events are registered against these same operation keys through `PageContracts`, so preview, commit-time permissions, history and errors stay identical. [The administration parity walkthrough](examples/company-administration-parity.rs) exercises each browser and authenticated AI Connect write and checks matching audit history plus a live permission refusal.
+The [department and reference-type pages](#reference-type-and-department-pages-k4) and [platform-operator setup](#platform-operator-setup-and-dashboard-panels-k17) share reviewed writes with AI Connect through `PageContracts`. Use the `core.company.administration` guide and the live operation schemas to find inputs. Submit different operation keys in separate plans so each change is recorded under its operation key. [The administration parity walkthrough](examples/company-administration-parity.rs) compares history from the live page handlers and an authenticated AI Connect connection. It uses Chromium to submit the Add Department and reference-type New/Edit forms.
 
 Use separate plans when changing the same company's status and parent, repeating either change, or combining either change with a field edit that advances the version. Read the new version before submitting the next plan. A field update with nothing to save can precede a status or parent change. Put work that requires a writable company before archiving it.
 
@@ -341,16 +338,7 @@ Use `lock_primary_company` when a write must use an active tenant's primary comp
 
 ## Platform-operator setup and dashboard panels (K17)
 
-`/setup/platform-operator` (`src/web/setup.rs`) is the signed-in counterpart of
-`platform-provision`: an operator page (`OperatorCapability(admin.company.update)`,
-so another tenant gets the host's refusal rather than a redirect) that
-designates a live company of the operator tenant, or creates one, as its
-primary company. `CompanyService::designate_operator_company` and
-`create_operator_company` prove the operator again on their transaction; the
-create commits the company and the assignment together. Once the operator
-stands on a company the page sends the reader there. The shell's status bar
-links here as "Operator company not set" while the operator tenant has no
-primary company.
+`/setup/platform-operator` (`src/web/setup.rs`) is the signed-in counterpart of `platform-provision`. The shell links there as **Operator company not set** while the operator tenant has no primary company. Use `core.company.primary.designate` to choose a writable company in the operator tenant or `core.company.primary.create` to create and assign one in a single transaction. Both require live platform-operator standing and Company update permission. Creating the company also requires Company create permission. Both operations refuse once the tenant has a primary company, and the setup page sends the reader to that company.
 
 `src/web/dashboard.rs` draws the `dashboard.companies` widget
 (`base-dashboard-company-stats`: total, active, the current company's code)
@@ -603,23 +591,11 @@ Relationship administration also exposes End separately from Edit dates and Unli
 
 ## Reference-type and department pages (K4)
 
-`web/reference_types.rs` serves `/companies/legal-entity-types` and
-`/companies/department-types` as one modal table driven by a `Spec` (nouns,
-DOM ids, whether the category filter is on): `ListColumns`/`FlexTable` with built-in columns,
-the New/Edit dialog validating as values change through
-`reference_types::check_new`/`check_update` (the same validators the write
-runs), Activate/Deactivate, and delete behind the shared confirm dialog
-acting on the held row. Both routes are `OperatorCapability(admin.company.list)`
-and the menu entries nest under Companies; a
-`can_*` only decides which controls render, each write asks `CompanyService`
-again, and a refusal is a page flash, never a page-clearing error.
-`NewType.is_active` carries the dialog's Active checkbox.
+The **Legal Entity Types** and **Department Types** pages under Companies manage installation-wide catalogs. Both pages and `core.company.reference_type.list` require platform-operator standing and Company list permission (`admin.company.list`). Each `core.company.reference_type.*` write also checks the permission for its action. The New and Edit dialogs use the same validators as the write. Edits, availability changes and deletion use the current version. To activate or deactivate a type, send the opposite availability as `is_active`. The edit action changes the name and description, plus the category for a department type. Deletion requires confirmation on the page and is refused while a live company uses the legal entity type or any department uses the department type.
 
-`web/departments.rs` serves `/companies/{id}/departments`: the company header, the archived alert, Add Department
-from `available_department_types`, one event per status change, Set
-Department Head, and Remove behind the confirm dialog. Every persisting event
-passes one gate (`admin.company.update` now, then `require_writable`) before
-the API's own checks, so an archived company gets the API's wording. The detail page's Departments card (`detail_tabs::departments_card`, built-ins `department_builtins`, event `departments_grid`) leads here through Manage.
+Go to **Structure → Departments → Manage** on a Company record to add a department, change its status, set or clear its head, or remove it. `core.company.department.list` reads the departments and their versions. `core.company.department.available_types` returns the same active types that **Add Department** offers, excluding types already used by the company. Adding a department requires Company view permission as well as update access to the writable company. Status changes, head changes and removal require the current department version. Archived companies have read-only departments.
+
+For Rust callers, `TypeUpdate` now covers descriptive fields. Use `set_legal_entity_type_availability` or `set_department_type_availability` with the current version and the intended `is_active` value. Pass the current version to `delete_legal_entity_type`, `delete_department_type` and `delete_department` as well.
 
 A department's head is an affiliation. Company cannot name one across the
 module boundary, so `HeadDirectory` is the seam: the affiliation

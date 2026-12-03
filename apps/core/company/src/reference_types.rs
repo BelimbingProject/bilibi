@@ -1,10 +1,9 @@
 //! Legal entity types and department types: two global reference catalogs with
 //! no tenant column. Reads take any connection; writes take the sealed scope,
 //! check `admin.company.create`, `.update` or `.delete` held in the platform
-//! operator's tenant at the moment of the call (`authorize_operator`: the
-//! catalogs are every tenant's, so the route's operator check is not enough
-//! for a Domain or agent calling the facade) and record each row through the
-//! caller's mutation transaction.
+//! operator's tenant at the moment of the call. `authorize_write` also proves
+//! the operator may list the catalog, since write previews can disclose values
+//! from these installation-wide catalogs without going through a browser route.
 use crate::{
     contributions::{CREATE, DELETE, LIST, UPDATE},
     FieldError, WriteError,
@@ -179,7 +178,7 @@ pub async fn get_department_type(
         .map(DepartmentType::from_row))
 }
 
-/// What a create submits. `category` is read for department types only.
+/// `category` is required for department types and rejected for legal entity types.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct NewType {
@@ -562,7 +561,6 @@ pub async fn update_department_type(
     Ok(Outcome::Saved(saved))
 }
 
-/// Sets the reviewed availability under `admin.company.update`.
 pub async fn set_legal_entity_type_availability(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
@@ -624,8 +622,6 @@ pub async fn set_department_type_availability(
     }).await?)
 }
 
-/// Deletes a type nothing uses (`InUse` while a live company or any
-/// department references it) under `admin.company.delete`.
 pub async fn delete_legal_entity_type(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
@@ -693,6 +689,7 @@ pub async fn delete_department_type(
     Ok(())
 }
 
+/// Reference types are global, so this checks use across all tenants.
 pub(crate) async fn require_unused(
     client: &impl GenericClient,
     id: i64,

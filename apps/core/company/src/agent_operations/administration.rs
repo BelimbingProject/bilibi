@@ -115,6 +115,9 @@ impl ReadHandler for DepartmentAvailableTypes {
     fn owner(&self) -> &'static str {
         "core/company"
     }
+    fn describes_write(&self) -> Option<&'static str> {
+        Some(DEPARTMENT_CREATE)
+    }
     fn call<'a>(
         &'a self,
         client: &'a dyn OperationClient,
