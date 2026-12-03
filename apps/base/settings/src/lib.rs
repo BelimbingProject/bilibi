@@ -445,6 +445,8 @@ impl Settings {
             .collect())
     }
 
+    /// Ambient global read with row versions for detecting changes after review.
+    /// A value supplied by the declared default has no row version.
     pub async fn get_versioned_globals(
         &self,
         client: &dyn ReadClient,

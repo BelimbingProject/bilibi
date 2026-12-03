@@ -7,9 +7,7 @@
 //! operation's capability, `Grants` re-proves it inside the write, and the
 //! escalation guard the account page applies holds here too (a role or a
 //! capability is grantable only by an actor who holds everything it grants; a
-//! full-access role only by a full-access actor). Every write is a Base
-//! Step-up operation declared by Authz, so an agent gets `step_up_required`
-//! and succeeds with its person's code.
+//! full-access role only by a full-access actor).
 mod consent;
 mod policy;
 mod principals;
