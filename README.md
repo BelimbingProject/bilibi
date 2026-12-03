@@ -207,7 +207,13 @@ Rules for manual mounting, private repositories and unmounting: [`apps/domains/A
 
 ## Checks
 
-The Platform's default Cargo development profile keeps file and line numbers in backtraces. When you need full debug symbols, run `CARGO_PROFILE_DEV_DEBUG=2 ./bilibi cargo build -p bilibi-web`.
+Use `./bilibi cargo build -p bilibi-web` to build the Platform without starting it. This command prepares the same stylesheet as `./bilibi start`. Use `./bilibi cargo clippy` for checks and the walkthrough runner for runtime tests.
+
+On a local Linux filesystem that supports copy-on-write, a fresh target can start from third-party files compiled in another checkout on the same machine. Bilibi crates and executables are built in each checkout's own target. Cargo checks the files and builds any dependencies it still needs.
+
+You can find the shared files under `~/.cache/bilibi`, or under `$XDG_CACHE_HOME/bilibi` if you set that variable. On first use of a build mode in a target, Cargo can start with missing dependency files from the last complete layer. If that layer is missing or 24 hours old, Bilibi can start a background refresh using downloaded dependencies. Warm targets that already used the layer run Cargo directly. One refresh runs at a time per cache with low CPU and idle disk priority and up to two Cargo jobs. Narrow `-p` commands can select different dependency features, so Cargo may compile those variants. After a failed refresh, Bilibi waits six hours before retrying that layer. Missing offline downloads can be retried on the next eligible command. Cleanup keeps the three most recently used lockfile and toolchain generations, including their build, check and Clippy layers. Generations expire after three days without use. Set `BILIBI_DEPENDENCY_LAYER=off` to compile without the shared files.
+
+The Platform's default Cargo development profile keeps file and line numbers in backtraces. When you need full debug symbols, run `CARGO_PROFILE_DEV_DEBUG=2 ./bilibi cargo build -p bilibi-web`. The hosted Walkthroughs workflow keeps the approved `CARGO_PROFILE_DEV_DEBUG=0` exception until there are comparable measurements across its shards.
 
 Bilibi has no unit tests. Run the Platform checks from the clone's root.
 

@@ -523,6 +523,12 @@ if [[ -x ./bilibi && $(./bilibi help) == *$'\n  cargo '* ]]; then
   cargo_build=(./bilibi cargo build)
 fi
 
+prepare_stylesheet() {
+  [[ ${cargo_build[0]} == ./bilibi ]] || return 0
+  export BILIBI_DEV_CSS="$root/.local/dev/app.css"
+  ./scripts/build-assets.sh --output "$BILIBI_DEV_CSS"
+}
+
 # The mounted group changes the checkout. Refuse to start on one that is not
 # plainly the Platform's own, so cleanup never discards anything that is not ours.
 mounted_run=0
@@ -612,6 +618,7 @@ mount_container() {
       echo "The composition does not name $name after mounting it" >&2
       exit 1
     }
+    prepare_stylesheet
     rebuild_example "$example"
   )
 }
@@ -626,6 +633,7 @@ unmount_container() {
       echo "$name is still mounted after unmounting it" >&2
       exit 1
     fi
+    prepare_stylesheet
     rebuild_example "$example"
   )
 }
@@ -637,6 +645,7 @@ step 'Pin the composition and build the app and the fixture'
 cargo metadata --format-version 1 >/dev/null
 python3 scripts/discover-modules.py --pin ||
   echo '::warning::The composition is not pinned, so records-equivalence will fail'
+prepare_stylesheet
 "${cargo_build[@]}" --locked -p bilibi-web -p bilibi-walkthrough-fixture --bins
 
 step 'Browser write contracts are available to AI Connect'
