@@ -252,8 +252,7 @@ impl Reviews {
     }
 
     /// Confirms that `id` is a live pending review owned by this exact agent
-    /// connection and browser session AND that `committed` matches an ordered
-    /// slice/subsequence of that review's `original_operations`.
+    /// connection and browser session.
     pub async fn matches_pending(
         &self,
         db: &Db,
@@ -293,11 +292,15 @@ impl Reviews {
                     ORDER BY original.position LIMIT 1
                 ) AS next
             )
-            SELECT EXISTS (SELECT 1 FROM pending WHERE linked AND original_operations=$6::jsonb)
-                OR EXISTS (SELECT 1 FROM matched WHERE step=jsonb_array_length($6::jsonb))",
+            SELECT EXISTS (SELECT 1 FROM pending WHERE linked AND original_operations<>$6::jsonb),
+                EXISTS (SELECT 1 FROM pending WHERE linked AND original_operations=$6::jsonb)
+                    OR EXISTS (SELECT 1 FROM matched WHERE step=jsonb_array_length($6::jsonb))",
             &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session, &committed],
         ).await.map_err(bilibi_database::Error::from)?;
-        Ok(row.get(0))
+        if row.get::<_, bool>(0) {
+            return Err(Error::Forbidden);
+        }
+        Ok(row.get(1))
     }
 
     async fn finish(

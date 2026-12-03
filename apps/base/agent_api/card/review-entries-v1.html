@@ -452,8 +452,8 @@ function plannedInput(row,preserveBlanks=false) {
       const optional=!required.includes(key);
       if(!choiceAvailable(schema,value,key))delete value[key];
       else if(optional&&restrictedDraft(row,child,childPath.join('.'),value[key]))delete value[key];
-      else if(state.data.linked&&optional&&child.type==='string'&&child.format==='date'&&
-        !child['x-bilibi-review-preserve-empty']&&typeof value[key]==='string'&&/^\p{White_Space}*$/u.test(value[key]))delete value[key];
+      else if(state.data.linked&&optional&&child['x-bilibi-review-omit-blank-date']===true&&
+        typeof value[key]==='string'&&/^\p{White_Space}*$/u.test(value[key]))delete value[key];
       else if(value[key]===''&&optional&&!child['x-bilibi-review-preserve-empty']&&(!clearableString(child)||(!preserveBlanks&&!edited(row,childPath))))delete value[key];
       else prune(child,value[key],childPath);
     }
@@ -538,10 +538,23 @@ function control(row,schema,path,required=false,position={}) {
     const draftKey=pathKey(path),draft=row.jsonDrafts.get(draftKey);
     const nestedErrors=Object.entries(row.fields).filter(([field])=>field===key||field.startsWith(key+'.')).flatMap(([field,messages])=>messages.map(message=>field+': '+message));
     const area=el('textarea',{id,rows:4,'aria-label':name+' · entry '+(state.rows.indexOf(row)+1),'aria-describedby':id+'-error','data-locked':locked,text:draft??(literalObject(schema)?(value===undefined?'':JSON.stringify(value,null,2)):JSON.stringify(value??{},null,2))});
+    const optionalLiteral=literalObject(schema)&&!required;
+    function clearLiteral() {
+      row.jsonDrafts.delete(draftKey);
+      area.value='';errors.textContent='';area.setAttribute('aria-invalid','false');
+      change(undefined);
+    }
+    const clear=optionalLiteral&&el('button',{type:'button',text:'Clear '+name,'data-locked':locked,onclick:()=>{
+      if(!canChange())return;
+      clearLiteral();
+      renderEditor();
+    }});
     errors.textContent=nestedErrors.join(' ');area.disabled=locked;
     area.addEventListener('input',()=>{
       if(!canChange())return;
-      const text=area.value;invalidate();row.jsonDrafts.set(draftKey,text);
+      const text=area.value;
+      if(optionalLiteral&&!text.trim()){clearLiteral();return;}
+      invalidate();row.jsonDrafts.set(draftKey,text);
       try {
         const parsed=JSON.parse(text);
         if(!parsed||Array.isArray(parsed)||typeof parsed!=='object')throw new Error('Enter a JSON object.');
@@ -549,11 +562,11 @@ function control(row,schema,path,required=false,position={}) {
       } catch(error) {errors.textContent='Enter a valid JSON object.';area.setAttribute('aria-invalid','true');}
     });
     if(browserReview&&companyCreate(row)&&literalObject(schema)&&stored===undefined&&draft===undefined&&!locked) {
-      box.append(el('details',{},[el('summary',{text:'Add '+name}),area,errors]));
-    } else box.append(area,errors);
-    if(literalObject(schema)&&!required&&(value!==undefined||draft!==undefined))box.append(el('button',{
-      type:'button',text:'Clear '+name,'data-locked':locked,onclick:()=>{if(!canChange())return;row.jsonDrafts.delete(draftKey);change(undefined);renderEditor();}
-    }));
+      box.append(el('details',{},[el('summary',{text:'Add '+name}),area,errors,clear]));
+    } else {
+      box.append(area,errors);
+      if(clear&&(value!==undefined||draft!==undefined))box.append(clear);
+    }
     if(schema.description)box.append(el('span',{class:'muted',text:schema.description}));return box;
   }
   if(schema.type==='object') {
@@ -1043,12 +1056,6 @@ async function check() {
         row.fields=result.error?.fields||{};
         if(browserReview&&companyCreate(row)&&result.valid&&previewFor(row).duplicates_likely===false) {
           delete row.duplicateReason;
-          if(row.input.create_anyway) {
-            delete row.input.create_anyway;
-            invalidate();
-            stale=true;
-            break planning;
-          }
         }
         for(const [path,messages]of Object.entries(row.fields))if(messages.some(m=>/restricted/i.test(m))){row.restricted??=new Set();row.restricted.add(path);}
         for(const [key] of labelledChoices(row))if(!row.opened.has(key)&&!row.edited.has(pathKey([key]))){const value=findField(previewFor(row),key);if(typeof value==='boolean')row.opened.set(key,value);}

@@ -30,10 +30,11 @@ const companyInput = {
 };
 const emptyCompanyInput = {name:'Empty JSON Company',metadata:{},scope_activities:{}};
 const duplicateReason = 'Separate legal entities after review';
-let frame, stage = -1, corrected = false, objectsEntered = false, reasonStage = 0, clearing = false, checkedOperations;
+let frame, stage = -1, corrected = false, objectsEntered = false, jsonRecovered = false, reasonStage = 0, clearing = false, checkedOperations;
 const structuredFields = ['metadata','scope_activities'];
 const companyDraft = () => {
   if(stage===10) return objectsEntered ? companyInput : {name:companyInput.name};
+  if(stage===13) return {...companyInput,create_anyway:{reason:duplicateReason,candidate_ids:[]}};
   const draft = {...(stage === 4 ? emptyCompanyInput : companyInput)};
   if (stage === 3 || stage === 4 || ([6,7].includes(stage) && reasonStage===2)) draft.create_anyway = {
     reason:duplicateReason,candidate_ids:stage===4?[]:[6,7].includes(stage)?[7,9]:[7],
@@ -176,6 +177,23 @@ addEventListener('message', event => {
             add.click();
           }
           expect(approve.getAttribute('aria-disabled')==='false','Opening the editors must preserve omission.');
+          if(!jsonRecovered) {
+            for(const area of areas) {
+              area.value='{';
+              area.dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
+            }
+            when('#approve-reason[data-tone="problem"]', ()=>{
+              expect(areas.every(area=>area.getAttribute('aria-invalid')==='true'),
+                'Incomplete objects must block approval in both editors.');
+              areas[0].value='';
+              areas[0].dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
+              const clear=areas[1].closest('details').querySelector('button');
+              expect(clear?.textContent.startsWith('Clear '),'Clear must be available inside the open editor.');
+              jsonRecovered=true;
+              clear.click();
+            });
+            return;
+          }
           objectsEntered=true;
           areas.forEach((area,index)=>{
             area.value=JSON.stringify(companyInput[structuredFields[index]]);
@@ -185,7 +203,7 @@ addEventListener('message', event => {
         return;
       }
       if(stage>=12) {
-        const matched=reasonStage===0;
+        const matched=stage!==13&&reasonStage===0;
         if(stage===14&&reasonStage===1) {
           expect(input.create_anyway?.reason===duplicateReason,'The submitted reason must be checked.');
           reply({structuredContent:{valid:false,instance,results:[{index:0,valid:false,
@@ -196,13 +214,12 @@ addEventListener('message', event => {
           });
           return;
         }
-        if(!matched) expect(!!input.create_anyway===(stage===13&&reasonStage===1),
-          'The final check with no matches must omit the override.');
+        if(!matched) expect(JSON.stringify(input)===JSON.stringify(companyDraft()),
+          'The final check must keep a supplied override and omit any discarded draft reason.');
         reply({structuredContent:{valid:true,instance,results:[{index:0,valid:true,preview:{
           duplicates_likely:matched,duplicate_confirmation_required:matched&&stage===14,
           duplicate_candidates:matched?[{id:7,name:'Same Name'}]:[],create_anyway:input.create_anyway
         }}]}});
-        if(stage===13&&reasonStage===1) {reasonStage=2;return;}
         when(matched?'#reviews form':'#approve[aria-disabled="false"]', control=>{
           const doc=frame.contentDocument;
           if(!matched) {
@@ -357,7 +374,8 @@ addEventListener('message', event => {
         return;
       }
       if(stage>=12) {
-        expect(!Object.hasOwn(input,'create_anyway'),'Commit must omit the reason after all matches disappear.');
+        expect(JSON.stringify(input)===JSON.stringify(companyDraft()),
+          'Commit must preserve an owner-accepted reason and omit an unsubmitted reason.');
         reply({structuredContent:{instance,results:[{result:{id:1}}]}});
         return;
       }
@@ -387,8 +405,8 @@ addEventListener('message', event => {
       reply({structuredContent:{status:'saved'}});
       next();
     } else if(method==='tools/call' && params.name==='review_outcome' && stage>=12) {
-      expect(!Object.hasOwn(params.arguments.outcome.final_operations[0].input,'create_anyway'),
-        'The outcome must report the approved payload without an override.');
+      expect(JSON.stringify(params.arguments.outcome.final_operations[0].input)===JSON.stringify(companyDraft()),
+        'The outcome must report the approved payload including any owner-accepted reason.');
       reply({structuredContent:{status:'saved'}});
       if(stage===14)result.textContent='PASS: saved-query and Company JSON review';
       else next();

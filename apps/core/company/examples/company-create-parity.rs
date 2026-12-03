@@ -1131,6 +1131,7 @@ async fn main() -> Result<(), Error> {
     let contact_caps = vec![
         "admin.affiliation.create",
         "admin.person.create",
+        "core.document.manage",
         bilibi_company::TENANT_WIDE,
     ];
     client
@@ -1226,6 +1227,10 @@ async fn main() -> Result<(), Error> {
             {"key":"core.company.relationship.assign","input":{
                 "source_organisation_id":employer_id,"target_kind":"organisation",
                 "target_id":{"$ref":"1.id"},"role_id":1,"effective_from":"2027-01-01","effective_to":""
+            }},
+            {"key":"core.document.create","input":{
+                "name":"Document with an invalid publication date","source":"external",
+                "external_url":"https://example.test/document","publish_date":" ","expires_on":" "
             }}
         ]}),
     );
@@ -1241,6 +1246,11 @@ async fn main() -> Result<(), Error> {
             && steps[1]["input"]["company_id"] == json!({"$ref":"1.id"})
             && steps[2]["input"]["effective_from"] == "2027-01-01"
             && steps[2]["input"].get("effective_to").is_none(),
+        &dated_review,
+    );
+    checks.check(
+        "linked review opening preserves invalid document dates for the owner to refuse",
+        steps[3]["input"]["publish_date"] == " " && steps[3]["input"]["expires_on"] == " ",
         &dated_review,
     );
     let request = tool(
@@ -1285,6 +1295,21 @@ async fn main() -> Result<(), Error> {
     let review_id = opened_review["result"]["structuredContent"]["review_id"]
         .as_str()
         .ok_or("missing browser review ID")?;
+    let companion_only = tool(
+        "commit",
+        json!({"review_id":review_id,"operations":[update]}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(companion_only) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &companion_only)
+            .await
+    else {
+        return Err("missing companion-only approval response".into());
+    };
+    checks.check(
+        "a linked review cannot fall back to saving its standalone Company update",
+        companion_only["result"]["structuredContent"]["error"] == "forbidden",
+        companion_only,
+    );
     let mut edited = draft;
     edited
         .as_object_mut()
