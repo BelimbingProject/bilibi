@@ -901,7 +901,7 @@ function companyDuplicateReview(row,preview,index) {
     const records=audited.map(id=>title(candidates.find(candidate=>candidate.id===id)||{id}));
     panel.append(el('p',{text:'Reason for creating another company'}),el('p',{class:'verbatim',text:override.reason}),
       el('p',{text:records.length?'Companies recorded in history: '+records.join(', '):'No company IDs will be recorded in history.'}));
-  } else if(needsDuplicateReason(row)) {
+  } else if(row.state==='draft'&&!terminal()) {
     const id='duplicate-reason-'+index;
     const reason=el('textarea',{id,rows:2,maxlength:500,required:true});
     const form=el('form',{},[el('label',{for:id,text:'Reason for creating another company'}),reason,

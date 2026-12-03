@@ -35,6 +35,7 @@ const companion = {key:'core.user.sso.configure',title:'Edit provider',input:{ty
   properties:{client_secret:{type:'string',writeOnly:true}}}};
 const companionInput = {configuration:'provider configuration'};
 let frame, stage = -1, corrected = false, cleared = false, reasonEntered = false, lockToggled = false;
+let optionalReasonEntered = false;
 const structuredFields = ['metadata','scope_activities'];
 const companyDraft = () => {
   const draft = {...(stage === 4 ? emptyCompanyInput : companyInput)};
@@ -87,8 +88,10 @@ addEventListener('message', event => {
             required:['name']}};
         send({method:'ui/notifications/tool-result',params:{structuredContent:{
           key:companyKey,operation,
-          entries:stage === 6 ? [companyDraft(),{name:'Other Company'}] : [companyDraft()],instance,plan_max_operations:10,mcp_requests_per_minute:600,review_max_entries:100,
+          entries:stage >= 8 ? [companyInput] : stage === 6 ? [companyDraft(),{name:'Other Company'}] : [companyDraft()],
+          instance,plan_max_operations:10,mcp_requests_per_minute:600,review_max_entries:100,
           ...(stage === 6 ? {review_id:'subset-review'} : {}),
+          ...(stage >= 8 ? {review_id:'suggest-review'} : {}),
           ...([5,7].includes(stage) ? {
             review_id:stage === 5 ? 'original-review' : 'replacement-review',
             linked:true,descriptions:[operation,stage === 5 ?
@@ -119,6 +122,39 @@ addEventListener('message', event => {
     } else if (method === 'tools/call' && params.name === 'plan') {
       const [operation] = params.arguments.operations;
       const input = operation.input;
+      if (stage >= 8) {
+        const candidates=stage === 9 ? null : [{id:7,name:'Existing company'}];
+        if(optionalReasonEntered) expect(input.create_anyway?.reason === duplicateReason &&
+          JSON.stringify(input.create_anyway?.candidate_ids) === (stage === 9 ? '[]' : '[7]'),
+          'The optional reason check must use only candidates visible in the owner preview.');
+        else expect(!Object.hasOwn(input,'create_anyway'),'Suggested matches must leave the override optional.');
+        reply({structuredContent:{valid:true,instance,results:[{index:0,valid:true,preview:{
+          duplicates_likely:true,duplicate_confirmation_required:false,
+          duplicate_candidates:candidates,create_anyway:input.create_anyway
+        }}]}});
+        when('#approve[aria-disabled="false"]', button => {
+          const article=frame.contentDocument.querySelector('#reviews article');
+          if(optionalReasonEntered) {
+            expect(article.textContent.includes(duplicateReason) &&
+              article.textContent.includes(stage === 9 ? 'No company IDs will be recorded in history.' :
+                'Companies recorded in history: Existing company (#7)'),
+              'The optional override must show what will enter history.');
+            if(stage === 9) expect(!article.textContent.includes('Existing company'),
+              'The optional override must respect candidate redaction.');
+          } else {
+            const form=article.querySelector('form');
+            expect(form,'Suggested matches must offer an optional reason form.');
+            if(stage !== 10) {
+              optionalReasonEntered=true;
+              form.querySelector('textarea').value=duplicateReason;
+              form.requestSubmit();
+              return;
+            }
+          }
+          button.click();
+        });
+        return;
+      }
       if (stage === 7) {
         expect(params.arguments.operations[1].input.client_secret === 're-entered example value',
           'The replacement must not check with an omitted write-only edit.');
@@ -276,6 +312,18 @@ addEventListener('message', event => {
           when('#approve[aria-disabled="false"]', button => button.click());
         }
       });
+    } else if (method === 'tools/call' && params.name === 'review_entries' && [8,9].includes(stage)) {
+      const {replaces,company_browser_handoff,entries}=params.arguments;
+      expect(replaces === 'suggest-review' && company_browser_handoff === true &&
+        entries[0].create_anyway?.reason === duplicateReason &&
+        JSON.stringify(entries[0].create_anyway?.candidate_ids) === (stage === 9 ? '[]' : '[7]'),
+        'The optional override must pass the reviewed reason and visible IDs to the trusted browser.');
+      reply({structuredContent:{review_id:'replacement-review',review_url:location.origin+'/ai/reviews/replacement-review'}});
+      when('#status a', link => {
+        expect(link.pathname === '/ai/reviews/replacement-review','The optional override must link to the trusted review.');
+        optionalReasonEntered=false;
+        next();
+      });
     } else if (method === 'tools/call' && params.name === 'review_entries' && stage === 5) {
       expect(params.arguments.replaces === 'original-review' && params.arguments.company_browser_handoff === true &&
         JSON.stringify(params.arguments.operations) === JSON.stringify([
@@ -294,6 +342,19 @@ addEventListener('message', event => {
         expect(params.arguments.operations[1].input.client_secret === 're-entered example value',
           'The approved replacement must include the re-entered value.');
         reply({structuredContent:{instance,results:[{result:{id:1}},{result:{id:2}}]}});
+        next();
+        return;
+      }
+      if ([8,9].includes(stage)) {
+        expect(params.arguments.review_id === 'suggest-review' && input.create_anyway?.reason === duplicateReason,
+          'The edited approval must submit the checked reason with its review ID.');
+        reply({isError:true,structuredContent:{error:'browser_review_required'}});
+        return;
+      }
+      if (stage === 10) {
+        expect(params.arguments.review_id === 'suggest-review' && !Object.hasOwn(input,'create_anyway'),
+          'Approval without an optional reason must submit the unchanged draft.');
+        reply({structuredContent:{instance,results:[{result:{id:1}}]}});
         result.textContent = 'PASS: saved-query and Company JSON review';
         return;
       }
