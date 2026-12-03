@@ -181,41 +181,6 @@ fn same_create_history(
             && context_new == &json!({"metadata":metadata,"scope_activities":activities}))
 }
 
-fn authenticator_code(key: &str, offset: i64) -> String {
-    use hmac::{Hmac, KeyInit, Mac};
-    let mut secret = Vec::new();
-    let (mut buffer, mut bits) = (0u64, 0u32);
-    for character in key
-        .chars()
-        .filter(|character| character.is_ascii_alphanumeric())
-    {
-        let value = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
-            .find(character.to_ascii_uppercase())
-            .expect("base32") as u64;
-        buffer = buffer << 5 | value;
-        bits += 5;
-        if bits >= 8 {
-            bits -= 8;
-            secret.push((buffer >> bits) as u8);
-        }
-    }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_secs() as i64;
-    let mut mac = Hmac::<sha1::Sha1>::new_from_slice(&secret).expect("key");
-    mac.update(&((now / 30 + offset) as u64).to_be_bytes());
-    let digest = mac.finalize().into_bytes();
-    let at = usize::from(digest[digest.len() - 1] & 0x0f);
-    let binary = u32::from_be_bytes([
-        digest[at] & 0x7f,
-        digest[at + 1],
-        digest[at + 2],
-        digest[at + 3],
-    ]);
-    format!("{:06}", binary % 1_000_000)
-}
-
 #[tokio::main]
 async fn main() -> Result<(), Error> {
     if std::env::var("BILIBI_COMPANY_DEMO").as_deref() != Ok("disposable") {
@@ -1028,22 +993,6 @@ async fn main() -> Result<(), Error> {
     println!("== edited Company review through the browser bridge");
     client
         .execute(
-            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
-             SELECT $1,$2,capability,true FROM unnest($3::text[]) AS capability
-             ON CONFLICT (tenant_id,user_id,capability) DO UPDATE SET is_allowed=true",
-            &[
-                &tenant,
-                &manager.user(),
-                &vec![
-                    "admin.user.sso.manage",
-                    "admin.authz.role.update",
-                    "admin.authz.role.list",
-                ],
-            ],
-        )
-        .await?;
-    client
-        .execute(
             "UPDATE core_agent_connections SET permission_level='skip_review'
          WHERE id=$1 AND tenant_id=$2",
             &[&agent.claims.connection, &tenant],
@@ -1095,11 +1044,7 @@ async fn main() -> Result<(), Error> {
         "name":format!("Browser approved {stamp}"),"registration_number":agent_registration,
         "code":format!("browser_approved_{stamp}"),"metadata":{"remove":"before approval"},
     });
-    let first = json!({"name":format!("First reviewed batch {stamp}"),"code":format!("first_review_batch_{stamp}")});
-    let request = tool(
-        "review_entries",
-        json!({"key":CREATE,"entries":[first,draft]}),
-    );
+    let request = tool("review_entries", json!({"key":CREATE,"entries":[draft]}));
     let bilibi_agent_api::mcp::Outcome::Reply(opened_review) =
         bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
     else {
@@ -1108,36 +1053,6 @@ async fn main() -> Result<(), Error> {
     let review_id = opened_review["result"]["structuredContent"]["review_id"]
         .as_str()
         .ok_or("missing browser review ID")?;
-    let unverified = tool(
-        "review_entries",
-        json!({"replaces":review_id,"company_browser_handoff":true,"key":CREATE,"entries":[draft],
-            "completed_results":[{"record":{"id":999999}}]}),
-    );
-    let bilibi_agent_api::mcp::Outcome::Reply(unverified) =
-        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &unverified).await
-    else {
-        return Err("missing response for unsupported receipt field".into());
-    };
-    checks.check(
-        "a Company handoff refuses caller-supplied saved receipts",
-        unverified["result"]["isError"] == true
-            && unverified["result"]["structuredContent"]["fields"]["completed_results"].is_array(),
-        unverified,
-    );
-    let request = tool(
-        "commit",
-        json!({"review_id":review_id,"operations":[{"key":CREATE,"input":first}]}),
-    );
-    let bilibi_agent_api::mcp::Outcome::Reply(first_saved) =
-        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
-    else {
-        return Err("missing first batch response".into());
-    };
-    let first_receipt =
-        &first_saved["result"]["structuredContent"]["results"][0]["result"]["result"];
-    let first_id = first_receipt["record"]["id"]
-        .as_i64()
-        .ok_or("missing first saved company")?;
     let mut edited = draft;
     edited
         .as_object_mut()
@@ -1159,26 +1074,8 @@ async fn main() -> Result<(), Error> {
         review_scope
             .agent()
             .is_some_and(|agent| agent.permission().skips_review())
-            && external["result"]["structuredContent"]["error"] == "browser_review_required",
+            && external["result"]["structuredContent"]["error"] == "forbidden",
         external,
-    );
-    let replacement = tool(
-        "review_entries",
-        json!({"replaces":review_id,"company_browser_handoff":true,
-            "key":CREATE,"entries":[edited]}),
-    );
-    let bilibi_agent_api::mcp::Outcome::Reply(opened_replacement) =
-        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &replacement).await
-    else {
-        return Err("missing replacement review response".into());
-    };
-    let replacement_id = opened_replacement["result"]["structuredContent"]["review_id"]
-        .as_str()
-        .ok_or("replacement review did not open")?;
-    let request = tool(
-        "commit",
-        json!({"review_id":replacement_id,
-        "operations":[{"key":CREATE,"input":edited}]}),
     );
     let browser_pages = app.services.get::<Pages>("core/agent.pages")?;
     let mut browser_review = browser_pages
@@ -1187,7 +1084,7 @@ async fn main() -> Result<(), Error> {
             db,
             operation: "review",
             scope: Some(&manager),
-            path: &HashMap::from([("review".into(), replacement_id.to_owned())]),
+            path: &HashMap::from([("review".into(), review_id.to_owned())]),
             query: &HashMap::new(),
             body: &[],
             framed: false,
@@ -1223,287 +1120,11 @@ async fn main() -> Result<(), Error> {
     checks.check(
         "the trusted bridge audits the edited Company write as reviewed",
         permission.is_none()
-            && trace == Some(format!("review-{replacement_id}"))
+            && trace == Some(format!("review-{review_id}"))
             && values["create_anyway"] == json!({"reason":REASON,"candidate_ids":[agent_baseline]})
             && receipt["results"][0]["result"]["result"]["record"]["metadata"].is_null(),
         (permission, trace, values),
     );
-    let finished = tool(
-        "review_outcome",
-        json!({"review_id":replacement_id,"status":"saved",
-        "outcome":{"final_operations":[{"key":CREATE,"input":edited}],
-            "results":[receipt["results"][0]["result"]["result"]]}}),
-    );
-    let bilibi_agent_api::mcp::Outcome::Reply(finished) =
-        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &finished).await
-    else {
-        return Err("missing completed review response".into());
-    };
-    let request = tool("review_status", json!({"review_id":review_id}));
-    let bilibi_agent_api::mcp::Outcome::Reply(status) =
-        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
-    else {
-        return Err("missing review status response".into());
-    };
-    let status = &status["result"]["structuredContent"];
-    checks.check(
-        "the replaced review points to the new review without publishing earlier receipts",
-        first_id != saved_id
-            && status["status"] == "replaced"
-            && status["outcome"]["replaced_by"] == replacement_id
-            && status["outcome"].get("results").is_none(),
-        status,
-    );
-    let repeated = tool(
-        "review_entries",
-        json!({"replaces":replacement_id,"company_browser_handoff":true,"key":CREATE,"entries":[edited]}),
-    );
-    let bilibi_agent_api::mcp::Outcome::Reply(repeated) =
-        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &repeated).await
-    else {
-        return Err("missing stale replacement response".into());
-    };
-    checks.check(
-        "a stale card cannot open an actionable replacement after the browser saves",
-        finished["result"]["structuredContent"]["status"] == "saved"
-            && repeated["result"]["isError"] == true
-            && repeated["result"]["structuredContent"]["review_id"].is_null(),
-        (finished, repeated),
-    );
-
-    let sso = "core.user.sso.configure";
-    client
-        .execute(
-            "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES($1,$2,$3)",
-            &[&tenant, &1_i64, &agent_baseline],
-        )
-        .await?;
-    let sso_draft = json!({
-        "company_id":agent_baseline,"configuration":"{}","client_secret":null,
-    });
-    let operations = json!([
-        {"key":CREATE,"input":{"name":"Linked Company and SSO review","code":format!("linked_sso_{stamp}")}},
-        {"key":sso,"input":sso_draft},
-    ]);
-    let request = tool("review_entries", json!({"operations":operations}));
-    let bilibi_agent_api::mcp::Outcome::Reply(opened) =
-        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
-    else {
-        return Err("missing linked review response".into());
-    };
-    let opened_id = opened["result"]["structuredContent"]["review_id"]
-        .as_str()
-        .ok_or("missing linked review ID")?;
-    let ordinary = tool(
-        "review_entries",
-        json!({"replaces":opened_id,"operations":operations}),
-    );
-    let bilibi_agent_api::mcp::Outcome::Reply(ordinary) =
-        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &ordinary).await
-    else {
-        return Err("missing ordinary replacement response".into());
-    };
-    let ordinary = &ordinary["result"]["structuredContent"];
-    let ordinary_id = ordinary["review_id"]
-        .as_str()
-        .ok_or("missing ordinary replacement ID")?;
-    checks.check(
-        "an ordinary replacement discards a null write-only value",
-        ordinary
-            .pointer("/operations/1/input/client_secret")
-            .is_none(),
-        ordinary,
-    );
-    let handoff = tool(
-        "review_entries",
-        json!({"replaces":ordinary_id,"company_browser_handoff":true,"operations":operations}),
-    );
-    let bilibi_agent_api::mcp::Outcome::Reply(handoff) =
-        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &handoff).await
-    else {
-        return Err("missing linked handoff response".into());
-    };
-    let handoff = &handoff["result"]["structuredContent"];
-    let handoff_id = handoff["review_id"]
-        .as_str()
-        .ok_or("missing linked handoff ID")?;
-    checks.check(
-        "the Company handoff asks for the SSO secret again",
-        handoff.pointer("/operations/1/input/client_secret") == Some(&Value::Null),
-        handoff,
-    );
-    let mut handoff_page = browser_pages
-        .0
-        .mount(PageRequest {
-            db,
-            operation: "review",
-            scope: Some(&manager),
-            path: &HashMap::from([("review".into(), handoff_id.to_owned())]),
-            query: &HashMap::new(),
-            body: &[],
-            framed: false,
-        })
-        .await?
-        .ok_or("could not mount linked handoff")?;
-    let mut omitted = operations.clone();
-    omitted[1]["input"]
-        .as_object_mut()
-        .ok_or("missing SSO draft")?
-        .remove("client_secret");
-    let request = tool(
-        "commit",
-        json!({"review_id":handoff_id,"operations":omitted}),
-    );
-    let bilibi_agent_api::mcp::Outcome::Reply(inline_refusal) =
-        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
-    else {
-        return Err("missing inline omission refusal".into());
-    };
-    let browser_refusal = send(
-        db,
-        &mut handoff_page,
-        &manager,
-        &login.token,
-        &json!({"type":"app-frame","bridge":request.to_string()}),
-    )
-    .await?;
-    let browser_refusal = browser_refusal
-        .events
-        .iter()
-        .find(|(name, _)| *name == "app-frame")
-        .map(|(_, event)| &event["message"])
-        .ok_or("missing browser omission refusal")?;
-    let no_write = client
-        .query_one(
-            "SELECT NOT EXISTS (SELECT 1 FROM companies WHERE tenant_id=$1 AND code=$2)
-                AND NOT EXISTS (SELECT 1 FROM user_identity_providers WHERE tenant_id=$1 AND company_id=$3)",
-            &[&tenant, &format!("linked_sso_{stamp}"), &agent_baseline],
-        )
-        .await?
-        .get::<_, bool>(0);
-    checks.check(
-        "both commit paths refuse omission before writing the linked Company or SSO provider",
-        [&inline_refusal, browser_refusal].iter().all(|reply| {
-            reply["result"]["isError"] == true
-                && reply["result"]["structuredContent"]["fields"]["operations"]
-                    == json!(["Keep all steps and re-enter the write-only fields in Bilibi before approving."])
-        }) && no_write,
-        (inline_refusal, browser_refusal, no_write),
-    );
-
-    let enrollment = app
-        .user
-        .begin_two_factor(db, &manager, bilibi_walkthrough_fixture::PASSWORD)
-        .await
-        .map_err(|error| format!("begin 2FA: {error:?}"))?;
-    app.user
-        .confirm_two_factor(db, &manager, &authenticator_code(&enrollment.key, -1))
-        .await
-        .map_err(|error| format!("confirm 2FA: {error:?}"))?;
-
-    let secret = format!("walkthrough-reentry-{stamp}");
-    let mut completed = operations;
-    completed[1]["input"]["client_secret"] = json!(secret);
-    let request = tool(
-        "commit",
-        json!({
-            "review_id":handoff_id,"operations":completed,
-            "step_up_code":format!("core.user.authenticator:{}", authenticator_code(&enrollment.key, 0)),
-        }),
-    );
-    let saved = send(
-        db,
-        &mut handoff_page,
-        &manager,
-        &login.token,
-        &json!({"type":"app-frame","bridge":request.to_string()}),
-    )
-    .await?;
-    let saved = saved
-        .events
-        .iter()
-        .find(|(name, _)| *name == "app-frame")
-        .map(|(_, event)| &event["message"]["result"]["structuredContent"])
-        .ok_or("missing linked receipt")?;
-    let company_id = saved["results"][0]["result"]["result"]["record"]["id"]
-        .as_i64()
-        .ok_or_else(|| format!("missing linked company: {saved}"))?;
-    let provider = client
-        .query_one(
-            "SELECT p.id,p.sealed_runtime FROM user_identity_providers p
-             JOIN companies c ON c.tenant_id=p.tenant_id
-             WHERE p.tenant_id=$1 AND p.company_id=$2 AND c.id=$3 AND c.code=$4",
-            &[
-                &tenant,
-                &agent_baseline,
-                &company_id,
-                &format!("linked_sso_{stamp}"),
-            ],
-        )
-        .await?;
-    let provider_id: i64 = provider.get(0);
-    let runtime = settings.open_owned(
-        "core/user.sso.connection",
-        tenant,
-        provider_id,
-        &provider.get::<_, Value>(1),
-    )?;
-    checks.check(
-        "the trusted bridge saves both records and the provider receives the re-entered value",
-        runtime["client_secret"].as_str() == Some(secret.as_str()),
-        provider_id,
-    );
-    let request = tool(
-        "review_outcome",
-        json!({"review_id":handoff_id,"status":"saved",
-            "outcome":{"final_operations":completed,"results":saved["results"]}}),
-    );
-    let reported = send(
-        db,
-        &mut handoff_page,
-        &manager,
-        &login.token,
-        &json!({"type":"app-frame","bridge":request.to_string()}),
-    )
-    .await?;
-    let request = tool("review_status", json!({"review_id":handoff_id}));
-    let bilibi_agent_api::mcp::Outcome::Reply(status) =
-        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
-    else {
-        return Err("missing status after secret re-entry".into());
-    };
-    let status = &status["result"]["structuredContent"];
-    let outcome = &status["outcome"];
-    checks.check(
-        "an unchanged handoff reports saved and omits the re-entered secret",
-        reported.events.iter().any(|(name, event)| {
-            *name == "app-frame"
-                && event["message"]["result"]["structuredContent"]["status"] == "saved"
-        }) && status["status"] == "saved"
-            && outcome.pointer("/final_operations/1/input").is_some()
-            && outcome
-                .pointer("/final_operations/1/input/client_secret")
-                .is_none()
-            && !outcome.to_string().contains(&secret),
-        handoff_id,
-    );
-    let correction = tool(
-        "review_entries",
-        json!({"replaces":handoff_id,"key":sso,"entries":[sso_draft]}),
-    );
-    let bilibi_agent_api::mcp::Outcome::Reply(correction) =
-        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &correction).await
-    else {
-        return Err("missing ordinary correction response".into());
-    };
-    let correction = &correction["result"]["structuredContent"];
-    checks.check(
-        "an ordinary correction can open after its predecessor ends",
-        correction["review_id"].is_string()
-            && correction.pointer("/entries/0/client_secret").is_none(),
-        correction,
-    );
-
     if checks.0 > 0 {
         return Err(format!("{} checks failed", checks.0).into());
     }

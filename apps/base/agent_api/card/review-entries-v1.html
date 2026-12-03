@@ -123,6 +123,7 @@ legend { font-size:11px; color:var(--ink-muted); }
 <div id="replaced" role="alert" hidden></div>
 <main><div class="row"><div class="grow"><h1 id="title">Review entries</h1><p class="muted" id="subtitle">Edit any value; each change is checked automatically. Approve saves exactly what was checked.</p></div><button id="fullscreen" hidden>Expand grid</button></div>
 <div id="status" class="status" role="status" aria-live="polite">Connecting to Bilibi…</div>
+<div id="browser-edit" hidden></div>
 <div id="editor" class="card"></div>
 <div class="row" id="row-actions"><button id="add">+ Add entry</button><span class="muted" id="paste-hint">Paste spreadsheet cells into a field. Blank cells can clear values in some columns. Other blank cells are skipped. Check the preview before approving. Use Tab to move between cells and Alt + arrows to move across rows and columns.</span></div>
 <section id="reviews" class="card preview" aria-label="Review of changes" hidden></section>
@@ -150,7 +151,8 @@ function shownFields(schema,value={},row,path=[]) {
   return fields(schema).filter(([key,child])=>{
     if(!path.length&&!choiceAvailable(schema,value,key))return false;
     const childPath=[...path,key],error=row.fields[childPath.join('.')];
-    if(error?.length||row.reenter.some(field=>field.length>=childPath.length&&childPath.every((part,index)=>part===field[index])))return true;
+    if(!path.length&&key==='create_anyway'&&companyCreate(row)&&inlineCompanyReview())return false;
+    if(error?.length)return true;
     // A link to a record an earlier step creates is always shown, even in an internal field.
     if(!literalObject(child)&&value?.[key]?.$ref)return true;
     if(!path.length&&key==='create_anyway'&&companyCreate(row))return hasValue(value?.[key]);
@@ -284,6 +286,7 @@ function busy(value) {state.busy=value;buttons();}
 const terminal=()=>state.cancelled||state.uncertain||state.finished||state.replaced;
 const entryWord=()=>state.data?.linked?'Step':'Entry';
 const companyCreate=row=>(row.key||state.data.key)==='core.company.create';
+const inlineCompanyReview=()=>!browserReview&&state.rows.some(companyCreate);
 const needsDuplicateReason=row=>row.state==='draft'&&companyCreate(row)&&previewFor(row).duplicate_confirmation_required===true;
 // Why Approve cannot save now, and what to do next; ready only for the exact checked revision.
 function approveState() {
@@ -308,7 +311,7 @@ function approveState() {
     return {ready:false,problem:true,reason:entryWord()+' '+(index+1)+' needs a change: '+what+(/[.!?]$/.test(what)?'':'.')+(refused.length>1?' ('+refused.length+' '+(state.data.linked?'steps':'entries')+' need changes.)':'')+' Fix the marked field.'};
   }
   const duplicate=state.rows.findIndex(needsDuplicateReason);
-  if(duplicate>=0)return {ready:false,problem:true,reason:entryWord()+' '+(duplicate+1)+' needs a duplicate reason. Review the matches and enter a reason.'};
+  if(duplicate>=0)return {ready:false,problem:true,reason:entryWord()+' '+(duplicate+1)+' needs a duplicate reason. '+(inlineCompanyReview()?'Open this review in Bilibi to enter it.':'Review the matches and enter a reason.')};
   if(!state.plans.length||state.plansRevision!==state.revision)return {ready:false,reason:'Checking your latest edits…'};
   const count=state.plans.reduce((n,p)=>n+p.rows.length,0);
   return {ready:true,reason:'Ready: saves '+count+' '+(count===1?'entry':'entries')+' on '+state.data.instance.label+(state.data.linked||state.plans.length===1?' in one step.':' in '+state.plans.length+' batches.')};
@@ -321,7 +324,7 @@ function buttons() {
   if(reason.dataset.tone!==tone)reason.dataset.tone=tone;
   $('update').hidden=done||state.planning||!(state.checkStopped||state.checkFailed);$('update').disabled=state.busy;
   $('cancel').disabled=state.busy||done||!state.data||!state.rows.some(row=>row.state==='draft'||row.state==='excluded');
-  $('add').disabled=state.busy||done||!state.data||state.rows.some(row=>row.state==='done')||state.rows.length>=state.data.review_max_entries;
+  $('add').disabled=inlineCompanyReview()||state.busy||done||!state.data||state.rows.some(row=>row.state==='done')||state.rows.length>=state.data.review_max_entries;
   $('stop').hidden=!state.planning||state.rows.filter(row=>row.state==='draft').length<=(state.data?.plan_max_operations||Infinity);$('stop').disabled=!state.planning||state.stopRequested;
   for(const control of $('editor').querySelectorAll('input,select,textarea,button')) control.disabled=state.busy||done||control.dataset.locked==='true';
   const text='Approve'+(approval.ready?' '+state.plans.reduce((n,p)=>n+p.rows.length,0)+' on '+state.data.instance.label:'');
@@ -365,10 +368,7 @@ function newRow(input={},operation=state.data.operation) {
        operation.input.properties.value['x-bilibi-review-requires-choice']!=='key')) {
     throw new Error('Reopen this review to load the available setting keys.');
   }
-  const row={input:clone(editedInput(operation.input,{},input)),edited:new Set(),unresolved:new Map(),jsonDrafts:new Map(),state:'draft',fields:{},preview:null,error:null,reenter:[]};
-  visitWriteOnly(operation.input,row.input,(object,key,path)=>{
-    if(object[key]===null)row.reenter.push(path);
-  });
+  const row={input:clone(editedInput(operation.input,{},input)),edited:new Set(),unresolved:new Map(),jsonDrafts:new Map(),state:'draft',fields:{},preview:null,error:null};
   // What the review opened with for each labelled choice, so a later change stands out.
   row.opened=new Map();
   for(const [key,schema] of Object.entries(operation.input.properties||{}))if(schema.type==='boolean'&&schema['x-bilibi-boolean-labels']&&typeof row.input[key]==='boolean')row.opened.set(key,row.input[key]);
@@ -392,7 +392,11 @@ async function opened(answer) {
   delete data.entries;delete data.operations;state.data=data;state.rows=rows;state.renderedRows=Math.min(RENDER_STEP,state.rows.length);applyHost({});state.fields=fields(data.operation.input);
   banner(data.instance);
   $('title').textContent=data.linked?'Review linked steps':data.operation.title;
-  $('row-actions').hidden=!!data.linked;
+  $('row-actions').hidden=!!data.linked||inlineCompanyReview();
+  if(inlineCompanyReview()&&data.review_url) {
+    const link=recordLink(data.review_url,'Open this review in Bilibi to make changes');
+    if(link){$('browser-edit').append(link);$('browser-edit').hidden=false;}
+  }
   status('Loading choices…');busy(true);
   async function choices(schema) {
     if(schema['x-bilibi-picklist']) {
@@ -428,6 +432,7 @@ function edited(row,path) {
 }
 function plannedInput(row) {
   const input=clone(row.input);
+  if(inlineCompanyReview())return input;
   function prune(schema,value,path) {
     if(!schema||value===null||typeof value!=='object')return;
     if(schema.type==='array') {if(Array.isArray(value))value.forEach((item,index)=>prune(schema.items,item,[...path,index]));return;}
@@ -444,16 +449,12 @@ function plannedInput(row) {
   }
   prune(schemaFor(row),input,[]);return input;
 }
-function visitWriteOnly(schema,value,visit,path=[]) {
-  if(!schema||value===null||typeof value!=='object')return;
-  if(schema.type==='array') {if(Array.isArray(value))value.forEach((item,index)=>visitWriteOnly(schema.items,item,visit,[...path,index]));return;}
-  for(const [key,child]of Object.entries(schema.properties||{}))if(Object.hasOwn(value,key)) {
-    const childPath=[...path,key];
-    if(child.writeOnly)visit(value,key,childPath);else visitWriteOnly(child,value[key],visit,childPath);
-  }
-}
 function scrubWriteOnly(schema,value) {
-  visitWriteOnly(schema,value,(object,key)=>delete object[key]);
+  if(!schema||value===null||typeof value!=='object')return;
+  if(schema.type==='array') {if(Array.isArray(value))for(const item of value)scrubWriteOnly(schema.items,item);return;}
+  for(const [key,child]of Object.entries(schema.properties||{}))if(Object.hasOwn(value,key)) {
+    if(child.writeOnly)delete value[key];else scrubWriteOnly(child,value[key]);
+  }
 }
 function scrubRows(rows) {
   if(!state.data)return;
@@ -498,7 +499,7 @@ function control(row,schema,path,required=false,position={}) {
   const locked=restrictedDraft(row,schema,key,value)||row.state==='done'||row.state==='excluded';
   const errors=el('span',{class:'error',id:id+'-error',text:(row.fields[key]||[]).join(' ')});
   row.placed?.add(key);
-  const canChange=()=>!locked&&!state.busy&&!terminal()&&row.state==='draft';
+  const canChange=()=>!inlineCompanyReview()&&!locked&&!state.busy&&!terminal()&&row.state==='draft';
   function change(value) {
     if(!canChange())return;
     if(path.length===1) {
@@ -515,11 +516,11 @@ function control(row,schema,path,required=false,position={}) {
     box.append(el('a',{href:'#entry-'+step,text:referenceName(value)||'the new '+linkedKind+' (step '+step+')'}),errors);
     return box;
   }
-  if(verbatim) {
+  if(inlineCompanyReview()||verbatim) {
     const text=fieldText(value);
     box.classList.add('field-group');
     box.append(el('pre',{id,class:'verbatim',text:text.replace(/\r\n?/g,'\n')}),errors);
-    if(!locked)box.append(el('span',{class:'muted',text:'To change this text, cancel this review and submit it again, or edit it in the browser.'}));
+    if(!locked&&!inlineCompanyReview())box.append(el('span',{class:'muted',text:'To change this text, cancel this review and submit it again, or edit it in the browser.'}));
     return box;
   }
   if(schema.type==='object'&&schema.additionalProperties===true) {
@@ -705,9 +706,10 @@ function renderEditorNow() {
     const shown=Math.min(state.renderedRows,state.rows.length);
     state.rows.slice(0,shown).forEach((row,index)=>{
       const checkbox=el('input',{type:'checkbox',checked:row.state!=='excluded','aria-label':'Include entry '+(index+1),'data-locked':row.state==='done'||row.state==='uncertain',onchange:()=>{
+        if(inlineCompanyReview())return;
         row.state=checkbox.checked?'draft':'excluded';invalidate();renderEditor();
       }});
-      const first=el('td',{},[el('div',{class:'row'},[checkbox,el('span',{text:String(index+1)}),el('button',{type:'button',text:'×','aria-label':'Remove entry '+(index+1),title:'Remove entry','data-locked':row.state==='done'||row.state==='uncertain',onclick:()=>{state.rows.splice(index,1);invalidate();renderEditor();focusCell(Math.min(index,state.rows.length-1),0);}})]),el('span',{class:'state',text:row.state==='draft'?(row.error?'Refused':row.preview?'Ready':'Draft'):label(row.state)})]);
+      const first=el('td',{},[el('div',{class:'row'},[!inlineCompanyReview()&&checkbox,el('span',{text:String(index+1)}),!inlineCompanyReview()&&el('button',{type:'button',text:'×','aria-label':'Remove entry '+(index+1),title:'Remove entry','data-locked':row.state==='done'||row.state==='uncertain',onclick:()=>{state.rows.splice(index,1);invalidate();renderEditor();focusCell(Math.min(index,state.rows.length-1),0);}})]),el('span',{class:'state',text:row.state==='draft'?(row.error?'Refused':row.preview?'Ready':'Draft'):label(row.state)})]);
       const tr=el('tr',{'data-state':row.state},[first]);
       state.fields.forEach(([key,schema],col)=>tr.append(el('td',{},[control(row,schema,[key],state.data.operation.input.required?.includes(key),{row:index,col})])));
       tr.append(el('td',{},[el('span',{class:row.error?'error':'muted',text:row.error?errorText(row.error):row.state==='done'?'Saved':row.preview?'See changes below':'Checking…'})]));body.append(tr);
@@ -743,7 +745,7 @@ function tsv(text) {
   rows.at(-1).push(cell);if(rows.at(-1).length===1&&rows.at(-1)[0]===''&&rows.length>1)rows.pop();return rows;
 }
 function paste(event,startRow,startCol) {
-  if(state.data.linked)return;
+  if(state.data.linked||inlineCompanyReview())return;
   const text=event.clipboardData?.getData('text/plain');
   if(!text||!/[\t\n\r]/.test(text)||state.busy||state.cancelled)return;
   event.preventDefault();
@@ -901,7 +903,7 @@ function companyDuplicateReview(row,preview,index) {
     const records=audited.map(id=>title(candidates.find(candidate=>candidate.id===id)||{id}));
     panel.append(el('p',{text:'Reason for creating another company'}),el('p',{class:'verbatim',text:override.reason}),
       el('p',{text:records.length?'Companies recorded in history: '+records.join(', '):'No company IDs will be recorded in history.'}));
-  } else if(row.state==='draft'&&!terminal()) {
+  } else if(browserReview&&row.state==='draft'&&!terminal()) {
     const id='duplicate-reason-'+index;
     const reason=el('textarea',{id,rows:2,maxlength:500,required:true});
     const form=el('form',{},[el('label',{for:id,text:'Reason for creating another company'}),reason,
@@ -975,22 +977,6 @@ async function check() {
   const revision=state.revision;
   const rows=state.rows.filter(row=>row.state==='draft'),limit=state.data.plan_max_operations;
   if(!rows.length)return buttons();
-  const reentry=rows.filter(row=>row.reenter.length);
-  if(reentry.length&&!browserReview) {
-    state.checkProblem='Open this review in Bilibi to re-enter the write-only fields.';
-    status(state.checkProblem,'warning');
-    const link=recordLink(state.data.review_url,'Open the review in Bilibi');
-    if(link)$('status').append(link);
-    return buttons();
-  }
-  for(const row of reentry) {
-    const input=plannedInput(row);
-    const missing=row.reenter.find(path=>!hasValue(getValue(input,path)));
-    if(missing) {
-      state.checkProblem=entryWord()+' '+(state.rows.indexOf(row)+1)+': re-enter '+label(missing.at(-1))+'.';
-      status(state.checkProblem,'warning');return buttons();
-    }
-  }
   const plans=[];let refused=0,checked=0,stopped=false,stale=false;
   state.planning=true;state.stopRequested=false;state.checkFailed=null;state.checkStopped=false;
   if(rows.length>limit){$('progress').hidden=false;$('progress').max=rows.length;$('progress').value=0;}
@@ -1114,23 +1100,6 @@ function explainBlocked() {
   const invalid=$('editor').querySelector('[aria-invalid=true]');
   if(invalid){(invalid.matches('fieldset')?invalid.querySelector('input'):invalid)?.focus();}
 }
-async function continueCompanyReview() {
-  const operations=state.plans.slice(state.next).flatMap(batch=>batch.operations.map((op,index)=>{
-    const input=clone(op.input);
-    visitWriteOnly(schemaFor(batch.rows[index]),input,(object,key)=>{object[key]=null;});
-    return {key:op.key,input};
-  }));
-  try {
-    const args=state.data.linked?{operations}:{key:state.data.key,entries:operations.map(op=>op.input)};
-    const answer=await tool('review_entries',{...args,replaces:state.data.review_id,company_browser_handoff:true});
-    if(answer.failed||!answer.body.review_url)throw new Error(errorText(answer.body));
-    const link=recordLink(answer.body.review_url,'Open the edited review in Bilibi');
-    if(!link)throw new Error('The edited review link is unavailable.');
-    markReplaced({replaced_by:answer.body.review_id});
-    status('Approve the edited changes in Bilibi.');
-    $('status').append(link);
-  }catch(error){if(await stillCurrent())status(error.message,'danger');}
-}
 async function approve(stepUpCode) {
   if(!approveState().ready)return explainBlocked();
   const pending=state.plans.slice(state.next),total=pending.reduce((n,p)=>n+p.rows.length,0),positions=new Map(state.rows.map((row,index)=>[row,index+1]));let savedThisRun=0;
@@ -1160,9 +1129,6 @@ async function approve(stepUpCode) {
         $('status').append(el('button',{text:'Ask assistant to verify',onclick:()=>request('ui/message',{role:'user',content:[{type:'text',text:'Verify the uncertain '+state.data.key+' review on '+state.data.instance.label+' through reads before proposing another write.'}]}).catch(()=>status('The host could not send the message. Ask your assistant to verify through reads.','warning'))}));return;
       }finally{delete args.step_up_code;}
       if(answer.failed) {
-        if(!browserReview&&answer.body.error==='browser_review_required') {
-          await continueCompanyReview();return;
-        }
         if(answer.body.error==='step_up_required') {showStepup(answer.body);status('Your current 2FA code is needed to continue.','warning');return;}
         let marked=false;
         for(const result of answer.body.results||[])if(result.valid===false){const row=batch.rows[result.index];if(row){row.error=result.error;row.saveError=result.error;row.fields=result.error?.fields||{};marked=true;}}
@@ -1204,6 +1170,7 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
 window.addEventListener('focus',recheckCurrent);
 $('stop').addEventListener('click',()=>{if(!state.planning||state.stopRequested)return;state.stopRequested=true;status('Stopping after the current group…','warning');buttons();});
 $('add').addEventListener('click',()=>{
+  if(inlineCompanyReview())return;
   if(state.rows.length>=state.data.review_max_entries)return status('A review can hold up to '+state.data.review_max_entries.toLocaleString()+' entries. Split this into smaller reviews.','warning');
   const showingAll=state.renderedRows>=state.rows.length;
   state.rows.push(newRow());if(showingAll)state.renderedRows=state.rows.length;invalidate();renderEditor();

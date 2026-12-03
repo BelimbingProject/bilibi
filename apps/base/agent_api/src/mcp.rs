@@ -11,13 +11,13 @@
 //! that hand the host the card's HTML. The card then calls the same generic
 //! tools through the host, so it adds no permission path of its own.
 use crate::{
-    APP_MIME_TYPE, App, AppSource, Error, Registry, Reviews, SearchOptions,
     plans::{PlanAuthority, PlannedOperation, Plans},
+    App, AppSource, Error, Registry, Reviews, SearchOptions, APP_MIME_TYPE,
 };
 use bilibi_database::Db;
 use bilibi_system::Instance;
 use bilibi_tenancy::{Scope, SelfReport};
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 
 /// Supported protocol revisions, newest first; `initialize` falls back to the
 /// first when the client names another.
@@ -412,29 +412,20 @@ async fn invoke(
             let review = match (without_review, review_id) {
                 (true, _) => crate::plans::CommitReview::WithoutReview,
                 (false, Some(id)) if tenant.is_none() => {
-                    if session
+                    if trusted_card {
+                        if !session.reviews.is_pending(db, session.scope, &id).await? {
+                            return Err(Invoke::Failed(Error::Forbidden));
+                        }
+                        crate::plans::CommitReview::ReviewedCard
+                    } else if session
                         .reviews
-                        .approve_pending(
-                            db,
-                            session.scope,
-                            &id,
-                            &operations,
-                            registry,
-                            trusted_card,
-                        )
+                        .matches_pending(db, session.scope, &id, &operations)
                         .await?
                     {
                         crate::plans::CommitReview::ReviewedCard
+                    } else if operations.iter().any(|op| op.key == "core.company.create") {
+                        return Err(Invoke::Failed(Error::Forbidden));
                     } else {
-                        if operations
-                            .iter()
-                            .any(|operation| operation.key == "core.company.create")
-                        {
-                            return Err(Invoke::Refusal(json!({
-                                "error":"browser_review_required",
-                                "message":"Open the edited Company review in Bilibi to approve it."
-                            })));
-                        }
                         crate::plans::CommitReview::Standard
                     }
                 }
@@ -475,9 +466,9 @@ async fn invoke(
                 .remove("outcome")
                 .filter(Value::is_object)
                 .ok_or_else(mismatch)?;
-            let status = session
+            session
                 .reviews
-                .finish_agent(db, session.scope, &review_id, registry, &status, outcome)
+                .finish_agent(db, session.scope, &review_id, &status, outcome)
                 .await?;
             Ok(json!({"review_id":review_id,"status":status}))
         }
@@ -710,19 +701,13 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "plan",
-            &format!(
-                "Validate writes without changing business records. {}",
-                crate::REVIEW_INSTRUCTIONS
-            ),
+            &format!("Validate writes without changing business records. {}", crate::REVIEW_INSTRUCTIONS),
             json!({"operations": operations, "tenant_id": tenant_argument()}),
             false,
         ),
         tool(
             "commit",
-            &format!(
-                "Recheck and write the exact unchanged operations after explicit approval, or with without_review: true only when the effective AI Connect permission skips review. {} When commit returns step_up_required with confirm_url, direct the person to open confirm_url in Bilibi and wait with core.agent.confirm.status before retrying commit; never ask for 2FA codes in chat.",
-                crate::REVIEW_INSTRUCTIONS
-            ),
+            &format!("Recheck and write the exact unchanged operations after explicit approval, or with without_review: true only when the effective AI Connect permission skips review. {} When commit returns step_up_required with confirm_url, direct the person to open confirm_url in Bilibi and wait with core.agent.confirm.status before retrying commit; never ask for 2FA codes in chat.", crate::REVIEW_INSTRUCTIONS),
             json!({
                 "operations": operations,
                 "step_up_code": {"type": "string", "description": "Optional current authenticator code passed by the inline review card or direct API clients when a commit answered step_up_required. Never ask the person to type a 2FA code into chat; use confirm_url instead."},

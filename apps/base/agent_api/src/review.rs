@@ -1,9 +1,9 @@
 //! Shared MCP Apps review editor. This is a caller
 //! of operation contracts, never a write handler or a consent authority.
-use crate::{APPS, App, AppSource, Error, Registry, Result, mcp::Session, plans::Plans};
+use crate::{mcp::Session, plans::Plans, App, AppSource, Error, Registry, Result, APPS};
 use bilibi_database::Db;
 use bilibi_module_registry::{Contribution, Provenance};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::sync::broadcast;
 
@@ -125,7 +125,8 @@ impl Reviews {
 
     /// Store a new review and, in the same transaction, end the pending
     /// review it `replaces` (same account and AI connection), so only the
-    /// newer one stays actionable.
+    /// newer one stays actionable. A replaced review that already ended, or
+    /// belongs to someone else, is left alone.
     async fn create(
         &self,
         db: &mut Db,
@@ -133,7 +134,7 @@ impl Reviews {
         id: &str,
         card: &Value,
         operations: &Value,
-        replaces: Option<(&str, bool)>,
+        replaces: Option<&str>,
     ) -> Result<()> {
         let agent = scope.agent().ok_or(Error::Forbidden)?;
         let session = agent
@@ -150,23 +151,15 @@ impl Reviews {
             "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,agent_self_report,client_identity) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session, card, operations, &report, &client_identity],
         ).await.map_err(bilibi_database::Error::from)?;
-        let replaced = if let Some((old, handoff)) = replaces {
-            let updated = tx.execute(
-                "UPDATE base_agent_api_reviews SET status='replaced',outcome=jsonb_build_object('reason','A newer review replaced this one.','replaced_by',$5::text),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND id<>$5 AND status IN ('open','refused') AND (NOT $7 OR browser_session_hash=$6)",
-                &[&old, &scope.tenant(), &scope.user(), &agent.connection(), &id, &session, &handoff],
-            ).await.map_err(bilibi_database::Error::from)?;
-            if handoff && updated != 1 {
-                return Err(crate::invalid(
-                    "replaces",
-                    "The earlier review is no longer pending in this session.",
-                ));
-            }
-            updated == 1
-        } else {
-            false
+        let replaced = match replaces {
+            Some(old) => tx.execute(
+                "UPDATE base_agent_api_reviews SET status='replaced',outcome=jsonb_build_object('reason','A newer review replaced this one.','replaced_by',$5::text),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND id<>$5 AND status IN ('open','refused')",
+                &[&old, &scope.tenant(), &scope.user(), &agent.connection(), &id],
+            ).await.map_err(bilibi_database::Error::from)? == 1,
+            None => false,
         };
         tx.commit().await.map_err(bilibi_database::Error::from)?;
-        if let (true, Some((old, _))) = (replaced, replaces) {
+        if let (true, Some(old)) = (replaced, replaces) {
             let _ = self.changed.send(old.to_owned());
         }
         Ok(())
@@ -205,83 +198,95 @@ impl Reviews {
         })
     }
 
-    pub(crate) async fn approve_pending(
+    pub async fn finish_agent(
         &self,
         db: &Db,
         scope: &bilibi_tenancy::Scope,
         id: &str,
-        committed: &[crate::plans::PlannedOperation],
-        registry: &Registry,
-        trusted_card: bool,
-    ) -> Result<bool> {
-        let original = self.pending_operations(db, scope, id).await?;
-        let Some(original) = original else {
-            return if trusted_card {
-                Err(Error::Forbidden)
-            } else {
-                Ok(false)
-            };
-        };
-        let input_schema = |key: &str| registry.operations.get(key).map(|op| &op.input);
-        let has_reentry = original.iter().any(|op| {
-            input_schema(&op.key).is_some_and(|schema| {
-                crate::schema::missing_reentry(schema, &op.input, &Value::Null)
-            })
-        });
-        if has_reentry {
-            if committed.len() != original.len()
-                || committed.iter().zip(&original).any(|(submitted, stored)| {
-                    submitted.key != stored.key
-                        || input_schema(&stored.key).is_some_and(|schema| {
-                            crate::schema::missing_reentry(schema, &stored.input, &submitted.input)
-                        })
-                })
-            {
-                return Err(crate::invalid(
-                    "operations",
-                    "Keep all steps and re-enter the write-only fields in Bilibi before approving.",
-                ));
-            }
-            if !trusted_card {
-                return Err(Error::Forbidden);
-            }
-        }
-        Ok(trusted_card || operations_match_original(committed, &original))
+        status: &str,
+        outcome: Value,
+    ) -> Result<()> {
+        let agent = scope.agent().ok_or(Error::Forbidden)?;
+        let session = agent
+            .browser_session_fingerprint()
+            .ok_or(Error::Forbidden)?;
+        self.finish(db, scope, id, agent.connection(), session, status, outcome)
+            .await
     }
 
-    async fn pending_operations(
+    /// Confirms that `id` is a live pending review owned by this exact agent
+    /// connection and browser session, so a server-trusted browser review card
+    /// commit can be distinguished from an unreviewed commit.
+    pub async fn is_pending(
         &self,
         db: &Db,
         scope: &bilibi_tenancy::Scope,
         id: &str,
-    ) -> Result<Option<Vec<crate::plans::PlannedOperation>>> {
+    ) -> Result<bool> {
         if !valid_review_id(id) {
-            return Ok(None);
+            return Ok(false);
         }
         let agent = scope.agent().ok_or(Error::Forbidden)?;
         let session = agent
             .browser_session_fingerprint()
             .ok_or(Error::Forbidden)?;
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
-        let row = client
+        let found = client
+            .query_opt(
+                "SELECT 1 FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused')",
+                &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session],
+            )
+            .await
+            .map_err(bilibi_database::Error::from)?;
+        Ok(found.is_some())
+    }
+
+    /// Confirms that `id` is a live pending review owned by this exact agent
+    /// connection and browser session AND that `committed` matches an ordered
+    /// slice/subsequence of that review's `original_operations`.
+    pub async fn matches_pending(
+        &self,
+        db: &Db,
+        scope: &bilibi_tenancy::Scope,
+        id: &str,
+        committed: &[crate::plans::PlannedOperation],
+    ) -> Result<bool> {
+        if !valid_review_id(id) || committed.is_empty() {
+            return Ok(false);
+        }
+        let agent = scope.agent().ok_or(Error::Forbidden)?;
+        let session = agent
+            .browser_session_fingerprint()
+            .ok_or(Error::Forbidden)?;
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        let Some(row) = client
             .query_opt(
                 "SELECT original_operations FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused')",
                 &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session],
             )
             .await
-            .map_err(bilibi_database::Error::from)?;
-        Ok(row.and_then(|row| serde_json::from_value(row.get(0)).ok()))
+            .map_err(bilibi_database::Error::from)?
+        else {
+            return Ok(false);
+        };
+        let original: Vec<crate::plans::PlannedOperation> = match serde_json::from_value(row.get(0))
+        {
+            Ok(ops) => ops,
+            Err(_) => return Ok(false),
+        };
+        Ok(operations_match_original(committed, &original))
     }
 
-    pub(crate) async fn finish_agent(
+    async fn finish(
         &self,
         db: &Db,
         scope: &bilibi_tenancy::Scope,
         id: &str,
-        registry: &Registry,
+        connection: i64,
+        session: &[u8],
         status: &str,
-        mut outcome: Value,
-    ) -> Result<String> {
+        outcome: Value,
+    ) -> Result<()> {
         if !matches!(
             status,
             "saved" | "edited_and_saved" | "cancelled" | "refused" | "uncertain"
@@ -292,30 +297,17 @@ impl Reviews {
                 vec!["must be a terminal review outcome".into()],
             )])));
         }
-        let agent = scope.agent().ok_or(Error::Forbidden)?;
-        let session = agent
-            .browser_session_fingerprint()
-            .ok_or(Error::Forbidden)?;
-        let connection = agent.connection();
-        if let Some(final_operations) = outcome.get_mut("final_operations") {
-            scrub_operation_inputs(registry, final_operations);
-        }
         let terminal = status != "refused";
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
-        let mut original = Value::Null;
-        if matches!(status, "saved" | "edited_and_saved") {
-            original = client.query_opt(
-                "SELECT original_operations FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused')",
-                &[&id, &scope.tenant(), &scope.user(), &connection, &session],
-            ).await.map_err(bilibi_database::Error::from)?.ok_or(Error::Forbidden)?.get(0);
-            scrub_operation_inputs(registry, &mut original);
+        let changed = client.execute(
+            "UPDATE base_agent_api_reviews SET status=CASE WHEN $6 IN ('saved','edited_and_saved') THEN CASE WHEN original_operations=($7::jsonb)->'final_operations' THEN 'saved' ELSE 'edited_and_saved' END ELSE $6 END,outcome=$7,ended_at=CASE WHEN $8 THEN clock_timestamp() END,card=CASE WHEN $8 THEN '{}'::jsonb ELSE card END,original_operations=CASE WHEN $8 THEN '[]'::jsonb ELSE original_operations END WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused')",
+            &[&id, &scope.tenant(), &scope.user(), &connection, &session, &status, &outcome, &terminal],
+        ).await.map_err(bilibi_database::Error::from)?;
+        if changed != 1 {
+            return Err(Error::Forbidden);
         }
-        let row = client.query_opt(
-            "UPDATE base_agent_api_reviews SET status=CASE WHEN $6 IN ('saved','edited_and_saved') THEN CASE WHEN $9::jsonb=($7::jsonb)->'final_operations' THEN 'saved' ELSE 'edited_and_saved' END ELSE $6 END,outcome=$7,ended_at=CASE WHEN $8 THEN clock_timestamp() END,card=CASE WHEN $8 THEN '{}'::jsonb ELSE card END,original_operations=CASE WHEN $8 THEN '[]'::jsonb ELSE original_operations END WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused') RETURNING status",
-            &[&id, &scope.tenant(), &scope.user(), &connection, &session, &status, &outcome, &terminal, &original],
-        ).await.map_err(bilibi_database::Error::from)?.ok_or(Error::Forbidden)?;
         let _ = self.changed.send(id.to_owned());
-        Ok(row.get(0))
+        Ok(())
     }
 
     /// End reviews when the connection switch moves away from the session
@@ -498,48 +490,25 @@ fn operations_match_original(
     true
 }
 
-fn scrub_operation_inputs(registry: &Registry, operations: &mut Value) {
-    if let Some(operations) = operations.as_array_mut() {
-        for operation in operations {
-            if let Some(registered) = operation["key"]
-                .as_str()
-                .and_then(|key| registry.operations.get(key))
-            {
-                if let Some(input) = operation.get_mut("input") {
-                    crate::schema::scrub_write_only(&registered.input, input, false);
-                }
-            }
-        }
-    }
-}
-
-fn redact_review(card: &mut Value, operations: &mut Value, reentry: bool) {
+fn redact_review(card: &mut Value, operations: &mut Value) {
     let descriptions = card["descriptions"].clone();
     let default_description = card["operation"].clone();
     if let Some(items) = operations.as_array_mut() {
         for (index, operation) in items.iter_mut().enumerate() {
             let description = descriptions.get(index).unwrap_or(&default_description);
-            crate::schema::scrub_write_only(
-                &description["input"],
-                &mut operation["input"],
-                reentry,
-            );
+            crate::schema::scrub_write_only(&description["input"], &mut operation["input"]);
         }
     }
     if let Some(entries) = card["entries"].as_array_mut() {
         for (index, entry) in entries.iter_mut().enumerate() {
             let description = descriptions.get(index).unwrap_or(&default_description);
-            crate::schema::scrub_write_only(&description["input"], entry, reentry);
+            crate::schema::scrub_write_only(&description["input"], entry);
         }
     }
     if let Some(items) = card["operations"].as_array_mut() {
         for (index, operation) in items.iter_mut().enumerate() {
             let description = descriptions.get(index).unwrap_or(&default_description);
-            crate::schema::scrub_write_only(
-                &description["input"],
-                &mut operation["input"],
-                reentry,
-            );
+            crate::schema::scrub_write_only(&description["input"], &mut operation["input"]);
         }
     }
 }
@@ -548,7 +517,6 @@ pub(crate) fn input_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"properties":{
         "key":{"type":"string","maxLength":255,"description":"Discovered reviewed write key for entries. Omit when supplying operations."},
         "entries":{"type":"array","minItems":1,"maxItems":MAX_REVIEW_ENTRIES,"items":{"type":"object"},"description":"Draft inputs for one key. Supply either key and entries, or ordered operations."},
-        "company_browser_handoff":{"type":"boolean","description":"Set by the review card when continuing an edited Company review in Bilibi."},
         "replaces":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"The review_id of an earlier review this one corrects or supersedes. That review ends as replaced, so only this one can be approved."},
         "operations":{"type":"array","minItems":1,"items":{"type":"object","required":["key","input"],"additionalProperties":false,"properties":{"key":{"type":"string","description":"Exact write key from search, such as core.company.create."},"input":{"type":"object","description":"The fields of that write, as one object. A field that takes the ID of a record an earlier step creates holds {\"$ref\":\"N.id\"}, N being that step's one-based number."}}},"description":"Ordered writes with different keys, one step per record, for example [{\"key\":\"core.company.create\",\"input\":{\"name\":\"Acme\",\"code\":\"Acme\"}},{\"key\":\"core.affiliation.contact.create\",\"input\":{\"name\":\"Ann Lee\",\"organisation_id\":{\"$ref\":\"1.id\"}}}]. Reviewed and approved as one atomic plan; never split across plans."}
     },"oneOf":[{"required":["key","entries"]},{"required":["operations"]}]})
@@ -583,7 +551,7 @@ fn step(index: usize, value: Value) -> Result<crate::plans::PlannedOperation> {
             return Err(crate::invalid(
                 &format!("{at}.key"),
                 "Give the operation key returned by search, such as core.company.create.",
-            ));
+            ))
         }
     };
     match step.remove("input") {
@@ -607,7 +575,6 @@ fn draft(input: Value) -> Result<(Vec<crate::plans::PlannedOperation>, bool)> {
         return Err(crate::invalid("arguments", USAGE));
     };
     object.remove("replaces");
-    object.remove("company_browser_handoff");
     if let Some(unknown) = object
         .keys()
         .find(|key| !matches!(key.as_str(), "key" | "entries" | "operations"))
@@ -716,37 +683,15 @@ pub(crate) async fn open(
             return Err(crate::invalid(
                 "replaces",
                 "Give the review_id (32 lower-case hexadecimal characters) of the earlier review this one replaces, or leave it out.",
-            ));
-        }
-    };
-    let handoff = match input.get("company_browser_handoff") {
-        None | Some(Value::Bool(false)) => false,
-        Some(Value::Bool(true)) if replaces.is_some() => true,
-        _ => {
-            return Err(crate::invalid(
-                "company_browser_handoff",
-                "A Company handoff must replace a pending review.",
-            ));
+            ))
         }
     };
     let (operations, linked) = draft(input)?;
-    if handoff && !operations.iter().any(|op| op.key == "core.company.create") {
-        return Err(crate::invalid(
-            "company_browser_handoff",
-            "A Company handoff must include a Company create step.",
-        ));
-    }
     if operations.len() > review_max_entries {
         return Err(too_many("operations"));
     }
     if linked && operations.len() as u64 > review_settings.max_operations {
-        return Err(crate::invalid(
-            "operations",
-            format!(
-                "Linked steps must fit one plan, at most {} operations. Cross-plan references are refused.",
-                review_settings.max_operations
-            ),
-        ));
+        return Err(crate::invalid("operations", format!("Linked steps must fit one plan, at most {} operations. Cross-plan references are refused.", review_settings.max_operations)));
     }
     let mut descriptions = Vec::new();
     let mut review_schemas = std::collections::BTreeMap::<&str, Value>::new();
@@ -768,7 +713,7 @@ pub(crate) async fn open(
                             "`{}` is not an operation. Use the exact key search returned.",
                             op.key
                         ),
-                    ));
+                    ))
                 }
                 other => other?,
             };
@@ -846,7 +791,7 @@ pub(crate) async fn open(
     if let Some(replaces) = &replaces {
         card["replaces"] = json!(replaces);
     }
-    redact_review(&mut card, &mut operations_json, handoff && linked);
+    redact_review(&mut card, &mut operations_json);
     session
         .reviews
         .create(
@@ -855,7 +800,7 @@ pub(crate) async fn open(
             &review_id,
             &card,
             &operations_json,
-            replaces.as_deref().map(|old| (old, handoff)),
+            replaces.as_deref(),
         )
         .await?;
     Ok(card)

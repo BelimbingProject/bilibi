@@ -10,11 +10,11 @@ const MAX_DEPTH: usize = 32;
 
 /// Removes schema-marked write-only fields before an input is persisted or
 /// returned. The owner still receives the original input for preview/commit.
-pub(crate) fn scrub_write_only(schema: &Value, value: &mut Value, keep_reentry: bool) {
+pub(crate) fn scrub_write_only(schema: &Value, value: &mut Value) {
     if schema["type"] == "array" {
         if let Some(items) = value.as_array_mut() {
             for item in items {
-                scrub_write_only(&schema["items"], item, keep_reentry);
+                scrub_write_only(&schema["items"], item);
             }
         }
         return;
@@ -27,33 +27,11 @@ pub(crate) fn scrub_write_only(schema: &Value, value: &mut Value, keep_reentry: 
     };
     for (key, child) in properties {
         if child["writeOnly"] == true {
-            if !keep_reentry || !object.get(key).is_some_and(Value::is_null) {
-                object.remove(key);
-            }
+            object.remove(key);
         } else if let Some(value) = object.get_mut(key) {
-            scrub_write_only(child, value, keep_reentry);
+            scrub_write_only(child, value);
         }
     }
-}
-
-pub(crate) fn missing_reentry(schema: &Value, stored: &Value, submitted: &Value) -> bool {
-    if let Some(items) = stored.as_array() {
-        return items
-            .iter()
-            .enumerate()
-            .any(|(index, item)| missing_reentry(&schema["items"], item, &submitted[index]));
-    }
-    schema["properties"].as_object().is_some_and(|properties| {
-        properties.iter().any(|(key, child)| {
-            stored.get(key).is_some_and(|value| {
-                if child["writeOnly"] == true {
-                    value.is_null() && submitted[key].as_str().is_none_or(str::is_empty)
-                } else {
-                    missing_reentry(child, value, &submitted[key])
-                }
-            })
-        })
-    })
 }
 
 pub fn check(schema: &Value) -> Result<(), String> {
