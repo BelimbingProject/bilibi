@@ -71,7 +71,14 @@ fn invalid(errors: Vec<FieldError>) -> bilibi_agent_api::Error {
     }
     bilibi_agent_api::Error::InvalidInput(fields)
 }
-fn parse(input: &Value) -> bilibi_agent_api::Result<(NewCompany, crate::CompanyFieldValues)> {
+fn parse(
+    input: &Value,
+) -> bilibi_agent_api::Result<(
+    NewCompany,
+    crate::CompanyFieldValues,
+    Option<Value>,
+    Option<Value>,
+)> {
     let mut company = input.clone();
     let object = company
         .as_object_mut()
@@ -79,6 +86,8 @@ fn parse(input: &Value) -> bilibi_agent_api::Result<(NewCompany, crate::CompanyF
             bilibi_database::Error::Invalid,
         ))?;
     let mut fields = crate::CompanyFieldValues::new();
+    let activities = create_object(object.remove("scope_activities"), "scope_activities")?;
+    let metadata = create_object(object.remove("metadata"), "metadata")?;
     for (_, field) in crate::field_contributions::definitions()? {
         if let Some(value) = object.remove(field.id) {
             fields.insert(field.id.into(), value);
@@ -92,7 +101,21 @@ fn parse(input: &Value) -> bilibi_agent_api::Result<(NewCompany, crate::CompanyF
     }
     let new = serde_json::from_value(company)
         .map_err(|_| bilibi_agent_api::Error::Backend(bilibi_database::Error::Invalid))?;
-    Ok((new, fields))
+    Ok((new, fields, activities, metadata))
+}
+
+fn create_object(
+    value: Option<Value>,
+    field: &'static str,
+) -> bilibi_agent_api::Result<Option<Value>> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) if value.is_object() => Ok(Some(value)),
+        Some(_) => Err(invalid(vec![FieldError::new(
+            field,
+            "must be an object or null",
+        )])),
+    }
 }
 
 /// The agent's `custom` input: a list of `{key, value, values}` pairs (the
@@ -399,9 +422,19 @@ impl WriteHandler for Create {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let (mut new, custom_values) = parse(input)?;
+            let (mut new, custom_values, activities, metadata) = parse(input)?;
             if let Some(tx) = client.transaction() {
                 crate::hierarchy::lock(tx, scope).await?;
+            }
+            let restricted =
+                crate::field_contributions::effective_restrictions_read(client, scope).await?;
+            let context_errors = crate::page_data::create_context_restrictions(
+                activities.as_ref(),
+                metadata.as_ref(),
+                &restricted,
+            );
+            if !context_errors.is_empty() {
+                return Err(invalid(context_errors));
             }
             let generated = organisation::trimmed(&new.code).is_none();
             if generated {
@@ -468,6 +501,11 @@ impl WriteHandler for Create {
                     .filter(|(_, value)| !value.is_null() && value.as_str() != Some(""))
                     .map(|(field, value)| json!({"field":field,"from":null,"to":value})),
             );
+            for (field, value) in [("scope_activities", activities), ("metadata", metadata)] {
+                if let Some(value) = value {
+                    changes.push(json!({"field":field,"from":null,"to":value}));
+                }
+            }
             changes.extend(
                 crate::field_contributions::custom_patch(&custom_values)
                     .iter()
@@ -491,14 +529,29 @@ impl WriteHandler for Create {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let (new, fields) = parse(input)?;
-            match organisation::create_with_fields(tx, scope, &new, &fields).await? {
+            let (new, fields, activities, metadata) = parse(input)?;
+            match crate::page_data::create_with_context_in(
+                tx,
+                scope,
+                &new,
+                &fields,
+                activities.clone(),
+                metadata.clone(),
+            )
+            .await?
+            {
                 organisation::CreateOutcome::Created(company) => {
                     let mut masked = company.masked_fields();
                     masked.extend(
                         crate::field_contributions::effective_restrictions(tx.sql(), scope).await?,
                     );
                     let mut record = company.to_json();
+                    value_map_insert(
+                        &mut record,
+                        "scope_activities",
+                        activities.unwrap_or(Value::Null),
+                    );
+                    value_map_insert(&mut record, "metadata", metadata.unwrap_or(Value::Null));
                     for (field, value) in &fields {
                         value_map_insert(&mut record, field, value.clone());
                     }
@@ -1208,6 +1261,8 @@ fn create_schema() -> Value {
         "status":crate::web::fields::STATUS.input(json!({"enum":INITIAL_STATUSES})),
         "parent_id":crate::web::fields::PARENT_ID.input(json!({"minimum":1,"x-bilibi-reference":"company"})),
         "legal_entity_type_id":crate::web::fields::LEGAL_ENTITY_TYPE_ID.input(json!({"minimum":1})),
+        "scope_activities":{"type":"object","additionalProperties":true,"nullable":true,"description":"Structured business-activity data."},
+        "metadata":{"type":"object","additionalProperties":true,"nullable":true,"description":"Structured Company metadata."},
         "create_anyway":{"type":"object","required":["candidate_ids","reason"],"properties":{
             "candidate_ids":{"type":"array","items":{"type":"integer","minimum":1}},
             "reason":{"type":"string","maxLength":500}

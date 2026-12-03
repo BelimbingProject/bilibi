@@ -1,7 +1,7 @@
 //! Company page read models and audited writes missing from the original slice
 use crate::{organisation, CompanyFieldValues, CompanyService, CreateOutcome, NewCompany, UPDATE};
 use bilibi_database::Db;
-use bilibi_database::{Change, Error, Result};
+use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 
@@ -28,20 +28,79 @@ impl CompanyService {
         // `create_with_fields` checks the parent after the tenant lock, the
         // order every company writer takes; checking it here first would lock
         // the parent before the tenant.
-        let result = organisation::create_with_fields(&mut tx, scope, new, fields).await?;
-        if let CreateOutcome::Created(company) = &result {
-            let id = company.id;
-            let tenant = scope.tenant();
-            tx.mutate(move |sql| Box::pin(async move {
-                sql.execute("UPDATE companies SET scope_activities=$3,metadata=$4 WHERE tenant_id=$1 AND id=$2", &[&tenant,&id,&activities,&metadata]).await?;
-                Ok(((), vec![Change { kind:"company".into(), id, old:json!({"scope_activities":null,"metadata":null}), new:json!({"scope_activities":activities,"metadata":metadata}) }]))
-            })).await?;
+        let result =
+            create_with_context_in(&mut tx, scope, new, fields, activities, metadata).await?;
+        if matches!(result, CreateOutcome::Created(_)) {
             tx.commit().await?;
         } else {
             tx.rollback().await?;
         }
         Ok(result)
     }
+}
+
+/// The Company create owner path with the structured fields from the create
+/// page. The page and every agent door call this inside their reviewed
+/// mutation transaction, so both record the same two Company changes.
+pub(crate) async fn create_with_context_in(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    new: &NewCompany,
+    fields: &CompanyFieldValues,
+    activities: Option<Value>,
+    metadata: Option<Value>,
+) -> Result<CreateOutcome> {
+    if activities.as_ref().is_some_and(|value| !value.is_object())
+        || metadata.as_ref().is_some_and(|value| !value.is_object())
+    {
+        return Err(Error::Invalid);
+    }
+    let restricted = crate::field_contributions::effective_restrictions(tx.sql(), scope).await?;
+    let context_errors =
+        create_context_restrictions(activities.as_ref(), metadata.as_ref(), &restricted);
+    if !context_errors.is_empty() {
+        return Ok(CreateOutcome::Refused(context_errors));
+    }
+    let result = organisation::create_with_fields(tx, scope, new, fields).await?;
+    if let CreateOutcome::Created(company) = &result {
+        let id = company.id;
+        let tenant = scope.tenant();
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                sql.execute(
+                    "UPDATE companies SET scope_activities=$3,metadata=$4 WHERE tenant_id=$1 AND id=$2",
+                    &[&tenant, &id, &activities, &metadata],
+                )
+                .await?;
+                Ok((
+                    (),
+                    vec![Change {
+                        kind: "company".into(),
+                        id,
+                        old: json!({"scope_activities":null,"metadata":null}),
+                        new: json!({"scope_activities":activities,"metadata":metadata}),
+                    }],
+                ))
+            })
+        })
+        .await?;
+    }
+    Ok(result)
+}
+
+pub(crate) fn create_context_restrictions(
+    activities: Option<&Value>,
+    metadata: Option<&Value>,
+    restricted: &std::collections::HashSet<String>,
+) -> Vec<crate::FieldError> {
+    [
+        ("scope_activities", activities.is_some()),
+        ("metadata", metadata.is_some()),
+    ]
+    .into_iter()
+    .filter(|(field, present)| *present && restricted.contains(*field))
+    .map(|(field, _)| crate::FieldError::new(field, "is restricted"))
+    .collect()
 }
 
 pub(crate) const DETAIL_FIELDS: [&str; 4] = [

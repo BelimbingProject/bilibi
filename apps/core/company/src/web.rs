@@ -14,7 +14,7 @@ mod reference_types;
 pub(super) mod relationships;
 mod setup;
 mod views;
-use crate::{lifecycle::Operation, CreateOutcome, FieldError, Params};
+use crate::{lifecycle::Operation, FieldError, Params};
 use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_database::{Db, Error, Result};
 use bilibi_grid::{PageColumns, PageViews};
@@ -1101,6 +1101,70 @@ impl CompanyPage {
         }
         Ok(())
     }
+
+    fn create_errors(&mut self, fields: BTreeMap<String, Vec<String>>) {
+        self.errors = fields
+            .into_iter()
+            .flat_map(|(field, messages)| {
+                messages
+                    .into_iter()
+                    .map(move |message| FieldError::new_owned(field.clone(), message))
+            })
+            .collect();
+    }
+
+    async fn submit_create(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        event: &str,
+        input: Value,
+    ) -> Result<Option<String>> {
+        let result = self
+            .contracts
+            .submit(
+                db,
+                &Call {
+                    scope,
+                    credential,
+                    service: "core/company.pages",
+                    event,
+                    contract: "core.company.create",
+                },
+                input,
+            )
+            .await;
+        match result {
+            Ok(result) => {
+                let id = result["result"]["record"]["id"]
+                    .as_i64()
+                    .ok_or(Error::Internal)?;
+                self.landing.put(StatusKind::Success, "Company created.");
+                Ok(Some(format!("/companies/{id}")))
+            }
+            Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => Err(Error::Unauthorized),
+            Err(
+                bilibi_agent_api::Error::Forbidden
+                | bilibi_agent_api::Error::Backend(Error::Forbidden),
+            ) => {
+                self.landing.put(
+                    StatusKind::Error,
+                    "You no longer have permission to create companies.",
+                );
+                Ok(Some("/companies".into()))
+            }
+            Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
+                self.create_errors(fields);
+                Ok(None)
+            }
+            Err(_) => {
+                self.notice = "The company was not created. Try again.".into();
+                Ok(None)
+            }
+        }
+    }
+
     async fn event(
         &mut self,
         db: &mut Db,
@@ -1742,7 +1806,6 @@ impl CompanyPage {
             }
             "create_company" | "confirm_create_anyway" if self.operation == "create" => {
                 let client = db.get_mut().await?;
-                bilibi_authz::authorize_key(&**client, scope, crate::CREATE).await?;
                 let anyway = get("type") == "confirm_create_anyway";
                 if !anyway {
                     self.code_edited |= value
@@ -1785,55 +1848,79 @@ impl CompanyPage {
                     new.code = None;
                 }
                 self.errors = errors;
-                let preview = if self.errors.is_empty() {
-                    // In a transaction, so duplicate matching runs under its timeout.
-                    let raw: &mut tokio_postgres::Client = client;
-                    let tx = raw.transaction().await?;
-                    let previewed =
-                        crate::preview_create_with_fields(&tx, scope, &new, &company_fields).await;
-                    match crate::duplicates::settle(tx, previewed).await? {
-                        Ok(preview) => Some(preview),
-                        Err(errors) => {
-                            self.errors = errors;
-                            None
-                        }
-                    }
-                } else {
-                    None
-                };
-                // Release the preview checkout before the write facade opens its transaction.
+                if !self.errors.is_empty() {
+                    db.release();
+                    return Ok(None);
+                }
+                if anyway {
+                    new.create_anyway = Some(crate::CreateAnyway {
+                        candidate_ids: self.duplicate_candidates.iter().map(|row| row.id).collect(),
+                        reason: self.duplicate_reason.clone(),
+                    });
+                }
+                let input = create::operation_input(&new, &company_fields, activities, metadata)?;
                 db.release();
-                if let Some(preview) = preview {
-                    let matches = preview.matches;
-                    self.duplicate_likely = matches.likely;
-                    self.duplicate_candidates = matches.candidates.unwrap_or_default();
-                    if anyway {
-                        new.create_anyway = Some(crate::CreateAnyway {
-                            candidate_ids: self.duplicate_candidates.iter().map(|c| c.id).collect(),
-                            reason: self.duplicate_reason.clone(),
-                        });
-                    }
-                    if anyway || !matches.likely {
-                        match self
-                            .company
-                            .create_with_context(
-                                db,
-                                scope,
-                                &new,
-                                &company_fields,
-                                activities,
-                                metadata,
-                            )
-                            .await?
-                        {
-                            CreateOutcome::Created(company) => {
-                                self.landing.put(StatusKind::Success, "Company created.");
-                                return Ok(Some(format!("/companies/{}", company.id)));
-                            }
-                            CreateOutcome::Refused(errors) => self.errors = errors,
+                if anyway {
+                    return self
+                        .submit_create(db, scope, credential, "confirm_create_anyway", input)
+                        .await;
+                }
+                let call = Call {
+                    scope,
+                    credential,
+                    service: "core/company.pages",
+                    event: "create_company",
+                    contract: "core.company.create",
+                };
+                match self.contracts.preview(db, &call, input.clone()).await {
+                    Ok(review)
+                        if review["valid"] == true && review["results"][0]["valid"] == true =>
+                    {
+                        let facts = &review["results"][0]["preview"]["result"];
+                        self.duplicate_likely =
+                            facts["duplicates_likely"].as_bool().unwrap_or(false);
+                        self.duplicate_candidates =
+                            serde_json::from_value(facts["duplicate_candidates"].clone())
+                                .unwrap_or_default();
+                        if self.duplicate_likely {
+                            self.confirming_duplicate = get("intent") == "anyway";
+                        } else {
+                            return self
+                                .submit_create(db, scope, credential, "create_company", input)
+                                .await;
                         }
-                    } else if get("intent") == "anyway" {
-                        self.confirming_duplicate = true;
+                    }
+                    Ok(review) => {
+                        self.create_errors(
+                            serde_json::from_value(review["results"][0]["error"]["fields"].clone())
+                                .unwrap_or_default(),
+                        );
+                        if self.errors.is_empty() {
+                            self.landing.put(
+                                StatusKind::Error,
+                                "You no longer have permission to create companies.",
+                            );
+                            return Ok(Some("/companies".into()));
+                        }
+                    }
+                    Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => {
+                        return Err(Error::Unauthorized);
+                    }
+                    Err(
+                        bilibi_agent_api::Error::Forbidden
+                        | bilibi_agent_api::Error::Backend(Error::Forbidden),
+                    ) => {
+                        self.landing.put(
+                            StatusKind::Error,
+                            "You no longer have permission to create companies.",
+                        );
+                        return Ok(Some("/companies".into()));
+                    }
+                    Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
+                        self.create_errors(fields);
+                    }
+                    Err(_) => {
+                        self.notice = "The company could not be reviewed. Try again.".into();
                     }
                 }
             }

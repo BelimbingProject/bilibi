@@ -44,7 +44,8 @@ impl From<&NewCompany> for DuplicateQuery {
         }
     }
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct DuplicateCandidate {
     pub id: i64,
     pub name: String,

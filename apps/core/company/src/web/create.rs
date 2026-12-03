@@ -639,3 +639,41 @@ pub(super) fn new_company(
     }
     (new, company_fields, activities, metadata, errors)
 }
+
+/// Turns the browser form's parsed values into `core.company.create` input.
+/// Custom fields use the operation's typed pair dialect rather than exposing
+/// the module's stored object shape to the page caller.
+pub(super) fn operation_input(
+    new: &NewCompany,
+    fields: &crate::CompanyFieldValues,
+    activities: Option<Value>,
+    metadata: Option<Value>,
+) -> Result<Value> {
+    let mut input = serde_json::to_value(new).map_err(|_| Error::Internal)?;
+    let object = input.as_object_mut().ok_or(Error::Internal)?;
+    object.retain(|_, value| !value.is_null());
+    for (field, value) in fields {
+        if field != crate::field_contributions::CUSTOM {
+            object.insert(field.clone(), value.clone());
+            continue;
+        }
+        let custom = value.as_object().ok_or(Error::Internal)?;
+        let pairs = custom
+            .iter()
+            .map(|(key, value)| {
+                if value.is_array() {
+                    serde_json::json!({"key":key,"values":value})
+                } else {
+                    serde_json::json!({"key":key,"value":value})
+                }
+            })
+            .collect();
+        object.insert(field.clone(), Value::Array(pairs));
+    }
+    for (field, value) in [("scope_activities", activities), ("metadata", metadata)] {
+        if let Some(value) = value {
+            object.insert(field.into(), value);
+        }
+    }
+    Ok(input)
+}
