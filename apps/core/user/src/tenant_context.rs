@@ -527,6 +527,31 @@ impl UserService {
         Ok(self.portable_identity_of(sql, tenant, user).await? == Some(identity))
     }
 
+    /// Whether a portable sign-in can read personal settings from this same
+    /// staff identity's source membership without using company sign-in.
+    pub async fn portable_settings_membership(
+        &self,
+        sql: &(impl GenericClient + Sync),
+        identity: i64,
+        tenant: i64,
+        user: i64,
+    ) -> bilibi_database::Result<bool> {
+        if !self
+            .holds_portable_identity(sql, tenant, user, identity)
+            .await?
+        {
+            return Ok(false);
+        }
+        let Ok(source) = self
+            .authentication
+            .authenticate(sql, tenant, user, String::new())
+            .await
+        else {
+            return Ok(false);
+        };
+        self.password_sso_allowed(sql, &source).await
+    }
+
     /// All active `(tenant_id, user_id)` staff memberships of `identity` in
     /// active tenants, ordered with the most recently chosen tenant first.
     pub async fn identity_memberships(

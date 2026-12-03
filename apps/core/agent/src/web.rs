@@ -1276,6 +1276,31 @@ impl ConnectionsPage {
                 Ok(rendered)
             })
             .collect::<Result<Vec<_>>>()?;
+        let mut rows = rows;
+        if error.is_none() {
+            let other = self
+                .pages
+                .access
+                .connections_in_other_memberships(db, scope)
+                .await
+                .map_err(|error| match refusal(error) {
+                    Err(error) => error,
+                    Ok(_) => Error::Forbidden,
+                })?;
+            rows.extend(other.into_iter().map(|row| {
+                let mut preview = FlexRow::new(format!("membership-{}", row.id))
+                    .slot("agent", Html::text(&row.label))
+                    .slot(
+                        "status",
+                        Html::text(&format!(
+                            "Connected in {} only. Approve again to use here.",
+                            row.tenant
+                        )),
+                    );
+                preview.dom_id = Some(format!("membership-connection-{}", row.id));
+                preview
+            }));
+        }
         let columns = self.columns.flex_columns();
         let mut table = FlexTable::new("agent-connections", columns, rows);
         table.zoom = self.columns.zoom;

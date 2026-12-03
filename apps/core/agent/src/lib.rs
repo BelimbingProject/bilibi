@@ -215,6 +215,14 @@ pub struct AgentClaims {
     /// The browser session currently holding this connection's switch.
     pub enabled_session: Option<String>,
 }
+/// A connection visible to its owner from another staff membership, read-only.
+#[derive(Clone, Debug)]
+pub struct MembershipConnection {
+    pub id: i64,
+    pub label: String,
+    pub tenant: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct ConnectionSummary {
     pub id: i64,
