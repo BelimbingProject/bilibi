@@ -396,6 +396,47 @@ impl From<AssignmentError> for WriteError {
     }
 }
 
+pub(crate) async fn designate_operator_company_in(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    company_id: i64,
+) -> std::result::Result<AssignmentStatus, WriteError> {
+    bilibi_tenancy::prove_operator(tx.sql(), scope).await?;
+    bilibi_authz::authorize_key(tx.sql(), scope, crate::UPDATE).await?;
+    require_unassigned(lock_primary_company(tx, scope).await?)?;
+    crate::organisation::require_writable(tx.sql(), scope, company_id, true).await?;
+    crate::organisation::authorize_target(tx.sql(), scope, company_id, crate::UPDATE).await?;
+    Ok(assign(tx, scope.tenant(), company_id, false).await?)
+}
+
+pub(crate) const PRIMARY_ASSIGNED: &str = "this tenant already has a primary company";
+
+pub(crate) fn require_unassigned(current: Option<Identity>) -> std::result::Result<(), WriteError> {
+    if current.is_some() {
+        return Err(WriteError::Invalid(vec![FieldError::new(
+            "company_id",
+            PRIMARY_ASSIGNED,
+        )]));
+    }
+    Ok(())
+}
+
+pub(crate) async fn create_operator_company_in(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    new: &NewCompany,
+) -> std::result::Result<crate::CreateOutcome, WriteError> {
+    bilibi_tenancy::prove_operator(tx.sql(), scope).await?;
+    bilibi_authz::authorize_key(tx.sql(), scope, crate::UPDATE).await?;
+    bilibi_authz::authorize_key(tx.sql(), scope, crate::CREATE).await?;
+    require_unassigned(lock_primary_company(tx, scope).await?)?;
+    let outcome = crate::organisation::create(tx, scope, new).await?;
+    if let crate::CreateOutcome::Created(company) = &outcome {
+        assign(tx, scope.tenant(), company.id, false).await?;
+    }
+    Ok(outcome)
+}
+
 /// The platform-operator setup screen's two commands: each proves the scope's tenant is the
 /// platform operator on its own transaction, so the route guard is not the
 /// only gate, and refuses once the operator stands on a company.
@@ -416,9 +457,7 @@ impl crate::CompanyService {
                 scope.mutation_context("company.platform_operator.designate"),
             )
             .await?;
-        bilibi_tenancy::prove_operator(tx.sql(), scope).await?;
-        crate::organisation::authorize_target(tx.sql(), scope, company_id, crate::UPDATE).await?;
-        let status = assign(&mut tx, scope.tenant(), company_id, false).await?;
+        let status = designate_operator_company_in(&mut tx, scope, company_id).await?;
         tx.commit().await?;
         Ok(status)
     }
@@ -439,13 +478,9 @@ impl crate::CompanyService {
                 scope.mutation_context("company.platform_operator.create"),
             )
             .await?;
-        bilibi_tenancy::prove_operator(tx.sql(), scope).await?;
-        let outcome = crate::organisation::create(&mut tx, scope, new).await?;
+        let outcome = create_operator_company_in(&mut tx, scope, new).await?;
         match &outcome {
-            crate::CreateOutcome::Created(company) => {
-                assign(&mut tx, scope.tenant(), company.id, false).await?;
-                tx.commit().await?;
-            }
+            crate::CreateOutcome::Created(_) => tx.commit().await?,
             crate::CreateOutcome::Refused(_) => tx.rollback().await?,
         }
         Ok(outcome)

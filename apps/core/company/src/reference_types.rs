@@ -277,17 +277,30 @@ pub fn check_update(update: &TypeUpdate, category: bool) -> Vec<FieldError> {
 
 /// `code` is unique across the catalog; the check runs after the advisory
 /// lock below so two creates of one code cannot both pass.
-async fn code_taken(client: &impl GenericClient, table: &str, code: &str) -> Result<bool> {
+pub(crate) async fn code_taken(
+    client: &impl GenericClient,
+    department: bool,
+    code: &str,
+) -> Result<bool> {
+    let table = if department {
+        "company_department_types"
+    } else {
+        "company_legal_entity_types"
+    };
+    Ok(client
+        .query_opt(&format!("SELECT id FROM {table} WHERE code=$1"), &[&code])
+        .await?
+        .is_some())
+}
+
+async fn lock_code(client: &impl GenericClient, table: &str, code: &str) -> Result<()> {
     client
         .execute(
             "SELECT pg_advisory_xact_lock(hashtextextended($1 || ':' || $2, 0))",
             &[&table, &code],
         )
         .await?;
-    Ok(client
-        .query_opt(&format!("SELECT id FROM {table} WHERE code=$1"), &[&code])
-        .await?
-        .is_some())
+    Ok(())
 }
 
 pub async fn create_legal_entity_type(
@@ -300,8 +313,11 @@ pub async fn create_legal_entity_type(
     let code = validate_code(&mut errors, &new.code);
     let name = validate_name(&mut errors, &new.name);
     let description = clean(&new.description);
-    if errors.is_empty() && code_taken(tx.sql(), "company_legal_entity_types", &code).await? {
-        errors.push(FieldError::new("code", "has already been taken"));
+    if errors.is_empty() {
+        lock_code(tx.sql(), "company_legal_entity_types", &code).await?;
+        if code_taken(tx.sql(), false, &code).await? {
+            errors.push(FieldError::new("code", "has already been taken"));
+        }
     }
     if !errors.is_empty() {
         return Ok(Outcome::Refused(errors));
@@ -331,8 +347,11 @@ pub async fn create_department_type(
     let name = validate_name(&mut errors, &new.name);
     let category = validate_category(&mut errors, &new.category);
     let description = clean(&new.description);
-    if errors.is_empty() && code_taken(tx.sql(), "company_department_types", &code).await? {
-        errors.push(FieldError::new("code", "has already been taken"));
+    if errors.is_empty() {
+        lock_code(tx.sql(), "company_department_types", &code).await?;
+        if code_taken(tx.sql(), true, &code).await? {
+            errors.push(FieldError::new("code", "has already been taken"));
+        }
     }
     if !errors.is_empty() {
         return Ok(Outcome::Refused(errors));
@@ -454,12 +473,15 @@ pub async fn update_department_type(
     Ok(Outcome::Saved(saved))
 }
 
-/// Flips `is_active` under `admin.company.update`.
-pub async fn toggle_legal_entity_type(
+/// Sets the reviewed availability under `admin.company.update`.
+pub async fn set_legal_entity_type_availability(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     id: i64,
+    version: i64,
+    is_active: bool,
 ) -> std::result::Result<LegalEntityType, WriteError> {
+    authorize_operator(tx.sql(), scope, UPDATE).await?;
     let current = get_legal_entity_type(tx.sql(), id)
         .await?
         .ok_or(WriteError::NotFound)?;
@@ -467,19 +489,22 @@ pub async fn toggle_legal_entity_type(
         name: current.name.clone(),
         category: None,
         description: current.description.clone(),
-        is_active: Some(!current.is_active),
-        version: current.version,
+        is_active: Some(is_active),
+        version,
     };
     match update_legal_entity_type(tx, scope, id, &update).await? {
         Outcome::Saved(saved) => Ok(saved),
         Outcome::Refused(errors) => Err(WriteError::Invalid(errors)),
     }
 }
-pub async fn toggle_department_type(
+pub async fn set_department_type_availability(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     id: i64,
+    version: i64,
+    is_active: bool,
 ) -> std::result::Result<DepartmentType, WriteError> {
+    authorize_operator(tx.sql(), scope, UPDATE).await?;
     let current = get_department_type(tx.sql(), id)
         .await?
         .ok_or(WriteError::NotFound)?;
@@ -487,8 +512,8 @@ pub async fn toggle_department_type(
         name: current.name.clone(),
         category: None,
         description: current.description.clone(),
-        is_active: Some(!current.is_active),
-        version: current.version,
+        is_active: Some(is_active),
+        version,
     };
     match update_department_type(tx, scope, id, &update).await? {
         Outcome::Saved(saved) => Ok(saved),
@@ -502,32 +527,19 @@ pub async fn delete_legal_entity_type(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     id: i64,
+    version: i64,
 ) -> std::result::Result<(), WriteError> {
     authorize_operator(tx.sql(), scope, DELETE).await?;
-    let row = tx
-        .sql()
-        .query_opt(
-            &format!(
-                "SELECT {LEGAL_COLUMNS} FROM company_legal_entity_types WHERE id=$1 FOR UPDATE"
-            ),
-            &[&id.max(0)],
-        )
-        .await
-        .map_err(Error::from)?
-        .ok_or(WriteError::NotFound)?;
+    let row = lock_version(
+        tx.sql(),
+        "company_legal_entity_types",
+        LEGAL_COLUMNS,
+        id,
+        version,
+    )
+    .await?;
     let before = LegalEntityType::from_row(&row);
-    let in_use = tx
-        .sql()
-        .query_opt(
-            "SELECT id FROM companies WHERE legal_entity_type_id=$1 AND deleted_at IS NULL LIMIT 1",
-            &[&id],
-        )
-        .await
-        .map_err(Error::from)?
-        .is_some();
-    if in_use {
-        return Err(WriteError::InUse);
-    }
+    require_unused(tx.sql(), id, false).await?;
     tx.mutate(move |sql| {
         Box::pin(async move {
             sql.execute("DELETE FROM company_legal_entity_types WHERE id=$1", &[&id])
@@ -548,32 +560,19 @@ pub async fn delete_department_type(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     id: i64,
+    version: i64,
 ) -> std::result::Result<(), WriteError> {
     authorize_operator(tx.sql(), scope, DELETE).await?;
-    let row = tx
-        .sql()
-        .query_opt(
-            &format!(
-                "SELECT {DEPARTMENT_COLUMNS} FROM company_department_types WHERE id=$1 FOR UPDATE"
-            ),
-            &[&id.max(0)],
-        )
-        .await
-        .map_err(Error::from)?
-        .ok_or(WriteError::NotFound)?;
+    let row = lock_version(
+        tx.sql(),
+        "company_department_types",
+        DEPARTMENT_COLUMNS,
+        id,
+        version,
+    )
+    .await?;
     let before = DepartmentType::from_row(&row);
-    let in_use = tx
-        .sql()
-        .query_opt(
-            "SELECT id FROM company_departments WHERE department_type_id=$1 LIMIT 1",
-            &[&id],
-        )
-        .await
-        .map_err(Error::from)?
-        .is_some();
-    if in_use {
-        return Err(WriteError::InUse);
-    }
+    require_unused(tx.sql(), id, true).await?;
     tx.mutate(move |sql| {
         Box::pin(async move {
             sql.execute("DELETE FROM company_department_types WHERE id=$1", &[&id])
@@ -588,5 +587,26 @@ pub async fn delete_department_type(
         })
     })
     .await?;
+    Ok(())
+}
+
+pub(crate) async fn require_unused(
+    client: &impl GenericClient,
+    id: i64,
+    department: bool,
+) -> std::result::Result<(), WriteError> {
+    let sql = if department {
+        "SELECT id FROM company_departments WHERE department_type_id=$1 LIMIT 1"
+    } else {
+        "SELECT id FROM companies WHERE legal_entity_type_id=$1 AND deleted_at IS NULL LIMIT 1"
+    };
+    if client
+        .query_opt(sql, &[&id])
+        .await
+        .map_err(Error::from)?
+        .is_some()
+    {
+        return Err(WriteError::InUse);
+    }
     Ok(())
 }

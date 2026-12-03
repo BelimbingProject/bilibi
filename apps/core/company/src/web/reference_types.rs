@@ -432,14 +432,18 @@ impl ReferenceTypes {
                     event: "create_reference_type",
                     contract: crate::agent_operations::administration::REFERENCE_CREATE,
                 };
-                let outcome = self.contracts.submit(db, &call, serde_json::json!({
+                let mut input = serde_json::json!({
                     "kind": if spec.kind == Kind::LegalEntityType { "legal_entity_type" } else { "department_type" },
                     "code": new.code,
                     "name": new.name,
                     "category": new.category,
                     "description": new.description,
                     "is_active": new.is_active,
-                })).await;
+                });
+                if let Some(fields) = input.as_object_mut() {
+                    fields.retain(|_, value| !value.is_null());
+                }
+                let outcome = self.contracts.submit(db, &call, input).await;
                 match outcome {
                     Ok(_) => {
                         self.draft = None;
@@ -479,14 +483,18 @@ impl ReferenceTypes {
                     event: "update_reference_type",
                     contract: crate::agent_operations::administration::REFERENCE_UPDATE,
                 };
-                let outcome = self.contracts.submit(db, &call, serde_json::json!({
+                let mut input = serde_json::json!({
                     "kind": if spec.kind == Kind::LegalEntityType { "legal_entity_type" } else { "department_type" },
                     "id": id,
                     "version": update.version,
                     "name": update.name,
                     "category": update.category,
                     "description": update.description,
-                })).await;
+                });
+                if let Some(fields) = input.as_object_mut() {
+                    fields.retain(|_, value| !value.is_null());
+                }
+                let outcome = self.contracts.submit(db, &call, input).await;
                 match outcome {
                     Ok(_) => {
                         self.draft = None;
@@ -542,6 +550,9 @@ impl ReferenceTypes {
         let Some(id) = params::positive_id(id) else {
             return Ok(());
         };
+        let Some(row) = self.rows.iter().find(|row| row.id == id) else {
+            return Ok(());
+        };
         let call = Call {
             scope,
             credential,
@@ -549,7 +560,7 @@ impl ReferenceTypes {
             event: "toggle_active",
             contract: crate::agent_operations::administration::REFERENCE_TOGGLE,
         };
-        let result = self.contracts.submit(db, &call, serde_json::json!({"kind":if self.spec.kind == Kind::LegalEntityType { "legal_entity_type" } else { "department_type" },"id":id})).await;
+        let result = self.contracts.submit(db, &call, serde_json::json!({"kind":if self.spec.kind == Kind::LegalEntityType { "legal_entity_type" } else { "department_type" },"id":row.id,"version":row.version,"is_active":!row.is_active})).await;
         match result {
             Ok(_) => self.flash.put(StatusKind::Success, "Status updated."),
             Err(ContractError::Backend(Error::Unauthorized)) => return Err(Error::Unauthorized),
@@ -590,12 +601,22 @@ impl ReferenceTypes {
             event: "delete",
             contract: crate::agent_operations::administration::REFERENCE_DELETE,
         };
-        let result = self.contracts.submit(db, &call, serde_json::json!({"kind":if self.spec.kind == Kind::LegalEntityType { "legal_entity_type" } else { "department_type" },"id":row.id})).await;
+        let result = self.contracts.submit(db, &call, serde_json::json!({"kind":if self.spec.kind == Kind::LegalEntityType { "legal_entity_type" } else { "department_type" },"id":row.id,"version":row.version})).await;
         match result {
             Ok(_) => self.flash.put(StatusKind::Success, self.spec.deleted),
+            Err(ContractError::InvalidInput(fields))
+                if fields.values().flatten().any(|message| {
+                    message == crate::agent_operations::administration::REFERENCE_IN_USE
+                }) =>
+            {
+                self.flash.put(
+                    StatusKind::Error,
+                    format!("{}{}", row.name, self.spec.in_use),
+                )
+            }
             Err(ContractError::Backend(Error::Conflict)) => self.flash.put(
                 StatusKind::Error,
-                format!("{}{}", row.name, self.spec.in_use),
+                "The record changed before deletion. Review the current values and try again.",
             ),
             Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => {
                 self.flash.put(StatusKind::Error, self.spec.not_found)

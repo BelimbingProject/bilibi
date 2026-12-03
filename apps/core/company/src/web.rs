@@ -141,10 +141,7 @@ impl Pages {
                 self.contracts.clone(),
                 &reference_types::DEPARTMENT_TYPES,
             )?),
-            "platform_operator_setup" => Box::new(setup::Setup::new(
-                self.company.clone(),
-                self.contracts.clone(),
-            )),
+            "platform_operator_setup" => Box::new(setup::Setup::new(self.contracts.clone())),
             "dashboard_companies" => Box::new(dashboard::Stats::new(request)?),
             "dashboard_company" => Box::new(dashboard::CurrentCompany::new(request)?),
             "departments" => Box::new(departments::Departments::new(
@@ -635,7 +632,7 @@ impl CompanyPage {
         let status = match self.contracts.submit(db, &call, input).await {
             Ok(_) => CommitStatus::Saved,
             Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => {
-                return Err(Error::Unauthorized)
+                return Err(Error::Unauthorized);
             }
             Err(bilibi_agent_api::Error::Forbidden) => CommitStatus::Error(
                 "You may not set that parent, or this company is archived.".into(),
@@ -2085,7 +2082,17 @@ fn agent_columns<'a>(
     })
 }
 
-bilibi_grid::contribute_page_metadata!("core/company", "core/company.grid-page", "companies", None, crate::contributions::LIST, Some(|| LIST_SPEC.clone()), &[("field_filters", "JSON array of field, operator and value conditions; use fields offered by the company list")],
+bilibi_grid::contribute_page_metadata!(
+    "core/company",
+    "core/company.grid-page",
+    "companies",
+    None,
+    crate::contributions::LIST,
+    Some(|| LIST_SPEC.clone()),
+    &[(
+        "field_filters",
+        "JSON array of field, operator and value conditions; use fields offered by the company list"
+    )],
     Some(agent_filter_details),
     agent_columns
 );

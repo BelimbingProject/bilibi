@@ -308,32 +308,33 @@ async fn main() -> Result<(), Error> {
             .await
             .map_err(|e| e.to_string()),
     );
-    show(
-        "toggle active",
-        companies
-            .toggle_legal_entity_type(db, &manager, llp.id)
-            .await
-            .map(|t| t.is_active)
-            .map_err(|e| e.to_string()),
-    );
+    let current = list_legal_entity_types(client, TypeSort::Code, SortDirection::Asc)
+        .await?
+        .into_iter()
+        .find(|row| row.id == llp.id)
+        .ok_or("type missing")?;
+    let toggled = companies
+        .set_legal_entity_type_availability(db, &manager, llp.id, current.version, false)
+        .await?;
+    show("toggle active", toggled.is_active);
     show(
         "delete the Sdn. Bhd. type (in use by company 1)",
         companies
-            .delete_legal_entity_type(db, &manager, sdn_bhd_id)
+            .delete_legal_entity_type(db, &manager, sdn_bhd_id, 1)
             .await
             .map_err(|e| e.to_string()),
     );
     show(
         "viewer deletes",
         companies
-            .delete_legal_entity_type(db, &viewer, llp.id)
+            .delete_legal_entity_type(db, &viewer, llp.id, toggled.version)
             .await
             .map_err(|e| e.to_string()),
     );
     show(
         "delete WT_LLP",
         companies
-            .delete_legal_entity_type(db, &manager, llp.id)
+            .delete_legal_entity_type(db, &manager, llp.id, toggled.version)
             .await
             .map_err(|e| e.to_string()),
     );
@@ -455,14 +456,14 @@ async fn main() -> Result<(), Error> {
     show(
         "delete WT_RND while a department uses it",
         companies
-            .delete_department_type(db, &manager, rnd.id)
+            .delete_department_type(db, &manager, rnd.id, rnd.version)
             .await
             .map_err(|e| e.to_string()),
     );
     show(
         "delete the department",
         companies
-            .delete_department(db, &manager, 1, department.id)
+            .delete_department(db, &manager, 1, department.id, department.version + 1)
             .await
             .map_err(|e| e.to_string()),
     );

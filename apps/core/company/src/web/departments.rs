@@ -306,7 +306,7 @@ impl Departments {
                 self.flash.put(StatusKind::Error, DENIED);
             }
             Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => {
-                return Err(Error::NotFound)
+                return Err(Error::NotFound);
             }
             Err(ContractError::Backend(Error::Unauthorized)) => return Err(Error::Unauthorized),
             Err(_) => self
@@ -322,8 +322,14 @@ impl Departments {
         scope: &Scope,
         credential: &str,
         id: Option<&str>,
-        status: &str,
+        event: &str,
     ) -> Result<()> {
+        let status = match event {
+            "activate" => "active",
+            "suspend" => "suspended",
+            "deactivate" => "inactive",
+            _ => return Err(Error::Invalid),
+        };
         let Some(department) = self.department(id) else {
             return Ok(());
         };
@@ -331,7 +337,7 @@ impl Departments {
             scope,
             credential,
             service: "core/company.pages",
-            event: status,
+            event,
             contract: crate::agent_operations::administration::DEPARTMENT_STATUS,
         };
         match self
@@ -394,7 +400,7 @@ impl Departments {
             .submit(
                 db,
                 &call,
-                serde_json::json!({"company_id":self.company_id,"department_id":department.id}),
+                serde_json::json!({"company_id":self.company_id,"department_id":department.id,"version":department.version}),
             )
             .await
         {
@@ -896,33 +902,13 @@ impl LiveState<Scope, Error> for Departments {
                             )
                             .await?
                         }
-                        "activate" => {
+                        "activate" | "suspend" | "deactivate" => {
                             self.update_status(
                                 request.db,
                                 request.scope,
                                 request.credential,
                                 get("id"),
-                                "active",
-                            )
-                            .await?
-                        }
-                        "suspend" => {
-                            self.update_status(
-                                request.db,
-                                request.scope,
-                                request.credential,
-                                get("id"),
-                                "suspended",
-                            )
-                            .await?
-                        }
-                        "deactivate" => {
-                            self.update_status(
-                                request.db,
-                                request.scope,
-                                request.credential,
-                                get("id"),
-                                "inactive",
+                                kind,
                             )
                             .await?
                         }

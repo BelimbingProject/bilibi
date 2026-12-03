@@ -4,15 +4,13 @@
 //! ```sh
 //! BILIBI_COMPANY_DEMO=disposable cargo run -p bilibi-company --example company-administration-parity --locked
 //! ```
-use bilibi_agent_api::{
-    page::{Call, PageContracts},
-    plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
-};
+use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
 use bilibi_database::Db;
 use bilibi_tenancy::{ProofFuture, Scope};
+use bilibi_ui::page::{LiveBody, LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 use tokio_postgres::Transaction;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -30,11 +28,13 @@ const DEPARTMENT_CREATE: &str = "core.company.department.create";
 const DEPARTMENT_STATUS: &str = "core.company.department.change_status";
 const DEPARTMENT_HEAD: &str = "core.company.department.set_head";
 const DEPARTMENT_DELETE: &str = "core.company.department.delete";
+const PRIMARY_CREATE: &str = "core.company.primary.create";
 const PRIMARY_DESIGNATE: &str = "core.company.primary.designate";
 
 struct Agent<'a> {
     access: &'a AgentAccess,
     claims: AgentClaims,
+    trace: String,
 }
 impl Agent<'_> {
     const NAME: &str = "Company administration parity walkthrough";
@@ -52,7 +52,14 @@ impl Agent<'_> {
         let tokens = access.exchange(db, CLIENT_ID, &device.device_code).await?;
         let claims = access.authenticate(db, &tokens.access_token, None).await?;
         let scope = access.seal(db, &claims, Self::NAME, None).await?;
-        Ok((Agent { access, claims }, scope))
+        Ok((
+            Agent {
+                access,
+                claims,
+                trace: browser.mutation_context(Self::NAME).trace_id,
+            },
+            scope,
+        ))
     }
 }
 impl PlanAuthority for Agent<'_> {
@@ -60,7 +67,7 @@ impl PlanAuthority for Agent<'_> {
         Box::pin(async move {
             let scope = self
                 .access
-                .prove(tx, &self.claims, true, Self::NAME, None)
+                .prove(tx, &self.claims, true, &self.trace, None)
                 .await
                 .map_err(|error| match error {
                     OAuthError::Other(error) => error,
@@ -94,37 +101,72 @@ async fn ai_write(
         key: key.into(),
         input,
     }];
-    let preview = plans.preview(db, agent, &operations).await?;
+    let request = Agent {
+        access: agent.access,
+        claims: agent.claims.clone(),
+        trace: bilibi_database::Context::user(scope.tenant(), scope.user(), key).trace_id,
+    };
+    let preview = plans.preview(db, &request, &operations).await?;
     if preview["valid"] != true {
         return Err(format!("{key} AI preview failed: {preview}").into());
     }
-    Ok(result(&plans.commit(db, scope, agent, &operations).await?))
-}
-
-async fn browser_write(
-    db: &mut Db,
-    pages: &PageContracts,
-    scope: &Scope,
-    credential: &str,
-    event: &'static str,
-    key: &'static str,
-    input: Value,
-) -> Result<Value, Error> {
+    let request_scope = request
+        .access
+        .seal(db, &request.claims, &request.trace, None)
+        .await?;
     Ok(result(
-        &pages
-            .submit(
-                db,
-                &Call {
-                    scope,
-                    credential,
-                    service: SERVICE,
-                    event,
-                    contract: key,
-                },
-                input,
-            )
+        &plans
+            .commit(db, &request_scope, &request, &operations)
             .await?,
     ))
+}
+
+type Pages = PageService<Scope, bilibi_database::Error>;
+type State = Box<dyn LiveState<Scope, bilibi_database::Error>>;
+
+struct Browser<'a> {
+    scope: &'a Scope,
+    token: &'a str,
+    pages: &'a Pages,
+}
+impl Browser<'_> {
+    async fn mount(
+        &self,
+        db: &mut Db,
+        operation: &'static str,
+        path: HashMap<String, String>,
+    ) -> Result<State, Error> {
+        self.pages
+            .0
+            .mount(PageRequest {
+                db,
+                operation,
+                scope: Some(self.scope),
+                path: &path,
+                query: &HashMap::new(),
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .ok_or_else(|| format!("{operation} page did not mount").into())
+    }
+
+    async fn send(
+        &self,
+        db: &mut Db,
+        state: &mut State,
+        event: Option<Value>,
+    ) -> Result<LiveBody, Error> {
+        let input = event.as_ref().map_or(LiveInput::Refresh, LiveInput::Event);
+        Ok(state
+            .update(LiveRequest {
+                db,
+                scope: self.scope,
+                credential: self.token,
+                input,
+            })
+            .await?)
+    }
 }
 
 async fn history(
@@ -132,27 +174,31 @@ async fn history(
     tenant: i64,
     kind: &str,
     id: i64,
+    events: &[&str],
 ) -> Result<Vec<(Value, Value)>, Error> {
-    Ok(client
+    let rows = client
         .query(
-            "SELECT old_values,new_values FROM base_audit_mutations
-             WHERE tenant_id=$1 AND auditable_type=$2 AND auditable_id=$3 ORDER BY id",
+            "SELECT a.event,m.old_values,m.new_values FROM base_audit_mutations m
+         LEFT JOIN base_audit_actions a ON a.tenant_id=m.tenant_id AND a.trace_id=m.trace_id
+         WHERE m.tenant_id=$1 AND m.auditable_type=$2 AND m.auditable_id=$3 ORDER BY m.id",
             &[&tenant, &kind, &id.to_string()],
         )
-        .await?
-        .into_iter()
-        .map(|row| (row.get(0), row.get(1)))
-        .collect())
+        .await?;
+    let actual = rows
+        .iter()
+        .map(|row| row.get::<_, Option<&str>>(0))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actual,
+        events.iter().copied().map(Some).collect::<Vec<_>>(),
+        "{kind} {id} action history"
+    );
+    Ok(rows.iter().map(|row| (row.get(1), row.get(2))).collect())
 }
 
-fn replace_id(value: &mut Value, from: i64) {
-    match value {
-        Value::Number(number) if number.as_i64() == Some(from) => *value = json!(0),
-        Value::Array(values) => values.iter_mut().for_each(|value| replace_id(value, from)),
-        Value::Object(values) => values
-            .values_mut()
-            .for_each(|value| replace_id(value, from)),
-        _ => {}
+fn replace_department_type(value: &mut Value, id: i64) {
+    if value["department_type_id"] == id {
+        value["department_type_id"] = json!(0);
     }
 }
 
@@ -171,27 +217,23 @@ fn replace_text(value: &mut Value, from: &str) {
 
 fn same_history(
     mut browser: Vec<(Value, Value)>,
-    browser_ids: &[i64],
+    browser_type_id: i64,
     browser_texts: &[&str],
     mut agent: Vec<(Value, Value)>,
-    agent_ids: &[i64],
+    agent_type_id: i64,
     agent_texts: &[&str],
 ) -> bool {
     for (old, new) in &mut browser {
-        for id in browser_ids {
-            replace_id(old, *id);
-            replace_id(new, *id);
-        }
+        replace_department_type(old, browser_type_id);
+        replace_department_type(new, browser_type_id);
         for text in browser_texts {
             replace_text(old, text);
             replace_text(new, text);
         }
     }
     for (old, new) in &mut agent {
-        for id in agent_ids {
-            replace_id(old, *id);
-            replace_id(new, *id);
-        }
+        replace_department_type(old, agent_type_id);
+        replace_department_type(new, agent_type_id);
         for text in agent_texts {
             replace_text(old, text);
             replace_text(new, text);
@@ -215,9 +257,7 @@ async fn main() -> Result<(), Error> {
         .reconcile(db)
         .await?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
-    let pages = app
-        .services
-        .get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
+    let pages = app.services.get::<Pages>(SERVICE)?;
     let access = app.services.get::<AgentAccess>("core/agent.grants")?;
     let registry = app
         .services
@@ -253,260 +293,470 @@ async fn main() -> Result<(), Error> {
         .await?;
     let (agent, agent_scope) = Agent::connect(&access, db, &manager).await?;
 
-    let browser_type = browser_write(
-        db,
-        &pages,
-        &manager,
-        &manager_login.token,
-        "create_reference_type",
-        REFERENCE_CREATE,
-        json!({"kind":"department_type","code":"PARITY_BROWSER","name":"Parity Browser","category":"operational"}),
-    )
-    .await?;
-    let agent_type = ai_write(
-        db,
-        &plans,
-        &agent,
-        &agent_scope,
-        REFERENCE_CREATE,
-        json!({"kind":"department_type","code":"PARITY_AGENT","name":"Parity Agent","category":"operational"}),
-    )
-    .await?;
-    let browser_type_id = browser_type["record"]["id"]
-        .as_i64()
-        .ok_or("browser type id")?;
-    let agent_type_id = agent_type["record"]["id"].as_i64().ok_or("agent type id")?;
-    let browser_type_version = browser_type["record"]["version"]
-        .as_i64()
-        .ok_or("browser type version")?;
-    let agent_type_version = agent_type["record"]["version"]
-        .as_i64()
-        .ok_or("agent type version")?;
+    let browser = Browser {
+        scope: &manager,
+        token: &manager_login.token,
+        pages: &pages,
+    };
+    let department_path = HashMap::from([("id".into(), "1".into())]);
+    let mut departments = browser.mount(db, "departments", department_path).await?;
+    let seeded = browser.send(db, &mut departments, None).await?;
+    assert!(seeded.html.contains("Engineering") && seeded.html.contains("Operations"));
 
-    browser_write(
-        db,
-        &pages,
-        &manager,
-        &manager_login.token,
-        "update_reference_type",
-        REFERENCE_UPDATE,
-        json!({"kind":"department_type","id":browser_type_id,"version":browser_type_version,"name":"Parity renamed","category":"administrative","description":"Shared history"}),
-    )
-    .await?;
-    ai_write(
-        db,
-        &plans,
-        &agent,
-        &agent_scope,
-        REFERENCE_UPDATE,
-        json!({"kind":"department_type","id":agent_type_id,"version":agent_type_version,"name":"Parity renamed","category":"administrative","description":"Shared history"}),
-    )
-    .await?;
-    let browser_department = browser_write(
-        db,
-        &pages,
-        &manager,
-        &manager_login.token,
-        "create_department",
-        DEPARTMENT_CREATE,
-        json!({"company_id":1,"department_type_id":browser_type_id,"status":"active"}),
-    )
-    .await?;
-    let agent_department = ai_write(
-        db,
-        &plans,
-        &agent,
-        &agent_scope,
-        DEPARTMENT_CREATE,
-        json!({"company_id":1,"department_type_id":agent_type_id,"status":"active"}),
-    )
-    .await?;
-    let browser_department_id = browser_department["id"]
-        .as_i64()
-        .ok_or("browser department id")?;
-    let agent_department_id = agent_department["id"]
-        .as_i64()
-        .ok_or("agent department id")?;
-    let browser_department_version = browser_department["version"]
-        .as_i64()
-        .ok_or("browser department version")?;
-    let agent_department_version = agent_department["version"]
-        .as_i64()
-        .ok_or("agent department version")?;
-    browser_write(
-        db,
-        &pages,
-        &manager,
-        &manager_login.token,
-        "toggle_active",
-        REFERENCE_TOGGLE,
-        json!({"kind":"department_type","id":browser_type_id}),
-    )
-    .await?;
-    ai_write(
-        db,
-        &plans,
-        &agent,
-        &agent_scope,
-        REFERENCE_TOGGLE,
-        json!({"kind":"department_type","id":agent_type_id}),
-    )
-    .await?;
-    let browser_department = browser_write(db, &pages, &manager, &manager_login.token, "suspend", DEPARTMENT_STATUS, json!({"company_id":1,"department_id":browser_department_id,"version":browser_department_version,"status":"suspended"})).await?;
-    let agent_department = ai_write(db, &plans, &agent, &agent_scope, DEPARTMENT_STATUS, json!({"company_id":1,"department_id":agent_department_id,"version":agent_department_version,"status":"suspended"})).await?;
-    browser_write(db, &pages, &manager, &manager_login.token, "save_head", DEPARTMENT_HEAD, json!({"company_id":1,"department_id":browser_department_id,"version":browser_department["version"],"head_affiliation_id":null})).await?;
-    ai_write(db, &plans, &agent, &agent_scope, DEPARTMENT_HEAD, json!({"company_id":1,"department_id":agent_department_id,"version":agent_department["version"],"head_affiliation_id":null})).await?;
-
-    let browser_read = pages
-        .read(db, &manager, DEPARTMENT_LIST, &json!({"company_id":1}))
-        .await?;
-    let agent_read = registry
-        .read(db, &agent_scope, DEPARTMENT_LIST, &json!({"company_id":1}))
-        .await?;
-    if browser_read != agent_read {
-        return Err("department list differed between browser and AI Connect".into());
-    }
-    let browser_refs = pages
-        .read(
+    for (page, kind, audit_kind) in [
+        (
+            "legal_entity_types",
+            "legal_entity_type",
+            "company.legal_entity_type",
+        ),
+        (
+            "department_types",
+            "department_type",
+            "company.department_type",
+        ),
+    ] {
+        let mut catalog = browser.mount(db, page, HashMap::new()).await?;
+        let mut browser_create = json!({
+            "type":"create_reference_type",
+            format!("{kind}[code]"):"PARITY_BROWSER",
+            format!("{kind}[name]"):"Parity Browser",
+            format!("{kind}[is_active]"):"true"
+        });
+        let mut agent_create = json!({"kind":kind,"code":"PARITY_AGENT","name":"Parity Agent"});
+        if kind == "department_type" {
+            browser_create["department_type[category]"] = json!("operational");
+            agent_create["category"] = json!("operational");
+        }
+        browser
+            .send(db, &mut catalog, Some(json!({"type":"new"})))
+            .await?;
+        browser.send(db, &mut catalog, Some(browser_create)).await?;
+        let agent_type = ai_write(
             db,
-            &manager,
-            REFERENCE_LIST,
-            &json!({"kind":"department_type"}),
-        )
-        .await?;
-    let agent_refs = registry
-        .read(
-            db,
+            &plans,
+            &agent,
             &agent_scope,
-            REFERENCE_LIST,
-            &json!({"kind":"department_type"}),
+            REFERENCE_CREATE,
+            agent_create,
         )
         .await?;
-    if browser_refs != agent_refs {
-        return Err("reference type list differed between browser and AI Connect".into());
+        let listed = result(
+            &registry
+                .read(db, &agent_scope, REFERENCE_LIST, &json!({"kind":kind}))
+                .await?,
+        );
+        let rows = listed
+            .as_array()
+            .ok_or("reference list did not return rows")?;
+        let browser_type = rows
+            .iter()
+            .find(|row| row["code"] == "PARITY_BROWSER")
+            .ok_or("browser did not create the type")?;
+        let agent_row = rows
+            .iter()
+            .find(|row| row["code"] == "PARITY_AGENT")
+            .ok_or("agent type missing from list")?;
+        let browser_id = browser_type["id"].as_i64().ok_or("browser type id")?;
+        let agent_id = agent_type["record"]["id"].as_i64().ok_or("agent type id")?;
+        let version = agent_row["version"].as_i64().ok_or("agent type version")?;
+        assert_eq!(agent_row["id"], agent_id);
+        assert_eq!(browser_type["is_active"], true);
+        assert!(browser_type["description"].is_null());
+
+        browser
+            .send(
+                db,
+                &mut catalog,
+                Some(json!({"type":"edit","id":browser_id.to_string()})),
+            )
+            .await?;
+        let mut browser_update =
+            json!({"type":"update_reference_type", format!("{kind}[name]"):"Parity renamed"});
+        let mut agent_update =
+            json!({"kind":kind,"id":agent_id,"version":version,"name":"Parity renamed"});
+        if kind == "department_type" {
+            browser_update["department_type[category]"] = json!("administrative");
+            agent_update["category"] = json!("administrative");
+        }
+        browser.send(db, &mut catalog, Some(browser_update)).await?;
+        let edited = ai_write(
+            db,
+            &plans,
+            &agent,
+            &agent_scope,
+            REFERENCE_UPDATE,
+            agent_update,
+        )
+        .await?;
+
+        if kind == "legal_entity_type" {
+            let seeded = rows
+                .iter()
+                .find(|row| row["code"] == "sdn_bhd")
+                .ok_or("fixture legal type missing")?;
+            let in_use = [PlannedOperation {
+                key: REFERENCE_DELETE.into(),
+                input: json!({"kind":kind,"id":seeded["id"],"version":seeded["version"]}),
+            }];
+            assert_eq!(plans.preview(db, &agent, &in_use).await?["valid"], false);
+        }
+        if kind == "department_type" {
+            browser
+                .send(db, &mut departments, Some(json!({"type":"new"})))
+                .await?;
+            browser
+                .send(
+                    db,
+                    &mut departments,
+                    Some(json!({
+                        "type":"create_department",
+                        "department[department_type_id]":browser_id.to_string(),
+                        "department[status]":"active"
+                    })),
+                )
+                .await?;
+            let browser_department: i64 = client.query_one(
+                "SELECT id FROM company_departments WHERE tenant_id=$1 AND company_id=1 AND department_type_id=$2",
+                &[&tenant, &browser_id],
+            ).await?.get(0);
+            let mut row = ai_write(
+                db,
+                &plans,
+                &agent,
+                &agent_scope,
+                DEPARTMENT_CREATE,
+                json!({"company_id":1,"department_type_id":agent_id,"status":"active"}),
+            )
+            .await?;
+            let agent_department = row["id"].as_i64().ok_or("agent department id")?;
+            let created_version = row["version"].clone();
+
+            let in_use = [PlannedOperation {
+                key: REFERENCE_DELETE.into(),
+                input: json!({"kind":kind,"id":agent_id,"version":edited["version"]}),
+            }];
+            assert_eq!(plans.preview(db, &agent, &in_use).await?["valid"], false);
+
+            for (event, status) in [
+                ("suspend", "suspended"),
+                ("deactivate", "inactive"),
+                ("activate", "active"),
+            ] {
+                browser
+                    .send(
+                        db,
+                        &mut departments,
+                        Some(json!({"type":event,"id":browser_department.to_string()})),
+                    )
+                    .await?;
+                row = ai_write(db, &plans, &agent, &agent_scope, DEPARTMENT_STATUS,
+                    json!({"company_id":1,"department_id":agent_department,"version":row["version"],"status":status})).await?;
+                let stored: String = client
+                    .query_one(
+                        "SELECT status FROM company_departments WHERE tenant_id=$1 AND id=$2",
+                        &[&tenant, &browser_department],
+                    )
+                    .await?
+                    .get(0);
+                assert_eq!(stored, status);
+                assert_eq!(row["status"], status);
+            }
+            let head: i64 = client.query_one(
+                "SELECT id FROM person_affiliations WHERE tenant_id=$1 AND organisation_id=1 AND person_id=1",
+                &[&tenant],
+            ).await?.get(0);
+            let seeded = client
+                .execute(
+                    "UPDATE company_departments SET head_affiliation_id=$3, version=version+1
+                 WHERE tenant_id=$1 AND company_id=1 AND id=ANY($2)",
+                    &[&tenant, &vec![browser_department, agent_department], &head],
+                )
+                .await?;
+            assert_eq!(seeded, 2);
+            browser.send(db, &mut departments, None).await?;
+            browser
+                .send(
+                    db,
+                    &mut departments,
+                    Some(json!({"type":"edit_head","id":browser_department.to_string()})),
+                )
+                .await?;
+            browser
+                .send(
+                    db,
+                    &mut departments,
+                    Some(json!({"type":"save_head","department_head[head_id]":""})),
+                )
+                .await?;
+            let head_version: i64 = client
+                .query_one(
+                    "SELECT version FROM company_departments WHERE tenant_id=$1 AND id=$2",
+                    &[&tenant, &agent_department],
+                )
+                .await?
+                .get(0);
+            row = ai_write(db, &plans, &agent, &agent_scope, DEPARTMENT_HEAD,
+                json!({"company_id":1,"department_id":agent_department,"version":head_version,"head_affiliation_id":null})).await?;
+            let stored: Option<i64> = client.query_one(
+                "SELECT head_affiliation_id FROM company_departments WHERE tenant_id=$1 AND id=$2",
+                &[&tenant, &browser_department],
+            ).await?.get(0);
+            assert_eq!(stored, None);
+            assert!(row["head_affiliation_id"].is_null());
+            let listed = result(
+                &registry
+                    .read(db, &agent_scope, DEPARTMENT_LIST, &json!({"company_id":1}))
+                    .await?,
+            );
+            let rows = listed
+                .as_array()
+                .ok_or("department list did not return rows")?;
+            for id in [browser_department, agent_department] {
+                assert!(rows
+                    .iter()
+                    .any(|row| row["id"] == id && row["status"] == "active"));
+            }
+            for code in ["ENG", "OPS"] {
+                assert!(rows.iter().any(|row| row["type_code"] == code));
+            }
+
+            let stale_delete = [PlannedOperation {
+                key: DEPARTMENT_DELETE.into(),
+                input: json!({"company_id":1,"department_id":agent_department,"version":created_version}),
+            }];
+            assert_eq!(
+                plans.preview(db, &agent, &stale_delete).await?["valid"],
+                false
+            );
+            browser
+                .send(
+                    db,
+                    &mut departments,
+                    Some(json!({"type":"request_delete","id":browser_department.to_string()})),
+                )
+                .await?;
+            browser
+                .send(db, &mut departments, Some(json!({"type":"delete"})))
+                .await?;
+            ai_write(
+                db,
+                &plans,
+                &agent,
+                &agent_scope,
+                DEPARTMENT_DELETE,
+                json!({"company_id":1,"department_id":agent_department,"version":row["version"]}),
+            )
+            .await?;
+            let events = [
+                DEPARTMENT_CREATE,
+                DEPARTMENT_STATUS,
+                DEPARTMENT_STATUS,
+                DEPARTMENT_STATUS,
+                DEPARTMENT_HEAD,
+                DEPARTMENT_DELETE,
+            ];
+            let browser_history = history(
+                &client,
+                tenant,
+                "company.department",
+                browser_department,
+                &events,
+            )
+            .await?;
+            let agent_history = history(
+                &client,
+                tenant,
+                "company.department",
+                agent_department,
+                &events,
+            )
+            .await?;
+            assert!(browser_history[0].0.is_null() && browser_history[5].1.is_null());
+            assert_eq!(browser_history[4].0["head_affiliation_id"], head);
+            assert!(browser_history[4].1["head_affiliation_id"].is_null());
+            assert!(same_history(
+                browser_history,
+                browser_id,
+                &[],
+                agent_history,
+                agent_id,
+                &[]
+            ));
+        }
+
+        browser
+            .send(
+                db,
+                &mut catalog,
+                Some(json!({"type":"toggle_active","id":browser_id.to_string()})),
+            )
+            .await?;
+        let changed = ai_write(
+            db,
+            &plans,
+            &agent,
+            &agent_scope,
+            REFERENCE_TOGGLE,
+            json!({"kind":kind,"id":agent_id,"version":edited["version"],"is_active":false}),
+        )
+        .await?;
+        let stale = [PlannedOperation {
+            key: REFERENCE_TOGGLE.into(),
+            input: json!({"kind":kind,"id":agent_id,"version":edited["version"],"is_active":true}),
+        }];
+        assert_eq!(plans.preview(db, &agent, &stale).await?["valid"], false);
+        let stale_delete = [PlannedOperation {
+            key: REFERENCE_DELETE.into(),
+            input: json!({"kind":kind,"id":agent_id,"version":edited["version"]}),
+        }];
+        assert_eq!(
+            plans.preview(db, &agent, &stale_delete).await?["valid"],
+            false
+        );
+        browser
+            .send(
+                db,
+                &mut catalog,
+                Some(json!({"type":"request_delete","id":browser_id.to_string()})),
+            )
+            .await?;
+        browser
+            .send(db, &mut catalog, Some(json!({"type":"delete"})))
+            .await?;
+        ai_write(
+            db,
+            &plans,
+            &agent,
+            &agent_scope,
+            REFERENCE_DELETE,
+            json!({"kind":kind,"id":agent_id,"version":changed["version"]}),
+        )
+        .await?;
+        let events = [
+            REFERENCE_CREATE,
+            REFERENCE_UPDATE,
+            REFERENCE_TOGGLE,
+            REFERENCE_DELETE,
+        ];
+        let browser_history = history(&client, tenant, audit_kind, browser_id, &events).await?;
+        let agent_history = history(&client, tenant, audit_kind, agent_id, &events).await?;
+        assert_eq!(browser_history[1].1["name"], "Parity renamed");
+        assert_eq!(browser_history[2].1["is_active"], false);
+        assert!(browser_history[0].0.is_null() && browser_history[3].1.is_null());
+        assert!(same_history(
+            browser_history,
+            browser_id,
+            &["PARITY_BROWSER", "Parity Browser"],
+            agent_history,
+            agent_id,
+            &["PARITY_AGENT", "Parity Agent"]
+        ));
     }
 
-    browser_write(
-        db,
-        &pages,
-        &manager,
-        &manager_login.token,
-        "delete",
-        DEPARTMENT_DELETE,
-        json!({"company_id":1,"department_id":browser_department_id}),
-    )
-    .await?;
-    ai_write(
-        db,
-        &plans,
-        &agent,
-        &agent_scope,
-        DEPARTMENT_DELETE,
-        json!({"company_id":1,"department_id":agent_department_id}),
-    )
-    .await?;
-    if !same_history(
-        history(&client, tenant, "company.department", browser_department_id).await?,
-        &[browser_department_id, browser_type_id],
-        &[],
-        history(&client, tenant, "company.department", agent_department_id).await?,
-        &[agent_department_id, agent_type_id],
-        &[],
-    ) {
-        return Err("department browser and AI history differed".into());
-    }
-    browser_write(
-        db,
-        &pages,
-        &manager,
-        &manager_login.token,
-        "delete",
-        REFERENCE_DELETE,
-        json!({"kind":"department_type","id":browser_type_id}),
-    )
-    .await?;
-    ai_write(
-        db,
-        &plans,
-        &agent,
-        &agent_scope,
-        REFERENCE_DELETE,
-        json!({"kind":"department_type","id":agent_type_id}),
-    )
-    .await?;
-    let browser_type_history =
-        history(&client, tenant, "company.department_type", browser_type_id).await?;
-    let agent_type_history =
-        history(&client, tenant, "company.department_type", agent_type_id).await?;
-    if !same_history(
-        browser_type_history.clone(),
-        &[browser_type_id],
-        &["PARITY_BROWSER", "Parity Browser"],
-        agent_type_history.clone(),
-        &[agent_type_id],
-        &["PARITY_AGENT", "Parity Agent"],
-    ) {
-        return Err(format!(
-            "reference type browser and AI history differed: browser={browser_type_history:?} agent={agent_type_history:?}"
-        )
-        .into());
+    let mut setup = browser
+        .mount(db, "platform_operator_setup", HashMap::new())
+        .await?;
+    for (key, input, event, expected_id) in [
+        (
+            PRIMARY_DESIGNATE,
+            json!({"company_id":1}),
+            json!({"type":"designate","company_id":"2"}),
+            Some(2),
+        ),
+        (
+            PRIMARY_CREATE,
+            json!({"name":"Parity Agent Primary"}),
+            json!({"type":"create","name":"Parity Browser Primary"}),
+            None,
+        ),
+    ] {
+        client
+            .execute(
+                "DELETE FROM tenant_primary_companies WHERE tenant_id=$1",
+                &[&tenant],
+            )
+            .await?;
+        let written = ai_write(db, &plans, &agent, &agent_scope, key, input).await?;
+        let agent_id = written["company_id"]
+            .as_i64()
+            .ok_or("AI primary company ID")?;
+        let assigned = history(&client, tenant, "company.primary", agent_id, &[key]).await?;
+        assert_eq!(
+            assigned[0].1,
+            json!({"tenant_id":tenant,"company_id":agent_id})
+        );
+
+        client
+            .execute(
+                "DELETE FROM tenant_primary_companies WHERE tenant_id=$1",
+                &[&tenant],
+            )
+            .await?;
+        let landed = browser.send(db, &mut setup, Some(event)).await?;
+        let browser_id: i64 = client
+            .query_one(
+                "SELECT company_id FROM tenant_primary_companies WHERE tenant_id=$1",
+                &[&tenant],
+            )
+            .await?
+            .get(0);
+        if let Some(id) = expected_id {
+            assert_eq!(browser_id, id);
+        } else {
+            let created = history(&client, tenant, "company", browser_id, &[key]).await?;
+            assert_eq!(created[0].1["name"], "Parity Browser Primary");
+        }
+        assert_eq!(landed.redirect, Some(format!("/companies/{browser_id}")));
+        let assigned = history(&client, tenant, "company.primary", browser_id, &[key]).await?;
+        assert_eq!(
+            assigned[0].1,
+            json!({"tenant_id":tenant,"company_id":browser_id})
+        );
     }
 
-    client
-        .execute(
-            "DELETE FROM tenant_primary_companies WHERE tenant_id=$1",
-            &[&tenant],
+    let viewer_browser = Browser {
+        scope: &viewer,
+        token: &viewer_login.token,
+        pages: &pages,
+    };
+    let mut catalog = viewer_browser
+        .mount(db, "department_types", HashMap::new())
+        .await?;
+    viewer_browser
+        .send(db, &mut catalog, Some(json!({"type":"new"})))
+        .await?;
+    let refused = viewer_browser
+        .send(
+            db,
+            &mut catalog,
+            Some(json!({
+                "type":"create_reference_type",
+                "department_type[code]":"PARITY_DENIED",
+                "department_type[name]":"Denied",
+                "department_type[category]":"operational",
+                "department_type[is_active]":"true"
+            })),
         )
         .await?;
-    ai_write(
-        db,
-        &plans,
-        &agent,
-        &agent_scope,
-        PRIMARY_DESIGNATE,
-        json!({"company_id":1}),
-    )
-    .await?;
-    client
-        .execute(
-            "DELETE FROM tenant_primary_companies WHERE tenant_id=$1",
-            &[&tenant],
-        )
-        .await?;
-    browser_write(
-        db,
-        &pages,
-        &manager,
-        &manager_login.token,
-        "designate",
-        PRIMARY_DESIGNATE,
-        json!({"company_id":2}),
-    )
-    .await?;
-    let browser_primary = history(&client, tenant, "company.primary", 2).await?;
-    let agent_primary = history(&client, tenant, "company.primary", 1).await?;
-    if !matches!(browser_primary.as_slice(), [(old, new)]
-        if old == &json!({"tenant_id":tenant,"company_id":null})
-            && new == &json!({"tenant_id":tenant,"company_id":2}))
-        || !matches!(agent_primary.as_slice(), [(old, new)]
-            if old == &json!({"tenant_id":tenant,"company_id":null})
-                && new == &json!({"tenant_id":tenant,"company_id":1}))
-    {
-        return Err("primary-company browser and AI history differed".into());
-    }
+    assert!(refused.html.contains("You do not have permission"));
 
     let (denied, _) = Agent::connect(&access, db, &viewer).await?;
     let denied_operation = [PlannedOperation {
         key: REFERENCE_CREATE.into(),
         input: json!({"kind":"department_type","code":"PARITY_DENIED","name":"Denied","category":"operational"}),
     }];
-    let denied_review = plans.preview(db, &denied, &denied_operation).await?;
-    if denied_review["valid"] != false {
-        return Err("AI Connect kept Company administration access after a live refusal".into());
-    }
-
-    println!(
-        "Company administration browser and AI paths, history and permission refusal verified"
+    assert_eq!(
+        plans.preview(db, &denied, &denied_operation).await?["valid"],
+        false
     );
+    assert!(client
+        .query_opt(
+            "SELECT id FROM company_department_types WHERE code=$1",
+            &[&"PARITY_DENIED"]
+        )
+        .await?
+        .is_none());
+
+    println!("Company administration live page events, AI writes, history and refusals verified");
     Ok(())
 }
