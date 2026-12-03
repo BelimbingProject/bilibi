@@ -235,6 +235,45 @@ impl AgentAccess {
         self.list_connections_on(&**client, scope).await
     }
 
+    /// Browser-only personal inventory of apps that still belong to another
+    /// membership. The labels carry no authority to use or manage the grants.
+    pub async fn connections_in_other_memberships(
+        &self,
+        db: &Db,
+        scope: &Scope,
+    ) -> std::result::Result<Vec<crate::MembershipConnection>, OAuthError> {
+        self_service(scope)?;
+        let client = db.get().await?;
+        let sql = &**client;
+        let ConnectionOwner::Portable { identity, .. } =
+            self.viewer_connections_owner(sql, scope).await?
+        else {
+            return Ok(Vec::new());
+        };
+        let mut connections = Vec::new();
+        for (tenant, user) in self.users.identity_memberships(sql, identity).await? {
+            if tenant == scope.tenant()
+                || !self
+                    .users
+                    .portable_settings_membership(sql, identity, tenant, user)
+                    .await?
+            {
+                continue;
+            }
+            for row in sql.query(
+                "SELECT c.id,COALESCE(c.display_label,c.agent_id),t.name FROM core_agent_connections c JOIN users u ON u.tenant_id=c.tenant_id AND u.id=c.user_id JOIN tenants t ON t.id=c.tenant_id WHERE c.tenant_id=$1 AND c.user_id=$2 AND u.identity_id=$3 AND u.kind='staff' AND u.status='active' AND u.deleted_at IS NULL AND t.status='active' AND t.deleted_at IS NULL AND c.identity_id IS NULL AND c.provider_token_hash IS NULL AND c.revoked_at IS NULL ORDER BY c.id DESC",
+                &[&tenant, &user, &identity],
+            ).await? {
+                connections.push(crate::MembershipConnection {
+                    id: row.get(0),
+                    label: row.get(1),
+                    tenant: row.get(2),
+                });
+            }
+        }
+        Ok(connections)
+    }
+
     pub(crate) async fn list_connections_on(
         &self,
         client: &(impl GenericClient + Sync),

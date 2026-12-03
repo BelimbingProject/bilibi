@@ -2437,6 +2437,15 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         let client = db.get().await?;
         sessions.activity(&**client, &origin_login.token).await?
     };
+    let (legacy_id, _) = connect(db, &grants, &origin_browser, "Existing Belimbing app").await?;
+    // Fixture for the nullable owner left by migration 017 on an older approval.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_connections SET identity_id=NULL WHERE id=$1",
+            &[&legacy_id],
+        )
+        .await?;
     let (xt_id, xt_tokens) = connect(db, &grants, &origin_browser, "Cross-tenant Claude").await?;
     db.get()
         .await?
@@ -2468,6 +2477,27 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     if (switched_browser.tenant(), switched_browser.user()) != (2, 9002) {
         return Err(Error::Internal.into());
     }
+    let previews = grants
+        .connections_in_other_memberships(db, &switched_browser)
+        .await?;
+    if !previews
+        .iter()
+        .any(|row| row.id == legacy_id && row.label == "Existing Belimbing app")
+        || previews.iter().any(|row| row.id == xt_id)
+        || grants
+            .list_connections(db, &switched_browser)
+            .await?
+            .iter()
+            .any(|row| row.id == legacy_id)
+        || grants
+            .connections_in_other_memberships(db, &other)
+            .await?
+            .iter()
+            .any(|row| row.id == legacy_id)
+    {
+        return Err(Error::Internal.into());
+    }
+    println!("only the same portable staff identity sees its tenant-bound approval as read-only inventory");
     let xt_in_tenant2 = grants
         .list_connections(db, &switched_browser)
         .await?
@@ -2542,6 +2572,13 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             .activity(&**client, "walkthrough-sso-2-9002")
             .await?
     };
+    if !grants
+        .connections_in_other_memberships(db, &sso_browser)
+        .await?
+        .is_empty()
+    {
+        return Err(Error::Internal.into());
+    }
     if grants
         .list_connections(db, &sso_browser)
         .await?
