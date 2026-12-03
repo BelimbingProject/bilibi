@@ -153,6 +153,7 @@ function shownFields(schema,value={},row,path=[]) {
     const childPath=[...path,key],error=row.fields[childPath.join('.')];
     if(!path.length&&key==='create_anyway'&&inlineCompanyRow(row))return false;
     if(error?.length)return true;
+    if(browserReview&&companyCreate(row)&&literalObject(child))return true;
     // A link to a record an earlier step creates is always shown, even in an internal field.
     if(!literalObject(child)&&value?.[key]?.$ref)return true;
     if(!path.length&&key==='create_anyway'&&companyCreate(row))return hasValue(value?.[key]);
@@ -437,7 +438,7 @@ function edited(row,path) {
   for(let length=path.length;length>0;length--)if(row.edited.has(pathKey(path.slice(0,length))))return true;
   return false;
 }
-function plannedInput(row) {
+function plannedInput(row,preserveBlanks=false) {
   const input=clone(row.input);
   if(inlineCompanyRow(row))return input;
   function prune(schema,value,path) {
@@ -450,7 +451,7 @@ function plannedInput(row) {
       const optional=!required.includes(key);
       if(!choiceAvailable(schema,value,key))delete value[key];
       else if(optional&&restrictedDraft(row,child,childPath.join('.'),value[key]))delete value[key];
-      else if(value[key]===''&&optional&&!child['x-bilibi-review-preserve-empty']&&(!clearableString(child)||!edited(row,childPath)))delete value[key];
+      else if(value[key]===''&&optional&&!child['x-bilibi-review-preserve-empty']&&(!clearableString(child)||(!preserveBlanks&&!edited(row,childPath))))delete value[key];
       else prune(child,value[key],childPath);
     }
   }
@@ -471,12 +472,12 @@ function discardPlans(plans=state.plans) {
   for(const batch of plans)batch.operations.length=0;
   plans.length=0;
 }
-function outcomeOperations(rows) {
-  return rows.map(row=>{
-    const operation={key:row.key||state.data.key,input:plannedInput(row)};
-    scrubWriteOnly(schemaFor(row),operation.input);
-    return operation;
-  });
+function outcomeOperations(batches) {
+  return batches.flatMap(batch=>batch.operations.map((operation,index)=>{
+    const result=clone(operation);
+    scrubWriteOnly(schemaFor(batch.rows[index]),result.input);
+    return result;
+  }));
 }
 // The value the owner's latest check reports for a field the draft leaves to its default.
 function findField(value,key,depth=0) {
@@ -544,7 +545,9 @@ function control(row,schema,path,required=false,position={}) {
         row.jsonDrafts.delete(draftKey);change(parsed);errors.textContent='';area.setAttribute('aria-invalid','false');
       } catch(error) {errors.textContent='Enter a valid JSON object.';area.setAttribute('aria-invalid','true');}
     });
-    box.append(area,errors);
+    if(browserReview&&companyCreate(row)&&literalObject(schema)&&stored===undefined&&draft===undefined&&!locked) {
+      box.append(el('details',{},[el('summary',{text:'Add '+name}),area,errors]));
+    } else box.append(area,errors);
     if(literalObject(schema)&&!required&&(value!==undefined||draft!==undefined))box.append(el('button',{
       type:'button',text:'Clear '+name,'data-locked':locked,onclick:()=>{if(!canChange())return;row.jsonDrafts.delete(draftKey);change(undefined);renderEditor();}
     }));
@@ -1027,7 +1030,14 @@ async function check() {
         for(const [key] of labelledChoices(row))if(!row.opened.has(key)&&!row.edited.has(pathKey([key]))){const value=findField(previewFor(row),key);if(typeof value==='boolean')row.opened.set(key,value);}
         if(!result.valid)refused++;
       }
-      if(plan.valid)plans.push({operations,rows:group});
+      if(plan.valid) {
+        if(inlineCompanyReview()&&state.data.linked) {
+          group.forEach((row,index)=>{
+            if(inputSignature(row.input)===row.originalInput)operations[index].input=plannedInput(row,true);
+          });
+        }
+        plans.push({operations,rows:group});
+      }
       checked=Math.min(offset+limit,rows.length);$('progress').value=checked;$('progress-label').textContent=rows.length>limit?'Checked '+checked+' / '+rows.length:'';
     }
     if(stale)return;
@@ -1110,7 +1120,7 @@ function explainBlocked() {
 async function approve(stepUpCode) {
   if(!approveState().ready)return explainBlocked();
   const pending=state.plans.slice(state.next),total=pending.reduce((n,p)=>n+p.rows.length,0),positions=new Map(state.rows.map((row,index)=>[row,index+1]));let savedThisRun=0;
-  const finalOperations=outcomeOperations(state.rows.filter(row=>row.state==='draft'));
+  const finalOperations=outcomeOperations(pending);
   state.saving=true;busy(true);$('progress').hidden=false;$('progress').max=total;$('progress').value=0;
   for(const batch of pending)for(const row of batch.rows) {
     row.saveError=null;row.approved=new Map();
