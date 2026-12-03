@@ -327,7 +327,19 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     parent_create[0].input["parent_id"] = json!(browser_baseline);
-    let reachable_parent = plans.preview(db, &agent, &parent_create).await?;
+    let writer = client.transaction().await?;
+    writer
+        .query_one(
+            "SELECT id FROM tenants WHERE id=$1 FOR NO KEY UPDATE",
+            &[&tenant],
+        )
+        .await?;
+    let reachable_parent = tokio::time::timeout(
+        Duration::from_secs(3),
+        plans.preview(db, &agent, &parent_create),
+    )
+    .await??;
+    writer.rollback().await?;
     checks.check(
         "tenant-wide Company reach permits the same parent",
         reachable_parent["valid"] == true,
@@ -352,6 +364,75 @@ async fn main() -> Result<(), Error> {
         }
         event
     };
+    let parent_to_archive = create_baseline(
+        db,
+        &companies,
+        &manager,
+        "Harbor Rail",
+        &format!("archive_parent_{stamp}"),
+        &format!("PARENT-{stamp}"),
+    )
+    .await?;
+    let mut archived_parent_page = mount(db, &pages, &manager).await?;
+    send(
+        db,
+        &mut archived_parent_page,
+        &manager,
+        &login.token,
+        &json!({"type":"pick_parent","record":format!("company:{parent_to_archive}")}),
+    )
+    .await?;
+    let parent_review = send(
+        db,
+        &mut archived_parent_page,
+        &manager,
+        &login.token,
+        &event("create_company", Some("anyway")),
+    )
+    .await?;
+    send(
+        db,
+        &mut archived_parent_page,
+        &manager,
+        &login.token,
+        &json!({"type":"duplicate_reason","reason":REASON}),
+    )
+    .await?;
+    client
+        .execute(
+            "UPDATE companies SET status='archived' WHERE tenant_id=$1 AND id=$2",
+            &[&tenant, &parent_to_archive],
+        )
+        .await?;
+    let parent_refusal = send(
+        db,
+        &mut archived_parent_page,
+        &manager,
+        &login.token,
+        &json!({"type":"confirm_create_anyway"}),
+    )
+    .await?;
+    checks.check(
+        "an archived parent closes the duplicate dialog and exposes the draft error",
+        parent_review
+            .html
+            .as_str()
+            .contains("company-duplicate-confirm")
+            && parent_refusal.redirect.is_none()
+            && !parent_refusal
+                .html
+                .as_str()
+                .contains("company-duplicate-confirm")
+            && parent_refusal
+                .html
+                .as_str()
+                .contains("The parent company is archived.")
+            && parent_refusal
+                .html
+                .as_str()
+                .contains(&format!("Browser reviewed {stamp}")),
+        parent_refusal.redirect,
+    );
     send(
         db,
         &mut page,
@@ -604,51 +685,95 @@ async fn main() -> Result<(), Error> {
         &vanished_registration,
     )
     .await?;
-    let mut vanished_page = mount(db, &pages, &manager).await?;
-    let opened = send(
-        db,
-        &mut vanished_page,
-        &manager,
-        &login.token,
-        &json!({"type":"create_company","intent":"anyway","name":"Zephyr Dairy",
-            "registration_number":vanished_registration}),
-    )
-    .await?;
-    send(
-        db,
-        &mut vanished_page,
-        &manager,
-        &login.token,
-        &json!({"type":"duplicate_reason","reason":REASON}),
-    )
-    .await?;
-    client
-        .execute(
-            "UPDATE companies SET registration_number=NULL WHERE tenant_id=$1 AND id=$2",
-            &[&tenant, &vanished_id],
+    for can_list in [true, false] {
+        if !can_list {
+            client
+                .execute(
+                    "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
+                 VALUES($1,$2,$3,false)",
+                    &[&tenant, &manager.user(), &bilibi_company::LIST],
+                )
+                .await?;
+            client
+                .execute(
+                    "UPDATE companies SET registration_number=$3 WHERE tenant_id=$1 AND id=$2",
+                    &[&tenant, &vanished_id, &vanished_registration],
+                )
+                .await?;
+        }
+        let code = format!("zephyr_dairy_{can_list}_{stamp}");
+        let mut vanished_page = mount(db, &pages, &manager).await?;
+        let opened = send(
+            db,
+            &mut vanished_page,
+            &manager,
+            &login.token,
+            &json!({"type":"create_company","intent":"anyway","name":"Zephyr Dairy",
+                "registration_number":vanished_registration,"code":code,"code_edited":true}),
         )
         .await?;
-    let vanished = send(db, &mut vanished_page, &manager, &login.token, &confirm).await?;
-    checks.check(
-        "when the last match disappears confirmation saves nothing and closes",
-        opened.html.as_str().contains("Tiger Textiles")
-            && vanished.redirect.is_none()
-            && !vanished.html.as_str().contains("company-duplicate-confirm")
-            && !vanished.html.as_str().contains("Tiger Textiles"),
-        vanished.redirect,
-    );
-    let stale_override = [PlannedOperation {
-        key: CREATE.into(),
-        input: json!({"name":"Zephyr Dairy","registration_number":vanished_registration,
-            "create_anyway":{"candidate_ids":[vanished_id],"reason":REASON}}),
-    }];
-    let stale_preview = plans.preview(db, &agent, &stale_override).await?;
-    checks.check(
-        "AI preview refuses override IDs when the current set is empty",
-        stale_preview["valid"] == false
-            && stale_preview["results"][0]["error"]["fields"]["create_anyway"].is_array(),
-        stale_preview,
-    );
+        send(
+            db,
+            &mut vanished_page,
+            &manager,
+            &login.token,
+            &json!({"type":"duplicate_reason","reason":REASON}),
+        )
+        .await?;
+        let ids = if can_list {
+            vec![vanished_id]
+        } else {
+            Vec::new()
+        };
+        let mut override_plan = [PlannedOperation {
+            key: CREATE.into(),
+            input: json!({"name":"Zephyr Dairy","code":code,"registration_number":vanished_registration,
+                "create_anyway":{"candidate_ids":ids,"reason":"Separate\0entities"}}),
+        }];
+        let bad_reason = plans.preview(db, &agent, &override_plan).await?;
+        checks.check(
+            "a NUL in the override reason is refused before approval",
+            bad_reason["results"][0]["error"]["fields"]["create_anyway"]
+                == json!(["The reason must not contain a NUL character."]),
+            (can_list, bad_reason),
+        );
+        override_plan[0].input["create_anyway"]["reason"] = json!(REASON);
+        client
+            .execute(
+                "UPDATE companies SET registration_number=NULL WHERE tenant_id=$1 AND id=$2",
+                &[&tenant, &vanished_id],
+            )
+            .await?;
+        let vanished = send(db, &mut vanished_page, &manager, &login.token, &confirm).await?;
+        let preview = plans.preview(db, &agent, &override_plan).await?;
+        let commit = plans.commit(db, &agent_scope, &agent, &override_plan).await;
+        let created = client
+            .query_opt(
+                "SELECT id FROM companies WHERE tenant_id=$1 AND code=$2",
+                &[&tenant, &code],
+            )
+            .await?;
+        checks.check(
+            "when the last match disappears both doors refuse and save nothing",
+            opened.html.as_str().contains("company-duplicate-confirm")
+                && opened.html.as_str().contains("Tiger Textiles") == can_list
+                && vanished.redirect.is_none()
+                && !vanished.html.as_str().contains("company-duplicate-confirm")
+                && !vanished.html.as_str().contains("Tiger Textiles")
+                && preview["valid"] == false
+                && preview["results"][0]["error"]["fields"]["create_anyway"].is_array()
+                && matches!(&commit, Err(bilibi_agent_api::Error::InvalidInput(fields))
+                    if fields.contains_key("create_anyway"))
+                && created.is_none(),
+            (can_list, vanished.redirect, preview, commit, created),
+        );
+        if !can_list {
+            client.execute(
+                "DELETE FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3",
+                &[&tenant, &manager.user(), &bilibi_company::LIST],
+            ).await?;
+        }
+    }
 
     let mut tx = mutations
         .begin(&mut client, manager.mutation_context("company.create"))

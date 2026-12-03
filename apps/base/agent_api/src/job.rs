@@ -328,10 +328,11 @@ impl JobContracts {
                 .await?
         } else {
             owner
-                .preview(
+                .preview_for_commit(
                     &crate::TransactionRead(tx.sql(), &reservations),
                     &scope,
                     input,
+                    None,
                 )
                 .await
         };

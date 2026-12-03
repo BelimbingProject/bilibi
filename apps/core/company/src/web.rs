@@ -1113,6 +1113,9 @@ impl CompanyPage {
     }
 
     fn create_errors(&mut self, fields: BTreeMap<String, Vec<String>>) {
+        if fields.keys().any(|field| field != "create_anyway") {
+            self.confirming_duplicate = false;
+        }
         self.errors = fields
             .into_iter()
             .flat_map(|(field, messages)| {
@@ -1864,6 +1867,7 @@ impl CompanyPage {
                 }
                 self.errors = errors;
                 if !self.errors.is_empty() {
+                    self.confirming_duplicate = false;
                     db.release();
                     return Ok(None);
                 }
@@ -1887,7 +1891,7 @@ impl CompanyPage {
                         "reason": self.duplicate_reason,
                     });
                     let redirect = self.submit_create(db, &call, override_input).await?;
-                    if redirect.is_some() {
+                    if redirect.is_some() || !self.confirming_duplicate {
                         return Ok(redirect);
                     }
                 }

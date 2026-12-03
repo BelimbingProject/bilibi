@@ -340,6 +340,12 @@ pub async fn check_create(
     preview_matches: Option<&CreateMatches>,
 ) -> Result<Vec<FieldError>> {
     if let Some(anyway) = &new.create_anyway {
+        if anyway.reason.contains('\0') {
+            return Ok(vec![FieldError::new(
+                "create_anyway",
+                "The reason must not contain a NUL character.",
+            )]);
+        }
         if !(1..=500).contains(&anyway.reason.trim().chars().count())
             || anyway.candidate_ids.len() > 100
             || anyway.candidate_ids.iter().any(|id| *id <= 0)
@@ -374,7 +380,7 @@ pub async fn check_create(
     };
     let allowed = match matches {
         Some(matches) => match &matches.candidates {
-            None => anyway.candidate_ids.is_empty(),
+            None => anyway.candidate_ids.is_empty() && (!require_reason || matches.likely),
             Some(visible) if require_reason => {
                 visible.len() == anyway.candidate_ids.len()
                     && visible

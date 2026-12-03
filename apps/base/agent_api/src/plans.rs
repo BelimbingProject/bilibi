@@ -470,6 +470,19 @@ impl Plans {
                 }?;
                 Ok(preview.envelope(&op.key))
             }
+            Handler::SafeWrite(owner)
+                if references.is_empty() && matches!(tx, PreviewTransaction::Mutation(_)) =>
+            {
+                Ok(owner
+                    .preview_for_commit(
+                        &crate::TransactionRead(tx.sql(), reservations),
+                        scope,
+                        &op.input,
+                        prepared,
+                    )
+                    .await?
+                    .envelope(&op.key))
+            }
             Handler::SafeWrite(owner) if references.is_empty() => Ok(owner
                 .preview_prepared(
                     &crate::TransactionRead(tx.sql(), reservations),

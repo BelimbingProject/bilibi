@@ -414,95 +414,28 @@ impl WriteHandler for Create {
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
+        Self::review(client, scope, input, true)
+    }
+    fn preview_for_commit<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+        _prepared: Option<&'a Value>,
+    ) -> OperationFuture<'a> {
+        Self::review(client, scope, input, false)
+    }
+    fn lock_before_plan<'a>(
+        &'a self,
+        tx: &'a tokio_postgres::Transaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a, ()> {
         Box::pin(async move {
-            let (mut new, custom_values, activities, metadata) = parse(input)?;
-            if let Some(tx) = client.transaction() {
+            if input["parent_id"].is_i64() {
                 crate::hierarchy::lock(tx, scope).await?;
             }
-            let generated = organisation::trimmed(&new.code).is_none();
-            if generated {
-                new.code = Some(
-                    organisation::available_code_for_preview(client, scope.tenant(), &new.name)
-                        .await?,
-                );
-            }
-            let hierarchy = ParentChanges::preview(client);
-            let preview = organisation::preview_create_with_hierarchy(
-                client,
-                scope,
-                &new,
-                &custom_values,
-                &hierarchy,
-            )
-            .await?
-            .map_err(invalid)?;
-            let company = preview.company;
-            if let Some(parent) = company.parent_id {
-                reserve_writable_company(client, parent, "parent_id")?;
-            }
-            if new.create_anyway.is_some() || scope.channel() == Channel::Job {
-                let errors =
-                    crate::duplicates::check_create(client, scope, &new, Some(&preview.matches))
-                        .await?;
-                if !errors.is_empty() {
-                    return Err(invalid(errors));
-                }
-            }
-            if !generated
-                && !client.reserve_explicit_preview_code("core.company.code", &company.code)
-            {
-                return Err(invalid(vec![FieldError::new(
-                    "code",
-                    "has already been taken",
-                )]));
-            }
-            let fields = [
-                ("name", json!(company.name)),
-                ("code", json!(company.code)),
-                ("status", json!(company.status)),
-                ("parent_id", json!(company.parent_id)),
-                ("legal_name", json!(company.legal_name)),
-                ("registration_number", json!(company.registration_number)),
-                ("tax_id", json!(company.tax_id)),
-                ("legal_entity_type_id", json!(company.legal_entity_type_id)),
-                ("jurisdiction", json!(company.jurisdiction)),
-                ("email", json!(company.email)),
-                ("phone", json!(company.phone)),
-                ("website", json!(company.website)),
-            ];
-            let changes: Vec<Value> = fields
-                .into_iter()
-                .filter(|(_, to)| !to.is_null() && to.as_str() != Some(""))
-                .map(|(field, to)| json!({"field":field,"from":null,"to":to}))
-                .collect();
-            let matches = preview.matches;
-            let mut changes = changes;
-            changes.extend(
-                custom_values
-                    .iter()
-                    .filter(|(field, _)| *field != crate::field_contributions::CUSTOM)
-                    .filter(|(_, value)| !value.is_null() && value.as_str() != Some(""))
-                    .map(|(field, value)| json!({"field":field,"from":null,"to":value})),
-            );
-            for (field, value) in [("scope_activities", activities), ("metadata", metadata)] {
-                if let Some(value) = value {
-                    changes.push(json!({"field":field,"from":null,"to":value}));
-                }
-            }
-            changes.extend(
-                crate::field_contributions::custom_patch(&custom_values)
-                    .iter()
-                    .filter(|(_, value)| {
-                        !value.is_null()
-                            && value.as_str() != Some("")
-                            && value.as_array().is_none_or(|codes| !codes.is_empty())
-                    })
-                    .map(|(key, value)| json!({"field":crate::field_contributions::custom_name(key),"from":null,"to":value})),
-            );
-            if let Some(parent) = company.parent_id {
-                ParentChanges::record_create(client, parent);
-            }
-            Ok(json!({"summary":"Create company","changes":changes,"duplicate_candidates":matches.candidates,"duplicates_likely":matches.likely,"create_anyway":new.create_anyway}).into())
+            Ok(())
         })
     }
     fn commit<'a>(
@@ -548,6 +481,110 @@ impl WriteHandler for Create {
                 }
                 organisation::CreateOutcome::Refused(errors) => Err(invalid(errors)),
             }
+        })
+    }
+}
+
+impl Create {
+    fn review<'a>(
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+        discover_duplicates: bool,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let (mut new, custom_values, activities, metadata) = parse(input)?;
+            let generated = organisation::trimmed(&new.code).is_none();
+            if generated {
+                new.code = Some(
+                    organisation::available_code_for_preview(client, scope.tenant(), &new.name)
+                        .await?,
+                );
+            }
+            let hierarchy = ParentChanges::preview(client);
+            let company = organisation::preview_create_with_hierarchy(
+                client,
+                scope,
+                &new,
+                &custom_values,
+                &hierarchy,
+            )
+            .await?
+            .map_err(invalid)?;
+            if let Some(parent) = company.parent_id {
+                reserve_writable_company(client, parent, "parent_id")?;
+            }
+            let matches = if discover_duplicates {
+                let matches = crate::duplicates::create_matches(client, scope, &new).await?;
+                if let Some(override_input) = new.create_anyway.as_mut() {
+                    override_input.reason = override_input.reason.trim().to_owned();
+                }
+                if new.create_anyway.is_some() || scope.channel() == Channel::Job {
+                    let errors =
+                        crate::duplicates::check_create(client, scope, &new, Some(&matches))
+                            .await?;
+                    if !errors.is_empty() {
+                        return Err(invalid(errors));
+                    }
+                }
+                Some(matches)
+            } else {
+                None
+            };
+            if !generated
+                && !client.reserve_explicit_preview_code("core.company.code", &company.code)
+            {
+                return Err(invalid(vec![FieldError::new(
+                    "code",
+                    "has already been taken",
+                )]));
+            }
+            let fields = [
+                ("name", json!(company.name)),
+                ("code", json!(company.code)),
+                ("status", json!(company.status)),
+                ("parent_id", json!(company.parent_id)),
+                ("legal_name", json!(company.legal_name)),
+                ("registration_number", json!(company.registration_number)),
+                ("tax_id", json!(company.tax_id)),
+                ("legal_entity_type_id", json!(company.legal_entity_type_id)),
+                ("jurisdiction", json!(company.jurisdiction)),
+                ("email", json!(company.email)),
+                ("phone", json!(company.phone)),
+                ("website", json!(company.website)),
+            ];
+            let changes: Vec<Value> = fields
+                .into_iter()
+                .filter(|(_, to)| !to.is_null() && to.as_str() != Some(""))
+                .map(|(field, to)| json!({"field":field,"from":null,"to":to}))
+                .collect();
+            let mut changes = changes;
+            changes.extend(
+                custom_values
+                    .iter()
+                    .filter(|(field, _)| *field != crate::field_contributions::CUSTOM)
+                    .filter(|(_, value)| !value.is_null() && value.as_str() != Some(""))
+                    .map(|(field, value)| json!({"field":field,"from":null,"to":value})),
+            );
+            for (field, value) in [("scope_activities", activities), ("metadata", metadata)] {
+                if let Some(value) = value {
+                    changes.push(json!({"field":field,"from":null,"to":value}));
+                }
+            }
+            changes.extend(
+                crate::field_contributions::custom_patch(&custom_values)
+                    .iter()
+                    .filter(|(_, value)| {
+                        !value.is_null()
+                            && value.as_str() != Some("")
+                            && value.as_array().is_none_or(|codes| !codes.is_empty())
+                    })
+                    .map(|(key, value)| json!({"field":crate::field_contributions::custom_name(key),"from":null,"to":value})),
+            );
+            if let Some(parent) = company.parent_id {
+                ParentChanges::record_create(client, parent);
+            }
+            Ok(json!({"summary":"Create company","changes":changes,"duplicate_candidates":matches.as_ref().and_then(|matches| matches.candidates.as_ref()),"duplicates_likely":matches.as_ref().is_some_and(|matches| matches.likely),"create_anyway":new.create_anyway.filter(|_| discover_duplicates)}).into())
         })
     }
 }

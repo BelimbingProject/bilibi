@@ -735,14 +735,20 @@ pub async fn preview_create_with_fields(
     new: &NewCompany,
     fields: &crate::CompanyFieldValues,
 ) -> Result<std::result::Result<CreatePreview, Vec<FieldError>>> {
-    preview_create_with_hierarchy(
+    let company = match preview_create_with_hierarchy(
         client,
         scope,
         new,
         fields,
         &crate::hierarchy::ParentChanges::default(),
     )
-    .await
+    .await?
+    {
+        Ok(company) => company,
+        Err(errors) => return Ok(Err(errors)),
+    };
+    let matches = crate::duplicates::create_matches(client, scope, new).await?;
+    Ok(Ok(CreatePreview { company, matches }))
 }
 
 pub(super) async fn preview_create_with_hierarchy(
@@ -751,7 +757,7 @@ pub(super) async fn preview_create_with_hierarchy(
     new: &NewCompany,
     fields: &crate::CompanyFieldValues,
     changes: &crate::hierarchy::ParentChanges,
-) -> Result<std::result::Result<CreatePreview, Vec<FieldError>>> {
+) -> Result<std::result::Result<ValidCompany, Vec<FieldError>>> {
     authorize_proof(client, scope, CREATE).await?;
     let restricted = crate::field_contributions::effective_restrictions_read(client, scope).await?;
     let mut field_errors = crate::field_contributions::validate_create(fields);
@@ -800,8 +806,7 @@ pub(super) async fn preview_create_with_hierarchy(
     if !errors.is_empty() {
         return Ok(Err(errors));
     }
-    let matches = crate::duplicates::create_matches(client, scope, new).await?;
-    Ok(Ok(CreatePreview { company, matches }))
+    Ok(Ok(company))
 }
 
 /// One page of companies: search words over name, code and legal name

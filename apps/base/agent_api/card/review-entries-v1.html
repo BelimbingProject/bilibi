@@ -193,7 +193,6 @@ function stepTitle(row) {
 }
 const restricted = value => value && typeof value === 'object' && value.restricted === true;
 const restrictedDraft = (row,schema,key,value) => row.restricted?.has(key)||(!literalObject(schema)&&restricted(value));
-const restrictionMarker = value => restricted(value)&&Object.keys(value).length===1;
 const unwrap = value => value && Object.hasOwn(value,'result') ? value.result : value;
 function el(tag, attributes={}, children=[]) {
   const node=document.createElement(tag);
@@ -853,8 +852,7 @@ function facts(value,row) {
       else {
         const verbatim=verbatimField(schemaFor(row),key);
         const changed=!!before&&JSON.stringify(old)!==JSON.stringify(item);
-        const masked=structured&&restrictionMarker(item)&&(row.restricted?.has(key)||!restrictionMarker(row.input[key]));
-        if(verbatim||!before||changed)line(name.join(' · '),item,old,changed,verbatim,structured&&!masked);
+        if(verbatim||!before||changed)line(name.join(' · '),item,old,changed,verbatim,structured);
       }
     }
   }
@@ -909,7 +907,7 @@ function renderReviews() {
       if ((row.key||state.data.key)==='core.company.create' && typeof preview.create_anyway?.reason==='string') {
         detail.append(el('div',{class:'value-line'},[
           el('p',{text:'Reason for creating another company'}),
-          el('p',{class:'verbatim',text:preview.create_anyway.reason.trim()})
+          el('p',{class:'verbatim',text:preview.create_anyway.reason})
         ]));
       }
       detail.append(facts(preview,row));
