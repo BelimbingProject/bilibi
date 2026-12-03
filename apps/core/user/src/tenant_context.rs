@@ -547,26 +547,4 @@ impl UserService {
             .map(|row| (row.get(0), row.get(1)))
             .collect())
     }
-
-    /// Another active staff membership `(tenant_id, user_id, person_id)` of
-    /// `identity` outside `(excluding_tenant, excluding_user)`, used to re-home
-    /// a portable AI connection when one customer membership is removed or reset.
-    pub async fn fallback_portable_membership(
-        &self,
-        sql: &(impl GenericClient + Sync),
-        identity: i64,
-        excluding_tenant: i64,
-        excluding_user: i64,
-    ) -> bilibi_database::Result<Option<(i64, i64, Option<i64>)>> {
-        if identity <= 0 {
-            return Ok(None);
-        }
-        Ok(sql
-            .query_opt(
-                "SELECT u.tenant_id,u.id,u.person_id FROM users u JOIN user_identities i ON i.id=u.identity_id JOIN tenants t ON t.id=u.tenant_id WHERE u.identity_id=$1 AND NOT (u.tenant_id=$2 AND u.id=$3) AND u.kind='staff' AND u.status='active' AND u.deleted_at IS NULL AND i.kind='staff' AND i.status='active' AND i.deleted_at IS NULL AND t.status='active' AND t.deleted_at IS NULL ORDER BY (u.tenant_id=i.last_tenant_id) DESC NULLS LAST,u.tenant_id,u.id LIMIT 1",
-                &[&identity, &excluding_tenant, &excluding_user],
-            )
-            .await?
-            .map(|row| (row.get(0), row.get(1), row.get(2))))
-    }
 }

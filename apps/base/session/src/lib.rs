@@ -306,7 +306,6 @@ pub struct RevocationAccount {
     tenant: i64,
     user: i64,
     reason: CredentialRevocationReason,
-    sign_in_wide: bool,
 }
 impl RevocationAccount {
     pub fn tenant(self) -> i64 {
@@ -317,11 +316,6 @@ impl RevocationAccount {
     }
     pub fn reason(self) -> CredentialRevocationReason {
         self.reason
-    }
-    /// True when the portable sign-in itself is being reset across every
-    /// membership (`revoke_sign_in`), false for a single-tenant account action.
-    pub fn sign_in_wide(self) -> bool {
-        self.sign_in_wide
     }
 }
 
@@ -405,15 +399,6 @@ impl Sessions {
         user: i64,
         keep: Option<&str>,
     ) -> Result<Vec<String>> {
-        self.revoke_in(tx, user, keep, false).await
-    }
-    pub(crate) async fn revoke_in(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        user: i64,
-        keep: Option<&str>,
-        sign_in_wide: bool,
-    ) -> Result<Vec<String>> {
         if keep.is_some_and(str::is_empty) {
             return Err(Error::Invalid);
         }
@@ -427,7 +412,6 @@ impl Sessions {
             tenant: tx.context().tenant,
             user,
             reason: ended::revocation_reason(tx),
-            sign_in_wide,
         };
         let revokers = self.credential_revokers()?;
         tx.mutate(move |sql| {

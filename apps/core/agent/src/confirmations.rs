@@ -462,7 +462,7 @@ impl AgentAccess {
         let conf_tenant: i64 = row.get(17);
         let conf_user: i64 = row.get(18);
         let conn_identity: Option<i64> = row.get(19);
-        if !owner.owns_confirmation(conf_tenant, conf_user, conn_identity) {
+        if !owner.owns_connection(conf_tenant, conf_user, conn_identity) {
             return Err(OAuthError::NotFound);
         }
         let connection_id: i64 = row.get(0);
@@ -618,7 +618,7 @@ impl AgentAccess {
         let connection_id: i64 = locator.get(0);
         let conf_tenant: i64 = locator.get(1);
         let conf_user: i64 = locator.get(2);
-        if !owner.owns_confirmation(conf_tenant, conf_user, locator.get(3)) {
+        if !owner.owns_connection(conf_tenant, conf_user, locator.get(3)) {
             tx.rollback().await?;
             return Err(OAuthError::NotFound);
         }
@@ -636,7 +636,7 @@ impl AgentAccess {
         };
         let (conn_tenant, conn_user, conn_identity) =
             (connection.tenant, connection.user, connection.identity);
-        if !owner.owns_confirmation(conf_tenant, conf_user, conn_identity) {
+        if !owner.owns_connection(conf_tenant, conf_user, conn_identity) {
             tx.rollback().await?;
             return Err(OAuthError::NotFound);
         }

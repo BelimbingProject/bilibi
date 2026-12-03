@@ -2583,26 +2583,18 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     println!("retire_replaced_session rotates portable AI connections onto new session: true");
 
     users.remove_membership(db, &other, 9002).await?;
-    let after_remove_claims = grants
+    if grants
         .authenticate(db, &t2_origin_tokens.access_token, None)
-        .await?;
-    if after_remove_claims.tenant != 1
-        || after_remove_claims.user != 1
-        || !grants.session_switch_on(db, &after_remove_claims).await?
+        .await
+        .is_ok()
     {
-        return Err(Error::Internal.into());
-    }
-    let after_remove_scope = grants
-        .seal(db, &after_remove_claims, "xt-rehomed", None)
-        .await?;
-    if (after_remove_scope.tenant(), after_remove_scope.user()) != (1, 1) {
         return Err(Error::Internal.into());
     }
     let still_live = grants.list_connections(db, &actor).await?;
     if !still_live
         .iter()
         .any(|row| row.id == xt_id && row.revoked_at.is_none())
-        || !still_live
+        || still_live
             .iter()
             .any(|row| row.id == t2_origin_id && row.revoked_at.is_none())
     {
@@ -2617,7 +2609,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .execute("DELETE FROM users WHERE tenant_id=2 AND id=9002", &[])
         .await?;
     println!(
-        "remove_membership in second tenant re-homes and preserves portable AI connections: true"
+        "remove_membership in second tenant revokes AI connections homed there and keeps others: true"
     );
 
     println!("\n== audit evidence ==");

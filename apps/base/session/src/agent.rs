@@ -233,37 +233,6 @@ impl Sessions {
         Ok(Some((scope, authority)))
     }
 
-    /// Whether the session stored as `id` ([`crate::session_id`]) is still
-    /// live for this exact membership, without renewing browser activity.
-    pub async fn is_live(
-        &self,
-        client: &(impl GenericClient + Sync),
-        tenant: i64,
-        user: i64,
-        id: &str,
-    ) -> Result<bool> {
-        Ok(self
-            .live_session(client, id)
-            .await?
-            .is_some_and(|(scope, _)| scope.tenant() == tenant && scope.user() == user))
-    }
-
-    /// The authority the live session stored as `id` was admitted with, when
-    /// it is live for this exact membership (`None` otherwise).
-    pub async fn authority_of(
-        &self,
-        client: &(impl GenericClient + Sync),
-        tenant: i64,
-        user: i64,
-        id: &str,
-    ) -> Result<Option<AuthenticationAuthority>> {
-        Ok(self
-            .live_session(client, id)
-            .await?
-            .filter(|(scope, _)| scope.tenant() == tenant && scope.user() == user)
-            .map(|(_, authority)| authority))
-    }
-
     /// Resolves the active non-impersonating staff session row behind `scope`
     /// and returns its stored ID and sign-in authority, without renewing
     /// browser activity.

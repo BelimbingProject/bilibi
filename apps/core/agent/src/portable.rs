@@ -74,27 +74,6 @@ impl ConnectionOwner {
             }
         }
     }
-
-    pub(crate) fn owns_confirmation(
-        self,
-        conf_tenant: i64,
-        conf_user: i64,
-        conn_identity: Option<i64>,
-    ) -> bool {
-        match self {
-            Self::Portable {
-                tenant,
-                user,
-                identity,
-            } => {
-                conn_identity == Some(identity)
-                    || (conn_identity.is_none() && (conf_tenant, conf_user) == (tenant, user))
-            }
-            Self::TenantBound { tenant, user } => {
-                conn_identity.is_none() && (conf_tenant, conf_user) == (tenant, user)
-            }
-        }
-    }
 }
 
 impl AgentAccess {
@@ -278,7 +257,7 @@ impl AgentAccess {
             .await?;
         let mut summaries = Vec::with_capacity(rows.len());
         for row in &rows {
-            summaries.push(self.summarize_connection_row(client, scope, row).await?);
+            summaries.push(self.summarize_connection_row(client, row).await?);
         }
         Ok(summaries)
     }
@@ -306,13 +285,12 @@ impl AgentAccess {
             )
             .await?
             .ok_or(OAuthError::NotFound)?;
-        self.summarize_connection_row(client, scope, &row).await
+        self.summarize_connection_row(client, &row).await
     }
 
     async fn summarize_connection_row(
         &self,
         client: &(impl GenericClient + Sync),
-        scope: &Scope,
         row: &Row,
     ) -> std::result::Result<ConnectionSummary, OAuthError> {
         let revoked_at: Option<SystemTime> = row.get(4);
@@ -629,69 +607,6 @@ impl CredentialRevoker for AgentAccess {
     ) -> RevocationFuture<'a> {
         Box::pin(async move {
             let mut changes = Vec::new();
-            if !account.sign_in_wide() {
-                let portable = sql
-                    .query(
-                        "SELECT id,identity_id,acting_tenant_id,acting_user_id,previous_tenant_id,previous_user_id,previous_company_id FROM core_agent_connections WHERE tenant_id=$1 AND user_id=$2 AND identity_id IS NOT NULL AND revoked_at IS NULL ORDER BY id FOR UPDATE",
-                        &[&account.tenant(), &account.user()],
-                    )
-                    .await?;
-                for row in portable {
-                    let id: i64 = row.get(0);
-                    let identity: i64 = row.get(1);
-                    let Some((next_tenant, next_user, next_person)) = self
-                        .users
-                        .fallback_portable_membership(
-                            sql,
-                            identity,
-                            account.tenant(),
-                            account.user(),
-                        )
-                        .await?
-                    else {
-                        continue;
-                    };
-                    let old_working_t = row
-                        .get::<_, Option<i64>>(2)
-                        .unwrap_or_else(|| account.tenant());
-                    let old_working_u = row
-                        .get::<_, Option<i64>>(3)
-                        .unwrap_or_else(|| account.user());
-                    let (acting_t, acting_u) = if old_working_t == next_tenant {
-                        (None, None)
-                    } else {
-                        (Some(old_working_t), Some(old_working_u))
-                    };
-                    let prev_t: Option<i64> = row.get(4);
-                    let (prev_t, prev_u, prev_c): (Option<i64>, Option<i64>, Option<i64>) =
-                        if prev_t == Some(next_tenant) {
-                            (None, None, None)
-                        } else {
-                            (prev_t, row.get(5), row.get(6))
-                        };
-                    sql.execute(
-                        "UPDATE core_agent_connections SET tenant_id=$2,user_id=$3,person_id=$4,organisation_id=NULL,acting_tenant_id=$5,acting_user_id=$6,previous_tenant_id=$7,previous_user_id=$8,previous_company_id=$9,updated_at=now() WHERE id=$1",
-                        &[
-                            &id,
-                            &next_tenant,
-                            &next_user,
-                            &next_person,
-                            &acting_t,
-                            &acting_u,
-                            &prev_t,
-                            &prev_u,
-                            &prev_c,
-                        ],
-                    )
-                    .await?;
-                    changes.push(change(
-                        "agent_connection",
-                        id,
-                        json!({"rehomed": false}),
-                        json!({"rehomed": true}),
-                    ));
-                }
-            }
             let (revoked, _) = revoke_rows(
                 sql,
                 account.tenant(),
