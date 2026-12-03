@@ -1,13 +1,7 @@
-//! Person-page Accounts panel (embed
-//! `employee.accounts`, now `person.accounts`): the accounts that sign in as
-//! this Person, their live desks and verification, on the
-//! shared flexible table with built-in columns. An actor holding
-//! `admin.user.update` links an unlinked account to the Person and unlinks
-//! one behind the shared confirm dialog through the account update operation. The
-//! binder re-proves the actor and the Person inside its transaction; the
-//! outcome shows in the panel's own notice, as a panel cannot reach the
-//! page's flash. The host page proved the Person; the read proves
-//! `admin.user.view` again.
+//! Accounts panel on a Contact (`person.accounts`). Link and unlink use the
+//! same owner as Users, including the browser-only path for the signed-in
+//! account. The panel shows the outcome in its own notice because it cannot
+//! reach the host page's flash.
 use super::{
     event, person_accounts, render, unlinked_accounts, verified_badge, Listed, Muted, Strong,
 };
