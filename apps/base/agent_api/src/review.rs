@@ -133,7 +133,7 @@ impl Reviews {
         id: &str,
         card: &Value,
         operations: &Value,
-        replaces: Option<(&str, bool)>,
+        replaces: Option<(&str, bool, &Value)>,
     ) -> Result<()> {
         let agent = scope.agent().ok_or(Error::Forbidden)?;
         let session = agent
@@ -150,23 +150,34 @@ impl Reviews {
             "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,agent_self_report,client_identity) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session, card, operations, &report, &client_identity],
         ).await.map_err(bilibi_database::Error::from)?;
-        let replaced = if let Some((old, handoff)) = replaces {
-            let updated = tx.execute(
-                "UPDATE base_agent_api_reviews SET status='replaced',outcome=jsonb_build_object('reason','A newer review replaced this one.','replaced_by',$5::text),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND id<>$5 AND status IN ('open','refused') AND (NOT $7 OR browser_session_hash=$6)",
-                &[&old, &scope.tenant(), &scope.user(), &agent.connection(), &id, &session, &handoff],
+        let replaced = if let Some((old, handoff, completed)) = replaces {
+            let updated = tx.query_opt(
+                "UPDATE base_agent_api_reviews SET status='replaced',outcome=jsonb_build_object('reason','A newer review replaced this one.','replaced_by',$5::text) || CASE WHEN $7 THEN jsonb_build_object('results',COALESCE(card->'previous_results','[]'::jsonb) || $8::jsonb) ELSE '{}'::jsonb END,ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND id<>$5 AND status IN ('open','refused') AND (NOT $7 OR browser_session_hash=$6) RETURNING outcome->'results'",
+                &[&old, &scope.tenant(), &scope.user(), &agent.connection(), &id, &session, &handoff, completed],
             ).await.map_err(bilibi_database::Error::from)?;
-            if handoff && updated != 1 {
-                return Err(crate::invalid(
-                    "replaces",
-                    "The earlier review is no longer pending in this session.",
-                ));
+            if handoff {
+                let prior: Value = updated
+                    .as_ref()
+                    .ok_or_else(|| {
+                        crate::invalid(
+                            "replaces",
+                            "The earlier review is no longer pending in this session.",
+                        )
+                    })?
+                    .get(0);
+                if prior.as_array().is_some_and(|results| !results.is_empty()) {
+                    tx.execute(
+                        "UPDATE base_agent_api_reviews SET card=card || jsonb_build_object('previous_results',$3::jsonb) WHERE tenant_id=$1 AND id=$2",
+                        &[&scope.tenant(), &id, &prior],
+                    ).await.map_err(bilibi_database::Error::from)?;
+                }
             }
-            updated == 1
+            updated.is_some()
         } else {
             false
         };
         tx.commit().await.map_err(bilibi_database::Error::from)?;
-        if let (true, Some((old, _))) = (replaced, replaces) {
+        if let (true, Some((old, _, _))) = (replaced, replaces) {
             let _ = self.changed.send(old.to_owned());
         }
         Ok(())
@@ -312,7 +323,7 @@ impl Reviews {
         let terminal = status != "refused";
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let changed = client.execute(
-            "UPDATE base_agent_api_reviews SET status=CASE WHEN $6 IN ('saved','edited_and_saved') THEN CASE WHEN original_operations=($7::jsonb)->'final_operations' THEN 'saved' ELSE 'edited_and_saved' END ELSE $6 END,outcome=$7,ended_at=CASE WHEN $8 THEN clock_timestamp() END,card=CASE WHEN $8 THEN '{}'::jsonb ELSE card END,original_operations=CASE WHEN $8 THEN '[]'::jsonb ELSE original_operations END WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused')",
+            "UPDATE base_agent_api_reviews SET status=CASE WHEN $6 IN ('saved','edited_and_saved') THEN CASE WHEN original_operations=($7::jsonb)->'final_operations' THEN 'saved' ELSE 'edited_and_saved' END ELSE $6 END,outcome=($7::jsonb - 'previous_results') || CASE WHEN card ? 'previous_results' THEN jsonb_build_object('previous_results',card->'previous_results') ELSE '{}'::jsonb END,ended_at=CASE WHEN $8 THEN clock_timestamp() END,card=CASE WHEN $8 THEN '{}'::jsonb ELSE card END,original_operations=CASE WHEN $8 THEN '[]'::jsonb ELSE original_operations END WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused')",
             &[&id, &scope.tenant(), &scope.user(), &connection, &session, &status, &outcome, &terminal],
         ).await.map_err(bilibi_database::Error::from)?;
         if changed != 1 {
@@ -338,7 +349,7 @@ impl Reviews {
     ) -> Result<()> {
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let rows = client.query(
-            "UPDATE base_agent_api_reviews SET status='cancelled',outcome=jsonb_build_object('reason',$3::text),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE connection_id=$1 AND browser_session_hash=sha256(convert_to($2,'UTF8')) AND ($4::timestamptz IS NULL OR created_at<$4) AND status IN ('open','refused') RETURNING id",
+            "UPDATE base_agent_api_reviews SET status='cancelled',outcome=jsonb_build_object('reason',$3::text) || CASE WHEN card ? 'previous_results' THEN jsonb_build_object('previous_results',card->'previous_results') ELSE '{}'::jsonb END,ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE connection_id=$1 AND browser_session_hash=sha256(convert_to($2,'UTF8')) AND ($4::timestamptz IS NULL OR created_at<$4) AND status IN ('open','refused') RETURNING id",
             &[&connection, &session, &reason, &before],
         ).await.map_err(bilibi_database::Error::from)?;
         for row in rows {
@@ -352,7 +363,7 @@ impl Reviews {
     pub async fn cancel_session(&self, db: &Db, session: &str) -> Result<()> {
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let rows = client.query(
-            "UPDATE base_agent_api_reviews SET status='cancelled',outcome=jsonb_build_object('reason','The browser session ended.'),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE browser_session_hash=sha256(convert_to($1,'UTF8')) AND status IN ('open','refused') RETURNING id",
+            "UPDATE base_agent_api_reviews SET status='cancelled',outcome=jsonb_build_object('reason','The browser session ended.') || CASE WHEN card ? 'previous_results' THEN jsonb_build_object('previous_results',card->'previous_results') ELSE '{}'::jsonb END,ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE browser_session_hash=sha256(convert_to($1,'UTF8')) AND status IN ('open','refused') RETURNING id",
             &[&session],
         ).await.map_err(bilibi_database::Error::from)?;
         for row in rows {
@@ -372,7 +383,7 @@ impl Reviews {
     async fn end_orphaned(&self, db: &Db, tenant: i64, user: i64) -> Result<()> {
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let rows = client.query(
-            "UPDATE base_agent_api_reviews r SET status='cancelled',outcome=jsonb_build_object('reason','The browser session ended.'),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE r.tenant_id=$1 AND r.user_id=$2 AND r.status IN ('open','refused') AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.expires_at>now() AND sha256(convert_to(s.id,'UTF8'))=r.browser_session_hash) RETURNING r.id",
+            "UPDATE base_agent_api_reviews r SET status='cancelled',outcome=jsonb_build_object('reason','The browser session ended.') || CASE WHEN card ? 'previous_results' THEN jsonb_build_object('previous_results',card->'previous_results') ELSE '{}'::jsonb END,ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE r.tenant_id=$1 AND r.user_id=$2 AND r.status IN ('open','refused') AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.expires_at>now() AND sha256(convert_to(s.id,'UTF8'))=r.browser_session_hash) RETURNING r.id",
             &[&tenant, &user],
         ).await.map_err(bilibi_database::Error::from)?;
         for row in rows {
@@ -408,9 +419,16 @@ impl Reviews {
             if !row.get::<_, bool>(2) {
                 return Err(Error::Forbidden);
             }
-            Ok::<Value, Error>(
-                json!({"review_id":id,"status":row.get::<_,String>(0),"outcome":row.get::<_,Option<Value>>(1)}),
-            )
+            let mut outcome: Value = row.get::<_, Option<Value>>(1).unwrap_or(Value::Null);
+            if let Some(object) = outcome.as_object_mut() {
+                if let Some(Value::Array(mut prior)) = object.remove("previous_results") {
+                    if let Some(Value::Array(current)) = object.remove("results") {
+                        prior.extend(current);
+                    }
+                    object.insert("results".into(), Value::Array(prior));
+                }
+            }
+            Ok(json!({"review_id":id,"status":row.get::<_,String>(0),"outcome":outcome}))
         }
         let mut receiver = self.changed.subscribe();
         let first = read(db, scope, id, agent.connection(), session).await?;
@@ -537,6 +555,7 @@ pub(crate) fn input_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"properties":{
         "key":{"type":"string","maxLength":255,"description":"Discovered reviewed write key for entries. Omit when supplying operations."},
         "entries":{"type":"array","minItems":1,"maxItems":MAX_REVIEW_ENTRIES,"items":{"type":"object"},"description":"Draft inputs for one key. Supply either key and entries, or ordered operations."},
+        "completed_results":{"type":"array","maxItems":MAX_REVIEW_ENTRIES,"items":{"type":"object"},"description":"Saved receipts from batches already completed before a Company browser handoff."},
         "company_browser_handoff":{"type":"boolean","description":"Set by the review card when continuing an edited Company review in Bilibi."},
         "replaces":{"type":"string","pattern":"^[0-9a-f]{32}$","description":"The review_id of an earlier review this one corrects or supersedes. That review ends as replaced, so only this one can be approved."},
         "operations":{"type":"array","minItems":1,"items":{"type":"object","required":["key","input"],"additionalProperties":false,"properties":{"key":{"type":"string","description":"Exact write key from search, such as core.company.create."},"input":{"type":"object","description":"The fields of that write, as one object. A field that takes the ID of a record an earlier step creates holds {\"$ref\":\"N.id\"}, N being that step's one-based number."}}},"description":"Ordered writes with different keys, one step per record, for example [{\"key\":\"core.company.create\",\"input\":{\"name\":\"Acme\",\"code\":\"Acme\"}},{\"key\":\"core.affiliation.contact.create\",\"input\":{\"name\":\"Ann Lee\",\"organisation_id\":{\"$ref\":\"1.id\"}}}]. Reviewed and approved as one atomic plan; never split across plans."}
@@ -597,6 +616,7 @@ fn draft(input: Value) -> Result<(Vec<crate::plans::PlannedOperation>, bool)> {
     };
     object.remove("replaces");
     object.remove("company_browser_handoff");
+    object.remove("completed_results");
     if let Some(unknown) = object
         .keys()
         .find(|key| !matches!(key.as_str(), "key" | "entries" | "operations"))
@@ -715,6 +735,22 @@ pub(crate) async fn open(
             return Err(crate::invalid(
                 "company_browser_handoff",
                 "A Company handoff must replace a pending review.",
+            ));
+        }
+    };
+    let completed = match input.get("completed_results") {
+        None => json!([]),
+        Some(Value::Array(results))
+            if handoff
+                && results.len() <= MAX_REVIEW_ENTRIES
+                && results.iter().all(Value::is_object) =>
+        {
+            json!(results)
+        }
+        _ => {
+            return Err(crate::invalid(
+                "completed_results",
+                "Only a Company handoff can carry saved batch receipts.",
             ));
         }
     };
@@ -844,7 +880,7 @@ pub(crate) async fn open(
             &review_id,
             &card,
             &operations_json,
-            replaces.as_deref().map(|old| (old, handoff)),
+            replaces.as_deref().map(|old| (old, handoff, &completed)),
         )
         .await?;
     Ok(card)

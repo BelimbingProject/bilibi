@@ -370,7 +370,12 @@ pub async fn check_create(
     let fresh;
     let matches = match preview_matches {
         Some(matches) => Some(matches),
-        None if require_reason => {
+        None if require_reason
+            || new
+                .create_anyway
+                .as_ref()
+                .is_some_and(|anyway| !anyway.candidate_ids.is_empty()) =>
+        {
             fresh = create_matches(client, scope, new).await?;
             Some(&fresh)
         }
@@ -397,9 +402,12 @@ pub async fn check_create(
                         .iter()
                         .all(|candidate| anyway.candidate_ids.contains(&candidate.id))
             }
-            Some(_) => true,
+            Some(visible) => anyway
+                .candidate_ids
+                .iter()
+                .all(|id| visible.iter().any(|candidate| candidate.id == *id)),
         },
-        None => anyway.candidate_ids.is_empty() || can_list(client, scope).await?,
+        None => anyway.candidate_ids.is_empty(),
     };
     Ok(if allowed {
         Vec::new()

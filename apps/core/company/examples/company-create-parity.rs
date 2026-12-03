@@ -923,6 +923,31 @@ async fn main() -> Result<(), Error> {
             && suggested_commit["results"][0]["result"]["result"]["record"]["id"].is_i64(),
         (suggested_preview, suggested_commit),
     );
+    let stale_code = format!("suggested_stale_{stamp}");
+    let stale_override = [PlannedOperation {
+        key: CREATE.into(),
+        input: json!({"name":"Zephyr Dairy","code":stale_code,"registration_number":vanished_registration,
+            "create_anyway":{"candidate_ids":[vanished_id],"reason":REASON}}),
+    }];
+    let preview = plans.preview(db, &agent, &stale_override).await?;
+    let commit = plans
+        .commit(db, &agent_scope, &agent, &stale_override)
+        .await;
+    let wrote = client
+        .query_opt(
+            "SELECT id FROM companies WHERE tenant_id=$1 AND code=$2",
+            &[&tenant, &stale_code],
+        )
+        .await?
+        .is_some();
+    checks.check(
+        "suggest mode refuses a vanished candidate at preview and commit",
+        preview["results"][0]["error"]["fields"]["create_anyway"].is_array()
+            && matches!(&commit, Err(bilibi_agent_api::Error::InvalidInput(fields))
+                if fields.contains_key("create_anyway"))
+            && !wrote,
+        (preview, commit, wrote),
+    );
 
     println!("== live permission refusal");
     let mut denied_page = mount(db, &pages, &manager).await?;
@@ -1070,7 +1095,11 @@ async fn main() -> Result<(), Error> {
         "name":format!("Browser approved {stamp}"),"registration_number":agent_registration,
         "code":format!("browser_approved_{stamp}"),"metadata":{"remove":"before approval"},
     });
-    let request = tool("review_entries", json!({"key":CREATE,"entries":[draft]}));
+    let first = json!({"name":format!("First reviewed batch {stamp}"),"code":format!("first_review_batch_{stamp}")});
+    let request = tool(
+        "review_entries",
+        json!({"key":CREATE,"entries":[first,draft]}),
+    );
     let bilibi_agent_api::mcp::Outcome::Reply(opened_review) =
         bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
     else {
@@ -1079,6 +1108,20 @@ async fn main() -> Result<(), Error> {
     let review_id = opened_review["result"]["structuredContent"]["review_id"]
         .as_str()
         .ok_or("missing browser review ID")?;
+    let request = tool(
+        "commit",
+        json!({"review_id":review_id,"operations":[{"key":CREATE,"input":first}]}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(first_saved) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
+    else {
+        return Err("missing first batch response".into());
+    };
+    let first_receipt =
+        &first_saved["result"]["structuredContent"]["results"][0]["result"]["result"];
+    let first_id = first_receipt["record"]["id"]
+        .as_i64()
+        .ok_or("missing first saved company")?;
     let mut edited = draft;
     edited
         .as_object_mut()
@@ -1105,7 +1148,8 @@ async fn main() -> Result<(), Error> {
     );
     let replacement = tool(
         "review_entries",
-        json!({"replaces":review_id,"key":CREATE,"entries":[edited]}),
+        json!({"replaces":review_id,"company_browser_handoff":true,"completed_results":[first_receipt],
+            "key":CREATE,"entries":[edited]}),
     );
     let bilibi_agent_api::mcp::Outcome::Reply(opened_replacement) =
         bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &replacement).await
@@ -1171,13 +1215,36 @@ async fn main() -> Result<(), Error> {
     let finished = tool(
         "review_outcome",
         json!({"review_id":replacement_id,"status":"saved",
-        "outcome":{"final_operations":[{"key":CREATE,"input":edited}]}}),
+        "outcome":{"final_operations":[{"key":CREATE,"input":edited}],
+            "results":[receipt["results"][0]["result"]["result"]]}}),
     );
     let bilibi_agent_api::mcp::Outcome::Reply(finished) =
         bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &finished).await
     else {
         return Err("missing completed review response".into());
     };
+    for (id, expected) in [
+        (review_id, vec![first_id]),
+        (replacement_id, vec![first_id, saved_id]),
+    ] {
+        let request = tool("review_status", json!({"review_id":id}));
+        let bilibi_agent_api::mcp::Outcome::Reply(status) =
+            bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
+        else {
+            return Err("missing review status response".into());
+        };
+        let results = status["result"]["structuredContent"]["outcome"]["results"]
+            .as_array()
+            .ok_or("missing saved batch receipts")?;
+        checks.check(
+            "review status keeps the saved receipts across the Company handoff",
+            results
+                .iter()
+                .map(|result| result["record"]["id"].as_i64())
+                .eq(expected.into_iter().map(Some)),
+            status,
+        );
+    }
     let repeated = tool(
         "review_entries",
         json!({"replaces":replacement_id,"company_browser_handoff":true,"key":CREATE,"entries":[edited]}),
