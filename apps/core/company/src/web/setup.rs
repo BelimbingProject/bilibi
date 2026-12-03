@@ -11,6 +11,10 @@ use super::{
 };
 use crate::{primary, CompanyService, CreateOutcome, FieldError, NewCompany, WriteError};
 use askama::Template;
+use bilibi_agent_api::{
+    page::{Call, PageContracts},
+    Error as ContractError,
+};
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -66,6 +70,7 @@ struct Settled<'a> {
 
 pub(crate) struct Setup {
     company: Arc<CompanyService>,
+    contracts: Arc<PageContracts>,
     /// `None` until the first draw decides it from whether any company exists.
     select_mode: Option<bool>,
     form: HashMap<String, String>,
@@ -73,9 +78,10 @@ pub(crate) struct Setup {
     flash: Flash,
 }
 impl Setup {
-    pub fn new(company: Arc<CompanyService>) -> Self {
+    pub fn new(company: Arc<CompanyService>, contracts: Arc<PageContracts>) -> Self {
         Self {
             company,
+            contracts,
             select_mode: None,
             form: HashMap::new(),
             errors: Vec::new(),
@@ -203,7 +209,13 @@ impl Setup {
     }
 
     /// One event; `Some(url)` when the operator now stands on that company.
-    async fn event(&mut self, db: &mut Db, scope: &Scope, value: &Value) -> Result<Option<String>> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<Option<String>> {
         let get = |key| value.get(key).and_then(Value::as_str).unwrap_or("");
         match get("type") {
             "set_mode" => match get("mode") {
@@ -217,7 +229,18 @@ impl Setup {
                         .put(StatusKind::Error, "Select a company in this workspace.");
                     return Ok(None);
                 };
-                match self.company.designate_operator_company(db, scope, id).await {
+                let call = Call {
+                    scope,
+                    credential,
+                    service: "core/company.pages",
+                    event: "designate",
+                    contract: crate::agent_operations::administration::PRIMARY_DESIGNATE,
+                };
+                match self
+                    .contracts
+                    .submit(db, &call, serde_json::json!({"company_id":id}))
+                    .await
+                {
                     Ok(_) => {
                         self.flash.put(
                             StatusKind::Success,
@@ -225,13 +248,23 @@ impl Setup {
                         );
                         return Ok(Some(format!("/companies/{id}")));
                     }
-                    Err(WriteError::Access(Error::Unauthorized)) => {
+                    Err(ContractError::Backend(Error::Unauthorized)) => {
                         return Err(Error::Unauthorized)
                     }
-                    Err(WriteError::NotFound) => self
+                    Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => self
                         .flash
                         .put(StatusKind::Error, "That company is not in this workspace."),
-                    Err(WriteError::Invalid(_)) => self.flash.put(
+                    Err(ContractError::InvalidInput(fields))
+                        if fields.values().flatten().any(|message| {
+                            message == crate::agent_operations::administration::ARCHIVED_INPUT
+                        }) =>
+                    {
+                        self.flash.put(
+                            StatusKind::Error,
+                            "Could not designate the primary company.",
+                        )
+                    }
+                    Err(ContractError::InvalidInput(_)) => self.flash.put(
                         StatusKind::Error,
                         "This tenant already has a primary company.",
                     ),
@@ -311,7 +344,10 @@ impl LiveState<Scope, Error> for Setup {
                 LiveInput::Refresh => {}
                 LiveInput::Params(_) => {}
                 LiveInput::Event(value) => {
-                    if let Some(url) = self.event(request.db, request.scope, value).await? {
+                    if let Some(url) = self
+                        .event(request.db, request.scope, request.credential, value)
+                        .await?
+                    {
                         return Ok(LiveBody {
                             redirect: Some(url),
                             flash: self.flash.take(),

@@ -2,7 +2,7 @@
     Enter or Save raises save with the same values (phx-submit). -#}
 {%- import "components.html" as ui -%}
 {%- import "forms.html" as form -%}
-<form id="{{ form_id }}" data-event="validate" data-change data-submit-event="save" class="mt-4 space-y-4">
+<form id="{{ form_id }}" data-event="validate" data-change data-submit-event="{{ save_event }}" class="mt-4 space-y-4">
 {% call form::input(field=code) %}{% endcall %}
 {% call form::input(field=name) %}{% endcall %}
 {% if let Some(category) = category %}{% call form::input(field=category) %}{% endcall %}{% endif %}

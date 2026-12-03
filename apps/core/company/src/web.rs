@@ -134,18 +134,21 @@ impl Pages {
     ) -> Result<Option<Box<dyn LiveState<Scope, Error>>>> {
         Ok(Some(match request.operation {
             "legal_entity_types" => Box::new(reference_types::ReferenceTypes::new(
-                self.company.clone(),
+                self.contracts.clone(),
                 &reference_types::LEGAL_ENTITY_TYPES,
             )?),
             "department_types" => Box::new(reference_types::ReferenceTypes::new(
-                self.company.clone(),
+                self.contracts.clone(),
                 &reference_types::DEPARTMENT_TYPES,
             )?),
-            "platform_operator_setup" => Box::new(setup::Setup::new(self.company.clone())),
+            "platform_operator_setup" => Box::new(setup::Setup::new(
+                self.company.clone(),
+                self.contracts.clone(),
+            )),
             "dashboard_companies" => Box::new(dashboard::Stats::new(request)?),
             "dashboard_company" => Box::new(dashboard::CurrentCompany::new(request)?),
             "departments" => Box::new(departments::Departments::new(
-                self.company.clone(),
+                self.contracts.clone(),
                 record_id(request)?,
             )?),
             _ => return Ok(None),

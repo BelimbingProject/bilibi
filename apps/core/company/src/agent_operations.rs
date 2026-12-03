@@ -15,6 +15,7 @@
 //! the Company page and AI Connect share its version-fenced owner mutation.
 //! The facade masks every field the reader may not see, so such a field
 //! arrives as `{"restricted": true}`.
+pub(crate) mod administration;
 mod details;
 use crate::{
     contributions::{CREATE, LIST, UPDATE, VIEW},

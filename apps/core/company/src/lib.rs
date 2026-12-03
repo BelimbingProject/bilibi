@@ -1164,12 +1164,12 @@ impl CompanyService {
     }
 }
 
-// ADR 01 gap, listed so it stays visible: these pages still write through
-// the facade rather than an operation contract (`base/agent_api` page).
+// ADR 01 gap, listed so it stays visible: only operator-company creation still
+// writes through the facade rather than an operation contract (`base/agent_api` page).
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "core/company.pages", bilibi_module_registry::Provenance { module: "core/company", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "core/company.pages",
-    contracts: &[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete"), ("create_company", "core.company.create"), ("confirm_create_anyway", "core.company.create"), ("save_field", "core.company.update"), ("save_legal_entity_type", "core.company.update"), ("save_structured_field", "core.company.update"), ("add_activity", "core.company.update"), ("remove_activity", "core.company.update"), ("pick_time_zone", time_zone::SET), ("clear_time_zone", time_zone::SET), ("save_contributed_field", "core.company.update"), ("save_custom_field", "core.company.update"), ("pick_custom_reference", "core.company.update"), ("clear_custom_reference", "core.company.update"), ("apply_lifecycle", "core.company.company.change_status"), ("pick_parent", "core.company.company.change_parent"), ("remove_parent", "core.company.company.change_parent")],
+    contracts: &[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete"), ("create_company", "core.company.create"), ("confirm_create_anyway", "core.company.create"), ("save_field", "core.company.update"), ("save_legal_entity_type", "core.company.update"), ("save_structured_field", "core.company.update"), ("add_activity", "core.company.update"), ("remove_activity", "core.company.update"), ("pick_time_zone", time_zone::SET), ("clear_time_zone", time_zone::SET), ("save_contributed_field", "core.company.update"), ("save_custom_field", "core.company.update"), ("pick_custom_reference", "core.company.update"), ("clear_custom_reference", "core.company.update"), ("apply_lifecycle", "core.company.company.change_status"), ("pick_parent", "core.company.company.change_parent"), ("remove_parent", "core.company.company.change_parent"), ("create_department", "core.company.department.create"), ("activate", "core.company.department.change_status"), ("suspend", "core.company.department.change_status"), ("deactivate", "core.company.department.change_status"), ("save_head", "core.company.department.set_head"), ("delete", "core.company.department.delete"), ("create_reference_type", "core.company.reference_type.create"), ("update_reference_type", "core.company.reference_type.update"), ("toggle_active", "core.company.reference_type.toggle"), ("delete", "core.company.reference_type.delete"), ("designate", "core.company.primary.designate")],
     pending: bilibi_module_registry::contributions::Pending::Temporary {
-        events: &["save", "activate", "suspend", "deactivate", "delete", "save_head", "toggle_active", "designate", "create"],
-        reason: "Company administration still writes through the owner facade.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
+        events: &["create"],
+        reason: "Operator-company creation still writes through the owner facade.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
 }) }

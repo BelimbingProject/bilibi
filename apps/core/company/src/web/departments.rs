@@ -1,14 +1,19 @@
 //! `/companies/{id}/departments`:
 //! a company's departments with add, status, head and remove. The route's
 //! gate is `admin.company.view`; the controls draw for an actor who may
-//! update the company now, and every write asks `CompanyService` again, which
+//! update the company now, and every write calls the reviewed Company
+//! operation again, which
 //! authorizes the company as the target and refuses an archived company in
 //! these words. A department's head comes from the bound `HeadDirectory`.
 use super::{allowed, render, Flash};
-use crate::departments::{self, Department, HeadCandidate, Outcome, STATUSES};
+use crate::departments::{self, Department, HeadCandidate, STATUSES};
 use crate::reference_types::DepartmentType;
 use crate::{FieldError, WriteError};
 use askama::Template;
+use bilibi_agent_api::{
+    page::{Call, PageContracts},
+    Error as ContractError,
+};
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -25,6 +30,24 @@ const ARCHIVED: &str = "This company is archived and read-only, so nothing was c
 const NOT_FOUND: &str = "Department not found.";
 const FORM: &str = "department";
 const HEAD_FORM: &str = "department_head";
+
+fn contract_fields(fields: std::collections::BTreeMap<String, Vec<String>>) -> Vec<FieldError> {
+    fields
+        .into_iter()
+        .flat_map(|(field, messages)| {
+            messages
+                .into_iter()
+                .map(move |message| FieldError::new_owned(field.clone(), message))
+        })
+        .collect()
+}
+
+fn archived(fields: &std::collections::BTreeMap<String, Vec<String>>) -> bool {
+    fields
+        .values()
+        .flatten()
+        .any(|message| message == crate::agent_operations::administration::ARCHIVED_INPUT)
+}
 
 #[derive(Template)]
 #[template(path = "departments.html")]
@@ -81,7 +104,7 @@ struct Shown {
 }
 
 pub(super) struct Departments {
-    company: Arc<crate::CompanyService>,
+    contracts: Arc<PageContracts>,
     company_id: i64,
     columns: ListColumns,
     flash: Flash,
@@ -107,9 +130,9 @@ fn status_options() -> Vec<Choice> {
 }
 
 impl Departments {
-    pub fn new(company: Arc<crate::CompanyService>, company_id: i64) -> Result<Self> {
+    pub fn new(contracts: Arc<PageContracts>, company_id: i64) -> Result<Self> {
         Ok(Self {
-            company,
+            contracts,
             company_id,
             columns: ListColumns::mount("company-departments", builtins())
                 .map_err(|_| Error::Internal)?,
@@ -229,6 +252,7 @@ impl Departments {
         &mut self,
         db: &mut Db,
         scope: &Scope,
+        credential: &str,
         posted: HashMap<String, String>,
     ) -> Result<()> {
         let Some(Dialog::New {
@@ -248,27 +272,43 @@ impl Departments {
             params::positive_id(values.get("department_type_id").map(String::as_str))
                 .ok_or(Error::Invalid)?;
         let status = values.get("status").cloned().unwrap_or_default();
+        let call = Call {
+            scope,
+            credential,
+            service: "core/company.pages",
+            event: "create_department",
+            contract: crate::agent_operations::administration::DEPARTMENT_CREATE,
+        };
         match self
-            .company
-            .create_department(db, scope, self.company_id, department_type_id, &status)
+            .contracts
+            .submit(
+                db,
+                &call,
+                serde_json::json!({
+                    "company_id": self.company_id,
+                    "department_type_id": department_type_id,
+                    "status": status,
+                }),
+            )
             .await
         {
-            Ok(Outcome::Saved(_)) => {
+            Ok(_) => {
                 self.dialog = None;
                 self.flash.put(StatusKind::Success, "Department added.");
             }
-            Ok(Outcome::Refused(refused)) => *errors = refused,
-            Err(WriteError::Archived) => {
+            Err(ContractError::InvalidInput(refused)) if archived(&refused) => {
                 self.dialog = None;
                 self.flash.put(StatusKind::Error, ARCHIVED);
             }
-            Err(WriteError::NotFound) => return Err(Error::NotFound),
-            Err(WriteError::Access(Error::Unauthorized)) => return Err(Error::Unauthorized),
-            Err(WriteError::Access(Error::Forbidden)) => {
+            Err(ContractError::InvalidInput(refused)) => *errors = contract_fields(refused),
+            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                 self.dialog = None;
                 self.flash.put(StatusKind::Error, DENIED);
             }
-            Err(WriteError::Access(error)) => return Err(error),
+            Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => {
+                return Err(Error::NotFound)
+            }
+            Err(ContractError::Backend(Error::Unauthorized)) => return Err(Error::Unauthorized),
             Err(_) => self
                 .flash
                 .put(StatusKind::Error, "The department was not added."),
@@ -280,33 +320,46 @@ impl Departments {
         &mut self,
         db: &mut Db,
         scope: &Scope,
+        credential: &str,
         id: Option<&str>,
         status: &str,
     ) -> Result<()> {
         let Some(department) = self.department(id) else {
             return Ok(());
         };
+        let call = Call {
+            scope,
+            credential,
+            service: "core/company.pages",
+            event: status,
+            contract: crate::agent_operations::administration::DEPARTMENT_STATUS,
+        };
         match self
-            .company
-            .update_department_status(
+            .contracts
+            .submit(
                 db,
-                scope,
-                self.company_id,
-                department.id,
-                status,
-                department.version,
+                &call,
+                serde_json::json!({
+                    "company_id": self.company_id,
+                    "department_id": department.id,
+                    "status": status,
+                    "version": department.version,
+                }),
             )
             .await
         {
-            Ok(Outcome::Saved(_)) => self.flash.put(
+            Ok(_) => self.flash.put(
                 StatusKind::Success,
                 format!("Department status updated to {status}."),
             ),
-            Err(WriteError::Archived) => self.flash.put(StatusKind::Error, ARCHIVED),
-            Err(WriteError::Access(Error::Unauthorized)) => return Err(Error::Unauthorized),
-            Err(WriteError::Access(Error::Forbidden)) => self.flash.put(StatusKind::Error, DENIED),
-            Err(WriteError::Access(error)) => return Err(error),
-            Ok(Outcome::Refused(_)) | Err(_) => self
+            Err(ContractError::Backend(Error::Unauthorized)) => return Err(Error::Unauthorized),
+            Err(ContractError::InvalidInput(refused)) if archived(&refused) => {
+                self.flash.put(StatusKind::Error, ARCHIVED)
+            }
+            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
+                self.flash.put(StatusKind::Error, DENIED)
+            }
+            Err(_) => self
                 .flash
                 .put(StatusKind::Error, "Could not update status."),
         }
@@ -325,24 +378,40 @@ impl Departments {
             None => self.flash.put(StatusKind::Error, NOT_FOUND),
         }
     }
-    async fn delete(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+    async fn delete(&mut self, db: &mut Db, scope: &Scope, credential: &str) -> Result<()> {
         let Some(department) = self.pending_delete.take() else {
             return Ok(());
         };
+        let call = Call {
+            scope,
+            credential,
+            service: "core/company.pages",
+            event: "delete",
+            contract: crate::agent_operations::administration::DEPARTMENT_DELETE,
+        };
         match self
-            .company
-            .delete_department(db, scope, self.company_id, department.id)
+            .contracts
+            .submit(
+                db,
+                &call,
+                serde_json::json!({"company_id":self.company_id,"department_id":department.id}),
+            )
             .await
         {
-            Ok(()) => self.flash.put(StatusKind::Success, "Department removed."),
-            Err(WriteError::NotFound) => self.flash.put(
-                StatusKind::Error,
-                "That department had already been removed.",
-            ),
-            Err(WriteError::Archived) => self.flash.put(StatusKind::Error, ARCHIVED),
-            Err(WriteError::Access(Error::Unauthorized)) => return Err(Error::Unauthorized),
-            Err(WriteError::Access(Error::Forbidden)) => self.flash.put(StatusKind::Error, DENIED),
-            Err(WriteError::Access(error)) => return Err(error),
+            Ok(_) => self.flash.put(StatusKind::Success, "Department removed."),
+            Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => {
+                self.flash.put(
+                    StatusKind::Error,
+                    "That department had already been removed.",
+                )
+            }
+            Err(ContractError::Backend(Error::Unauthorized)) => return Err(Error::Unauthorized),
+            Err(ContractError::InvalidInput(refused)) if archived(&refused) => {
+                self.flash.put(StatusKind::Error, ARCHIVED)
+            }
+            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
+                self.flash.put(StatusKind::Error, DENIED)
+            }
             Err(_) => self.flash.put(
                 StatusKind::Error,
                 "The department was not removed. Reload the page and try again.",
@@ -377,6 +446,7 @@ impl Departments {
         &mut self,
         db: &mut Db,
         scope: &Scope,
+        credential: &str,
         posted: HashMap<String, String>,
     ) -> Result<()> {
         let Some(Dialog::Head { department, .. }) = &self.dialog else {
@@ -399,19 +469,15 @@ impl Departments {
                 }
             },
         };
-        match self
-            .company
-            .update_department_head(
-                db,
-                scope,
-                self.company_id,
-                department.id,
-                head,
-                department.version,
-            )
-            .await
-        {
-            Ok(Outcome::Saved(_)) => {
+        let call = Call {
+            scope,
+            credential,
+            service: "core/company.pages",
+            event: "save_head",
+            contract: crate::agent_operations::administration::DEPARTMENT_HEAD,
+        };
+        match self.contracts.submit(db, &call, serde_json::json!({"company_id":self.company_id,"department_id":department.id,"head_affiliation_id":head,"version":department.version})).await {
+            Ok(_) => {
                 self.dialog = None;
                 self.flash.put(
                     StatusKind::Success,
@@ -422,24 +488,23 @@ impl Departments {
                     },
                 );
             }
-            Ok(Outcome::Refused(_)) => self.flash.put(
-                StatusKind::Error,
-                "That person is not eligible to lead this department.",
-            ),
-            Err(WriteError::NotFound) => {
-                self.dialog = None;
-                self.flash.put(StatusKind::Error, NOT_FOUND);
-            }
-            Err(WriteError::Archived) => {
+            Err(ContractError::InvalidInput(refused)) if archived(&refused) => {
                 self.dialog = None;
                 self.flash.put(StatusKind::Error, ARCHIVED);
             }
-            Err(WriteError::Access(Error::Unauthorized)) => return Err(Error::Unauthorized),
-            Err(WriteError::Access(Error::Forbidden)) => {
+            Err(ContractError::InvalidInput(_)) => self.flash.put(
+                StatusKind::Error,
+                "That person is not eligible to lead this department.",
+            ),
+            Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => {
+                self.dialog = None;
+                self.flash.put(StatusKind::Error, NOT_FOUND);
+            }
+            Err(ContractError::Backend(Error::Unauthorized)) => return Err(Error::Unauthorized),
+            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                 self.dialog = None;
                 self.flash.put(StatusKind::Error, DENIED);
             }
-            Err(WriteError::Access(error)) => return Err(error),
             Err(_) => self
                 .flash
                 .put(StatusKind::Error, "Could not update department head."),
@@ -786,7 +851,7 @@ impl LiveState<Scope, Error> for Departments {
                     let write = matches!(
                         kind,
                         "new"
-                            | "save"
+                            | "create_department"
                             | "activate"
                             | "suspend"
                             | "deactivate"
@@ -821,26 +886,45 @@ impl LiveState<Scope, Error> for Departments {
                             );
                             requery = false;
                         }
-                        "save" => {
+                        "create_department" => {
                             self.save(
                                 request.db,
                                 request.scope,
+                                request.credential,
                                 params::form_values_checked(event, FORM, params::FIELD_LIMIT)
                                     .map_err(Error::refused)?,
                             )
                             .await?
                         }
                         "activate" => {
-                            self.update_status(request.db, request.scope, get("id"), "active")
-                                .await?
+                            self.update_status(
+                                request.db,
+                                request.scope,
+                                request.credential,
+                                get("id"),
+                                "active",
+                            )
+                            .await?
                         }
                         "suspend" => {
-                            self.update_status(request.db, request.scope, get("id"), "suspended")
-                                .await?
+                            self.update_status(
+                                request.db,
+                                request.scope,
+                                request.credential,
+                                get("id"),
+                                "suspended",
+                            )
+                            .await?
                         }
                         "deactivate" => {
-                            self.update_status(request.db, request.scope, get("id"), "inactive")
-                                .await?
+                            self.update_status(
+                                request.db,
+                                request.scope,
+                                request.credential,
+                                get("id"),
+                                "inactive",
+                            )
+                            .await?
                         }
                         "request_delete" => {
                             self.request_delete(get("id"));
@@ -850,7 +934,10 @@ impl LiveState<Scope, Error> for Departments {
                             self.pending_delete = None;
                             requery = false;
                         }
-                        "delete" => self.delete(request.db, request.scope).await?,
+                        "delete" => {
+                            self.delete(request.db, request.scope, request.credential)
+                                .await?
+                        }
                         "edit_head" => {
                             self.edit_head(request.db, request.scope, get("id")).await?;
                             requery = false;
@@ -859,6 +946,7 @@ impl LiveState<Scope, Error> for Departments {
                             self.save_head(
                                 request.db,
                                 request.scope,
+                                request.credential,
                                 params::form_values_checked(event, HEAD_FORM, params::FIELD_LIMIT)
                                     .map_err(Error::refused)?,
                             )
