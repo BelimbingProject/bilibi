@@ -204,30 +204,6 @@ async fn read_request(
         completed: row.get(8),
     }))
 }
-pub(crate) fn reserve_subject_version(
-    client: &dyn OperationClient,
-    kind: &str,
-    id: i64,
-    reference: bool,
-) -> Result<()> {
-    let key = format!("{kind}:{id}");
-    let reference_scope = "workflow.reference.version";
-    let approval_scope = "workflow.approval.version";
-    if reference {
-        if client.preview_value_reserved(approval_scope, &key)
-            || !client.reserve_preview_value(reference_scope, &key)
-        {
-            return Err(Error::Conflict);
-        }
-    } else {
-        if client.preview_value_reserved(reference_scope, &key) {
-            return Err(Error::Conflict);
-        }
-        client.reserve_preview_value(approval_scope, &key);
-    }
-    Ok(())
-}
-
 fn public(action: &HumanAction) -> AvailableAction {
     AvailableAction {
         key: action.key.into(),

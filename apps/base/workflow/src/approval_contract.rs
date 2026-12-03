@@ -1,6 +1,6 @@
 //! Statically authorized approval contracts, shared by all calling doors.
 //! Extends Workflow actions using Bilibi ADR 01's reviewed writes.
-use crate::{runs::human::reserve_subject_version, ApprovalPolicy, Engine};
+use crate::{ApprovalPolicy, Engine};
 use bilibi_agent_api::{OperationClient, OperationFuture, WriteHandler};
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_tenancy::Scope;
@@ -90,6 +90,14 @@ impl WriteHandler for ApprovalContract {
     fn owner(&self) -> &'static str {
         self.owner
     }
+    fn locks_workflow_subject(&self) -> bool {
+        matches!(
+            self.kind,
+            ApprovalContractKind::Decision { .. }
+                | ApprovalContractKind::Recall
+                | ApprovalContractKind::Review
+        )
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -139,12 +147,6 @@ impl WriteHandler for ApprovalContract {
                         reason,
                         input["approve"] != true || item.approval_reason_required,
                     )?;
-                    reserve_subject_version(
-                        client,
-                        &item.request.subject_type,
-                        item.request.subject_id,
-                        false,
-                    )?;
                     json!({"label":item.label,"summary":item.summary,"owner_url":item.owner_url,"company":item.request.company,"request":item.request.id,"revision":item.request.revision,"version":item.request.version,"subject_version":item.subject_version,"decision":input["approve"],"reason":input["reason"],"stage":input["stage"],"seat":input["seat"],"routing_version":item.request.routing_version,"owner_input":input["input"]})
                 }
                 ApprovalContractKind::Policy => {
@@ -175,12 +177,6 @@ impl WriteHandler for ApprovalContract {
                     {
                         return Err(Error::Conflict.into());
                     }
-                    reserve_subject_version(
-                        client,
-                        &history.request.subject_type,
-                        history.request.subject_id,
-                        false,
-                    )?;
                     json!({"request":history.request,"reason":input["reason"]})
                 }
                 // These inputs are exact, bounded operation schemas. Commit

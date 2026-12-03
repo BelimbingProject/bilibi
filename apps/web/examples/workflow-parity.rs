@@ -66,19 +66,6 @@ async fn submit_page_action(
         })
         .await?
         .html;
-    let mut page = pages
-        .0
-        .mount(PageRequest {
-            db,
-            operation: "reference",
-            scope: Some(scope),
-            path: &path,
-            query: &query,
-            body: &[],
-            framed: false,
-        })
-        .await?
-        .ok_or("page missing")?;
     let action = format!("name=\"action\" value=\"{action_key}\"");
     let work = work_item_id.map(|id| format!("name=\"work_item_id\" value=\"{id}\""));
     let key = html
@@ -91,6 +78,19 @@ async fn submit_page_action(
     let event = json!({"type":"execute","action":action_key,"idempotency_key":key,"work_item_id":work_item_id});
     let submissions = if work_item_id.is_some() { 2 } else { 1 };
     for _ in 0..submissions {
+        let mut page = pages
+            .0
+            .mount(PageRequest {
+                db,
+                operation: "reference",
+                scope: Some(scope),
+                path: &path,
+                query: &query,
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .ok_or("page missing")?;
         let result = page
             .update(LiveRequest {
                 db,
@@ -192,6 +192,24 @@ async fn main() -> Result<(), Failure> {
     let preview = plans.preview(db, &agent, &op).await?;
     if preview["valid"] != true {
         return Err(format!("AI preview failed: {preview}").into());
+    }
+    let recall = PlannedOperation {
+        key: "extensions.workflow_reference.approval.recall".into(),
+        input: json!({"request":1,"version":1,"reason":"Withdraw this approval request"}),
+    };
+    for mixed in [[op[0].clone(), recall.clone()], [recall, op[0].clone()]] {
+        let preview = plans.preview(db, &agent, &mixed).await;
+        let commit = plans.commit(db, &agent_scope, &agent, &mixed).await;
+        for outcome in [preview, commit] {
+            if !matches!(outcome, Err(bilibi_agent_api::Error::InvalidInput(fields))
+                if fields.get("operations").is_some_and(|messages|
+                    messages.iter().any(|message| message.contains("in separate plans"))))
+            {
+                return Err(
+                    "mixed reference and approval writes should require separate plans".into(),
+                );
+            }
+        }
     }
     let duplicate = [op[0].clone(), op[0].clone()];
     if plans.preview(db, &agent, &duplicate).await?["valid"] != true {

@@ -581,6 +581,9 @@ pub trait WriteHandler: Send + Sync {
     ) -> OperationFuture<'a> {
         Box::pin(async { Err(Error::ChannelNotAllowed) })
     }
+    fn locks_workflow_subject(&self) -> bool {
+        false
+    }
     fn declares_plan_locks(&self) -> bool {
         false
     }

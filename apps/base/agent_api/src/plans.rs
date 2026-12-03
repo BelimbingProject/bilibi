@@ -337,6 +337,21 @@ impl Plans {
                 vec!["Change AI permissions or switch tenant or company in a separate plan.".into()],
             )])));
         }
+        let mut handlers = operations.iter().filter_map(|op| {
+            let registered = self.registry.operations.get(op.key.as_str())?;
+            match registered.definition.handler {
+                Handler::SafeWrite(owner) => Some(owner),
+                _ => None,
+            }
+        });
+        if handlers.clone().any(|owner| owner.declares_plan_locks())
+            && handlers.any(|owner| owner.locks_workflow_subject() && !owner.declares_plan_locks())
+        {
+            return Err(crate::invalid(
+                "operations",
+                "Submit Workflow reference actions and approval decisions, recalls, or exception reviews in separate plans.",
+            ));
+        }
         let encoded = canonical(
             &serde_json::to_value(operations).map_err(|_| bilibi_database::Error::Invalid)?,
         )

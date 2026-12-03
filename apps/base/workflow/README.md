@@ -478,29 +478,15 @@ generic action, pending-work and history adapter, and the pattern an owner scree
 - Read through the facade only: `available_actions` (the subject version and
   the offered entries), `history` and `pending_work` narrowed to the subject.
   The page never queries the owner table, Workflow tables or the request log.
-- Render each offered entry as a form that echoes the `ActionRequest` fields:
-  the action key, the work item for a work-bound entry and an idempotency key
-  the server issued for that rendering (`reference:<uuid>`). The actor, tenant,
-  capability and versions are never client values; the mounted state supplies
-  `expected_subject_version` and `for_entry` the work binding it was shown.
-- Submit through `base.workflow.reference.execute` and reload from the facade on success. The page and AI Connect call the same Workflow owner and check reference approval again after locking the record. Map
-  the kernel's refusals to the page's copy (`Failure` in `src/web.rs`): a
-  `Conflict` is "This record changed. Refresh the page and try again.", a
-  `Forbidden` is "Your role does not allow this action.", an entry no longer in
-  the rendered list is "That action is no longer available. Refresh the page.",
-  a `NotFound` subject is "This record is not available.", and an
-  unregistered subject kind gets the generic "Workflow could not complete
-  the request. Refresh the page and review the record."
-  Only `Unauthorized` propagates, so the host clears the page.
-- Two submissions of one rendering (a double-click, a resend after a reconnect)
-  carry the same key: the second replays the first result and the owner effect
-  happens once. A submission against versions another session moved conflicts.
+- Render each action as a form with a signed offer. The offer binds the browser session, record, action, idempotency key, subject version and any run, work item and work version. The server verifies the offer when the form is submitted.
+- Submit through `base.workflow.reference.execute` and reload from the facade on success. The page and AI Connect call the same Workflow owner and check reference approval again after locking the record. An invalid offer shows “That action is no longer available. Refresh the page.” A stale version shows “This record changed. Refresh the page and try again.” A missing permission shows “Your role does not allow this action.” A missing record shows “This record is not available.” Only `Unauthorized` propagates to the host, which clears the page.
+- A signed offer carries the original versions across a reconnect. Resending a completed action with the same offer returns the saved result, including after completed work leaves the action list. The owner applies the action only once.
 - The two lists are `ListColumns` over built-in columns through the shared
   `FlexTable`; the `When` column keeps its typed timestamp.
 
 The disposable fixtures register the reference route and the AI Connect operations together with the `reference.record` subject. The route requires `admin.reference.record.approve`. The fixture admin holds it through grant-all.
 
-AI Connect can read offered actions with `base.workflow.reference.actions` and submit a reviewed `base.workflow.reference.execute` request. Both require the reference approval permission and the owner checks each action again. Run `BILIBI_DISPOSABLE_WORKFLOW_DEMO=yes cargo run -p bilibi-web --example workflow-parity --locked` on a disposable database to compare the page and AI results, audit history, retries and a permission refusal.
+AI Connect can read offered actions with `base.workflow.reference.actions` and submit a reviewed `base.workflow.reference.execute` request. Both require the reference approval permission and the owner checks each action again. Submit reference actions and approval decisions, recalls, or exception reviews in separate plans. Run `BILIBI_DISPOSABLE_WORKFLOW_DEMO=yes cargo run -p bilibi-web --example workflow-parity --locked` on a disposable database to compare the page and AI results, audit history, retries and a permission refusal.
 
 To run the page against the disposable reference owner, in a fresh disposable
 database after `init` (and optionally `start-human 4 1` for a work-bound
