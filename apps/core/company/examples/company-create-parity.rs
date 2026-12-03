@@ -1108,6 +1108,22 @@ async fn main() -> Result<(), Error> {
     let review_id = opened_review["result"]["structuredContent"]["review_id"]
         .as_str()
         .ok_or("missing browser review ID")?;
+    let unverified = tool(
+        "review_entries",
+        json!({"replaces":review_id,"company_browser_handoff":true,"key":CREATE,"entries":[draft],
+            "completed_results":[{"record":{"id":999999}}]}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(unverified) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &unverified).await
+    else {
+        return Err("missing response for unsupported receipt field".into());
+    };
+    checks.check(
+        "a Company handoff refuses caller-supplied saved receipts",
+        unverified["result"]["isError"] == true
+            && unverified["result"]["structuredContent"]["fields"]["completed_results"].is_array(),
+        unverified,
+    );
     let request = tool(
         "commit",
         json!({"review_id":review_id,"operations":[{"key":CREATE,"input":first}]}),
@@ -1148,7 +1164,7 @@ async fn main() -> Result<(), Error> {
     );
     let replacement = tool(
         "review_entries",
-        json!({"replaces":review_id,"company_browser_handoff":true,"completed_results":[first_receipt],
+        json!({"replaces":review_id,"company_browser_handoff":true,
             "key":CREATE,"entries":[edited]}),
     );
     let bilibi_agent_api::mcp::Outcome::Reply(opened_replacement) =
@@ -1223,28 +1239,21 @@ async fn main() -> Result<(), Error> {
     else {
         return Err("missing completed review response".into());
     };
-    for (id, expected) in [
-        (review_id, vec![first_id]),
-        (replacement_id, vec![first_id, saved_id]),
-    ] {
-        let request = tool("review_status", json!({"review_id":id}));
-        let bilibi_agent_api::mcp::Outcome::Reply(status) =
-            bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
-        else {
-            return Err("missing review status response".into());
-        };
-        let results = status["result"]["structuredContent"]["outcome"]["results"]
-            .as_array()
-            .ok_or("missing saved batch receipts")?;
-        checks.check(
-            "review status keeps the saved receipts across the Company handoff",
-            results
-                .iter()
-                .map(|result| result["record"]["id"].as_i64())
-                .eq(expected.into_iter().map(Some)),
-            status,
-        );
-    }
+    let request = tool("review_status", json!({"review_id":review_id}));
+    let bilibi_agent_api::mcp::Outcome::Reply(status) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
+    else {
+        return Err("missing review status response".into());
+    };
+    let status = &status["result"]["structuredContent"];
+    checks.check(
+        "the replaced review points to the new review without publishing earlier receipts",
+        first_id != saved_id
+            && status["status"] == "replaced"
+            && status["outcome"]["replaced_by"] == replacement_id
+            && status["outcome"].get("results").is_none(),
+        status,
+    );
     let repeated = tool(
         "review_entries",
         json!({"replaces":replacement_id,"company_browser_handoff":true,"key":CREATE,"entries":[edited]}),
@@ -1457,19 +1466,21 @@ async fn main() -> Result<(), Error> {
         &json!({"type":"app-frame","bridge":request.to_string()}),
     )
     .await?;
-    let outcome: Value = client
-        .query_one(
-            "SELECT outcome FROM base_agent_api_reviews WHERE tenant_id=$1 AND id=$2",
-            &[&tenant, &handoff_id],
-        )
-        .await?
-        .get(0);
+    let request = tool("review_status", json!({"review_id":handoff_id}));
+    let bilibi_agent_api::mcp::Outcome::Reply(status) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
+    else {
+        return Err("missing status after secret re-entry".into());
+    };
+    let status = &status["result"]["structuredContent"];
+    let outcome = &status["outcome"];
     checks.check(
-        "the stored review outcome omits the write-only value",
+        "an unchanged handoff reports saved and omits the re-entered secret",
         reported.events.iter().any(|(name, event)| {
             *name == "app-frame"
                 && event["message"]["result"]["structuredContent"]["status"] == "saved"
-        }) && outcome.pointer("/final_operations/1/input").is_some()
+        }) && status["status"] == "saved"
+            && outcome.pointer("/final_operations/1/input").is_some()
             && outcome
                 .pointer("/final_operations/1/input/client_secret")
                 .is_none()

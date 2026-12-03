@@ -471,27 +471,13 @@ async fn invoke(
         "review_outcome" if args.len() == 3 => {
             let review_id = string(&args, "review_id").ok_or_else(mismatch)?;
             let status = string(&args, "status").ok_or_else(mismatch)?;
-            let mut outcome = args
+            let outcome = args
                 .remove("outcome")
                 .filter(Value::is_object)
                 .ok_or_else(mismatch)?;
-            if let Some(operations) = outcome
-                .get_mut("final_operations")
-                .and_then(Value::as_array_mut)
-            {
-                for operation in operations {
-                    if let Some(schema) = operation["key"]
-                        .as_str()
-                        .and_then(|key| registry.operations.get(key))
-                        .map(|registered| &registered.input)
-                    {
-                        crate::schema::scrub_write_only(schema, &mut operation["input"], false);
-                    }
-                }
-            }
-            session
+            let status = session
                 .reviews
-                .finish_agent(db, session.scope, &review_id, &status, outcome)
+                .finish_agent(db, session.scope, &review_id, registry, &status, outcome)
                 .await?;
             Ok(json!({"review_id":review_id,"status":status}))
         }
