@@ -55,6 +55,7 @@ pub use process::{
     Dependency, DependencyDefinition, DependencyMode, Process, ProcessAdapter, ProcessDefinition,
     RunFacts, Step, StepDefinition,
 };
+pub use reference_contract::ReferencePage;
 pub use runs::{
     ActionRequest, ActionResult, AvailableAction, AvailableActions, Claim, ClaimOptions, Claimed,
     Completion, Event, EventPage, Run, RunCommand, RunView, StartOptions, WorkCommand, WorkItem,
@@ -217,22 +218,9 @@ inventory::submit! { bilibi_module_registry::Module {
     }}],
 } }
 
-inventory::submit! {
-    bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::ROUTES, "base/workflow.reference",
-        bilibi_module_registry::Provenance {module:"base/workflow",source:file!(),line:line!()},
-        &bilibi_module_registry::contributions::Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant, method:bilibi_module_registry::contributions::Method::Get, path:"/workflow/reference/{id}",
-            service:"base/workflow.pages", operation:"reference", access:bilibi_module_registry::contributions::Access::Capability(web::APPROVE), framed:true })
-}
-
 inventory::submit! { bilibi_module_registry::Contribution::new(
 bilibi_authz::VOCABULARY,"workflow.vocabulary",bilibi_module_registry::Provenance {module:"base/workflow",source:file!(),line:line!()},
 &bilibi_authz::VocabularyContribution {domains:&["workflow"],verbs:&["approve"],
     capabilities:&[bilibi_authz::CapabilityDefinition::platform("admin.workflow.definition.manage"),
         bilibi_authz::CapabilityDefinition::tenant(web::APPROVE)],
     roles:&[],system_principals:&[]}) }
-
-inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/workflow.pages", bilibi_module_registry::Provenance { module: "base/workflow", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
-    service: "base/workflow.pages",
-    contracts: &[("execute", reference_contract::EXECUTE)],
-    pending: bilibi_module_registry::contributions::Pending::None,
-}) }

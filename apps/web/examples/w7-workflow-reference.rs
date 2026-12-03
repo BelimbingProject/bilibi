@@ -1,6 +1,4 @@
-//! Manual specimen for `/workflow/reference/{id}`, separate from product
-//! routes: the normal app serves that page but contributes no
-//! `reference.record` subject, so it answers "This record is not available."
+//! Manual specimen for `/workflow/reference/{id}`.
 //! This executable links the disposable reference owner shared with
 //! `apps/base/workflow/examples/owner.rs` and serves the whole app over the
 //! same disposable database, so the page offers the owner's human actions.

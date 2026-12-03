@@ -337,6 +337,26 @@ impl<'a> MutationTransaction<'a> {
         guard.1 = result.is_ok();
         result
     }
+    pub async fn record_operation(&mut self, action: &str) -> Result<()> {
+        if self.poisoned
+            || self
+                .continuation_failed
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(Error::Internal);
+        }
+        if action == self.context.action {
+            return Ok(());
+        }
+        self.poisoned = true;
+        let mut context = self.context.clone();
+        context.action = action.into();
+        context.validate()?;
+        let result = crate::timing::timed(self.capture.action(&self.tx, &context)).await;
+        self.poisoned = result.is_err();
+        result
+    }
+
     pub async fn record(&mut self, change: Change) -> Result<()> {
         if self.poisoned
             || self

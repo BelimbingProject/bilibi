@@ -3,6 +3,7 @@ use crate::{ActionRequest, Engine};
 use bilibi_agent_api::{OperationClient, OperationFuture, ReadHandler, WriteHandler};
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_tenancy::Scope;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
 
@@ -23,8 +24,29 @@ fn id(input: &Value) -> bilibi_database::Result<i64> {
         .filter(|v| *v > 0)
         .ok_or(Error::Invalid)
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReferenceRequest {
+    action_key: String,
+    idempotency_key: String,
+    expected_subject_version: i64,
+    process_run_id: Option<i64>,
+    work_item_id: Option<i64>,
+    expected_work_version: Option<i64>,
+}
+
 fn request(input: &Value) -> bilibi_database::Result<ActionRequest> {
-    serde_json::from_value(input["request"].clone()).map_err(|_| Error::Invalid)
+    let wire: ReferenceRequest =
+        serde_json::from_value(input["request"].clone()).map_err(|_| Error::Invalid)?;
+    let mut request = ActionRequest::new(
+        wire.action_key,
+        wire.idempotency_key,
+        wire.expected_subject_version,
+    );
+    request.process_run_id = wire.process_run_id;
+    request.work_item_id = wire.work_item_id;
+    request.expected_work_version = wire.expected_work_version;
+    Ok(request)
 }
 impl ReadHandler for Contract {
     fn owner(&self) -> &'static str {
@@ -68,33 +90,26 @@ impl WriteHandler for Contract {
         Box::pin(async move {
             let engine = self.0.get().ok_or(Error::Internal)?;
             let sql = client.transaction().ok_or(Error::Internal)?;
+            let id = id(input)?;
             let request = request(input)?;
-            if request.payload != json!({}) {
-                return Err(Error::Invalid.into());
-            }
-            if let Some(result) = engine
-                .preview_replay_on(sql, scope, crate::web::SUBJECT, id(input)?, &request)
-                .await?
-            {
-                return Ok(json!({"record":id(input)?,"replay":result}).into());
-            }
-            let available = engine
-                .available_actions_on(sql, scope, crate::web::SUBJECT, id(input)?)
-                .await?;
-            if available.subject_version != request.expected_subject_version {
+            let subject = crate::web::SUBJECT;
+            let key = &request.idempotency_key;
+            let intent = format!("{key}:{}", request.intent_hash(subject, id, scope.user()));
+            let prior_intent = client.preview_value_reserved("workflow.reference.intent", &intent);
+            if client.preview_value_reserved("workflow.reference.request", key) && !prior_intent {
                 return Err(Error::Conflict.into());
             }
-            let action = available
-                .actions
-                .iter()
-                .find(|a| {
-                    a.key == request.action_key
-                        && a.process_run_id == request.process_run_id
-                        && a.work_item_id == request.work_item_id
-                        && a.work_version == request.expected_work_version
-                })
-                .ok_or(Error::Forbidden)?;
-            Ok(json!({"record":id(input)?,"action":action,"subject_version":available.subject_version}).into())
+            let preview = engine
+                .preview_action_on(sql, scope, subject, id, &request, prior_intent)
+                .await?;
+            if preview.get("replay").is_none() {
+                if !client.reserve_preview_value(subject, &id.to_string()) {
+                    return Err(Error::Conflict.into());
+                }
+                client.reserve_preview_value("workflow.reference.request", key);
+                client.reserve_preview_value("workflow.reference.intent", &intent);
+            }
+            Ok(preview.into())
         })
     }
     fn commit<'a>(
@@ -105,12 +120,11 @@ impl WriteHandler for Contract {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let engine = self.0.get().ok_or(Error::Internal)?;
-            Ok(json!(
-                engine
-                    .execute_action_in(tx, scope, crate::web::SUBJECT, id(input)?, request(input)?)
-                    .await?
-            )
-            .into())
+            let result = engine
+                .execute_action_in(tx, scope, crate::web::SUBJECT, id(input)?, request(input)?)
+                .await?;
+            tx.record_operation(EXECUTE).await?;
+            Ok(json!(result).into())
         })
     }
 }
@@ -146,8 +160,30 @@ static OPERATIONS: &[bilibi_agent_api::Operation] = &[
         step_up: &[],
     },
 ];
-static DEFINITIONS: bilibi_agent_api::Definitions = bilibi_agent_api::Definitions {
-    operations: OPERATIONS,
-    guides: &[],
-};
-inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_agent_api::DEFINITIONS, "base/workflow.reference-contract", bilibi_module_registry::Provenance { module:"base/workflow",source:file!(),line:line!() }, &DEFINITIONS) }
+/// Route and operation declarations for the disposable reference owner.
+pub struct ReferencePage;
+
+impl ReferencePage {
+    pub const DEFINITIONS: bilibi_agent_api::Definitions = bilibi_agent_api::Definitions {
+        operations: OPERATIONS,
+        guides: &[],
+    };
+
+    pub const ROUTE: bilibi_module_registry::contributions::Route =
+        bilibi_module_registry::contributions::Route {
+            company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+            method: bilibi_module_registry::contributions::Method::Get,
+            path: "/workflow/reference/{id}",
+            service: "base/workflow.pages",
+            operation: "reference",
+            access: bilibi_module_registry::contributions::Access::Capability(crate::web::APPROVE),
+            framed: true,
+        };
+
+    pub const PAGE_WRITES: bilibi_module_registry::contributions::PageWrites =
+        bilibi_module_registry::contributions::PageWrites {
+            service: Self::ROUTE.service,
+            contracts: &[("execute", EXECUTE)],
+            pending: bilibi_module_registry::contributions::Pending::None,
+        };
+}

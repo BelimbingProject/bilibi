@@ -13,7 +13,7 @@ use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_
 use bilibi_database::Db;
 use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
-use bilibi_workflow::Engine;
+use bilibi_workflow::{Engine, RunCommand, StartOptions};
 use serde_json::json;
 use std::{collections::HashMap, time::Duration};
 use tokio_postgres::Transaction;
@@ -74,13 +74,6 @@ async fn main() -> Result<(), Failure> {
             &[],
         )
         .await?;
-    if std::env::var("BILIBI_WORKFLOW_PARITY_SERVE").as_deref() == Ok("yes") {
-        let listener = tokio::net::TcpListener::bind(std::env::var("BIND_ADDR")?).await?;
-        println!("Workflow reference listening at {origin}/workflow/reference/1");
-        db.release();
-        axum::serve(listener, bilibi_web::staff_router(app)).await?;
-        return Ok(());
-    }
     println!("Opening reference page");
     let pages = app
         .services
@@ -164,8 +157,39 @@ async fn main() -> Result<(), Failure> {
     if preview["valid"] != true {
         return Err(format!("AI preview failed: {preview}").into());
     }
+    let duplicate = [op[0].clone(), op[0].clone()];
+    if plans.preview(db, &agent, &duplicate).await?["valid"] != true {
+        return Err("a repeated intent in one plan should preview as a replay".into());
+    }
+    let mut different = op[0].clone();
+    different.input["request"]["idempotency_key"] = json!("workflow-parity-distinct");
+    if plans
+        .preview(db, &agent, &[op[0].clone(), different])
+        .await?["valid"]
+        != false
+    {
+        return Err("two changes reviewed against one subject version should conflict".into());
+    }
     println!("Committing AI action");
     plans.commit(db, &agent_scope, &agent, &op).await?;
+    let client = db.get().await?;
+    let actions = client
+        .query(
+            "SELECT actor_id, payload->>'agent_connection' FROM base_audit_actions
+             WHERE tenant_id=$1 AND event='base.workflow.reference.execute'
+             ORDER BY id",
+            &[&scope.tenant()],
+        )
+        .await?;
+    if actions.len() != 2
+        || actions
+            .iter()
+            .any(|row| row.get::<_, i64>(0) != scope.user())
+        || actions[0].get::<_, Option<String>>(1).is_some()
+        || actions[1].get::<_, Option<String>>(1) != Some(agent.claims.connection.to_string())
+    {
+        return Err("Workflow action history or channel attribution differs".into());
+    }
     println!("Previewing retry");
     let replay = plans.preview(db, &agent, &op).await?;
     if replay["valid"] != true {
@@ -193,6 +217,56 @@ async fn main() -> Result<(), Failure> {
     {
         return Err("audit history differs".into());
     }
+    let run = engine
+        .start_run(
+            db,
+            &scope,
+            "reference.human",
+            "reference.record",
+            3,
+            StartOptions::new("workflow-parity-review"),
+        )
+        .await?;
+    let offered = engine
+        .available_actions(db, &scope, "reference.record", 3)
+        .await?;
+    let review = offered
+        .actions
+        .iter()
+        .find(|action| action.key == "reference.review.submit")
+        .ok_or("work-bound review action missing")?;
+    let stale = [PlannedOperation {
+        key: op[0].key.clone(),
+        input: json!({"id":3,"request":{
+            "action_key":review.key,
+            "idempotency_key":"workflow-parity-stale",
+            "expected_subject_version":offered.subject_version,
+            "process_run_id":run.id,
+            "work_item_id":review.work_item_id,
+            "expected_work_version":review.work_version
+        }}),
+    }];
+    if plans.preview(db, &agent, &stale).await?["valid"] != true {
+        return Err("available review should preview successfully".into());
+    }
+    engine
+        .update_run(
+            db,
+            &scope,
+            run.id,
+            RunCommand::Waive {
+                step_key: "review".into(),
+                reason: "Review is no longer required".into(),
+                outcome: "waived".into(),
+            },
+        )
+        .await?;
+    let refused = plans.preview(db, &agent, &stale).await?;
+    if refused["results"][0]["error"]["reason"] != "record_changed" {
+        return Err("waived work should be refused as stale".into());
+    }
+
+    let client = db.get().await?;
     client.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed,reach) VALUES($1,$2,'companies.update',false,'all')", &[&scope.tenant(),&scope.user()]).await?;
     let denied = [PlannedOperation {
         key: "base.workflow.reference.execute".into(),

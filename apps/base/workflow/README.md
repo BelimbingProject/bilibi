@@ -498,11 +498,7 @@ generic action, pending-work and history adapter, and the pattern an owner scree
 - The two lists are `ListColumns` over built-in columns through the shared
   `FlexTable`; the `When` column keeps its typed timestamp.
 
-The route requires `admin.reference.record.approve`, which this module declares
-and grants to no system role; the fixture admin holds it through grant-all. The
-`reference.record` subject is contributed only by the fixture executables, so
-a production install shows the generic "Workflow could not complete the request. Refresh the page and review the record." there; do not turn
-the page into a generic workflow administration product.
+The disposable fixtures register the reference route and the AI Connect operations together with the `reference.record` subject. The route requires `admin.reference.record.approve`. The fixture admin holds it through grant-all.
 
 AI Connect can read offered actions with `base.workflow.reference.actions` and submit a reviewed `base.workflow.reference.execute` request. Both require the reference approval permission and the owner checks each action again. Run `BILIBI_DISPOSABLE_WORKFLOW_DEMO=yes cargo run -p bilibi-web --example workflow-parity --locked` on a disposable database to compare the page and AI results, audit history, retries and a permission refusal.
 

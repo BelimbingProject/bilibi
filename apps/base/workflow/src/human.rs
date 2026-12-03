@@ -60,6 +60,19 @@ impl ActionRequest {
         self.expected_work_version = entry.work_version;
         self
     }
+    pub(crate) fn intent_hash(&self, kind: &str, id: i64, actor: i64) -> String {
+        intent::digest(&Intent {
+            subject_type: kind,
+            subject_id: id,
+            actor_type: "user",
+            actor_id: actor,
+            action_key: &self.action_key,
+            process_run_id: self.process_run_id,
+            work_item_id: self.work_item_id,
+            payload: &self.payload,
+        })
+    }
+
     pub(crate) fn validate(&self, action: &HumanAction) -> Result<()> {
         let binding = [
             self.process_run_id,
@@ -114,6 +127,13 @@ pub struct ActionResult {
     pub work_item_id: Option<i64>,
     pub replayed: bool,
 }
+struct BoundWork {
+    run: Run,
+    items: Vec<Item>,
+    dependencies: Vec<Dependency>,
+    index: usize,
+}
+
 pub(crate) struct Saved {
     id: i64,
     intent_hash: String,
@@ -130,7 +150,20 @@ pub(crate) async fn lock_request(
     tenant: i64,
     key: &str,
 ) -> Result<Option<Saved>> {
-    Ok(sql.query_opt("SELECT id,intent_hash,action_key,subject_type,subject_id,process_run_id,work_item_id,result,completed_at IS NOT NULL FROM base_workflow_human_action_requests WHERE tenant_id=$1 AND idempotency_key=$2 FOR UPDATE", &[&tenant, &key]).await?.map(|row| Saved {
+    read_request(sql, tenant, key, Load::Lock).await
+}
+
+async fn read_request(
+    sql: &Transaction<'_>,
+    tenant: i64,
+    key: &str,
+    mode: Load,
+) -> Result<Option<Saved>> {
+    let lock = match mode {
+        Load::Read => "",
+        Load::Lock => " FOR UPDATE",
+    };
+    Ok(sql.query_opt(&format!("SELECT id,intent_hash,action_key,subject_type,subject_id,process_run_id,work_item_id,result,completed_at IS NOT NULL FROM base_workflow_human_action_requests WHERE tenant_id=$1 AND idempotency_key=$2{lock}"), &[&tenant, &key]).await?.map(|row| Saved {
         id: row.get(0),
         intent_hash: row.get(1),
         action_key: row.get(2),
@@ -224,16 +257,15 @@ impl Engine {
             actions,
         })
     }
-    /// Preview a previously completed action under the same live owner and
-    /// capability checks used by execution. New actions return None.
-    pub(crate) async fn preview_replay_on(
+    pub(crate) async fn preview_action_on(
         &self,
         sql: &Transaction<'_>,
         scope: &Scope,
         kind: &str,
         id: i64,
         request: &ActionRequest,
-    ) -> Result<Option<ActionResult>> {
+        prior_intent: bool,
+    ) -> Result<Value> {
         let scope = self.live(sql, scope).await?;
         let owner = self.registry.owned_subject(kind)?;
         let action = self
@@ -242,15 +274,34 @@ impl Engine {
             .find(|action| action.key == request.action_key)
             .ok_or(Error::NotFound)?;
         request.validate(&action)?;
-        self.load(sql, &scope, owner, id, Load::Read, Operation::ExecuteAction)
+        let subject = self
+            .load(sql, &scope, owner, id, Load::Read, Operation::ExecuteAction)
             .await?;
         bilibi_authz::authorize_key(sql, &scope, action.capability).await?;
-        let Some(saved) = lock_request(sql, scope.tenant(), &request.idempotency_key).await? else {
-            return Ok(None);
+        if prior_intent {
+            return Ok(json!({"record":id,"replay":true}));
+        }
+        let binding = self
+            .check_action_freshness(sql, &scope, (owner, &subject), &action, request, Load::Read)
+            .await;
+        if let Some(saved) =
+            read_request(sql, scope.tenant(), &request.idempotency_key, Load::Read).await?
+        {
+            let result = self.replay_result(&scope, owner, id, &saved, request)?;
+            return Ok(json!({"record":id,"replay":result}));
+        }
+        owner
+            .adapter
+            .authorize(sql, &scope, &subject, Operation::Read)
+            .await?;
+        binding?;
+        let entry = AvailableAction {
+            process_run_id: request.process_run_id,
+            work_item_id: request.work_item_id,
+            work_version: request.expected_work_version,
+            ..public(&action)
         };
-        let mut changes = Vec::new();
-        self.replay(&scope, owner, id, saved, request, &mut changes)
-            .map(Some)
+        Ok(json!({"record":id,"action":entry,"subject_version":subject.version}))
     }
 
     /// Every due available item of `executors` in a running run of this
@@ -396,21 +447,19 @@ impl Engine {
         })
         .await
     }
-    async fn perform(
+    async fn check_action_freshness(
         &self,
         sql: &Transaction<'_>,
         scope: &Scope,
         (owner, subject): (OwnedSubject, &Subject),
         action: &HumanAction,
         request: &ActionRequest,
-        changes: &mut Vec<Change>,
-    ) -> Result<ActionResult> {
+        mode: Load,
+    ) -> Result<Option<BoundWork>> {
         if subject.version != request.expected_subject_version {
             return Err(Error::Conflict);
         }
-        // Prove and lock the bound run before writing the request: the run
-        // must belong to this subject, and its item must be completable now.
-        let bound = match (request.process_run_id, request.work_item_id) {
+        match (request.process_run_id, request.work_item_id) {
             (Some(run_id), Some(item_id)) => {
                 let candidate = sql.query_opt("SELECT subject_type,subject_id,owner FROM base_workflow_process_runs WHERE id=$1 AND tenant_id=$2", &[&run_id, &scope.tenant()]).await?.ok_or(Error::NotFound)?;
                 if candidate.get::<_, String>(0) != owner.key
@@ -420,7 +469,7 @@ impl Engine {
                     return Err(Error::Conflict);
                 }
                 let (run, _, items, dependencies) = self
-                    .locked_run(sql, scope, run_id, Operation::CompleteWork)
+                    .run_for_operation(sql, scope, run_id, Operation::CompleteWork, mode)
                     .await?;
                 let index = items
                     .iter()
@@ -434,21 +483,31 @@ impl Engine {
                     request.expected_work_version.ok_or(Error::Invalid)?,
                 )
                 .await?;
-                Some((run, items, dependencies, index))
+                Ok(Some(BoundWork {
+                    run,
+                    items,
+                    dependencies,
+                    index,
+                }))
             }
-            _ => None,
-        };
+            _ => Ok(None),
+        }
+    }
+
+    async fn perform(
+        &self,
+        sql: &Transaction<'_>,
+        scope: &Scope,
+        (owner, subject): (OwnedSubject, &Subject),
+        action: &HumanAction,
+        request: &ActionRequest,
+        changes: &mut Vec<Change>,
+    ) -> Result<ActionResult> {
+        let bound = self
+            .check_action_freshness(sql, scope, (owner, subject), action, request, Load::Lock)
+            .await?;
         let actor = scope.user();
-        let hash = intent::digest(&Intent {
-            subject_type: owner.key,
-            subject_id: subject.id,
-            actor_type: "user",
-            actor_id: actor,
-            action_key: action.key,
-            process_run_id: request.process_run_id,
-            work_item_id: request.work_item_id,
-            payload: &request.payload,
-        });
+        let hash = request.intent_hash(owner.key, subject.id, actor);
         // Insert-or-lock on the tenant/key constraint: a competing insert of
         // the same key (another subject of this tenant) blocks until it
         // commits, and its committed intent then decides.
@@ -477,7 +536,12 @@ impl Engine {
         }
         changes.extend(outcome.changes);
         let (work_item_id, result_ref) = match bound {
-            Some((run, items, dependencies, index)) => {
+            Some(BoundWork {
+                run,
+                items,
+                dependencies,
+                index,
+            }) => {
                 let item = &items[index];
                 let mut finish = Finish::completed(
                     item,
@@ -493,7 +557,7 @@ impl Engine {
             None => (None, outcome.result_ref),
         };
         let result = json!({"action_key":action.key,"outcome":outcome.outcome,"output":outcome.output,"result_ref":result_ref,"work_item_id":work_item_id});
-        sql.execute("UPDATE base_workflow_human_action_requests SET result=$2,completed_at=now(),updated_at=now() WHERE id=$1", &[&request_id, &result]).await?;
+        sql.execute("UPDATE base_workflow_human_action_requests SET result=$2,completed_at=now(),updated_at=now() WHERE id=$1 AND tenant_id=$3", &[&request_id, &result, &scope.tenant()]).await?;
         changes.push(Change {
             kind: "workflow.human_action_request".into(),
             id: request_id,
@@ -525,16 +589,25 @@ impl Engine {
         request: &ActionRequest,
         changes: &mut Vec<Change>,
     ) -> Result<ActionResult> {
-        let hash = intent::digest(&Intent {
-            subject_type: &saved.subject_type,
-            subject_id: saved.subject_id,
-            actor_type: "user",
-            actor_id: scope.user(),
-            action_key: &request.action_key,
-            process_run_id: request.process_run_id,
-            work_item_id: request.work_item_id,
-            payload: &request.payload,
+        let result = self.replay_result(scope, owner, subject_id, &saved, request)?;
+        changes.push(Change {
+            kind: "workflow.human_action_replay".into(),
+            id: saved.id,
+            old: json!({}),
+            new: json!({"replayed":true,"action_key":saved.action_key,"subject_type":saved.subject_type,"subject_id":saved.subject_id}),
         });
+        Ok(result)
+    }
+
+    fn replay_result(
+        &self,
+        scope: &Scope,
+        owner: OwnedSubject,
+        subject_id: i64,
+        saved: &Saved,
+        request: &ActionRequest,
+    ) -> Result<ActionResult> {
+        let hash = request.intent_hash(&saved.subject_type, saved.subject_id, scope.user());
         let same_subject = self
             .registry
             .owned_subject(&saved.subject_type)
@@ -548,18 +621,13 @@ impl Engine {
         }
         let result = saved
             .result
+            .as_ref()
             .filter(|r| saved.completed && r.is_object())
             .ok_or(Error::Conflict)?;
-        changes.push(Change {
-            kind: "workflow.human_action_replay".into(),
-            id: saved.id,
-            old: json!({}),
-            new: json!({"replayed":true,"action_key":saved.action_key,"subject_type":saved.subject_type,"subject_id":saved.subject_id}),
-        });
         let text = |name: &str| result.get(name).and_then(Value::as_str).map(str::to_owned);
         Ok(ActionResult {
             request_id: saved.id,
-            action_key: text("action_key").unwrap_or(saved.action_key),
+            action_key: text("action_key").unwrap_or_else(|| saved.action_key.clone()),
             outcome: text("outcome").unwrap_or_else(|| "completed".into()),
             output: result.get("output").cloned().unwrap_or_else(|| json!({})),
             result_ref: text("result_ref"),

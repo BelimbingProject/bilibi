@@ -197,34 +197,45 @@ impl Engine {
         run_id: i64,
         operation: Operation,
     ) -> Result<(Run, ProcessDefinition, Vec<Item>, Vec<Dependency>)> {
+        self.run_for_operation(sql, scope, run_id, operation, Load::Lock)
+            .await
+    }
+
+    pub(super) async fn run_for_operation(
+        &self,
+        sql: &Transaction<'_>,
+        scope: &Scope,
+        run_id: i64,
+        operation: Operation,
+        mode: Load,
+    ) -> Result<(Run, ProcessDefinition, Vec<Item>, Vec<Dependency>)> {
         let candidate = sql.query_opt(&format!("SELECT {RUN_COLUMNS} FROM base_workflow_process_runs WHERE id=$1 AND tenant_id=$2"), &[&run_id, &scope.tenant()]).await?.map(run_row).ok_or(Error::NotFound)?;
         let owner = self.registry.owned_subject(&candidate.subject_type)?;
         if candidate.owner != owner.owner {
             return Err(Error::Invalid);
         }
         let subject = self
-            .load(
-                sql,
-                scope,
-                owner,
-                candidate.subject_id,
-                Load::Lock,
-                operation,
-            )
+            .load(sql, scope, owner, candidate.subject_id, mode, operation)
             .await?;
-        let run = sql.query_opt(&format!("SELECT {RUN_COLUMNS} FROM base_workflow_process_runs WHERE id=$1 AND tenant_id=$2 FOR UPDATE"), &[&run_id, &scope.tenant()]).await?.map(run_row).ok_or(Error::NotFound)?;
-        if run.subject_type != candidate.subject_type
-            || run.subject_id != candidate.subject_id
-            || run.owner != candidate.owner
-        {
-            return Err(Error::Conflict);
-        }
+        let lock = matches!(mode, Load::Lock);
+        let run = if lock {
+            let run = sql.query_opt(&format!("SELECT {RUN_COLUMNS} FROM base_workflow_process_runs WHERE id=$1 AND tenant_id=$2 FOR UPDATE"), &[&run_id, &scope.tenant()]).await?.map(run_row).ok_or(Error::NotFound)?;
+            if run.subject_type != candidate.subject_type
+                || run.subject_id != candidate.subject_id
+                || run.owner != candidate.owner
+            {
+                return Err(Error::Conflict);
+            }
+            run
+        } else {
+            candidate
+        };
         let definition = self.supported(sql, &run, owner).await?;
         definition
             .adapter
             .authorize(sql, scope, &subject, &facts(&run), operation)
             .await?;
-        let (items, dependencies) = graph(sql, &run, &definition, true).await?;
+        let (items, dependencies) = graph(sql, &run, &definition, lock).await?;
         Ok((run, definition, items, dependencies))
     }
 }
@@ -429,7 +440,7 @@ pub(super) async fn completable(
     executor_key: &str,
     expected_version: i64,
 ) -> Result<()> {
-    let due: bool = sql.query_one("SELECT r.available_at<=now() AND w.available_at<=now() FROM base_workflow_process_runs r JOIN base_workflow_process_work_items w ON w.run_id=r.id WHERE r.id=$1 AND w.id=$2", &[&run.id, &item.fact.id]).await?.get::<_, Option<bool>>(0).unwrap_or(false);
+    let due: bool = sql.query_one("SELECT r.available_at<=now() AND w.available_at<=now() FROM base_workflow_process_runs r JOIN base_workflow_process_work_items w ON w.run_id=r.id WHERE r.id=$1 AND w.id=$2 AND r.tenant_id=$3 AND w.tenant_id=$3", &[&run.id, &item.fact.id, &run.tenant]).await?.get::<_, Option<bool>>(0).unwrap_or(false);
     if run.status != "running"
         || run.last_error.is_some()
         || item.fact.status != "available"

@@ -13,10 +13,8 @@
 //! session changed conflicts with the versions the page echoed.
 //!
 //! The route requires `admin.reference.record.approve`, which this module
-//! declares and grants to no system role. The `reference.record` subject is
-//! contributed only by the disposable fixture executables (see README), so a
-//! production install answers the generic "Workflow could not complete
-//! the request. Refresh the page and review the record." here.
+//! declares and grants to no system role. The disposable fixture executables
+//! contribute the route, contracts and `reference.record` subject.
 use crate::{
     history::Fact,
     pending::{PendingEntry, PendingQuery},
@@ -80,9 +78,6 @@ impl Failure {
             }
         }
     }
-    /// A kernel refusal while loading the record. An unregistered subject
-    /// kind (`Invalid`) is the production answer, and it gets
-    /// its generic copy rather than "not available", so it is `Other`.
     fn on_load(error: &Error) -> Self {
         match error {
             Error::NotFound => Self::SubjectNotFound,
