@@ -32,8 +32,8 @@ Base Records kind `user` names and links staff accounts through the same tenant,
 | `alert_new_device(token, device)` | The new-device sign-in email, sent in the background after the Web host records a staff sign-in that Base Session judged new. Claims the day's email and audits it before sending; a failure is logged and never reaches the sign-in. See [New-device sign-in email](../../base/session/README.md#new-device-sign-in-email) |
 | `reset_password(email, token, new)` | Consumes the one-time token for the same account choice as the request, replaces the password, ends every session of the sign-in in every tenant; a frozen account's link is as invalid as an unknown one |
 | `account(scope, user)` | One account of the tenant with its `AccountLinks`, version and timestamps; `admin.user.view` |
-| `link_person(scope, user, person)` / `unlink(scope, user)` | The account binder's commands; `admin.user.update`. See below |
-| `update_account` / `remove_membership` | Tenant membership administration (`src/accounts.rs`): rename with `admin.user.update`, or remove with `admin.user.delete`. Shared credentials are not an administrator operation. See "Account administration" |
+| `link_person(scope, user, person)` / `unlink(scope, user)` | Assign or clear the account's Person. See [Account administration](#account-administration-k16-srcaccountsrs-srcaccount_ui) |
+| `update_account` / `remove_membership` | Rename a member or remove their membership. See [Account administration](#account-administration-k16-srcaccountsrs-srcaccount_ui) |
 | `invite_member` / `pending_member_invitation` / `revoke_member_invitation` / `member_invitation` / `accept_member_invitation` / `accept_new_member_invitation` | Prepare or revoke a tenant account, read the safe facts for its emailed page and accept it with an existing or new sign-in. See "Membership invitations" |
 | `update_profile(token, csrf, name, email)` / `landing_pages` / `landing_choice` / `landing_route` | The signed-in account's own profile and landing page; no capability |
 | `send_email_verification(token, csrf)` / `verify_email(link)` | Signed link to the account's current address; clicking proves mailbox control |
@@ -166,7 +166,7 @@ later slice.
 
 Customer accounts retain their separate portal identity ([ADR 16](../../../docs/architecture/decisions/16-customer-accounts-and-portal.md)). A business customer's affiliation and company are still re-proved through their owners, including archival and effective dates. This identity never supplies staff work access. Staff email remains unique platform-wide; customer email is unique within its tenant.
 
-`link_person` and `unlink` take `admin.user.update`, lock the Person and account, and write one audited mutation. Changing the linked Person ends the account's sessions because its desks and identity have changed. Company access is managed through [Desks](#desks), not these identity commands.
+The account binder locks any Person being assigned before it locks the account. A change to the linked Person records an audited mutation and ends the member's sessions and AI connections because their workplace identity has changed. See [Account administration](#account-administration-k16-srcaccountsrs-srcaccount_ui) for the permissions and [Desks](#desks) for managing company access.
 
 ## Company accounts
 
@@ -209,10 +209,7 @@ Agents use `core.user.landing.read` for the reachable menu pages and current cho
 
 `/users/{id}` (`admin.user.view`) is the read-first membership page. An actor holding `admin.user.update` may edit the tenant-owned name and Person; desks need `admin.user.desk.manage` and company management, and roles need `admin.authz.role.update`. The shared sign-in email is read-only; password and 2FA controls do not exist.
 
-- Name commits through `update_account`, which carries the row's
-  `version` (migration `008-accounts.sql`): a stale draft is refused rather
-  than applied over another operator's save. The refusal is worded on the fact.
-- Person is an inline choice: `link_person` assigns it and `unlink` removes it. A changed Person ends the account's sessions. The same **Company access** panel used on the person's record appears on the account record; holders of `admin.user.view` and `admin.company.view` can view a linked staff account's desks there even without `core.person.view`.
+- Edit the name or choose a Person inline. Inline edit errors appear on the field. Use **Unlink** in Users or Contacts to review the current link before clearing it. Bilibi refuses the unlink if the account version has changed since you opened the confirmation. The **Company access** panel appears on the account record as well as the Contact. Holders of `admin.user.view` and `admin.company.view` can view a linked staff account's desks there even without `admin.person.view`.
 - Roles & Permissions panel over Authz: assignments in a shared flexible table, including their company, purpose, current state and [validity dates](../../base/authz/README.md#company-and-engagement-assignments) under **Valid from** and **Valid until**; a Roles picker with optional company/date bounds, filtered by the escalation guard (a role is
   grantable only by an actor holding everything it grants;
   `bilibi_authz::roles::grants_of`), the Effective Permissions disclosure
@@ -222,21 +219,32 @@ Agents use `core.user.landing.read` for the reachable menu pages and current cho
   writes use `Grants::set_direct`. Both authorize themselves; a change to the acting account's own access confirms
   first through the shared dialog. Each absent control states its reason
   where it would be.
-- Remove (`admin.user.delete`, `remove_membership`) confirms through the shared dialog, never removes the actor's own membership, closes any open 2FA reset requests filed from that membership and always retires only this tenant's membership. It never deletes or disables the portable identity. The page returns to `/users`.
+- Remove opens a confirmation and returns to `/users` after saving. Removal ends the sessions and AI connections for this membership and closes its open 2FA reset requests. The portable sign-in and memberships in other workspaces are kept.
+
+AI Connect and the browser share these account-administration contracts. The operation keys in the table are also the audit action keys. Use `core.user.account.read` with `admin.user.view` to get the version for an update. Without that permission, AI reviews identify the existing member by ID.
+
+| Operation | Owner path | Capability |
+|---|---|---|
+| `core.user.account.update` | `update_account_in` for the name or `set_person_link_in` for the Person | `admin.user.update` |
+| `core.user.membership.remove` | `remove_membership_in` | `admin.user.delete` |
+
+For an update, supply the member ID, the current version and either a name or a Person ID. Use `null` as the Person ID to unlink. Assigning a Person also requires permission to list Contacts (`admin.person.list`), including when starting from a Contact record. To remove a member, supply the member ID. Both operations recheck the applicable permissions and rules when they save. You can combine edits and removals for different members in one AI plan. Use a separate plan for other work, such as creating a Contact.
+
+Change or clear the Person on your own account from Users or Contacts in the browser, because changing the link ends the session and AI connection used to authorize it. The browser uses the same account owner to check and record the change.
 
 ### Who may change whose account
 
-Shared password, sign-in email and 2FA writes are not customer-administrator operations. Membership removal still applies the existing escalation guard.
+Shared password, sign-in email and 2FA writes are not customer-administrator operations.
 
 | Write | Also needs | Refusal |
 |---|---|---|
-| `remove_membership` | The actor holds everything the account holds | `AccountError::Outranked` |
-| `update_account`, `remove_membership`, `invite_member` | A session that is not impersonating | `AccountError::Impersonating`; an invitation answers `InvitationError::Access(Error::Refused(..))` |
+| Remove a membership | The target is another member and the actor holds every permission that member holds | `AccountError::OwnAccount` or `AccountError::Outranked` |
+| Rename, link or unlink a Person, remove a membership, or invite a member | A session that is not impersonating | The owner refuses the write. |
 
 - "Holds everything" is `bilibi_authz::holds_everything_of`: every capability the account holds tenant-wide, in the actor's current company and in each company where it has a company role, and a full-access role only for an actor with one. It is the rule Authz already applies to giving a role (`apps/base/authz/README.md`).
 - A User Editor manages ordinary memberships but cannot delete an administrator's membership or write anyone's shared credentials.
 - Renaming another account needs only `admin.user.update`.
-- Proof: `identity-walkthrough` (`BILIBI_IDENTITY_DEMO=disposable`, on a freshly migrated database) runs the membership and impersonation refusals.
+- Proof: `identity-walkthrough` (`BILIBI_IDENTITY_DEMO=disposable`, on a freshly migrated database) runs the membership and impersonation refusals. `account-administration-parity` (`BILIBI_USER_DEMO=disposable`) proves the shared browser and AI Connect contracts.
 
 
 The header carries the record-history panel (`audit.record-history`, kind
@@ -259,7 +267,7 @@ The built-in columns are Name, Email, Desks, Roles and Created. Normal-height ro
 
 The toolbar contains search, Membership and the first 100 roles by name. Invite (`admin.user.invite`) opens `/users/invite`; there is no administrator-create action. The pin control pins `nav-admin-user`.
 
-Each row can offer impersonation, invitation revocation or membership removal. Impersonation needs `admin.user.impersonate` and posts to `/admin/impersonate/{id}`; the current account is disabled with an explanation, and an account holding more than the operator is refused with a flash. Remove needs `admin.user.delete`, confirms the listed account and calls `remove_membership`, which repeats authorization, refuses the current account and one holding more than the actor, retires the row and ends its sessions. An invitation instead offers Revoke under `admin.user.invite`; the page passes the invitation ID to `core.user.invitation.revoke`. When a page of another module accepts a staff account (Teams' "Add to team"), each account row is draggable and offers it under "Non-local actions" (`Records::add_to`, kind `user`). Someone who may take none of these actions sees no actions column.
+Each row can offer impersonation, invitation revocation or membership removal. Impersonation needs `admin.user.impersonate` and posts to `/admin/impersonate/{id}`; the current account is disabled with an explanation, and an account holding more than the operator is refused with a flash. Remove uses the [same confirmation and operation as the member page](#account-administration-k16-srcaccountsrs-srcaccount_ui). An invitation instead offers Revoke under `admin.user.invite`; the page passes the invitation ID to `core.user.invitation.revoke`. When a page of another module accepts a staff account (Teams' "Add to team"), each account row is draggable and offers it under "Non-local actions" (`Records::add_to`, kind `user`). Someone who may take none of these actions sees no actions column.
 
 ## Account and company-access panels (K13; `src/panels/`)
 
@@ -267,12 +275,7 @@ Core User mounts embeds by id on other owners' pages (`user.company-desks`, `use
 
 - `user.company-desks` and `user.person-desks` (`company.desks` on `core/company`, `person.desks` on `core/person`, `admin.company.view`): the **Company access** panel (`Staff who can work in this company.` on a company, showing name, sign-in email and verification status; `Companies this person can work in.` on a person, showing company, code and status), with search above the `FlexTable` (`desks_` URL prefix) and an **Add staff** / **Add companies** modal backed by a bounded `SearchMultiSelect` picker.
 - `user.company-sso` (`company.administration.sso` on `core/company`, `admin.user.sso.manage`): the **Sign-in and provisioning** summary card on a company's `Administration` tab, linking to `/companies/{id}/sso` when `sso_company` admits the target.
-- `person.accounts` (record panel, kind `core/person`, `admin.user.view`):
-  the accounts that sign in as the Person, their live desks
-  and email verification. Under `admin.user.update` and while the Person is
-  current, a select links an unlinked account (`link_person`) and each row
-  unlinks behind the shared confirm dialog (`unlink`), the same binder
-  commands the account page uses; the outcome is the panel's own notice.
+- `person.accounts` (record panel, kind `core/person`, `admin.user.view`) lists the linked accounts, their live desks and email verification. On a current Contact, choose an unlinked account to link it or use **Link my account** if your own account is unlinked. Use **Unlink** on a linked row. The panel uses the [account administration rules](#account-administration-k16-srcaccountsrs-srcaccount_ui) and shows the outcome in the panel.
 - `dashboard.users` (entry `base-dashboard-user-stats`): the Users stat
   strip, total/verified/pending. `dashboard.people` (section `recent-users`):
   the current workplace's first five accounts on the FlexTable with "All users".

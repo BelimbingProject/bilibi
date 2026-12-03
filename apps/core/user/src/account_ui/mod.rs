@@ -187,6 +187,43 @@ impl Pages {
             Err(error) => Err(error),
         }
     }
+    pub(crate) async fn submit_person_link(
+        &self,
+        db: &mut Db,
+        call: &bilibi_agent_api::page::Call<'_>,
+        user: i64,
+        version: i64,
+        person: Option<bilibi_party_ids::PersonId>,
+    ) -> bilibi_agent_api::Result<Value> {
+        match call.event {
+            crate::account_agent::LINK_SELF | crate::account_agent::UNLINK_SELF => {
+                if call.scope.user() != user
+                    || (call.event == crate::account_agent::UNLINK_SELF && person.is_some())
+                {
+                    return Err(Error::Invalid.into());
+                }
+                self.users
+                    .set_own_person(db, call.scope, version, person)
+                    .await
+                    .map_err(crate::account_agent::link_error)?;
+                Ok(Value::Null)
+            }
+            _ => {
+                self.contracts
+                    .submit(
+                        db,
+                        call,
+                        serde_json::json!({
+                            "user_id":user,
+                            "version":version,
+                            "person_id":person.map(bilibi_party_ids::PersonId::get)
+                        }),
+                    )
+                    .await
+            }
+        }
+    }
+
     pub(crate) async fn allowed(&self, db: &Db, scope: &Scope, key: &str) -> Result<bool> {
         let client = db.get().await?;
         match bilibi_authz::authorize_key(&**client, scope, key).await {

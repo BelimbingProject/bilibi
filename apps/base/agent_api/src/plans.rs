@@ -309,16 +309,31 @@ impl Plans {
         })
     }
     pub(crate) fn check_operation_mix(&self, operations: &[PlannedOperation]) -> Result<()> {
-        if let Some(restricted) = operations.iter().find(|op| {
-            self.registry.operations.get(op.key.as_str()).is_some_and(|registered| {
-                matches!(registered.definition.handler, Handler::SafeWrite(owner) if owner.requires_homogeneous_plan())
-            })
-        }) {
-            if operations.iter().any(|op| op.key != restricted.key) {
-                return Err(crate::invalid(
-                    "operations",
-                    format!("Submit {} and other operations in separate plans.", restricted.key),
-                ));
+        for op in operations {
+            let Some(Handler::SafeWrite(owner)) = self
+                .registry
+                .operations
+                .get(op.key.as_str())
+                .map(|registered| &registered.definition.handler)
+            else {
+                continue;
+            };
+            let companions = owner.plan_companions();
+            if owner.requires_homogeneous_plan()
+                && operations
+                    .iter()
+                    .any(|other| other.key != op.key && !companions.contains(&other.key.as_str()))
+            {
+                let message = if companions.is_empty() {
+                    format!("Submit {} and other operations in separate plans.", op.key)
+                } else {
+                    format!(
+                        "Submit {} only with {}. Use a separate plan for other operations.",
+                        op.key,
+                        companions.join(", ")
+                    )
+                };
+                return Err(crate::invalid("operations", message));
             }
         }
         if let Some((restricted, owner)) = operations.iter().find_map(|op| {

@@ -31,6 +31,7 @@ pub(crate) struct Listed {
     pub email_verified_at: Option<SystemTime>,
     pub company_id: Option<i64>,
     pub company_name: Option<String>,
+    pub version: i64,
 }
 impl Listed {
     fn from_row(row: &tokio_postgres::Row) -> Self {
@@ -41,6 +42,7 @@ impl Listed {
             email_verified_at: row.get(3),
             company_id: row.get(4),
             company_name: row.get(5),
+            version: row.get(6),
         }
     }
     pub fn key(&self) -> String {
@@ -48,7 +50,7 @@ impl Listed {
     }
 }
 
-const COLUMNS: &str = "u.id, u.name, i.email, i.email_verified_at, NULL::bigint, (SELECT string_agg(c.name || CASE WHEN c.status='archived' THEN ' (archived)' ELSE '' END,', ' ORDER BY c.name) FROM user_desks d JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id WHERE d.tenant_id=u.tenant_id AND d.person_id=u.person_id AND c.deleted_at IS NULL)";
+const COLUMNS: &str = "u.id, u.name, i.email, i.email_verified_at, NULL::bigint, (SELECT string_agg(c.name || CASE WHEN c.status='archived' THEN ' (archived)' ELSE '' END,', ' ORDER BY c.name) FROM user_desks d JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id WHERE d.tenant_id=u.tenant_id AND d.person_id=u.person_id AND c.deleted_at IS NULL), u.version";
 const FROM: &str = "FROM users u JOIN user_identities i ON i.id=u.identity_id";
 
 /// The live accounts that name one Person of the tenant, by id.
@@ -95,13 +97,13 @@ pub(crate) async fn summary(
 ) -> Result<Summary> {
     let rows = client
         .query(
-            "SELECT u.id,u.name,i.email,i.email_verified_at,c.id,c.name,count(*) OVER () AS total,count(i.email_verified_at) OVER () AS verified FROM users u JOIN user_identities i ON i.id=u.identity_id JOIN user_desks d ON d.tenant_id=u.tenant_id AND d.person_id=u.person_id AND d.company_id=$2 JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id AND c.deleted_at IS NULL WHERE u.tenant_id=$1 AND u.kind='staff' AND u.deleted_at IS NULL ORDER BY u.id LIMIT 5",
+            "SELECT u.id,u.name,i.email,i.email_verified_at,c.id,c.name,u.version,count(*) OVER () AS total,count(i.email_verified_at) OVER () AS verified FROM users u JOIN user_identities i ON i.id=u.identity_id JOIN user_desks d ON d.tenant_id=u.tenant_id AND d.person_id=u.person_id AND d.company_id=$2 JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id AND c.deleted_at IS NULL WHERE u.tenant_id=$1 AND u.kind='staff' AND u.deleted_at IS NULL ORDER BY u.id LIMIT 5",
             &[&scope.tenant(), &company],
         )
         .await?;
     let (total, verified) = rows
         .first()
-        .map(|row| (row.get::<_, i64>(6), row.get::<_, i64>(7)))
+        .map(|row| (row.get::<_, i64>(7), row.get::<_, i64>(8)))
         .unwrap_or_default();
     Ok(Summary {
         total,

@@ -1,4 +1,5 @@
 //! Credentials, server sessions, preferences, and the user's notifications and bell.
+mod account_agent;
 mod account_ui;
 mod accounts;
 mod administration;
@@ -219,7 +220,9 @@ pub enum CredentialError {
     #[error("This account is not attached to an active workspace.")]
     WorkspaceUnavailable,
     /// Sign-in: the password is right, but the company requires company sign-in for this account.
-    #[error("Your company requires company sign-in for this account. Use your company's sign-in address, or contact your administrator.")]
+    #[error(
+        "Your company requires company sign-in for this account. Use your company's sign-in address, or contact your administrator."
+    )]
     CompanySignInRequired,
     #[error("is incorrect")]
     IncorrectPassword,
@@ -353,6 +356,7 @@ inventory::submit! {
             users.step_up.bind_session(authenticator)?;
             bilibi_company::bind_work_access(users.clone())?;
             desks_agent::bind(users.clone())?;
+            account_agent::bind(users.clone())?;
             invitations_agent::bind(users.clone())?;
             preference_operations::bind(users.clone())?;
             reset::bind(users.settings.clone())?;
@@ -480,12 +484,16 @@ impl UserService {
 // through the facade (`base/agent_api` page).
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "core/user.pages", bilibi_module_registry::Provenance { module: "core/user", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "core/user.pages",
-    contracts: &[("invite", crate::invitations_agent::CREATE), ("assign_selected_roles", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("confirm_role_assignments", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("request_remove_role", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("remove_role", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("desk_assign_many", "core.user.desk.set"), ("desk_confirm_remove", "core.user.desk.set")],
+    contracts: &[("invite", crate::invitations_agent::CREATE), ("save_field", crate::account_agent::UPDATE_ACCOUNT), ("delete", crate::account_agent::REMOVE_MEMBERSHIP), ("unlink", crate::account_agent::UPDATE_ACCOUNT), ("link_account", crate::account_agent::UPDATE_ACCOUNT), ("assign_selected_roles", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("confirm_role_assignments", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("request_remove_role", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("remove_role", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("desk_assign_many", "core.user.desk.set"), ("desk_confirm_remove", "core.user.desk.set")],
     pending: bilibi_module_registry::contributions::Pending::Multiple(&[
         bilibi_module_registry::contributions::Pending::Temporary {
-            events: &["save_field", "send_recovery", "delete", "unlink", "add_selected_capabilities", "deny_capability", "remove_capability", "confirm_offer_ownership", "confirm_accept_ownership", "mark_read", "mark_all_read", "visit"],
+            events: &["send_recovery", "add_selected_capabilities", "deny_capability", "remove_capability", "confirm_offer_ownership", "confirm_accept_ownership", "mark_read", "mark_all_read", "visit"],
             reason: "Account administration and notification state still use the owner facade.",
             issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
+        },
+        bilibi_module_registry::contributions::Pending::HumanOnly {
+            events: &[crate::account_agent::LINK_SELF, crate::account_agent::UNLINK_SELF],
+            reason: "Changing the Person on your own account ends the session and AI connections used to authorize the change.",
         },
         bilibi_module_registry::contributions::Pending::HumanOnly {
             events: &["change-password", "start", "confirm", "move", "verify"],

@@ -1,23 +1,17 @@
-//! Person-page Accounts panel (embed
-//! `employee.accounts`, now `person.accounts`): the accounts that sign in as
-//! this Person, their live desks and verification, on the
-//! shared flexible table with built-in columns. An actor holding
-//! `admin.user.update` links an unlinked account to the Person through the
-//! account binder's `link_person`, and unlinks one behind the shared confirm
-//! dialog through `unlink`, exactly the commands the account page uses. The
-//! binder re-proves the actor and the Person inside its transaction; the
-//! outcome shows in the panel's own notice, as a panel cannot reach the
-//! page's flash. The host page proved the Person; the read proves
-//! `admin.user.view` again.
+//! Accounts panel on a Contact (`person.accounts`). Link and unlink use the
+//! same owner as Users, including the browser-only path for the signed-in
+//! account. The panel shows the outcome in its own notice because it cannot
+//! reach the host page's flash.
 use super::{
     event, person_accounts, render, unlinked_accounts, verified_badge, Listed, Muted, Strong,
 };
 use crate::{
+    account_agent::{LINK_SELF, UNLINK_SELF, UPDATE_ACCOUNT},
     contributions::{UPDATE, VIEW},
     web::Pages,
-    LinkError,
 };
 use askama::Template;
+use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_party_ids::PersonId;
@@ -50,6 +44,7 @@ struct LinkForm<'a> {
     id: &'a str,
     select: Html,
     submit: Html,
+    link_self: Html,
 }
 
 pub(crate) struct PersonAccounts {
@@ -64,6 +59,7 @@ pub(crate) struct PersonAccounts {
     /// The listed account an unlink dialog is open for.
     pending_unlink: Option<Listed>,
     listed: Vec<Listed>,
+    available: Vec<Listed>,
 }
 impl PersonAccounts {
     pub fn new(pages: Pages, request: &PageRequest<'_, Scope>) -> Result<Self> {
@@ -98,6 +94,7 @@ impl PersonAccounts {
             notice: None,
             pending_unlink: None,
             listed: Vec::new(),
+            available: Vec::new(),
         })
     }
     fn dom(&self, part: &str) -> String {
@@ -144,13 +141,15 @@ impl PersonAccounts {
             .persons
             .read(db, scope, self.person)
             .await?;
-        let can_manage =
-            person.retired_at.is_none() && self.pages.allowed(db, scope, UPDATE).await?;
+        let can_manage = person.retired_at.is_none()
+            && scope.impersonator().is_none()
+            && self.pages.allowed(db, scope, UPDATE).await?;
+        let can_link = can_manage && self.pages.allowed(db, scope, bilibi_person::LIST).await?;
         let can_view_company = self.pages.allowed(db, scope, bilibi_company::VIEW).await?;
         let (accounts, available) = {
             let client = db.get().await?;
             let accounts = person_accounts(&**client, scope, self.person.get()).await?;
-            let available = if can_manage {
+            let available = if can_link {
                 unlinked_accounts(&**client, scope).await?
             } else {
                 Vec::new()
@@ -223,7 +222,8 @@ impl PersonAccounts {
                 "No account signs in as this person.",
             )));
         }
-        let link_form = if can_manage {
+        let link_form = if can_link {
+            let has_other_accounts = available.iter().any(|account| account.id != scope.user());
             let select_id = self.dom("link-account");
             let select = Field::in_form("link", "user_id")
                 .id(&select_id)
@@ -233,7 +233,7 @@ impl PersonAccounts {
                 .wrapper_class("mb-0 min-w-56")
                 .options(
                     std::iter::once(Choice::new(
-                        if available.is_empty() {
+                        if !has_other_accounts {
                             "No unlinked accounts"
                         } else {
                             "Choose an account…"
@@ -243,6 +243,7 @@ impl PersonAccounts {
                     .chain(
                         available
                             .iter()
+                            .filter(|u| u.id != scope.user())
                             .map(|u| Choice::new(format!("{} ({})", u.name, u.email), u.key())),
                     )
                     .collect(),
@@ -254,11 +255,24 @@ impl PersonAccounts {
                     variant: ButtonVariant::Secondary,
                     id: &self.dom("link-submit"),
                     button_type: "submit",
-                    disabled: available.is_empty(),
+                    disabled: !has_other_accounts,
                     working: "Linking…",
                     body: Html::text("Link account"),
                     ..Button::default()
                 })?,
+                link_self: if available.iter().any(|account| account.id == scope.user()) {
+                    render(&Button {
+                        variant: ButtonVariant::Secondary,
+                        id: &self.dom("link-self"),
+                        button_type: "button",
+                        event: LINK_SELF,
+                        working: "Linking…",
+                        body: Html::text("Link my account"),
+                        ..Button::default()
+                    })?
+                } else {
+                    Html::EMPTY
+                },
             })?
         } else {
             Html::EMPTY
@@ -299,13 +313,14 @@ impl PersonAccounts {
                 detail: "The account is kept and can be linked again. Unlinking removes access to this person's desks and ends open sessions.",
                 confirm: "Unlink",
                 working: "Unlinking…",
-                confirm_event: "unlink",
+                confirm_event: if user.id == scope.user() { UNLINK_SELF } else { "unlink" },
                 cancel_event: "cancel_unlink",
             })?,
             None => Html::EMPTY,
         };
         let rows = arranged.len();
         self.listed = arranged;
+        self.available = available;
         Ok(LiveBody {
             html: render(&View {
                 id: &self.anchor,
@@ -322,24 +337,51 @@ impl PersonAccounts {
         let id = params::positive_id(value.get("id").and_then(serde_json::Value::as_str))?;
         self.listed.iter().find(|u| u.id == id).cloned()
     }
-    fn refusal(&mut self, error: LinkError) -> Result<()> {
-        match error {
-            LinkError::Access(Error::Forbidden) => self.notice(
-                NoticeKind::Error,
-                "You do not have permission to edit users.",
-            ),
-            LinkError::Access(error) => return Err(error),
-            LinkError::NotFound => self.notice(
-                NoticeKind::Error,
-                "That account or person no longer exists.",
-            ),
-        }
+    async fn set_link(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        event: &str,
+        user: &Listed,
+        person: Option<PersonId>,
+    ) -> bilibi_agent_api::Result<serde_json::Value> {
+        let call = Call {
+            scope,
+            credential,
+            service: "core/user.pages",
+            event,
+            contract: UPDATE_ACCOUNT,
+        };
+        self.pages
+            .submit_person_link(db, &call, user.id, user.version, person)
+            .await
+    }
+
+    fn refusal(&mut self, error: ContractError) -> Result<()> {
+        let message = match error {
+            ContractError::Forbidden | ContractError::Backend(Error::Forbidden) => {
+                "You do not have permission to edit users."
+            }
+            ContractError::InvalidInput(_) => "That account or person is no longer available.",
+            ContractError::Backend(Error::Conflict) => {
+                "That account has changed. Review the link and try again."
+            }
+            ContractError::Backend(Error::Refused(reason)) => {
+                self.notice(NoticeKind::Error, reason);
+                return Ok(());
+            }
+            ContractError::Backend(error) => return Err(error),
+            _ => "The link could not be changed.",
+        };
+        self.notice(NoticeKind::Error, message);
         Ok(())
     }
     async fn handle(
         &mut self,
         db: &mut Db,
         scope: &Scope,
+        credential: &str,
         value: &serde_json::Value,
     ) -> Result<()> {
         match event(value)? {
@@ -357,20 +399,25 @@ impl PersonAccounts {
                 ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
             },
             "clear_notice" => self.notice = None,
-            "link_account" => {
+            action @ ("link_account" | LINK_SELF) => {
                 self.notice = None;
-                let Some(user) = params::positive_id(
-                    value
-                        .get("link[user_id]")
-                        .and_then(serde_json::Value::as_str),
-                ) else {
-                    self.notice(NoticeKind::Error, "Choose an account to link.");
+                let user = if action == LINK_SELF {
+                    Some(scope.user())
+                } else {
+                    params::positive_id(value["link[user_id]"].as_str())
+                        .filter(|user| *user != scope.user())
+                };
+                let Some(user) =
+                    user.and_then(|id| self.available.iter().find(|entry| entry.id == id))
+                else {
+                    self.notice(
+                        NoticeKind::Error,
+                        "Choose an account that is available to link.",
+                    );
                     return Ok(());
                 };
                 match self
-                    .pages
-                    .users
-                    .link_person(db, scope, user, self.person)
+                    .set_link(db, scope, credential, action, user, Some(self.person))
                     .await
                 {
                     Ok(_) => self.notice(NoticeKind::Success, "User link updated."),
@@ -385,11 +432,14 @@ impl PersonAccounts {
                 }
             }
             "cancel_unlink" => self.pending_unlink = None,
-            "unlink" => {
+            action @ ("unlink" | UNLINK_SELF) => {
                 let Some(user) = self.pending_unlink.take() else {
                     return Ok(());
                 };
-                match self.pages.users.unlink(db, scope, user.id).await {
+                match self
+                    .set_link(db, scope, credential, action, &user, None)
+                    .await
+                {
                     Ok(_) => self.notice(
                         NoticeKind::Success,
                         format!("{} no longer signs in as this person.", user.name),
@@ -408,7 +458,10 @@ impl LiveState<Scope, Error> for PersonAccounts {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(_) => return Err(Error::Invalid),
-                LiveInput::Event(value) => self.handle(request.db, request.scope, value).await?,
+                LiveInput::Event(value) => {
+                    self.handle(request.db, request.scope, request.credential, value)
+                        .await?
+                }
             }
             self.view(request.db, request.scope).await
         })

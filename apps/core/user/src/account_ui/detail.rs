@@ -5,10 +5,10 @@
 //! Desks are managed through the shared panel. Every write asks Authz and the
 //! owners again; the mount-time flags only decide what renders.
 use super::*;
+use crate::account_agent::{LINK_SELF, UNLINK_SELF, UPDATE_ACCOUNT};
 use crate::{
-    accounts::AccountField,
     contributions::{DELETE, UPDATE},
-    Account, AccountError, LinkError,
+    Account, AccountError,
 };
 use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_authz::{
@@ -33,8 +33,6 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
 const FORBIDDEN: &str = "You do not have permission to edit users.";
-const OUTRANKED: &str = "You cannot change this account: it has permissions you do not have.";
-const IMPERSONATING: &str = "Accounts cannot be changed while viewing as someone else.";
 const MANAGE_ROLES_FORBIDDEN: &str = "You do not have permission to manage roles.";
 const MANAGE_CAPS_FORBIDDEN: &str = "You do not have permission to manage capabilities.";
 
@@ -138,7 +136,11 @@ fn dom_id(key: &str) -> String {
 /// A held, not yet applied, destructive request; the dialog names it.
 enum Pending {
     Delete,
-    Unlink(String),
+    Unlink {
+        person: String,
+        name: String,
+        version: i64,
+    },
     Authz(AuthzRule),
 }
 #[derive(Clone)]
@@ -353,6 +355,9 @@ impl Detail {
             &person_value,
         );
         person_field = person_field.allow_empty();
+        if scope.user() == self.id {
+            person_field.save_event = LINK_SELF.into();
+        }
         let person_editor = match &loaded.persons {
             Some(persons) if person_editable => {
                 let mut options: Vec<Choice> = persons
@@ -933,7 +938,7 @@ impl Detail {
         })
     }
 
-    fn dialog(&self, loaded: &Loaded) -> Result<Html> {
+    fn dialog(&self, scope: &Scope, loaded: &Loaded) -> Result<Html> {
         let name = &loaded.account.name;
         Ok(match &self.pending {
             None => Html::EMPTY,
@@ -946,13 +951,13 @@ impl Detail {
                 confirm_event: "delete",
                 cancel_event: "cancel_delete",
             })?,
-            Some(Pending::Unlink(person)) => render(&ConfirmDialog {
+            Some(Pending::Unlink { person, name, .. }) => render(&ConfirmDialog {
                 id: "unlink-person-confirm",
                 consequence: &format!("{person} will be unlinked from {name}."),
                 detail: "The person, affiliations and desks are kept and can be linked again. The account then has no workplace, and its open sessions end.",
                 confirm: "Unlink",
                 working: "Unlinking…",
-                confirm_event: "unlink",
+                confirm_event: if scope.user() == self.id { UNLINK_SELF } else { "unlink" },
                 cancel_event: "cancel_unlink",
             })?,
             Some(Pending::Authz(rule)) => {
@@ -1067,7 +1072,7 @@ impl Detail {
             access,
             links,
             danger,
-            dialog: self.dialog(&loaded)?,
+            dialog: self.dialog(scope, &loaded)?,
         })?;
         Ok(LiveBody {
             html: render(&bilibi_ui::Page {
@@ -1088,56 +1093,53 @@ impl Detail {
         field: &str,
         label: &str,
         submitted: &str,
-        result: std::result::Result<(), AccountError>,
+        result: std::result::Result<serde_json::Value, ContractError>,
     ) -> Result<()> {
         let status = match result {
-            Ok(()) => CommitStatus::Saved,
-            Err(AccountError::Validation(errors)) => CommitStatus::refusal(
+            Ok(_) => CommitStatus::Saved,
+            Err(ContractError::InvalidInput(errors)) => CommitStatus::refusal(
                 label,
                 submitted,
                 &errors
-                    .iter()
-                    .map(|e| e.message.as_str())
+                    .values()
+                    .flatten()
+                    .map(String::as_str)
                     .collect::<Vec<_>>(),
             ),
-            Err(AccountError::Conflict) => CommitStatus::refusal(
+            Err(ContractError::Backend(Error::Conflict)) => CommitStatus::refusal(
                 label,
                 submitted,
                 &["has changed since this edit began; reload before trying again"],
             ),
-            Err(AccountError::NotFound) => {
+            Err(ContractError::Backend(Error::NotFound)) => {
                 CommitStatus::refusal(label, submitted, &["is not in this workspace"])
             }
-            Err(AccountError::Access(Error::Unauthorized)) => return Err(Error::Unauthorized),
+            Err(ContractError::Backend(Error::Unauthorized)) => return Err(Error::Unauthorized),
             // The host sends the browser to confirm with a code and back.
-            Err(AccountError::Access(error @ Error::StepUpRequired { .. })) => return Err(error),
-            Err(AccountError::Access(Error::Forbidden)) => {
+            Err(ContractError::Backend(error @ Error::StepUpRequired { .. })) => return Err(error),
+            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                 self.statuses.clear_saved();
                 self.flash.error(FORBIDDEN);
                 CommitStatus::Error(FORBIDDEN.into())
             }
-            Err(AccountError::Outranked) => {
+            Err(ContractError::Backend(Error::Refused(reason))) => {
                 self.statuses.clear_saved();
-                self.flash.error(OUTRANKED);
-                CommitStatus::Error(OUTRANKED.into())
+                self.flash.error(&reason);
+                CommitStatus::Error(reason)
             }
-            Err(AccountError::Impersonating) => {
-                self.statuses.clear_saved();
-                self.flash.error(IMPERSONATING);
-                CommitStatus::Error(IMPERSONATING.into())
-            }
-            Err(AccountError::Access(Error::Conflict)) => CommitStatus::refusal(
-                label,
-                submitted,
-                &["changed while you were editing; reload before trying again"],
-            ),
             Err(_) => CommitStatus::failure(),
         };
         self.statuses.put(field, status);
         Ok(())
     }
 
-    async fn save_field(&mut self, db: &mut Db, scope: &Scope, value: &Value) -> Result<()> {
+    async fn save_field(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let field = value["field"].as_str().ok_or(Error::Invalid)?.to_owned();
         if value["id"].as_str() != Some(&self.id.to_string()) {
             return Err(Error::Invalid);
@@ -1147,41 +1149,37 @@ impl Detail {
             .as_str()
             .and_then(|v| v.parse().ok())
             .ok_or(Error::Invalid)?;
-        let users = self.pages.users.clone();
+        let call = Call {
+            scope,
+            credential,
+            service: "core/user.pages",
+            event: event(value)?,
+            contract: UPDATE_ACCOUNT,
+        };
         match field.as_str() {
-            "name" => {
-                let kind = AccountField::Name;
-                let result = users
-                    .update_account(db, scope, self.id, version, kind, &submitted)
-                    .await
-                    .map(|_| ());
+            "name" if call.event == "save_field" => {
+                let result = self
+                    .pages
+                    .contracts
+                    .submit(
+                        db,
+                        &call,
+                        json!({"user_id":self.id,"version":version,"name":submitted}),
+                    )
+                    .await;
                 self.fact_outcome(&field, "Name", &submitted, result)
             }
             "person" => {
-                let person_id = |value: &str| {
-                    if value.is_empty() {
-                        Ok(None)
-                    } else {
-                        value
-                            .parse::<i64>()
-                            .ok()
-                            .and_then(|id| PersonId::new(id).ok())
-                            .map(Some)
-                            .ok_or(AccountError::NotFound)
-                    }
+                let person = if submitted.trim().is_empty() {
+                    None
+                } else {
+                    let id = submitted.trim().parse().map_err(|_| Error::Invalid)?;
+                    Some(bilibi_party_ids::PersonId::new(id).map_err(|_| Error::Invalid)?)
                 };
-                let original = value["original"].as_str().ok_or(Error::Invalid)?;
-                let expected = person_id(original).map_err(|_| Error::Invalid)?;
-                let result = match person_id(submitted.trim()) {
-                    Ok(person) => match users
-                        .set_person_link(db, scope, self.id, person, Some(expected))
-                        .await
-                    {
-                        Err(LinkError::Access(Error::Conflict)) => return Err(Error::Conflict),
-                        result => result.map(|_| ()).map_err(AccountError::from),
-                    },
-                    Err(error) => Err(error),
-                };
+                let result = self
+                    .pages
+                    .submit_person_link(db, &call, self.id, version, person)
+                    .await;
                 let label = self.choice_label(db, scope, "person", &submitted).await;
                 self.fact_outcome("person", "Person", &label, result)
             }
@@ -1349,7 +1347,7 @@ impl Detail {
         value: &Value,
     ) -> Result<()> {
         match event(value)? {
-            "save_field" => self.save_field(db, scope, value).await?,
+            "save_field" | LINK_SELF => self.save_field(db, scope, credential, value).await?,
             "clear-flash" => self.flash.dismiss(value.get("key").and_then(Value::as_str)),
             "send_recovery" => {
                 match self
@@ -1360,7 +1358,7 @@ impl Detail {
                 {
                     Ok(()) => self.flash.success("Recovery email requested."),
                     Err(AccountError::Access(Error::Unauthorized)) => {
-                        return Err(Error::Unauthorized)
+                        return Err(Error::Unauthorized);
                     }
                     Err(_) => self.flash.error("Recovery email could not be requested."),
                 }
@@ -1381,25 +1379,35 @@ impl Detail {
                 if matches!(self.pending, Some(Pending::Delete)) {
                     self.pending = None;
                     let name = self.load(db, scope).await?.account.name;
-                    match self.pages.users.remove_membership(db, scope, self.id).await {
-                        Ok(()) => {
+                    let call = Call {
+                        scope,
+                        credential,
+                        service: "core/user.pages",
+                        event: "delete",
+                        contract: crate::account_agent::REMOVE_MEMBERSHIP,
+                    };
+                    match self
+                        .pages
+                        .contracts
+                        .submit(db, &call, json!({"user_id":self.id}))
+                        .await
+                    {
+                        Ok(_) => {
                             self.flash
                                 .success(format!("{name}'s membership was removed."));
                             return Ok(());
                         }
-                        Err(AccountError::Access(Error::Unauthorized)) => {
+                        Err(ContractError::Backend(Error::Unauthorized)) => {
                             return Err(Error::Unauthorized);
                         }
-                        Err(AccountError::Access(Error::Forbidden)) => self
+                        Err(
+                            ContractError::Forbidden | ContractError::Backend(Error::Forbidden),
+                        ) => self
                             .flash
                             .error("You do not have permission to remove users."),
-                        Err(AccountError::OwnAccount) => {
-                            self.flash.error("You cannot remove your own membership.")
+                        Err(ContractError::Backend(Error::Refused(reason))) => {
+                            self.flash.error(reason)
                         }
-                        Err(AccountError::Outranked) => self.flash.error(format!(
-                            "You cannot remove {name}: they have permissions you do not have."
-                        )),
-                        Err(AccountError::Impersonating) => self.flash.error(IMPERSONATING),
                         Err(_) => self.flash.error(format!(
                             "{name} was not removed. Reload the page and try again."
                         )),
@@ -1411,21 +1419,45 @@ impl Detail {
                     let loaded = self.load(db, scope).await?;
                     if let Some((person, _)) = loaded.person {
                         self.flash.clear();
-                        self.pending = Some(Pending::Unlink(person));
+                        self.pending = Some(Pending::Unlink {
+                            person,
+                            name: loaded.account.name,
+                            version: loaded.account.version,
+                        });
                     }
                 }
             }
-            "unlink" => {
-                if let Some(Pending::Unlink(person)) = self.pending.take() {
-                    let name = self.load(db, scope).await?.account.name;
-                    match self.pages.users.unlink(db, scope, self.id).await {
+            "unlink" | UNLINK_SELF => {
+                if let Some(Pending::Unlink {
+                    person,
+                    name,
+                    version,
+                }) = self.pending.take()
+                {
+                    let call = Call {
+                        scope,
+                        credential,
+                        service: "core/user.pages",
+                        event: event(value)?,
+                        contract: UPDATE_ACCOUNT,
+                    };
+                    match self
+                        .pages
+                        .submit_person_link(db, &call, self.id, version, None)
+                        .await
+                    {
                         Ok(_) => self
                             .flash
                             .success(format!("{person} was unlinked from {name}.")),
-                        Err(LinkError::Access(Error::Unauthorized)) => {
+                        Err(ContractError::Backend(Error::Unauthorized)) => {
                             return Err(Error::Unauthorized);
                         }
-                        Err(LinkError::Access(Error::Forbidden)) => self.flash.error(FORBIDDEN),
+                        Err(
+                            ContractError::Forbidden | ContractError::Backend(Error::Forbidden),
+                        ) => self.flash.error(FORBIDDEN),
+                        Err(ContractError::Backend(Error::Refused(reason))) => {
+                            self.flash.error(reason)
+                        }
                         Err(_) => self.flash.error(format!(
                             "{person} was not unlinked. Reload the page and try again."
                         )),

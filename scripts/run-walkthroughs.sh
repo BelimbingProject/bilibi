@@ -212,6 +212,7 @@ WALKTHROUGHS=(
   'core|tenant-rename|apps/core/tenant|tenant-rename-walkthrough|none|BILIBI_TENANT_DEMO=disposable|-'
   'core|tenant-suspension|apps/core/tenant|tenant-suspension-walkthrough|none|BILIBI_TENANT_DEMO=disposable|-'
   'core|tenant-setup|apps/core/tenant|tenant-setup-walkthrough|none|BILIBI_TENANT_DEMO=disposable|-'
+  'core|user-account-administration-parity|apps/core/user|account-administration-parity|migrate|BILIBI_USER_DEMO=disposable|-'
   'core|user-company-accounts|apps/core/user|company-accounts-walkthrough|migrate|BILIBI_COMPANY_ACCOUNTS_DEMO=disposable|-'
   'core|user-company-pickers|apps/core/user|company-picker-bounds-proof|migrate|BILIBI_USER_DEMO=disposable|-'
   'core|user-credentials|apps/core/user|credentials-walkthrough|migrate|BILIBI_DISPOSABLE_CREDENTIALS_DEMO=yes|-'

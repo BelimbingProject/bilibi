@@ -588,6 +588,9 @@ pub trait WriteHandler: Send + Sync {
     fn requires_homogeneous_plan(&self) -> bool {
         false
     }
+    fn plan_companions(&self) -> &'static [&'static str] {
+        &[]
+    }
     fn requires_single_owner_plan(&self) -> bool {
         false
     }

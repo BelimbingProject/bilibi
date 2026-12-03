@@ -756,20 +756,37 @@ pub async fn ensure_platform_orchestrator(
     ))
 }
 
-/// The only public write-target identity seam. A caller must hold the returned
-/// transaction's Person lock through its own affiliation or account write.
-/// Contains no contact data. User owns optional staff account links and any
-/// separate desk write; Affiliation owns company-position links.
+async fn binding_person(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    id: PersonId,
+    lock: bool,
+) -> Result<Person> {
+    let person = raw(client, scope, id, lock).await?;
+    if person.retired_at.is_some() || person.system_key.is_some() {
+        return Err(Error::Forbidden);
+    }
+    Ok(person)
+}
+
+/// Checks whether a Person can be linked to an account without locking them.
+pub async fn check_account_binding(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    id: PersonId,
+) -> Result<()> {
+    binding_person(client, scope, id, false).await?;
+    Ok(())
+}
+
+/// Proves the same binding eligibility under a lock held through the write.
 pub async fn lock_for_account_binding<'tx>(
     tx: &'tx MutationTransaction<'_>,
     scope: &Scope,
     id: PersonId,
 ) -> Result<BindingIdentity<'tx>> {
     check_context(tx, scope)?;
-    let person = raw(tx.sql(), scope, id, true).await?;
-    if person.retired_at.is_some() || person.system_key.is_some() {
-        return Err(Error::Forbidden);
-    }
+    let person = binding_person(tx.sql(), scope, id, true).await?;
     Ok(BindingIdentity {
         id,
         tenant: scope.tenant(),
@@ -796,8 +813,7 @@ impl BindingIdentity<'_> {
     }
 }
 
-const LIVE_ACCOUNT_PERSON: &str =
-    "SELECT id FROM persons WHERE tenant_id=$1 AND id=$2 AND retired_at IS NULL AND system_key IS NULL";
+const LIVE_ACCOUNT_PERSON: &str = "SELECT id FROM persons WHERE tenant_id=$1 AND id=$2 AND retired_at IS NULL AND system_key IS NULL";
 
 /// Authentication-edge read for the account binder (K9): whether a linked
 /// Person still stands, on the caller's connection and before any Scope
