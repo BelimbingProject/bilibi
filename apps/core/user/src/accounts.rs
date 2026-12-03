@@ -295,31 +295,34 @@ impl UserService {
     ) -> std::result::Result<(), AccountError> {
         reject_impersonation(scope)?;
         let client = db.get_mut().await.map_err(Error::from)?;
-        let tx = self
+        let mut tx = self
             .mutations
             .begin(
                 &mut *client,
                 scope.mutation_context("user.recovery_requested"),
             )
             .await?;
+        self.send_password_recovery_in(&mut tx, scope, user).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(crate) async fn send_password_recovery_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        user: i64,
+    ) -> std::result::Result<(), AccountError> {
+        reject_impersonation(scope)?;
         let scope = self.fresh(tx.sql(), scope).await?;
         let account = self
-            .open_account_write(&tx, &scope, user, None, UPDATE)
+            .open_account_write(tx, &scope, user, None, UPDATE)
             .await?;
         if account.status != "active" || !account.email_verified {
             return Err(AccountError::Access(Error::Invalid));
         }
-        tx.rollback().await?;
-        db.release();
         self.reset_mail()
-            .mail_with_reset_link(
-                db,
-                scope.tenant(),
-                user,
-                "Recover your sign-in",
-                "Your workspace administrator requested a recovery email for you.",
-                true,
-            )
+            .prepare_admin_recovery_in(tx, scope.tenant(), user)
             .await?;
         Ok(())
     }
@@ -418,6 +421,30 @@ impl UserService {
         name: &str,
         email: &str,
     ) -> std::result::Result<ProfileOutcome, AccountError> {
+        let client = db.get_mut().await.map_err(Error::from)?;
+        let scope = self.sessions.activity(&**client, token).await?;
+        if scope.csrf != csrf {
+            return Err(Error::Forbidden.into());
+        }
+        let mut tx = self
+            .mutations
+            .begin(&mut *client, scope.mutation_context("user.profile"))
+            .await?;
+        let outcome = self
+            .update_profile_in(&mut tx, &scope, None, name, email)
+            .await?;
+        tx.commit().await?;
+        Ok(outcome)
+    }
+
+    pub(crate) async fn update_profile_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        version: Option<i64>,
+        name: &str,
+        email: &str,
+    ) -> std::result::Result<ProfileOutcome, AccountError> {
         let mut errors = Vec::new();
         errors.extend(validate_name(name));
         let email = match validate_email(email) {
@@ -432,22 +459,16 @@ impl UserService {
         }
         let email = email.expect("validated");
         let name = name.trim().to_owned();
-        let client = db.get_mut().await.map_err(Error::from)?;
-        let scope = self.sessions.activity(&**client, token).await?;
-        if scope.csrf != csrf {
-            return Err(Error::Forbidden.into());
-        }
-        let mut tx = self
-            .mutations
-            .begin(&mut *client, scope.mutation_context("user.profile"))
-            .await?;
+        let scope = self.fresh(tx.sql(), scope).await?;
         let user = scope.user();
         let account = read_account(tx.sql(), &scope, user, true)
             .await?
             .ok_or(Error::Unauthorized)?;
+        if version.is_some_and(|wanted| wanted != account.version) {
+            return Err(AccountError::Conflict);
+        }
         let email_changed = account.email != email;
         if account.name == name && !email_changed {
-            tx.rollback().await?;
             return Ok(ProfileOutcome { email_changed });
         }
         if email_changed {
@@ -497,7 +518,6 @@ impl UserService {
             })
         })
         .await?;
-        tx.commit().await?;
         Ok(ProfileOutcome { email_changed })
     }
 

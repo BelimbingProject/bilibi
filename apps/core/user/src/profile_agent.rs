@@ -1,0 +1,199 @@
+//! Reviewed self-profile operation shared by My settings and AI Connect.
+use crate::{
+    accounts::{email_taken, validate_email, validate_name},
+    identity::read_account,
+    AccountError, UserService,
+};
+use bilibi_agent_api::{
+    Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, ReadHandler,
+    WriteHandler, DEFINITIONS, SIGNED_IN,
+};
+use bilibi_database::{Error, MutationTransaction};
+use bilibi_module_registry::{Contribution, Provenance};
+use bilibi_tenancy::Scope;
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
+
+pub(crate) const READ: &str = "core.user.profile.read";
+pub(crate) const UPDATE: &str = "core.user.profile.update";
+
+static USERS: OnceLock<Arc<UserService>> = OnceLock::new();
+
+pub(crate) fn bind(users: Arc<UserService>) -> bilibi_module_registry::Result<()> {
+    USERS.set(users).map_err(|_| {
+        bilibi_module_registry::RegistryError::Service("duplicate profile operation binding".into())
+    })
+}
+
+fn users() -> bilibi_agent_api::Result<&'static Arc<UserService>> {
+    USERS.get().ok_or_else(|| Error::Internal.into())
+}
+
+fn version(input: &Value) -> bilibi_agent_api::Result<i64> {
+    input["version"]
+        .as_i64()
+        .filter(|value| *value > 0)
+        .ok_or_else(|| {
+            bilibi_agent_api::invalid(
+                "version",
+                "must be the positive version from core.user.profile.read",
+            )
+        })
+}
+
+fn fields(input: &Value) -> bilibi_agent_api::Result<(String, String)> {
+    let name = input["name"].as_str().unwrap_or_default();
+    let email = input["email"].as_str().unwrap_or_default();
+    let mut errors: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if let Some(error) = validate_name(name) {
+        errors
+            .entry(error.field.into())
+            .or_default()
+            .push(error.message);
+    }
+    let email = match validate_email(email) {
+        Ok(email) => email,
+        Err(error) => {
+            errors
+                .entry(error.field.into())
+                .or_default()
+                .push(error.message);
+            String::new()
+        }
+    };
+    if !errors.is_empty() {
+        return Err(bilibi_agent_api::Error::InvalidInput(errors));
+    }
+    Ok((name.trim().to_owned(), email))
+}
+
+fn account_error(error: AccountError) -> bilibi_agent_api::Error {
+    match error {
+        AccountError::Validation(errors) => {
+            let mut fields = BTreeMap::new();
+            for error in errors {
+                fields
+                    .entry(error.field.into())
+                    .or_insert_with(Vec::new)
+                    .push(error.message);
+            }
+            bilibi_agent_api::Error::InvalidInput(fields)
+        }
+        AccountError::Conflict => Error::Conflict.into(),
+        AccountError::Access(error) => error.into(),
+        other => Error::Refused(other.to_string()).into(),
+    }
+}
+
+async fn current(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+) -> bilibi_agent_api::Result<crate::Account> {
+    read_account(client, scope, scope.user(), true)
+        .await?
+        .ok_or(Error::Unauthorized.into())
+}
+
+struct Read;
+impl ReadHandler for Read {
+    fn owner(&self) -> &'static str {
+        "core/user"
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        _input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let account = current(client.sql_client().await?, scope).await?;
+            Ok(json!({"name":account.name,"email":account.email,"version":account.version}).into())
+        })
+    }
+}
+
+struct Update;
+async fn preview_update_on(
+    sql: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    input: &Value,
+) -> bilibi_agent_api::Result<bilibi_agent_api::json::Output> {
+    let (name, email) = fields(input)?;
+    let account = current(sql, scope).await?;
+    if account.version != version(input)? {
+        return Err(Error::Conflict.into());
+    }
+    let email_changed = account.email != email;
+    if email_changed {
+        users()?
+            .sessions
+            .require_portable_authority(sql, scope)
+            .await?;
+        if email_taken(sql, &email, Some(scope.user())).await? {
+            return Err(bilibi_agent_api::invalid("email", "has already been taken"));
+        }
+    }
+    Ok(json!({"summary":"Update my profile details","name":name,"email":email,"email_changed":email_changed,"version":account.version,"credential_ownership_proof":if email_changed {"portable browser session"} else {"not required"}}).into())
+}
+
+impl WriteHandler for Update {
+    fn owner(&self) -> &'static str {
+        "core/user"
+    }
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+    fn requires_work_company(&self) -> bool {
+        false
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            if let Some(tx) = client.transaction() {
+                preview_update_on(tx, scope, input).await
+            } else {
+                preview_update_on(client.sql_client().await?, scope, input).await
+            }
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let (name, email) = fields(input)?;
+            let outcome = users()?
+                .update_profile_in(tx, scope, Some(version(input)?), &name, &email)
+                .await
+                .map_err(account_error)?;
+            let account = current(tx.sql(), scope).await?;
+            Ok(json!({"name":account.name,"email":account.email,"version":account.version,"email_changed":outcome.email_changed,"path":"/settings/profile"}).into())
+        })
+    }
+}
+
+fn empty_schema() -> Value {
+    json!({"type":"object","properties":{}})
+}
+fn update_schema() -> Value {
+    json!({"type":"object","required":["version","name","email"],"properties":{"version":{"type":"integer","minimum":1},"name":{"type":"string","maxLength":255},"email":{"type":"string","maxLength":254,"format":"email"}}})
+}
+fn output() -> Value {
+    json!({"type":"object"})
+}
+
+inventory::submit! { Contribution::new(DEFINITIONS,"core/user.profile",Provenance{module:"core/user",source:file!(),line:line!()},&Definitions{
+    operations:&[
+        Operation{key:READ,title:"Read my profile",summary:"Read your name, sign-in email and current version before editing your profile.",keywords:&["profile","name","email","me"],capability:SIGNED_IN,input:empty_schema,output,handler:Handler::Read(&Read),channels:Channels::Every,step_up:&[]},
+        Operation{key:UPDATE,title:"Update my profile",summary:"Change your name or portable sign-in email. An email change requires the portable browser credential that owns the shared identity.",keywords:&["profile","name","email","me"],capability:SIGNED_IN,input:update_schema,output,handler:Handler::SafeWrite(&Update),channels:Channels::Every,step_up:&[]},
+    ],guides:&[],
+})}

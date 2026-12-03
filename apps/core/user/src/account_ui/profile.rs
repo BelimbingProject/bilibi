@@ -6,7 +6,7 @@ use super::*;
 use crate::{
     accounts::FieldError,
     preference_operations::{LANDING_READ, LANDING_RESTORE, LANDING_SET},
-    AccountError, LandingPage,
+    LandingPage,
 };
 use bilibi_agent_api::{page::Call, Error as OperationError};
 use bilibi_database::Db;
@@ -24,10 +24,10 @@ inventory::submit! { bilibi_module_registry::Contribution::new(
     bilibi_module_registry::Provenance { module: "core/user", source: file!(), line: line!() },
     &bilibi_module_registry::contributions::PageWrites {
         service: SERVICE,
-        contracts: &[("save_profile", LANDING_SET), ("save_profile", LANDING_RESTORE)],
-        pending: bilibi_module_registry::contributions::Pending::Temporary {
-            events: &["save_profile", "save_profile_image", "remove_profile_image"],
-            reason: "Name, email and picture writes use the User facade. The landing choice uses the reviewed operations in the same profile save.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
+        contracts: &[("save_profile", crate::profile_agent::UPDATE), ("save_profile", LANDING_SET), ("save_profile", LANDING_RESTORE)],
+        pending: bilibi_module_registry::contributions::Pending::HumanOnly {
+            events: &["save_profile_image", "remove_profile_image"],
+            reason: "The browser owns the uploaded image bytes and their Media upload proof; AI Connect cannot supply or remove that browser-held artifact." },
     },
 ) }
 
@@ -58,6 +58,7 @@ pub(crate) struct Profile {
     pages: Pages,
     name: String,
     email: String,
+    profile_version: i64,
     landing: String,
     saved_landing: String,
     landing_version: String,
@@ -72,6 +73,7 @@ impl Profile {
             pages,
             name: String::new(),
             email: String::new(),
+            profile_version: 0,
             landing: String::new(),
             saved_landing: String::new(),
             landing_version: String::new(),
@@ -91,13 +93,14 @@ impl Profile {
         let client = db.get().await?;
         let row = client
             .query_opt(
-                "SELECT u.name,i.email FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL",
+                "SELECT u.name,i.email,u.version FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL",
                 &[&scope.tenant(), &scope.user()],
             )
             .await?
             .ok_or(Error::Unauthorized)?;
         self.name = row.get(0);
         self.email = row.get(1);
+        self.profile_version = row.get(2);
         db.release();
         let landing = self
             .pages
@@ -319,17 +322,22 @@ impl Profile {
         let previous = self.email.clone();
         let outcome = self
             .pages
-            .users
-            .update_profile(
+            .contracts
+            .submit(
                 request.db,
-                request.credential,
-                &request.scope.csrf,
-                &self.name,
-                &self.email,
+                &Call {
+                    scope: request.scope,
+                    credential: request.credential,
+                    service: SERVICE,
+                    event: "save_profile",
+                    contract: crate::profile_agent::UPDATE,
+                },
+                json!({"version":self.profile_version,"name":self.name,"email":self.email}),
             )
             .await;
         match outcome {
             Ok(saved) => {
+                let email_changed = saved["result"]["email_changed"].as_bool().unwrap_or(false);
                 let landing = if self.landing == self.saved_landing {
                     Ok(())
                 } else {
@@ -360,7 +368,7 @@ impl Profile {
                 match landing {
                     Ok(()) => {
                         self.flash
-                            .success(if saved.email_changed && self.email != previous {
+                            .success(if email_changed && self.email != previous {
                                 "Profile saved. Your new email address is unverified."
                             } else {
                                 "Profile saved."
@@ -381,9 +389,23 @@ impl Profile {
                         .error("Your name and email were saved, but your page after sign-in was not. Reload and try again."),
                 }
             }
-            Err(AccountError::Validation(errors)) => self.errors = errors,
-            Err(AccountError::Access(Error::Unauthorized)) => return Err(Error::Unauthorized),
-            Err(AccountError::Access(Error::Forbidden)) => self
+            Err(OperationError::InvalidInput(fields)) => {
+                self.errors = fields
+                    .into_iter()
+                    .flat_map(|(field, messages)| {
+                        let field = match field.as_str() {
+                            "name" => "name",
+                            "email" => "email",
+                            _ => "profile",
+                        };
+                        messages
+                            .into_iter()
+                            .map(move |message| FieldError { field, message })
+                    })
+                    .collect()
+            }
+            Err(OperationError::Backend(Error::Unauthorized)) => return Err(Error::Unauthorized),
+            Err(OperationError::Forbidden | OperationError::Backend(Error::Forbidden)) => self
                 .flash
                 .error("Your profile was not saved. Check your access or try again."),
             Err(_) => {

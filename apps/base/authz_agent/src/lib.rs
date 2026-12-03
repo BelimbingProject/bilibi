@@ -36,6 +36,7 @@ const UPDATE: &str = "admin.authz.role.update";
 const SYSTEM_LIST: &str = "admin.authz.system-principal.list";
 /// Authz's step-up operation keys these writes ask for (`bilibi_authz` declares them).
 pub const PRINCIPAL_ROLE_SET: &str = "base.authz_agent.principal_role.set";
+pub const PRINCIPAL_CAPABILITY_SET: &str = "base.authz_agent.principal_capability.set";
 const STEP_UP_ROLE: &str = "base.authz.principal_role.set";
 const STEP_UP_GRANT_ALL: &str = "base.authz.grant_all_role.assign";
 const STEP_UP_CAPABILITY: &str = "base.authz.principal_capability.set";
@@ -567,8 +568,12 @@ async fn review(
 }
 
 impl WriteHandler for Write {
-    fn audit_event<'a>(&self, _operation: &'a str) -> Option<&'a str> {
-        matches!(self, Self::CreateRole).then_some(roles::CREATED_EVENT)
+    fn audit_event<'a>(&self, operation: &'a str) -> Option<&'a str> {
+        match self {
+            Self::CreateRole => Some(roles::CREATED_EVENT),
+            Self::PrincipalCapability => Some(operation),
+            _ => None,
+        }
     }
     fn requires_homogeneous_plan(&self) -> bool {
         matches!(self, Self::CreateRole)
@@ -580,7 +585,10 @@ impl WriteHandler for Write {
     fn requires_work_company(&self) -> bool {
         !matches!(
             self,
-            Self::CreateRole | Self::AutomationConsent | Self::SystemPrincipal
+            Self::CreateRole
+                | Self::PrincipalCapability
+                | Self::AutomationConsent
+                | Self::SystemPrincipal
         )
     }
 
@@ -774,7 +782,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/authz_agent", Provenan
         Operation { key:consent::SET, title:"Change automation consent", summary:"Grant or withdraw this tenant's consent for all installation-wide schedules or all event subscriptions through Authz's audited system-principal grant.", keywords:&["schedule","events","automation","consent","grant","withdraw"], capability:SYSTEM_LIST, input:consent_schema, output:review_output, handler:Handler::SafeWrite(&Write::AutomationConsent),channels:Channels::Every,step_up:&[STEP_UP_SYSTEM] },
         Operation { key:PRINCIPAL_ROLE_SET, title:"Give or remove a user's role", summary:"Assign or remove one authorization role for one account. Step-up: base.authz.principal_role.set, and base.authz.grant_all_role.assign for a full-access role.", keywords:&["role","assign","access","user"], capability:UPDATE, input:principal_role_schema, output:review_output, handler:Handler::SafeWrite(&Write::PrincipalRole),channels:Channels::Every,step_up:&[STEP_UP_ROLE, STEP_UP_GRANT_ALL] },
         Operation { key:"base.authz_agent.grant_all_role.assign", title:"Give a user a full-access role", summary:"Assign a full-access role such as Core Administrator; refuses any other role. Step-up: base.authz.principal_role.set and base.authz.grant_all_role.assign.", keywords:&["core_admin","administrator","full access","role"], capability:UPDATE, input:grant_all_schema, output:review_output, handler:Handler::SafeWrite(&Write::GrantAllRole),channels:Channels::Every,step_up:&[STEP_UP_ROLE, STEP_UP_GRANT_ALL] },
-        Operation { key:"base.authz_agent.principal_capability.set", title:"Set a user's direct capability rule", summary:"Allow, deny or clear one capability directly on one account; a deny wins over every grant, and an allow's reach (own, team or all records) caps the account's roles and team roles. Step-up: base.authz.principal_capability.set.", keywords:&["capability","grant","deny","user"], capability:UPDATE, input:principal_capability_schema, output:review_output, handler:Handler::SafeWrite(&Write::PrincipalCapability),channels:Channels::Every,step_up:&[STEP_UP_CAPABILITY] },
+        Operation { key:PRINCIPAL_CAPABILITY_SET, title:"Set a user's direct capability rule", summary:"Allow, deny or clear one capability directly on one account; a deny wins over every grant, and an allow's reach (own, team or all records) caps the account's roles and team roles. Step-up: base.authz.principal_capability.set.", keywords:&["capability","grant","deny","user"], capability:UPDATE, input:principal_capability_schema, output:review_output, handler:Handler::SafeWrite(&Write::PrincipalCapability),channels:Channels::Every,step_up:&[STEP_UP_CAPABILITY] },
         Operation { key:"base.authz_agent.role_capability.set", title:"Change a role's capabilities", summary:"Grant or remove one capability on a custom role, or change how far it reaches (own, team or all records). System roles are refused. Step-up: base.authz.role_capability.set.", keywords:&["role","capability","grant"], capability:UPDATE, input:role_capability_schema, output:review_output, handler:Handler::SafeWrite(&Write::RoleCapability),channels:Channels::Every,step_up:&[STEP_UP_ROLE_CAPABILITY] },
     ],
     guides: &[Guide { key:"base.authz_agent", title:"Roles, capability grants and automation consent", summary:"Who may do what in this tenant, including whether scheduled work and event subscriptions may act here.", keywords:&["role","capability","grant","access","core_admin","schedule","events","automation","consent"], capability:LIST,

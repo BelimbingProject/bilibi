@@ -36,7 +36,7 @@ pub struct OwnershipState {
 
 #[derive(Debug, thiserror::Error)]
 pub enum OwnershipError {
-    #[error("only a direct browser session can transfer ownership")]
+    #[error("an impersonated or system-principal session cannot transfer ownership")]
     BrowserOnly,
     #[error("choose another active staff account in the operator tenant")]
     Target,
@@ -56,8 +56,8 @@ impl From<tokio_postgres::Error> for OwnershipError {
     }
 }
 
-fn direct_browser(scope: &Scope) -> std::result::Result<(), OwnershipError> {
-    if scope.impersonator().is_some() || scope.agent().is_some() || scope.principal().is_some() {
+fn not_impersonated(scope: &Scope) -> std::result::Result<(), OwnershipError> {
+    if scope.impersonator().is_some() || scope.principal().is_some() {
         Err(OwnershipError::BrowserOnly)
     } else {
         Ok(())
@@ -126,7 +126,7 @@ impl UserService {
     pub async fn ownership_state(&self, db: &Db, scope: &Scope) -> Result<OwnershipState> {
         let client = db.get().await.map_err(Error::from)?;
         let scope = self.fresh(&**client, scope).await?;
-        if direct_browser(&scope).is_err() {
+        if not_impersonated(&scope).is_err() {
             return Ok(OwnershipState {
                 is_owner: false,
                 offer: None,
@@ -167,7 +167,7 @@ impl UserService {
         scope: &Scope,
         text: &str,
     ) -> std::result::Result<Vec<StaffChoice>, OwnershipError> {
-        direct_browser(scope)?;
+        not_impersonated(scope)?;
         let text = text.trim();
         if text.len() > crate::staff_choices::STAFF_SEARCH_MAX {
             return Err(Error::Invalid.into());
@@ -190,10 +190,6 @@ impl UserService {
         scope: &Scope,
         target: i64,
     ) -> std::result::Result<i64, OwnershipError> {
-        direct_browser(scope)?;
-        self.step_up
-            .require_code(scope, START, &target.to_string())
-            .await?;
         let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
@@ -202,9 +198,24 @@ impl UserService {
                 scope.mutation_context("user.ownership_transfer.offer"),
             )
             .await?;
+        let id = self.offer_ownership_in(&mut tx, scope, target).await?;
+        tx.commit().await?;
+        Ok(id)
+    }
+
+    pub(crate) async fn offer_ownership_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        target: i64,
+    ) -> std::result::Result<i64, OwnershipError> {
+        not_impersonated(scope)?;
+        self.step_up
+            .require_code(scope, START, &target.to_string())
+            .await?;
         let owner = bilibi_tenancy::prove_owner(tx.sql(), scope).await?;
         let scope = owner.scope();
-        direct_browser(scope)?;
+        not_impersonated(scope)?;
         tx.sql()
             .execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
@@ -218,7 +229,7 @@ impl UserService {
         {
             return Err(OwnershipError::Target);
         }
-        expire_offers(&mut tx, scope.tenant(), scope.user()).await?;
+        expire_offers(tx, scope.tenant(), scope.user()).await?;
         let pending: bool = tx
             .sql()
             .query_one(
@@ -250,7 +261,7 @@ impl UserService {
         .await?;
         self.notification_boundary
             .notify(
-                &mut tx,
+                tx,
                 scope,
                 &[target],
                 &Notice::new("Installation ownership offered")
@@ -263,7 +274,6 @@ impl UserService {
                     .icon("shield-check"),
             )
             .await?;
-        tx.commit().await?;
         Ok(id)
     }
 
@@ -273,10 +283,6 @@ impl UserService {
         scope: &Scope,
         offer: i64,
     ) -> std::result::Result<(), OwnershipError> {
-        direct_browser(scope)?;
-        self.step_up
-            .require_code(scope, ACCEPT, &offer.to_string())
-            .await?;
         let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
@@ -285,8 +291,23 @@ impl UserService {
                 scope.mutation_context("user.ownership_transfer.accept"),
             )
             .await?;
+        self.accept_ownership_in(&mut tx, scope, offer).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(crate) async fn accept_ownership_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        offer: i64,
+    ) -> std::result::Result<(), OwnershipError> {
+        not_impersonated(scope)?;
+        self.step_up
+            .require_code(scope, ACCEPT, &offer.to_string())
+            .await?;
         let scope = self.fresh(tx.sql(), scope).await?;
-        direct_browser(&scope)?;
+        not_impersonated(&scope)?;
         let receipt = tx
             .sql()
             .query_opt(
@@ -341,7 +362,6 @@ impl UserService {
             new: json!({"status":"accepted"}),
         })
         .await?;
-        tx.commit().await?;
         Ok(())
     }
 }

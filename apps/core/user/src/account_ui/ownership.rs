@@ -1,6 +1,7 @@
 //! `/settings/ownership`: the two-person installation ownership review.
 use super::*;
 use crate::{OwnershipError, OwnershipState, OFFER_MINUTES};
+use bilibi_agent_api::{page::Call, Error as OperationError};
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     Alert, Button, ButtonVariant, Card, Form, Header, ProofInput, ProofMethod, RecordPicker,
@@ -347,10 +348,17 @@ impl LiveState<Scope, Error> for Ownership {
                             .and_then(Value::as_str)
                             .unwrap_or_default();
                         let scope = request.scope.clone().presenting_step_up(proof);
+                        let call = Call {
+                            scope: &scope,
+                            credential: request.credential,
+                            service: "core/user.pages",
+                            event: "confirm_offer_ownership",
+                            contract: crate::ownership::START,
+                        };
                         match self
                             .pages
-                            .users
-                            .offer_ownership(request.db, &scope, *target)
+                            .contracts
+                            .submit(request.db, &call, serde_json::json!({"user_id":target}))
                             .await
                         {
                             Ok(_) => {
@@ -360,7 +368,16 @@ impl LiveState<Scope, Error> for Ownership {
                                     "Ownership offered. The named person has 15 minutes to accept.",
                                 );
                             }
-                            Err(error) => self.failure(error)?,
+                            Err(OperationError::Backend(error)) => {
+                                self.failure(OwnershipError::Access(error))?
+                            }
+                            Err(OperationError::Forbidden) => {
+                                self.failure(OwnershipError::Access(Error::Forbidden))?
+                            }
+                            Err(OperationError::InvalidInput(_)) => {
+                                self.failure(OwnershipError::Target)?
+                            }
+                            Err(_) => self.failure(OwnershipError::Access(Error::Invalid))?,
                         }
                     }
                     "request_accept_ownership" => {
@@ -393,17 +410,33 @@ impl LiveState<Scope, Error> for Ownership {
                             .and_then(Value::as_str)
                             .unwrap_or_default();
                         let scope = request.scope.clone().presenting_step_up(proof);
+                        let call = Call {
+                            scope: &scope,
+                            credential: request.credential,
+                            service: "core/user.pages",
+                            event: "confirm_accept_ownership",
+                            contract: crate::ownership::ACCEPT,
+                        };
                         match self
                             .pages
-                            .users
-                            .accept_ownership(request.db, &scope, offer.id)
+                            .contracts
+                            .submit(request.db, &call, serde_json::json!({"offer_id":offer.id}))
                             .await
                         {
-                            Ok(()) => {
+                            Ok(_) => {
                                 self.pending = None;
                                 self.flash.success("You are now the installation owner.");
                             }
-                            Err(error) => self.failure(error)?,
+                            Err(OperationError::Backend(error)) => {
+                                self.failure(OwnershipError::Access(error))?
+                            }
+                            Err(OperationError::Forbidden) => {
+                                self.failure(OwnershipError::Access(Error::Forbidden))?
+                            }
+                            Err(OperationError::InvalidInput(_)) => {
+                                self.failure(OwnershipError::Unavailable)?
+                            }
+                            Err(_) => self.failure(OwnershipError::Access(Error::Invalid))?,
                         }
                     }
                     _ => return Err(Error::Invalid),
