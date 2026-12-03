@@ -316,7 +316,7 @@ function approveState() {
   }
   const duplicate=state.rows.findIndex(needsDuplicateReason);
   if(duplicate>=0)return {ready:false,problem:true,reason:entryWord()+' '+(duplicate+1)+' needs a duplicate reason. '+duplicateReasonHelp()};
-  if(included.some(row=>row.duplicateReason?.trim()))return {ready:false,problem:true,reason:'Select Review reason to check your duplicate reason before approving.'};
+  if(browserReview&&included.some(row=>row.duplicateReason?.trim()))return {ready:false,problem:true,reason:'Select Review reason to check your duplicate reason before approving.'};
   if(!state.plans.length||state.plansRevision!==state.revision)return {ready:false,reason:'Checking your latest edits…'};
   if(inlineCompanyReview()&&state.data.linked&&state.plans.some(batch=>batch.operations.some((op,index)=>
     inputSignature(op.input)!==batch.rows[index].originalInput))) {
@@ -452,6 +452,8 @@ function plannedInput(row,preserveBlanks=false) {
       const optional=!required.includes(key);
       if(!choiceAvailable(schema,value,key))delete value[key];
       else if(optional&&restrictedDraft(row,child,childPath.join('.'),value[key]))delete value[key];
+      else if(state.data.linked&&optional&&child.type==='string'&&child.format==='date'&&
+        !child['x-bilibi-review-preserve-empty']&&typeof value[key]==='string'&&/^\p{White_Space}*$/u.test(value[key]))delete value[key];
       else if(value[key]===''&&optional&&!child['x-bilibi-review-preserve-empty']&&(!clearableString(child)||(!preserveBlanks&&!edited(row,childPath))))delete value[key];
       else prune(child,value[key],childPath);
     }
@@ -904,9 +906,7 @@ function companyDuplicateReview(row,preview,index) {
   const candidates=preview.duplicate_candidates||[];
   const override=preview.create_anyway;
   const audited=Array.isArray(preview.duplicate_candidates)?(override?.candidate_ids||[]):[];
-  const canEnterReason=browserReview&&row.state==='draft'&&!terminal()&&
-    (preview.duplicates_likely||row.duplicateReason?.trim());
-  if(!canEnterReason&&!preview.duplicates_likely&&!override)return null;
+  if(!preview.duplicates_likely&&!override)return null;
   const panel=el('div',{class:'value-line'});
   const title=candidate=>(candidate.name||'Company')+' (#'+candidate.id+')';
   const suggestions=candidates.filter(candidate=>!audited.includes(candidate.id));
@@ -916,7 +916,7 @@ function companyDuplicateReview(row,preview,index) {
     const records=audited.map(id=>title(candidates.find(candidate=>candidate.id===id)||{id}));
     panel.append(el('p',{text:'Reason for creating another company'}),el('p',{class:'verbatim',text:override.reason}),
       el('p',{text:records.length?'Companies recorded in history: '+records.join(', '):'No company IDs will be recorded in history.'}));
-  } else if(canEnterReason) {
+  } else if(browserReview&&row.state==='draft'&&!terminal()&&preview.duplicates_likely) {
     const id='duplicate-reason-'+index;
     const reason=el('textarea',{id,rows:2,maxlength:500,required:true,text:row.duplicateReason??''});
     reason.addEventListener('input',()=>{row.duplicateReason=reason.value;buttons();});
@@ -924,7 +924,7 @@ function companyDuplicateReview(row,preview,index) {
       el('button',{type:'submit',text:'Review reason'})]);
     form.addEventListener('submit',event=>{
       event.preventDefault();
-      if(state.busy||state.planning||state.checkTimer||terminal()||row.state!=='draft')return;
+      if(state.busy||state.planning||state.checkTimer||state.checkFailed||state.checkStopped||terminal()||row.state!=='draft')return;
       if(!reason.value.trim()){reason.focus();return;}
       row.input.create_anyway={reason:reason.value,candidate_ids:candidates.map(candidate=>candidate.id)};
       delete row.duplicateReason;
@@ -1041,6 +1041,15 @@ async function check() {
         const row=group[result.index];if(!row)continue;
         row.preview=result.preview;row.error=result.valid?null:result.error;
         row.fields=result.error?.fields||{};
+        if(browserReview&&companyCreate(row)&&result.valid&&previewFor(row).duplicates_likely===false) {
+          delete row.duplicateReason;
+          if(row.input.create_anyway) {
+            delete row.input.create_anyway;
+            invalidate();
+            stale=true;
+            break planning;
+          }
+        }
         for(const [path,messages]of Object.entries(row.fields))if(messages.some(m=>/restricted/i.test(m))){row.restricted??=new Set();row.restricted.add(path);}
         for(const [key] of labelledChoices(row))if(!row.opened.has(key)&&!row.edited.has(pathKey([key]))){const value=findField(previewFor(row),key);if(typeof value==='boolean')row.opened.set(key,value);}
         if(!result.valid)refused++;

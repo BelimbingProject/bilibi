@@ -1217,6 +1217,34 @@ async fn main() -> Result<(), Error> {
     );
     let request = tool(
         "review_entries",
+        json!({"operations":[
+            {"key":CREATE,"input":{"name":format!("Dated Review {stamp}")}},
+            {"key":"core.address.company.create_and_attach","input":{
+                "company_id":{"$ref":"1.id"},"address":{"line1":"12 Example Street"},
+                "attachment":{"dates":{"effective_from":"","effective_to":" "}}
+            }},
+            {"key":"core.company.relationship.assign","input":{
+                "source_organisation_id":employer_id,"target_kind":"organisation",
+                "target_id":{"$ref":"1.id"},"role_id":1,"effective_from":"2027-01-01","effective_to":""
+            }}
+        ]}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(dated_review) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
+    else {
+        return Err("missing linked address and relationship review".into());
+    };
+    let steps = &dated_review["result"]["structuredContent"]["operations"];
+    checks.check(
+        "linked date normalization omits nested address blanks and preserves a real relationship date",
+        steps[1]["input"]["attachment"]["dates"] == json!({})
+            && steps[1]["input"]["company_id"] == json!({"$ref":"1.id"})
+            && steps[2]["input"]["effective_from"] == "2027-01-01"
+            && steps[2]["input"].get("effective_to").is_none(),
+        &dated_review,
+    );
+    let request = tool(
+        "review_entries",
         json!({"key":CREATE,"entries":[{
             "name":"Invalid review draft","metadata":{"nested":[{"a\0b":true}]},
             "scope_activities":{"name":"a\0b"},

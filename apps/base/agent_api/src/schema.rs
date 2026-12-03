@@ -34,6 +34,38 @@ pub(crate) fn scrub_write_only(schema: &Value, value: &mut Value) {
     }
 }
 
+pub(crate) fn omit_blank_optional_dates(schema: &Value, value: &mut Value) {
+    if schema["type"] == "array" {
+        if let Some(items) = value.as_array_mut() {
+            for item in items {
+                omit_blank_optional_dates(&schema["items"], item);
+            }
+        }
+        return;
+    }
+    let (Some(object), Some(properties)) =
+        (value.as_object_mut(), schema["properties"].as_object())
+    else {
+        return;
+    };
+    let required = schema["required"].as_array();
+    for (key, child) in properties {
+        let Some(value) = object.get_mut(key) else {
+            continue;
+        };
+        if child["type"] == "string"
+            && child["format"] == "date"
+            && child["x-bilibi-review-preserve-empty"] != true
+            && !required.is_some_and(|fields| fields.iter().any(|field| field == key.as_str()))
+            && value.as_str().is_some_and(|date| date.trim().is_empty())
+        {
+            object.remove(key);
+        } else {
+            omit_blank_optional_dates(child, value);
+        }
+    }
+}
+
 pub fn check(schema: &Value) -> Result<(), String> {
     if schema.get("type").and_then(Value::as_str) != Some("object") {
         return Err("input must be an object schema".into());

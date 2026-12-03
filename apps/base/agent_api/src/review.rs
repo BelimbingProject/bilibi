@@ -687,30 +687,6 @@ pub(crate) async fn open(
         }
     };
     let (mut operations, linked) = draft(input)?;
-    if linked && operations.iter().any(|op| op.key == "core.company.create") {
-        for op in &mut operations {
-            if !matches!(
-                op.key.as_str(),
-                "core.affiliation.create"
-                    | "core.affiliation.contact.create"
-                    | "core.affiliation.update"
-            ) {
-                continue;
-            }
-            let Some(input) = op.input.as_object_mut() else {
-                continue;
-            };
-            for field in ["effective_from", "effective_to"] {
-                if input
-                    .get(field)
-                    .and_then(Value::as_str)
-                    .is_some_and(|date| date.trim().is_empty())
-                {
-                    input.remove(field);
-                }
-            }
-        }
-    }
     if operations.len() > review_max_entries {
         return Err(too_many("operations"));
     }
@@ -718,7 +694,7 @@ pub(crate) async fn open(
         return Err(crate::invalid("operations", format!("Linked steps must fit one plan, at most {} operations. Cross-plan references are refused.", review_settings.max_operations)));
     }
     let mut descriptions = Vec::new();
-    let mut review_schemas = std::collections::BTreeMap::<&str, Value>::new();
+    let mut review_schemas = std::collections::BTreeMap::<String, Value>::new();
     {
         let client = crate::UnitRead::new(db);
         for op in &operations {
@@ -774,7 +750,7 @@ pub(crate) async fn open(
                 ));
             };
             let review_schema = review_schemas
-                .entry(&op.key)
+                .entry(op.key.clone())
                 .or_insert_with(|| description["input"].clone());
             owner
                 .check_review_draft(&client, session.scope, &op.input, review_schema)
@@ -782,9 +758,12 @@ pub(crate) async fn open(
             description["input"] = review_schema.clone();
             descriptions.push(description);
         }
-        for (op, description) in operations.iter().zip(&mut descriptions) {
+        for (op, description) in operations.iter_mut().zip(&mut descriptions) {
             if let Some(schema) = review_schemas.get(op.key.as_str()) {
                 description["input"] = schema.clone();
+                if linked {
+                    crate::schema::omit_blank_optional_dates(schema, &mut op.input);
+                }
             }
         }
     }

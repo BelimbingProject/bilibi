@@ -74,7 +74,7 @@ addEventListener('message', event => {
   const reply = value => send({id,result:value});
   try {
     if (method === 'ui/initialize') {
-      reply({hostContext:{},...([6,7,10,11].includes(stage) ? {hostInfo:{name:'bilibi-browser'}} : {})});
+      reply({hostContext:{},...([6,7,10,11,12,13,14].includes(stage) ? {hostInfo:{name:'bilibi-browser'}} : {})});
     } else if (method === 'ui/notifications/initialized') {
       if (stage >= 3) {
         const company={title:'Create company',input:{type:'object',
@@ -181,6 +181,43 @@ addEventListener('message', event => {
             area.value=JSON.stringify(companyInput[structuredFields[index]]);
             area.dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
           });
+        });
+        return;
+      }
+      if(stage>=12) {
+        const matched=reasonStage===0;
+        if(stage===14&&reasonStage===1) {
+          expect(input.create_anyway?.reason===duplicateReason,'The submitted reason must be checked.');
+          reply({structuredContent:{valid:false,instance,results:[{index:0,valid:false,
+            error:{code:'invalid_input',fields:{create_anyway:['The matching companies changed.']}}}]}});
+          when('#reviews:not(.stale) article button', retry=>{
+            reasonStage=2;
+            retry.click();
+          });
+          return;
+        }
+        if(!matched) expect(!!input.create_anyway===(stage===13&&reasonStage===1),
+          'The final check with no matches must omit the override.');
+        reply({structuredContent:{valid:true,instance,results:[{index:0,valid:true,preview:{
+          duplicates_likely:matched,duplicate_confirmation_required:matched&&stage===14,
+          duplicate_candidates:matched?[{id:7,name:'Same Name'}]:[],create_anyway:input.create_anyway
+        }}]}});
+        if(stage===13&&reasonStage===1) {reasonStage=2;return;}
+        when(matched?'#reviews form':'#approve[aria-disabled="false"]', control=>{
+          const doc=frame.contentDocument;
+          if(!matched) {
+            expect(!doc.querySelector('#reviews form'),'A zero-match preview must remove reason entry.');
+            control.click();
+            return;
+          }
+          const area=control.querySelector('textarea');
+          area.value=duplicateReason;
+          area.dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
+          expect(doc.querySelector('#approve').getAttribute('aria-disabled')==='true',
+            'A pending reason must block approval while matches remain.');
+          reasonStage=1;
+          if(stage===12)doc.querySelector('#field-0-name').dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
+          else control.requestSubmit();
         });
         return;
       }
@@ -319,6 +356,11 @@ addEventListener('message', event => {
         next();
         return;
       }
+      if(stage>=12) {
+        expect(!Object.hasOwn(input,'create_anyway'),'Commit must omit the reason after all matches disappear.');
+        reply({structuredContent:{instance,results:[{result:{id:1}}]}});
+        return;
+      }
       if (stage >= 3) {
         expect(JSON.stringify(input) === JSON.stringify(companyDraft()),'Approval dropped literal Company JSON.');
         reply({structuredContent:{instance,results:[{result:{record:{id:1,...input}}}]}});
@@ -343,7 +385,12 @@ addEventListener('message', event => {
         JSON.stringify(params.arguments.outcome.final_operations)===checkedOperations,
         'The saved outcome must use the checked linked payload.');
       reply({structuredContent:{status:'saved'}});
-      if(stage===11)result.textContent='PASS: saved-query and Company JSON review';
+      next();
+    } else if(method==='tools/call' && params.name==='review_outcome' && stage>=12) {
+      expect(!Object.hasOwn(params.arguments.outcome.final_operations[0].input,'create_anyway'),
+        'The outcome must report the approved payload without an override.');
+      reply({structuredContent:{status:'saved'}});
+      if(stage===14)result.textContent='PASS: saved-query and Company JSON review';
       else next();
     } else if (id) {
       reply({});
