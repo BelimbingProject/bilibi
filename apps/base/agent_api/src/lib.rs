@@ -96,7 +96,7 @@ pub trait OperationClient: bilibi_tenancy::ReadClient {
         false
     }
     fn reserve_plan_row(&self, _kind: &'static str, _id: i64, _lock: PlanRowLock) {}
-    fn reserve_plan_lock(&self, _group: String, _id: i64, _lock: PlanLock) {}
+    fn reserve_plan_lock(&self, _owner: &'static str, _group: String, _id: i64, _lock: PlanLock) {}
     fn preview_links(&self, _kind: &'static str, _source: i64) -> BTreeMap<i64, bool> {
         BTreeMap::new()
     }
@@ -119,7 +119,7 @@ pub type PlanLock = Box<
         + Send
         + Sync,
 >;
-type PlanLocks = BTreeMap<(Option<&'static str>, String, i64), PlanLock>;
+type PlanLocks = BTreeMap<(&'static str, String, i64), PlanLock>;
 type PreviewLinks = BTreeMap<(&'static str, i64), BTreeMap<i64, bool>>;
 
 #[derive(Default)]
@@ -135,15 +135,14 @@ impl PreviewReservations<'_> {
         self,
         tx: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
-        owner: Option<&str>,
-        include_declared: bool,
+        owner: &str,
     ) -> Result<()> {
         for ((module, _, id), lock) in self
             .rows
             .into_inner()
             .map_err(|_| bilibi_database::Error::Internal)?
         {
-            if module.map_or(include_declared, |module| Some(module) == owner) {
+            if module == owner {
                 lock(tx, scope, id).await?;
             }
         }
@@ -210,18 +209,14 @@ impl OperationClient for TransactionRead<'_, '_, '_> {
             .contains_key(&(namespace.to_owned(), value.to_owned()))
     }
     fn reserve_plan_row(&self, kind: &'static str, id: i64, lock: PlanRowLock) {
-        self.1
-            .rows
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert((Some(kind), String::new(), id), Box::new(lock));
+        self.reserve_plan_lock(kind, String::new(), id, Box::new(lock));
     }
-    fn reserve_plan_lock(&self, group: String, id: i64, lock: PlanLock) {
+    fn reserve_plan_lock(&self, owner: &'static str, group: String, id: i64, lock: PlanLock) {
         self.1
             .rows
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert((None, group, id), lock);
+            .insert((owner, group, id), lock);
     }
     fn preview_links(&self, kind: &'static str, source: i64) -> BTreeMap<i64, bool> {
         self.1
@@ -581,10 +576,7 @@ pub trait WriteHandler: Send + Sync {
     ) -> OperationFuture<'a> {
         Box::pin(async { Err(Error::ChannelNotAllowed) })
     }
-    fn locks_workflow_subject(&self) -> bool {
-        false
-    }
-    fn declares_plan_locks(&self) -> bool {
+    fn requires_homogeneous_plan(&self) -> bool {
         false
     }
     fn audit_as_operation(&self) -> bool {

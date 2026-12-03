@@ -337,20 +337,17 @@ impl Plans {
                 vec!["Change AI permissions or switch tenant or company in a separate plan.".into()],
             )])));
         }
-        let mut handlers = operations.iter().filter_map(|op| {
-            let registered = self.registry.operations.get(op.key.as_str())?;
-            match registered.definition.handler {
-                Handler::SafeWrite(owner) => Some(owner),
-                _ => None,
+        if let Some(restricted) = operations.iter().find(|op| {
+            self.registry.operations.get(op.key.as_str()).is_some_and(|registered| {
+                matches!(registered.definition.handler, Handler::SafeWrite(owner) if owner.requires_homogeneous_plan())
+            })
+        }) {
+            if operations.iter().any(|op| op.key != restricted.key) {
+                return Err(crate::invalid(
+                    "operations",
+                    format!("Submit {} and other operations in separate plans.", restricted.key),
+                ));
             }
-        });
-        if handlers.clone().any(|owner| owner.declares_plan_locks())
-            && handlers.any(|owner| owner.locks_workflow_subject() && !owner.declares_plan_locks())
-        {
-            return Err(crate::invalid(
-                "operations",
-                "Submit Workflow reference actions and approval decisions, recalls, or exception reviews in separate plans.",
-            ));
         }
         let encoded = canonical(
             &serde_json::to_value(operations).map_err(|_| bilibi_database::Error::Invalid)?,
@@ -705,19 +702,11 @@ impl Plans {
         } else {
             work_scope
         };
-        let mut handlers = operations.iter().map(|op| {
-            self.registry
-                .operations
-                .get(op.key.as_str())
-                .and_then(|registered| match registered.definition.handler {
-                    Handler::SafeWrite(owner) => Some(owner),
-                    _ => None,
-                })
+        let audit_each = operations.iter().all(|op| {
+            self.registry.operations.get(op.key.as_str()).is_some_and(|registered| {
+                matches!(registered.definition.handler, Handler::SafeWrite(owner) if owner.audit_as_operation())
+            })
         });
-        let audit_each = handlers
-            .clone()
-            .all(|owner| owner.is_some_and(|owner| owner.audit_as_operation()));
-        let prelock = handlers.all(|owner| owner.is_some_and(|owner| owner.declares_plan_locks()));
         let context = self.transaction_context(&work_scope, operations, "base.agent_api.write")?;
         let mut tx = self.boundary.adopt(tx, context)?;
         let (results, valid, reservations) = self
@@ -745,14 +734,11 @@ impl Plans {
                     .await?;
             }
         }
-        let single_owner = owners
+        if let Some(owner) = owners
             .first()
             .filter(|_| operations.len() > 1 && owners.len() == 1)
-            .copied();
-        if operations.len() > 1 {
-            reservations
-                .lock_rows(tx.sql(), &work_scope, single_owner, prelock)
-                .await?;
+        {
+            reservations.lock_rows(tx.sql(), &work_scope, owner).await?;
         }
         let mut committed = Vec::new();
         for (index, op) in operations.iter().enumerate() {
@@ -772,9 +758,6 @@ impl Plans {
             let result = owner
                 .commit_prepared(&mut tx, &work_scope, &input, staged)
                 .await?;
-            if !audit_each && owner.audit_as_operation() {
-                tx.record_operation(&op.key).await?;
-            }
             committed.push(json!({"index":index,"key":op.key,"created":owner.creates(),"result":result.envelope(&op.key)}));
         }
         // Reprove the credential and workplace after owner execution, including

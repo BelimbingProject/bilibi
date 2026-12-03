@@ -166,7 +166,8 @@ async fn lock_action_key(sql: &Transaction<'_>, lock_id: i64) -> Result<()> {
 
 pub(crate) fn reserve_request_lock(client: &dyn OperationClient, scope: &Scope, key: &str) {
     client.reserve_plan_lock(
-        "base/workflow.request".into(),
+        "base/workflow",
+        "request".into(),
         request_lock_id(scope.tenant(), key),
         Box::new(|sql, _, lock_id| {
             Box::pin(async move { Ok(lock_action_key(sql, lock_id).await?) })
@@ -225,7 +226,8 @@ impl Engine {
     ) -> Result<()> {
         let owner = self.registry.owned_subject(kind)?;
         client.reserve_plan_lock(
-            format!("base/workflow.owner.{}", owner.key),
+            "base/workflow",
+            format!("owner.{}", owner.key),
             id,
             Box::new(move |sql, scope, id| {
                 Box::pin(async move {
@@ -340,8 +342,8 @@ impl Engine {
         if let Some(saved) =
             read_request(sql, scope.tenant(), &request.idempotency_key, Load::Read).await?
         {
-            let result = self.replay_result(&scope, owner, id, &saved, request)?;
-            return Ok(json!({"record":id,"replay":result}));
+            self.replay_result(&scope, owner, id, &saved, request)?;
+            return Ok(json!({"record":id,"replay":true}));
         }
         binding?;
         let entry = AvailableAction {

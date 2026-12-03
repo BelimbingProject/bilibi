@@ -337,7 +337,7 @@ impl<'a> MutationTransaction<'a> {
         guard.1 = result.is_ok();
         result
     }
-    pub async fn record_operation(&mut self, action: &str) -> Result<()> {
+    async fn record_operation(&mut self, action: &str) -> Result<()> {
         if self.poisoned
             || self
                 .continuation_failed

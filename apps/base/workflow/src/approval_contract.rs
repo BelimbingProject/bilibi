@@ -90,14 +90,6 @@ impl WriteHandler for ApprovalContract {
     fn owner(&self) -> &'static str {
         self.owner
     }
-    fn locks_workflow_subject(&self) -> bool {
-        matches!(
-            self.kind,
-            ApprovalContractKind::Decision { .. }
-                | ApprovalContractKind::Recall
-                | ApprovalContractKind::Review
-        )
-    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

@@ -486,7 +486,7 @@ generic action, pending-work and history adapter, and the pattern an owner scree
 
 The disposable fixtures register the reference route and the AI Connect operations together with the `reference.record` subject. The route requires `admin.reference.record.approve`. The fixture admin holds it through grant-all.
 
-AI Connect can read offered actions with `base.workflow.reference.actions` and submit a reviewed `base.workflow.reference.execute` request. Both require the reference approval permission and the owner checks each action again. Submit reference actions and approval decisions, recalls, or exception reviews in separate plans. Run `BILIBI_DISPOSABLE_WORKFLOW_DEMO=yes cargo run -p bilibi-web --example workflow-parity --locked` on a disposable database to compare the page and AI results, audit history, retries and a permission refusal.
+AI Connect can read offered actions with `base.workflow.reference.actions` and submit a reviewed `base.workflow.reference.execute` request. Both require the reference approval permission and the owner checks each action again. A plan that includes a reference action may contain only reference actions. Submit other operations in a separate plan. Run `BILIBI_DISPOSABLE_WORKFLOW_DEMO=yes cargo run -p bilibi-web --example workflow-parity --locked` on a disposable database to compare the page and AI results, audit history, retries and a permission refusal.
 
 To run the page against the disposable reference owner, in a fresh disposable
 database after `init` (and optionally `start-human 4 1` for a work-bound

@@ -88,7 +88,7 @@ impl ReadHandler for Contract {
     }
 }
 impl WriteHandler for Contract {
-    fn declares_plan_locks(&self) -> bool {
+    fn requires_homogeneous_plan(&self) -> bool {
         true
     }
     fn audit_as_operation(&self) -> bool {

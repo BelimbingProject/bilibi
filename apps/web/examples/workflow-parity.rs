@@ -13,7 +13,7 @@ use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_
 use bilibi_database::Db;
 use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
-use bilibi_workflow::{Engine, RunCommand, StartOptions};
+use bilibi_workflow::{AvailableActions, Engine, RunCommand, StartOptions};
 use serde_json::json;
 use std::{collections::HashMap, time::Duration};
 use tokio_postgres::Transaction;
@@ -42,6 +42,23 @@ impl PlanAuthority for Agent<'_> {
         })
     }
 }
+async fn discover_actions(
+    registry: &Registry,
+    db: &mut Db,
+    scope: &Scope,
+    record: i64,
+) -> Result<AvailableActions, Failure> {
+    let answer = registry
+        .read(
+            db,
+            scope,
+            "base.workflow.reference.actions",
+            &json!({"id":record}),
+        )
+        .await?;
+    Ok(serde_json::from_value(answer["result"].clone())?)
+}
+
 async fn submit_page_action(
     pages: &PageService<Scope, bilibi_database::Error>,
     db: &mut Db,
@@ -173,16 +190,18 @@ async fn main() -> Result<(), Failure> {
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
     println!("Reading AI actions");
-    let offered = registry
-        .read(
-            db,
-            &agent_scope,
-            "base.workflow.reference.actions",
-            &json!({"id":2}),
-        )
-        .await?;
-    if offered["result"]["subject_version"] != 0 {
-        return Err("AI read failed".into());
+    let offered = discover_actions(&registry, db, &agent_scope, 2).await?;
+    let [acknowledge] = offered.actions.as_slice() else {
+        return Err("a record without due review work should offer only Acknowledge".into());
+    };
+    if offered.subject_version != 0
+        || acknowledge.key != "reference.acknowledge"
+        || acknowledge.process_run_id.is_some()
+        || acknowledge.work_item_id.is_some()
+        || acknowledge.work_version.is_some()
+        || acknowledge.executor_key.is_some()
+    {
+        return Err("AI discovery should offer Acknowledge without a work binding".into());
     }
     let op = [PlannedOperation {
         key: "base.workflow.reference.execute".into(),
@@ -197,7 +216,18 @@ async fn main() -> Result<(), Failure> {
         key: "extensions.workflow_reference.approval.recall".into(),
         input: json!({"request":1,"version":1,"reason":"Withdraw this approval request"}),
     };
-    for mixed in [[op[0].clone(), recall.clone()], [recall, op[0].clone()]] {
+    let email_preference = PlannedOperation {
+        key: "base.workflow.approvals.email_preference.set".into(),
+        input: json!({"mode":"off"}),
+    };
+    let mut other_record = op[0].clone();
+    other_record.input["id"] = json!(3);
+    other_record.input["request"]["idempotency_key"] = json!("workflow-parity-other-record");
+    for mixed in [
+        vec![op[0].clone(), recall.clone()],
+        vec![recall, op[0].clone()],
+        vec![op[0].clone(), other_record, email_preference],
+    ] {
         let preview = plans.preview(db, &agent, &mixed).await;
         let commit = plans.commit(db, &agent_scope, &agent, &mixed).await;
         for outcome in [preview, commit] {
@@ -206,13 +236,17 @@ async fn main() -> Result<(), Failure> {
                     messages.iter().any(|message| message.contains("in separate plans"))))
             {
                 return Err(
-                    "mixed reference and approval writes should require separate plans".into(),
+                    "reference writes should require a separate plan from all other writes".into(),
                 );
             }
         }
     }
     let duplicate = [op[0].clone(), op[0].clone()];
-    if plans.preview(db, &agent, &duplicate).await?["valid"] != true {
+    let duplicate_preview = plans.preview(db, &agent, &duplicate).await?;
+    let replay_notice = json!({"record":2,"replay":true});
+    if duplicate_preview["valid"] != true
+        || duplicate_preview["results"][1]["preview"]["result"] != replay_notice
+    {
         return Err("a repeated intent in one plan should preview as a replay".into());
     }
     let mut different = op[0].clone();
@@ -247,11 +281,15 @@ async fn main() -> Result<(), Failure> {
     }
     println!("Previewing retry");
     let replay = plans.preview(db, &agent, &op).await?;
-    if replay["valid"] != true {
+    if replay["valid"] != true || replay["results"][0]["preview"]["result"] != replay_notice {
         return Err(format!("retry preview failed: {replay}").into());
     }
     println!("Committing retry");
-    plans.commit(db, &agent_scope, &agent, &op).await?;
+    let receipt = plans.commit(db, &agent_scope, &agent, &op).await?;
+    let result = &receipt["results"][0]["result"]["result"];
+    if result["replayed"] != true || result["output"]["action_count"] != 1 {
+        return Err("commit should return the saved Acknowledge result".into());
+    }
     let client = db.get().await?;
     let rows = client.query("SELECT id,version,action_count FROM workflow_reference_records WHERE tenant_id=1 AND id IN (1,2) ORDER BY id", &[]).await?;
     if rows.len() != 2
@@ -293,9 +331,7 @@ async fn main() -> Result<(), Failure> {
             StartOptions::new("workflow-parity-review"),
         )
         .await?;
-    let offered = engine
-        .available_actions(db, &scope, "reference.record", 3)
-        .await?;
+    let offered = discover_actions(&registry, db, &agent_scope, 3).await?;
     let review = offered
         .actions
         .iter()
@@ -343,15 +379,27 @@ async fn main() -> Result<(), Failure> {
                 StartOptions::new(format!("workflow-parity-review-{record_id}")),
             )
             .await?;
-        let offered = engine
-            .available_actions(db, &scope, "reference.record", record_id)
-            .await?;
+        let offered = discover_actions(&registry, db, &agent_scope, record_id).await?;
         let review = offered
             .actions
             .iter()
             .find(|action| action.key == "reference.review.submit")
             .ok_or("work-bound review action missing")?;
-        let item_id = review.work_item_id.ok_or("due review item missing")?;
+        let before = engine.get_run(db, &scope, run.id).await?;
+        let item = before
+            .work_items
+            .iter()
+            .find(|item| item.step_key == "review" && item.status == "available")
+            .ok_or("fixture should start with an available review item")?;
+        if review.process_run_id != Some(run.id)
+            || review.work_item_id != Some(item.id)
+            || review.work_version != Some(item.version)
+        {
+            return Err(
+                "AI discovery should bind Submit review to the due item and its version".into(),
+            );
+        }
+        let item_id = item.id;
         if record_id == 4 {
             submit_page_action(
                 &pages,
