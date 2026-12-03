@@ -51,6 +51,25 @@ fn check(label: &str, ok: bool) -> Outcome {
         Err(label.to_owned().into())
     }
 }
+async fn wait_for_policy_lock(holder: &Transaction<'_>, waiter: i32) -> Outcome {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let blocked: bool = holder
+                .query_one(
+                    "SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))",
+                    &[&waiter],
+                )
+                .await?
+                .get(0);
+            if blocked {
+                return Ok::<(), tokio_postgres::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
+    Ok(())
+}
 const PAGE_SERVICE: &str = "base/authz.pages";
 
 struct Browser<'a> {
@@ -913,15 +932,56 @@ async fn main() -> Outcome {
         input: json!({"kind":"mode","key":"base.authz.principal_role.set","mode":"on","expected":expected}),
     }];
     plans.preview(&mut db, &authority, &denied_policy).await?;
-    grants
-        .set_direct(
-            &mut db,
-            &human,
-            human.user(),
-            "admin.authz.step-up.manage",
-            Some(Direct::Deny),
-        )
-        .await?;
+    {
+        let waiting_pid: i32 = db
+            .get()
+            .await?
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await?
+            .get(0);
+        let boundary = app
+            .services
+            .get::<MutationBoundary>("base/database.mutations")?;
+        let mut editor = bilibi_walkthrough_fixture::checking().await?;
+        let hold = boundary
+            .begin(
+                &mut editor,
+                human.mutation_context(bilibi_step_up::POLICY_UPDATE),
+            )
+            .await?;
+        step_up.lock_policy_in(&hold, &human).await?;
+        let saving = plans.commit(&mut db, &scope, &authority, &denied_policy);
+        tokio::pin!(saving);
+        tokio::select! {
+            _ = &mut saving => return Err("policy write finished before its lock was released".into()),
+            blocked = wait_for_policy_lock(hold.sql(), waiting_pid) => blocked?,
+        }
+        let revocation = tokio::spawn({
+            let mut db = pool.open();
+            let grants = grants.clone();
+            let human = human.clone();
+            async move {
+                grants
+                    .set_direct(
+                        &mut db,
+                        &human,
+                        human.user(),
+                        "admin.authz.step-up.manage",
+                        Some(Direct::Deny),
+                    )
+                    .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(5), revocation).await???;
+        hold.rollback().await?;
+        check(
+            "permission revoked while a policy save waits refuses the write",
+            matches!(
+                saving.await,
+                Err(bilibi_agent_api::Error::Backend(Error::Forbidden))
+            ),
+        )?;
+    }
     check(
         "revoked 2FA permission refuses the agent read",
         registry
@@ -1059,25 +1119,9 @@ async fn main() -> Outcome {
             .await?;
         let saving = plans.commit(&mut db, &scope, &authority, &protected);
         tokio::pin!(saving);
-        let waiting_for_policy = async {
-            loop {
-                let blocked: bool = edit
-                    .sql()
-                    .query_one(
-                        "SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))",
-                        &[&waiting_pid],
-                    )
-                    .await?
-                    .get(0);
-                if blocked {
-                    return Ok::<(), Error>(());
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        };
         tokio::select! {
             _ = &mut saving => return Err("policy write checked 2FA before the concurrent edit committed".into()),
-            blocked = tokio::time::timeout(Duration::from_secs(5), waiting_for_policy) => blocked??,
+            blocked = wait_for_policy_lock(edit.sql(), waiting_pid) => blocked?,
         }
         edit.commit().await?;
         check(

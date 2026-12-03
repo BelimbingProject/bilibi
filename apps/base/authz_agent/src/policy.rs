@@ -153,10 +153,23 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            bilibi_authz::authorize_key(tx.sql(), scope, MANAGE).await?;
             let kind = kind(input)?;
+            let owner = owner()?;
+            owner.lock_policy_in(tx, scope).await?;
+            let sql = tx.sql();
+            bilibi_authz::authorize_key(sql, scope, MANAGE).await?;
             if ["floor", "limits"].contains(&kind) {
-                bilibi_tenancy::prove_owner(tx.sql(), scope).await?;
+                bilibi_tenancy::prove_owner(sql, scope).await?;
+            }
+            let before = match kind {
+                "mode" | "floor" => owner.policy_snapshot_on(sql, scope, key(input)?).await?,
+                _ => {
+                    let window = owner.window_on(sql, scope).await?;
+                    bilibi_step_up::window_snapshot(sql, scope, window).await?
+                }
+            };
+            if before != input["expected"] {
+                return Err(Error::Conflict.into());
             }
             let target = match kind {
                 "mode" => format!(
@@ -176,16 +189,6 @@ impl WriteHandler for Write {
                     number(input, "hours")?
                 ),
             };
-            let owner = owner()?;
-            let expected = &input["expected"];
-            match kind {
-                "mode" | "floor" => {
-                    owner
-                        .check_policy_snapshot_in(tx, scope, key(input)?, expected)
-                        .await?;
-                }
-                _ => owner.check_window_snapshot_in(tx, scope, expected).await?,
-            }
             owner.require(scope, POLICY_UPDATE, &target).await?;
             match kind {
                 "mode" => {

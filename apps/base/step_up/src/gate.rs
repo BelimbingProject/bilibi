@@ -1369,36 +1369,10 @@ impl StepUp {
         validate_window(window, minutes, hours, limits)
     }
 
-    /// Lock policy writes and refuse a change to facts that were reviewed earlier.
-    pub async fn check_policy_snapshot_in(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
-        key: &str,
-        expected: &Value,
-    ) -> Result<()> {
+    /// Hold the installation and tenant policy locks for this transaction.
+    pub async fn lock_policy_in(&self, tx: &MutationTransaction<'_>, scope: &Scope) -> Result<()> {
         lock_policy(tx, GLOBAL_POLICY).await?;
-        lock_policy(tx, scope.tenant()).await?;
-        if self.policy_snapshot_on(tx.sql(), scope, key).await? != *expected {
-            return Err(Error::Conflict);
-        }
-        Ok(())
-    }
-
-    /// Lock window writes and compare the values the person reviewed.
-    pub async fn check_window_snapshot_in(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
-        expected: &Value,
-    ) -> Result<()> {
-        lock_policy(tx, GLOBAL_POLICY).await?;
-        lock_policy(tx, scope.tenant()).await?;
-        let window = self.window_on(tx.sql(), scope).await?;
-        if window_snapshot(tx.sql(), scope, window).await? != *expected {
-            return Err(Error::Conflict);
-        }
-        Ok(())
+        lock_policy(tx, scope.tenant()).await
     }
 
     /// Stores the tenant's choice for one operation (`None` follows the
