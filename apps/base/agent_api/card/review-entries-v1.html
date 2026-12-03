@@ -143,6 +143,7 @@ function fields(schema) {
 }
 // Presentation only: hidden inputs remain in plannedInput and the owner still validates them.
 const internalFields=new Set(['id','version','address_version','create_anyway','priority','source','verification_status','candidate_ids','affiliation_id','attachment_id','kinds','source_ref','parser_version','parse_confidence']);
+const literalObject=schema=>schema?.additionalProperties===true&&!Object.keys(schema.properties||{}).length;
 const hasValue=value=>value!==undefined&&value!==null&&value!==''&&(!Array.isArray(value)||value.length>0)&&(typeof value!=='object'||Array.isArray(value)||Object.keys(value).length>0);
 function shownFields(schema,value={},row,path=[]) {
   return fields(schema).filter(([key,child])=>{
@@ -150,7 +151,7 @@ function shownFields(schema,value={},row,path=[]) {
     const childPath=[...path,key],error=row.fields[childPath.join('.')];
     if(error?.length)return true;
     // A link to a record an earlier step creates is always shown, even in an internal field.
-    if(value?.[key]?.$ref)return true;
+    if(!literalObject(child)&&value?.[key]?.$ref)return true;
     if(internalFields.has(key))return false;
     // A labelled choice (such as Private or Shared) is always shown, so its effect is explicit.
     if(!path.length&&schema.properties[key]['x-bilibi-boolean-labels'])return true;
@@ -186,7 +187,7 @@ function stepTitle(row) {
   const companyName=company&&referenceName(row.input[company[0]]);
   const personName=row.input.name||(person&&referenceName(row.input[person[0]]));
   if(companyName&&personName&&properties.organisation_id)return 'Add '+personName+' to '+companyName+(row.input.title?' as '+row.input.title:'');
-  const target=Object.values(row.input).flatMap(value=>value&&typeof value==='object'&&!value.$ref?[value,...Object.values(value)]:[value]).map(referenceName).find(Boolean);
+  const target=Object.entries(row.input).filter(([key])=>!literalObject(properties[key])).flatMap(([,value])=>value&&typeof value==='object'&&!value.$ref?[value,...Object.values(value)]:[value]).map(referenceName).find(Boolean);
   return (row.operation?.title||state.data.operation.title)+(target?' for '+target:'');
 }
 const restricted = value => value && typeof value === 'object' && value.restricted === true;
@@ -471,7 +472,7 @@ function control(row,schema,path,required=false,position={}) {
   if(path.length===1&&!choiceAvailable(root,row.input,key))return null;
   const stored=getValue(row.input,path);
   const value=stored===undefined&&path.length===1&&path[0]==='code'?previewFor(row).changes?.find(change=>change.field==='code')?.to:stored;
-  const step=linkedStep(value);
+  const step=literalObject(schema)?0:linkedStep(value);
   const source=step>0&&step<=state.rows.indexOf(row)?state.rows[step-1]:null;
   const linkedKind=source?.operation?.creates?.kind;
   const verbatim=path.length===1&&verbatimField(root,key);
@@ -801,10 +802,11 @@ function choiceText(schema,answer) {
 function facts(value,row) {
   const updating=/\.(update|edit|replace|end)$/.test(row.key||state.data.key);
   const lines=el('div'),choices=new Map(labelledChoices(row));
-  function line(name,to,from,changed=false,verbatim=false) {
-    if(verbatim) {
-      const block=el('div',{class:'value-line'},[el('p',{text:name}),el('pre',{class:'verbatim',text:valueText(to)})]);
-      if(changed&&hasValue(from))block.prepend(el('p',{text:'Before'}),el('pre',{class:'verbatim',text:valueText(from)}));
+  function line(name,to,from,changed=false,verbatim=false,structured=false) {
+    if(verbatim||structured) {
+      const display=structured?value=>JSON.stringify(value,null,2):valueText;
+      const block=el('div',{class:'value-line'},[el('p',{text:name}),el('pre',{class:'verbatim',text:display(to)})]);
+      if(changed&&hasValue(from))block.prepend(el('p',{text:'Before'}),el('pre',{class:'verbatim',text:display(from)}));
       lines.append(block);
       return;
     }
@@ -818,7 +820,7 @@ function facts(value,row) {
     if(Array.isArray(value.changes)) {
       for(const change of value.changes) {
         if(previewInternals.has(change.field)||JSON.stringify(change.from)===JSON.stringify(change.to))continue;
-        line(label(change.field),change.to,change.from,updating||hasValue(change.from));
+        line(label(change.field),change.to,change.from,updating||hasValue(change.from),false,literalObject(schemaFor(row).properties?.[change.field]));
       }
     }
     for(const [key,item]of Object.entries(value)) {
@@ -842,11 +844,12 @@ function facts(value,row) {
       }
       const name=[...path,label(key)];
       const old=before?.[key];
-      if(item&&typeof item==='object'&&!Array.isArray(item)&&!restricted(item)&&!item.$ref&&!Object.values(item).some(child=>child?.$ref))walk(item,name,old||before);
+      const structured=literalObject(schemaFor(row).properties?.[key]);
+      if(!structured&&item&&typeof item==='object'&&!Array.isArray(item)&&!restricted(item)&&!item.$ref&&!Object.values(item).some(child=>child?.$ref))walk(item,name,old||before);
       else {
         const verbatim=verbatimField(schemaFor(row),key);
         const changed=!!before&&JSON.stringify(old)!==JSON.stringify(item);
-        if(verbatim||!before||changed)line(name.join(' · '),item,old,changed,verbatim);
+        if(verbatim||!before||changed)line(name.join(' · '),item,old,changed,verbatim,structured&&!restricted(item));
       }
     }
   }

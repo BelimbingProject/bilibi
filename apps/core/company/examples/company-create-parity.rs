@@ -7,7 +7,7 @@
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_company::{CompanyService, CreateOutcome, NewCompany, SERVICE};
 use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
-use bilibi_database::Db;
+use bilibi_database::{Db, MutationBoundary};
 use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_ui::page::{LiveBody, LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use serde_json::{json, Value};
@@ -21,6 +21,9 @@ type Error = Box<dyn std::error::Error>;
 type Pages = PageService<Scope, bilibi_database::Error>;
 type State = Box<dyn LiveState<Scope, bilibi_database::Error>>;
 const CREATE: &str = "core.company.create";
+const REASON: &str = "Reviewed duplicate";
+const ACTIVITIES: &str = r#"{"industry":"Manufacturing","source":[{"$ref":"registry.json"}]}"#;
+const METADATA: &str = r#"{"tier":"gold","$ref":"1.id"}"#;
 
 struct Agent<'a> {
     access: &'a AgentAccess,
@@ -154,13 +157,17 @@ async fn history(
         .collect())
 }
 
-fn same_create_history(rows: &[(Value, Value)], reason: &str) -> bool {
+fn same_create_history(
+    rows: &[(Value, Value)],
+    candidates: &[i64],
+    activities: &Value,
+    metadata: &Value,
+) -> bool {
     matches!(rows, [(created_old, created_new), (context_old, context_new)]
         if created_old.is_null()
-            && created_new["create_anyway"]["reason"] == reason
-            && created_new["create_anyway"]["candidate_ids"].as_array().is_some_and(|ids| !ids.is_empty())
+            && created_new["create_anyway"] == json!({"reason":REASON,"candidate_ids":candidates})
             && context_old == &json!({"metadata":null,"scope_activities":null})
-            && context_new == &json!({"metadata":{"tier":"gold"},"scope_activities":{"industry":"Manufacturing"}}))
+            && context_new == &json!({"metadata":metadata,"scope_activities":activities}))
 }
 
 #[tokio::main]
@@ -191,7 +198,7 @@ async fn main() -> Result<(), Error> {
         .await?;
     let manager = app.security.guard(db, &login.token).await?;
     let tenant = manager.tenant();
-    let client = bilibi_walkthrough_fixture::checking().await?;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     client
         .execute(
             "DELETE FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3",
@@ -203,16 +210,17 @@ async fn main() -> Result<(), Error> {
         .as_nanos();
     let browser_registration = format!("BROWSER-{stamp}");
     let agent_registration = format!("AGENT-{stamp}");
+    let browser_name = format!("Browser baseline {stamp}");
     let browser_baseline = create_baseline(
         db,
         &companies,
         &manager,
-        &format!("Browser baseline {stamp}"),
+        &browser_name,
         &format!("browser_base_{stamp}"),
         &browser_registration,
     )
     .await?;
-    let _agent_baseline = create_baseline(
+    let agent_baseline = create_baseline(
         db,
         &companies,
         &manager,
@@ -221,7 +229,27 @@ async fn main() -> Result<(), Error> {
         &agent_registration,
     )
     .await?;
+    let mutations = app
+        .services
+        .get::<MutationBoundary>("base/database.mutations")?;
+    let settings = app
+        .services
+        .get::<bilibi_settings::Settings>("base/settings.store")?;
+    let mut tx = mutations
+        .begin(&mut client, manager.mutation_context("company.create"))
+        .await?;
+    settings
+        .put(
+            &mut tx,
+            &manager,
+            bilibi_settings::Target::Tenant,
+            "company.duplicates.on_create",
+            json!("require_reason"),
+        )
+        .await?;
+    tx.commit().await?;
     let mut checks = Checks::default();
+    let (agent, agent_scope) = Agent::connect(&access, db, &manager).await?;
 
     println!("== browser duplicate confirmation");
     let mut page = mount(db, &pages, &manager).await?;
@@ -230,8 +258,8 @@ async fn main() -> Result<(), Error> {
         "code":format!("browser_new_{stamp}"),
         "code_edited":true,
         "registration_number":browser_registration,
-        "scope_activities":"{\"industry\":\"Manufacturing\"}",
-        "metadata":"{\"tier\":\"gold\"}",
+        "scope_activities":ACTIVITIES,
+        "metadata":METADATA,
     });
     let event = |kind: &str, intent: Option<&str>| {
         let mut event = browser_form.clone();
@@ -249,6 +277,58 @@ async fn main() -> Result<(), Error> {
         &event("create_company", None),
     )
     .await?;
+    let opened = send(
+        db,
+        &mut page,
+        &manager,
+        &login.token,
+        &event("create_company", Some("anyway")),
+    )
+    .await?;
+    checks.check(
+        "browser shows the seeded registration match",
+        opened.html.as_str().contains(&browser_name),
+        browser_baseline,
+    );
+    client
+        .execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES($1,$2,$3,false)
+             ON CONFLICT (tenant_id,user_id,capability) DO UPDATE SET is_allowed=false",
+            &[&tenant, &manager.user(), &bilibi_company::LIST],
+        )
+        .await?;
+    let confirm = json!({"type":"confirm_create_anyway"});
+    let hidden = send(db, &mut page, &manager, &login.token, &confirm).await?;
+    checks.check(
+        "a refused confirmation after List revocation hides the old match",
+        hidden.redirect.is_none() && !hidden.html.as_str().contains(&browser_name),
+        hidden.redirect,
+    );
+    let mut hidden_input = [PlannedOperation {
+        key: CREATE.into(),
+        input: json!({
+            "name":format!("Hidden match {stamp}"),
+            "registration_number":browser_registration,
+            "create_anyway":{"candidate_ids":[browser_baseline],"reason":REASON}
+        }),
+    }];
+    let rejected = plans.preview(db, &agent, &hidden_input).await?;
+    hidden_input[0].input["create_anyway"]["candidate_ids"] = json!([]);
+    let reason_only = plans.preview(db, &agent, &hidden_input).await?;
+    checks.check(
+        "AI preview accepts only a reason when List access is revoked",
+        rejected["results"][0]["error"]["fields"]["create_anyway"].is_array()
+            && reason_only["valid"] == true
+            && reason_only["results"][0]["preview"]["result"]["duplicates_likely"] == true
+            && reason_only["results"][0]["preview"]["result"]["duplicate_candidates"].is_null(),
+        (rejected, reason_only),
+    );
+    client
+        .execute(
+            "DELETE FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3",
+            &[&tenant, &manager.user(), &bilibi_company::LIST],
+        )
+        .await?;
     send(
         db,
         &mut page,
@@ -257,14 +337,44 @@ async fn main() -> Result<(), Error> {
         &event("create_company", Some("anyway")),
     )
     .await?;
+
+    let late_name = format!("Late match {stamp}");
+    let late_create = [PlannedOperation {
+        key: CREATE.into(),
+        input: json!({
+            "name":late_name,
+            "code":format!("late_match_{stamp}"),
+            "registration_number":browser_registration,
+            "create_anyway":{"candidate_ids":[browser_baseline],"reason":REASON}
+        }),
+    }];
+    let late = plans.commit(db, &agent_scope, &agent, &late_create).await?;
+    let late_id = late["results"][0]["result"]["result"]["record"]["id"]
+        .as_i64()
+        .ok_or("missing late Company ID")?;
+    let late_history = history(&client, tenant, late_id).await?;
+    checks.check(
+        "creating without structured fields records only the insert",
+        matches!(late_history.as_slice(), [(old, new)]
+            if old.is_null() && new["create_anyway"]["candidate_ids"] == json!([browser_baseline])),
+        late_history,
+    );
     send(
         db,
         &mut page,
         &manager,
         &login.token,
-        &json!({"type":"duplicate_reason","reason":"Reviewed duplicate"}),
+        &json!({"type":"duplicate_reason","reason":REASON}),
     )
     .await?;
+    let refreshed = send(db, &mut page, &manager, &login.token, &confirm).await?;
+    checks.check(
+        "a refused stale confirmation shows the current registration matches",
+        refreshed.redirect.is_none()
+            && refreshed.html.as_str().contains(&browser_name)
+            && refreshed.html.as_str().contains(&late_name),
+        refreshed.redirect,
+    );
     let browser_result = send(
         db,
         &mut page,
@@ -288,13 +398,14 @@ async fn main() -> Result<(), Error> {
     );
 
     println!("== AI Connect duplicate confirmation");
-    let (agent, agent_scope) = Agent::connect(&access, db, &manager).await?;
+    let activities: Value = serde_json::from_str(ACTIVITIES)?;
+    let metadata: Value = serde_json::from_str(METADATA)?;
     let mut ai_input = json!({
         "name":format!("Agent reviewed {stamp}"),
         "code":format!("agent_new_{stamp}"),
         "registration_number":agent_registration,
-        "scope_activities":{"industry":"Manufacturing"},
-        "metadata":{"tier":"gold"},
+        "scope_activities":activities,
+        "metadata":metadata,
     });
     let first = [PlannedOperation {
         key: CREATE.into(),
@@ -307,7 +418,19 @@ async fn main() -> Result<(), Error> {
         .iter()
         .filter_map(|candidate| candidate["id"].as_i64())
         .collect::<Vec<_>>();
-    ai_input["create_anyway"] = json!({"candidate_ids":candidates,"reason":"Reviewed duplicate"});
+    checks.check(
+        "AI preview names the seeded exact registration match",
+        candidates == [agent_baseline],
+        candidates,
+    );
+    let refused = plans.commit(db, &agent_scope, &agent, &first).await;
+    checks.check(
+        "AI cannot commit a duplicate without an override under require_reason",
+        matches!(&refused, Err(bilibi_agent_api::Error::InvalidInput(fields))
+            if fields.contains_key("create_anyway")),
+        refused,
+    );
+    ai_input["create_anyway"] = json!({"candidate_ids":[agent_baseline],"reason":REASON});
     let operation = [PlannedOperation {
         key: CREATE.into(),
         input: ai_input,
@@ -325,23 +448,28 @@ async fn main() -> Result<(), Error> {
 
     let browser_history = history(&client, tenant, browser_id).await?;
     let agent_history = history(&client, tenant, agent_id).await?;
-    checks.check(
-        "browser and AI create the same structured values",
-        client
+    for id in [browser_id, agent_id] {
+        let stored = client
             .query_one(
-                "SELECT b.scope_activities=b2.scope_activities AND b.metadata=b2.metadata
-                 FROM companies b JOIN companies b2 ON b2.tenant_id=b.tenant_id
-                 WHERE b.tenant_id=$1 AND b.id=$2 AND b2.id=$3",
-                &[&tenant, &browser_id, &agent_id],
+                "SELECT scope_activities,metadata FROM companies WHERE tenant_id=$1 AND id=$2",
+                &[&tenant, &id],
             )
-            .await?
-            .get(0),
-        (browser_id, agent_id),
-    );
+            .await?;
+        let stored: (Value, Value) = (stored.get(0), stored.get(1));
+        checks.check(
+            "the company stores each literal structured value in its own field",
+            stored.0 == activities && stored.1 == metadata,
+            (id, stored),
+        );
+    }
     checks.check(
-        "browser and AI retain the same create and context history",
-        same_create_history(&browser_history, "Reviewed duplicate")
-            && same_create_history(&agent_history, "Reviewed duplicate"),
+        "each history records the reviewed IDs, reason and structured values",
+        same_create_history(
+            &browser_history,
+            &[browser_baseline, late_id],
+            &activities,
+            &metadata,
+        ) && same_create_history(&agent_history, &[agent_baseline], &activities, &metadata),
         (&browser_history, &agent_history),
     );
 

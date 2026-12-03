@@ -15,11 +15,6 @@ impl CompanyService {
         activities: Option<Value>,
         metadata: Option<Value>,
     ) -> Result<CreateOutcome> {
-        if activities.as_ref().is_some_and(|v| !v.is_object())
-            || metadata.as_ref().is_some_and(|v| !v.is_object())
-        {
-            return Err(Error::Invalid);
-        }
         let client = db.get_mut().await?;
         let mut tx = self
             .mutations
@@ -41,7 +36,7 @@ impl CompanyService {
 
 /// The Company create owner path with the structured fields from the create
 /// page. The page and every agent door call this inside their reviewed
-/// mutation transaction, so both record the same two Company changes.
+/// mutation transaction.
 pub(crate) async fn create_with_context_in(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
@@ -63,6 +58,9 @@ pub(crate) async fn create_with_context_in(
     }
     let result = organisation::create_with_fields(tx, scope, new, fields).await?;
     if let CreateOutcome::Created(company) = &result {
+        if activities.is_none() && metadata.is_none() {
+            return Ok(result);
+        }
         let id = company.id;
         let tenant = scope.tenant();
         tx.mutate(move |sql| {

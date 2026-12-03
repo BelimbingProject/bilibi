@@ -528,7 +528,10 @@ pub(super) async fn create(
             body: field,
             actions: Html::EMPTY,
         })?;
-        render(&DuplicateConfirm { body })?
+        candidate_body.push(&body);
+        render(&DuplicateConfirm {
+            body: std::mem::replace(&mut candidate_body, Html::EMPTY),
+        })?
     } else {
         Html::EMPTY
     };

@@ -127,7 +127,7 @@ pub async fn duplicates(
     find(client, scope, query).await
 }
 
-async fn can_list(client: &dyn ReadClient, scope: &Scope) -> Result<bool> {
+pub(super) async fn can_list(client: &dyn ReadClient, scope: &Scope) -> Result<bool> {
     match bilibi_authz::authorize_proof(client, scope, crate::LIST).await {
         Ok(()) => Ok(true),
         Err(Error::Forbidden) => Ok(false),
@@ -337,52 +337,39 @@ pub async fn check_create(
             )]);
         }
     }
-    if policy::get(client, scope, "company.duplicates.on_create").await? != "require_reason" {
+    if new.create_anyway.is_none()
+        && policy::get(client, scope, "company.duplicates.on_create").await? != "require_reason"
+    {
         return Ok(Vec::new());
     }
     let fresh;
     let matches = match preview_matches {
         Some(matches) => matches,
         None => {
-            let found = find(client, scope, &DuplicateQuery::from(new)).await?;
-            let likely = !found.is_empty();
-            let visible = likely && new.create_anyway.is_some() && can_list(client, scope).await?;
-            fresh = CreateMatches {
-                likely,
-                candidates: visible.then_some(found),
-            };
+            fresh = create_matches(client, scope, new).await?;
             &fresh
         }
     };
-    if !matches.likely {
-        return Ok(Vec::new());
-    }
     let Some(anyway) = &new.create_anyway else {
+        return Ok(if matches.likely {
+            vec![FieldError::new(
+                "create_anyway",
+                "Matching companies exist. Review them and give a reason to create another company.",
+            )]
+        } else {
+            Vec::new()
+        });
+    };
+    let visible = matches.candidates.as_deref().unwrap_or_default();
+    if visible.len() != anyway.candidate_ids.len()
+        || visible
+            .iter()
+            .any(|candidate| !anyway.candidate_ids.contains(&candidate.id))
+    {
         return Ok(vec![FieldError::new(
             "create_anyway",
-            "Matching companies exist. Review them and give a reason to create another company.",
-        )]);
-    };
-    // A caller who cannot list companies cannot name the candidates, only give the reason.
-    let Some(matches) = &matches.candidates else {
-        return Ok(Vec::new());
-    };
-    let mut errors = Vec::new();
-    if !matches.iter().all(|c| anyway.candidate_ids.contains(&c.id)) {
-        errors.push(FieldError::new(
-            "create_anyway",
-            "Matching companies exist. Review them and give a reason to create another company.",
-        ));
-    }
-    if anyway
-        .candidate_ids
-        .iter()
-        .any(|id| !matches.iter().any(|c| c.id == *id))
-    {
-        errors.push(FieldError::new(
-            "create_anyway",
             "The matching companies changed. Check them again before creating.",
-        ));
+        )]);
     }
-    Ok(errors)
+    Ok(Vec::new())
 }

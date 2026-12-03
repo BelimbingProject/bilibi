@@ -457,7 +457,7 @@ impl WriteHandler for Create {
             if let Some(parent) = company.parent_id {
                 reserve_writable_company(client, parent, "parent_id")?;
             }
-            if scope.channel() == Channel::Job {
+            if new.create_anyway.is_some() || scope.channel() == Channel::Job {
                 let errors =
                     crate::duplicates::check_create(client, scope, &new, Some(&preview.matches))
                         .await?;

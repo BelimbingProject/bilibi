@@ -1061,6 +1061,11 @@ impl CompanyPage {
                 out.html
             }
             "create" => {
+                if !self.duplicate_candidates.is_empty()
+                    && !crate::duplicates::can_list(&**client, scope).await?
+                {
+                    self.duplicate_candidates.clear();
+                }
                 create::create(
                     &**client,
                     scope,
@@ -1113,28 +1118,20 @@ impl CompanyPage {
             .collect();
     }
 
+    fn show_duplicate_review(&mut self, review: &Value) {
+        let facts = &review["results"][0]["preview"]["result"];
+        self.duplicate_likely = facts["duplicates_likely"].as_bool().unwrap_or(false);
+        self.duplicate_candidates =
+            serde_json::from_value(facts["duplicate_candidates"].clone()).unwrap_or_default();
+    }
+
     async fn submit_create(
         &mut self,
         db: &mut Db,
-        scope: &Scope,
-        credential: &str,
-        event: &str,
+        call: &Call<'_>,
         input: Value,
     ) -> Result<Option<String>> {
-        let result = self
-            .contracts
-            .submit(
-                db,
-                &Call {
-                    scope,
-                    credential,
-                    service: "core/company.pages",
-                    event,
-                    contract: "core.company.create",
-                },
-                input,
-            )
-            .await;
+        let result = self.contracts.submit(db, call, input).await;
         match result {
             Ok(result) => {
                 let id = result["result"]["record"]["id"]
@@ -1805,8 +1802,11 @@ impl CompanyPage {
                 self.duplicate_reason = get("reason").to_owned();
             }
             "create_company" | "confirm_create_anyway" if self.operation == "create" => {
-                let client = db.get_mut().await?;
                 let anyway = get("type") == "confirm_create_anyway";
+                if anyway && !self.confirming_duplicate {
+                    return Ok(None);
+                }
+                let client = db.get_mut().await?;
                 if !anyway {
                     self.code_edited |= value
                         .get("code_edited")
@@ -1852,42 +1852,53 @@ impl CompanyPage {
                     db.release();
                     return Ok(None);
                 }
-                if anyway {
-                    new.create_anyway = Some(crate::CreateAnyway {
-                        candidate_ids: self.duplicate_candidates.iter().map(|row| row.id).collect(),
-                        reason: self.duplicate_reason.clone(),
-                    });
-                }
                 let input = create::operation_input(&new, &company_fields, activities, metadata)?;
                 db.release();
-                if anyway {
-                    return self
-                        .submit_create(db, scope, credential, "confirm_create_anyway", input)
-                        .await;
-                }
                 let call = Call {
                     scope,
                     credential,
                     service: "core/company.pages",
-                    event: "create_company",
+                    event: if anyway {
+                        "confirm_create_anyway"
+                    } else {
+                        "create_company"
+                    },
                     contract: "core.company.create",
                 };
+                if anyway {
+                    let mut override_input = input.clone();
+                    override_input["create_anyway"] = serde_json::json!({
+                        "candidate_ids": std::mem::take(&mut self.duplicate_candidates)
+                            .into_iter().map(|row| row.id).collect::<Vec<_>>(),
+                        "reason": self.duplicate_reason,
+                    });
+                    let redirect = self.submit_create(db, &call, override_input).await?;
+                    if redirect.is_some() {
+                        return Ok(redirect);
+                    }
+                }
                 match self.contracts.preview(db, &call, input.clone()).await {
                     Ok(review)
                         if review["valid"] == true && review["results"][0]["valid"] == true =>
                     {
-                        let facts = &review["results"][0]["preview"]["result"];
-                        self.duplicate_likely =
-                            facts["duplicates_likely"].as_bool().unwrap_or(false);
-                        self.duplicate_candidates =
-                            serde_json::from_value(facts["duplicate_candidates"].clone())
-                                .unwrap_or_default();
-                        if self.duplicate_likely {
-                            self.confirming_duplicate = get("intent") == "anyway";
-                        } else {
-                            return self
-                                .submit_create(db, scope, credential, "create_company", input)
-                                .await;
+                        self.show_duplicate_review(&review);
+                        if !anyway {
+                            if self.duplicate_likely {
+                                self.confirming_duplicate = get("intent") == "anyway";
+                            } else {
+                                let redirect = self.submit_create(db, &call, input.clone()).await?;
+                                if redirect.is_some()
+                                    || !self
+                                        .errors
+                                        .iter()
+                                        .any(|error| error.field == "create_anyway")
+                                {
+                                    return Ok(redirect);
+                                }
+                                if let Ok(review) = self.contracts.preview(db, &call, input).await {
+                                    self.show_duplicate_review(&review);
+                                }
+                            }
                         }
                     }
                     Ok(review) => {
