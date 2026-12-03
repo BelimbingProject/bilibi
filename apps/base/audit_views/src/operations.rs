@@ -66,7 +66,13 @@ impl WriteHandler for Retain {
                 return Err(Error::Conflict.into());
             }
             let event: String = row.get(0);
-            Ok(json!({"summary":format!("{} audit action {} ({})", if desired {"Retain"} else {"Release"}, id, event), "id":id,"before":current,"retained":desired}).into())
+            Ok(json!({
+                "summary": format!("{} audit action {} ({})", if desired { "Retain" } else { "Release" }, id, event),
+                "id": id,
+                "action": format!("#{id} ({event})"),
+                "changes": [{"field": "retained", "from": current, "to": desired}]
+            })
+            .into())
         })
     }
     fn commit<'a>(
@@ -123,7 +129,11 @@ impl WriteHandler for Verify {
             if scope.impersonator().is_some() {
                 return Err(Error::Forbidden.into());
             }
-            Ok(json!({"summary":"Start a background verification of the audit history across all workspaces."}).into())
+            Ok(json!({
+                "summary": "Start a background verification of the audit history across all workspaces.",
+                "scope": "All workspaces"
+            })
+            .into())
         })
     }
     fn commit<'a>(

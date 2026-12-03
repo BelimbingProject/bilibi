@@ -218,8 +218,8 @@ the checks and which fields are withheld.
 | Result | `whole` or `broken` on the row, and one `audit.chain.verified` action written by the step that finishes it |
 | Snapshot | One range is one statement, so the head it compares is the head of the rows it read. Rows committed while a verification walks are checked when it reaches them |
 
-- The stored row is working state, not evidence, and is written outside the mutation boundary; the request and the result are audited.
-- `base/audit_views` offers **Verify audit log** at `/audit/integrity` to platform operators.
+- The stored row tracks progress. The request records the start in the same audited transaction that creates the row. The final step records the result.
+- See [Verify audit log](../audit_views/README.md#verify-audit-log) for the browser and AI Connect entry points.
 
 ## Runtime evidence
 
