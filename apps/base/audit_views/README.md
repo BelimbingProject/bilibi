@@ -43,7 +43,7 @@ write asks it again inside its own transaction: a grant removed after the page o
 instead of changing the row. A retained action is also exempt from action retention (`apps/base/audit/README.md`). Retaining flips a bookmark in
 `base_audit_action_metadata`; the recorded `is_retained` bit is evidence and
 never changes. Each flip is itself an audited write
-(`audit.action.retention`, mutation kind `audit_action_retention`).
+(operation `base.audit_views.action.retention`, mutation kind `audit_action_retention`). The operation takes the action ID and desired `retained` state; it refuses a stale state instead of reversing a newer change.
 
 ## Data Mutations (`/audit/mutations`)
 
@@ -145,11 +145,13 @@ Actions, Data Mutations and record history show "Client identity" separately fro
 
 | Part | Rule |
 | --- | --- |
-| Press | Starts one verification and enqueues the `base/audit-views-verify` job in one audited transaction (`audit.chain.verify`). While one runs, a second press says so |
+| Press | Starts one verification and enqueues the `base/audit-views-verify` job in one audited transaction (operation `base.audit_views.integrity.verify`). While one runs, a second press says so |
 | Job | Runs as the operator who pressed; each attempt asks `admin.audit.log.list` again and proves the operator. It steps the verification (`bilibi_audit::advance_verification`) and hands over to a fresh job after five minutes, so no attempt is long |
 | Page | Shows the latest verification on every draw; the live fallback refresh (15 s) brings progress and the result without a press |
 | Result | Per ledger: rows checked and tenant chains, or the break with its tenant, link and row. Recorded as `audit.chain.verified` |
 | Stopped | A verification with no progress for 30 minutes shows as stopped once a new one is started |
+
+The page and AI Connect use these same operations. `examples/agent-parity.rs` checks their results, history and permission refusals on a disposable database.
 
 ## Partition removal
 
