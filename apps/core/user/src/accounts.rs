@@ -169,6 +169,13 @@ pub struct LandingPage {
     pub route: &'static str,
 }
 
+pub(crate) fn reject_impersonation(scope: &Scope) -> std::result::Result<(), AccountError> {
+    if scope.impersonator().is_some() {
+        return Err(AccountError::Impersonating);
+    }
+    Ok(())
+}
+
 impl UserService {
     /// Opens the administrative write on one tenant-owned account: checks the
     /// capability, locks the row and verifies its optional version.
@@ -216,9 +223,6 @@ impl UserService {
         field: AccountField,
         value: &str,
     ) -> std::result::Result<Account, AccountError> {
-        if scope.impersonator().is_some() {
-            return Err(AccountError::Impersonating);
-        }
         let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
@@ -241,9 +245,7 @@ impl UserService {
         field: AccountField,
         value: &str,
     ) -> std::result::Result<Account, AccountError> {
-        if scope.impersonator().is_some() {
-            return Err(AccountError::Impersonating);
-        }
+        reject_impersonation(scope)?;
         let value = match field {
             AccountField::Name => {
                 if let Some(error) = validate_name(value) {
@@ -291,9 +293,7 @@ impl UserService {
         scope: &Scope,
         user: i64,
     ) -> std::result::Result<(), AccountError> {
-        if scope.impersonator().is_some() {
-            return Err(AccountError::Impersonating);
-        }
+        reject_impersonation(scope)?;
         let client = db.get_mut().await.map_err(Error::from)?;
         let tx = self
             .mutations
@@ -350,9 +350,7 @@ impl UserService {
         scope: &Scope,
         user: i64,
     ) -> std::result::Result<(), AccountError> {
-        if scope.impersonator().is_some() {
-            return Err(AccountError::Impersonating);
-        }
+        reject_impersonation(scope)?;
         if scope.user() == user {
             return Err(AccountError::OwnAccount);
         }

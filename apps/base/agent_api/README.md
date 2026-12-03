@@ -216,6 +216,8 @@ Each preview pass shares plan-local state across the ordered steps. Owners can r
 
 An owner can use `WriteHandler::lock_before_plan` to take a prerequisite lock after validation and before the plan's first write. The hook also runs for a one-step plan. Writes that bypass the plan still take the locks their owner requires.
 
+An operation that ends the caller's credential, such as changing the Person on the signed-in account, declares that case through `ends_credential`. Submit that change on its own. The plan proves the caller again immediately before the owner runs, and the owner must still check live permissions in the transaction that ends the credential.
+
 For locks that several steps can take in different orders, owners reserve them during preview with `OperationClient::reserve_plan_row` or `reserve_plan_lock`. In a multi-step plan with one owner, commit takes that owner's reserved locks in group and ID order after the prerequisite locks. `reserve_plan_row` uses the empty group. In plans with several owners, each step takes its own row locks.
 
 A handler can restrict which writes share a plan. `WriteHandler::requires_homogeneous_plan` requires every step to use the same operation key. `WriteHandler::requires_single_owner_plan` allows different keys when every step is a safe write from the same owner. These checks run before owner previews, on commit, and when a linked review opens.

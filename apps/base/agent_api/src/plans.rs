@@ -385,6 +385,12 @@ impl Plans {
         }
         Ok(encoded)
     }
+    fn ends_credential(&self, scope: &Scope, op: &PlannedOperation) -> bool {
+        self.registry.operations.get(op.key.as_str()).is_some_and(|registered| {
+            matches!(registered.definition.handler, Handler::SafeWrite(owner) if owner.ends_credential(scope, &op.input))
+        })
+    }
+
     pub(crate) async fn previews(
         &self,
         mut tx: PreviewTransaction<'_, '_>,
@@ -392,6 +398,12 @@ impl Plans {
         operations: &[PlannedOperation],
         prepared: &[Option<Value>],
     ) -> Result<(Value, bool, crate::PreviewReservations<'static>)> {
+        if operations.len() > 1 && operations.iter().any(|op| self.ends_credential(scope, op)) {
+            return Err(crate::invalid(
+                "operations",
+                "Submit a change that ends your session or connection on its own.",
+            ));
+        }
         let mut results = Vec::new();
         let mut valid = true;
         let reservations = crate::PreviewReservations::default();
@@ -424,7 +436,7 @@ impl Plans {
                             | bilibi_database::Error::NotFound
                     ) =>
                 {
-                    return Err(Error::Backend(error))
+                    return Err(Error::Backend(error));
                 }
                 Err(error) => {
                     valid = false;
@@ -777,6 +789,63 @@ impl Plans {
         {
             reservations.lock_rows(tx.sql(), &work_scope, owner).await?;
         }
+        let verify_final = async |sql: &Transaction<'_>| {
+            let final_identity = self
+                .workplace_proof(sql, async {
+                    authority.verify(sql).await.map_err(Error::from)
+                })
+                .await?;
+            let final_scope = if let Some(company) = work_scope.current_company() {
+                self.workplace_proof(sql, async {
+                    self.authentication
+                        .reprove_work_company(sql, &final_identity.scope, company)
+                        .await
+                        .map_err(Error::from)
+                })
+                .await?
+            } else {
+                final_identity.scope.clone()
+            };
+            let reducing_permission = operations.len() == 1
+                && operations.iter().any(|op| {
+                    self.registry
+                        .operations
+                        .get(op.key.as_str())
+                        .is_some_and(|registered| match registered.definition.handler {
+                            Handler::SafeWrite(owner) => owner.reduces_agent_permission(),
+                            _ => false,
+                        })
+                });
+            if save_without_review
+                && !reducing_permission
+                && !final_scope
+                    .agent()
+                    .is_some_and(|agent| agent.permission().skips_review())
+            {
+                let instance = Instance::resolve(&self.settings, sql).await?;
+                return Err(Error::ReviewRequired {
+                    settings_url: crate::settings_url(&instance),
+                });
+            }
+            if !reducing_permission
+                && (scope.agent().map(|agent| agent.permission())
+                    != final_identity.scope.agent().map(|agent| agent.permission())
+                    || work_scope.agent().map(|agent| agent.permission())
+                        != final_scope.agent().map(|agent| agent.permission()))
+            {
+                return Err(bilibi_database::Error::Conflict.into());
+            }
+            if binding
+                != self::binding(&PlanIdentity {
+                    scope: final_scope,
+                    credential_binding: final_identity.credential_binding,
+                })?
+            {
+                return Err(bilibi_database::Error::Unauthorized.into());
+            }
+            Ok::<(), Error>(())
+        };
+        let mut credential_ended = false;
         let mut committed = Vec::new();
         for (index, op) in operations.iter().enumerate() {
             let registered = self
@@ -792,65 +861,24 @@ impl Plans {
             let staged = prepared[index]
                 .as_ref()
                 .or(preview_prepared[index].as_ref());
+            let ends_credential = owner.ends_credential(&work_scope, &input);
+            if ends_credential {
+                if operations.len() != 1 {
+                    return Err(crate::invalid(
+                        "operations",
+                        "Submit a change that ends your session or connection on its own.",
+                    ));
+                }
+                verify_final(tx.sql()).await?;
+                credential_ended = true;
+            }
             let result = owner
                 .commit_prepared(&mut tx, &work_scope, &input, staged)
                 .await?;
             committed.push(json!({"index":index,"key":op.key,"created":owner.creates(),"result":result.envelope(&op.key)}));
         }
-        // Reprove the credential and workplace after owner execution, including
-        // eligibility changes made by operations in this write.
-        let final_identity = self
-            .workplace_proof(tx.sql(), async {
-                authority.verify(tx.sql()).await.map_err(Error::from)
-            })
-            .await?;
-        let final_scope = if let Some(company) = work_scope.current_company() {
-            self.workplace_proof(tx.sql(), async {
-                self.authentication
-                    .reprove_work_company(tx.sql(), &final_identity.scope, company)
-                    .await
-                    .map_err(Error::from)
-            })
-            .await?
-        } else {
-            final_identity.scope.clone()
-        };
-        let reducing_permission = operations.len() == 1
-            && operations.iter().any(|op| {
-                self.registry
-                    .operations
-                    .get(op.key.as_str())
-                    .is_some_and(|registered| match registered.definition.handler {
-                        Handler::SafeWrite(owner) => owner.reduces_agent_permission(),
-                        _ => false,
-                    })
-            });
-        if save_without_review
-            && !reducing_permission
-            && !final_scope
-                .agent()
-                .is_some_and(|agent| agent.permission().skips_review())
-        {
-            let instance = Instance::resolve(&self.settings, tx.sql()).await?;
-            return Err(Error::ReviewRequired {
-                settings_url: crate::settings_url(&instance),
-            });
-        }
-        if !reducing_permission
-            && (scope.agent().map(|agent| agent.permission())
-                != final_identity.scope.agent().map(|agent| agent.permission())
-                || work_scope.agent().map(|agent| agent.permission())
-                    != final_scope.agent().map(|agent| agent.permission()))
-        {
-            return Err(bilibi_database::Error::Conflict.into());
-        }
-        if binding
-            != self::binding(&PlanIdentity {
-                scope: final_scope,
-                credential_binding: final_identity.credential_binding,
-            })?
-        {
-            return Err(bilibi_database::Error::Unauthorized.into());
+        if !credential_ended {
+            verify_final(tx.sql()).await?;
         }
         let instance = Instance::resolve(&self.settings, tx.sql()).await?;
         if audit_each {
@@ -941,16 +969,26 @@ impl Plans {
         let Handler::SafeWrite(owner) = registered.definition.handler else {
             return Err(Error::WritesNotEnabled);
         };
+        let verify_final = async |sql: &Transaction<'_>| {
+            let final_identity = self
+                .workplace_proof(sql, async {
+                    authority.verify(sql).await.map_err(Error::from)
+                })
+                .await?;
+            if binding != self::binding(&final_identity)? {
+                return Err(bilibi_database::Error::Unauthorized.into());
+            }
+            Ok::<(), Error>(())
+        };
+        let ends_credential = owner.ends_credential(scope, &op.input);
+        if ends_credential {
+            verify_final(tx.sql()).await?;
+        }
         let result = owner
             .commit_prepared(&mut tx, scope, &op.input, prepared.or(preview_prepared))
             .await?;
-        let final_identity = self
-            .workplace_proof(tx.sql(), async {
-                authority.verify(tx.sql()).await.map_err(Error::from)
-            })
-            .await?;
-        if binding != self::binding(&final_identity)? {
-            return Err(bilibi_database::Error::Unauthorized.into());
+        if !ends_credential {
+            verify_final(tx.sql()).await?;
         }
         tx.commit().await?;
         Ok(result.envelope(&op.key))

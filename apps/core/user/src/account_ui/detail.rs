@@ -135,7 +135,11 @@ fn dom_id(key: &str) -> String {
 /// A held, not yet applied, destructive request; the dialog names it.
 enum Pending {
     Delete,
-    Unlink(String),
+    Unlink {
+        person: String,
+        name: String,
+        version: i64,
+    },
     Authz(AuthzRule),
 }
 #[derive(Clone)]
@@ -943,7 +947,7 @@ impl Detail {
                 confirm_event: "delete",
                 cancel_event: "cancel_delete",
             })?,
-            Some(Pending::Unlink(person)) => render(&ConfirmDialog {
+            Some(Pending::Unlink { person, name, .. }) => render(&ConfirmDialog {
                 id: "unlink-person-confirm",
                 consequence: &format!("{person} will be unlinked from {name}."),
                 detail: "The person, affiliations and desks are kept and can be linked again. The account then has no workplace, and its open sessions end.",
@@ -1357,7 +1361,7 @@ impl Detail {
                 {
                     Ok(()) => self.flash.success("Recovery email requested."),
                     Err(AccountError::Access(Error::Unauthorized)) => {
-                        return Err(Error::Unauthorized)
+                        return Err(Error::Unauthorized);
                     }
                     Err(_) => self.flash.error("Recovery email could not be requested."),
                 }
@@ -1418,14 +1422,21 @@ impl Detail {
                     let loaded = self.load(db, scope).await?;
                     if let Some((person, _)) = loaded.person {
                         self.flash.clear();
-                        self.pending = Some(Pending::Unlink(person));
+                        self.pending = Some(Pending::Unlink {
+                            person,
+                            name: loaded.account.name,
+                            version: loaded.account.version,
+                        });
                     }
                 }
             }
             "unlink" => {
-                if let Some(Pending::Unlink(person)) = self.pending.take() {
-                    let loaded = self.load(db, scope).await?;
-                    let name = loaded.account.name;
+                if let Some(Pending::Unlink {
+                    person,
+                    name,
+                    version,
+                }) = self.pending.take()
+                {
                     let call = Call {
                         scope,
                         credential,
@@ -1433,15 +1444,28 @@ impl Detail {
                         event: "unlink",
                         contract: crate::account_agent::UPDATE_ACCOUNT,
                     };
-                    match self.pages.contracts.submit(db, &call, json!({"user_id":self.id,"version":loaded.account.version,"person_id":null})).await {
+                    match self
+                        .pages
+                        .contracts
+                        .submit(
+                            db,
+                            &call,
+                            json!({"user_id":self.id,"version":version,"person_id":null}),
+                        )
+                        .await
+                    {
                         Ok(_) => self
                             .flash
                             .success(format!("{person} was unlinked from {name}.")),
                         Err(ContractError::Backend(Error::Unauthorized)) => {
                             return Err(Error::Unauthorized);
                         }
-                        Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => self.flash.error(FORBIDDEN),
-                        Err(ContractError::Backend(Error::Refused(reason))) => self.flash.error(reason),
+                        Err(
+                            ContractError::Forbidden | ContractError::Backend(Error::Forbidden),
+                        ) => self.flash.error(FORBIDDEN),
+                        Err(ContractError::Backend(Error::Refused(reason))) => {
+                            self.flash.error(reason)
+                        }
                         Err(_) => self.flash.error(format!(
                             "{person} was not unlinked. Reload the page and try again."
                         )),

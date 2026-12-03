@@ -1,13 +1,13 @@
 //! Reviewed account-administration operations shared by the User page and AI Connect.
 use crate::{
-    accounts::validate_name,
-    contributions::{DELETE, UPDATE},
+    accounts::{reject_impersonation, validate_name},
+    contributions::{DELETE, UPDATE, VIEW},
     identity::read_account,
     AccountError, AccountField, LinkError, UserService,
 };
 use bilibi_agent_api::{
     Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
-    WriteHandler, DEFINITIONS,
+    ReadHandler, WriteHandler, DEFINITIONS,
 };
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -110,6 +110,46 @@ fn link_error(error: LinkError) -> bilibi_agent_api::Error {
     }
 }
 
+struct Read;
+
+impl ReadHandler for Read {
+    fn owner(&self) -> &'static str {
+        "core/user"
+    }
+
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let user = user_id(input)?;
+            let account = match client.transaction() {
+                Some(tx) => users()?.account_on(tx, scope, user).await?,
+                None => {
+                    users()?
+                        .account_on(client.sql_client().await?, scope, user)
+                        .await?
+                }
+            };
+            Ok(json!({"user_id":user,"version":account.version}).into())
+        })
+    }
+}
+
+async fn visible_name(
+    sql: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    name: String,
+) -> bilibi_agent_api::Result<Option<String>> {
+    match bilibi_authz::authorize_key(sql, scope, VIEW).await {
+        Ok(()) => Ok(Some(name)),
+        Err(Error::Forbidden) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 struct Update;
 
 async fn preview_update_on(
@@ -121,6 +161,7 @@ async fn preview_update_on(
     let wanted_version = version(input)?;
     let change = change(input)?;
     let scope = users()?.fresh(sql, scope).await?;
+    reject_impersonation(&scope).map_err(account_error)?;
     bilibi_authz::authorize_key(sql, &scope, UPDATE).await?;
     let account = read_account(sql, &scope, user, false)
         .await?
@@ -138,15 +179,39 @@ async fn preview_update_on(
                 other => other.into(),
             })?;
     }
-    Ok(match change {
-        Change::Name(name) => json!({"summary":format!("Rename {} to {}", account.name, name),"user_id":user,"version":wanted_version,"field":"name","name":name}),
-        Change::Person(person) => json!({"summary":match person {Some(id)=>format!("Link {} to Person {}",account.name,id.get()),None=>format!("Unlink the Person from {}",account.name)},"user_id":user,"version":wanted_version,"field":"person_id","person_id":person.map(PersonId::get)}),
-    }.into())
+    let label = visible_name(sql, &scope, account.name)
+        .await?
+        .unwrap_or_else(|| format!("member {user}"));
+    let preview = match change {
+        Change::Name(name) => {
+            json!({"summary":format!("Rename {label} to {name}"),"user_id":user,"version":wanted_version,"field":"name","name":name})
+        }
+        Change::Person(person) => {
+            let summary = match person {
+                Some(id) => format!("Link {label} to Person {}", id.get()),
+                None => format!("Unlink the Person from {label}"),
+            };
+            json!({"summary":summary,"user_id":user,"version":wanted_version,"field":"person_id","person_id":person.map(PersonId::get)})
+        }
+    };
+    Ok(preview.into())
 }
 
 impl WriteHandler for Update {
     fn owner(&self) -> &'static str {
         "core/user"
+    }
+
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+
+    fn requires_work_company(&self) -> bool {
+        false
+    }
+
+    fn ends_credential(&self, scope: &Scope, input: &Value) -> bool {
+        input["user_id"].as_i64() == Some(scope.user()) && input.get("person_id").is_some()
     }
 
     fn preview<'a>(
@@ -188,22 +253,11 @@ impl WriteHandler for Update {
                     Ok(json!({"user_id":user,"version":account.version,"name":account.name,"path":format!("/users/{user}")}).into())
                 }
                 Change::Person(person) => {
-                    let current = read_account(tx.sql(), scope, user, true)
-                        .await?
-                        .ok_or_else(|| {
-                            bilibi_agent_api::invalid("user_id", "is not an active member")
-                        })?;
-                    if current.version != wanted_version {
-                        return Err(Error::Conflict.into());
-                    }
-                    let links = users()?
-                        .set_person_link_in(tx, scope, user, person, Some(current.links.person))
+                    let (links, version) = users()?
+                        .set_person_link_in(tx, scope, user, person, Some(wanted_version))
                         .await
                         .map_err(link_error)?;
-                    let next = read_account(tx.sql(), scope, user, false)
-                        .await?
-                        .ok_or(Error::Internal)?;
-                    Ok(json!({"user_id":user,"version":next.version,"person_id":links.person.map(PersonId::get),"path":format!("/users/{user}")}).into())
+                    Ok(json!({"user_id":user,"version":version,"person_id":links.person.map(PersonId::get),"path":format!("/users/{user}")}).into())
                 }
             }
         })
@@ -219,6 +273,7 @@ async fn preview_remove_on(
 ) -> bilibi_agent_api::Result<bilibi_agent_api::json::Output> {
     let user = user_id(input)?;
     let scope = users()?.fresh(sql, scope).await?;
+    reject_impersonation(&scope).map_err(account_error)?;
     bilibi_authz::authorize_key(sql, &scope, DELETE).await?;
     if scope.user() == user {
         return Err(bilibi_agent_api::invalid(
@@ -232,12 +287,26 @@ async fn preview_remove_on(
     if !bilibi_authz::holds_everything_of(sql, &scope, user).await? {
         return Err(Error::Refused("This account has permissions you do not have".into()).into());
     }
-    Ok(json!({"summary":format!("Remove {} from this workspace",account.name),"user_id":user,"name":account.name,"keeps_portable_identity":true}).into())
+    let name = visible_name(sql, &scope, account.name).await?;
+    let label = name.clone().unwrap_or_else(|| format!("member {user}"));
+    let mut preview = json!({"summary":format!("Remove {label} from this workspace"),"user_id":user,"keeps_portable_identity":true});
+    if let Some(name) = name {
+        preview["name"] = json!(name);
+    }
+    Ok(preview.into())
 }
 
 impl WriteHandler for Remove {
     fn owner(&self) -> &'static str {
         "core/user"
+    }
+
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+
+    fn requires_work_company(&self) -> bool {
+        false
     }
 
     fn preview<'a>(
@@ -274,13 +343,13 @@ impl WriteHandler for Remove {
 fn update_schema() -> Value {
     json!({"type":"object","required":["user_id","version"],"properties":{
         "user_id":{"type":"integer","minimum":1},
-        "version":{"type":"integer","minimum":1,"description":"Current version from the user page or a readback."},
+        "version":{"type":"integer","minimum":1,"description":"Current version from core.user.account.read or the user page."},
         "name":crate::record_fields::NAME.input(json!({"maxLength":255})),
         "person_id":crate::record_fields::PERSON_ID.input(json!({"type":"integer","nullable":true,"minimum":1,"description":"A Person to link, or null to unlink."}))
     }})
 }
 
-fn remove_schema() -> Value {
+fn user_schema() -> Value {
     json!({"type":"object","required":["user_id"],"properties":{"user_id":{"type":"integer","minimum":1}}})
 }
 
@@ -290,8 +359,9 @@ fn output() -> Value {
 
 inventory::submit! { Contribution::new(DEFINITIONS,"core/user.account-administration",Provenance{module:"core/user",source:file!(),line:line!()},&Definitions {
     operations:&[
+        Operation {key:"core.user.account.read",title:"Read a member's account version",summary:"Read the current version of a workspace member for editing their name or Person link.",keywords:&["user","member","account","version"],capability:VIEW,input:user_schema,output,handler:Handler::Read(&Read),channels:Channels::Every,step_up:&[]},
         Operation {key:UPDATE_ACCOUNT,title:"Edit a user",summary:"Rename a workspace member, link them to a Person, or unlink that Person. Use the current account version; changing the Person ends that account's sessions.",keywords:&["user","member","name","person","link","unlink"],capability:UPDATE,input:update_schema,output,handler:Handler::SafeWrite(&Update),channels:Channels::Every,step_up:&[]},
-        Operation {key:REMOVE_MEMBERSHIP,title:"Remove a member",summary:"Remove another person's membership from this workspace while keeping their portable identity and memberships elsewhere. You must hold everything they hold.",keywords:&["user","member","remove","delete","offboard"],capability:DELETE,input:remove_schema,output,handler:Handler::SafeWrite(&Remove),channels:Channels::Every,step_up:&[]},
+        Operation {key:REMOVE_MEMBERSHIP,title:"Remove a member",summary:"Remove another person's membership from this workspace while keeping their portable identity and memberships elsewhere. You must hold everything they hold.",keywords:&["user","member","remove","delete","offboard"],capability:DELETE,input:user_schema,output,handler:Handler::SafeWrite(&Remove),channels:Channels::Every,step_up:&[]},
     ],
-    guides:&[Guide {key:"core.user.account_administration",title:"Managing workspace members",summary:"Rename, link or unlink, and remove workspace members through reviewed operations.",keywords:&["user","member","account","person","remove"],capability:UPDATE,body:"Use core.user.account.update with the current version to rename a member or set person_id (null unlinks). A Person link changes the account's workplace identity and ends its open sessions. Use core.user.membership.remove to remove another member only when you hold every permission they hold; it keeps their portable identity and other workspace memberships. Neither operation runs while viewing as someone else."}],
+    guides:&[Guide {key:"core.user.account_administration",title:"Managing workspace members",summary:"Rename, link or unlink, and remove workspace members through reviewed operations.",keywords:&["user","member","account","person","remove"],capability:UPDATE,body:"Use core.user.account.update with the current version from core.user.account.read to rename a member or set person_id (null unlinks). A Person link changes the account's workplace identity and ends its open sessions. Submit a change to your own Person link on its own. Use core.user.membership.remove to remove another member only when you hold every permission they hold; it keeps their portable identity and other workspace memberships. Neither operation runs while viewing as someone else."}],
 }) }

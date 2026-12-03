@@ -499,9 +499,18 @@ impl UserService {
     /// One account of the actor's tenant with its party links; `admin.user.view`.
     pub async fn account(&self, db: &Db, scope: &Scope, user: i64) -> Result<Account> {
         let client = db.get().await?;
-        let scope = self.fresh(&**client, scope).await?;
-        bilibi_authz::authorize_key(&**client, &scope, VIEW).await?;
-        read_account(&**client, &scope, user, false)
+        self.account_on(&**client, scope, user).await
+    }
+
+    pub(crate) async fn account_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        user: i64,
+    ) -> Result<Account> {
+        let scope = self.fresh(client, scope).await?;
+        bilibi_authz::authorize_key(client, &scope, VIEW).await?;
+        read_account(client, &scope, user, false)
             .await?
             .ok_or(Error::NotFound)
     }
@@ -524,8 +533,7 @@ impl UserService {
         user: i64,
         person: PersonId,
     ) -> std::result::Result<AccountLinks, LinkError> {
-        self.set_person_link(db, scope, user, Some(person), None)
-            .await
+        self.set_person_link(db, scope, user, Some(person)).await
     }
     /// Initializes a new staff account's person and desk in the creator's transaction.
     pub(crate) async fn initialize_desk_in(
@@ -561,16 +569,15 @@ impl UserService {
         scope: &Scope,
         user: i64,
     ) -> std::result::Result<AccountLinks, LinkError> {
-        self.set_person_link(db, scope, user, None, None).await
+        self.set_person_link(db, scope, user, None).await
     }
 
-    pub(crate) async fn set_person_link(
+    async fn set_person_link(
         &self,
         db: &mut Db,
         scope: &Scope,
         user: i64,
         person: Option<PersonId>,
-        expected: Option<Option<PersonId>>,
     ) -> std::result::Result<AccountLinks, LinkError> {
         let action = if person.is_some() {
             "user.link_person"
@@ -582,8 +589,8 @@ impl UserService {
             .mutations
             .begin(&mut *client, scope.mutation_context(action))
             .await?;
-        let links = self
-            .set_person_link_in(&mut tx, scope, user, person, expected)
+        let (links, _) = self
+            .set_person_link_in(&mut tx, scope, user, person, None)
             .await?;
         tx.commit().await?;
         Ok(links)
@@ -596,9 +603,11 @@ impl UserService {
         scope: &Scope,
         user: i64,
         person: Option<PersonId>,
-        expected: Option<Option<PersonId>>,
-    ) -> std::result::Result<AccountLinks, LinkError> {
+        version: Option<i64>,
+    ) -> std::result::Result<(AccountLinks, i64), LinkError> {
         let scope = self.fresh(tx.sql(), scope).await?;
+        crate::accounts::reject_impersonation(&scope)
+            .map_err(|error| Error::Refused(error.to_string()))?;
         bilibi_authz::authorize_key(tx.sql(), &scope, UPDATE).await?;
 
         if let Some(person) = person {
@@ -612,14 +621,14 @@ impl UserService {
         let account = read_account(tx.sql(), &scope, user, true)
             .await?
             .ok_or(LinkError::NotFound)?;
-        if expected.is_some_and(|expected| account.links.person != expected) {
+        if version.is_some_and(|version| account.version != version) {
             return Err(Error::Conflict.into());
         }
         if account.links.person == person {
-            return Ok(account.links);
+            return Ok((account.links, account.version));
         }
-        let links = AccountLinks { person };
-        let links = save_links(self, tx, account.id, account.links, links).await?;
-        Ok(links)
+        let links =
+            save_links(self, tx, account.id, account.links, AccountLinks { person }).await?;
+        Ok((links, account.version + 1))
     }
 }

@@ -224,14 +224,14 @@ Agents use `core.user.landing.read` for the reachable menu pages and current cho
   where it would be.
 - Remove (`admin.user.delete`) confirms through the shared dialog and submits `core.user.membership.remove` to `remove_membership_in`, never removes the actor's own membership, closes any open 2FA reset requests filed from that membership and always retires only this tenant's membership. It never deletes or disables the portable identity. The page returns to `/users`.
 
-AI Connect and the browser share the reviewed account-administration contracts in `src/account_agent.rs`:
+AI Connect and the browser share the reviewed account-administration contracts in `src/account_agent.rs`. Use `core.user.account.read` with `admin.user.view` to get the version for an update. Without that permission, AI reviews identify the existing member by ID.
 
 | Operation | Owner path | Capability |
 |---|---|---|
 | `core.user.account.update` | `update_account_in` for the name; `set_person_link_in` for the Person | `admin.user.update` |
 | `core.user.membership.remove` | `remove_membership_in` | `admin.user.delete` |
 
-Both operations re-prove the sealed actor, authorize on their reviewed transaction and repeat the version, Person-binding and escalation checks at commit. `account-administration-parity` proves browser/AI results and history, plus live permission refusal for both operations, on a disposable database.
+Both writes recheck permissions during commit, along with the version, Person eligibility or removal rules that apply. Submit a change to your own Person link on its own because it ends your sessions and AI connections. `account-administration-parity` proves browser/AI results and history, plus live permission refusal for both operations, on a disposable database.
 
 ### Who may change whose account
 
@@ -240,7 +240,7 @@ Shared password, sign-in email and 2FA writes are not customer-administrator ope
 | Write | Also needs | Refusal |
 |---|---|---|
 | `remove_membership` | The actor holds everything the account holds | `AccountError::Outranked` |
-| `update_account`, `remove_membership`, `invite_member` | A session that is not impersonating | `AccountError::Impersonating`; an invitation answers `InvitationError::Access(Error::Refused(..))` |
+| Rename, link or unlink a Person, remove a membership, or invite a member | A session that is not impersonating | The owner refuses the write. |
 
 - "Holds everything" is `bilibi_authz::holds_everything_of`: every capability the account holds tenant-wide, in the actor's current company and in each company where it has a company role, and a full-access role only for an actor with one. It is the rule Authz already applies to giving a role (`apps/base/authz/README.md`).
 - A User Editor manages ordinary memberships but cannot delete an administrator's membership or write anyone's shared credentials.

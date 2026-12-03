@@ -220,7 +220,9 @@ pub enum CredentialError {
     #[error("This account is not attached to an active workspace.")]
     WorkspaceUnavailable,
     /// Sign-in: the password is right, but the company requires company sign-in for this account.
-    #[error("Your company requires company sign-in for this account. Use your company's sign-in address, or contact your administrator.")]
+    #[error(
+        "Your company requires company sign-in for this account. Use your company's sign-in address, or contact your administrator."
+    )]
     CompanySignInRequired,
     #[error("is incorrect")]
     IncorrectPassword,
@@ -482,7 +484,7 @@ impl UserService {
 // through the facade (`base/agent_api` page).
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "core/user.pages", bilibi_module_registry::Provenance { module: "core/user", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "core/user.pages",
-    contracts: &[("invite", crate::invitations_agent::CREATE), ("save_field", crate::account_agent::UPDATE_ACCOUNT), ("delete", crate::account_agent::REMOVE_MEMBERSHIP), ("unlink", crate::account_agent::UPDATE_ACCOUNT), ("assign_selected_roles", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("confirm_role_assignments", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("request_remove_role", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("remove_role", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("desk_assign_many", "core.user.desk.set"), ("desk_confirm_remove", "core.user.desk.set")],
+    contracts: &[("invite", crate::invitations_agent::CREATE), ("save_field", crate::account_agent::UPDATE_ACCOUNT), ("delete", crate::account_agent::REMOVE_MEMBERSHIP), ("unlink", crate::account_agent::UPDATE_ACCOUNT), ("link_account", crate::account_agent::UPDATE_ACCOUNT), ("assign_selected_roles", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("confirm_role_assignments", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("request_remove_role", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("remove_role", bilibi_authz_agent::PRINCIPAL_ROLE_SET), ("desk_assign_many", "core.user.desk.set"), ("desk_confirm_remove", "core.user.desk.set")],
     pending: bilibi_module_registry::contributions::Pending::Multiple(&[
         bilibi_module_registry::contributions::Pending::Temporary {
             events: &["send_recovery", "add_selected_capabilities", "deny_capability", "remove_capability", "confirm_offer_ownership", "confirm_accept_ownership", "mark_read", "mark_all_read", "visit"],
