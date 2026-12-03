@@ -332,6 +332,7 @@ impl UserService {
             .await?;
         Self::require_covered(&tx, &scope, user).await?;
         let tenant = scope.tenant();
+        let actor = scope.user();
         tx
             .mutate(move |sql| {
                 Box::pin(async move {
@@ -353,6 +354,15 @@ impl UserService {
                         old: json!({"email": account.email, "deleted_at": null}),
                         new: json!({"email": account.email, "deleted_at": "now"}),
                     }];
+                    changes.extend(
+                        crate::two_factor::recovery::close_membership_requests(
+                            sql,
+                            tenant,
+                            user,
+                            Some(actor),
+                        )
+                        .await?,
+                    );
                     if let Some(change) =
                         crate::identity_lifecycle::mark_orphaned(sql, identity).await?
                     {
