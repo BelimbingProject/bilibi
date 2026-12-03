@@ -666,11 +666,13 @@ impl CompanyService {
         finish(tx, matches!(outcome, reference_types::Outcome::Saved(_))).await?;
         Ok(outcome)
     }
-    pub async fn toggle_legal_entity_type(
+    pub async fn set_legal_entity_type_availability(
         &self,
         db: &mut Db,
         scope: &Scope,
         id: i64,
+        version: i64,
+        is_active: bool,
     ) -> std::result::Result<reference_types::LegalEntityType, WriteError> {
         let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
@@ -680,7 +682,10 @@ impl CompanyService {
                 scope.mutation_context("company.legal_entity_type.update"),
             )
             .await?;
-        let saved = reference_types::toggle_legal_entity_type(&mut tx, scope, id).await?;
+        let saved = reference_types::set_legal_entity_type_availability(
+            &mut tx, scope, id, version, is_active,
+        )
+        .await?;
         tx.commit().await?;
         Ok(saved)
     }
@@ -689,6 +694,7 @@ impl CompanyService {
         db: &mut Db,
         scope: &Scope,
         id: i64,
+        version: i64,
     ) -> std::result::Result<(), WriteError> {
         let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
@@ -698,7 +704,7 @@ impl CompanyService {
                 scope.mutation_context("company.legal_entity_type.delete"),
             )
             .await?;
-        reference_types::delete_legal_entity_type(&mut tx, scope, id).await?;
+        reference_types::delete_legal_entity_type(&mut tx, scope, id, version).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -740,11 +746,13 @@ impl CompanyService {
         finish(tx, matches!(outcome, reference_types::Outcome::Saved(_))).await?;
         Ok(outcome)
     }
-    pub async fn toggle_department_type(
+    pub async fn set_department_type_availability(
         &self,
         db: &mut Db,
         scope: &Scope,
         id: i64,
+        version: i64,
+        is_active: bool,
     ) -> std::result::Result<reference_types::DepartmentType, WriteError> {
         let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
@@ -754,7 +762,10 @@ impl CompanyService {
                 scope.mutation_context("company.department_type.update"),
             )
             .await?;
-        let saved = reference_types::toggle_department_type(&mut tx, scope, id).await?;
+        let saved = reference_types::set_department_type_availability(
+            &mut tx, scope, id, version, is_active,
+        )
+        .await?;
         tx.commit().await?;
         Ok(saved)
     }
@@ -763,6 +774,7 @@ impl CompanyService {
         db: &mut Db,
         scope: &Scope,
         id: i64,
+        version: i64,
     ) -> std::result::Result<(), WriteError> {
         let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
@@ -772,7 +784,7 @@ impl CompanyService {
                 scope.mutation_context("company.department_type.delete"),
             )
             .await?;
-        reference_types::delete_department_type(&mut tx, scope, id).await?;
+        reference_types::delete_department_type(&mut tx, scope, id, version).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -857,6 +869,7 @@ impl CompanyService {
         scope: &Scope,
         company_id: i64,
         department_id: i64,
+        version: i64,
     ) -> std::result::Result<(), WriteError> {
         let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
@@ -866,7 +879,7 @@ impl CompanyService {
                 scope.mutation_context("company.department.delete"),
             )
             .await?;
-        departments::delete(&mut tx, scope, company_id, department_id).await?;
+        departments::delete(&mut tx, scope, company_id, department_id, version).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -1164,12 +1177,8 @@ impl CompanyService {
     }
 }
 
-// ADR 01 gap, listed so it stays visible: these pages still write through
-// the facade rather than an operation contract (`base/agent_api` page).
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "core/company.pages", bilibi_module_registry::Provenance { module: "core/company", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "core/company.pages",
-    contracts: &[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete"), ("create_company", "core.company.create"), ("confirm_create_anyway", "core.company.create"), ("save_field", "core.company.update"), ("save_legal_entity_type", "core.company.update"), ("save_structured_field", "core.company.update"), ("add_activity", "core.company.update"), ("remove_activity", "core.company.update"), ("pick_time_zone", time_zone::SET), ("clear_time_zone", time_zone::SET), ("save_contributed_field", "core.company.update"), ("save_custom_field", "core.company.update"), ("pick_custom_reference", "core.company.update"), ("clear_custom_reference", "core.company.update"), ("apply_lifecycle", "core.company.company.change_status"), ("pick_parent", "core.company.company.change_parent"), ("remove_parent", "core.company.company.change_parent")],
-    pending: bilibi_module_registry::contributions::Pending::Temporary {
-        events: &["save", "activate", "suspend", "deactivate", "delete", "save_head", "toggle_active", "designate", "create"],
-        reason: "Company administration still writes through the owner facade.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
+    contracts: &[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete"), ("create_company", "core.company.create"), ("confirm_create_anyway", "core.company.create"), ("save_field", "core.company.update"), ("save_legal_entity_type", "core.company.update"), ("save_structured_field", "core.company.update"), ("add_activity", "core.company.update"), ("remove_activity", "core.company.update"), ("pick_time_zone", time_zone::SET), ("clear_time_zone", time_zone::SET), ("save_contributed_field", "core.company.update"), ("save_custom_field", "core.company.update"), ("pick_custom_reference", "core.company.update"), ("clear_custom_reference", "core.company.update"), ("apply_lifecycle", "core.company.company.change_status"), ("pick_parent", "core.company.company.change_parent"), ("remove_parent", "core.company.company.change_parent"), ("create_department", "core.company.department.create"), ("activate", "core.company.department.change_status"), ("suspend", "core.company.department.change_status"), ("deactivate", "core.company.department.change_status"), ("save_head", "core.company.department.set_head"), ("delete", "core.company.department.delete"), ("create_reference_type", "core.company.reference_type.create"), ("update_reference_type", "core.company.reference_type.update"), ("toggle_active", "core.company.reference_type.toggle"), ("delete", "core.company.reference_type.delete"), ("designate", "core.company.primary.designate"), ("create", "core.company.primary.create")],
+    pending: bilibi_module_registry::contributions::Pending::None,
 }) }

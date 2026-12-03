@@ -2,16 +2,20 @@
 //! : one modal table for both
 //! global catalogs. The route picks a [`Spec`]: nouns, DOM ids and whether the
 //! category filter is on. Reads are the operator's; every write goes through
-//! `CompanyService`, which asks `admin.company.create`, `.update` or `.delete`
-//! again at the moment of the call, so a `can_*` here only decides which
+//! the reviewed Company operation, which asks `admin.company.create`, `.update`
+//! or `.delete` again at the moment of the call, so a `can_*` here only decides which
 //! controls render, and a refusal is a flash, never a page-clearing error.
 use super::{allowed, render, Flash};
 use crate::reference_types::{
-    self, check_new, check_update, DepartmentType, Direction, LegalEntityType, NewType, Outcome,
-    TypeSort, TypeUpdate, CATEGORIES,
+    self, check_new, check_update, DepartmentType, Direction, LegalEntityType, NewType, TypeSort,
+    TypeUpdate, CATEGORIES,
 };
-use crate::{FieldError, WriteError};
+use crate::FieldError;
 use askama::Template;
+use bilibi_agent_api::{
+    page::{Call, PageContracts},
+    Error as ContractError,
+};
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -203,6 +207,7 @@ struct View<'a> {
 #[template(path = "reference_type_form.html")]
 struct FormView<'a> {
     form_id: &'a str,
+    save_event: &'a str,
     code: Field,
     name: Field,
     category: Option<Field>,
@@ -211,7 +216,7 @@ struct FormView<'a> {
 }
 
 pub(super) struct ReferenceTypes {
-    company: Arc<crate::CompanyService>,
+    contracts: Arc<PageContracts>,
     spec: &'static Spec,
     columns: ListColumns,
     /// `all` or one of `CATEGORIES`; department types only.
@@ -256,9 +261,9 @@ fn category_options() -> Vec<Choice> {
 }
 
 impl ReferenceTypes {
-    pub fn new(company: Arc<crate::CompanyService>, spec: &'static Spec) -> Result<Self> {
+    pub fn new(contracts: Arc<PageContracts>, spec: &'static Spec) -> Result<Self> {
         Ok(Self {
-            company,
+            contracts,
             spec,
             columns: ListColumns::mount(spec.dom_table, builtins(spec))
                 .map_err(|_| Error::Internal)?,
@@ -381,7 +386,6 @@ impl ReferenceTypes {
             name: text("name").unwrap_or_default(),
             category: if category { text("category") } else { None },
             description: text("description"),
-            is_active: None,
             version,
         }
     }
@@ -408,6 +412,7 @@ impl ReferenceTypes {
         &mut self,
         db: &mut Db,
         scope: &Scope,
+        credential: &str,
         posted: HashMap<String, String>,
     ) -> Result<bool> {
         let category = self.spec.category();
@@ -419,79 +424,99 @@ impl ReferenceTypes {
         match &draft.action {
             ModalAction::New => {
                 let new = Self::new_type(&draft.values, category);
-                let outcome = match spec.kind {
-                    Kind::LegalEntityType => self
-                        .company
-                        .create_legal_entity_type(db, scope, &new)
-                        .await
-                        .map(|outcome| match outcome {
-                            Outcome::Saved(_) => Outcome::Saved(()),
-                            Outcome::Refused(errors) => Outcome::Refused(errors),
-                        }),
-                    Kind::DepartmentType => self
-                        .company
-                        .create_department_type(db, scope, &new)
-                        .await
-                        .map(|outcome| match outcome {
-                            Outcome::Saved(_) => Outcome::Saved(()),
-                            Outcome::Refused(errors) => Outcome::Refused(errors),
-                        }),
+                let call = Call {
+                    scope,
+                    credential,
+                    service: "core/company.pages",
+                    event: "create_reference_type",
+                    contract: crate::agent_operations::administration::REFERENCE_CREATE,
                 };
+                let mut input = serde_json::json!({
+                    "kind": if spec.kind == Kind::LegalEntityType { "legal_entity_type" } else { "department_type" },
+                    "code": new.code,
+                    "name": new.name,
+                    "category": new.category,
+                    "description": new.description,
+                    "is_active": new.is_active,
+                });
+                if let Some(fields) = input.as_object_mut() {
+                    fields.retain(|_, value| !value.is_null());
+                }
+                let outcome = self.contracts.submit(db, &call, input).await;
                 match outcome {
-                    Ok(Outcome::Saved(())) => {
+                    Ok(_) => {
                         self.draft = None;
                         self.flash.put(StatusKind::Success, spec.created);
                         Ok(true)
                     }
-                    Ok(Outcome::Refused(errors)) => {
-                        draft.errors = errors;
+                    Err(ContractError::InvalidInput(errors)) => {
+                        draft.errors = errors
+                            .into_iter()
+                            .flat_map(|(field, messages)| {
+                                messages.into_iter().map(move |message| {
+                                    FieldError::new_owned(field.clone(), message)
+                                })
+                            })
+                            .collect();
                         Ok(false)
                     }
-                    Err(Error::Unauthorized) => Err(Error::Unauthorized),
-                    Err(Error::Forbidden) => {
+                    Err(ContractError::Backend(Error::Unauthorized)) => Err(Error::Unauthorized),
+                    Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                         self.write_forbidden();
                         Ok(true)
                     }
-                    Err(error) => Err(error),
+                    Err(_) => {
+                        self.flash
+                            .put(StatusKind::Error, "Could not save the type.");
+                        Ok(false)
+                    }
                 }
             }
             ModalAction::Edit { id, version, .. } => {
                 let update = Self::type_update(&draft.values, category, *version);
                 let id = *id;
-                let outcome = match spec.kind {
-                    Kind::LegalEntityType => self
-                        .company
-                        .update_legal_entity_type(db, scope, id, &update)
-                        .await
-                        .map(|outcome| match outcome {
-                            Outcome::Saved(_) => Outcome::Saved(()),
-                            Outcome::Refused(errors) => Outcome::Refused(errors),
-                        }),
-                    Kind::DepartmentType => self
-                        .company
-                        .update_department_type(db, scope, id, &update)
-                        .await
-                        .map(|outcome| match outcome {
-                            Outcome::Saved(_) => Outcome::Saved(()),
-                            Outcome::Refused(errors) => Outcome::Refused(errors),
-                        }),
+                let call = Call {
+                    scope,
+                    credential,
+                    service: "core/company.pages",
+                    event: "update_reference_type",
+                    contract: crate::agent_operations::administration::REFERENCE_UPDATE,
                 };
+                let mut input = serde_json::json!({
+                    "kind": if spec.kind == Kind::LegalEntityType { "legal_entity_type" } else { "department_type" },
+                    "id": id,
+                    "version": update.version,
+                    "name": update.name,
+                    "category": update.category,
+                    "description": update.description,
+                });
+                if let Some(fields) = input.as_object_mut() {
+                    fields.retain(|_, value| !value.is_null());
+                }
+                let outcome = self.contracts.submit(db, &call, input).await;
                 match outcome {
-                    Ok(Outcome::Saved(())) => {
+                    Ok(_) => {
                         self.draft = None;
                         self.flash.put(StatusKind::Success, spec.updated);
                         Ok(true)
                     }
-                    Ok(Outcome::Refused(errors)) => {
-                        draft.errors = errors;
+                    Err(ContractError::InvalidInput(errors)) => {
+                        draft.errors = errors
+                            .into_iter()
+                            .flat_map(|(field, messages)| {
+                                messages.into_iter().map(move |message| {
+                                    FieldError::new_owned(field.clone(), message)
+                                })
+                            })
+                            .collect();
                         Ok(false)
                     }
-                    Err(WriteError::NotFound) => {
+                    Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => {
                         self.draft = None;
                         self.flash.put(StatusKind::Error, spec.not_found);
                         Ok(true)
                     }
-                    Err(WriteError::Stale) => {
+                    Err(ContractError::Backend(Error::Conflict)) => {
                         self.draft = None;
                         self.flash.put(
                             StatusKind::Error,
@@ -499,12 +524,11 @@ impl ReferenceTypes {
                         );
                         Ok(true)
                     }
-                    Err(WriteError::Access(Error::Unauthorized)) => Err(Error::Unauthorized),
-                    Err(WriteError::Access(Error::Forbidden)) => {
+                    Err(ContractError::Backend(Error::Unauthorized)) => Err(Error::Unauthorized),
+                    Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                         self.write_forbidden();
                         Ok(true)
                     }
-                    Err(WriteError::Access(error)) => Err(error),
                     Err(_) => {
                         self.flash
                             .put(StatusKind::Error, "Could not save the type.");
@@ -515,27 +539,33 @@ impl ReferenceTypes {
         }
     }
 
-    async fn toggle(&mut self, db: &mut Db, scope: &Scope, id: Option<&str>) -> Result<()> {
+    async fn toggle(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        id: Option<&str>,
+    ) -> Result<()> {
         let Some(id) = params::positive_id(id) else {
             return Ok(());
         };
-        let result = match self.spec.kind {
-            Kind::LegalEntityType => self
-                .company
-                .toggle_legal_entity_type(db, scope, id)
-                .await
-                .map(|_| ()),
-            Kind::DepartmentType => self
-                .company
-                .toggle_department_type(db, scope, id)
-                .await
-                .map(|_| ()),
+        let Some(row) = self.rows.iter().find(|row| row.id == id) else {
+            return Ok(());
         };
+        let call = Call {
+            scope,
+            credential,
+            service: "core/company.pages",
+            event: "toggle_active",
+            contract: crate::agent_operations::administration::REFERENCE_TOGGLE,
+        };
+        let result = self.contracts.submit(db, &call, serde_json::json!({"kind":if self.spec.kind == Kind::LegalEntityType { "legal_entity_type" } else { "department_type" },"id":row.id,"version":row.version,"is_active":!row.is_active})).await;
         match result {
-            Ok(()) => self.flash.put(StatusKind::Success, "Status updated."),
-            Err(WriteError::Access(Error::Unauthorized)) => return Err(Error::Unauthorized),
-            Err(WriteError::Access(Error::Forbidden)) => self.write_forbidden(),
-            Err(WriteError::Access(error)) => return Err(error),
+            Ok(_) => self.flash.put(StatusKind::Success, "Status updated."),
+            Err(ContractError::Backend(Error::Unauthorized)) => return Err(Error::Unauthorized),
+            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
+                self.write_forbidden()
+            }
             Err(_) => self
                 .flash
                 .put(StatusKind::Error, "Could not update status."),
@@ -559,28 +589,41 @@ impl ReferenceTypes {
         }
         Ok(())
     }
-    async fn delete(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+    async fn delete(&mut self, db: &mut Db, scope: &Scope, credential: &str) -> Result<()> {
         let Some(row) = self.pending_delete.take() else {
             return Ok(());
         };
-        let result = match self.spec.kind {
-            Kind::LegalEntityType => {
-                self.company
-                    .delete_legal_entity_type(db, scope, row.id)
-                    .await
-            }
-            Kind::DepartmentType => self.company.delete_department_type(db, scope, row.id).await,
+        let call = Call {
+            scope,
+            credential,
+            service: "core/company.pages",
+            event: "delete",
+            contract: crate::agent_operations::administration::REFERENCE_DELETE,
         };
+        let result = self.contracts.submit(db, &call, serde_json::json!({"kind":if self.spec.kind == Kind::LegalEntityType { "legal_entity_type" } else { "department_type" },"id":row.id,"version":row.version})).await;
         match result {
-            Ok(()) => self.flash.put(StatusKind::Success, self.spec.deleted),
-            Err(WriteError::InUse) => self.flash.put(
+            Ok(_) => self.flash.put(StatusKind::Success, self.spec.deleted),
+            Err(ContractError::InvalidInput(fields))
+                if fields.values().flatten().any(|message| {
+                    message == crate::agent_operations::administration::REFERENCE_IN_USE
+                }) =>
+            {
+                self.flash.put(
+                    StatusKind::Error,
+                    format!("{}{}", row.name, self.spec.in_use),
+                )
+            }
+            Err(ContractError::Backend(Error::Conflict)) => self.flash.put(
                 StatusKind::Error,
-                format!("{}{}", row.name, self.spec.in_use),
+                "The record changed before deletion. Review the current values and try again.",
             ),
-            Err(WriteError::NotFound) => self.flash.put(StatusKind::Error, self.spec.not_found),
-            Err(WriteError::Access(Error::Unauthorized)) => return Err(Error::Unauthorized),
-            Err(WriteError::Access(Error::Forbidden)) => self.write_forbidden(),
-            Err(WriteError::Access(error)) => return Err(error),
+            Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => {
+                self.flash.put(StatusKind::Error, self.spec.not_found)
+            }
+            Err(ContractError::Backend(Error::Unauthorized)) => return Err(Error::Unauthorized),
+            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
+                self.write_forbidden()
+            }
             Err(_) => self
                 .flash
                 .put(StatusKind::Error, "The type was not deleted."),
@@ -646,6 +689,11 @@ impl ReferenceTypes {
         });
         render(&FormView {
             form_id: spec.dom_form,
+            save_event: if editing {
+                "update_reference_type"
+            } else {
+                "create_reference_type"
+            },
             code,
             name,
             category,
@@ -900,11 +948,12 @@ impl LiveState<Scope, Error> for ReferenceTypes {
                             );
                             requery = false;
                         }
-                        Some("save") => {
+                        Some("create_reference_type" | "update_reference_type") => {
                             requery = self
                                 .save(
                                     request.db,
                                     request.scope,
+                                    request.credential,
                                     params::form_values_checked(
                                         event,
                                         self.spec.form_as,
@@ -915,7 +964,8 @@ impl LiveState<Scope, Error> for ReferenceTypes {
                                 .await?;
                         }
                         Some("toggle_active") => {
-                            self.toggle(request.db, request.scope, get("id")).await?
+                            self.toggle(request.db, request.scope, request.credential, get("id"))
+                                .await?
                         }
                         Some("request_delete") => {
                             self.request_delete(request.db, get("id")).await?;
@@ -925,7 +975,10 @@ impl LiveState<Scope, Error> for ReferenceTypes {
                             self.pending_delete = None;
                             requery = false;
                         }
-                        Some("delete") => self.delete(request.db, request.scope).await?,
+                        Some("delete") => {
+                            self.delete(request.db, request.scope, request.credential)
+                                .await?
+                        }
                         Some("clear-flash") => {
                             self.flash.dismiss(get("key"));
                             requery = false;

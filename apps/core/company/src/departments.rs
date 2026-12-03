@@ -84,7 +84,7 @@ fn order(sort: DepartmentSort, direction: crate::reference_types::Direction) -> 
 /// The departments of one live company of the scope's tenant, under
 /// `admin.company.view`; a missing company is `NotFound`.
 pub async fn list(
-    client: &impl GenericClient,
+    client: &(impl GenericClient + Sync),
     scope: &Scope,
     company_id: i64,
     sort: DepartmentSort,
@@ -92,6 +92,7 @@ pub async fn list(
 ) -> Result<Vec<Department>> {
     bilibi_authz::authorize_key(client, scope, VIEW).await?;
     require_live(client, scope, company_id).await?;
+    crate::setup::admit(client, scope, company_id).await?;
     let sql = format!(
         "SELECT {COLUMNS} FROM {FROM} WHERE d.tenant_id=$1 AND d.company_id=$2 ORDER BY {}",
         order(sort, direction)
@@ -107,12 +108,11 @@ pub async fn list(
 /// The active department types the company does not have yet: what a create
 /// may choose from.
 pub async fn available_types(
-    client: &impl GenericClient,
+    client: &(impl GenericClient + Sync),
     scope: &Scope,
     company_id: i64,
-) -> Result<Vec<crate::reference_types::DepartmentType>> {
-    bilibi_authz::authorize_key(client, scope, VIEW).await?;
-    require_live(client, scope, company_id).await?;
+) -> std::result::Result<Vec<crate::reference_types::DepartmentType>, WriteError> {
+    authorize_add(client, scope, company_id, false).await?;
     let existing: Vec<i64> = client
         .query(
             "SELECT department_type_id FROM company_departments WHERE tenant_id=$1 AND company_id=$2",
@@ -136,6 +136,18 @@ pub async fn available_types(
         .collect())
 }
 
+async fn authorize_add(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    lock: bool,
+) -> std::result::Result<(), WriteError> {
+    bilibi_authz::authorize_key(client, scope, VIEW).await?;
+    authorize_target(client, scope, company_id, UPDATE).await?;
+    require_writable(client, scope, company_id, lock).await?;
+    Ok(())
+}
+
 #[derive(Clone, Debug)]
 pub enum Outcome {
     Saved(Department),
@@ -150,8 +162,7 @@ pub async fn create(
     department_type_id: i64,
     status: &str,
 ) -> std::result::Result<Outcome, WriteError> {
-    authorize_target(tx.sql(), scope, company_id, UPDATE).await?;
-    require_writable(tx.sql(), scope, company_id, true).await?;
+    authorize_add(tx.sql(), scope, company_id, true).await?;
     let mut errors = Vec::new();
     if !STATUSES.contains(&status) {
         errors.push(FieldError::new("status", "is invalid"));
@@ -200,7 +211,7 @@ pub async fn create(
 }
 
 async fn lock(
-    client: &impl GenericClient,
+    client: &(impl GenericClient + Sync),
     scope: &Scope,
     company_id: i64,
     department_id: i64,
@@ -215,6 +226,27 @@ async fn lock(
         )
         .await
         .map_err(Error::from)?;
+    find(client, scope, company_id, department_id).await
+}
+
+pub(crate) async fn get(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    department_id: i64,
+) -> std::result::Result<Department, WriteError> {
+    bilibi_authz::authorize_key(client, scope, VIEW).await?;
+    require_live(client, scope, company_id).await?;
+    crate::setup::admit(client, scope, company_id).await?;
+    find(client, scope, company_id, department_id).await
+}
+
+async fn find(
+    client: &impl GenericClient,
+    scope: &Scope,
+    company_id: i64,
+    department_id: i64,
+) -> std::result::Result<Department, WriteError> {
     client
         .query_opt(
             &format!(
@@ -274,10 +306,14 @@ pub async fn delete(
     scope: &Scope,
     company_id: i64,
     department_id: i64,
+    version: i64,
 ) -> std::result::Result<(), WriteError> {
     authorize_target(tx.sql(), scope, company_id, UPDATE).await?;
     require_writable(tx.sql(), scope, company_id, true).await?;
     let before = lock(tx.sql(), scope, company_id, department_id).await?;
+    if before.version != version {
+        return Err(WriteError::Stale);
+    }
     let tenant = scope.tenant();
     tx.mutate(move |sql| {
         Box::pin(async move {
@@ -365,6 +401,7 @@ pub async fn head_candidates(
 ) -> Result<Vec<HeadCandidate>> {
     bilibi_authz::authorize_key(client, scope, VIEW).await?;
     require_live(client, scope, company_id).await?;
+    crate::setup::admit(client, scope, company_id).await?;
     match head_directory() {
         Some(directory) => directory.candidates(client, scope, company_id).await,
         None => Ok(Vec::new()),
