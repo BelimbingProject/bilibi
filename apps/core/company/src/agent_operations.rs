@@ -15,6 +15,7 @@
 //! the Company page and AI Connect share its version-fenced owner mutation.
 //! The facade masks every field the reader may not see, so such a field
 //! arrives as `{"restricted": true}`.
+mod details;
 use crate::{
     contributions::{CREATE, LIST, UPDATE, VIEW},
     hierarchy::ParentChanges,
@@ -30,6 +31,7 @@ use bilibi_agent_api::{
 use bilibi_database::{Db, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::{Channel, OrganisationDirectory, Scope};
+use details::take_details;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -277,18 +279,9 @@ impl ReadHandler for Get {
                         other => other.into(),
                     })?;
             let primary = crate::primary::is_primary(client, scope, id).await?;
-            let details = client
-                .query_opt(
-                    "SELECT metadata,scope_activities FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
-                    &[&scope.tenant(), &id],
-                )
-                .await
-                .map_err(bilibi_database::Error::from)?
-                .ok_or(bilibi_database::Error::NotFound)?;
             let extension_values = crate::field_contributions::read(client, scope, &[id]).await?;
             let mut value = company.to_json();
-            value["metadata"] = details.get::<_, Option<Value>>(0).unwrap_or(Value::Null);
-            value["scope_activities"] = details.get::<_, Option<Value>>(1).unwrap_or(Value::Null);
+            details::read(client, scope, id, &mut value).await?;
             if let Some(fields) = extension_values.get(&id) {
                 for (field, field_value) in fields {
                     value_map_insert(&mut value, field, field_value.clone());
@@ -615,23 +608,6 @@ impl WriteHandler for Update {
             if !errors.is_empty() {
                 return Err(invalid(errors));
             }
-            for (field, value) in &details {
-                if let Some(type_id) = value.as_i64().filter(|_| field == "legal_entity_type_id") {
-                    if client
-                        .query_opt(
-                            "SELECT id FROM company_legal_entity_types WHERE id=$1",
-                            &[&type_id],
-                        )
-                        .await?
-                        .is_none()
-                    {
-                        return Err(invalid(vec![FieldError::new(
-                            "legal_entity_type_id",
-                            "does not name a Legal Entity Type",
-                        )]));
-                    }
-                }
-            }
             let held_facts = client
                 .query_opt(
                     &format!(
@@ -656,34 +632,6 @@ impl WriteHandler for Update {
                     })
                 })
                 .collect::<Vec<_>>();
-            let held_details = client
-                .query_opt(
-                    "SELECT legal_entity_type_id,metadata,scope_activities FROM companies WHERE tenant_id=$1 AND id=$2",
-                    &[&scope.tenant(), &company_id],
-                )
-                .await?
-                .ok_or(bilibi_database::Error::NotFound)?;
-            let mut detail_changes = Vec::new();
-            for (field, to) in &details {
-                let from = match field.as_str() {
-                    "legal_entity_type_id" => json!(held_details.get::<_, Option<i64>>(0)),
-                    "metadata" => held_details
-                        .get::<_, Option<Value>>(1)
-                        .unwrap_or(Value::Null),
-                    "scope_activities" => held_details
-                        .get::<_, Option<Value>>(2)
-                        .unwrap_or(Value::Null),
-                    "business_activities" => held_details
-                        .get::<_, Option<Value>>(2)
-                        .unwrap_or(Value::Null),
-                    _ => Value::Null,
-                };
-                if field == "business_activities" {
-                    crate::page_data::activities_replaceable(&from)
-                        .map_err(|error| invalid(vec![error]))?;
-                }
-                detail_changes.push(json!({"field":field,"from":from,"to":to}));
-            }
             // The plan service gives preview a read adapter backed by its own
             // transaction. Keep contributor reads on that connection rather
             // than checking out another pool connection while holding it.
@@ -706,7 +654,7 @@ impl WriteHandler for Update {
                 .await?
                 .map_err(invalid)?;
             let mut changes = fact_changes;
-            changes.extend(detail_changes);
+            changes.extend(details::preview_changes(client, scope, company_id, &details).await?);
             changes.extend(
                 fields
                     .iter()
@@ -795,12 +743,7 @@ impl WriteHandler for Update {
                     })?;
                 version += 1;
             }
-            for (field, value) in details {
-                version =
-                    crate::page_data::save_detail_in(tx, scope, company_id, version, &field, value)
-                        .await
-                        .map_err(detail_error)?;
-            }
+            let version = details::commit(tx, scope, company_id, version, details).await?;
             let held = crate::field_contributions::custom_read(tx.sql(), scope, &[company_id])
                 .await?
                 .remove(&company_id)
@@ -1176,38 +1119,6 @@ fn take_facts(
     Ok(edits)
 }
 
-fn take_details(
-    fields: &mut crate::CompanyFieldValues,
-) -> bilibi_agent_api::Result<Vec<(String, Value)>> {
-    if fields.contains_key("business_activities") && fields.contains_key("scope_activities") {
-        return Err(invalid(vec![FieldError::new(
-            "business_activities",
-            "cannot be combined with scope_activities in one patch",
-        )]));
-    }
-    crate::page_data::DETAIL_FIELDS
-        .into_iter()
-        .filter_map(|field| fields.remove(field).map(|value| (field, value)))
-        .map(|(field, value)| {
-            crate::page_data::detail_value(field, &value)
-                .map(|value| (field.to_owned(), value))
-                .map_err(|error| invalid(vec![error]))
-        })
-        .collect()
-}
-
-fn detail_error(error: crate::WriteError) -> bilibi_agent_api::Error {
-    match error {
-        crate::WriteError::Invalid(errors) => invalid(errors),
-        crate::WriteError::NotFound => bilibi_agent_api::Error::NotFound,
-        crate::WriteError::Archived | crate::WriteError::InUse => {
-            bilibi_agent_api::Error::Forbidden
-        }
-        crate::WriteError::Stale => bilibi_database::Error::Conflict.into(),
-        crate::WriteError::Access(error) => error.into(),
-    }
-}
-
 fn restricted_facts(
     facts: &[crate::Edit],
     restricted: &std::collections::HashSet<String>,
@@ -1394,25 +1305,11 @@ fn update_schema() -> Value {
             crate::web::fields::WEBSITE.input(json!({"maxLength":255,"nullable":true})),
         ),
         ("revenue", json!({"type":"integer","minimum":0})),
-        (
-            "legal_entity_type_id",
-            crate::web::fields::LEGAL_ENTITY_TYPE_ID
-                .input(json!({"type":"integer","minimum":1,"nullable":true})),
-        ),
-        (
-            "metadata",
-            json!({"type":"object","additionalProperties":true,"nullable":true,"description":"Structured Company metadata. Null clears it."}),
-        ),
-        (
-            "scope_activities",
-            json!({"type":"object","additionalProperties":true,"nullable":true,"description":"Structured business-activity data. Use business_activities for a list of names. Null clears the field."}),
-        ),
-        (
-            "business_activities",
-            json!({"type":"array","items":{"type":"string","maxLength":255},"nullable":true,"description":"Business activity names. Use scope_activities for structured data. Null clears the field."}),
-        ),
     ] {
         fields.insert(fact.into(), schema);
+    }
+    for (field, schema) in details::schema_fields() {
+        fields.insert(field.into(), schema);
     }
     json!({"type":"object","required":["company_id","version","fields"],"properties":{
         "company_id":{"type":"integer","minimum":1,"description":"The current Company, or another live Company when the actor has tenant-wide administration reach."},
