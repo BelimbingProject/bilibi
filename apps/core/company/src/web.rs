@@ -217,6 +217,7 @@ impl Pages {
             errors: Vec::new(),
             duplicate_candidates: Vec::new(),
             duplicate_review_revision: 0,
+            duplicate_review_input: None,
             duplicate_columns: ListColumns::mount(
                 "company-duplicates",
                 create::duplicate_builtins(),
@@ -483,6 +484,7 @@ struct CompanyPage {
     errors: Vec<FieldError>,
     duplicate_candidates: Vec<crate::DuplicateCandidate>,
     duplicate_review_revision: u64,
+    duplicate_review_input: Option<Value>,
     duplicate_columns: ListColumns,
     duplicate_reason: String,
     confirming_duplicate: bool,
@@ -755,6 +757,7 @@ impl CompanyPage {
             }
             None => {
                 self.custom_pickers.chosen.remove(name);
+                self.form.remove(name);
             }
         }
         self.errors.retain(|error| error.field != name);
@@ -1134,12 +1137,14 @@ impl CompanyPage {
         self.confirming_duplicate = false;
         self.duplicate_candidates.clear();
         self.duplicate_likely = false;
+        self.duplicate_review_input = None;
     }
 
-    fn show_duplicate_review(&mut self, review: &Value) {
+    fn show_duplicate_review(&mut self, review: &Value, input: Value) {
         self.duplicate_review_revision += 1;
         let facts = &review["results"][0]["preview"]["result"];
         self.duplicate_likely = facts["duplicates_likely"].as_bool().unwrap_or(false);
+        self.duplicate_review_input = self.duplicate_likely.then_some(input);
         if !self.duplicate_likely {
             self.confirming_duplicate = false;
         }
@@ -1432,6 +1437,7 @@ impl CompanyPage {
                     .await?;
                 } else {
                     self.custom_pickers.chosen.remove(&name);
+                    self.form.remove(&name);
                 }
             }
             "time_zone_search" if self.operation == "detail" => {
@@ -1881,6 +1887,12 @@ impl CompanyPage {
                 }
                 let input = create::operation_input(&new, &company_fields, activities, metadata)?;
                 db.release();
+                if anyway && self.duplicate_review_input.as_ref() != Some(&input) {
+                    self.clear_duplicate_review();
+                    self.notice =
+                        "The company details changed. Review the possible duplicates again.".into();
+                    return Ok(None);
+                }
                 let call = Call {
                     scope,
                     credential,
@@ -1907,7 +1919,7 @@ impl CompanyPage {
                     Ok(review)
                         if review["valid"] == true && review["results"][0]["valid"] == true =>
                     {
-                        self.show_duplicate_review(&review);
+                        self.show_duplicate_review(&review, input.clone());
                         if !anyway {
                             if self.duplicate_likely {
                                 self.confirming_duplicate = get("intent") == "anyway";
@@ -1923,12 +1935,12 @@ impl CompanyPage {
                                 }
                                 if let Some(review) = self
                                     .contracts
-                                    .preview(db, &call, input)
+                                    .preview(db, &call, input.clone())
                                     .await
                                     .ok()
                                     .filter(|review| review["valid"] == true)
                                 {
-                                    self.show_duplicate_review(&review);
+                                    self.show_duplicate_review(&review, input.clone());
                                 }
                             }
                         }

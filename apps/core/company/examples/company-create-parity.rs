@@ -375,6 +375,60 @@ async fn main() -> Result<(), Error> {
         }
         event
     };
+    let mut picker_page = mount(db, &pages, &manager).await?;
+    let picker_review = send(
+        db,
+        &mut picker_page,
+        &manager,
+        &login.token,
+        &event("create_company", Some("anyway")),
+    )
+    .await?;
+    send(
+        db,
+        &mut picker_page,
+        &manager,
+        &login.token,
+        &json!({"type":"pick_parent","record":format!("company:{agent_baseline}")}),
+    )
+    .await?;
+    send(
+        db,
+        &mut picker_page,
+        &manager,
+        &login.token,
+        &json!({"type":"duplicate_reason","reason":REASON}),
+    )
+    .await?;
+    let picker_refusal = send(
+        db,
+        &mut picker_page,
+        &manager,
+        &login.token,
+        &confirm_button(&picker_review)?,
+    )
+    .await?;
+    let picker_saved = client
+        .query_opt(
+            "SELECT id FROM companies WHERE tenant_id=$1 AND code=$2",
+            &[
+                &tenant,
+                &browser_form["code"]
+                    .as_str()
+                    .ok_or("missing browser code")?,
+            ],
+        )
+        .await?;
+    checks.check(
+        "changing the parent after preview requires a new duplicate confirmation",
+        picker_refusal.redirect.is_none()
+            && picker_saved.is_none()
+            && !picker_refusal
+                .html
+                .as_str()
+                .contains("company-duplicate-confirm"),
+        picker_refusal.redirect,
+    );
     let parent_to_archive = create_baseline(
         db,
         &companies,
@@ -1019,6 +1073,53 @@ async fn main() -> Result<(), Error> {
             "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments},
         })
     };
+    let decimal = json!({"name":format!("Decimal review {stamp}"),
+        "metadata":{"rate":1.0},"scope_activities":{"rate":1.0}});
+    let request = tool("review_entries", json!({"key":CREATE,"entries":[decimal]}));
+    let bilibi_agent_api::mcp::Outcome::Reply(opened_decimal) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
+    else {
+        return Err("missing decimal review".into());
+    };
+    let decimal_id = opened_decimal["result"]["structuredContent"]["review_id"]
+        .as_str()
+        .ok_or("missing decimal review ID")?;
+    let mut equivalent = decimal;
+    for field in ["metadata", "scope_activities"] {
+        let mut changed = equivalent.clone();
+        changed[field]["rate"] = json!(2);
+        let request = tool(
+            "commit",
+            json!({"review_id":decimal_id,
+            "operations":[{"key":CREATE,"input":changed}]}),
+        );
+        let bilibi_agent_api::mcp::Outcome::Reply(refusal) =
+            bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
+        else {
+            return Err("missing changed decimal refusal".into());
+        };
+        checks.check(
+            "a changed number cannot be saved inline under the existing review",
+            refusal["result"]["structuredContent"]["error"] == "forbidden",
+            (field, refusal),
+        );
+        equivalent[field]["rate"] = json!(1);
+    }
+    let request = tool(
+        "commit",
+        json!({"review_id":decimal_id,
+        "operations":[{"key":CREATE,"input":equivalent}]}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(saved_decimal) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
+    else {
+        return Err("missing equivalent decimal commit".into());
+    };
+    checks.check(
+        "equivalent numbers in both structured fields can be saved inline",
+        saved_decimal["result"]["structuredContent"]["results"][0]["result"]["result"]["record"]["id"].is_i64(),
+        saved_decimal,
+    );
     let request = tool(
         "review_entries",
         json!({"key":CREATE,"entries":[{

@@ -86,7 +86,17 @@ pub(crate) fn text_summary(value: &Value) -> String {
     if count > DIGEST_ENTRIES {
         text.push_str(&format!("and {} more\n", count - DIGEST_ENTRIES));
     }
-    text.push_str(&format!("If an inline card is shown, edit and approve there; otherwise open {url} in the browser where you are signed in to Bilibi. Then call review_status with review_id {id}."));
+    let contains_company = value["key"] == "core.company.create"
+        || linked.is_some_and(|steps| {
+            steps
+                .iter()
+                .any(|step| step["key"] == "core.company.create")
+        });
+    if contains_company {
+        text.push_str(&format!("Approve the unchanged Company review inline, or open {url} in Bilibi to edit and approve it. Then call review_status with review_id {id}."));
+    } else {
+        text.push_str(&format!("If an inline card is shown, edit and approve there; otherwise open {url} in the browser where you are signed in to Bilibi. Then call review_status with review_id {id}."));
+    }
     text
 }
 
@@ -259,22 +269,30 @@ impl Reviews {
             .browser_session_fingerprint()
             .ok_or(Error::Forbidden)?;
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
-        let Some(row) = client
-            .query_opt(
-                "SELECT original_operations FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused')",
-                &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session],
+        let committed = json!(committed);
+        let row = client.query_one(
+            "WITH RECURSIVE original AS MATERIALIZED (
+                SELECT operation, position
+                FROM base_agent_api_reviews
+                CROSS JOIN LATERAL jsonb_array_elements(original_operations) WITH ORDINALITY AS entry(operation, position)
+                WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused')
+            ), submitted AS MATERIALIZED (
+                SELECT operation, step FROM jsonb_array_elements($6::jsonb) WITH ORDINALITY AS entry(operation, step)
+            ), matched(step, position) AS (
+                VALUES (0::bigint, 0::bigint)
+                UNION ALL
+                SELECT submitted.step, next.position
+                FROM matched JOIN submitted ON submitted.step=matched.step+1
+                CROSS JOIN LATERAL (
+                    SELECT original.position FROM original
+                    WHERE original.position>matched.position AND original.operation=submitted.operation
+                    ORDER BY original.position LIMIT 1
+                ) AS next
             )
-            .await
-            .map_err(bilibi_database::Error::from)?
-        else {
-            return Ok(false);
-        };
-        let original: Vec<crate::plans::PlannedOperation> = match serde_json::from_value(row.get(0))
-        {
-            Ok(ops) => ops,
-            Err(_) => return Ok(false),
-        };
-        Ok(operations_match_original(committed, &original))
+            SELECT EXISTS (SELECT 1 FROM matched WHERE step=jsonb_array_length($6::jsonb))",
+            &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session, &committed],
+        ).await.map_err(bilibi_database::Error::from)?;
+        Ok(row.get(0))
     }
 
     async fn finish(
@@ -465,26 +483,6 @@ fn valid_review_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-fn operations_match_original(
-    committed: &[crate::plans::PlannedOperation],
-    original: &[crate::plans::PlannedOperation],
-) -> bool {
-    if committed.is_empty() || committed.len() > original.len() {
-        return false;
-    }
-    let mut cursor = 0;
-    for op in committed {
-        let Some(offset) = original[cursor..]
-            .iter()
-            .position(|orig| orig.key == op.key && orig.input == op.input)
-        else {
-            return false;
-        };
-        cursor += offset + 1;
-    }
-    true
 }
 
 fn redact_review(card: &mut Value, operations: &mut Value) {

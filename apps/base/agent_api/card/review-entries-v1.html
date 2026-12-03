@@ -151,7 +151,7 @@ function shownFields(schema,value={},row,path=[]) {
   return fields(schema).filter(([key,child])=>{
     if(!path.length&&!choiceAvailable(schema,value,key))return false;
     const childPath=[...path,key],error=row.fields[childPath.join('.')];
-    if(!path.length&&key==='create_anyway'&&companyCreate(row)&&inlineCompanyReview())return false;
+    if(!path.length&&key==='create_anyway'&&inlineCompanyRow(row))return false;
     if(error?.length)return true;
     // A link to a record an earlier step creates is always shown, even in an internal field.
     if(!literalObject(child)&&value?.[key]?.$ref)return true;
@@ -286,7 +286,10 @@ function busy(value) {state.busy=value;buttons();}
 const terminal=()=>state.cancelled||state.uncertain||state.finished||state.replaced;
 const entryWord=()=>state.data?.linked?'Step':'Entry';
 const companyCreate=row=>(row.key||state.data.key)==='core.company.create';
-const inlineCompanyReview=()=>!browserReview&&state.rows.some(companyCreate);
+const inlineCompanyRow=row=>!browserReview&&companyCreate(row);
+const inlineCompanyReview=()=>state.rows.some(inlineCompanyRow);
+const inputSignature=input=>JSON.stringify(input,(_,value)=>
+  value&&typeof value==='object'&&!Array.isArray(value)?Object.fromEntries(Object.keys(value).sort().map(key=>[key,value[key]])):value);
 const needsDuplicateReason=row=>row.state==='draft'&&companyCreate(row)&&previewFor(row).duplicate_confirmation_required===true;
 // Why Approve cannot save now, and what to do next; ready only for the exact checked revision.
 function approveState() {
@@ -311,8 +314,12 @@ function approveState() {
     return {ready:false,problem:true,reason:entryWord()+' '+(index+1)+' needs a change: '+what+(/[.!?]$/.test(what)?'':'.')+(refused.length>1?' ('+refused.length+' '+(state.data.linked?'steps':'entries')+' need changes.)':'')+' Fix the marked field.'};
   }
   const duplicate=state.rows.findIndex(needsDuplicateReason);
-  if(duplicate>=0)return {ready:false,problem:true,reason:entryWord()+' '+(duplicate+1)+' needs a duplicate reason. '+(inlineCompanyReview()?'Open this review in Bilibi to enter it.':'Review the matches and enter a reason.')};
+  if(duplicate>=0)return {ready:false,problem:true,reason:entryWord()+' '+(duplicate+1)+' needs a duplicate reason. '+(inlineCompanyRow(state.rows[duplicate])?'Open this review in Bilibi to enter it.':'Review the matches and enter a reason.')};
   if(!state.plans.length||state.plansRevision!==state.revision)return {ready:false,reason:'Checking your latest edits…'};
+  if(inlineCompanyReview()&&state.data.linked&&state.plans.some(batch=>batch.operations.some((op,index)=>
+    inputSignature(op.input)!==batch.rows[index].originalInput))) {
+    return {ready:false,problem:true,reason:'Open this review in Bilibi to make and approve changes to linked steps.'};
+  }
   const count=state.plans.reduce((n,p)=>n+p.rows.length,0);
   return {ready:true,reason:'Ready: saves '+count+' '+(count===1?'entry':'entries')+' on '+state.data.instance.label+(state.data.linked||state.plans.length===1?' in one step.':' in '+state.plans.length+' batches.')};
 }
@@ -388,7 +395,7 @@ async function opened(answer) {
   let data=answer?.structuredContent;
   if(data===undefined) {const text=answer?.content?.find(c=>c.type==='text');data=text?JSON.parse(text.text):{};}
   if(answer?.isError||!data.operation)throw new Error(data.error||'Bilibi could not open this review.');
-  const rows=data.operations?data.operations.map((op,index)=>({...newRow(op.input,data.descriptions[index]),key:op.key,operation:data.descriptions[index]})):data.entries.map(input=>newRow(input,data.operation));
+  const rows=data.operations?data.operations.map((op,index)=>({...newRow(op.input,data.descriptions[index]),key:op.key,operation:data.descriptions[index],originalInput:inputSignature(op.input)})):data.entries.map(input=>newRow(input,data.operation));
   delete data.entries;delete data.operations;state.data=data;state.rows=rows;state.renderedRows=Math.min(RENDER_STEP,state.rows.length);applyHost({});state.fields=fields(data.operation.input);
   banner(data.instance);
   $('title').textContent=data.linked?'Review linked steps':data.operation.title;
@@ -432,7 +439,7 @@ function edited(row,path) {
 }
 function plannedInput(row) {
   const input=clone(row.input);
-  if(inlineCompanyReview())return input;
+  if(inlineCompanyRow(row))return input;
   function prune(schema,value,path) {
     if(!schema||value===null||typeof value!=='object')return;
     if(schema.type==='array') {if(Array.isArray(value))value.forEach((item,index)=>prune(schema.items,item,[...path,index]));return;}
@@ -499,7 +506,7 @@ function control(row,schema,path,required=false,position={}) {
   const locked=restrictedDraft(row,schema,key,value)||row.state==='done'||row.state==='excluded';
   const errors=el('span',{class:'error',id:id+'-error',text:(row.fields[key]||[]).join(' ')});
   row.placed?.add(key);
-  const canChange=()=>!inlineCompanyReview()&&!locked&&!state.busy&&!terminal()&&row.state==='draft';
+  const canChange=()=>!inlineCompanyRow(row)&&!locked&&!state.busy&&!terminal()&&row.state==='draft';
   function change(value) {
     if(!canChange())return;
     if(path.length===1) {
@@ -516,11 +523,11 @@ function control(row,schema,path,required=false,position={}) {
     box.append(el('a',{href:'#entry-'+step,text:referenceName(value)||'the new '+linkedKind+' (step '+step+')'}),errors);
     return box;
   }
-  if(inlineCompanyReview()||verbatim) {
+  if(inlineCompanyRow(row)||verbatim) {
     const text=fieldText(value);
     box.classList.add('field-group');
     box.append(el('pre',{id,class:'verbatim',text:text.replace(/\r\n?/g,'\n')}),errors);
-    if(!locked&&!inlineCompanyReview())box.append(el('span',{class:'muted',text:'To change this text, cancel this review and submit it again, or edit it in the browser.'}));
+    if(!locked&&!inlineCompanyRow(row))box.append(el('span',{class:'muted',text:'To change this text, cancel this review and submit it again, or edit it in the browser.'}));
     return box;
   }
   if(schema.type==='object'&&schema.additionalProperties===true) {
