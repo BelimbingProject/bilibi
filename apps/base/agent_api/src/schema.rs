@@ -36,6 +36,26 @@ pub(crate) fn scrub_write_only(schema: &Value, value: &mut Value, keep_reentry: 
     }
 }
 
+pub(crate) fn missing_reentry(schema: &Value, stored: &Value, submitted: &Value) -> bool {
+    if let Some(items) = stored.as_array() {
+        return items
+            .iter()
+            .enumerate()
+            .any(|(index, item)| missing_reentry(&schema["items"], item, &submitted[index]));
+    }
+    schema["properties"].as_object().is_some_and(|properties| {
+        properties.iter().any(|(key, child)| {
+            stored.get(key).is_some_and(|value| {
+                if child["writeOnly"] == true {
+                    value.is_null() && submitted[key].as_str().is_none_or(str::is_empty)
+                } else {
+                    missing_reentry(child, value, &submitted[key])
+                }
+            })
+        })
+    })
+}
+
 pub fn check(schema: &Value) -> Result<(), String> {
     if schema.get("type").and_then(Value::as_str) != Some("object") {
         return Err("input must be an object schema".into());

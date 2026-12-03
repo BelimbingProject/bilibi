@@ -31,7 +31,7 @@ const companyInput = {
 const emptyCompanyInput = {name:'Empty JSON Company',metadata:{},scope_activities:{}};
 const duplicateReason = 'Separate legal entities after review';
 const companyKey = 'core.company.create';
-const companion = {key:'core.user.sso.update',title:'Edit provider',input:{type:'object',
+const companion = {key:'core.user.sso.configure',title:'Edit provider',input:{type:'object',
   properties:{client_secret:{type:'string',writeOnly:true}}}};
 const companionInput = {configuration:'provider configuration'};
 let frame, stage = -1, corrected = false, cleared = false, reasonEntered = false, lockToggled = false;
@@ -277,7 +277,7 @@ addEventListener('message', event => {
         }
       });
     } else if (method === 'tools/call' && params.name === 'review_entries' && stage === 5) {
-      expect(params.arguments.replaces === 'original-review' &&
+      expect(params.arguments.replaces === 'original-review' && params.arguments.company_browser_handoff === true &&
         JSON.stringify(params.arguments.operations) === JSON.stringify([
           {key:companyKey,input:companyDraft()},
           {key:companion.key,input:{...companionInput,client_secret:null}}

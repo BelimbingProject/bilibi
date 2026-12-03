@@ -6,11 +6,11 @@
 //! ```
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_company::{CompanyService, CreateOutcome, NewCompany, SERVICE};
-use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
+use bilibi_core::agent::{AgentAccess, AgentClaims, CLIENT_ID, Decision, OAuthError};
 use bilibi_database::{Db, MutationBoundary};
 use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_ui::page::{LiveBody, LiveInput, LiveRequest, LiveState, PageRequest, PageService};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{collections::HashMap, time::Duration};
 use tokio_postgres::Transaction;
 
@@ -955,6 +955,14 @@ async fn main() -> Result<(), Error> {
     println!("== edited Company review through the browser bridge");
     client
         .execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
+             VALUES($1,$2,'admin.user.sso.manage',true)
+             ON CONFLICT (tenant_id,user_id,capability) DO UPDATE SET is_allowed=true",
+            &[&tenant, &manager.user()],
+        )
+        .await?;
+    client
+        .execute(
             "UPDATE core_agent_connections SET permission_level='skip_review'
          WHERE id=$1 AND tenant_id=$2",
             &[&agent.claims.connection, &tenant],
@@ -1129,6 +1137,120 @@ async fn main() -> Result<(), Error> {
             && repeated["result"]["isError"] == true
             && repeated["result"]["structuredContent"]["review_id"].is_null(),
         (finished, repeated),
+    );
+
+    let sso = "core.user.sso.configure";
+    let sso_draft = json!({
+        "company_id":agent_baseline,"configuration":"{}","client_secret":null,
+    });
+    let operations = json!([
+        {"key":CREATE,"input":{"name":"Linked Company and SSO review","code":format!("linked_sso_{stamp}")}},
+        {"key":sso,"input":sso_draft},
+    ]);
+    let request = tool("review_entries", json!({"operations":operations}));
+    let bilibi_agent_api::mcp::Outcome::Reply(opened) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
+    else {
+        return Err("missing linked review response".into());
+    };
+    let opened_id = opened["result"]["structuredContent"]["review_id"]
+        .as_str()
+        .ok_or("missing linked review ID")?;
+    let ordinary = tool(
+        "review_entries",
+        json!({"replaces":opened_id,"operations":operations}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(ordinary) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &ordinary).await
+    else {
+        return Err("missing ordinary replacement response".into());
+    };
+    let ordinary = &ordinary["result"]["structuredContent"];
+    let ordinary_id = ordinary["review_id"]
+        .as_str()
+        .ok_or("missing ordinary replacement ID")?;
+    checks.check(
+        "an ordinary replacement discards a null write-only value",
+        ordinary
+            .pointer("/operations/1/input/client_secret")
+            .is_none(),
+        ordinary,
+    );
+    let handoff = tool(
+        "review_entries",
+        json!({"replaces":ordinary_id,"company_browser_handoff":true,"operations":operations}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(handoff) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &handoff).await
+    else {
+        return Err("missing linked handoff response".into());
+    };
+    let handoff = &handoff["result"]["structuredContent"];
+    let handoff_id = handoff["review_id"]
+        .as_str()
+        .ok_or("missing linked handoff ID")?;
+    checks.check(
+        "the Company handoff asks for the SSO secret again",
+        handoff.pointer("/operations/1/input/client_secret") == Some(&Value::Null),
+        handoff,
+    );
+    let mut handoff_page = browser_pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "review",
+            scope: Some(&manager),
+            path: &HashMap::from([("review".into(), handoff_id.to_owned())]),
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("could not mount linked handoff")?;
+    let mut omitted = operations.clone();
+    omitted[1]["input"]
+        .as_object_mut()
+        .ok_or("missing SSO draft")?
+        .remove("client_secret");
+    let request = tool(
+        "commit",
+        json!({"review_id":handoff_id,"operations":omitted}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(inline_refusal) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &request).await
+    else {
+        return Err("missing inline omission refusal".into());
+    };
+    let browser_refusal = send(
+        db,
+        &mut handoff_page,
+        &manager,
+        &login.token,
+        &json!({"type":"app-frame","bridge":request.to_string()}),
+    )
+    .await?;
+    let browser_refusal = browser_refusal
+        .events
+        .iter()
+        .find(|(name, _)| *name == "app-frame")
+        .map(|(_, event)| &event["message"])
+        .ok_or("missing browser omission refusal")?;
+    let no_write = client
+        .query_one(
+            "SELECT NOT EXISTS (SELECT 1 FROM companies WHERE tenant_id=$1 AND code=$2)
+                AND NOT EXISTS (SELECT 1 FROM user_identity_providers WHERE tenant_id=$1 AND company_id=$3)",
+            &[&tenant, &format!("linked_sso_{stamp}"), &agent_baseline],
+        )
+        .await?
+        .get::<_, bool>(0);
+    checks.check(
+        "both commit paths refuse omission before writing the linked Company or SSO provider",
+        [&inline_refusal, browser_refusal].iter().all(|reply| {
+            reply["result"]["isError"] == true
+                && reply["result"]["structuredContent"]["fields"]["operations"]
+                    == json!(["Keep all steps and re-enter the write-only fields in Bilibi before approving."])
+        }) && no_write,
+        (inline_refusal, browser_refusal, no_write),
     );
 
     if checks.0 > 0 {

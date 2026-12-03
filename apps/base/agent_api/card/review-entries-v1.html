@@ -1122,7 +1122,7 @@ async function continueCompanyReview() {
   }));
   try {
     const args=state.data.linked?{operations}:{key:state.data.key,entries:operations.map(op=>op.input)};
-    const answer=await tool('review_entries',{...args,replaces:state.data.review_id});
+    const answer=await tool('review_entries',{...args,replaces:state.data.review_id,company_browser_handoff:true});
     if(answer.failed||!answer.body.review_url)throw new Error(errorText(answer.body));
     const link=recordLink(answer.body.review_url,'Open the edited review in Bilibi');
     if(!link)throw new Error('The edited review link is unavailable.');
