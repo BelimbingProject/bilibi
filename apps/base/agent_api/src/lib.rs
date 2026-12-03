@@ -552,6 +552,15 @@ pub trait WriteHandler: Send + Sync {
     ) -> OperationFuture<'a> {
         self.preview(client, scope, input)
     }
+    fn preview_for_commit<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+        prepared: Option<&'a Value>,
+    ) -> OperationFuture<'a> {
+        self.preview_prepared(client, scope, input, prepared)
+    }
     /// Use a rolled-back savepoint when the answer depends on executing the
     /// same database writes as commit. This supports database work only.
     fn simulates_preview(&self) -> bool {

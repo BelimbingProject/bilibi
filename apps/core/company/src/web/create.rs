@@ -25,7 +25,8 @@ struct CreateBody {
 
 #[derive(Template)]
 #[template(path = "duplicate_confirm.html")]
-struct DuplicateConfirm {
+struct DuplicateConfirm<'a> {
+    confirm_key: &'a str,
     body: Html,
 }
 
@@ -35,6 +36,7 @@ pub(super) struct CreateState<'a> {
     pub candidates: &'a [crate::DuplicateCandidate],
     pub columns: &'a ListColumns,
     pub confirming: bool,
+    pub confirm_key: &'a str,
     pub likely: bool,
     pub reason: &'a str,
     pub parent: ParentPicker<'a>,
@@ -71,6 +73,7 @@ pub(super) async fn create(
         candidates,
         columns,
         confirming,
+        confirm_key,
         likely,
         reason,
         parent,
@@ -528,7 +531,11 @@ pub(super) async fn create(
             body: field,
             actions: Html::EMPTY,
         })?;
-        render(&DuplicateConfirm { body })?
+        candidate_body.push(&body);
+        render(&DuplicateConfirm {
+            confirm_key,
+            body: std::mem::replace(&mut candidate_body, Html::EMPTY),
+        })?
     } else {
         Html::EMPTY
     };
@@ -638,4 +645,42 @@ pub(super) fn new_company(
         }
     }
     (new, company_fields, activities, metadata, errors)
+}
+
+/// Turns the browser form's parsed values into `core.company.create` input.
+/// Custom fields use the operation's typed pair dialect rather than exposing
+/// the module's stored object shape to the page caller.
+pub(super) fn operation_input(
+    new: &NewCompany,
+    fields: &crate::CompanyFieldValues,
+    activities: Option<Value>,
+    metadata: Option<Value>,
+) -> Result<Value> {
+    let mut input = serde_json::to_value(new).map_err(|_| Error::Internal)?;
+    let object = input.as_object_mut().ok_or(Error::Internal)?;
+    object.retain(|_, value| !value.is_null());
+    for (field, value) in fields {
+        if field != crate::field_contributions::CUSTOM {
+            object.insert(field.clone(), value.clone());
+            continue;
+        }
+        let custom = value.as_object().ok_or(Error::Internal)?;
+        let pairs = custom
+            .iter()
+            .map(|(key, value)| {
+                if value.is_array() {
+                    serde_json::json!({"key":key,"values":value})
+                } else {
+                    serde_json::json!({"key":key,"value":value})
+                }
+            })
+            .collect();
+        object.insert(field.clone(), Value::Array(pairs));
+    }
+    for (field, value) in [("scope_activities", activities), ("metadata", metadata)] {
+        if let Some(value) = value {
+            object.insert(field.into(), value);
+        }
+    }
+    Ok(input)
 }

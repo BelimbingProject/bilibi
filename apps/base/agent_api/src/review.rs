@@ -86,7 +86,17 @@ pub(crate) fn text_summary(value: &Value) -> String {
     if count > DIGEST_ENTRIES {
         text.push_str(&format!("and {} more\n", count - DIGEST_ENTRIES));
     }
-    text.push_str(&format!("If an inline card is shown, edit and approve there; otherwise open {url} in the browser where you are signed in to Bilibi. Then call review_status with review_id {id}."));
+    let contains_company = value["key"] == "core.company.create"
+        || linked.is_some_and(|steps| {
+            steps
+                .iter()
+                .any(|step| step["key"] == "core.company.create")
+        });
+    if contains_company {
+        text.push_str(&format!("Approve the unchanged Company review inline, or open {url} in Bilibi to edit and approve it. Then call review_status with review_id {id}."));
+    } else {
+        text.push_str(&format!("If an inline card is shown, edit and approve there; otherwise open {url} in the browser where you are signed in to Bilibi. Then call review_status with review_id {id}."));
+    }
     text
 }
 
@@ -205,7 +215,7 @@ impl Reviews {
         id: &str,
         status: &str,
         outcome: Value,
-    ) -> Result<()> {
+    ) -> Result<String> {
         let agent = scope.agent().ok_or(Error::Forbidden)?;
         let session = agent
             .browser_session_fingerprint()
@@ -242,8 +252,7 @@ impl Reviews {
     }
 
     /// Confirms that `id` is a live pending review owned by this exact agent
-    /// connection and browser session AND that `committed` matches an ordered
-    /// slice/subsequence of that review's `original_operations`.
+    /// connection and browser session.
     pub async fn matches_pending(
         &self,
         db: &Db,
@@ -259,22 +268,41 @@ impl Reviews {
             .browser_session_fingerprint()
             .ok_or(Error::Forbidden)?;
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
-        let Some(row) = client
-            .query_opt(
-                "SELECT original_operations FROM base_agent_api_reviews WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused')",
-                &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session],
+        let committed = json!(committed);
+        let row = client.query_one(
+            "WITH RECURSIVE pending AS (
+                SELECT original_operations,
+                    card->'linked' = 'true'::jsonb
+                        AND original_operations @> '[{\"key\":\"core.company.create\"}]'::jsonb AS linked_company
+                FROM base_agent_api_reviews
+                WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused')
+            ), original AS MATERIALIZED (
+                SELECT operation, position
+                FROM pending
+                CROSS JOIN LATERAL jsonb_array_elements(original_operations) WITH ORDINALITY AS entry(operation, position)
+                WHERE linked_company IS NOT TRUE
+            ), submitted AS MATERIALIZED (
+                SELECT operation, step FROM jsonb_array_elements($6::jsonb) WITH ORDINALITY AS entry(operation, step)
+            ), matched(step, position) AS (
+                VALUES (0::bigint, 0::bigint)
+                UNION ALL
+                SELECT submitted.step, next.position
+                FROM matched JOIN submitted ON submitted.step=matched.step+1
+                CROSS JOIN LATERAL (
+                    SELECT original.position FROM original
+                    WHERE original.position>matched.position AND original.operation=submitted.operation
+                    ORDER BY original.position LIMIT 1
+                ) AS next
             )
-            .await
-            .map_err(bilibi_database::Error::from)?
-        else {
-            return Ok(false);
-        };
-        let original: Vec<crate::plans::PlannedOperation> = match serde_json::from_value(row.get(0))
-        {
-            Ok(ops) => ops,
-            Err(_) => return Ok(false),
-        };
-        Ok(operations_match_original(committed, &original))
+            SELECT EXISTS (SELECT 1 FROM pending WHERE linked_company AND original_operations<>$6::jsonb),
+                EXISTS (SELECT 1 FROM pending WHERE linked_company AND original_operations=$6::jsonb)
+                    OR EXISTS (SELECT 1 FROM matched WHERE step=jsonb_array_length($6::jsonb))",
+            &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session, &committed],
+        ).await.map_err(bilibi_database::Error::from)?;
+        if row.get::<_, bool>(0) {
+            return Err(Error::Forbidden);
+        }
+        Ok(row.get(1))
     }
 
     async fn finish(
@@ -286,7 +314,7 @@ impl Reviews {
         session: &[u8],
         status: &str,
         outcome: Value,
-    ) -> Result<()> {
+    ) -> Result<String> {
         if !matches!(
             status,
             "saved" | "edited_and_saved" | "cancelled" | "refused" | "uncertain"
@@ -299,15 +327,12 @@ impl Reviews {
         }
         let terminal = status != "refused";
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
-        let changed = client.execute(
-            "UPDATE base_agent_api_reviews SET status=CASE WHEN $6 IN ('saved','edited_and_saved') THEN CASE WHEN original_operations=($7::jsonb)->'final_operations' THEN 'saved' ELSE 'edited_and_saved' END ELSE $6 END,outcome=$7,ended_at=CASE WHEN $8 THEN clock_timestamp() END,card=CASE WHEN $8 THEN '{}'::jsonb ELSE card END,original_operations=CASE WHEN $8 THEN '[]'::jsonb ELSE original_operations END WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused')",
+        let row = client.query_opt(
+            "UPDATE base_agent_api_reviews SET status=CASE WHEN $6 IN ('saved','edited_and_saved') THEN CASE WHEN original_operations=($7::jsonb)->'final_operations' THEN 'saved' ELSE 'edited_and_saved' END ELSE $6 END,outcome=$7,ended_at=CASE WHEN $8 THEN clock_timestamp() END,card=CASE WHEN $8 THEN '{}'::jsonb ELSE card END,original_operations=CASE WHEN $8 THEN '[]'::jsonb ELSE original_operations END WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND browser_session_hash=$5 AND status IN ('open','refused') RETURNING status",
             &[&id, &scope.tenant(), &scope.user(), &connection, &session, &status, &outcome, &terminal],
-        ).await.map_err(bilibi_database::Error::from)?;
-        if changed != 1 {
-            return Err(Error::Forbidden);
-        }
+        ).await.map_err(bilibi_database::Error::from)?.ok_or(Error::Forbidden)?;
         let _ = self.changed.send(id.to_owned());
-        Ok(())
+        Ok(row.get(0))
     }
 
     /// End reviews when the connection switch moves away from the session
@@ -468,26 +493,6 @@ fn valid_review_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-fn operations_match_original(
-    committed: &[crate::plans::PlannedOperation],
-    original: &[crate::plans::PlannedOperation],
-) -> bool {
-    if committed.is_empty() || committed.len() > original.len() {
-        return false;
-    }
-    let mut cursor = 0;
-    for op in committed {
-        let Some(offset) = original[cursor..]
-            .iter()
-            .position(|orig| orig.key == op.key && orig.input == op.input)
-        else {
-            return false;
-        };
-        cursor += offset + 1;
-    }
-    true
 }
 
 fn redact_review(card: &mut Value, operations: &mut Value) {

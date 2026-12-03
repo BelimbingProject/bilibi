@@ -62,6 +62,10 @@ fn step(value: &Value) -> Option<usize> {
     let step = number.parse::<usize>().ok()?;
     (step > 0 && number == step.to_string()).then_some(step)
 }
+fn literal_object(schema: &Value) -> bool {
+    schema["x-bilibi-literal-json"] == true
+}
+
 pub(crate) fn collect(
     registry: &Registry,
     operations: &[PlannedOperation],
@@ -71,10 +75,14 @@ pub(crate) fn collect(
         registry: &Registry,
         operations: &[PlannedOperation],
         index: usize,
+        schema: &Value,
         input: &Value,
         path: &str,
         links: &mut PlanReferences,
     ) -> Result<()> {
+        if literal_object(schema) {
+            return Ok(());
+        }
         match input {
             Value::Object(object) if object.contains_key("$ref") => {
                 let step = step(input).filter(|step| *step <= index)
@@ -104,7 +112,15 @@ pub(crate) fn collect(
             }
             Value::Object(object) => {
                 for (key, value) in object {
-                    walk(registry, operations, index, value, &join(path, key), links)?;
+                    walk(
+                        registry,
+                        operations,
+                        index,
+                        &schema["properties"][key],
+                        value,
+                        &join(path, key),
+                        links,
+                    )?;
                 }
             }
             Value::Array(array) => {
@@ -113,6 +129,7 @@ pub(crate) fn collect(
                         registry,
                         operations,
                         index,
+                        &schema["items"],
                         value,
                         &join(path, &i.to_string()),
                         links,
@@ -123,11 +140,16 @@ pub(crate) fn collect(
         }
         Ok(())
     }
+    let schema = registry
+        .operations
+        .get(operations[index].key.as_str())
+        .map_or(&Value::Null, |registered| &registered.input);
     let mut links = PlanReferences::default();
     walk(
         registry,
         operations,
         index,
+        schema,
         &operations[index].input,
         "",
         &mut links,
@@ -183,6 +205,9 @@ pub(crate) fn supported(
 /// `schema` is the step's input schema: a field typed string receives the
 /// ID as text, as a concrete ID would be written there.
 pub(crate) fn resolve(schema: &Value, input: &Value, committed: &[Value]) -> Result<Value> {
+    if literal_object(schema) {
+        return Ok(input.clone());
+    }
     Ok(match input {
         Value::Object(object) if object.contains_key("$ref") => {
             let step = step(input).ok_or_else(|| crate::invalid("$ref", "invalid reference"))?;

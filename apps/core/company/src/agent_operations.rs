@@ -71,7 +71,14 @@ fn invalid(errors: Vec<FieldError>) -> bilibi_agent_api::Error {
     }
     bilibi_agent_api::Error::InvalidInput(fields)
 }
-fn parse(input: &Value) -> bilibi_agent_api::Result<(NewCompany, crate::CompanyFieldValues)> {
+fn parse(
+    input: &Value,
+) -> bilibi_agent_api::Result<(
+    NewCompany,
+    crate::CompanyFieldValues,
+    Option<Value>,
+    Option<Value>,
+)> {
     let mut company = input.clone();
     let object = company
         .as_object_mut()
@@ -79,6 +86,12 @@ fn parse(input: &Value) -> bilibi_agent_api::Result<(NewCompany, crate::CompanyF
             bilibi_database::Error::Invalid,
         ))?;
     let mut fields = crate::CompanyFieldValues::new();
+    let activities = object.remove("scope_activities");
+    let metadata = object.remove("metadata");
+    let errors = crate::page_data::validate_create_context(activities.as_ref(), metadata.as_ref());
+    if !errors.is_empty() {
+        return Err(invalid(errors));
+    }
     for (_, field) in crate::field_contributions::definitions()? {
         if let Some(value) = object.remove(field.id) {
             fields.insert(field.id.into(), value);
@@ -92,7 +105,7 @@ fn parse(input: &Value) -> bilibi_agent_api::Result<(NewCompany, crate::CompanyF
     }
     let new = serde_json::from_value(company)
         .map_err(|_| bilibi_agent_api::Error::Backend(bilibi_database::Error::Invalid))?;
-    Ok((new, fields))
+    Ok((new, fields, activities, metadata))
 }
 
 /// The agent's `custom` input: a list of `{key, value, values}` pairs (the
@@ -383,6 +396,9 @@ fn hierarchy_output() -> Value {
 
 struct Create;
 impl WriteHandler for Create {
+    fn requires_work_company(&self) -> bool {
+        false
+    }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
         Some(bilibi_agent_api::CreatedRecord {
             kind: "company",
@@ -392,17 +408,114 @@ impl WriteHandler for Create {
     fn owner(&self) -> &'static str {
         "core/company"
     }
+    fn check_review_draft<'a>(
+        &'a self,
+        _client: &'a dyn OperationClient,
+        _scope: &'a Scope,
+        input: &'a Value,
+        _review_schema: &'a mut Value,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = bilibi_agent_api::Result<()>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let mut errors: Vec<_> = ["scope_activities", "metadata"]
+                .into_iter()
+                .filter(|field| crate::page_data::contains_nul(&input[*field]))
+                .map(|field| FieldError::new(field, "must not contain a NUL character"))
+                .collect();
+            errors.extend(
+                input["create_anyway"]["reason"]
+                    .as_str()
+                    .and_then(crate::duplicates::reason_storage_error),
+            );
+            if errors.is_empty() {
+                Ok(())
+            } else {
+                Err(invalid(errors))
+            }
+        })
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
+        Self::review(client, scope, input, true)
+    }
+    fn preview_for_commit<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+        _prepared: Option<&'a Value>,
+    ) -> OperationFuture<'a> {
+        Self::review(client, scope, input, false)
+    }
+    fn lock_before_plan<'a>(
+        &'a self,
+        tx: &'a tokio_postgres::Transaction<'_>,
+        scope: &'a Scope,
+        _input: &'a Value,
+    ) -> OperationFuture<'a, ()> {
+        Box::pin(async move { Ok(crate::hierarchy::lock(tx, scope).await?) })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let (mut new, custom_values) = parse(input)?;
-            if let Some(tx) = client.transaction() {
-                crate::hierarchy::lock(tx, scope).await?;
+            let (new, fields, activities, metadata) = parse(input)?;
+            match crate::page_data::create_with_context_in(
+                tx,
+                scope,
+                &new,
+                &fields,
+                activities.clone(),
+                metadata.clone(),
+            )
+            .await?
+            {
+                organisation::CreateOutcome::Created(company) => {
+                    let mut masked = company.masked_fields();
+                    masked.extend(
+                        crate::field_contributions::effective_restrictions(tx.sql(), scope).await?,
+                    );
+                    let mut record = company.to_json();
+                    value_map_insert(
+                        &mut record,
+                        "scope_activities",
+                        activities.unwrap_or(Value::Null),
+                    );
+                    value_map_insert(&mut record, "metadata", metadata.unwrap_or(Value::Null));
+                    for (field, value) in &fields {
+                        value_map_insert(&mut record, field, value.clone());
+                    }
+                    let mut data = BTreeMap::new();
+                    data.insert("record".into(), Data::restricted(record, &masked));
+                    data.insert(
+                        "path".into(),
+                        Data::from(json!(format!("/companies/{}", company.id))),
+                    );
+                    Ok(Output::Data(Data::Object(data)))
+                }
+                organisation::CreateOutcome::Refused(errors) => Err(invalid(errors)),
             }
+        })
+    }
+}
+
+impl Create {
+    fn review<'a>(
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+        discover_duplicates: bool,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let (mut new, custom_values, activities, metadata) = parse(input)?;
             let generated = organisation::trimmed(&new.code).is_none();
             if generated {
                 new.code = Some(
@@ -411,7 +524,7 @@ impl WriteHandler for Create {
                 );
             }
             let hierarchy = ParentChanges::preview(client);
-            let preview = organisation::preview_create_with_hierarchy(
+            let company = organisation::preview_create_with_hierarchy(
                 client,
                 scope,
                 &new,
@@ -420,18 +533,29 @@ impl WriteHandler for Create {
             )
             .await?
             .map_err(invalid)?;
-            let company = preview.company;
             if let Some(parent) = company.parent_id {
                 reserve_writable_company(client, parent, "parent_id")?;
             }
-            if scope.channel() == Channel::Job {
-                let errors =
-                    crate::duplicates::check_create(client, scope, &new, Some(&preview.matches))
-                        .await?;
-                if !errors.is_empty() {
-                    return Err(invalid(errors));
+            let matches = if discover_duplicates {
+                let matches = crate::duplicates::create_matches(client, scope, &new).await?;
+                if let Some(override_input) = new.create_anyway.as_mut() {
+                    override_input.reason = override_input.reason.trim().to_owned();
                 }
-            }
+                if new.create_anyway.is_some() || scope.channel() == Channel::Job {
+                    let errors =
+                        crate::duplicates::check_create(client, scope, &new, Some(&matches))
+                            .await?;
+                    if !errors.is_empty() {
+                        return Err(invalid(errors));
+                    }
+                }
+                Some(matches)
+            } else {
+                None
+            };
+            let confirmation_required = new.create_anyway.is_none()
+                && matches.as_ref().is_some_and(|matches| matches.likely)
+                && crate::duplicates::requires_reason(client, scope).await?;
             if !generated
                 && !client.reserve_explicit_preview_code("core.company.code", &company.code)
             {
@@ -459,7 +583,6 @@ impl WriteHandler for Create {
                 .filter(|(_, to)| !to.is_null() && to.as_str() != Some(""))
                 .map(|(field, to)| json!({"field":field,"from":null,"to":to}))
                 .collect();
-            let matches = preview.matches;
             let mut changes = changes;
             changes.extend(
                 custom_values
@@ -468,6 +591,11 @@ impl WriteHandler for Create {
                     .filter(|(_, value)| !value.is_null() && value.as_str() != Some(""))
                     .map(|(field, value)| json!({"field":field,"from":null,"to":value})),
             );
+            for (field, value) in [("scope_activities", activities), ("metadata", metadata)] {
+                if let Some(value) = value {
+                    changes.push(json!({"field":field,"from":null,"to":value}));
+                }
+            }
             changes.extend(
                 crate::field_contributions::custom_patch(&custom_values)
                     .iter()
@@ -481,37 +609,7 @@ impl WriteHandler for Create {
             if let Some(parent) = company.parent_id {
                 ParentChanges::record_create(client, parent);
             }
-            Ok(json!({"summary":"Create company","changes":changes,"duplicate_candidates":matches.candidates,"duplicates_likely":matches.likely,"create_anyway":new.create_anyway}).into())
-        })
-    }
-    fn commit<'a>(
-        &'a self,
-        tx: &'a mut MutationTransaction<'_>,
-        scope: &'a Scope,
-        input: &'a Value,
-    ) -> OperationFuture<'a> {
-        Box::pin(async move {
-            let (new, fields) = parse(input)?;
-            match organisation::create_with_fields(tx, scope, &new, &fields).await? {
-                organisation::CreateOutcome::Created(company) => {
-                    let mut masked = company.masked_fields();
-                    masked.extend(
-                        crate::field_contributions::effective_restrictions(tx.sql(), scope).await?,
-                    );
-                    let mut record = company.to_json();
-                    for (field, value) in &fields {
-                        value_map_insert(&mut record, field, value.clone());
-                    }
-                    let mut data = BTreeMap::new();
-                    data.insert("record".into(), Data::restricted(record, &masked));
-                    data.insert(
-                        "path".into(),
-                        Data::from(json!(format!("/companies/{}", company.id))),
-                    );
-                    Ok(Output::Data(Data::Object(data)))
-                }
-                organisation::CreateOutcome::Refused(errors) => Err(invalid(errors)),
-            }
+            Ok(json!({"summary":"Create company","changes":changes,"duplicate_candidates":matches.as_ref().and_then(|matches| matches.candidates.as_ref()),"duplicates_likely":matches.as_ref().is_some_and(|matches| matches.likely),"create_anyway":new.create_anyway.filter(|_| discover_duplicates),"duplicate_confirmation_required":confirmation_required}).into())
         })
     }
 }
@@ -1208,6 +1306,8 @@ fn create_schema() -> Value {
         "status":crate::web::fields::STATUS.input(json!({"enum":INITIAL_STATUSES})),
         "parent_id":crate::web::fields::PARENT_ID.input(json!({"minimum":1,"x-bilibi-reference":"company"})),
         "legal_entity_type_id":crate::web::fields::LEGAL_ENTITY_TYPE_ID.input(json!({"minimum":1})),
+        "scope_activities":{"type":"object","additionalProperties":true,"x-bilibi-literal-json":true,"description":"Structured business-activity data."},
+        "metadata":{"type":"object","additionalProperties":true,"x-bilibi-literal-json":true,"description":"Structured Company metadata."},
         "create_anyway":{"type":"object","required":["candidate_ids","reason"],"properties":{
             "candidate_ids":{"type":"array","items":{"type":"integer","minimum":1}},
             "reason":{"type":"string","maxLength":500}

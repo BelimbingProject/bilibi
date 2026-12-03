@@ -1,7 +1,9 @@
 //! Company page read models and audited writes missing from the original slice
-use crate::{organisation, CompanyFieldValues, CompanyService, CreateOutcome, NewCompany, UPDATE};
+use crate::{
+    organisation, CompanyFieldValues, CompanyService, CreateOutcome, FieldError, NewCompany, UPDATE,
+};
 use bilibi_database::Db;
-use bilibi_database::{Change, Error, Result};
+use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 
@@ -15,11 +17,6 @@ impl CompanyService {
         activities: Option<Value>,
         metadata: Option<Value>,
     ) -> Result<CreateOutcome> {
-        if activities.as_ref().is_some_and(|v| !v.is_object())
-            || metadata.as_ref().is_some_and(|v| !v.is_object())
-        {
-            return Err(Error::Invalid);
-        }
         let client = db.get_mut().await?;
         let mut tx = self
             .mutations
@@ -28,19 +25,89 @@ impl CompanyService {
         // `create_with_fields` checks the parent after the tenant lock, the
         // order every company writer takes; checking it here first would lock
         // the parent before the tenant.
-        let result = organisation::create_with_fields(&mut tx, scope, new, fields).await?;
-        if let CreateOutcome::Created(company) = &result {
-            let id = company.id;
-            let tenant = scope.tenant();
-            tx.mutate(move |sql| Box::pin(async move {
-                sql.execute("UPDATE companies SET scope_activities=$3,metadata=$4 WHERE tenant_id=$1 AND id=$2", &[&tenant,&id,&activities,&metadata]).await?;
-                Ok(((), vec![Change { kind:"company".into(), id, old:json!({"scope_activities":null,"metadata":null}), new:json!({"scope_activities":activities,"metadata":metadata}) }]))
-            })).await?;
+        let result =
+            create_with_context_in(&mut tx, scope, new, fields, activities, metadata).await?;
+        if matches!(result, CreateOutcome::Created(_)) {
             tx.commit().await?;
         } else {
             tx.rollback().await?;
         }
         Ok(result)
+    }
+}
+
+/// The Company create owner path with the structured fields from the create
+/// page. The page and every agent door call this inside their reviewed
+/// mutation transaction.
+pub(crate) async fn create_with_context_in(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    new: &NewCompany,
+    fields: &CompanyFieldValues,
+    activities: Option<Value>,
+    metadata: Option<Value>,
+) -> Result<CreateOutcome> {
+    let errors = validate_create_context(activities.as_ref(), metadata.as_ref());
+    if !errors.is_empty() {
+        return Ok(CreateOutcome::Refused(errors));
+    }
+    let result = organisation::create_with_fields(tx, scope, new, fields).await?;
+    if let CreateOutcome::Created(company) = &result {
+        if activities.is_none() && metadata.is_none() {
+            return Ok(result);
+        }
+        let id = company.id;
+        let tenant = scope.tenant();
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                sql.execute(
+                    "UPDATE companies SET scope_activities=$3,metadata=$4 WHERE tenant_id=$1 AND id=$2",
+                    &[&tenant, &id, &activities, &metadata],
+                )
+                .await?;
+                Ok((
+                    (),
+                    vec![Change {
+                        kind: "company".into(),
+                        id,
+                        old: json!({"scope_activities":null,"metadata":null}),
+                        new: json!({"scope_activities":activities,"metadata":metadata}),
+                    }],
+                ))
+            })
+        })
+        .await?;
+    }
+    Ok(result)
+}
+
+pub(crate) fn validate_create_context(
+    activities: Option<&Value>,
+    metadata: Option<&Value>,
+) -> Vec<FieldError> {
+    [("scope_activities", activities), ("metadata", metadata)]
+        .into_iter()
+        .filter_map(|(field, value)| {
+            let value = value?;
+            if !value.is_object() {
+                Some(FieldError::new(field, "must be an object"))
+            } else if contains_nul(value) {
+                Some(FieldError::new(field, "must not contain a NUL character"))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+pub(super) fn contains_nul(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.contains('\0'),
+        Value::Array(items) => items.iter().any(contains_nul),
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(key, value)| key.contains('\0') || contains_nul(value)),
+        _ => false,
     }
 }
 

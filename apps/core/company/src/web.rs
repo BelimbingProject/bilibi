@@ -14,7 +14,7 @@ mod reference_types;
 pub(super) mod relationships;
 mod setup;
 mod views;
-use crate::{lifecycle::Operation, CreateOutcome, FieldError, Params};
+use crate::{lifecycle::Operation, FieldError, Params};
 use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_database::{Db, Error, Result};
 use bilibi_grid::{PageColumns, PageViews};
@@ -216,6 +216,8 @@ impl Pages {
             code_edited: false,
             errors: Vec::new(),
             duplicate_candidates: Vec::new(),
+            duplicate_review_revision: 0,
+            duplicate_review_input: None,
             duplicate_columns: ListColumns::mount(
                 "company-duplicates",
                 create::duplicate_builtins(),
@@ -481,6 +483,8 @@ struct CompanyPage {
     code_edited: bool,
     errors: Vec<FieldError>,
     duplicate_candidates: Vec<crate::DuplicateCandidate>,
+    duplicate_review_revision: u64,
+    duplicate_review_input: Option<Value>,
     duplicate_columns: ListColumns,
     duplicate_reason: String,
     confirming_duplicate: bool,
@@ -753,6 +757,7 @@ impl CompanyPage {
             }
             None => {
                 self.custom_pickers.chosen.remove(name);
+                self.form.remove(name);
             }
         }
         self.errors.retain(|error| error.field != name);
@@ -1061,6 +1066,17 @@ impl CompanyPage {
                 out.html
             }
             "create" => {
+                if self.duplicate_likely {
+                    let (new, ..) = create::new_company(&self.form);
+                    if crate::DuplicateQuery::from(&new).uses_restricted_field(&masked) {
+                        self.clear_duplicate_review();
+                    } else if !self.duplicate_candidates.is_empty()
+                        && !crate::duplicates::can_list(&**client, scope).await?
+                    {
+                        self.duplicate_candidates.clear();
+                        self.duplicate_review_revision += 1;
+                    }
+                }
                 create::create(
                     &**client,
                     scope,
@@ -1071,6 +1087,7 @@ impl CompanyPage {
                         candidates: &self.duplicate_candidates,
                         columns: &self.duplicate_columns,
                         confirming: self.confirming_duplicate,
+                        confirm_key: &self.duplicate_review_revision.to_string(),
                         likely: self.duplicate_likely,
                         reason: &self.duplicate_reason,
                         parent: self.parent_picker(),
@@ -1101,6 +1118,77 @@ impl CompanyPage {
         }
         Ok(())
     }
+
+    fn create_errors(&mut self, fields: BTreeMap<String, Vec<String>>) {
+        if fields.keys().any(|field| field != "create_anyway") {
+            self.confirming_duplicate = false;
+        }
+        self.errors = fields
+            .into_iter()
+            .flat_map(|(field, messages)| {
+                messages
+                    .into_iter()
+                    .map(move |message| FieldError::new_owned(field.clone(), message))
+            })
+            .collect();
+    }
+
+    fn clear_duplicate_review(&mut self) {
+        self.confirming_duplicate = false;
+        self.duplicate_candidates.clear();
+        self.duplicate_likely = false;
+        self.duplicate_review_input = None;
+    }
+
+    fn show_duplicate_review(&mut self, review: &Value, input: Value) {
+        self.duplicate_review_revision += 1;
+        let facts = &review["results"][0]["preview"]["result"];
+        self.duplicate_likely = facts["duplicates_likely"].as_bool().unwrap_or(false);
+        self.duplicate_review_input = self.duplicate_likely.then_some(input);
+        if !self.duplicate_likely {
+            self.confirming_duplicate = false;
+        }
+        self.duplicate_candidates =
+            serde_json::from_value(facts["duplicate_candidates"].clone()).unwrap_or_default();
+    }
+
+    async fn submit_create(
+        &mut self,
+        db: &mut Db,
+        call: &Call<'_>,
+        input: Value,
+    ) -> Result<Option<String>> {
+        let result = self.contracts.submit(db, call, input).await;
+        match result {
+            Ok(result) => {
+                let id = result["result"]["record"]["id"]
+                    .as_i64()
+                    .ok_or(Error::Internal)?;
+                self.landing.put(StatusKind::Success, "Company created.");
+                Ok(Some(format!("/companies/{id}")))
+            }
+            Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => Err(Error::Unauthorized),
+            Err(
+                bilibi_agent_api::Error::Forbidden
+                | bilibi_agent_api::Error::Backend(Error::Forbidden),
+            ) => {
+                self.landing.put(
+                    StatusKind::Error,
+                    "You no longer have permission to create companies.",
+                );
+                Ok(Some("/companies".into()))
+            }
+            Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
+                self.create_errors(fields);
+                Ok(None)
+            }
+            Err(_) => {
+                self.notice = "The company was not created. Try again.".into();
+                Ok(None)
+            }
+        }
+    }
+
     async fn event(
         &mut self,
         db: &mut Db,
@@ -1349,6 +1437,7 @@ impl CompanyPage {
                     .await?;
                 } else {
                     self.custom_pickers.chosen.remove(&name);
+                    self.form.remove(&name);
                 }
             }
             "time_zone_search" if self.operation == "detail" => {
@@ -1711,6 +1800,9 @@ impl CompanyPage {
                     .get("parent[parent_search]")
                     .cloned()
                     .unwrap_or_default();
+                if values != self.form {
+                    self.clear_duplicate_review();
+                }
                 self.form = values;
                 self.errors = create::new_company(&self.form).4;
                 self.parent_query = query.chars().take(100).collect();
@@ -1741,9 +1833,14 @@ impl CompanyPage {
                 self.duplicate_reason = get("reason").to_owned();
             }
             "create_company" | "confirm_create_anyway" if self.operation == "create" => {
-                let client = db.get_mut().await?;
-                bilibi_authz::authorize_key(&**client, scope, crate::CREATE).await?;
                 let anyway = get("type") == "confirm_create_anyway";
+                if anyway
+                    && (!self.confirming_duplicate
+                        || get("key").parse::<u64>().ok() != Some(self.duplicate_review_revision))
+                {
+                    return Ok(None);
+                }
+                let client = db.get_mut().await?;
                 if !anyway {
                     self.code_edited |= value
                         .get("code_edited")
@@ -1759,9 +1856,7 @@ impl CompanyPage {
                     values.extend(ticked(value, &self.form));
                     self.form = values;
                     self.duplicate_reason.clear();
-                    self.confirming_duplicate = false;
-                    self.duplicate_candidates.clear();
-                    self.duplicate_likely = false;
+                    self.clear_duplicate_review();
                 }
                 let definitions = crate::field_contributions::custom_fields()?
                     .active(
@@ -1785,55 +1880,102 @@ impl CompanyPage {
                     new.code = None;
                 }
                 self.errors = errors;
-                let preview = if self.errors.is_empty() {
-                    // In a transaction, so duplicate matching runs under its timeout.
-                    let raw: &mut tokio_postgres::Client = client;
-                    let tx = raw.transaction().await?;
-                    let previewed =
-                        crate::preview_create_with_fields(&tx, scope, &new, &company_fields).await;
-                    match crate::duplicates::settle(tx, previewed).await? {
-                        Ok(preview) => Some(preview),
-                        Err(errors) => {
-                            self.errors = errors;
-                            None
-                        }
-                    }
-                } else {
-                    None
-                };
-                // Release the preview checkout before the write facade opens its transaction.
+                if !self.errors.is_empty() {
+                    self.confirming_duplicate = false;
+                    db.release();
+                    return Ok(None);
+                }
+                let input = create::operation_input(&new, &company_fields, activities, metadata)?;
                 db.release();
-                if let Some(preview) = preview {
-                    let matches = preview.matches;
-                    self.duplicate_likely = matches.likely;
-                    self.duplicate_candidates = matches.candidates.unwrap_or_default();
-                    if anyway {
-                        new.create_anyway = Some(crate::CreateAnyway {
-                            candidate_ids: self.duplicate_candidates.iter().map(|c| c.id).collect(),
-                            reason: self.duplicate_reason.clone(),
-                        });
+                if anyway && self.duplicate_review_input.as_ref() != Some(&input) {
+                    self.clear_duplicate_review();
+                    self.notice =
+                        "The company details changed. Review the possible duplicates again.".into();
+                    return Ok(None);
+                }
+                let call = Call {
+                    scope,
+                    credential,
+                    service: "core/company.pages",
+                    event: if anyway {
+                        "confirm_create_anyway"
+                    } else {
+                        "create_company"
+                    },
+                    contract: "core.company.create",
+                };
+                if anyway {
+                    let mut override_input = input.clone();
+                    override_input["create_anyway"] = serde_json::json!({
+                        "candidate_ids": self.duplicate_candidates.iter().map(|row| row.id).collect::<Vec<_>>(),
+                        "reason": self.duplicate_reason,
+                    });
+                    let redirect = self.submit_create(db, &call, override_input).await?;
+                    if redirect.is_some() || !self.confirming_duplicate {
+                        return Ok(redirect);
                     }
-                    if anyway || !matches.likely {
-                        match self
-                            .company
-                            .create_with_context(
-                                db,
-                                scope,
-                                &new,
-                                &company_fields,
-                                activities,
-                                metadata,
-                            )
-                            .await?
-                        {
-                            CreateOutcome::Created(company) => {
-                                self.landing.put(StatusKind::Success, "Company created.");
-                                return Ok(Some(format!("/companies/{}", company.id)));
+                }
+                match self.contracts.preview(db, &call, input.clone()).await {
+                    Ok(review)
+                        if review["valid"] == true && review["results"][0]["valid"] == true =>
+                    {
+                        self.show_duplicate_review(&review, input.clone());
+                        if !anyway {
+                            if self.duplicate_likely {
+                                self.confirming_duplicate = get("intent") == "anyway";
+                            } else {
+                                let redirect = self.submit_create(db, &call, input.clone()).await?;
+                                if redirect.is_some()
+                                    || !self
+                                        .errors
+                                        .iter()
+                                        .any(|error| error.field == "create_anyway")
+                                {
+                                    return Ok(redirect);
+                                }
+                                if let Some(review) = self
+                                    .contracts
+                                    .preview(db, &call, input.clone())
+                                    .await
+                                    .ok()
+                                    .filter(|review| review["valid"] == true)
+                                {
+                                    self.show_duplicate_review(&review, input.clone());
+                                }
                             }
-                            CreateOutcome::Refused(errors) => self.errors = errors,
                         }
-                    } else if get("intent") == "anyway" {
-                        self.confirming_duplicate = true;
+                    }
+                    Ok(review) => {
+                        self.create_errors(
+                            serde_json::from_value(review["results"][0]["error"]["fields"].clone())
+                                .unwrap_or_default(),
+                        );
+                        if self.errors.is_empty() {
+                            self.landing.put(
+                                StatusKind::Error,
+                                "You no longer have permission to create companies.",
+                            );
+                            return Ok(Some("/companies".into()));
+                        }
+                    }
+                    Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => {
+                        return Err(Error::Unauthorized);
+                    }
+                    Err(
+                        bilibi_agent_api::Error::Forbidden
+                        | bilibi_agent_api::Error::Backend(Error::Forbidden),
+                    ) => {
+                        self.landing.put(
+                            StatusKind::Error,
+                            "You no longer have permission to create companies.",
+                        );
+                        return Ok(Some("/companies".into()));
+                    }
+                    Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
+                        self.create_errors(fields);
+                    }
+                    Err(_) => {
+                        self.notice = "The company could not be reviewed. Try again.".into();
                     }
                 }
             }

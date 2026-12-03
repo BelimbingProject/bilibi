@@ -221,7 +221,8 @@ async fn main() -> Result<(), Failure> {
             "job preview refuses an out-of-reach parent without disclosing existence",
             matches!(
                 preview_create(tx.sql(), &viewer_job, &proposed).await,
-                Err(Error::Forbidden)
+                Ok(Err(errors)) if errors.iter().any(|error| error.field == "parent_id"
+                    && error.message == "is outside your Company access")
             ),
         )?;
     }

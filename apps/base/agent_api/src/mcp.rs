@@ -406,12 +406,12 @@ async fn invoke(
                 Some(Value::String(id)) => Some(id),
                 Some(_) => return Err(mismatch()),
             };
-            if !args.is_empty() || (without_review && review_id.is_some()) {
+            if !args.is_empty() || (review_id.is_some() && (without_review || tenant.is_some())) {
                 return Err(mismatch());
             }
             let review = match (without_review, review_id) {
                 (true, _) => crate::plans::CommitReview::WithoutReview,
-                (false, Some(id)) if tenant.is_none() => {
+                (false, Some(id)) => {
                     if trusted_card {
                         if !session.reviews.is_pending(db, session.scope, &id).await? {
                             return Err(Invoke::Failed(Error::Forbidden));
@@ -423,11 +423,13 @@ async fn invoke(
                         .await?
                     {
                         crate::plans::CommitReview::ReviewedCard
+                    } else if operations.iter().any(|op| op.key == "core.company.create") {
+                        return Err(Invoke::Failed(Error::Forbidden));
                     } else {
                         crate::plans::CommitReview::Standard
                     }
                 }
-                (false, _) => crate::plans::CommitReview::Standard,
+                (false, None) => crate::plans::CommitReview::Standard,
             };
             Ok(match tenant {
                 Some(tenant) => {
@@ -464,7 +466,7 @@ async fn invoke(
                 .remove("outcome")
                 .filter(Value::is_object)
                 .ok_or_else(mismatch)?;
-            session
+            let status = session
                 .reviews
                 .finish_agent(db, session.scope, &review_id, &status, outcome)
                 .await?;

@@ -123,6 +123,7 @@ legend { font-size:11px; color:var(--ink-muted); }
 <div id="replaced" role="alert" hidden></div>
 <main><div class="row"><div class="grow"><h1 id="title">Review entries</h1><p class="muted" id="subtitle">Edit any value; each change is checked automatically. Approve saves exactly what was checked.</p></div><button id="fullscreen" hidden>Expand grid</button></div>
 <div id="status" class="status" role="status" aria-live="polite">Connecting to Bilibi…</div>
+<div id="browser-edit" hidden></div>
 <div id="editor" class="card"></div>
 <div class="row" id="row-actions"><button id="add">+ Add entry</button><span class="muted" id="paste-hint">Paste spreadsheet cells into a field. Blank cells can clear values in some columns. Other blank cells are skipped. Check the preview before approving. Use Tab to move between cells and Alt + arrows to move across rows and columns.</span></div>
 <section id="reviews" class="card preview" aria-label="Review of changes" hidden></section>
@@ -143,18 +144,22 @@ function fields(schema) {
 }
 // Presentation only: hidden inputs remain in plannedInput and the owner still validates them.
 const internalFields=new Set(['id','version','address_version','create_anyway','priority','source','verification_status','candidate_ids','affiliation_id','attachment_id','kinds','source_ref','parser_version','parse_confidence']);
+const literalObject=schema=>schema?.['x-bilibi-literal-json']===true;
+const hasLiteralObject=(schema,value)=>literalObject(schema)&&value!==null&&typeof value==='object'&&!Array.isArray(value);
 const hasValue=value=>value!==undefined&&value!==null&&value!==''&&(!Array.isArray(value)||value.length>0)&&(typeof value!=='object'||Array.isArray(value)||Object.keys(value).length>0);
 function shownFields(schema,value={},row,path=[]) {
   return fields(schema).filter(([key,child])=>{
     if(!path.length&&!choiceAvailable(schema,value,key))return false;
     const childPath=[...path,key],error=row.fields[childPath.join('.')];
+    if(!path.length&&key==='create_anyway'&&companyCreate(row))return false;
     if(error?.length)return true;
+    if(browserReview&&companyCreate(row)&&literalObject(child))return true;
     // A link to a record an earlier step creates is always shown, even in an internal field.
-    if(value?.[key]?.$ref)return true;
+    if(!literalObject(child)&&value?.[key]?.$ref)return true;
     if(internalFields.has(key))return false;
     // A labelled choice (such as Private or Shared) is always shown, so its effect is explicit.
     if(!path.length&&schema.properties[key]['x-bilibi-boolean-labels'])return true;
-    return schema.required?.includes(key)||key==='code'||hasValue(value?.[key])||
+    return schema.required?.includes(key)||key==='code'||hasValue(value?.[key])||hasLiteralObject(child,value?.[key])||
       (value?.[key]===''&&child['x-bilibi-review-preserve-empty'])||edited(row,childPath);
   });
 }
@@ -186,14 +191,16 @@ function stepTitle(row) {
   const companyName=company&&referenceName(row.input[company[0]]);
   const personName=row.input.name||(person&&referenceName(row.input[person[0]]));
   if(companyName&&personName&&properties.organisation_id)return 'Add '+personName+' to '+companyName+(row.input.title?' as '+row.input.title:'');
-  const target=Object.values(row.input).flatMap(value=>value&&typeof value==='object'&&!value.$ref?[value,...Object.values(value)]:[value]).map(referenceName).find(Boolean);
+  const target=Object.entries(row.input).filter(([key])=>!literalObject(properties[key])).flatMap(([,value])=>value&&typeof value==='object'&&!value.$ref?[value,...Object.values(value)]:[value]).map(referenceName).find(Boolean);
   return (row.operation?.title||state.data.operation.title)+(target?' for '+target:'');
 }
 const restricted = value => value && typeof value === 'object' && value.restricted === true;
+const restrictedDraft = (row,schema,key,value) => row.restricted?.has(key)||(!literalObject(schema)&&restricted(value));
 const unwrap = value => value && Object.hasOwn(value,'result') ? value.result : value;
 function el(tag, attributes={}, children=[]) {
   const node=document.createElement(tag);
   for(const [key,value] of Object.entries(attributes)) {
+    if(key==='data-locked'&&typeof value==='boolean'){node.dataset.locked=String(value);continue;}
     if(value===undefined || value===null || value===false) continue;
     if(key==='text') node.textContent=value;
     else if(key.startsWith('on')) node.addEventListener(key.slice(2),value);
@@ -206,7 +213,7 @@ const CHECK_DELAY=700, STATUS_EVERY=15000;
 const state={ data:null, rows:[], fields:[], plans:[], busy:false, saving:false, planning:false, stopRequested:false, cancelled:false, uncertain:false, finished:false, replaced:false, revision:0, plansRevision:-1, checkTimer:0, recheck:false, checkProblem:null, checkFailed:null, checkStopped:false, statusAt:0, next:0, nextToolAt:0, choices:new Map(), stepup:false, renderedRows:RENDER_STEP, renderedReviews:RENDER_STEP };
 const pending=new Map();
 const prefix=Array.from(crypto.getRandomValues(new Uint8Array(12)),b=>b.toString(16).padStart(2,'0')).join('');
-let sequence=0, hostOrigin=null, host={};
+let sequence=0, hostOrigin=null, host={}, browserReview=false;
 function post(message) { parent.postMessage(message,hostOrigin && hostOrigin!=='null'?hostOrigin:'*'); }
 function request(method,params) {
   return new Promise((resolve,reject)=>{
@@ -278,6 +285,14 @@ new ResizeObserver(()=>notify('ui/notifications/size-changed',{height:Math.ceil(
 function busy(value) {state.busy=value;buttons();}
 const terminal=()=>state.cancelled||state.uncertain||state.finished||state.replaced;
 const entryWord=()=>state.data?.linked?'Step':'Entry';
+const companyCreate=row=>(row.key||state.data.key)==='core.company.create';
+const linkedCompanyReview=()=>state.data.linked&&state.rows.some(companyCreate);
+const inlineCompanyRow=row=>!browserReview&&companyCreate(row);
+const inlineCompanyReview=()=>state.rows.some(inlineCompanyRow);
+const inputSignature=input=>JSON.stringify(input,(_,value)=>
+  value&&typeof value==='object'&&!Array.isArray(value)?Object.fromEntries(Object.keys(value).sort().map(key=>[key,value[key]])):value);
+const duplicateReasonHelp=()=>browserReview?'Enter a reason and select Review reason.':'Open this review in Bilibi to enter a duplicate reason.';
+const needsDuplicateReason=row=>row.state==='draft'&&companyCreate(row)&&previewFor(row).duplicate_confirmation_required===true;
 // Why Approve cannot save now, and what to do next; ready only for the exact checked revision.
 function approveState() {
   if(!state.data)return {ready:false,reason:'Connecting to Bilibi…'};
@@ -300,7 +315,14 @@ function approveState() {
     const what=first?label(first[0].split('.').at(-1))+': '+[].concat(first[1]).join(' '):errorText(row.error);
     return {ready:false,problem:true,reason:entryWord()+' '+(index+1)+' needs a change: '+what+(/[.!?]$/.test(what)?'':'.')+(refused.length>1?' ('+refused.length+' '+(state.data.linked?'steps':'entries')+' need changes.)':'')+' Fix the marked field.'};
   }
+  const duplicate=state.rows.findIndex(needsDuplicateReason);
+  if(duplicate>=0)return {ready:false,problem:true,reason:entryWord()+' '+(duplicate+1)+' needs a duplicate reason. '+duplicateReasonHelp()};
+  if(browserReview&&included.some(row=>row.duplicateReason!==undefined))return {ready:false,problem:true,reason:'Select Review reason to check your duplicate reason before approving.'};
   if(!state.plans.length||state.plansRevision!==state.revision)return {ready:false,reason:'Checking your latest edits…'};
+  if(!browserReview&&linkedCompanyReview()&&state.plans.some(batch=>batch.operations.some((op,index)=>
+    inputSignature(op.input)!==batch.rows[index].originalInput))) {
+    return {ready:false,problem:true,reason:'Open this review in Bilibi to make and approve changes to linked steps.'};
+  }
   const count=state.plans.reduce((n,p)=>n+p.rows.length,0);
   return {ready:true,reason:'Ready: saves '+count+' '+(count===1?'entry':'entries')+' on '+state.data.instance.label+(state.data.linked||state.plans.length===1?' in one step.':' in '+state.plans.length+' batches.')};
 }
@@ -312,7 +334,7 @@ function buttons() {
   if(reason.dataset.tone!==tone)reason.dataset.tone=tone;
   $('update').hidden=done||state.planning||!(state.checkStopped||state.checkFailed);$('update').disabled=state.busy;
   $('cancel').disabled=state.busy||done||!state.data||!state.rows.some(row=>row.state==='draft'||row.state==='excluded');
-  $('add').disabled=state.busy||done||!state.data||state.rows.some(row=>row.state==='done')||state.rows.length>=state.data.review_max_entries;
+  $('add').disabled=inlineCompanyReview()||state.busy||done||!state.data||state.rows.some(row=>row.state==='done')||state.rows.length>=state.data.review_max_entries;
   $('stop').hidden=!state.planning||state.rows.filter(row=>row.state==='draft').length<=(state.data?.plan_max_operations||Infinity);$('stop').disabled=!state.planning||state.stopRequested;
   for(const control of $('editor').querySelectorAll('input,select,textarea,button')) control.disabled=state.busy||done||control.dataset.locked==='true';
   const text='Approve'+(approval.ready?' '+state.plans.reduce((n,p)=>n+p.rows.length,0)+' on '+state.data.instance.label:'');
@@ -376,11 +398,15 @@ async function opened(answer) {
   let data=answer?.structuredContent;
   if(data===undefined) {const text=answer?.content?.find(c=>c.type==='text');data=text?JSON.parse(text.text):{};}
   if(answer?.isError||!data.operation)throw new Error(data.error||'Bilibi could not open this review.');
-  const rows=data.operations?data.operations.map((op,index)=>({...newRow(op.input,data.descriptions[index]),key:op.key,operation:data.descriptions[index]})):data.entries.map(input=>newRow(input,data.operation));
+  const rows=data.operations?data.operations.map((op,index)=>({...newRow(op.input,data.descriptions[index]),key:op.key,operation:data.descriptions[index],originalInput:inputSignature(op.input)})):data.entries.map(input=>newRow(input,data.operation));
   delete data.entries;delete data.operations;state.data=data;state.rows=rows;state.renderedRows=Math.min(RENDER_STEP,state.rows.length);applyHost({});state.fields=fields(data.operation.input);
   banner(data.instance);
   $('title').textContent=data.linked?'Review linked steps':data.operation.title;
-  $('row-actions').hidden=!!data.linked;
+  $('row-actions').hidden=!!data.linked||inlineCompanyReview();
+  if(inlineCompanyReview()&&data.review_url) {
+    const link=recordLink(data.review_url,'Open this review in Bilibi to make changes');
+    if(link){$('browser-edit').append(link);$('browser-edit').hidden=false;}
+  }
   status('Loading choices…');busy(true);
   async function choices(schema) {
     if(schema['x-bilibi-picklist']) {
@@ -414,8 +440,10 @@ function edited(row,path) {
   for(let length=path.length;length>0;length--)if(row.edited.has(pathKey(path.slice(0,length))))return true;
   return false;
 }
-function plannedInput(row) {
+function plannedInput(row,linkedCompany) {
   const input=clone(row.input);
+  if(inlineCompanyRow(row))return input;
+  const preserveBlanks=linkedCompany&&!browserReview;
   function prune(schema,value,path) {
     if(!schema||value===null||typeof value!=='object')return;
     if(schema.type==='array') {if(Array.isArray(value))value.forEach((item,index)=>prune(schema.items,item,[...path,index]));return;}
@@ -425,8 +453,8 @@ function plannedInput(row) {
       const childPath=[...path,key];
       const optional=!required.includes(key);
       if(!choiceAvailable(schema,value,key))delete value[key];
-      else if(optional&&(restricted(value[key])||row.restricted?.has(childPath.join('.'))))delete value[key];
-      else if(value[key]===''&&optional&&!child['x-bilibi-review-preserve-empty']&&(!clearableString(child)||!edited(row,childPath)))delete value[key];
+      else if(optional&&restrictedDraft(row,child,childPath.join('.'),value[key]))delete value[key];
+      else if(value[key]===''&&optional&&!child['x-bilibi-review-preserve-empty']&&(!clearableString(child)||(!preserveBlanks&&!edited(row,childPath))))delete value[key];
       else prune(child,value[key],childPath);
     }
   }
@@ -447,12 +475,12 @@ function discardPlans(plans=state.plans) {
   for(const batch of plans)batch.operations.length=0;
   plans.length=0;
 }
-function outcomeOperations(rows) {
-  return rows.map(row=>{
-    const operation={key:row.key||state.data.key,input:plannedInput(row)};
-    scrubWriteOnly(schemaFor(row),operation.input);
-    return operation;
-  });
+function outcomeOperations(batches) {
+  return batches.flatMap(batch=>batch.operations.map((operation,index)=>{
+    const result=clone(operation);
+    scrubWriteOnly(schemaFor(batch.rows[index]),result.input);
+    return result;
+  }));
 }
 // The value the owner's latest check reports for a field the draft leaves to its default.
 function findField(value,key,depth=0) {
@@ -471,7 +499,7 @@ function control(row,schema,path,required=false,position={}) {
   if(path.length===1&&!choiceAvailable(root,row.input,key))return null;
   const stored=getValue(row.input,path);
   const value=stored===undefined&&path.length===1&&path[0]==='code'?previewFor(row).changes?.find(change=>change.field==='code')?.to:stored;
-  const step=linkedStep(value);
+  const step=literalObject(schema)?0:linkedStep(value);
   const source=step>0&&step<=state.rows.indexOf(row)?state.rows[step-1]:null;
   const linkedKind=source?.operation?.creates?.kind;
   const verbatim=path.length===1&&verbatimField(root,key);
@@ -479,10 +507,12 @@ function control(row,schema,path,required=false,position={}) {
   const name=schema.title||(linkedKind?label(linkedKind):label(String(path.at(-1))));
   const id='field-'+state.rows.indexOf(row)+'-'+path.map(p=>encodeURIComponent(p)).join('-');
   const box=el('div',{class:'field'});
-  const locked=restricted(value)||row.state==='done'||row.state==='excluded'||row.restricted?.has(key);
+  const locked=restrictedDraft(row,schema,key,value)||row.state==='done'||row.state==='excluded';
   const errors=el('span',{class:'error',id:id+'-error',text:(row.fields[key]||[]).join(' ')});
   row.placed?.add(key);
+  const canChange=()=>!inlineCompanyRow(row)&&!locked&&!state.busy&&!terminal()&&row.state==='draft';
   function change(value) {
+    if(!canChange())return;
     if(path.length===1) {
       try{row.input=editedInput(root,row.input,{[key]:value});}
       catch(error){renderEditor();status(error.message,'warning');return;}
@@ -497,27 +527,47 @@ function control(row,schema,path,required=false,position={}) {
     box.append(el('a',{href:'#entry-'+step,text:referenceName(value)||'the new '+linkedKind+' (step '+step+')'}),errors);
     return box;
   }
-  if(verbatim) {
+  if(inlineCompanyRow(row)||verbatim) {
     const text=fieldText(value);
     box.classList.add('field-group');
     box.append(el('pre',{id,class:'verbatim',text:text.replace(/\r\n?/g,'\n')}),errors);
-    if(!locked)box.append(el('span',{class:'muted',text:'To change this text, cancel this review and submit it again, or edit it in the browser.'}));
+    if(!locked&&!inlineCompanyRow(row))box.append(el('span',{class:'muted',text:'To change this text, cancel this review and submit it again, or edit it in the browser.'}));
     return box;
   }
   if(schema.type==='object'&&schema.additionalProperties===true) {
     const draftKey=pathKey(path),draft=row.jsonDrafts.get(draftKey);
     const nestedErrors=Object.entries(row.fields).filter(([field])=>field===key||field.startsWith(key+'.')).flatMap(([field,messages])=>messages.map(message=>field+': '+message));
-    const area=el('textarea',{id,rows:4,'aria-label':name+' · entry '+(state.rows.indexOf(row)+1),'aria-describedby':id+'-error','data-locked':locked,text:draft??JSON.stringify(value??{},null,2)});
+    const area=el('textarea',{id,rows:4,'aria-label':name+' · entry '+(state.rows.indexOf(row)+1),'aria-describedby':id+'-error','data-locked':locked,text:draft??(literalObject(schema)?(value===undefined?'':JSON.stringify(value,null,2)):JSON.stringify(value??{},null,2))});
+    const optionalLiteral=literalObject(schema)&&!required;
+    function clearLiteral() {
+      row.jsonDrafts.delete(draftKey);
+      area.value='';errors.textContent='';area.setAttribute('aria-invalid','false');
+      change(undefined);
+    }
+    const clear=optionalLiteral&&el('button',{type:'button',text:'Clear '+name,'data-locked':locked,onclick:()=>{
+      if(!canChange())return;
+      clearLiteral();
+      renderEditor();
+    }});
     errors.textContent=nestedErrors.join(' ');area.disabled=locked;
     area.addEventListener('input',()=>{
-      const text=area.value;invalidate();row.jsonDrafts.set(draftKey,text);
+      if(!canChange())return;
+      const text=area.value;
+      if(optionalLiteral&&!text.trim()){clearLiteral();return;}
+      invalidate();row.jsonDrafts.set(draftKey,text);
       try {
         const parsed=JSON.parse(text);
         if(!parsed||Array.isArray(parsed)||typeof parsed!=='object')throw new Error('Enter a JSON object.');
         row.jsonDrafts.delete(draftKey);change(parsed);errors.textContent='';area.setAttribute('aria-invalid','false');
       } catch(error) {errors.textContent='Enter a valid JSON object.';area.setAttribute('aria-invalid','true');}
     });
-    box.append(area,errors);if(schema.description)box.append(el('span',{class:'muted',text:schema.description}));return box;
+    if(browserReview&&companyCreate(row)&&literalObject(schema)&&stored===undefined&&draft===undefined&&!locked) {
+      box.append(el('details',{},[el('summary',{text:'Add '+name}),area,errors,clear]));
+    } else {
+      box.append(area,errors);
+      if(clear&&(value!==undefined||draft!==undefined))box.append(clear);
+    }
+    if(schema.description)box.append(el('span',{class:'muted',text:schema.description}));return box;
   }
   if(schema.type==='object') {
     box.classList.add('field-group');
@@ -532,7 +582,7 @@ function control(row,schema,path,required=false,position={}) {
     const items=Array.isArray(value)?value:[];
     for(let i=0;i<items.length;i++) {
       const item=control(row,schema.items,[...path,i],true,position);
-      item.append(el('button',{type:'button',text:'Remove item','data-locked':locked,onclick:()=>{items.splice(i,1);change(items);renderEditor();}}));list.append(item);
+      item.append(el('button',{type:'button',text:'Remove item','data-locked':locked,onclick:()=>{change(items.filter((_,index)=>index!==i));renderEditor();}}));list.append(item);
     }
     box.append(list,el('button',{type:'button',text:'+ Add item','data-locked':locked,onclick:()=>{change([...items,schema.items.type==='object'?{}:schema.items.type==='boolean'?false:'']);renderEditor();}}));return box;
   }
@@ -682,9 +732,10 @@ function renderEditorNow() {
     const shown=Math.min(state.renderedRows,state.rows.length);
     state.rows.slice(0,shown).forEach((row,index)=>{
       const checkbox=el('input',{type:'checkbox',checked:row.state!=='excluded','aria-label':'Include entry '+(index+1),'data-locked':row.state==='done'||row.state==='uncertain',onchange:()=>{
+        if(inlineCompanyReview())return;
         row.state=checkbox.checked?'draft':'excluded';invalidate();renderEditor();
       }});
-      const first=el('td',{},[el('div',{class:'row'},[checkbox,el('span',{text:String(index+1)}),el('button',{type:'button',text:'×','aria-label':'Remove entry '+(index+1),title:'Remove entry','data-locked':row.state==='done'||row.state==='uncertain',onclick:()=>{state.rows.splice(index,1);invalidate();renderEditor();focusCell(Math.min(index,state.rows.length-1),0);}})]),el('span',{class:'state',text:row.state==='draft'?(row.error?'Refused':row.preview?'Ready':'Draft'):label(row.state)})]);
+      const first=el('td',{},[el('div',{class:'row'},[!inlineCompanyReview()&&checkbox,el('span',{text:String(index+1)}),!inlineCompanyReview()&&el('button',{type:'button',text:'×','aria-label':'Remove entry '+(index+1),title:'Remove entry','data-locked':row.state==='done'||row.state==='uncertain',onclick:()=>{state.rows.splice(index,1);invalidate();renderEditor();focusCell(Math.min(index,state.rows.length-1),0);}})]),el('span',{class:'state',text:row.state==='draft'?(row.error?'Refused':row.preview?'Ready':'Draft'):label(row.state)})]);
       const tr=el('tr',{'data-state':row.state},[first]);
       state.fields.forEach(([key,schema],col)=>tr.append(el('td',{},[control(row,schema,[key],state.data.operation.input.required?.includes(key),{row:index,col})])));
       tr.append(el('td',{},[el('span',{class:row.error?'error':'muted',text:row.error?errorText(row.error):row.state==='done'?'Saved':row.preview?'See changes below':'Checking…'})]));body.append(tr);
@@ -720,7 +771,7 @@ function tsv(text) {
   rows.at(-1).push(cell);if(rows.at(-1).length===1&&rows.at(-1)[0]===''&&rows.length>1)rows.pop();return rows;
 }
 function paste(event,startRow,startCol) {
-  if(state.data.linked)return;
+  if(state.data.linked||inlineCompanyReview())return;
   const text=event.clipboardData?.getData('text/plain');
   if(!text||!/[\t\n\r]/.test(text)||state.busy||state.cancelled)return;
   event.preventDefault();
@@ -730,7 +781,7 @@ function paste(event,startRow,startCol) {
     // Paste is all-or-nothing for locked/structured cells. Validation remains the owner's plan.
     for(let r=0;r<matrix.length;r++)for(let c=0;c<matrix[r].length;c++) {
       const row=state.rows[startRow+r], [key,schema]=state.fields[startCol+c];
-      if(row&&(row.state!=='draft'||restricted(row.input[key])||row.restricted?.has(key)))throw new Error('The pasted block includes an entry or field that cannot be edited.');
+      if(row&&(row.state!=='draft'||restrictedDraft(row,schema,key,row.input[key])))throw new Error('The pasted block includes an entry or field that cannot be edited.');
       if(['object','array'].includes(schema.type))throw new Error('Paste into simple columns; edit grouped fields in their controls.');
     }
     const drafts=matrix.map((cells,r)=>{
@@ -782,7 +833,7 @@ async function waitUntilRequest(deadline,checked,total,message='') {
 function reserveRequest() {
   state.nextToolAt=Date.now()+Math.ceil(60_000/state.data.mcp_requests_per_minute);
 }
-const previewInternals=new Set([...internalFields,'meta','references','location','admin1','localities','postcodes','kinds','organisation_id','person_id','company_id','address_id','affiliation_id','created_at','updated_at','restricted','kind','owner','duplicates_likely','duplicate_candidates','notice']);
+const previewInternals=new Set([...internalFields,'meta','references','location','admin1','localities','postcodes','kinds','organisation_id','person_id','company_id','address_id','affiliation_id','created_at','updated_at','restricted','kind','owner','duplicates_likely','duplicate_candidates','duplicate_confirmation_required','notice']);
 function valueText(value) {
   if(restricted(value))return 'Restricted';
   if(value===null||value===undefined||value==='')return 'Empty';
@@ -801,10 +852,11 @@ function choiceText(schema,answer) {
 function facts(value,row) {
   const updating=/\.(update|edit|replace|end)$/.test(row.key||state.data.key);
   const lines=el('div'),choices=new Map(labelledChoices(row));
-  function line(name,to,from,changed=false,verbatim=false) {
-    if(verbatim) {
-      const block=el('div',{class:'value-line'},[el('p',{text:name}),el('pre',{class:'verbatim',text:valueText(to)})]);
-      if(changed&&hasValue(from))block.prepend(el('p',{text:'Before'}),el('pre',{class:'verbatim',text:valueText(from)}));
+  function line(name,to,from,changed=false,verbatim=false,structured=false) {
+    if(verbatim||structured) {
+      const display=structured?value=>JSON.stringify(value,null,2):valueText;
+      const block=el('div',{class:'value-line'},[el('p',{text:name}),el('pre',{class:'verbatim',text:display(to)})]);
+      if(changed&&hasValue(from))block.prepend(el('p',{text:'Before'}),el('pre',{class:'verbatim',text:display(from)}));
       lines.append(block);
       return;
     }
@@ -818,11 +870,12 @@ function facts(value,row) {
     if(Array.isArray(value.changes)) {
       for(const change of value.changes) {
         if(previewInternals.has(change.field)||JSON.stringify(change.from)===JSON.stringify(change.to))continue;
-        line(label(change.field),change.to,change.from,updating||hasValue(change.from));
+        line(label(change.field),change.to,change.from,updating||hasValue(change.from),false,literalObject(schemaFor(row).properties?.[change.field]));
       }
     }
     for(const [key,item]of Object.entries(value)) {
-      if(previewInternals.has(key)||['changes','summary','before'].includes(key)||(!before&&!hasValue(item)))continue;
+      const schema=schemaFor(row).properties?.[key];
+      if(previewInternals.has(key)||['changes','summary','before'].includes(key)||(!before&&!hasValue(item)&&!hasLiteralObject(schema,item)))continue;
       if((key==='url'||key==='path')&&typeof item==='string') {
         if(key==='path'&&value.url)continue;
         try {
@@ -842,11 +895,12 @@ function facts(value,row) {
       }
       const name=[...path,label(key)];
       const old=before?.[key];
-      if(item&&typeof item==='object'&&!Array.isArray(item)&&!restricted(item)&&!item.$ref&&!Object.values(item).some(child=>child?.$ref))walk(item,name,old||before);
+      const structured=literalObject(schema);
+      if(!structured&&item&&typeof item==='object'&&!Array.isArray(item)&&!restricted(item)&&!item.$ref&&!Object.values(item).some(child=>child?.$ref))walk(item,name,old||before);
       else {
         const verbatim=verbatimField(schemaFor(row),key);
         const changed=!!before&&JSON.stringify(old)!==JSON.stringify(item);
-        if(verbatim||!before||changed)line(name.join(' · '),item,old,changed,verbatim);
+        if(verbatim||!before||changed)line(name.join(' · '),item,old,changed,verbatim,structured);
       }
     }
   }
@@ -860,6 +914,45 @@ function duplicateWarning(preview) {
   const candidates=preview.duplicate_candidates||[];
   const matches=candidates.map(candidate=>candidate.name||candidate.label||candidate.company?.name).filter(Boolean);
   return el('p',{class:'clear-note',text:'Possible duplicate'+(matches.length?': '+matches.join(', '):' found. Check the existing record before approving.')});
+}
+function companyDuplicateReview(row,preview,index) {
+  const candidates=preview.duplicate_candidates||[];
+  const override=preview.create_anyway;
+  const audited=Array.isArray(preview.duplicate_candidates)?(override?.candidate_ids||[]):[];
+  if(!preview.duplicates_likely&&!override)return null;
+  const panel=el('div',{class:'value-line'});
+  const title=candidate=>(candidate.name||'Company')+' (#'+candidate.id+')';
+  const suggestions=candidates.filter(candidate=>!audited.includes(candidate.id));
+  if(suggestions.length)panel.append(el('p',{class:'clear-note',text:'Possible duplicates: '+suggestions.map(title).join(', ')}));
+  else if(preview.duplicates_likely&&!candidates.length)panel.append(el('p',{class:'clear-note',text:'Possible duplicate found.'}));
+  if(override) {
+    const records=audited.map(id=>title(candidates.find(candidate=>candidate.id===id)||{id}));
+    panel.append(el('p',{text:'Reason for creating another company'}),el('p',{class:'verbatim',text:override.reason}),
+      el('p',{text:records.length?'Companies recorded in history: '+records.join(', '):'No company IDs will be recorded in history.'}));
+  }
+  if(browserReview&&row.state==='draft'&&!terminal()&&preview.duplicates_likely) {
+    const id='duplicate-reason-'+index;
+    const reason=el('textarea',{id,rows:2,maxlength:500,required:true,text:row.duplicateReason??override?.reason??''});
+    reason.addEventListener('input',()=>{
+      if(override?reason.value!==override.reason:reason.value.trim())row.duplicateReason=reason.value;
+      else delete row.duplicateReason;
+      buttons();
+    });
+    const form=el('form',{},[el('label',{for:id,text:'Reason for creating another company'}),reason,
+      el('button',{type:'submit',text:'Review reason'})]);
+    form.addEventListener('submit',event=>{
+      event.preventDefault();
+      if(state.busy||state.planning||state.checkTimer||state.checkFailed||state.checkStopped||terminal()||row.state!=='draft')return;
+      if(!reason.value.trim()){reason.focus();return;}
+      row.input.create_anyway={reason:reason.value,candidate_ids:override?.candidate_ids??candidates.map(candidate=>candidate.id)};
+      delete row.duplicateReason;
+      invalidate();
+    });
+    panel.append(override?el('details',{open:row.duplicateReason!==undefined},[
+      el('summary',{text:'Edit reason'}),form
+    ]):form);
+  }
+  return panel;
 }
 const recordLink=(path,text)=>{
   try {
@@ -894,10 +987,21 @@ function renderReviews() {
   const rows=state.rows.map((row,index)=>({row,index})).filter(({row})=>row.preview||row.error||row.result);
   rows.slice(0,state.renderedReviews).forEach(({row,index})=>{
     const detail=el('article',{},[el('h2',{text:(index+1)+'. '+(state.data.linked?stepTitle(row):row.operation?.title||state.data.operation.title)+(row.state==='done'?' · Saved':'')})]);
-    if(row.error)detail.append(el('p',{class:'error',text:errorText(row.error)}));
-    else {
-      const preview=previewFor(row),warning=duplicateWarning(preview);
-      if(warning)detail.append(warning);
+    if(row.error) {
+      detail.append(el('p',{class:'error',text:errorText(row.error)}));
+      if(browserReview&&companyCreate(row)&&row.input.create_anyway&&row.state==='draft'&&!terminal()&&
+        Object.keys(row.fields).some(field=>field==='create_anyway'||field.startsWith('create_anyway.'))) {
+        detail.append(el('button',{type:'button',text:'Review matches again',onclick:()=>{
+          if(state.busy||state.planning||state.checkTimer||terminal())return;
+          row.duplicateReason=row.input.create_anyway.reason;
+          delete row.input.create_anyway;
+          invalidate();
+        }}));
+      }
+    } else {
+      const preview=previewFor(row);
+      const duplicate=companyCreate(row)?companyDuplicateReview(row,preview,index):duplicateWarning(preview);
+      if(duplicate)detail.append(duplicate);
       detail.append(facts(preview,row));
     }
     $('reviews').append(detail);
@@ -918,6 +1022,7 @@ async function check() {
   const revision=state.revision;
   const rows=state.rows.filter(row=>row.state==='draft'),limit=state.data.plan_max_operations;
   if(!rows.length)return buttons();
+  const linkedCompany=linkedCompanyReview();
   const plans=[];let refused=0,checked=0,stopped=false,stale=false;
   state.planning=true;state.stopRequested=false;state.checkFailed=null;state.checkStopped=false;
   if(rows.length>limit){$('progress').hidden=false;$('progress').max=rows.length;$('progress').value=0;}
@@ -925,7 +1030,7 @@ async function check() {
   buttons();
   try {
     planning: for(let offset=0;offset<rows.length;offset+=limit) {
-      const group=rows.slice(offset,offset+limit),operations=group.map(row=>({key:row.key||state.data.key,input:plannedInput(row)}));
+      const group=rows.slice(offset,offset+limit),operations=group.map(row=>({key:row.key||state.data.key,input:plannedInput(row,linkedCompany)}));
       let answer;
       for(;;) {
         if(revision!==state.revision){stale=true;break planning;}
@@ -957,6 +1062,9 @@ async function check() {
         const row=group[result.index];if(!row)continue;
         row.preview=result.preview;row.error=result.valid?null:result.error;
         row.fields=result.error?.fields||{};
+        if(browserReview&&companyCreate(row)&&result.valid&&previewFor(row).duplicates_likely===false) {
+          delete row.duplicateReason;
+        }
         for(const [path,messages]of Object.entries(row.fields))if(messages.some(m=>/restricted/i.test(m))){row.restricted??=new Set();row.restricted.add(path);}
         for(const [key] of labelledChoices(row))if(!row.opened.has(key)&&!row.edited.has(pathKey([key]))){const value=findField(previewFor(row),key);if(typeof value==='boolean')row.opened.set(key,value);}
         if(!result.valid)refused++;
@@ -971,13 +1079,14 @@ async function check() {
       $('reviews').hidden=true;
       status('Stopped after checking '+checked+' of '+rows.length+' entries. Press Check again, or edit an entry, to check again.','warning');return;
     }
-    if(!refused){state.plans=plans;state.plansRevision=revision;state.next=0;}
-    else {
+    const needsReason=rows.some(needsDuplicateReason);
+    if(!refused&&!needsReason){state.plans=plans;state.plansRevision=revision;state.next=0;}
+    else if(refused) {
       // Tell the model once per distinct refusal, not on every automatic check.
       const refusal=JSON.stringify(contextRows(state.rows));
       if(refusal!==state.lastRefusal){state.lastRefusal=refusal;context('Review entries were refused on '+state.data.instance.label+(state.data.linked?'. Correct the linked steps before planning again.':'. Correct or exclude them before planning again.'),{rows:contextRows(state.rows)});}
     }
-    status(refused?refused+' '+(refused===1?(state.data.linked?'step needs':'entry needs'):(state.data.linked?'steps need':'entries need'))+' a change. Fix the marked fields'+(state.data.linked?'':' or untick the entry')+'; the review checks again as you edit.':rows.length+' '+(rows.length===1?'entry is':'entries are')+' ready on '+state.data.instance.label+'. Review every change below, then approve.',refused?'warning':'info');
+    status(refused?refused+' '+(refused===1?(state.data.linked?'step needs':'entry needs'):(state.data.linked?'steps need':'entries need'))+' a change. Fix the marked fields'+(state.data.linked?'':' or untick the entry')+'; the review checks again as you edit.':needsReason?duplicateReasonHelp():rows.length+' '+(rows.length===1?'entry is':'entries are')+' ready on '+state.data.instance.label+'. Review every change below, then approve.',refused?'warning':'info');
   }catch(error){
     if(revision!==state.revision){stale=true;return;}
     discardPlans();state.checkFailed=error.message;status('The check could not finish: '+error.message+' Your edits are kept. Press Check again.','danger');
@@ -1043,7 +1152,7 @@ function explainBlocked() {
 async function approve(stepUpCode) {
   if(!approveState().ready)return explainBlocked();
   const pending=state.plans.slice(state.next),total=pending.reduce((n,p)=>n+p.rows.length,0),positions=new Map(state.rows.map((row,index)=>[row,index+1]));let savedThisRun=0;
-  const finalOperations=outcomeOperations(state.rows.filter(row=>row.state==='draft'));
+  const finalOperations=outcomeOperations(pending);
   state.saving=true;busy(true);$('progress').hidden=false;$('progress').max=total;$('progress').value=0;
   for(const batch of pending)for(const row of batch.rows) {
     row.saveError=null;row.approved=new Map();
@@ -1110,6 +1219,7 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
 window.addEventListener('focus',recheckCurrent);
 $('stop').addEventListener('click',()=>{if(!state.planning||state.stopRequested)return;state.stopRequested=true;status('Stopping after the current group…','warning');buttons();});
 $('add').addEventListener('click',()=>{
+  if(inlineCompanyReview())return;
   if(state.rows.length>=state.data.review_max_entries)return status('A review can hold up to '+state.data.review_max_entries.toLocaleString()+' entries. Split this into smaller reviews.','warning');
   const showingAll=state.renderedRows>=state.rows.length;
   state.rows.push(newRow());if(showingAll)state.renderedRows=state.rows.length;invalidate();renderEditor();
@@ -1121,7 +1231,7 @@ $('fullscreen').addEventListener('click',async()=>{
   }catch(error){status('The host could not expand this review. You can keep editing here.','warning');}
 });
 request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'bilibi-review-entries',version:'1'},appCapabilities:{availableDisplayModes:['inline','fullscreen']}})
-  .then(result=>{applyHost(result.hostContext||{});notify('ui/notifications/initialized');})
+  .then(result=>{browserReview=result.hostInfo?.name==='bilibi-browser'&&hostOrigin===location.origin;applyHost(result.hostContext||{});notify('ui/notifications/initialized');})
   .catch(error=>status('Open this review in a host that supports MCP Apps. '+error.message,'warning'));
 })();
 </script></body></html>
