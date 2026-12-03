@@ -73,6 +73,7 @@ pub(crate) struct WorkingTarget<'a> {
     pub enabled_session: Option<&'a str>,
     pub acting: Option<(i64, i64)>,
     pub acting_company: Option<i64>,
+    pub identity: Option<i64>,
 }
 
 impl AgentAccess {
@@ -137,10 +138,15 @@ impl AgentAccess {
             Some((tenant, user)) => {
                 let admitted = match target.enabled_session {
                     Some(session) => self
-                        .sessions
-                        .authority_of(client, target.tenant, target.user, session)
+                        .holder_authority(
+                            client,
+                            target.tenant,
+                            target.user,
+                            target.identity,
+                            session,
+                        )
                         .await?
-                        .is_some_and(|authority| authority.admits_tenant(tenant)),
+                        .is_some_and(|(_, authority)| authority.admits_tenant(tenant)),
                     None => false,
                 };
                 if !admitted {
@@ -177,6 +183,7 @@ impl AgentAccess {
             enabled_session: connection.enabled_session.as_deref(),
             acting: connection.acting,
             acting_company: connection.acting_company,
+            identity: connection.identity,
         };
         self.working_from(client, &target, own).await
     }
@@ -256,13 +263,24 @@ impl AgentAccess {
                 "A company sign-in connection works only in the company it was approved for.",
             ));
         }
+        if connection.identity.is_none() {
+            return Err(field(
+                "tenant_id",
+                "A tenant-bound sign-in connection works only in the tenant it was approved for.",
+            ));
+        }
         let session = connection
             .enabled_session
             .as_deref()
             .ok_or(Error::Unauthorized)?;
-        let authority = self
-            .sessions
-            .authority_of(sql, connection.tenant, connection.user, session)
+        let (_, authority) = self
+            .holder_authority(
+                sql,
+                connection.tenant,
+                connection.user,
+                connection.identity,
+                session,
+            )
             .await?
             .ok_or(Error::Unauthorized)?;
         Ok(Some(
@@ -299,6 +317,7 @@ impl ReadHandler for Tenants {
             let choices = access.users.tenant_choices(sql, scope).await?;
             Ok(json!(choices
                 .iter()
+                .filter(|choice| connection.identity.is_some() || choice.id == scope.tenant())
                 .map(|choice| json!({"id":choice.id,"name":choice.name,"current":choice.current,"own":choice.id==connection.tenant}))
                 .collect::<Vec<_>>())
             .into())
@@ -437,6 +456,9 @@ impl WriteHandler for SwitchTenant {
                 })
                 .await?;
             let (home_tenant, home_user) = (connection.tenant, connection.user);
+            let recipients = access
+                .connection_owner_recipients(tx.sql(), home_tenant, home_user, connection.identity)
+                .await?;
             let switched: std::time::SystemTime = tx
                 .sql()
                 .query_one("SELECT clock_timestamp()", &[])
@@ -448,7 +470,7 @@ impl WriteHandler for SwitchTenant {
             let background = access.background.clone();
             tx.after_commit(move || {
                 access.notify_confirmations(cancelled);
-                access.connections_changed_for(home_tenant, home_user);
+                access.notify_recipients(recipients);
                 if let Some(session) = holder {
                     background.spawn(
                         "ending the moved connection's reviews",
@@ -590,9 +612,12 @@ impl WriteHandler for SwitchCompany {
                 .map(|row| row.get(0))
                 .collect();
             let (home_tenant, home_user) = (connection.tenant, connection.user);
+            let recipients = access
+                .connection_owner_recipients(tx.sql(), home_tenant, home_user, connection.identity)
+                .await?;
             tx.after_commit(move || {
                 access.notify_confirmations(pending_confirmations);
-                access.connections_changed_for(home_tenant, home_user);
+                access.notify_recipients(recipients);
             });
             record_action(
                 tx.sql(),
