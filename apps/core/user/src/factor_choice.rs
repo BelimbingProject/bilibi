@@ -34,22 +34,19 @@ pub async fn state(
         .get("method")
         .map(String::as_str)
         .or_else(|| match methods.as_slice() {
-            [method] if method.method.id == two_factor::METHOD.id => Some(method.method.id),
+            [method]
+                if !confirm || (method.enrolled && method.method.id == two_factor::METHOD.id) =>
+            {
+                Some(method.method.id)
+            }
             _ => None,
         });
     if selected == Some(two_factor::METHOD.id) {
-        let enrolled = methods
-            .iter()
-            .any(|m| m.method.id == two_factor::METHOD.id && m.enrolled);
-        return Ok(
-            if confirm && !enrolled && choices.back.is_some() && !query.contains_key("method") {
-                Box::new(two_factor_ui::SetupPrompt::new(db, choices.users, scope, query).await?)
-            } else if confirm {
-                Box::new(two_factor_ui::ConfirmPage::new(db, choices.users, scope, query).await?)
-            } else {
-                Box::new(two_factor_ui::TwoFactorPage::new(db, choices.users, scope, query).await?)
-            },
-        );
+        return Ok(if confirm {
+            Box::new(two_factor_ui::ConfirmPage::new(db, choices.users, scope, query).await?)
+        } else {
+            Box::new(two_factor_ui::TwoFactorPage::new(db, choices.users, scope, query).await?)
+        });
     }
     if selected.is_some_and(|id| !methods.iter().any(|m| m.method.id == id)) {
         return Err(Error::Invalid);
