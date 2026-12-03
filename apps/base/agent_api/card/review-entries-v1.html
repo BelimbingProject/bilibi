@@ -429,7 +429,7 @@ function plannedInput(row) {
       const childPath=[...path,key];
       const optional=!required.includes(key);
       if(!choiceAvailable(schema,value,key))delete value[key];
-      else if(optional&&!literalObject(child)&&restrictedDraft(row,child,childPath.join('.'),value[key]))delete value[key];
+      else if(optional&&restrictedDraft(row,child,childPath.join('.'),value[key]))delete value[key];
       else if(value[key]===''&&optional&&!child['x-bilibi-review-preserve-empty']&&(!clearableString(child)||!edited(row,childPath)))delete value[key];
       else prune(child,value[key],childPath);
     }
@@ -853,7 +853,7 @@ function facts(value,row) {
       else {
         const verbatim=verbatimField(schemaFor(row),key);
         const changed=!!before&&JSON.stringify(old)!==JSON.stringify(item);
-        const masked=structured&&restrictionMarker(item)&&!restrictionMarker(row.input[key]);
+        const masked=structured&&restrictionMarker(item)&&(row.restricted?.has(key)||!restrictionMarker(row.input[key]));
         if(verbatim||!before||changed)line(name.join(' · '),item,old,changed,verbatim,structured&&!masked);
       }
     }

@@ -9,7 +9,7 @@ use crate::{
 use bilibi_authz::{authorize_key, authorize_proof, decide_proof, holds_proof, restrictions};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_party_ids::OrganisationId;
-use bilibi_tenancy::{Channel, OrganisationProvider, ProofClient, ProofFuture, ReadClient, Scope};
+use bilibi_tenancy::{OrganisationProvider, ProofClient, ProofFuture, ReadClient, Scope};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashSet;
@@ -695,6 +695,9 @@ async fn check_create_parent(
             "parent_id",
             "The parent company is archived.",
         ))),
+        Err(WriteError::NotFound) if !lock => {
+            Ok(Some(FieldError::new("parent_id", "does not exist")))
+        }
         Err(WriteError::NotFound) => Err(Error::NotFound),
         Err(WriteError::Access(error)) => Err(error),
         Err(_) => Err(Error::Internal),
@@ -784,10 +787,8 @@ pub(super) async fn preview_create_with_hierarchy(
     if trimmed(&new.code).is_none() {
         company.code = available_code(client, scope.tenant(), &company.name).await?;
     }
-    if scope.channel() == Channel::Job {
-        if let Some(error) = check_create_parent(client, scope, company.parent_id, false).await? {
-            return Ok(Err(vec![error]));
-        }
+    if let Some(error) = check_create_parent(client, scope, company.parent_id, false).await? {
+        return Ok(Err(vec![error]));
     }
     let mut errors = check_references(client, scope.tenant(), &company, None).await?;
     errors.extend(

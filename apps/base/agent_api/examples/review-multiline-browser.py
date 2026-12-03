@@ -29,8 +29,8 @@ const companyInput = {
   scope_activities:{restricted:true},
 };
 const emptyCompanyInput = {name:'Empty JSON Company',metadata:{},scope_activities:{}};
-const companyDraft = () => stage === 3 ? companyInput : emptyCompanyInput;
-let frame, stage = -1, corrected = false;
+const companyDraft = () => stage === 4 ? emptyCompanyInput : companyInput;
+let frame, stage = -1, corrected = false, restrictionChecked = false;
 
 function expect(value, message) {
   if (!value) throw new Error(message);
@@ -89,8 +89,31 @@ addEventListener('message', event => {
     } else if (method === 'tools/call' && params.name === 'plan') {
       const [operation] = params.arguments.operations;
       const input = operation.input;
+      if (stage === 5 && restrictionChecked) {
+        expect(!Object.hasOwn(input,'metadata') &&
+          JSON.stringify(input.scope_activities) === JSON.stringify(companyInput.scope_activities),
+          'The next plan must omit only the field explicitly restricted by the owner.');
+        reply({structuredContent:{valid:true,instance,results:[{index:0,valid:true,preview:{}}]}});
+        result.textContent = 'PASS: saved-query and Company JSON review';
+        return;
+      }
       if (stage >= 3) {
         expect(JSON.stringify(input) === JSON.stringify(companyDraft()),'Planning dropped literal Company JSON.');
+        if (stage === 5) {
+          reply({structuredContent:{valid:false,instance,results:[{
+            index:0,valid:false,error:{code:'invalid_input',fields:{metadata:['is restricted']}}
+          }]}});
+          when('#reviews article .error', () => {
+            const doc=frame.contentDocument;
+            expect(!doc.querySelector('#field-0-metadata') && doc.querySelector('#field-0-scope_activities'),
+              'The owner restriction must lock only Metadata.');
+            const name=doc.querySelector('#field-0-name');
+            restrictionChecked=true;
+            name.value='Edited Company';
+            name.dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
+          });
+          return;
+        }
         const changes = ['metadata','scope_activities'].map(field => ({field,from:null,to:input[field]}));
         reply({structuredContent:{valid:true,instance,results:[{index:0,valid:true,preview:{changes}}]}});
         when('#approve[aria-disabled="false"]', button => {
@@ -166,13 +189,13 @@ addEventListener('message', event => {
         expect(JSON.stringify(input) === JSON.stringify(companyDraft()),'Approval dropped literal Company JSON.');
         reply({structuredContent:{instance,results:[{result:{record:{id:1,...input}}}]}});
         when('#reviews .receipt', () => {
-          const json = [...frame.contentDocument.querySelectorAll('#reviews article pre')]
-            .map(node => JSON.stringify(JSON.parse(node.textContent)));
-          const expected = ['metadata','scope_activities'].map(key => JSON.stringify(companyDraft()[key]));
-          expect(JSON.stringify(json.sort()) === JSON.stringify(expected.sort()),
-            'The receipt omitted or mislabeled saved Company JSON.');
-          if (stage === 3) next();
-          else result.textContent = 'PASS: saved-query and Company JSON review';
+          const json = Object.fromEntries([...frame.contentDocument.querySelectorAll('#reviews article pre')]
+            .map(node => [node.previousElementSibling.textContent, JSON.parse(node.textContent)]));
+          for (const [label,key] of [['Record · Metadata','metadata'],['Record · Scope Activities','scope_activities']]) {
+            expect(JSON.stringify(json[label]) === JSON.stringify(companyDraft()[key]),
+              'The receipt omitted or mislabeled '+label+'.');
+          }
+          next();
         });
         return;
       }

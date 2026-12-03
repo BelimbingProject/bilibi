@@ -1,5 +1,7 @@
 //! Company page read models and audited writes missing from the original slice
-use crate::{organisation, CompanyFieldValues, CompanyService, CreateOutcome, NewCompany, UPDATE};
+use crate::{
+    organisation, CompanyFieldValues, CompanyService, CreateOutcome, FieldError, NewCompany, UPDATE,
+};
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
@@ -45,10 +47,9 @@ pub(crate) async fn create_with_context_in(
     activities: Option<Value>,
     metadata: Option<Value>,
 ) -> Result<CreateOutcome> {
-    if activities.as_ref().is_some_and(|value| !value.is_object())
-        || metadata.as_ref().is_some_and(|value| !value.is_object())
-    {
-        return Err(Error::Invalid);
+    let errors = validate_create_context(activities.as_ref(), metadata.as_ref());
+    if !errors.is_empty() {
+        return Ok(CreateOutcome::Refused(errors));
     }
     let result = organisation::create_with_fields(tx, scope, new, fields).await?;
     if let CreateOutcome::Created(company) = &result {
@@ -78,6 +79,36 @@ pub(crate) async fn create_with_context_in(
         .await?;
     }
     Ok(result)
+}
+
+pub(crate) fn validate_create_context(
+    activities: Option<&Value>,
+    metadata: Option<&Value>,
+) -> Vec<FieldError> {
+    [("scope_activities", activities), ("metadata", metadata)]
+        .into_iter()
+        .filter_map(|(field, value)| {
+            let value = value?;
+            if !value.is_object() {
+                Some(FieldError::new(field, "must be an object"))
+            } else if contains_nul(value) {
+                Some(FieldError::new(field, "must not contain a NUL character"))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn contains_nul(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.contains('\0'),
+        Value::Array(items) => items.iter().any(contains_nul),
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(key, value)| key.contains('\0') || contains_nul(value)),
+        _ => false,
+    }
 }
 
 pub(crate) const DETAIL_FIELDS: [&str; 4] = [

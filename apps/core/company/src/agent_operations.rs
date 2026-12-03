@@ -86,8 +86,12 @@ fn parse(
             bilibi_database::Error::Invalid,
         ))?;
     let mut fields = crate::CompanyFieldValues::new();
-    let activities = create_object(object.remove("scope_activities"), "scope_activities")?;
-    let metadata = create_object(object.remove("metadata"), "metadata")?;
+    let activities = object.remove("scope_activities");
+    let metadata = object.remove("metadata");
+    let errors = crate::page_data::validate_create_context(activities.as_ref(), metadata.as_ref());
+    if !errors.is_empty() {
+        return Err(invalid(errors));
+    }
     for (_, field) in crate::field_contributions::definitions()? {
         if let Some(value) = object.remove(field.id) {
             fields.insert(field.id.into(), value);
@@ -102,17 +106,6 @@ fn parse(
     let new = serde_json::from_value(company)
         .map_err(|_| bilibi_agent_api::Error::Backend(bilibi_database::Error::Invalid))?;
     Ok((new, fields, activities, metadata))
-}
-
-fn create_object(
-    value: Option<Value>,
-    field: &'static str,
-) -> bilibi_agent_api::Result<Option<Value>> {
-    match value {
-        None => Ok(None),
-        Some(value) if value.is_object() => Ok(Some(value)),
-        Some(_) => Err(invalid(vec![FieldError::new(field, "must be an object")])),
-    }
 }
 
 /// The agent's `custom` input: a list of `{key, value, values}` pairs (the

@@ -262,6 +262,49 @@ async fn main() -> Result<(), Error> {
         (manager.current_company(), agent_scope.current_company()),
     );
 
+    let parent_caps = vec![
+        bilibi_company::LIST,
+        bilibi_company::VIEW,
+        bilibi_company::TENANT_WIDE,
+    ];
+    client
+        .execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
+         SELECT $1,$2,capability,false FROM unnest($3::text[]) AS capability
+         ON CONFLICT (tenant_id,user_id,capability) DO UPDATE SET is_allowed=false",
+            &[&tenant, &manager.user(), &parent_caps],
+        )
+        .await?;
+    let mut parent_create = [PlannedOperation {
+        key: CREATE.into(),
+        input: json!({"name":format!("Parent reach proof {stamp}"),"parent_id":browser_baseline}),
+    }];
+    let hidden_parent = plans.preview(db, &agent, &parent_create).await?;
+    parent_create[0].input["parent_id"] = json!(i64::MAX);
+    let absent_parent = plans.preview(db, &agent, &parent_create).await?;
+    checks.check(
+        "AI preview refuses an existing or absent parent outside the member's reach",
+        [&hidden_parent, &absent_parent].into_iter().all(|plan| {
+            plan["valid"] == false
+                && plan["results"][0]["error"] == json!({"code":"missing_capability"})
+        }),
+        (&hidden_parent, &absent_parent),
+    );
+    client
+        .execute(
+            "DELETE FROM principal_capabilities
+         WHERE tenant_id=$1 AND user_id=$2 AND capability=ANY($3::text[])",
+            &[&tenant, &manager.user(), &parent_caps],
+        )
+        .await?;
+    parent_create[0].input["parent_id"] = json!(browser_baseline);
+    let reachable_parent = plans.preview(db, &agent, &parent_create).await?;
+    checks.check(
+        "tenant-wide Company reach permits the same parent",
+        reachable_parent["valid"] == true,
+        reachable_parent,
+    );
+
     println!("== browser duplicate confirmation");
     let mut page = mount(db, &pages, &manager).await?;
     let browser_form = json!({
@@ -551,6 +594,19 @@ async fn main() -> Result<(), Error> {
             rejected["results"][0]["error"]["fields"][field].is_array(),
             (&field, rejected),
         );
+        for invalid in [
+            json!({"outer":[{"note":"A\0B"}]}),
+            json!({"outer":[{"A\0B":"note"}]}),
+        ] {
+            suggested[0].input[field] = invalid;
+            let rejected = plans.preview(db, &agent, &suggested).await?;
+            checks.check(
+                "a nested NUL key or value is refused before approval",
+                rejected["results"][0]["error"]["fields"][field]
+                    == json!(["must not contain a NUL character"]),
+                (&field, rejected),
+            );
+        }
         suggested[0]
             .input
             .as_object_mut()
