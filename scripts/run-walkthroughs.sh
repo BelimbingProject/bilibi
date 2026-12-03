@@ -190,7 +190,7 @@ WALKTHROUGHS=(
   'core|document-expiry-retention|apps/core/document|expiry-retention-walkthrough|fixture-seed|BILIBI_DOCUMENT_EXPIRY_RETENTION=disposable BILIBI_DOCUMENT_EXPIRY_RETENTION_ROOT=@/documents|-'
   'core|geonames|apps/core/geonames|geonames-walkthrough|none|BILIBI_DISPOSABLE_GEONAMES_DEMO=yes|-'
   'core|geonames-import|apps/core/geonames|geonames-import-walkthrough|migrate|BILIBI_DISPOSABLE_GEONAMES_DEMO=yes|-'
-  'core|geonames-parity|apps/core/geonames|geonames-parity-walkthrough|migrate|BILIBI_DISPOSABLE_GEONAMES_DEMO=yes|-'
+  'core|geonames-parity|apps/core/geonames|geonames-parity-walkthrough|migrate|BILIBI_DISPOSABLE_GEONAMES_DEMO=yes GEONAMES_CACHE_DIR=@/geonames-cache|-'
   'core|geonames-postcodes|apps/core/geonames|geonames-postcodes-walkthrough|migrate|BILIBI_DISPOSABLE_GEONAMES_DEMO=yes|-'
   'core|party-contact|apps/core/party|contact-contract|none||-'
   'core|party-default-code|apps/core/party|default-code-contract|none||-'

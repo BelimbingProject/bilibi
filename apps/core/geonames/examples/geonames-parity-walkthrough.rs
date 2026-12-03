@@ -1,4 +1,7 @@
 //! The mounted browser events and a reviewed AI connection share these corrections.
+#[path = "support/refresh_parity.rs"]
+mod refresh_parity;
+
 use bilibi_agent_api::{
     page::PageContracts,
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
@@ -247,6 +250,7 @@ async fn main() -> Result<()> {
         connection: &connection,
     };
 
+    let refreshes = refresh_parity::run(db, &doors).await?;
     let dialog = doors
         .browser(db, "postcodes", &[json!({"type":"new-postcode"})])
         .await?;
@@ -776,6 +780,7 @@ async fn main() -> Result<()> {
     ).await?.get(0);
     assert_eq!(reference_history, 0, "global names remain reference data");
 
+    let denied_import = refresh_parity::pick(db, &doors, "FR").await?;
     let denied_create = doors.propose(db, CREATE, draft).await?;
     let denied_update = doors
         .propose(db, UPDATE_POSTCODE, update(&agent_row, "Denied place"))
@@ -790,6 +795,7 @@ async fn main() -> Result<()> {
          ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=false",
         &[&browser.tenant(), &browser.user(), &UPDATE],
     ).await?;
+    refresh_parity::refused(db, &doors, refreshes, denied_import).await?;
     let html = doors
         .browser_event(
             db,

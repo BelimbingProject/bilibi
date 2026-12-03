@@ -12,12 +12,14 @@
 //! (`{id}|{revision}`), so a redrawn row commits with
 //! the current one.
 use super::{
-    update::{self, Outcome, Run, Started},
+    update::{self, Run, Started},
     *,
 };
 use crate::{
-    corrections::EXPECTED_ADMIN1_NAME, DownloadStatus, FieldError, ImportError,
-    PostcodeCountrySummary, PostcodeDraft, PostcodeIndex, PostcodeWriteError, Provenance, Target,
+    corrections::EXPECTED_ADMIN1_NAME,
+    refresh::{self, Outcome},
+    DownloadStatus, FieldError, ImportError, PostcodeCountrySummary, PostcodeDraft, PostcodeIndex,
+    PostcodeWriteError, Provenance, Target,
 };
 use bilibi_ui::{
     field_base_class,
@@ -836,9 +838,9 @@ impl Postcodes {
     /// Import pressed with the picker open: run the ticked countries, in
     /// ISO order, and close the picker (Belimbing `import`). A country
     /// imported since the picker opened is skipped: Update owns it.
-    async fn start_import(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+    async fn start_import(&mut self, request: &mut LiveRequest<'_, Scope>) -> Result<()> {
         let imported = self.imported_isos();
-        let targets: Vec<Target> = self
+        let targets: Vec<String> = self
             .picker
             .as_ref()
             .map(|picker| {
@@ -847,7 +849,6 @@ impl Postcodes {
                     .iter()
                     .filter(|iso| !imported.contains(*iso))
                     .cloned()
-                    .map(Target::Postcodes)
                     .collect()
             })
             .unwrap_or_default();
@@ -855,33 +856,51 @@ impl Postcodes {
             self.flash.put(StatusKind::Error, NONE_SELECTED);
             return Ok(());
         }
-        self.start(db, scope, RunKind::Import, targets, IMPORT_DENIED)
-            .await
+        self.start(
+            request,
+            "import-postcodes",
+            RunKind::Import,
+            targets,
+            IMPORT_DENIED,
+        )
+        .await
     }
 
     /// Update pressed: run every imported country again (Belimbing `update`).
-    async fn start_update(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
-        let targets: Vec<Target> = self
-            .imported_isos()
-            .into_iter()
-            .map(Target::Postcodes)
-            .collect();
+    async fn start_update(&mut self, request: &mut LiveRequest<'_, Scope>) -> Result<()> {
+        let targets: Vec<String> = self.imported_isos().into_iter().collect();
         if targets.is_empty() {
             return Ok(());
         }
-        self.start(db, scope, RunKind::Update, targets, DENIED)
-            .await
+        self.start(
+            request,
+            "update-postcodes",
+            RunKind::Update,
+            targets,
+            DENIED,
+        )
+        .await
     }
 
     async fn start(
         &mut self,
-        db: &mut Db,
-        scope: &Scope,
+        request: &mut LiveRequest<'_, Scope>,
+        event: &'static str,
         kind: RunKind,
-        targets: Vec<Target>,
+        targets: Vec<String>,
         denied: &'static str,
     ) -> Result<()> {
-        match self.run.start(db, &self.pages, scope, targets).await? {
+        match self
+            .run
+            .start(
+                request,
+                &self.pages,
+                event,
+                refresh::POSTCODES,
+                serde_json::json!({"country_isos": targets}),
+            )
+            .await?
+        {
             Started::Ok => {
                 self.run_kind = kind;
                 self.picker = None;
@@ -1437,7 +1456,7 @@ impl Postcodes {
 }
 
 impl LiveState<Scope, Error> for Postcodes {
-    fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+    fn update<'a>(&'a mut self, mut request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             // The background import wakes the page after each country: its
             // rows are there, so this pass reads them; the finished run
@@ -1504,11 +1523,11 @@ impl LiveState<Scope, Error> for Postcodes {
                             requery = false;
                         }
                         Some("import-postcodes") => {
-                            self.start_import(request.db, request.scope).await?;
+                            self.start_import(&mut request).await?;
                             requery = false;
                         }
                         Some("update-postcodes") => {
-                            self.start_update(request.db, request.scope).await?;
+                            self.start_update(&mut request).await?;
                             requery = false;
                         }
                         Some("new-postcode") => {

@@ -3,7 +3,7 @@
 //! correction per row and the operator's Update, which refreshes the
 //! countries dataset from GeoNames in the background and reports what it did.
 use super::{update::Update, *};
-use crate::{CountryIndex, Dataset};
+use crate::{refresh, CountryIndex};
 use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, Subscription},
@@ -81,7 +81,7 @@ impl Countries {
             statuses: CommitStates::default(),
             shown: None,
             update: Update::new(update::Spec {
-                dataset: Dataset::Countries,
+                contract: refresh::COUNTRIES,
                 noun: "Countries",
                 button_id: "countries-update",
                 event: "update-countries",
@@ -292,7 +292,7 @@ impl Countries {
 }
 
 impl LiveState<Scope, Error> for Countries {
-    fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+    fn update<'a>(&'a mut self, mut request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let mut requery = self.update.settle(&mut self.flash);
             match request.input {
@@ -337,7 +337,7 @@ impl LiveState<Scope, Error> for Countries {
                         }
                         Some("update-countries") => {
                             self.update
-                                .start(request.db, &self.pages, request.scope, &mut self.flash)
+                                .start(&mut request, &self.pages, &mut self.flash)
                                 .await?
                         }
                         Some("save-country-name") => {
