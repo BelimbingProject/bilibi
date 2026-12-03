@@ -133,7 +133,7 @@ impl Reviews {
         id: &str,
         card: &Value,
         operations: &Value,
-        replaces: Option<&str>,
+        replaces: Option<(&str, bool)>,
     ) -> Result<()> {
         let agent = scope.agent().ok_or(Error::Forbidden)?;
         let session = agent
@@ -150,20 +150,23 @@ impl Reviews {
             "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,agent_self_report,client_identity) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session, card, operations, &report, &client_identity],
         ).await.map_err(bilibi_database::Error::from)?;
-        if let Some(old) = replaces {
+        let replaced = if let Some((old, handoff)) = replaces {
             let updated = tx.execute(
-                "UPDATE base_agent_api_reviews SET status='replaced',outcome=jsonb_build_object('reason','A newer review replaced this one.','replaced_by',$5::text),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND id<>$5 AND status IN ('open','refused') AND browser_session_hash=$6",
-                &[&old, &scope.tenant(), &scope.user(), &agent.connection(), &id, &session],
+                "UPDATE base_agent_api_reviews SET status='replaced',outcome=jsonb_build_object('reason','A newer review replaced this one.','replaced_by',$5::text),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND connection_id=$4 AND id<>$5 AND status IN ('open','refused') AND (NOT $7 OR browser_session_hash=$6)",
+                &[&old, &scope.tenant(), &scope.user(), &agent.connection(), &id, &session, &handoff],
             ).await.map_err(bilibi_database::Error::from)?;
-            if updated != 1 {
+            if handoff && updated != 1 {
                 return Err(crate::invalid(
                     "replaces",
                     "The earlier review is no longer pending in this session.",
                 ));
             }
-        }
+            updated == 1
+        } else {
+            false
+        };
         tx.commit().await.map_err(bilibi_database::Error::from)?;
-        if let Some(old) = replaces {
+        if let (true, Some((old, _))) = (replaced, replaces) {
             let _ = self.changed.send(old.to_owned());
         }
         Ok(())
@@ -841,7 +844,7 @@ pub(crate) async fn open(
             &review_id,
             &card,
             &operations_json,
-            replaces.as_deref(),
+            replaces.as_deref().map(|old| (old, handoff)),
         )
         .await?;
     Ok(card)

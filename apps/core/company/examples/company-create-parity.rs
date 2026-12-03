@@ -181,6 +181,41 @@ fn same_create_history(
             && context_new == &json!({"metadata":metadata,"scope_activities":activities}))
 }
 
+fn authenticator_code(key: &str, offset: i64) -> String {
+    use hmac::{Hmac, KeyInit, Mac};
+    let mut secret = Vec::new();
+    let (mut buffer, mut bits) = (0u64, 0u32);
+    for character in key
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+    {
+        let value = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+            .find(character.to_ascii_uppercase())
+            .expect("base32") as u64;
+        buffer = buffer << 5 | value;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            secret.push((buffer >> bits) as u8);
+        }
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs() as i64;
+    let mut mac = Hmac::<sha1::Sha1>::new_from_slice(&secret).expect("key");
+    mac.update(&((now / 30 + offset) as u64).to_be_bytes());
+    let digest = mac.finalize().into_bytes();
+    let at = usize::from(digest[digest.len() - 1] & 0x0f);
+    let binary = u32::from_be_bytes([
+        digest[at] & 0x7f,
+        digest[at + 1],
+        digest[at + 2],
+        digest[at + 3],
+    ]);
+    format!("{:06}", binary % 1_000_000)
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Error> {
     if std::env::var("BILIBI_COMPANY_DEMO").as_deref() != Ok("disposable") {
@@ -721,7 +756,7 @@ async fn main() -> Result<(), Error> {
         &vanished_registration,
     )
     .await?;
-    for can_list in [true, false] {
+    for (can_list, grant_list) in [(true, false), (false, false), (false, true)] {
         if !can_list {
             client
                 .execute(
@@ -737,7 +772,7 @@ async fn main() -> Result<(), Error> {
                 )
                 .await?;
         }
-        let code = format!("zephyr_dairy_{can_list}_{stamp}");
+        let code = format!("zephyr_dairy_{can_list}_{grant_list}_{stamp}");
         let mut vanished_page = mount(db, &pages, &manager).await?;
         let opened = send(
             db,
@@ -780,6 +815,12 @@ async fn main() -> Result<(), Error> {
                 &[&tenant, &vanished_id],
             )
             .await?;
+        if grant_list {
+            client.execute(
+                "DELETE FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3",
+                &[&tenant, &manager.user(), &bilibi_company::LIST],
+            ).await?;
+        }
         let vanished = send(
             db,
             &mut vanished_page,
@@ -808,9 +849,16 @@ async fn main() -> Result<(), Error> {
                 && matches!(&commit, Err(bilibi_agent_api::Error::InvalidInput(fields))
                     if fields.contains_key("create_anyway"))
                 && created.is_none(),
-            (can_list, vanished.redirect, preview, commit, created),
+            (
+                can_list,
+                grant_list,
+                vanished.redirect,
+                preview,
+                commit,
+                created,
+            ),
         );
-        if !can_list {
+        if !can_list && !grant_list {
             client.execute(
                 "DELETE FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability=$3",
                 &[&tenant, &manager.user(), &bilibi_company::LIST],
@@ -956,9 +1004,17 @@ async fn main() -> Result<(), Error> {
     client
         .execute(
             "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
-             VALUES($1,$2,'admin.user.sso.manage',true)
+             SELECT $1,$2,capability,true FROM unnest($3::text[]) AS capability
              ON CONFLICT (tenant_id,user_id,capability) DO UPDATE SET is_allowed=true",
-            &[&tenant, &manager.user()],
+            &[
+                &tenant,
+                &manager.user(),
+                &vec![
+                    "admin.user.sso.manage",
+                    "admin.authz.role.update",
+                    "admin.authz.role.list",
+                ],
+            ],
         )
         .await?;
     client
@@ -1124,7 +1180,7 @@ async fn main() -> Result<(), Error> {
     };
     let repeated = tool(
         "review_entries",
-        json!({"replaces":replacement_id,"key":CREATE,"entries":[edited]}),
+        json!({"replaces":replacement_id,"company_browser_handoff":true,"key":CREATE,"entries":[edited]}),
     );
     let bilibi_agent_api::mcp::Outcome::Reply(repeated) =
         bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &repeated).await
@@ -1140,6 +1196,12 @@ async fn main() -> Result<(), Error> {
     );
 
     let sso = "core.user.sso.configure";
+    client
+        .execute(
+            "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES($1,$2,$3)",
+            &[&tenant, &1_i64, &agent_baseline],
+        )
+        .await?;
     let sso_draft = json!({
         "company_id":agent_baseline,"configuration":"{}","client_secret":null,
     });
@@ -1251,6 +1313,117 @@ async fn main() -> Result<(), Error> {
                     == json!(["Keep all steps and re-enter the write-only fields in Bilibi before approving."])
         }) && no_write,
         (inline_refusal, browser_refusal, no_write),
+    );
+
+    let enrollment = app
+        .user
+        .begin_two_factor(db, &manager, bilibi_walkthrough_fixture::PASSWORD)
+        .await
+        .map_err(|error| format!("begin 2FA: {error:?}"))?;
+    app.user
+        .confirm_two_factor(db, &manager, &authenticator_code(&enrollment.key, -1))
+        .await
+        .map_err(|error| format!("confirm 2FA: {error:?}"))?;
+
+    let secret = format!("walkthrough-reentry-{stamp}");
+    let mut completed = operations;
+    completed[1]["input"]["client_secret"] = json!(secret);
+    let request = tool(
+        "commit",
+        json!({
+            "review_id":handoff_id,"operations":completed,
+            "step_up_code":format!("core.user.authenticator:{}", authenticator_code(&enrollment.key, 0)),
+        }),
+    );
+    let saved = send(
+        db,
+        &mut handoff_page,
+        &manager,
+        &login.token,
+        &json!({"type":"app-frame","bridge":request.to_string()}),
+    )
+    .await?;
+    let saved = saved
+        .events
+        .iter()
+        .find(|(name, _)| *name == "app-frame")
+        .map(|(_, event)| &event["message"]["result"]["structuredContent"])
+        .ok_or("missing linked receipt")?;
+    let company_id = saved["results"][0]["result"]["result"]["record"]["id"]
+        .as_i64()
+        .ok_or_else(|| format!("missing linked company: {saved}"))?;
+    let provider = client
+        .query_one(
+            "SELECT p.id,p.sealed_runtime FROM user_identity_providers p
+             JOIN companies c ON c.tenant_id=p.tenant_id
+             WHERE p.tenant_id=$1 AND p.company_id=$2 AND c.id=$3 AND c.code=$4",
+            &[
+                &tenant,
+                &agent_baseline,
+                &company_id,
+                &format!("linked_sso_{stamp}"),
+            ],
+        )
+        .await?;
+    let provider_id: i64 = provider.get(0);
+    let runtime = settings.open_owned(
+        "core/user.sso.connection",
+        tenant,
+        provider_id,
+        &provider.get::<_, Value>(1),
+    )?;
+    checks.check(
+        "the trusted bridge saves both records and the provider receives the re-entered value",
+        runtime["client_secret"].as_str() == Some(secret.as_str()),
+        provider_id,
+    );
+    let request = tool(
+        "review_outcome",
+        json!({"review_id":handoff_id,"status":"saved",
+            "outcome":{"final_operations":completed,"results":saved["results"]}}),
+    );
+    let reported = send(
+        db,
+        &mut handoff_page,
+        &manager,
+        &login.token,
+        &json!({"type":"app-frame","bridge":request.to_string()}),
+    )
+    .await?;
+    let outcome: Value = client
+        .query_one(
+            "SELECT outcome FROM base_agent_api_reviews WHERE tenant_id=$1 AND id=$2",
+            &[&tenant, &handoff_id],
+        )
+        .await?
+        .get(0);
+    checks.check(
+        "the stored review outcome omits the write-only value",
+        reported.events.iter().any(|(name, event)| {
+            *name == "app-frame"
+                && event["message"]["result"]["structuredContent"]["status"] == "saved"
+        }) && outcome.pointer("/final_operations/1/input").is_some()
+            && outcome
+                .pointer("/final_operations/1/input/client_secret")
+                .is_none()
+            && !outcome.to_string().contains(&secret),
+        handoff_id,
+    );
+    let correction = tool(
+        "review_entries",
+        json!({"replaces":handoff_id,"key":sso,"entries":[sso_draft]}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(correction) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &correction).await
+    else {
+        return Err("missing ordinary correction response".into());
+    };
+    let correction = &correction["result"]["structuredContent"];
+    checks.check(
+        "an ordinary correction can open after its predecessor ends",
+        correction["review_id"].is_string()
+            && correction.pointer("/entries/0/client_secret").is_none(),
+        correction,
     );
 
     if checks.0 > 0 {

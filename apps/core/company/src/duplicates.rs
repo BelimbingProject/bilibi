@@ -1,6 +1,6 @@
 //! Company duplicate candidates.
 use crate::organisation::trimmed;
-use crate::{policy, CompanyService, FieldError, NewCompany};
+use crate::{CompanyService, FieldError, NewCompany, policy};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::{ReadClient, Scope};
@@ -388,8 +388,9 @@ pub async fn check_create(
         });
     };
     let allowed = match matches {
+        Some(matches) if require_reason && !matches.likely => false,
         Some(matches) => match &matches.candidates {
-            None => anyway.candidate_ids.is_empty() && (!require_reason || matches.likely),
+            None => anyway.candidate_ids.is_empty(),
             Some(visible) if require_reason => {
                 visible.len() == anyway.candidate_ids.len()
                     && visible
