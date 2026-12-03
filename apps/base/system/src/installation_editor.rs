@@ -225,7 +225,7 @@ impl Editor {
                 id: "installation-save",
                 button_type: "submit",
                 variant: ButtonVariant::Primary,
-                disabled: !enrolled || impersonating,
+                disabled: !enrolled,
                 body: Html::text("Save installation mode"),
                 ..Default::default()
             })?,

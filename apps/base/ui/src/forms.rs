@@ -1244,7 +1244,8 @@ impl ProofInput {
 /// flag, plus the provider-routed fallback setup destination when unenrolled.
 /// Without 2FA this replaces both the proof and protected submit actions with
 /// a prominent in-place setup trigger (`data-step-up-setup`); under
-/// impersonation the trigger is hidden in favour of an unavailable notice.
+/// impersonation of an unenrolled account the trigger is hidden in favour of an
+/// unavailable notice; an enrolled form renders unchanged.
 /// Unrelated actions stay outside this component.
 #[derive(Template, Clone, Debug)]
 #[template(
