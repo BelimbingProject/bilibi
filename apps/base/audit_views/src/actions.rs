@@ -231,19 +231,22 @@ impl Actions {
         scope: &Scope,
         credential: &str,
         id: Option<&str>,
+        retained: Option<&str>,
     ) -> Result<()> {
-        let Some(action) = id.and_then(|id| id.parse::<i64>().ok()).and_then(|id| {
+        let action = id.and_then(|id| id.parse::<i64>().ok()).and_then(|id| {
             self.shown
                 .as_ref()?
                 .page
                 .entries
                 .iter()
                 .find(|action| action.id == id)
-        }) else {
+        });
+        let retained = retained.and_then(|value| value.parse::<bool>().ok());
+        let (Some(action), Some(retained)) = (action, retained) else {
             self.flash = Some(NOT_UPDATED.into());
             return Ok(());
         };
-        let input = json!({"id":action.id,"retained":!action.is_retained});
+        let input = json!({"id":action.id,"retained":retained});
         let call = Call {
             scope,
             credential,
@@ -593,6 +596,7 @@ impl LiveState<Scope, Error> for Actions {
                                 request.scope,
                                 request.credential,
                                 get("id"),
+                                get("retained"),
                             )
                             .await?
                         }
