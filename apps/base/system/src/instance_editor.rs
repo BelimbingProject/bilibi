@@ -211,6 +211,7 @@ impl Editor {
                 &self.pages.instances.step_up,
                 scope,
                 "Server Instance",
+                "/system/instance",
                 "save_instance",
                 self.flash.as_deref(),
             )
@@ -224,6 +225,17 @@ impl Editor {
                 .and_then(Value::as_str)
         };
         let enrolled = self.pages.instances.step_up.enrolled(scope).await?;
+        let impersonating = scope.impersonator().is_some();
+        let setup_href = if enrolled || impersonating {
+            String::new()
+        } else {
+            self.pages
+                .instances
+                .step_up
+                .prompt(scope, "/system/instance")
+                .await
+                .unwrap_or_default()
+        };
         let role_field = render(
             Field::named("instance[role]")
                 .id("instance-role")
@@ -236,7 +248,8 @@ impl Editor {
                     Choice::new("Production", "production"),
                 ]),
         )?;
-        let mut role_step = bilibi_ui::StepUp::new(enrolled, "/system/instance");
+        let mut role_step =
+            bilibi_ui::StepUp::new(enrolled, setup_href).impersonating(impersonating);
         role_step.body = role_field;
         role_step.reason = "to change the server role.".into();
         let mut body = render(role_step)?;

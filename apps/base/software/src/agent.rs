@@ -139,11 +139,12 @@ impl WriteHandler for Write {
                     .iter()
                     .map(|m| json!({"id": m.id, "label": m.label, "length": m.code_length, "numeric": m.numeric}))
                     .collect();
-                review.facts["two_factor_setup_url"] = json!(format!(
-                    "{}{}",
-                    software.origin,
-                    bilibi_ui::StepUp::new(false, "/system/software?tab=releases").setup_href()
-                ));
+                let setup_path = software
+                    .step_up
+                    .prompt(scope, "/system/software?tab=releases")
+                    .await?;
+                review.facts["two_factor_setup_url"] =
+                    json!(format!("{}{setup_path}", software.origin));
             }
             Ok(review.facts.into())
         })

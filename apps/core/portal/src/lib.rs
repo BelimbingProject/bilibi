@@ -81,6 +81,7 @@ pub const ACCOUNT_PATH: &str = "/portal/account";
 /// the paths, because its authenticator sends a customer who owes a step-up
 /// to them.
 pub const TWO_FACTOR_PATH: &str = bilibi_user::PORTAL_TWO_FACTOR_PATH;
+pub const SETUP_PATH: &str = bilibi_user::PORTAL_SETUP_PATH;
 pub const CONFIRM_PATH: &str = bilibi_user::PORTAL_CONFIRM_PATH;
 
 pub const MIGRATION: (&str, &str) = (
@@ -249,6 +250,10 @@ inventory::submit! { Contribution::new(ROUTES, "core/portal.home", provenance!()
 }) }
 inventory::submit! { Contribution::new(ROUTES, "core/portal.two-factor", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: Method::Get, path: TWO_FACTOR_PATH, service: PORTAL_PAGES, operation: "two_factor",
+    access: Access::Portal(PORTAL_ACCOUNT), framed: false,
+}) }
+inventory::submit! { Contribution::new(ROUTES, "core/portal.two-factor-setup", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+    method: Method::Get, path: SETUP_PATH, service: PORTAL_PAGES, operation: "setup_two_factor",
     access: Access::Portal(PORTAL_ACCOUNT), framed: false,
 }) }
 inventory::submit! { Contribution::new(ROUTES, "core/portal.two-factor-confirm", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,

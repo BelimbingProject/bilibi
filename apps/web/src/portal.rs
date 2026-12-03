@@ -84,7 +84,9 @@ async fn admit(
             route.method == Method::Get
                 && (matches!(
                     route.path,
-                    bilibi_portal::TWO_FACTOR_PATH | bilibi_portal::CONFIRM_PATH
+                    bilibi_portal::TWO_FACTOR_PATH
+                        | bilibi_portal::SETUP_PATH
+                        | bilibi_portal::CONFIRM_PATH
                 ) || app.portal_factor_routes.contains(&route.path)),
         ),
         Handler::Download(download) => (download.access, false),

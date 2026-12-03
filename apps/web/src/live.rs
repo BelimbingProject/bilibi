@@ -425,6 +425,9 @@ enum Event {
         target: String,
         id: u64,
     },
+    /// Opens the factor provider's setup/prompt inside `StepUpGate` on this
+    /// page without leaving it (`[data-step-up-setup]`).
+    StepUpSetup {},
     /// The tab went out of view or came back (`visibilitychange`). A hidden
     /// tab's page is not refreshed on the timer; coming back refreshes it at
     /// once. Transport state only: no page sees it and it is not activity.
@@ -907,14 +910,27 @@ impl<S: Side> Session<S> {
             }
         }
     }
-    /// Where this page's browser confirms a step-up and comes back.
-    async fn prompt(&mut self, db: &Db, app: &App, token: &str) -> Option<(String, String)> {
-        let scope = self.scope(db, app, token).await.ok()?;
-        let back = if self.canonical.is_empty() {
+    fn step_up_back(&self) -> String {
+        if let Some(gate) = &self.step_up {
+            return gate.return_to.clone();
+        }
+        if bilibi_user::safe_return(&self.path).is_none() {
+            return self
+                .query
+                .get("return")
+                .and_then(|back| bilibi_user::safe_return(back))
+                .unwrap_or_default();
+        }
+        if self.canonical.is_empty() {
             bilibi_ui::params::address(&self.path, &self.query)
         } else {
             self.canonical.clone()
-        };
+        }
+    }
+    /// Where this page's browser confirms a step-up and comes back.
+    async fn prompt(&mut self, db: &Db, app: &App, token: &str) -> Option<(String, String)> {
+        let scope = self.scope(db, app, token).await.ok()?;
+        let back = self.step_up_back();
         let destination = S::prompt(app, &scope, &back).await?;
         Some((destination, back))
     }
@@ -2097,6 +2113,22 @@ impl<S: Side> Session<S> {
             }
             Event::UploadCancel { target, id } => {
                 self.upload_cancel(db, app, token, &target, id).await?
+            }
+            Event::StepUpSetup {} => {
+                let scope = self.scope(db, app, token).await?;
+                if S::scope(&scope).impersonator().is_some() {
+                    return Err(Error::Refused(
+                        "2FA is unavailable while viewing as someone else.".into(),
+                    ));
+                }
+                let back = self.step_up_back();
+                let destination = S::prompt(app, &scope, &back)
+                    .await
+                    .ok_or_else(|| Error::Refused("No 2FA method is available.".into()))?;
+                let (path, query) = routes::local_address(&destination)?;
+                let gate_return = (!back.is_empty()).then_some(back);
+                self.mount(db, app, token, path.to_owned(), query, gate_return, None)
+                    .await?
             }
             // Answered by the socket loop; it never reaches a page.
             Event::Visibility { .. } => return Err(Error::Invalid),

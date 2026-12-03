@@ -20,7 +20,7 @@ Page headers include a pin for the current address in signed-in pages, including
 
 Opening a record from a `FlexTable` carries the grid path and query into the record page when a record opens in the same tab or tile as the grid. `BackLink` restores that address when it matches the link’s same-origin destination. Page pins and workspace layouts omit the grid return address.
 
-`StepUpGate` is the host-owned cover for a page or action that still owes 2FA. It embeds only the factor provider's prompt over shared skeleton placeholders; the protected page owner is not rendered until proof succeeds. `Page::step_up_title` may retain a route-specific title only from route parameters, never a protected read. Its browser hook moves focus into the prompt, traps Tab there and lets Escape leave the page.
+`StepUpGate` is the host-owned cover for a page or action that still owes 2FA. It embeds only the factor provider's prompt (or compact setup card when no factor is enrolled yet) over shared skeleton placeholders; the protected page owner is not rendered until proof succeeds. `Page::step_up_title` may retain a route-specific title only from route parameters, never a protected read. Its browser hook moves focus into the prompt, traps Tab there and lets Escape leave the page.
 
 ## Phone lists and header actions
 
@@ -205,7 +205,7 @@ Source: [`src/inline.rs`](src/inline.rs), [`templates/inline.html`](templates/in
 
 ## 2FA proof input
 
-Use `ProofInput` inside a protected form's `StepUp` component. Build `ProofMethod` values from `StepUp::enrolled_methods`, including each method's code length and numeric flag. It keeps the plain `CodeInput` id for one method (the wrapper is `{id}-proof`), suffixes the ids with the method's position when there are several, takes `.optional()` for a form that asks for a code only on some changes, and adds a shared selector when there are several. The `FactorProof` hook posts the chosen method and code as `method_id:code` in the existing code field, so the owner's event schema stays unchanged. Neither selecting nor rendering a method sends a challenge. The owner still calls `require` or `require_code`.
+Use `ProofInput` inside a protected form's `StepUp` component. Without an enrolled method, `StepUp` disables its `body`, hides protected `actions`, and renders a prominent `Set up 2FA` button (`data-step-up-setup`) that opens the provider's setup card in place over the current page while keeping `setup_href` as the no-JavaScript fallback; `.impersonating(true)` changes only the unenrolled case: it hides the setup trigger and explains that 2FA is unavailable while viewing as someone else. Build `ProofMethod` values from `StepUp::enrolled_methods`, including each method's code length and numeric flag. It keeps the plain `CodeInput` id for one method (the wrapper is `{id}-proof`), suffixes the ids with the method's position when there are several, takes `.optional()` for a form that asks for a code only on some changes, and adds a shared selector when there are several. The `FactorProof` hook posts the chosen method and code as `method_id:code` in the existing code field, so the owner's event schema stays unchanged. Neither selecting nor rendering a method sends a challenge. The owner still calls `require` or `require_code`.
 
 The specimen at `/assets/ui-components.html#specimen-factor-proof` shows six-digit and eight-character methods. The [Step-up provider contract](../step_up/README.md#provider) owns registration, challenge starts and verification.
 

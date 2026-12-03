@@ -942,7 +942,7 @@ async fn main() -> Result<std::process::ExitCode> {
     .await?;
     assert_eq!(status, 200);
     assert!(
-        body.contains("/portal/account/two-factor?return="),
+        body.contains("/portal/account/two-factor/setup?return="),
         "the page still asks for step-up"
     );
     let (status, _, _) = http_req(

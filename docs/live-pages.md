@@ -45,6 +45,7 @@ Client intents use these shapes (an optional unsigned `request_id` is echoed):
 {"type":"params","params":{"page":"2"},"path":"/companies","request_id":3}
 {"type":"event","target":"page","payload":{"type":"sort","field":"name"},"request_id":4}
 {"type":"event","target":"counter-a","payload":{"type":"increment"},"request_id":5}
+{"type":"step_up_setup","request_id":6}
 ```
 
 Mount/navigation creates new state and drops old state/subscriptions. Params

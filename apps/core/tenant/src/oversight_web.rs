@@ -470,7 +470,18 @@ impl State {
                 .hint("Date and time with offset, for example 2027-01-01T00:00:00+08:00.")
                 .value(self.current["expires_at"].as_str().unwrap_or_default()),
         )?;
-        let mut step = StepUp::new(self.pages.step_up.enrolled(scope).await?, PATH);
+        let enrolled = self.pages.step_up.enrolled(scope).await?;
+        let impersonating = scope.impersonator().is_some();
+        let setup_href = if enrolled || impersonating {
+            String::new()
+        } else {
+            self.pages
+                .step_up
+                .prompt(scope, PATH)
+                .await
+                .unwrap_or_default()
+        };
+        let mut step = StepUp::new(enrolled, setup_href).impersonating(impersonating);
         step.body = [level, withheld, personal, expires].into_iter().collect();
         step.actions = render(Button {
             button_type: "submit",

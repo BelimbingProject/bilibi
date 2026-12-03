@@ -10,3 +10,10 @@
 {% call ui::card(id="specimen-factor-proof", title="2FA method choice") %}
 {% call form::proof_input(proof=controls.proof) %}{% endcall %}
 {% endcall %}
+
+{% call ui::card(id="specimen-step-up", title="2FA step-up setup and impersonation") %}
+<div class="space-y-3">
+{% call form::step_up(step=controls.step_up_unenrolled) %}{% endcall %}
+{% call form::step_up(step=controls.step_up_impersonating) %}{% endcall %}
+</div>
+{% endcall %}

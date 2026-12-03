@@ -1,13 +1,18 @@
-//! The authenticator pages over `crate::two_factor`: `/settings/two-factor`
-//! (setup and management, inside the settings shell) and
-//! `/settings/two-factor/confirm` (the step-up prompt). Both are live: the
-//! setup key and QR code exist only in the socket's state after the request
-//! that produced them and are dropped with it, so a reload never shows them
-//! again. Typed values are never echoed back. A customer has the same two
-//! pages on the portal ([`PortalTwoFactor`], [`PortalConfirm`]), drawn
-//! without the settings shell; Core Portal mounts them.
+//! The authenticator pages over `crate::two_factor`:
+//! - `/settings/two-factor` (setup and management, inside the settings shell),
+//! - `/settings/two-factor/setup` (compact enrollment card for `StepUpGate`),
+//! - `/settings/two-factor/confirm` (the step-up prompt).
+//!
+//! All are live: the setup key and QR code exist only in the socket's state
+//! after the request that produced them and are dropped with it, so a reload
+//! never shows them again. Typed values are never echoed back. A customer has
+//! the matching pages on the portal ([`PortalTwoFactor`], [`PortalSetupPrompt`],
+//! [`PortalConfirm`]), mounted by Core Portal.
+mod setup;
+pub use setup::{PortalSetupPrompt, SetupPrompt};
+
 use crate::{
-    two_factor::{Enrollment, TwoFactorError, TwoFactorStatus},
+    two_factor::{Enrollment as PendingEnrollment, TwoFactorError, TwoFactorStatus},
     UserService,
 };
 use askama::Template;
@@ -16,7 +21,8 @@ use bilibi_database::Error;
 use bilibi_security::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    Attrs, Button, CodeInput, FlashGroup, FlashMap, Header, Html, SecretInput, StatusKind,
+    Attrs, Button, ButtonVariant, CodeInput, FlashGroup, FlashMap, Header, Html, SecretInput,
+    StatusKind,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -73,27 +79,167 @@ fn canonical(return_to: &Option<String>) -> HashMap<String, String> {
     query
 }
 
-enum Stage {
+enum EnrollmentStage {
     Off,
-    Setup(Enrollment),
-    On,
-    /// Moving to a new phone: the old phone's code was accepted, the new
-    /// phone's first code is still to come.
-    Move(Enrollment),
+    Setup(PendingEnrollment),
+}
+
+enum ConfirmOutcome {
+    Incomplete,
+    Enabled,
+    AlreadyEnabled,
+}
+
+/// Shared Off -> Setup state machine driven by both [`TwoFactorPage`] and [`SetupPrompt`].
+struct Enrollment {
+    users: Arc<UserService>,
+    stage: EnrollmentStage,
+    return_to: Option<String>,
+    errors: Vec<String>,
+    notice: String,
+    portal: bool,
+}
+
+impl Enrollment {
+    fn new(
+        users: Arc<UserService>,
+        scope: &Scope,
+        return_to: Option<String>,
+        portal: bool,
+    ) -> Self {
+        Self {
+            users,
+            stage: EnrollmentStage::Off,
+            return_to,
+            errors: Vec::new(),
+            notice: if scope.impersonator().is_some() {
+                TwoFactorError::Impersonating.to_string()
+            } else {
+                String::new()
+            },
+            portal,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.stage = EnrollmentStage::Off;
+        self.errors.clear();
+    }
+
+    fn pending(&self) -> Option<&PendingEnrollment> {
+        match &self.stage {
+            EnrollmentStage::Off => None,
+            EnrollmentStage::Setup(pending) => Some(pending),
+        }
+    }
+
+    fn stage_name(&self) -> &'static str {
+        match &self.stage {
+            EnrollmentStage::Off => "off",
+            EnrollmentStage::Setup(_) => "setup",
+        }
+    }
+
+    /// Starts enrollment after verifying the password. Returns `Ok(true)` when
+    /// another session already enabled 2FA concurrently.
+    async fn start(&mut self, db: &mut Db, scope: &Scope, password: &str) -> Result<bool, Error> {
+        self.errors.clear();
+        if password.is_empty() {
+            self.errors.push(BLANK.into());
+            return Ok(false);
+        }
+        match self.users.begin_two_factor(db, scope, password).await {
+            Ok(pending) => {
+                self.notice.clear();
+                self.stage = EnrollmentStage::Setup(pending);
+                Ok(false)
+            }
+            Err(TwoFactorError::AlreadyEnabled) => {
+                self.stage = EnrollmentStage::Off;
+                Ok(true)
+            }
+            Err(error) => {
+                self.errors.push(field_error(error)?);
+                Ok(false)
+            }
+        }
+    }
+
+    async fn confirm(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        code: &str,
+    ) -> Result<ConfirmOutcome, Error> {
+        if !matches!(self.stage, EnrollmentStage::Setup(_)) {
+            return Err(Error::Invalid);
+        }
+        self.errors.clear();
+        if code.trim().is_empty() {
+            self.errors.push(BLANK.into());
+            return Ok(ConfirmOutcome::Incomplete);
+        }
+        match self.users.confirm_two_factor(db, scope, code).await {
+            Ok(()) => {
+                self.stage = EnrollmentStage::Off;
+                Ok(ConfirmOutcome::Enabled)
+            }
+            Err(TwoFactorError::AlreadyEnabled) => {
+                self.stage = EnrollmentStage::Off;
+                Ok(ConfirmOutcome::AlreadyEnabled)
+            }
+            Err(TwoFactorError::NoPendingEnrollment) => {
+                self.stage = EnrollmentStage::Off;
+                self.notice = TwoFactorError::NoPendingEnrollment.to_string();
+                Ok(ConfirmOutcome::Incomplete)
+            }
+            Err(error) => {
+                self.errors.push(field_error(error)?);
+                Ok(ConfirmOutcome::Incomplete)
+            }
+        }
+    }
+
+    fn password_field(&self) -> Result<Html, Error> {
+        fragment(Html::render(
+            &SecretInput::in_form("two_factor", "password", "password")
+                .label(if self.portal {
+                    "Confirm your password"
+                } else {
+                    "Current password"
+                })
+                .errors(if matches!(self.stage, EnrollmentStage::Off) {
+                    self.errors.clone()
+                } else {
+                    Vec::new()
+                })
+                .attrs(Attrs {
+                    autocomplete: Some("current-password".into()),
+                    ..Attrs::default()
+                }),
+        ))
+    }
+
+    fn code_field(&self) -> Result<Html, Error> {
+        code_field(
+            "two_factor_code",
+            &if matches!(self.stage, EnrollmentStage::Setup(_)) {
+                self.errors.clone()
+            } else {
+                Vec::new()
+            },
+        )
+    }
 }
 
 /// `/settings/two-factor`.
 pub struct TwoFactorPage {
-    users: Arc<UserService>,
+    enrollment: Enrollment,
     status: TwoFactorStatus,
-    stage: Stage,
-    return_to: Option<String>,
-    errors: Vec<String>,
-    notice: String,
+    moving: Option<PendingEnrollment>,
+    move_errors: Vec<String>,
     recovery_hint: String,
     success: &'static str,
-    /// Drawn for a customer's portal page, not inside the settings shell.
-    portal: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -150,33 +296,20 @@ impl TwoFactorPage {
     ) -> Result<Self, Error> {
         let status = users.two_factor_status(db, scope).await?;
         Ok(Self {
-            users,
-            stage: if status.enabled {
-                Stage::On
-            } else {
-                Stage::Off
-            },
+            enrollment: Enrollment::new(users, scope, return_to(query), false),
             status,
-            return_to: return_to(query),
-            errors: Vec::new(),
-            notice: if scope.impersonator().is_some() {
-                TwoFactorError::Impersonating.to_string()
-            } else {
-                String::new()
-            },
+            moving: None,
+            move_errors: Vec::new(),
             recovery_hint: "2FA stays on once set up. Lost your phone? Your company administrator or the server owner can reset it.".to_owned(),
             success: "",
-            portal: false,
         })
     }
 
     async fn reload(&mut self, db: &Db, scope: &Scope) -> Result<(), Error> {
-        self.status = self.users.two_factor_status(db, scope).await?;
-        self.stage = if self.status.enabled {
-            Stage::On
-        } else {
-            Stage::Off
-        };
+        self.status = self.enrollment.users.two_factor_status(db, scope).await?;
+        self.enrollment.reset();
+        self.moving = None;
+        self.move_errors.clear();
         Ok(())
     }
 
@@ -188,31 +321,38 @@ impl TwoFactorPage {
         scope: &Scope,
         event: TwoFactorEvent,
     ) -> Result<Option<String>, Error> {
-        self.errors.clear();
+        self.move_errors.clear();
         self.success = "";
         match event {
             TwoFactorEvent::Start { password } => {
-                if password.is_empty() {
-                    self.errors.push(BLANK.into());
+                if self.status.enabled {
+                    self.enrollment
+                        .errors
+                        .push(TwoFactorError::AlreadyEnabled.to_string());
                     return Ok(None);
                 }
-                match self.users.begin_two_factor(db, scope, &password).await {
-                    Ok(enrollment) => self.stage = Stage::Setup(enrollment),
-                    Err(error) => self.errors.push(field_error(error)?),
+                if self.enrollment.start(db, scope, &password).await? {
+                    self.reload(db, scope).await?;
+                    self.enrollment.notice = TwoFactorError::AlreadyEnabled.to_string();
                 }
             }
-            TwoFactorEvent::Confirm { code } if matches!(self.stage, Stage::Move(_)) => {
+            TwoFactorEvent::Confirm { code } if self.moving.is_some() => {
                 if code.trim().is_empty() {
-                    self.errors.push(BLANK.into());
+                    self.move_errors.push(BLANK.into());
                     return Ok(None);
                 }
-                let Stage::Move(to) = &self.stage else {
+                let Some(to) = &self.moving else {
                     return Err(Error::Invalid);
                 };
-                match self.users.confirm_move(db, scope, to, &code).await {
+                match self
+                    .enrollment
+                    .users
+                    .confirm_move(db, scope, to, &code)
+                    .await
+                {
                     Ok(()) => {
                         self.reload(db, scope).await?;
-                        self.success = if self.portal {
+                        self.success = if self.enrollment.portal {
                             "Your new phone is set up. The old phone no longer works."
                         } else {
                             "Your new phone is set up. You can no longer use the old phone."
@@ -220,45 +360,38 @@ impl TwoFactorPage {
                     }
                     Err(TwoFactorError::NotEnabled) => {
                         self.reload(db, scope).await?;
-                        self.notice = TwoFactorError::NotEnabled.to_string();
+                        self.enrollment.notice = TwoFactorError::NotEnabled.to_string();
                     }
-                    Err(error) => self.errors.push(field_error(error)?),
+                    Err(error) => self.move_errors.push(field_error(error)?),
                 }
             }
             TwoFactorEvent::Confirm { code } => {
-                if !matches!(self.stage, Stage::Setup(_)) {
-                    return Err(Error::Invalid);
-                }
-                if code.trim().is_empty() {
-                    self.errors.push(BLANK.into());
-                    return Ok(None);
-                }
-                match self.users.confirm_two_factor(db, scope, &code).await {
-                    Ok(()) => {
+                match self.enrollment.confirm(db, scope, &code).await? {
+                    ConfirmOutcome::Incomplete => {}
+                    ConfirmOutcome::Enabled => {
                         self.reload(db, scope).await?;
                         self.success = "2FA is on.";
-                        if self.return_to.is_some() {
-                            return Ok(self.return_to.clone());
+                        if self.enrollment.return_to.is_some() {
+                            return Ok(self.enrollment.return_to.clone());
                         }
                     }
-                    Err(TwoFactorError::NoPendingEnrollment) => {
+                    ConfirmOutcome::AlreadyEnabled => {
                         self.reload(db, scope).await?;
-                        self.notice = TwoFactorError::NoPendingEnrollment.to_string();
+                        self.enrollment.notice = TwoFactorError::AlreadyEnabled.to_string();
                     }
-                    Err(error) => self.errors.push(field_error(error)?),
                 }
             }
             TwoFactorEvent::Cancel {} => self.reload(db, scope).await?,
             TwoFactorEvent::Move { code } if code.trim().is_empty() => {
-                self.errors.push(BLANK.into());
+                self.move_errors.push(BLANK.into());
             }
             TwoFactorEvent::Move { code } => {
-                if !matches!(self.stage, Stage::On) {
+                if !self.status.enabled || self.moving.is_some() {
                     return Err(Error::Invalid);
                 }
-                match self.users.begin_move(db, scope, &code).await {
-                    Ok(enrollment) => self.stage = Stage::Move(enrollment),
-                    Err(error) => self.errors.push(field_error(error)?),
+                match self.enrollment.users.begin_move(db, scope, &code).await {
+                    Ok(enrollment) => self.moving = Some(enrollment),
+                    Err(error) => self.move_errors.push(field_error(error)?),
                 }
             }
             TwoFactorEvent::ClearFlash { .. } => {}
@@ -267,55 +400,53 @@ impl TwoFactorPage {
     }
 
     fn render(&self) -> Result<String, Error> {
-        let (stage, enrollment) = match &self.stage {
-            Stage::Off => ("off", None),
-            Stage::Setup(enrollment) => ("setup", Some(enrollment)),
-            Stage::On => ("on", None),
-            Stage::Move(enrollment) => ("move", Some(enrollment)),
+        let portal = self.enrollment.portal;
+        let (stage, pending) = if let Some(moving) = &self.moving {
+            ("move", Some(moving))
+        } else if self.status.enabled {
+            ("on", None)
+        } else {
+            (self.enrollment.stage_name(), self.enrollment.pending())
         };
-        let (heading, first) = match (&self.stage, self.portal) {
-            (Stage::Off | Stage::Setup(_), true) => (
+        let (heading, first) = match (stage, portal) {
+            ("off" | "setup", true) => (
                 "Set up your authenticator app",
                 "Link an authenticator app, such as Google Authenticator or Microsoft Authenticator. Some actions require its 6-digit code.",
             ),
-            (Stage::Off | Stage::Setup(_), false) => (
+            ("off" | "setup", false) => (
                 "Set up an authenticator app",
                 "Connect an app such as Google Authenticator or Microsoft Authenticator. Some actions require a 6-digit code from the authenticator app.",
             ),
-            (Stage::Move(_), true) => (
+            ("move", true) => (
                 "Move to a new phone",
                 "Link the authenticator app on your new phone. Once its first code is confirmed, the old phone stops working.",
             ),
-            (Stage::Move(_), false) => (
+            ("move", false) => (
                 "Move to a new phone",
                 "Connect the app on your new phone. Once you confirm the first code from that app, you can no longer use the old phone.",
             ),
-            (Stage::On, true) => (
+            (_, true) => (
                 "Authenticator app",
                 "Your authenticator app is set up. Some actions require its 6-digit code.",
             ),
-            (Stage::On, false) => (
+            (_, false) => (
                 "Authenticator app",
                 "Your app is set up. Some actions require a 6-digit code from the authenticator app.",
             ),
         };
-        let password = fragment(Html::render(
-            &SecretInput::in_form("two_factor", "password", "password")
-                .label(if self.portal {
-                    "Confirm your password"
-                } else {
-                    "Current password"
-                })
-                .errors(if stage == "off" {
-                    self.errors.clone()
-                } else {
-                    Vec::new()
-                })
-                .attrs(Attrs {
-                    autocomplete: Some("current-password".into()),
-                    ..Attrs::default()
-                }),
-        ))?;
+        let code = if self.moving.is_some() {
+            code_field("two_factor_code", &self.move_errors)?
+        } else {
+            self.enrollment.code_field()?
+        };
+        let move_code = code_field(
+            "two_factor_move_code",
+            &if stage == "on" {
+                self.move_errors.clone()
+            } else {
+                Vec::new()
+            },
+        )?;
         let view = TwoFactorView {
             flash: fragment(Html::render(&FlashGroup {
                 id: "flash-group",
@@ -325,7 +456,7 @@ impl TwoFactorPage {
                 },
             }))?,
             header: fragment(Html::render(&Header {
-                title: Html::text(if self.portal {
+                title: Html::text(if portal {
                     "Authenticator app"
                 } else {
                     "My settings"
@@ -335,33 +466,19 @@ impl TwoFactorPage {
                 actions: Html::EMPTY,
             }))?,
             current: bilibi_ui::SettingsTab::TwoFactor,
-            portal: self.portal,
+            portal,
             heading,
             description: Html::text(first),
             stage,
-            notice: &self.notice,
+            notice: &self.enrollment.notice,
             recovery_hint: &self.recovery_hint,
-            password,
-            qr: enrollment.map(|e| e.qr.clone()).unwrap_or_default(),
-            key: enrollment.map_or("", |e| e.key.as_str()),
-            issuer: enrollment.map_or("", |e| e.issuer.as_str()),
-            account: enrollment.map_or("", |e| e.account.as_str()),
-            code: code_field(
-                "two_factor_code",
-                &if matches!(self.stage, Stage::Setup(_) | Stage::Move(_)) {
-                    self.errors.clone()
-                } else {
-                    Vec::new()
-                },
-            )?,
-            move_code: code_field(
-                "two_factor_move_code",
-                &if matches!(self.stage, Stage::On) {
-                    self.errors.clone()
-                } else {
-                    Vec::new()
-                },
-            )?,
+            password: self.enrollment.password_field()?,
+            qr: pending.map(|e| e.qr.clone()).unwrap_or_default(),
+            key: pending.map_or("", |e| e.key.as_str()),
+            issuer: pending.map_or("", |e| e.issuer.as_str()),
+            account: pending.map_or("", |e| e.account.as_str()),
+            code,
+            move_code,
         };
         view.render().map_err(|_| Error::Internal)
     }
@@ -389,7 +506,7 @@ impl LiveState<Scope, Error> for TwoFactorPage {
             });
             Ok(LiveBody {
                 html: self.render()?,
-                query: canonical(&self.return_to),
+                query: canonical(&self.enrollment.return_to),
                 rows: 1,
                 redirect,
                 flash,
@@ -403,11 +520,11 @@ impl LiveState<Scope, Error> for TwoFactorPage {
 pub struct ConfirmPage {
     users: Arc<UserService>,
     enabled: bool,
+    impersonating: bool,
+    setup_href: String,
     return_to: Option<String>,
     errors: Vec<String>,
-    notice: String,
-    /// Drawn for a customer on the portal: plain words, the portal's setup
-    /// page, and back to the portal.
+    /// Drawn for a customer on the portal: plain words and back to the portal.
     portal: bool,
 }
 
@@ -422,9 +539,8 @@ enum ConfirmEvent {
 
 #[derive(Template)]
 #[template(path = "confirm_access.html")]
-struct ConfirmView<'a> {
+struct ConfirmView {
     header: Html,
-    notice: &'a str,
     step_up: Html,
 }
 
@@ -449,44 +565,36 @@ impl ConfirmPage {
         let return_to =
             return_to(query).filter(|path| !portal || crate::portal_return_path(path).is_some());
         let enabled = users.two_factor_status(db, scope).await?.enabled;
+        let impersonating = scope.impersonator().is_some();
+        let setup_href = if enabled || impersonating {
+            String::new()
+        } else {
+            users
+                .step_up
+                .prompt(scope, return_to.as_deref().unwrap_or_default())
+                .await
+                .unwrap_or_default()
+        };
         Ok(Self {
             users,
             enabled,
+            impersonating,
+            setup_href,
             return_to,
             errors: Vec::new(),
-            notice: if scope.impersonator().is_some() {
-                TwoFactorError::Impersonating.to_string()
-            } else {
-                String::new()
-            },
             portal,
         })
     }
 
-    /// The prompt's own part of the form. A customer with no authenticator
-    /// yet gets the portal's setup page, which comes back to the same
-    /// address; the shared component's link is the staff settings page.
     fn step(&self) -> Result<Html, Error> {
-        if self.portal && !self.enabled {
-            return fragment(Html::render(&bilibi_ui::ActionLink {
-                id: "confirm-access-setup",
-                icon: "shield-check",
-                title: "Set up your authenticator app",
-                href: &crate::two_factor::with_return(
-                    crate::two_factor::PORTAL_SETTINGS_PATH,
-                    self.return_to.as_deref(),
-                ),
-                body: Html::text("Set up your authenticator app"),
-                ..bilibi_ui::ActionLink::default()
-            }));
-        }
-        let mut step =
-            bilibi_ui::StepUp::new(self.enabled, self.return_to.as_deref().unwrap_or_default());
+        let mut step = bilibi_ui::StepUp::new(self.enabled, &self.setup_href)
+            .impersonating(self.impersonating);
+        step.reason = "to continue.".into();
         step.code = confirm_code_field("two_factor_code", &self.errors)?;
         step.actions = fragment(Html::render(&Button {
             id: "confirm-access-verify",
             button_type: "submit",
-            variant: bilibi_ui::ButtonVariant::Primary,
+            variant: ButtonVariant::Primary,
             working: "Verifying…",
             body: Html::text("Verify"),
             ..Button::default()
@@ -502,13 +610,12 @@ impl ConfirmPage {
                 } else {
                     "Security check"
                 },
-                subtitle: match (self.enabled, self.portal) {
-                    (true, _) => "Enter the 6-digit code from your authenticator app.",
-                    (false, true) => "This page needs a code from an authenticator app, and you have not set one up yet.",
-                    (false, false) => "",
+                subtitle: if self.enabled && !self.impersonating {
+                    "Enter the 6-digit code from your authenticator app."
+                } else {
+                    ""
                 },
             }))?,
-            notice: &self.notice,
             step_up: self.step()?,
         }
         .render()
@@ -546,7 +653,20 @@ impl LiveState<Scope, Error> for ConfirmPage {
                                             ..LiveBody::default()
                                         });
                                     }
-                                    Err(TwoFactorError::NotEnabled) => self.enabled = false,
+                                    Err(TwoFactorError::NotEnabled) => {
+                                        self.enabled = false;
+                                        if !self.impersonating {
+                                            self.setup_href = self
+                                                .users
+                                                .step_up
+                                                .prompt(
+                                                    request.scope,
+                                                    self.return_to.as_deref().unwrap_or_default(),
+                                                )
+                                                .await
+                                                .unwrap_or_default();
+                                        }
+                                    }
                                     Err(error) => self.errors.push(field_error(error)?),
                                 }
                             }
@@ -579,10 +699,11 @@ impl PortalTwoFactor {
         query: &HashMap<String, String>,
     ) -> Result<Self, Error> {
         let mut page = TwoFactorPage::new(db, users, portal.scope(), query).await?;
-        page.return_to = page
+        page.enrollment.return_to = page
+            .enrollment
             .return_to
             .filter(|path| crate::portal_return_path(path).is_some());
-        page.portal = true;
+        page.enrollment.portal = true;
         let client = db.get().await?;
         let company = client.query_opt(
             "SELECT c.name FROM tenant_primary_companies p JOIN companies c ON c.tenant_id=p.tenant_id AND c.id=p.company_id AND c.deleted_at IS NULL WHERE p.tenant_id=$1",

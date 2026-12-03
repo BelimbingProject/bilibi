@@ -1029,6 +1029,9 @@ impl Editor {
         let Error::StepUpRequired { reason, .. } = error else {
             return Err(error);
         };
+        if reason == "not_enrolled" {
+            return Err(error);
+        }
         let message = match reason {
             "invalid_code" => "That code was not accepted. Enter a current 2FA code.",
             "locked" => "Too many wrong codes. Wait a while, then try again with a fresh code.",
@@ -1297,6 +1300,15 @@ impl Editor {
             Some((k, text)) if *k == kind => text.as_str(),
             _ => "",
         };
+        let restore_setup = if protected_override && scope.impersonator().is_none() {
+            self.core
+                .step_up
+                .prompt(scope, "/system/settings")
+                .await
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         let view = SettingsView {
             flash: FlashMap {
                 error: message(StatusKind::Error),
@@ -1310,7 +1322,10 @@ impl Editor {
             toolbar,
             pagination,
             restore: if protected_override {
-                render(bilibi_ui::StepUp::new(false, "/system/settings"))?
+                render(
+                    bilibi_ui::StepUp::new(false, restore_setup)
+                        .impersonating(scope.impersonator().is_some()),
+                )?
             } else {
                 render(Button {
                     id: "settings-restore",

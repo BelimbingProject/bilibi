@@ -207,6 +207,10 @@ impl Pages {
                 bilibi_user::PortalTwoFactor::new(db, self.users.clone(), portal, request.query)
                     .await?,
             )),
+            "setup_two_factor" => Some(Box::new(
+                bilibi_user::PortalSetupPrompt::new(db, self.users.clone(), portal, request.query)
+                    .await?,
+            )),
             "confirm" => Some(Box::new(
                 bilibi_user::PortalConfirm::new(db, self.users.clone(), portal, request.query)
                     .await?,
@@ -297,6 +301,7 @@ impl Page<PortalScope, Error> for Pages {
             "home" => Some("Home"),
             "account" => Some("My account"),
             "two_factor" => Some("Authenticator app"),
+            "setup_two_factor" => Some("Set up 2FA to continue"),
             "confirm" => Some("Confirm it is you"),
             _ => None,
         }
@@ -345,7 +350,10 @@ impl Page<PortalScope, Error> for Pages {
         request: PageRequest<'a, PortalScope>,
     ) -> MountFuture<'a, PortalScope, Error> {
         Box::pin(async move {
-            if !matches!(request.operation, "home" | "two_factor" | "confirm") {
+            if !matches!(
+                request.operation,
+                "home" | "two_factor" | "setup_two_factor" | "confirm"
+            ) {
                 return Ok(None);
             }
             let portal = request.scope.ok_or(Error::Unauthorized)?;

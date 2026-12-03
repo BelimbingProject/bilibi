@@ -399,6 +399,10 @@
       const sameQuery = destination.search === expected.search;
       const actionCompleted = !gate.dataset.stepUpPrompt && !destination.search;
       if (destination.origin === expected.origin && destination.pathname === expected.pathname && (sameQuery || actionCompleted)) {
+        if (location.pathname !== expected.pathname) {
+          location.assign(expected.href);
+          return;
+        }
         enqueue({type: 'navigate', path: expected.pathname, params: Object.fromEntries(expected.searchParams), step_up_complete: true}, {loading: true});
         loading();
         return;
@@ -962,6 +966,18 @@
   });
 
   document.addEventListener('click', event => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const setup = event.target instanceof Element && event.target.closest('[data-step-up-setup]');
+    if (setup && document.querySelector('#app[data-live]')) {
+      event.preventDefault();
+      const modal = setup.closest('dialog[data-hook="Modal"][data-cancel]');
+      const main = document.getElementById('app-content');
+      if (modal && main && !main.contains(modal)) {
+        modal.dispatchEvent(new CustomEvent('bilibi:event', {bubbles: true, detail: {event: modal.dataset.cancel}}));
+      }
+      enqueue({type: 'step_up_setup'}, {source: setup, loading: true});
+      return;
+    }
     const link = event.target instanceof Element && event.target.closest('[data-step-up-methods] a[href]');
     const gate = link && link.closest(gateSelector);
     if (!gate?.dataset.stepUpPrompt) return;

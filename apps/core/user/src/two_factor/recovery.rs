@@ -410,21 +410,23 @@ pub(crate) async fn close_membership_requests(
 
 #[derive(Template)]
 #[template(
-    source = r#"{% import "dialog.html" as dialog %}{% call dialog::confirm_dialog(id="reset-two-factor-confirm", consequence=consequence, detail="They will be signed out everywhere and emailed. They must set up 2FA again after signing in.", confirm="Reset 2FA", working="Resetting…", confirm_event="reset_two_factor", cancel_event="cancel_reset_two_factor", body=body) %}{% endcall %}"#,
+    source = r#"{% import "dialog.html" as dialog %}{% import "forms.html" as form %}{% call dialog::modal(id="reset-two-factor-confirm", title=consequence, cancel_event="cancel_reset_two_factor", width=bilibi_ui::ModalWidth::Compact, description="They will be signed out everywhere and emailed. They must set up 2FA again after signing in.", role="alertdialog") %}<form id="reset-two-factor-form" data-event="reset_two_factor" class="space-y-4">{{ error }}{% call form::step_up(step=step_up) %}{% endcall %}</form>{% endcall %}"#,
     ext = "html"
 )]
 struct ResetDialog<'a> {
     consequence: &'a str,
-    body: Html,
+    error: Html,
+    step_up: bilibi_ui::StepUp,
 }
 impl UserService {
     pub async fn two_factor_reset_dialog(
         &self,
         scope: &Scope,
         name: &str,
+        return_to: &str,
         error: Option<&str>,
     ) -> Result<Html> {
-        let methods = self
+        let methods: Vec<bilibi_ui::ProofMethod> = self
             .step_up
             .enrolled_methods(scope)
             .await?
@@ -438,29 +440,55 @@ impl UserService {
                 )
             })
             .collect();
-        let mut body = Html::EMPTY;
-        if let Some(message) = error {
-            body.push(
-                &Html::render(&bilibi_ui::Alert {
-                    kind: bilibi_ui::StatusKind::Error,
-                    id: "reset-two-factor-error",
-                    class: "mb-3",
-                    body: Html::text(message),
-                })
-                .map_err(|_| Error::Internal)?,
-            );
-        }
-        body.push(
-            &Html::render(&bilibi_ui::ProofInput::new(
-                "reset-two-factor-code",
-                "proof",
-                methods,
-            ))
+        let error = match error {
+            Some(message) => Html::render(&bilibi_ui::Alert {
+                kind: bilibi_ui::StatusKind::Error,
+                id: "reset-two-factor-error",
+                class: "mb-3",
+                body: Html::text(message),
+            })
             .map_err(|_| Error::Internal)?,
-        );
+            None => Html::EMPTY,
+        };
+        let enrolled = !methods.is_empty();
+        let impersonating = scope.impersonator().is_some();
+        let setup_href = if enrolled || impersonating {
+            String::new()
+        } else {
+            self.step_up
+                .prompt(scope, return_to)
+                .await
+                .unwrap_or_default()
+        };
+        let mut step_up = bilibi_ui::StepUp::new(enrolled, setup_href).impersonating(impersonating);
+        step_up.reason = "to reset another person's 2FA.".into();
+        step_up.code = Html::render(&bilibi_ui::ProofInput::new(
+            "reset-two-factor-code",
+            "proof",
+            methods,
+        ))
+        .map_err(|_| Error::Internal)?;
+        step_up.secondary_actions = Html::render(&bilibi_ui::Button {
+            id: "reset-two-factor-confirm-cancel",
+            button_type: "button",
+            event: "cancel_reset_two_factor",
+            body: Html::text("Cancel"),
+            ..bilibi_ui::Button::default()
+        })
+        .map_err(|_| Error::Internal)?;
+        step_up.actions = Html::render(&bilibi_ui::Button {
+            id: "reset-two-factor-confirm-confirm",
+            button_type: "submit",
+            variant: bilibi_ui::ButtonVariant::Danger,
+            working: "Resetting…",
+            body: Html::text("Reset 2FA"),
+            ..bilibi_ui::Button::default()
+        })
+        .map_err(|_| Error::Internal)?;
         Html::render(&ResetDialog {
             consequence: &format!("{name}'s 2FA methods will be turned off."),
-            body,
+            error,
+            step_up,
         })
         .map_err(|_| Error::Internal)
     }

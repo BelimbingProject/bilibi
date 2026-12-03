@@ -174,7 +174,14 @@ impl ConfirmPage {
             })
             .map_err(|_| Error::Internal)?;
             let return_to = format!("/ai/confirm/{}", conf.id);
-            let mut step = StepUp::new(!methods.is_empty(), return_to);
+            let enrolled = !methods.is_empty();
+            let impersonating = scope.impersonator().is_some();
+            let setup_href = if enrolled || impersonating {
+                String::new()
+            } else {
+                self.pages.access.step_up_prompt(scope, &return_to).await
+            };
+            let mut step = StepUp::new(enrolled, setup_href).impersonating(impersonating);
             step.code = code;
             step.actions = confirm;
             step.secondary_actions = cancel;

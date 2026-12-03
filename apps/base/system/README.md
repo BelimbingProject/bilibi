@@ -145,4 +145,4 @@ Controls:
   page and 120 characters a cell; a count past the timeout leaves the total
   unknown rather than failing the page.
 
-Without 2FA, the shared `bilibi_ui::StepUp` form disables the role selector and links to setup with a return address. Name changes and any available colour changes can still be saved. After setup, the role selector and optional code input are available.
+Without 2FA, the shared `bilibi_ui::StepUp` form disables the role selector and offers an in-place `Set up 2FA` button (`StepUpGate`). Name changes and any available colour changes can still be saved. After setup, the role selector and optional code input are available.

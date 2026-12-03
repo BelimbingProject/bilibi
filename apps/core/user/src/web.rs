@@ -159,6 +159,15 @@ impl Pages {
             )?),
             "profile" => Box::new(crate::account_ui::Profile::new(self.clone())),
             "ownership" => Box::new(crate::account_ui::Ownership::new(self.clone())),
+            "setup_two_factor" => Box::new(
+                crate::two_factor_ui::SetupPrompt::new(
+                    db,
+                    self.users.clone(),
+                    request.scope.ok_or(Error::Unauthorized)?,
+                    request.query,
+                )
+                .await?,
+            ),
             "two_factor" | "confirm_access" => {
                 crate::factor_choice::state(
                     db,
