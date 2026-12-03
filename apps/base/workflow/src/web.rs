@@ -4,7 +4,7 @@
 //! It is the documented owner integration: a screen reads
 //! `Engine::available_actions`, `history` and `pending_work`, renders each
 //! offered action as a form that echoes its `ActionRequest` fields, and runs
-//! `Engine::execute_action` on submit. The page never writes the owner row,
+//! the reviewed reference action contract on submit. The page never writes the owner row,
 //! never completes work itself and never carries the actor, tenant or
 //! capability: the gate is what makes a double-click, a resend after a
 //! reconnect or a stale page safe. Each offered action is rendered with a
@@ -23,6 +23,7 @@ use crate::{
     ActionRequest, AvailableAction, Engine,
 };
 use askama::Template;
+use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
 use bilibi_locale::Locales;
@@ -51,6 +52,7 @@ const WORK_LIMIT: i64 = 50;
 #[derive(Clone)]
 pub struct Pages {
     pub engine: Arc<Engine>,
+    pub contracts: Arc<PageContracts>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
 }
@@ -246,7 +248,13 @@ impl State {
 
     /// The action must still be one this rendering
     /// offered; the kernel decides everything else under the subject lock.
-    async fn execute(&mut self, db: &mut Db, scope: &Scope, event: &Value) -> Result<()> {
+    async fn execute(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        event: &Value,
+    ) -> Result<()> {
         let key = value(event, "action").unwrap_or_default();
         let work_item_id = value(event, "work_item_id").and_then(|id| positive(&id));
         let idempotency_key = value(event, "idempotency_key").unwrap_or_default();
@@ -274,19 +282,31 @@ impl State {
         }
         let request = ActionRequest::new(&offered.entry.key, idempotency_key, version)
             .for_entry(&offered.entry);
-        match self
-            .pages
-            .engine
-            .execute_action(db, scope, SUBJECT, id, request)
-            .await
-        {
+        let input = serde_json::json!({"id": id, "request": {
+            "action_key": request.action_key, "idempotency_key": request.idempotency_key,
+            "expected_subject_version": request.expected_subject_version,
+            "process_run_id": request.process_run_id, "work_item_id": request.work_item_id,
+            "expected_work_version": request.expected_work_version
+        }});
+        let call = Call {
+            scope,
+            credential,
+            service: "base/workflow.pages",
+            event: "execute",
+            contract: crate::reference_contract::EXECUTE,
+        };
+        match self.pages.contracts.submit(db, &call, input).await {
             Ok(_) => {
                 self.flash = Some((StatusKind::Success, "Action completed.".into()));
                 self.load(db, scope).await
             }
-            Err(Error::Unauthorized) => Err(Error::Unauthorized),
-            Err(error) => {
+            Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => Err(Error::Unauthorized),
+            Err(bilibi_agent_api::Error::Backend(error)) => {
                 self.failure = Some(Failure::on_execute(&error));
+                Ok(())
+            }
+            Err(_) => {
+                self.failure = Some(Failure::Other);
                 Ok(())
             }
         }
@@ -452,7 +472,10 @@ impl LiveState<Scope, Error> for State {
             match request.input {
                 LiveInput::Refresh | LiveInput::Params(_) => self.load(request.db, scope).await?,
                 LiveInput::Event(event) => match value(event, "type").as_deref() {
-                    Some("execute") => self.execute(request.db, scope, event).await?,
+                    Some("execute") => {
+                        self.execute(request.db, scope, request.credential, event)
+                            .await?
+                    }
                     Some("clear_failure") => self.failure = None,
                     Some("clear-flash") => {
                         if self.flash.as_ref().is_some_and(|(kind, _)| {

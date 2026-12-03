@@ -168,14 +168,26 @@ impl Engine {
     ) -> Result<AvailableActions> {
         let client = db.get_mut().await?;
         let sql = client.transaction().await?;
-        let scope = self.live(&sql, scope).await?;
+        let result = self.available_actions_on(&sql, scope, kind, id).await?;
+        sql.commit().await?;
+        Ok(result)
+    }
+
+    pub(crate) async fn available_actions_on(
+        &self,
+        sql: &Transaction<'_>,
+        scope: &Scope,
+        kind: &str,
+        id: i64,
+    ) -> Result<AvailableActions> {
+        let scope = self.live(sql, scope).await?;
         let owner = self.registry.owned_subject(kind)?;
         let subject = self
-            .load(&sql, &scope, owner, id, Load::Read, Operation::Read)
+            .load(sql, &scope, owner, id, Load::Read, Operation::Read)
             .await?;
         let mut permitted = Vec::new();
         for action in self.registry.human_actions(owner) {
-            if bilibi_authz::decide(&*sql, &scope, action.capability)
+            if bilibi_authz::decide(sql, &scope, action.capability)
                 .await?
                 .allowed
             {
@@ -189,7 +201,7 @@ impl Engine {
         executors.sort();
         executors.dedup();
         let work = self
-            .due_work(&sql, &scope, owner.key, id, &executors)
+            .due_work(sql, &scope, owner.key, id, &executors)
             .await?;
         let mut actions = Vec::new();
         for action in &permitted {
@@ -207,12 +219,40 @@ impl Engine {
                 }
             }
         }
-        sql.commit().await?;
         Ok(AvailableActions {
             subject_version: subject.version,
             actions,
         })
     }
+    /// Preview a previously completed action under the same live owner and
+    /// capability checks used by execution. New actions return None.
+    pub(crate) async fn preview_replay_on(
+        &self,
+        sql: &Transaction<'_>,
+        scope: &Scope,
+        kind: &str,
+        id: i64,
+        request: &ActionRequest,
+    ) -> Result<Option<ActionResult>> {
+        let scope = self.live(sql, scope).await?;
+        let owner = self.registry.owned_subject(kind)?;
+        let action = self
+            .registry
+            .human_actions(owner)
+            .find(|action| action.key == request.action_key)
+            .ok_or(Error::NotFound)?;
+        request.validate(&action)?;
+        self.load(sql, &scope, owner, id, Load::Read, Operation::ExecuteAction)
+            .await?;
+        bilibi_authz::authorize_key(sql, &scope, action.capability).await?;
+        let Some(saved) = lock_request(sql, scope.tenant(), &request.idempotency_key).await? else {
+            return Ok(None);
+        };
+        let mut changes = Vec::new();
+        self.replay(&scope, owner, id, saved, request, &mut changes)
+            .map(Some)
+    }
+
     /// Every due available item of `executors` in a running run of this
     /// subject, following every page. Each run is read through its owner
     /// proof; a run the actor may not read is skipped.

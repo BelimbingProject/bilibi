@@ -483,7 +483,7 @@ generic action, pending-work and history adapter, and the pattern an owner scree
   the server issued for that rendering (`reference:<uuid>`). The actor, tenant,
   capability and versions are never client values; the mounted state supplies
   `expected_subject_version` and `for_entry` the work binding it was shown.
-- Submit through `execute_action` and reload from the facade on success. Map
+- Submit through `base.workflow.reference.execute` and reload from the facade on success. The reviewed contract calls `execute_action_in` on the same transaction for the page and AI Connect. Map
   the kernel's refusals to the page's copy (`Failure` in `src/web.rs`): a
   `Conflict` is "This record changed. Refresh the page and try again.", a
   `Forbidden` is "Your role does not allow this action.", an entry no longer in
@@ -503,6 +503,8 @@ and grants to no system role; the fixture admin holds it through grant-all. The
 `reference.record` subject is contributed only by the fixture executables, so
 a production install shows the generic "Workflow could not complete the request. Refresh the page and review the record." there; do not turn
 the page into a generic workflow administration product.
+
+AI Connect can read offered actions with `base.workflow.reference.actions` and submit a reviewed `base.workflow.reference.execute` request. Both require the reference approval permission and the owner checks each action again. Run `BILIBI_DISPOSABLE_WORKFLOW_DEMO=yes cargo run -p bilibi-web --example workflow-parity --locked` on a disposable database to compare the page and AI results, audit history, retries and a permission refusal.
 
 To run the page against the disposable reference owner, in a fresh disposable
 database after `init` (and optionally `start-human 4 1` for a work-bound

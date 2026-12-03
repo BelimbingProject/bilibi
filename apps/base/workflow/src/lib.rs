@@ -17,6 +17,7 @@ mod maintenance;
 mod outbox;
 mod pending;
 mod process;
+mod reference_contract;
 mod runs;
 mod seeds;
 mod web;
@@ -198,11 +199,12 @@ inventory::submit! { bilibi_module_registry::Module {
         }))))
     }}, bilibi_module_registry::Service {id:"base/workflow.pages",factory:|services| {
         Ok(Arc::new(bilibi_ui::page::PageService::<Scope, bilibi_database::Error>(Arc::new(web::Pages {
-            engine: services.get("base/workflow.engine")?,
+            engine: services.get("base/workflow.engine")?, contracts: services.get("base/agent_api.pages")?,
             display: services.get("base/datetime.display")?, locales: services.get("base/locale.locales")?,
         }))))
     }},bilibi_module_registry::Service{id:"base/workflow.approval-reads",factory:|services|{
         let engine: Arc<Engine> = services.get("base/workflow.engine")?;
+        reference_contract::bind(engine.clone())?;
         approval_reads::bind(engine.clone())?;
         approval_email::bind(engine.clone())?;
         services.get::<bilibi_notifications::NotificationBoundary>("base/notifications.sink")?.register_todos(Arc::new(approval_reads::ApprovalTodos(engine)))?;
@@ -229,12 +231,8 @@ bilibi_authz::VOCABULARY,"workflow.vocabulary",bilibi_module_registry::Provenanc
         bilibi_authz::CapabilityDefinition::tenant(web::APPROVE)],
     roles:&[],system_principals:&[]}) }
 
-// ADR 01 gap, listed so it stays visible: these pages still write through
-// the facade rather than an operation contract (`base/agent_api` page).
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "base/workflow.pages", bilibi_module_registry::Provenance { module: "base/workflow", source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "base/workflow.pages",
-    contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Temporary {
-        events: &["execute"],
-        reason: "ADR 01 follow-up: Workflow engine transitions.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
+    contracts: &[("execute", reference_contract::EXECUTE)],
+    pending: bilibi_module_registry::contributions::Pending::None,
 }) }
