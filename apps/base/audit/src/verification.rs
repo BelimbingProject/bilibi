@@ -178,6 +178,8 @@ pub async fn advance_verification(
 ) -> Result<Verification> {
     let tx = client.transaction().await?;
     tx.batch_execute(STEP_BOUNDS).await?;
+    tx.batch_execute("LOCK TABLE base_audit_verifications IN ROW EXCLUSIVE MODE")
+        .await?;
     let Some(row) = tx
         .query_opt(
             "SELECT chain,chain_tenant,tenant_done,seq,hash,checked,tenants,reports \
