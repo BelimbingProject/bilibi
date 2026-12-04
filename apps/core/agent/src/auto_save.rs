@@ -58,6 +58,7 @@ fn permission_output_schema() -> Value {
             "status": {"type": "string"},
             "permission": {"type": "string"},
             "permission_label": {"type": "string"},
+            "requested_permission": {"type": "string"},
             "confirm_id": {"type": "string"},
             "confirm_url": {"type": "string"},
             "status_operation": {"type": "string"},
@@ -92,7 +93,7 @@ fn status_input_schema() -> Value {
         "properties": {
             "confirm_id": {
                 "type": "string",
-                "description": "The 32-character confirm_id returned by enable or step_up_required."
+                "description": "The 32-character confirm_id returned by core.agent.permission.set or step_up_required."
             },
             "wait_seconds": {
                 "type": "integer",
@@ -185,7 +186,11 @@ impl WriteHandler for SetPermission {
                 ));
             }
             Ok(Output::from(json!({
-                "summary": format!("Set {} to {}", connection.agent_id, requested.label()),
+                "summary": if requested == connection.permission {
+                    format!("Keep {} at {}", connection.agent_id, requested.label())
+                } else {
+                    format!("Set {} to {}", connection.agent_id, requested.label())
+                },
                 "connection": connection.agent_id,
                 "permission": requested.code(),
                 "permission_label": requested.label(),
@@ -219,8 +224,14 @@ impl WriteHandler for SetPermission {
                     format!("Your role allows up to {}.", cap.label()),
                 ));
             }
-            let current = connection.permission.min(cap);
-            if requested <= connection.permission {
+            if requested == connection.permission {
+                return Ok(Output::from(json!({
+                    "status": "unchanged",
+                    "permission": requested.code(),
+                    "permission_label": requested.label()
+                })));
+            }
+            if requested < connection.permission {
                 access
                     .set_permission_in(tx, &connection, requested)
                     .await
@@ -232,7 +243,7 @@ impl WriteHandler for SetPermission {
                 })));
             }
             let (created, cancelled) = access
-                .create_permission_confirmation_in(tx.sql(), scope, scope, &connection, requested)
+                .create_permission_confirmation_in(tx, scope, scope, &connection, requested)
                 .await
                 .map_err(|error| match error {
                     OAuthError::InvalidRequest => invalid("level", "Choose a higher level."),
@@ -255,7 +266,7 @@ impl WriteHandler for SetPermission {
             );
             Ok(Output::from(json!({
                 "status": "confirmation_required",
-                "permission": current.code(),
+                "permission": connection.permission.code(),
                 "requested_permission": requested.code(),
                 "confirm_id": created.id,
                 "confirm_url": confirm_url,
