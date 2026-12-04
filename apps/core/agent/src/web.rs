@@ -242,7 +242,7 @@ impl BrowserReviewPage {
         let header = Html::render(&bilibi_ui::Header {
             title: Html::text("Review entries"),
             subtitle: if open {
-                "Edit the proposed values; each change is checked automatically. Approve saves exactly what was checked, or cancel."
+                "Changes are checked as you edit."
             } else {
                 "This review is no longer waiting for a decision."
             },
@@ -254,7 +254,7 @@ impl BrowserReviewPage {
         Html::render(&bilibi_ui::Page {
             id: "agent-review-page",
             variant: bilibi_ui::PageVariant::Detail,
-            class: "gap-3",
+            class: "max-w-none!",
             body,
         })
         .map(|html| html.to_string())

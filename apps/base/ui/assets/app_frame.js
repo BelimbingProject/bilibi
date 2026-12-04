@@ -6,12 +6,26 @@
     mounted() {
       this.frame = this.el.querySelector('iframe');
       this.send = message => this.frame?.contentWindow?.postMessage(message, location.origin);
+      const root = document.documentElement;
+      this.systemTheme = matchMedia('(prefers-color-scheme: dark)');
+      const theme = () => root.dataset.theme || (this.systemTheme.matches ? 'dark' : 'light');
+      let sentTheme;
+      this.themeChanged = () => {
+        const next = theme();
+        if (!sentTheme || next === sentTheme) return;
+        sentTheme = next;
+        this.send({jsonrpc:'2.0', method:'ui/notifications/host-context-changed', params:{theme:next}});
+      };
+      this.themeObserver = new MutationObserver(this.themeChanged);
+      this.themeObserver.observe(root, {attributes:true, attributeFilter:['data-theme']});
+      this.systemTheme.addEventListener('change', this.themeChanged);
       this.message = event => {
         if (event.origin !== location.origin || event.source !== this.frame?.contentWindow) return;
         const message = event.data;
         if (!message || message.jsonrpc !== '2.0') return;
         if (message.method === 'ui/initialize') {
-          this.send({jsonrpc:'2.0', id:message.id, result:{protocolVersion:'2026-01-26', hostInfo:{name:'bilibi-browser',version:'1'}, hostCapabilities:{}, hostContext:{theme:document.documentElement.dataset.theme || 'light',displayMode:'inline',availableDisplayModes:['inline'],platform:'web'}}});
+          sentTheme = theme();
+          this.send({jsonrpc:'2.0', id:message.id, result:{protocolVersion:'2026-01-26', hostInfo:{name:'bilibi-browser',version:'1'}, hostCapabilities:{}, hostContext:{theme:sentTheme,displayMode:'inline',availableDisplayModes:['inline'],platform:'web'}}});
           return;
         }
         if (message.method === 'ui/notifications/initialized') {
@@ -61,6 +75,8 @@
       else window.addEventListener('bilibi:connected', this.load, {once: true});
     },
     destroyed() {
+      this.themeObserver.disconnect();
+      this.systemTheme.removeEventListener('change', this.themeChanged);
       window.removeEventListener('message', this.message);
       window.removeEventListener('bilibi:app-frame', this.reply);
       window.removeEventListener('bilibi:connected', this.load);
