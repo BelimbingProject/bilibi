@@ -6,16 +6,18 @@ use bilibi_database::Error;
 use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use serde_json::{json, Value};
+use std::sync::Arc;
 use tokio_postgres::Transaction;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
-struct AgentAuthority<'a> {
-    access: &'a AgentAccess,
+#[derive(Clone)]
+struct AgentAuthority {
+    access: Arc<AgentAccess>,
     claims: AgentClaims,
 }
-impl PlanAuthority for AgentAuthority<'_> {
+impl PlanAuthority for AgentAuthority {
     fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
         Box::pin(async move {
             let scope = self
@@ -45,7 +47,7 @@ async fn reviewed(
     plans: &Plans,
     db: &mut bilibi_database::Db,
     scope: &Scope,
-    authority: &AgentAuthority<'_>,
+    authority: &AgentAuthority,
     key: &str,
     input: Value,
 ) -> Outcome<Value> {
@@ -80,6 +82,143 @@ async fn check_verification_job(
             && jobs[0].get::<_, &str>(2) == "available",
     )
 }
+const NO_PERMISSION: &str = "You do not have permission to verify the audit log.";
+const IMPERSONATING: &str = "A verification cannot be started while acting as someone else.";
+async fn retained(db: &bilibi_database::Db, scope: &Scope, id: i64) -> Outcome<bool> {
+    Ok(db
+        .get()
+        .await?
+        .query_one(
+            "SELECT COALESCE(m.is_retained,a.is_retained)
+         FROM base_audit_actions a LEFT JOIN base_audit_action_metadata m
+         ON m.partition_month=a.partition_month AND m.action_id=a.id
+         WHERE a.tenant_id=$1 AND a.id=$2",
+            &[&scope.tenant(), &id],
+        )
+        .await?
+        .get(0))
+}
+/// Two actions of this tenant that nothing has retained, newest first.
+async fn unretained(db: &bilibi_database::Db, scope: &Scope) -> Outcome<Vec<i64>> {
+    let ids: Vec<i64> = db
+        .get()
+        .await?
+        .query(
+            "SELECT a.id FROM base_audit_actions a LEFT JOIN base_audit_action_metadata m
+         ON m.partition_month=a.partition_month AND m.action_id=a.id
+         WHERE a.tenant_id=$1 AND NOT COALESCE(m.is_retained,a.is_retained)
+         ORDER BY a.id DESC LIMIT 2",
+            &[&scope.tenant()],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    if ids.len() == 2 {
+        Ok(ids)
+    } else {
+        Err("two unretained audit actions are needed".into())
+    }
+}
+async fn verify_click(
+    page: &mut Box<dyn bilibi_ui::page::LiveState<Scope, Error>>,
+    db: &mut bilibi_database::Db,
+    scope: &Scope,
+    credential: &str,
+) -> Outcome<String> {
+    Ok(page
+        .update(LiveRequest {
+            db,
+            scope,
+            credential,
+            input: LiveInput::Event(&json!({"type":"verify"})),
+        })
+        .await?
+        .html)
+}
+/// Waits until `count` sessions other than `blocker` wait on a lock.
+async fn lock_waits(db: &bilibi_database::Db, blocker: i32, count: i64) -> Outcome {
+    for _ in 0..200 {
+        let waiting: i64 = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity
+             WHERE datname=current_database() AND wait_event_type='Lock' AND pid<>$1",
+                &[&blocker],
+            )
+            .await?
+            .get(0);
+        if waiting >= count {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    Err("the plans never waited on the held actions".into())
+}
+type Committed = Result<Value, bilibi_agent_api::Error>;
+/// Commits two plans at once while another transaction holds `held`: the
+/// first plan waits on it, then the second, and only then is it released, so
+/// both plans take their locks together. Each holder is its own task, as each
+/// opens its own unit of work.
+async fn race(
+    pool: &bilibi_database_pool::Pool,
+    db: &bilibi_database::Db,
+    plans: &Arc<Plans>,
+    (scope, authority): (&Scope, &AgentAuthority),
+    held: &[i64],
+    [first, second]: [Vec<PlannedOperation>; 2],
+) -> Outcome<(Committed, Committed)> {
+    let (locked, pid) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let (mut blocker, tenant, held) = (pool.open(), scope.tenant(), held.to_vec());
+    let holder = tokio::spawn(async move {
+        let client = blocker.get_mut().await?;
+        let pid: i32 = client
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await?
+            .get(0);
+        let hold = client.transaction().await?;
+        hold.query(
+            "SELECT 1 FROM base_audit_actions WHERE tenant_id=$1 AND id=ANY($2) FOR UPDATE",
+            &[&tenant, &held],
+        )
+        .await?;
+        let _ = locked.send(pid);
+        let _ = released.await;
+        hold.commit().await?;
+        Ok::<_, Error>(())
+    });
+    let commit = |operations: Vec<PlannedOperation>| {
+        let (mut unit, plans, scope, authority) =
+            (pool.open(), plans.clone(), scope.clone(), authority.clone());
+        tokio::spawn(async move {
+            plans
+                .commit(&mut unit, &scope, &authority, &operations)
+                .await
+        })
+    };
+    let pid = pid.await?;
+    let first = commit(first);
+    lock_waits(db, pid, 1).await?;
+    let second = commit(second);
+    lock_waits(db, pid, 2).await?;
+    let _ = release.send(());
+    holder.await??;
+    Ok((first.await?, second.await?))
+}
+/// Refused because the other plan changed the same records first, not
+/// aborted by a deadlock.
+fn stale(result: &Committed) -> bool {
+    let refused = matches!(
+        result,
+        Err(bilibi_agent_api::Error::Backend(Error::Conflict))
+    );
+    if !refused {
+        println!("  refused with {result:?}");
+    }
+    refused
+}
 #[tokio::main]
 async fn main() -> Outcome {
     if std::env::var("BILIBI_DISPOSABLE_AUDIT_FIXTURE").as_deref() != Ok("yes") {
@@ -103,8 +242,12 @@ async fn main() -> Outcome {
         )
         .await?;
     let admin = app.security.guard(&db, &login.token).await?;
-    db.get().await?.execute("INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,$1) ON CONFLICT(singleton) DO UPDATE SET tenant_id=excluded.tenant_id", &[&admin.tenant()]).await?;
+    let operator = bilibi_tenancy::platform_operator(&**db.get().await?).await?;
     db.release();
+    check(
+        "the installed fixture makes admin's tenant the platform operator",
+        operator.is_some_and(|tenant| tenant.id == admin.tenant() && tenant.is_platform_operator),
+    )?;
     let access = app.services.get::<AgentAccess>("core/agent.grants")?;
     let device = access
         .start_device(&db, CLIENT_ID, "Audit parity walkthrough")
@@ -126,7 +269,7 @@ async fn main() -> Outcome {
     let claims = access.authenticate(&db, &tokens.access_token, None).await?;
     let agent = access.seal(&mut db, &claims, "audit-parity", None).await?;
     let authority = AgentAuthority {
-        access: &access,
+        access: access.clone(),
         claims,
     };
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
@@ -178,6 +321,10 @@ async fn main() -> Outcome {
             })
             .await?;
     }
+    check(
+        "a click and its stale replay leave the action retained",
+        retained(&db, &admin, ids[0]).await?,
+    )?;
     reviewed(
         &plans,
         &mut db,
@@ -228,19 +375,7 @@ async fn main() -> Outcome {
         )
         .await?;
     let denied_release = plans.commit(&mut db, &agent, &authority, &denied).await;
-    let unchanged: bool = db
-        .get()
-        .await?
-        .query_one(
-            "SELECT COALESCE(m.is_retained,a.is_retained)
-         FROM base_audit_actions a LEFT JOIN base_audit_action_metadata m
-         ON m.partition_month=a.partition_month AND m.action_id=a.id
-         WHERE a.tenant_id=$1 AND a.id=$2",
-            &[&admin.tenant(), &ids[1]],
-        )
-        .await?
-        .get(0);
-    db.release();
+    let unchanged = retained(&db, &admin, ids[1]).await?;
     check(
         "release refuses the revoked capability and leaves retention set",
         matches!(denied_release, Err(bilibi_agent_api::Error::PlanRejected(results))
@@ -406,6 +541,18 @@ async fn main() -> Outcome {
         .as_i64()
         .filter(|id| *id != first_id)
         .ok_or("missing new verification id")?;
+    check(
+        "the combined plan releases the action",
+        !retained(&db, &admin, ids[1]).await?,
+    )?;
+    let owned = db.get().await?.query_opt("SELECT tenant_id,requested_by FROM base_audit_verifications WHERE id=$1 AND state='running'", &[&second_id]).await?;
+    db.release();
+    check(
+        "the combined plan's verification is owned by its requesting operator",
+        owned.is_some_and(|row| {
+            row.get::<_, i64>(0) == agent.tenant() && row.get::<_, i64>(1) == agent.user()
+        }),
+    )?;
     check_verification_job(
         &mut db,
         &agent,
@@ -432,6 +579,141 @@ async fn main() -> Outcome {
     check(
         "the page and the combined Audit plan record each operation's event",
         events == [RETAIN, RETAIN, VERIFY, RETAIN, VERIFY],
+    )?;
+    let running = plans.preview(&mut db, &authority, &denied_verify).await?;
+    check(
+        "a verification start is refused in review while one is running",
+        running["valid"] == false
+            && running["results"][0]["error"]
+                == json!({"code":"rejected","reason":"record_changed"}),
+    )?;
+    check(
+        "Verify click while a verification runs says it is already running",
+        verify_click(&mut integrity, &mut db, &admin, &login.token)
+            .await?
+            .contains("A verification is already running."),
+    )?;
+    {
+        let client = db.get_mut().await?;
+        while bilibi_audit::advance_verification(client, second_id, &who)
+            .await?
+            .running()
+        {}
+    }
+    db.release();
+    let twice = plans
+        .preview(
+            &mut db,
+            &authority,
+            &[denied_verify[0].clone(), denied_verify[0].clone()],
+        )
+        .await?;
+    check(
+        "a plan that starts two verifications is refused in review",
+        twice["valid"] == false
+            && twice["results"][0]["valid"] == true
+            && twice["results"][1]["error"]["code"] == "invalid_input",
+    )?;
+    let repeat = PlannedOperation {
+        key: RETAIN.into(),
+        input: json!({"id":ids[1],"retained":true}),
+    };
+    let repeated = plans
+        .preview(&mut db, &authority, &[repeat.clone(), repeat])
+        .await?;
+    check(
+        "a plan that changes one action's retention twice is refused in review",
+        repeated["valid"] == false
+            && repeated["results"][0]["valid"] == true
+            && repeated["results"][1]["error"]["code"] == "invalid_input",
+    )?;
+    grants
+        .set_direct(
+            &mut db,
+            &admin,
+            admin.user(),
+            "admin.audit.log.list",
+            Some(Direct::Deny),
+        )
+        .await?;
+    let refused = verify_click(&mut integrity, &mut db, &admin, &login.token).await?;
+    grants
+        .set_direct(&mut db, &admin, admin.user(), "admin.audit.log.list", None)
+        .await?;
+    check(
+        "Verify click without permission says so, not impersonation",
+        refused.contains(NO_PERMISSION) && !refused.contains(IMPERSONATING),
+    )?;
+    let fresh = unretained(&db, &admin).await?;
+    let (low, high) = (fresh[0].min(fresh[1]), fresh[0].max(fresh[1]));
+    let retain = |id: i64| PlannedOperation {
+        key: RETAIN.into(),
+        input: json!({"id":id,"retained":true}),
+    };
+    let (first, second) = race(
+        &pool,
+        &db,
+        &plans,
+        (&agent, &authority),
+        &[low, high],
+        [
+            vec![retain(low), retain(high)],
+            vec![retain(high), retain(low)],
+        ],
+    )
+    .await?;
+    check(
+        "plans retaining the same actions in opposite orders do not deadlock",
+        first.is_ok() && stale(&second),
+    )?;
+    check(
+        "the plan that committed retained both actions",
+        retained(&db, &admin, low).await? && retained(&db, &admin, high).await?,
+    )?;
+    let action = unretained(&db, &admin).await?[0];
+    let (first, second) = race(
+        &pool,
+        &db,
+        &plans,
+        (&agent, &authority),
+        &[action],
+        [
+            vec![retain(action), denied_verify[0].clone()],
+            vec![denied_verify[0].clone(), retain(action)],
+        ],
+    )
+    .await?;
+    check(
+        "plans combining retention and verification in opposite orders do not deadlock",
+        first.is_ok() && stale(&second),
+    )?;
+    let viewer = app
+        .user
+        .login(
+            &mut db,
+            "viewer@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let viewer = app.security.guard(&db, &viewer.token).await?.user();
+    app.user
+        .impersonate(
+            &mut db,
+            &login.token,
+            &login.csrf,
+            viewer,
+            &bilibi_audit::RequestInfo::default(),
+        )
+        .await?;
+    let impersonated = app.security.guard(&db, &login.token).await?;
+    check(
+        "the operator is acting as someone else",
+        impersonated.impersonator().is_some(),
+    )?;
+    let refused = verify_click(&mut integrity, &mut db, &impersonated, &login.token).await?;
+    check(
+        "Verify click while acting as someone else says so",
+        refused.contains(IMPERSONATING) && !refused.contains(NO_PERMISSION),
     )?;
     println!("Audit parity walkthrough complete.");
     Ok(())
