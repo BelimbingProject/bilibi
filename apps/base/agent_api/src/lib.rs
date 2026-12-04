@@ -431,9 +431,9 @@ pub trait WriteHandler: Send + Sync {
         false
     }
 
-    /// Whether an agent plan containing only this operation needs a proven
-    /// workplace company. Connection-control operations override this to
-    /// `false` so they work even before the person has a desk.
+    /// Whether this write requires a workplace company in an agent plan.
+    /// Tenant-wide writes without a workplace dependency return `false`;
+    /// the owner's capability, target and field checks still apply.
     fn requires_work_company(&self) -> bool {
         true
     }

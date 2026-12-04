@@ -4,7 +4,7 @@
 **Status:** Accepted; implemented
 **Agents:** codex/gpt-6 (author)
 **Scope:** Assignment to a company's work, the company switcher, page scope and the company captured by background jobs
-**Last Updated:** 2026-11-30
+**Last Updated:** 2026-12-04
 
 The owner agreed this design on 2026-10-31. The Platform implements it. Official Domains adopt the route, menu and workplace contracts through companion changes. Amended 2026-11-08: an archived company stays readable to the people with desks there (see [Archived workplaces stay readable](#archived-workplaces-stay-readable)).
 
@@ -34,7 +34,11 @@ A company's existing record page has a Company access section listing staff who 
 
 All workplace access comes from explicit desks within the same tenant. A customer or supplier without desks remains a trading-contact record and does not appear in anyone's switcher.
 
-Work assignment does not create company-specific roles. Existing capabilities continue to decide which actions the person may perform. Company-record administration retains its current reach rules; permission to edit a record does not itself assign the editor to work there.
+Work assignment does not create company-specific roles or decide whether a membership can use a tenant-wide operation. Company-record administration retains its current reach rules; permission to edit a record does not itself assign the editor to work there.
+
+### No desk or contact-link prerequisite for tenant-wide work
+
+The signed-in tenant membership is the actor. A link to a Person record is profile data and is not a prerequisite for an otherwise authorized tenant-wide operation. Require a desk only for operations that need a workplace. For example, creating a Person without a company affiliation works for a membership with no linked Person or desk. The owner still checks the tenant, the membership's capability and any field restrictions. A mixed plan that includes company work still requires its company proof. Do not create a Person or grant a desk to make a tenant-wide operation pass.
 
 ### Offer only assigned companies
 

@@ -273,4 +273,6 @@ For the fixed code and name of an already authorized linked record, and bounded 
 
 ## Linked agent steps
 
+`core.person.create` is tenant-wide: the signed-in membership needs `admin.person.create` and must pass the owner’s field checks, but does not need a linked contact or a company desk. Adding a company affiliation is a separate operation with its own company checks.
+
 `core.person.create` declares its newly created person for later same-plan references. An affiliation or address step can use that ID in the same reviewed approval. See [same-plan record references](../../base/agent_api/README.md#new-records-in-later-steps) for the wire format and owner contract.
