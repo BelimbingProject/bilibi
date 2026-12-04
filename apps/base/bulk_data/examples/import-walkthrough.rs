@@ -276,6 +276,7 @@ async fn main() -> Result<(), Failure> {
         scope: administrator,
     };
     discovered_import::structured(&admin, &administrator, db, &sql).await?;
+    discovered_import::contracts(&admin, &viewer, &administrator, db, &sql).await?;
 
     println!("\n== record types the manager may import");
     let types = admin.read(db, "base.bulk_data.types", json!({})).await?;

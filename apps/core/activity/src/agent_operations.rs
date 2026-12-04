@@ -719,6 +719,13 @@ impl Create {
 /// The new record a note in the same plan may be about: a contact.
 const NEW_RELATED: &[(&str, &str)] = &[("related.id", "person")];
 impl WriteHandler for Create {
+    fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
+        // log_call is not create-shaped. Every activity create returns this kind.
+        Some(bilibi_agent_api::CreatedRecord {
+            kind: crate::RECORD,
+            id_pointer: "/id",
+        })
+    }
     fn owner(&self) -> &'static str {
         crate::MODULE
     }

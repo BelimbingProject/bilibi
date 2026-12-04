@@ -139,10 +139,18 @@ enum Write {
 }
 impl WriteHandler for Write {
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
-        matches!(self, Self::Create).then_some(bilibi_agent_api::CreatedRecord {
-            kind: "product",
-            id_pointer: "/id",
-        })
+        match self {
+            Self::Create => Some(bilibi_agent_api::CreatedRecord {
+                kind: "product",
+                id_pointer: "/id",
+            }),
+            // A selling price has no Records page. The result id is the price, not the product.
+            Self::Price => Some(bilibi_agent_api::CreatedRecord {
+                kind: "selling_price",
+                id_pointer: "/id",
+            }),
+            Self::Update | Self::ImportUndo => None,
+        }
     }
 
     fn owner(&self) -> &'static str {

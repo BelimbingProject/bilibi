@@ -34,7 +34,7 @@ const GUARD_PAUSE: Duration = Duration::from_millis(100);
 const ROW_BATCH: i32 = 5000;
 const CLEAN: &str = "base.bulk_data.erasure.clean";
 const EXPORT_CLEANED: &str = "UPDATE base_bulk_data_exports SET cleaned_at=clock_timestamp(),updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND cleaned_at IS NULL";
-const RUN_CLEANED: &str = "UPDATE base_bulk_data_runs SET file_name='[erased]',header='[]'::jsonb,mapping=NULL,cleaned_at=clock_timestamp(),source_artifact=NULL,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND cleaned_at IS NULL";
+const RUN_CLEANED: &str = "UPDATE base_bulk_data_runs SET file_name='[erased]',header='[]'::jsonb,mapping=NULL,pass_mappings='{}'::jsonb,cleaned_at=clock_timestamp(),source_artifact=NULL,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND cleaned_at IS NULL";
 
 impl BulkData {
     pub fn import_keys_for_table<'a>(
@@ -193,7 +193,7 @@ impl BulkData {
                      WHERE tenant_id=$1 AND record_type=ANY($2) AND cleaned_at IS NULL AND NOT ($3=ANY(erased_for)) \
                      ORDER BY id FOR UPDATE NOWAIT) \
                      UPDATE base_bulk_data_runs SET erased_for=array_append(erased_for,$3), \
-                     file_name=$4,header='[]'::jsonb,mapping=NULL, \
+                     file_name=$4,header='[]'::jsonb,mapping=NULL,pass_mappings='{}'::jsonb, \
                      finished_at=CASE WHEN state IN ('previewing','running','paused') THEN clock_timestamp() ELSE finished_at END, \
                      undo_finished_at=CASE WHEN state='undoing' THEN clock_timestamp() ELSE undo_finished_at END, \
                      state=CASE WHEN state IN ('previewing','running','paused','undoing') THEN 'cancelled' ELSE state END, \

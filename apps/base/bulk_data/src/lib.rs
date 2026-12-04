@@ -400,7 +400,9 @@ impl BulkData {
         registered: &Registered,
     ) -> Result<TypeInfo> {
         let import = registered.import()?;
-        let (fields, restricted) = self.offered(client, scope, registered).await?;
+        let (mut fields, restricted) = self.offered(client, scope, registered).await?;
+        self.fill_live_choices(client, scope, registered, &mut fields)
+            .await?;
         let restricted: Vec<String> = restricted
             .into_iter()
             .map(|field| field.name)
@@ -725,14 +727,18 @@ impl BulkData {
             } else {
                 None
             };
+            let produced = run.produced_mapping(query.pass);
             for row in &mut rows {
                 if let (Some(registered), Some(restricted)) = (registered, restrictions.as_ref()) {
-                    if row.source_key.as_deref().is_some_and(|value| {
-                        run.mapping.as_ref().is_some_and(|mapping| {
-                            registered.source_key_restricted(mapping, value, restricted)
-                        })
-                    }) {
-                        row.source_key = None;
+                    match produced {
+                        Some(mapping) => {
+                            if row.source_key.as_deref().is_some_and(|value| {
+                                registered.source_key_restricted(mapping, value, restricted)
+                            }) {
+                                row.source_key = None;
+                            }
+                        }
+                        None => row.source_key = None,
                     }
                     if let Some(data) = row.data.as_mut() {
                         data.retain(|field, value| {
@@ -1248,7 +1254,7 @@ impl BulkData {
                 let id = old.id;
                 let run = tx.mutate(move |sql| Box::pin(async move {
                     let cleared = sql.execute("DELETE FROM base_bulk_data_rows WHERE tenant_id=$1 AND run_id=$2 AND pass=$3", &[&tenant, &id, &pass.as_str()]).await?;
-                    let row = sql.query_one(&format!("UPDATE base_bulk_data_runs SET mapping=$3,state=$4,pass=$5,next_row=0,job_id=$6,trace_id=$7,finished_at=NULL,version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING {}", store::COLUMNS), &[&tenant, &id, &mapping, &state, &pass.as_str(), &job.id(), &trace]).await?;
+                    let row = sql.query_one(&format!("UPDATE base_bulk_data_runs SET mapping=$3,state=$4,pass=$5,next_row=0,job_id=$6,trace_id=$7,finished_at=NULL,pass_mappings=CASE WHEN $5::text IS NOT NULL AND jsonb_typeof($3::jsonb)='object' THEN jsonb_set(pass_mappings, ARRAY[$5::text], $3::jsonb, true) ELSE pass_mappings END,version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING {}", store::COLUMNS), &[&tenant, &id, &mapping, &state, &pass.as_str(), &job.id(), &trace]).await?;
                     let run = Run::from_row(&row)?;
                     let mut new = evidence(&run);
                     new["cleared_rows"] = json!(cleared);
@@ -1681,6 +1687,7 @@ inventory::submit! { bilibi_module_registry::Module {
         ("base-bulk-data-007-import-undo", include_str!("../migrations/007-import-undo.sql")),
         ("base-bulk-data-008-preview-reservations", include_str!("../migrations/008-preview-reservations.sql")),
         ("base-bulk-data-009-universal-ai-imports", include_str!("../migrations/009-universal-ai-imports.sql")),
+        ("base-bulk-data-010-pass-mappings", include_str!("../migrations/010-pass-mappings.sql")),
     ],
     services: &[
         bilibi_module_registry::Service { id: SERVICE, factory: |services| {

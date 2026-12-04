@@ -582,3 +582,480 @@ async fn check_company_custom_patch(
     println!("Company custom patches were refused and legacy values stayed hidden.");
     Ok(())
 }
+
+async fn allow(sql: &Client, tenant: i64, user: i64, capability: &str) -> Result<(), Failure> {
+    sql.execute(
+        "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES($1,$2,$3,true) ON CONFLICT (tenant_id,user_id,capability) DO UPDATE SET is_allowed=true",
+        &[&tenant, &user, &capability],
+    )
+    .await?;
+    Ok(())
+}
+
+fn entry<'a>(types: &'a Value, key: &str) -> Option<&'a Value> {
+    types.as_array()?.iter().find(|entry| entry["key"] == key)
+}
+
+fn field_names(entry: &Value) -> Vec<&str> {
+    entry["fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|field| field["name"].as_str())
+        .collect()
+}
+
+fn choices_of(entry: &Value, name: &str) -> Vec<String> {
+    entry["fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|field| field["name"] == name)
+        .and_then(|field| field["choices"].as_array())
+        .map(|choices| {
+            choices
+                .iter()
+                .filter_map(|choice| choice.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Discovery, live pick lists, document fields and source-key redaction from
+/// the operation contracts. The viewer's extra grants stay; the manager's
+/// email restriction is removed before return. Imports run as the manager,
+/// who already works at a desk; the viewer has none, and a run needs one.
+pub(super) async fn contracts(
+    manager: &Person<'_>,
+    viewer: &Person<'_>,
+    administrator: &Person<'_>,
+    db: &mut Db,
+    sql: &Client,
+) -> Result<(), Failure> {
+    let tenant = viewer.scope.tenant();
+    let viewer_id = viewer.scope.user();
+    let manager_id = manager.scope.user();
+    allow(sql, tenant, viewer_id, "admin.import.view").await?;
+    allow(sql, tenant, viewer_id, "admin.import.create").await?;
+    let hidden = [
+        "core.company.relationship_role.create",
+        "core.product.price.add",
+        "core.activity.log_call",
+        "core.activity.create_person_guest",
+        "core.document.create",
+    ];
+    let types = viewer.read(db, TYPES, json!({})).await?;
+    if hidden.iter().any(|key| listed(&types, key)) {
+        return Err("A person without the owner's grant could discover an import.".into());
+    }
+    match viewer
+        .upload(
+            db,
+            "core.company.relationship_role.create",
+            "roles.csv",
+            b"Code,Name,Inverse\r\nbulk_vendor,Vendor,Customer\r\n",
+        )
+        .await
+    {
+        Ok(_) => {
+            return Err("A person without the relationship-role grant could import one.".into());
+        }
+        Err(why) if why.contains("Choose a desk") => {
+            return Err(
+                "The relationship-role refusal was a missing desk, not the missing grant.".into(),
+            );
+        }
+        Err(_) => {}
+    }
+    let types = manager.read(db, TYPES, json!({})).await?;
+    let role = entry(&types, "core.company.relationship_role.create")
+        .ok_or("The relationship-role create grant did not discover the import")?;
+    let names = field_names(role);
+    if !["code", "name", "inverse_name"]
+        .iter()
+        .all(|name| names.contains(name))
+    {
+        return Err("The relationship-role import did not offer the owner's fields.".into());
+    }
+    let schema = manager
+        .read(
+            db,
+            "base.bulk_data.schema",
+            json!({"record_type":"core.company.relationship_role.create"}),
+        )
+        .await?;
+    if schema["input_schema"]["properties"]["code"]["type"] != "string" {
+        return Err("The relationship-role schema was not the owner's create contract.".into());
+    }
+    let run = manager
+        .upload(
+            db,
+            "core.company.relationship_role.create",
+            "roles.csv",
+            b"Code,Name,Inverse\r\nbulk_vendor,Vendor,Customer\r\n",
+        )
+        .await?;
+    let checked = manager
+        .pass(
+            db,
+            PREVIEW,
+            run,
+            &json!({"fields":[
+                {"field":"code","column":"Code"},
+                {"field":"name","column":"Name"},
+                {"field":"inverse_name","column":"Inverse"}
+            ]}),
+        )
+        .await?;
+    if checked.preview.create != 1 {
+        return Err("The relationship-role import check did not accept the row.".into());
+    }
+
+    if listed(
+        &viewer.read(db, TYPES, json!({})).await?,
+        "core.product.price.add",
+    ) {
+        return Err(
+            "A person without the selling-price grant could discover a price import.".into(),
+        );
+    }
+    allow(sql, tenant, viewer_id, "products.prices.manage").await?;
+    let types = viewer.read(db, TYPES, json!({})).await?;
+    let price = entry(&types, "core.product.price.add")
+        .ok_or("The selling-price grant did not discover core.product.price.add")?;
+    let names = field_names(price);
+    if ![
+        "product",
+        "company_id",
+        "currency",
+        "effective_on",
+        "amount",
+    ]
+    .iter()
+    .all(|name| names.contains(name))
+    {
+        return Err("The selling-price import did not offer the owner's create fields.".into());
+    }
+
+    allow(sql, tenant, manager_id, "core.activity.view").await?;
+    allow(sql, tenant, manager_id, "core.activity.manage").await?;
+    let types = manager.read(db, TYPES, json!({})).await?;
+    if entry(&types, "core.activity.log_call").is_none() {
+        return Err("core.activity.log_call was not discovered as an activity create.".into());
+    }
+    let guest = entry(&types, "core.activity.create_person_guest")
+        .ok_or("The person-guest operation was not discovered")?;
+    let names = field_names(guest);
+    if !["id", "guest_id", "name"]
+        .iter()
+        .all(|name| names.contains(name))
+    {
+        return Err("The person-guest import did not offer the owner's fields.".into());
+    }
+    let activity = manager
+        .write(
+            db,
+            "core.activity.log_call",
+            json!({
+                "title":"Bulk discovery call",
+                "starts_at":"2026-12-01T09:00:00+08:00",
+                "ends_at":"2026-12-01T09:30:00+08:00",
+                "status":"held",
+                "direction":"outbound",
+                "guests":[{"email":"bulk-guest@example.test"}]
+            }),
+        )
+        .await?;
+    let activity_id = activity["id"]
+        .as_i64()
+        .ok_or("The logged call did not return an activity id")?;
+    let guest_id: i64 = sql
+        .query_one(
+            "SELECT id FROM core_activity_guests WHERE tenant_id=$1 AND activity_id=$2 AND guest_email='bulk-guest@example.test'",
+            &[&tenant, &activity_id],
+        )
+        .await?
+        .get(0);
+    let guest_csv = format!("Id,Guest,Name\r\n{activity_id},{guest_id},Bulk Guest\r\n");
+    let guest_run = manager
+        .upload(
+            db,
+            "core.activity.create_person_guest",
+            "guest.csv",
+            guest_csv.as_bytes(),
+        )
+        .await?;
+    manager
+        .pass(
+            db,
+            PREVIEW,
+            guest_run,
+            &json!({"fields":[
+                {"field":"id","column":"Id"},
+                {"field":"guest_id","column":"Guest"},
+                {"field":"name","column":"Name"}
+            ]}),
+        )
+        .await?;
+    let guest_rows = manager
+        .read(
+            db,
+            "base.bulk_data.import.rows",
+            json!({"run_id":guest_run,"pass":"preview"}),
+        )
+        .await?;
+    let guest_row = guest_rows
+        .as_array()
+        .and_then(|rows| rows.first())
+        .ok_or("The person-guest check wrote no row")?;
+    if !guest_row["record_id"].is_null() || guest_row["message"] != format!("Guest {guest_id}") {
+        return Err(format!("The person-guest result was {guest_row}").into());
+    }
+
+    bilibi_picklists::provision_deployment(sql, tenant).await?;
+    allow(sql, tenant, viewer_id, "core.document.manage").await?;
+    let defined = administrator
+        .write(
+            db,
+            "base.custom_fields.define",
+            json!({"record_type":"document","key":"desk_note","label":"Desk note","kind":"text"}),
+        )
+        .await?;
+    let schema = viewer
+        .read(
+            db,
+            "base.bulk_data.schema",
+            json!({"record_type":"core.document.create"}),
+        )
+        .await?;
+    let properties = schema["input_schema"]["properties"]
+        .as_object()
+        .ok_or("The document create schema has no properties")?;
+    for (name, list) in [
+        ("category", "core.document.category"),
+        ("sub_category", "core.document.sub_category"),
+        ("document_type", "core.document.type"),
+        ("status", "core.document.status"),
+    ] {
+        if properties[name]["x-bilibi-picklist"] != list {
+            return Err(format!("Document {name} was not annotated with {list}").into());
+        }
+    }
+    let sub = &properties["sub_category"]["x-bilibi-picklist-values"];
+    let contract = sub["choices"]
+        .as_array()
+        .and_then(|choices| choices.iter().find(|choice| choice["code"] == "contract"))
+        .ok_or("Document sub-category did not resolve the contract code")?;
+    if sub["parent_list"] != "core.document.category"
+        || contract["parents"]
+            .as_array()
+            .is_none_or(|parents| !parents.iter().any(|parent| parent == "legal"))
+    {
+        return Err("Document sub-category choices did not name their parent codes.".into());
+    }
+    let offered = |schema: &Value, name: &str| {
+        schema["csv_fields"]
+            .as_array()
+            .is_some_and(|fields| fields.iter().any(|field| field["name"] == name))
+    };
+    if !offered(&schema, "cf_desk_note") || offered(&schema, "custom") {
+        return Err("Document custom fields were not offered individually.".into());
+    }
+    let viewer_role: i64 = sql
+        .query_one(
+            "SELECT id FROM roles WHERE tenant_id=$1 AND code='viewer'",
+            &[&tenant],
+        )
+        .await?
+        .get(0);
+    administrator
+        .browser
+        .app
+        .services
+        .get::<bilibi_authz::restrictions::FieldRestrictions>("base/authz.field_restrictions")?
+        .put(
+            db,
+            &administrator.scope,
+            "documents",
+            "cf_desk_note",
+            &[viewer_role],
+        )
+        .await?;
+    let withheld = viewer
+        .read(
+            db,
+            "base.bulk_data.schema",
+            json!({"record_type":"core.document.create"}),
+        )
+        .await?;
+    if offered(&withheld, "cf_desk_note") {
+        return Err("A restricted document custom field stayed on the import schema.".into());
+    }
+    administrator
+        .write(
+            db,
+            "base.custom_fields.archive",
+            json!({"record_type":"document","key":"desk_note","version":defined["version"].as_i64().unwrap_or(1)}),
+        )
+        .await?;
+    let archived = viewer
+        .read(
+            db,
+            "base.bulk_data.schema",
+            json!({"record_type":"core.document.create"}),
+        )
+        .await?;
+    if offered(&archived, "cf_desk_note") {
+        return Err("An archived document custom field stayed on the import schema.".into());
+    }
+    sql.execute(
+        "INSERT INTO base_picklist_values(tenant_id,list,code,label,position,parent_codes) VALUES($1,'core.document.category','bulk_extra','Bulk extra',99,'{}'),($1,'core.document.sub_category','bulk_extra_sub','Bulk extra sub',99,'{bulk_extra}')",
+        &[&tenant],
+    )
+    .await?;
+    let added = viewer.read(db, TYPES, json!({})).await?;
+    let document = entry(&added, "core.document.create").ok_or("Document create disappeared")?;
+    if !choices_of(document, "category")
+        .iter()
+        .any(|code| code == "bulk_extra")
+        || !choices_of(document, "sub_category")
+            .iter()
+            .any(|code| code == "bulk_extra_sub")
+    {
+        return Err(
+            "base.bulk_data.types did not show a pick-list code added after the last read.".into(),
+        );
+    }
+    let added_schema = viewer
+        .read(
+            db,
+            "base.bulk_data.schema",
+            json!({"record_type":"core.document.create"}),
+        )
+        .await?;
+    let added_sub =
+        &added_schema["input_schema"]["properties"]["sub_category"]["x-bilibi-picklist-values"];
+    let extra = added_sub["choices"]
+        .as_array()
+        .and_then(|choices| {
+            choices
+                .iter()
+                .find(|choice| choice["code"] == "bulk_extra_sub")
+        })
+        .ok_or("base.bulk_data.schema omitted a sub-category code added after the last read")?;
+    if extra["parents"]
+        .as_array()
+        .is_none_or(|parents| !parents.iter().any(|parent| parent == "bulk_extra"))
+    {
+        return Err("The new sub-category did not resolve its parent code.".into());
+    }
+    sql.execute(
+        "UPDATE base_picklist_values SET retired_on=CURRENT_DATE WHERE tenant_id=$1 AND list IN ('core.document.category','core.document.sub_category') AND code IN ('bulk_extra','bulk_extra_sub')",
+        &[&tenant],
+    )
+    .await?;
+    let retired = viewer.read(db, TYPES, json!({})).await?;
+    let document = entry(&retired, "core.document.create").ok_or("Document create disappeared")?;
+    if choices_of(document, "category")
+        .iter()
+        .any(|code| code == "bulk_extra")
+        || choices_of(document, "sub_category")
+            .iter()
+            .any(|code| code == "bulk_extra_sub")
+    {
+        return Err("A retired pick-list code stayed in base.bulk_data.types.".into());
+    }
+
+    let bytes = b"Name,Kind,Email\r\nAda Bulk,human,ada-bulk@example.test\r\n";
+    let contacts = manager
+        .upload(db, "core/person.contacts", "ada-bulk.csv", bytes)
+        .await?;
+    let original = json!({"source_key":"Email","fields":[
+        {"field":"name","column":"Name"},
+        {"field":"kind","column":"Kind"},
+        {"field":"email","column":"Email"}
+    ]});
+    manager.pass(db, PREVIEW, contacts, &original).await?;
+    let shown = manager
+        .read(
+            db,
+            "base.bulk_data.import.rows",
+            json!({"run_id":contacts,"pass":"preview"}),
+        )
+        .await?;
+    if shown.as_array().is_none_or(|rows| {
+        rows.first()
+            .is_none_or(|row| row["source_key"] != "ada-bulk@example.test")
+    }) {
+        return Err("The preview hid a source key the producing mapping still allowed.".into());
+    }
+    let replaced = json!({"source_key":"Name","fields":[
+        {"field":"name","column":"Name"},
+        {"field":"kind","column":"Kind"}
+    ]});
+    manager.pass(db, START, contacts, &replaced).await?;
+    let role: i64 = sql
+        .query_one(
+            "SELECT id FROM roles WHERE tenant_id=$1 AND code='manager'",
+            &[&tenant],
+        )
+        .await?
+        .get(0);
+    let restrictions = manager
+        .browser
+        .app
+        .services
+        .get::<bilibi_authz::restrictions::FieldRestrictions>("base/authz.field_restrictions")?;
+    restrictions
+        .put(db, &administrator.scope, "persons", "email", &[role])
+        .await?;
+    let redacted = manager
+        .read(
+            db,
+            "base.bulk_data.import.rows",
+            json!({"run_id":contacts,"pass":"preview"}),
+        )
+        .await?;
+    let stored: Option<String> = sql
+        .query_one(
+            "SELECT source_key FROM base_bulk_data_rows WHERE tenant_id=$1 AND run_id=$2 AND pass='preview'",
+            &[&tenant, &contacts],
+        )
+        .await?
+        .get(0);
+    if stored.as_deref() != Some("ada-bulk@example.test")
+        || redacted
+            .as_array()
+            .is_none_or(|rows| rows.first().is_none_or(|row| !row["source_key"].is_null()))
+    {
+        restrictions
+            .remove(db, &administrator.scope, "persons", "email")
+            .await?;
+        return Err("The old source key stayed visible after its field was restricted.".into());
+    }
+    sql.execute(
+        "UPDATE base_bulk_data_runs SET pass_mappings='{}'::jsonb WHERE tenant_id=$1 AND id=$2",
+        &[&tenant, &contacts],
+    )
+    .await?;
+    restrictions
+        .remove(db, &administrator.scope, "persons", "email")
+        .await?;
+    let suppressed = manager
+        .read(
+            db,
+            "base.bulk_data.import.rows",
+            json!({"run_id":contacts,"pass":"preview"}),
+        )
+        .await?;
+    if suppressed
+        .as_array()
+        .is_none_or(|rows| rows.first().is_none_or(|row| !row["source_key"].is_null()))
+    {
+        return Err(
+            "A source key was shown when its producing mapping could not be proved.".into(),
+        );
+    }
+    println!("Discovered imports, live pick lists and source-key redaction held.");
+    Ok(())
+}
