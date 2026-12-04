@@ -146,11 +146,11 @@ Actions, Data Mutations and record history show "Client identity" separately fro
 
 | Part | Rule |
 | --- | --- |
-| Start | The browser and AI Connect call `base.audit_views.integrity.verify` to start a run and enqueue the `base/audit-views-verify` job in one audited transaction. Starting a run while acting as someone else is forbidden |
+| Start | The browser and AI Connect call `base.audit_views.integrity.verify` to start a run and enqueue the `base/audit-views-verify` job in one audited transaction. Starting a run while acting as someone else is forbidden. The page says whether a refusal is a running verification, impersonation or a missing permission |
 | Job | Runs as the operator who started the verification. Each attempt checks `admin.audit.log.list` and platform operator access again. It steps the verification (`bilibi_audit::advance_verification`) and hands over to a fresh job after five minutes, so no attempt is long |
 | Page | Shows the latest verification and the rows and tenant chains checked per ledger. A 15-second fallback refresh brings progress and results. See [verification results and when another run can start](../audit/README.md#verification) |
 
-In AI Connect, you can review a verification without selecting a company desk. You can review retention changes and a verification together. Submit writes from other modules separately and follow the [partition removal rules](#partition-removal) for removals. Each retention change and verification start records the same event key as the browser action. [`examples/agent-parity.rs`](examples/agent-parity.rs) checks history, the queued jobs and permission refusals on a disposable database.
+In AI Connect, you can review a verification without selecting a company desk. You can review retention changes and a verification together. Review refuses a plan that changes one action's retention twice, starts a second verification, or starts one while another is running, so approval never fails where the preview could not succeed. Submit writes from other modules separately and follow the [partition removal rules](#partition-removal) for removals. Each retention change and verification start records the same event key as the browser action. [`examples/agent-parity.rs`](examples/agent-parity.rs) checks history, the queued jobs, permission refusals, persisted browser retention after a click and its stale replay, a combined plan's release and owned verification, and that opposing plans refuse rather than deadlock, on a disposable database.
 
 ## Partition removal
 
