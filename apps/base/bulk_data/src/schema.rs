@@ -230,41 +230,40 @@ impl BulkData {
 
 impl BulkData {
     /// Current active codes for each annotated field, read on this call.
+    /// `codes` holds the lists already read by the same call, by key.
     pub(crate) async fn fill_live_choices(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         registered: &Registered,
+        definitions: &[bilibi_custom_fields::Definition],
+        codes: &mut BTreeMap<String, Vec<String>>,
         fields: &mut [Field],
     ) -> Result<()> {
         let mut keys = HashSet::new();
         collect_picklists(&registered.input_schema, &mut keys);
-        let mut custom_lists = BTreeMap::new();
-        if let Some(binding) = registered.custom {
-            for definition in self
-                .custom_fields
-                .active(client, scope, binding.record_type)
-                .await?
-            {
-                if let Some(list) = definition.picklist.clone() {
-                    custom_lists.insert(format!("cf_{}", definition.key), list.clone());
-                    keys.insert(list);
-                }
-            }
-        }
-        let mut codes = BTreeMap::new();
+        let custom_lists: BTreeMap<String, &str> = definitions
+            .iter()
+            .filter_map(|definition| {
+                definition
+                    .picklist
+                    .as_deref()
+                    .map(|list| (format!("cf_{}", definition.key), list))
+            })
+            .collect();
+        keys.extend(custom_lists.values().map(|list| (*list).to_owned()));
         for key in keys {
-            if self.picklists.list(&key).is_err() {
+            if codes.contains_key(&key) || self.picklists.list(&key).is_err() {
                 continue;
             }
-            let choices = self.picklists.active_choices(client, scope, &key).await?;
-            codes.insert(key, choices.into_iter().map(|choice| choice.code).collect());
+            let active = self.picklists.active_codes(client, scope, &key).await?;
+            codes.insert(key, active);
         }
-        assign_listed_choices(fields, &registered.input_schema, &codes);
+        assign_listed_choices(fields, &registered.input_schema, codes);
         for field in fields {
             if let Some(choices) = custom_lists
                 .get(&field.name)
-                .and_then(|list| codes.get(list))
+                .and_then(|list| codes.get(*list))
             {
                 field.choices = choices.clone();
             }

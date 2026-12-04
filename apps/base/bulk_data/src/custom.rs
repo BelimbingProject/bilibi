@@ -101,10 +101,10 @@ pub(crate) fn register(
     Ok(())
 }
 
-pub(crate) fn field(definition: bilibi_custom_fields::Definition) -> Field {
+pub(crate) fn field(definition: &bilibi_custom_fields::Definition) -> Field {
     Field {
         name: format!("cf_{}", definition.key),
-        label: definition.label,
+        label: definition.label.clone(),
         kind: Kind::Custom(definition.kind),
         required: false,
         choices: Vec::new(),

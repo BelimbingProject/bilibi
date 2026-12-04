@@ -325,6 +325,24 @@ impl PickLists {
             })
             .collect())
     }
+
+    /// The codes [`Self::active_choices`] offers, in the same order, without
+    /// resolving labels.
+    pub async fn active_codes(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        list: &str,
+    ) -> Result<Vec<String>> {
+        let list = self.list(list)?;
+        Ok(self
+            .rows(client, scope, list, "")
+            .await?
+            .into_iter()
+            .filter(|value| !value.retired())
+            .map(|value| value.code)
+            .collect())
+    }
     /// Whether `choices` would offer this code, without resolving labels or
     /// locking. Uses the caller's read connection, including its uncommitted
     /// curation. The owner's write must still call `check` to lock the choice.

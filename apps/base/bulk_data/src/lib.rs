@@ -368,6 +368,32 @@ impl BulkData {
         scope: &Scope,
         registered: &Registered,
     ) -> Result<(Vec<Field>, Vec<Field>)> {
+        let definitions = self.custom_definitions(client, scope, registered).await?;
+        self.offered_from(client, scope, registered, &definitions)
+            .await
+    }
+    /// The active custom fields an import type offers, if it takes any.
+    async fn custom_definitions(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        registered: &Registered,
+    ) -> Result<Vec<bilibi_custom_fields::Definition>> {
+        match registered.custom {
+            Some(binding) => Ok(self
+                .custom_fields
+                .active(client, scope, binding.record_type)
+                .await?),
+            None => Ok(Vec::new()),
+        }
+    }
+    async fn offered_from(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        registered: &Registered,
+        definitions: &[bilibi_custom_fields::Definition],
+    ) -> Result<(Vec<Field>, Vec<Field>)> {
         let restricted = registered.restrictions_for(client, scope).await?;
         let mut fields = registered.fields.clone();
         for field in &mut fields {
@@ -380,15 +406,7 @@ impl BulkData {
                 );
             }
         }
-        if let Some(binding) = registered.custom {
-            fields.extend(
-                self.custom_fields
-                    .active(client, scope, binding.record_type)
-                    .await?
-                    .into_iter()
-                    .map(custom::field),
-            );
-        }
+        fields.extend(definitions.iter().map(custom::field));
         Ok(fields
             .into_iter()
             .partition(|field| !restricted.contains(&field.name)))
@@ -398,10 +416,14 @@ impl BulkData {
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         registered: &Registered,
+        codes: &mut BTreeMap<String, Vec<String>>,
     ) -> Result<TypeInfo> {
         let import = registered.import()?;
-        let (mut fields, restricted) = self.offered(client, scope, registered).await?;
-        self.fill_live_choices(client, scope, registered, &mut fields)
+        let definitions = self.custom_definitions(client, scope, registered).await?;
+        let (mut fields, restricted) = self
+            .offered_from(client, scope, registered, &definitions)
+            .await?;
+        self.fill_live_choices(client, scope, registered, &definitions, codes, &mut fields)
             .await?;
         let restricted: Vec<String> = restricted
             .into_iter()
@@ -439,6 +461,7 @@ impl BulkData {
         bilibi_authz::authorize_key(client, scope, VIEW).await?;
         let held = bilibi_authz::effective_capabilities(client, scope).await?;
         let mut types = Vec::new();
+        let mut codes = BTreeMap::new();
         let permitted = |registered: &Registered| {
             registered
                 .import()
@@ -460,7 +483,7 @@ impl BulkData {
             {
                 continue;
             }
-            let info = self.info(client, scope, registered).await?;
+            let info = self.info(client, scope, registered, &mut codes).await?;
             if !registered
                 .fields
                 .iter()
@@ -481,7 +504,8 @@ impl BulkData {
     ) -> Result<TypeInfo> {
         let registered = self.types.get(key).ok_or(Error::NotFound)?;
         registered.authorize_import(client, scope).await?;
-        self.info(client, scope, registered).await
+        self.info(client, scope, registered, &mut BTreeMap::new())
+            .await
     }
 
     /// Stores a file the person chose and opens its run, ready to map:
