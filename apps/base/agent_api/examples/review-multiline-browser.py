@@ -33,6 +33,11 @@ const duplicateReason = 'Separate legal entities after review';
 const correctedReason = 'Separate legal entities in different jurisdictions';
 let frame, stage = -1, corrected = false, objectsEntered = false, jsonRecovered = false, reasonStage = 0, clearing = false, checkedOperations;
 const structuredFields = ['metadata','scope_activities'];
+const importInstance = {...instance,label:'Production',role:'Production',environment:'production'};
+const importRows = Array.from({length:426},(_,i)=>({
+  name:'Company '+(i+1),code:'company_'+(i+1),metadata:{source_customer_codes:[i+1]},
+}));
+let importCommits = 0;
 const companyDraft = () => {
   if(stage===10) return objectsEntered ? companyInput : {name:companyInput.name};
   if(stage===13) return {...companyInput,create_anyway:{reason:duplicateReason,candidate_ids:[]}};
@@ -56,6 +61,8 @@ function next() {
   stage++;reasonStage=stage===6?2:0;
   frame = document.createElement('iframe');
   frame.src = '/card';
+  frame.width = stage===16 ? '1260' : '600';
+  frame.height = '780';
   document.body.append(frame);
 }
 function when(selector, callback) {
@@ -78,7 +85,7 @@ addEventListener('message', event => {
   const reply = value => send({id,result:value});
   try {
     if (method === 'ui/initialize') {
-      reply({hostContext:{},...([6,7,10,11,12,13,14,15].includes(stage) ? {hostInfo:{name:'bilibi-browser'}} : {})});
+      reply({hostContext:stage===16?{theme:'dark'}:{},...([6,7,10,11,12,13,14,15,16].includes(stage) ? {hostInfo:{name:'bilibi-browser'}} : {})});
     } else if (method === 'ui/notifications/initialized') {
       if (stage >= 3) {
         const company={title:'Create company',input:{type:'object',
@@ -100,7 +107,9 @@ addEventListener('message', event => {
               name:'New trading name',legal_name:stage===8?'':'Old Legal Name',registration_number:''
             }}}]:[])
           ]} : {}),
-          entries:[companyDraft()],review_id:'company-review',review_url:location.origin+'/ai/reviews/company-review',instance,plan_max_operations:10,mcp_requests_per_minute:600,review_max_entries:100
+          entries:stage===16?importRows:[companyDraft()],review_id:'company-review',review_url:location.origin+'/ai/reviews/company-review',
+          instance:stage===16?importInstance:instance,plan_max_operations:stage===16?100:10,
+          mcp_requests_per_minute:stage===16?60000:600,review_max_entries:1000
         }}});
         return;
       }
@@ -117,6 +126,44 @@ addEventListener('message', event => {
     } else if (method === 'tools/call' && params.name === 'plan') {
       const [operation] = params.arguments.operations;
       const input = operation.input;
+      if(stage===16) {
+        const {operations} = params.arguments;
+        const edited = input.name==='Edited company';
+        expect(JSON.stringify(input.metadata)===JSON.stringify(importRows[Number(input.code.slice(8))-1].metadata),
+          'Removing technical editors must not drop or rewrite import metadata.');
+        reply({structuredContent:{instance:importInstance,valid:true,
+          results:operations.map(({input},index)=>({index,valid:true,preview:{record:input}}))}});
+        if(input.code!=='company_1') return;
+        when('#approve[aria-disabled="false"]', action => {
+          const doc=frame.contentDocument, win=frame.contentWindow;
+          if(edited) {
+            expect(action.textContent==='Import 425 on Production','An excluded row must not be imported.');
+            action.click();
+            return;
+          }
+          expect(action.textContent==='Import 426 on Production','Import must name the count and Production.');
+          expect(doc.querySelector('#status').textContent.includes('Review, edit, and import.'),'Import status must explain the workflow.');
+          expect(doc.documentElement.dataset.theme==='dark','The frame must honor the host theme.');
+          const grid=doc.querySelector('.import-grid');
+          expect(grid.rows.length===51 && grid.rows[1].getBoundingClientRect().height<=42 &&
+            win.getComputedStyle(grid.rows[1].cells[0]).position==='static',`The desktop grid must be compact and unobstructed: ${grid.rows.length}, ${grid.rows[1].getBoundingClientRect().height}, ${win.getComputedStyle(grid.rows[1].cells[0]).position}, ${win.innerWidth}`);
+          expect(!grid.querySelector('textarea') && doc.querySelector('#add').hidden &&
+            !grid.querySelector('[aria-label^="Remove entry"]'),'The import must not show raw editors or add/remove-entry clutter.');
+          frame.width='390';
+          send({method:'ui/notifications/host-context-changed',params:{theme:'light'}});
+          when('html[data-theme="light"]', () => {
+            expect(win.getComputedStyle(grid.rows[1]).display==='grid' && grid.scrollWidth<=grid.clientWidth &&
+              doc.documentElement.scrollWidth<=win.innerWidth,'The phone layout must wrap without horizontal overflow.');
+            const field=doc.querySelector('#field-0-name');
+            field.focus();
+            field.value='Edited company';
+            field.dispatchEvent(new win.InputEvent('input',{bubbles:true}));
+            expect(action.getAttribute('aria-disabled')==='true','An unchecked edit must disable Import.');
+            doc.querySelector('[aria-label="Include entry 2"]').click();
+          });
+        });
+        return;
+      }
       if([8,9,11].includes(stage)) {
         const operations=params.arguments.operations;
         const companion=operations[1].input;
@@ -404,6 +451,16 @@ addEventListener('message', event => {
       });
     } else if (method === 'tools/call' && params.name === 'commit') {
       const {input} = params.arguments.operations[0];
+      if(stage===16) {
+        for (const {input} of params.arguments.operations) {
+          expect(input.code!=='company_2','An excluded entry reached commit.');
+          if(!importCommits) expect(input.name==='Edited company'&&input.metadata.source_customer_codes[0]===1,
+            'Import must submit the checked inline edit and the original structured value.');
+          importCommits++;
+        }
+        reply({structuredContent:{instance:importInstance,results:params.arguments.operations.map((_,i)=>({result:{id:i+1}}))}});
+        return;
+      }
       if([8,11].includes(stage)) {
         expect(JSON.stringify(params.arguments.operations)===checkedOperations &&
           params.arguments.review_id==='company-review', 'Commit must use the checked linked payload.');
@@ -449,12 +506,15 @@ addEventListener('message', event => {
         'The saved outcome must use the checked linked payload.');
       reply({structuredContent:{status:'saved'}});
       next();
+    } else if(method==='tools/call' && params.name==='review_outcome' && stage===16) {
+      expect(importCommits===425&&params.arguments.status==='saved','The import must save exactly the included entries.');
+      reply({structuredContent:{status:'saved'}});
+      result.textContent='PASS: saved-query, Company JSON and responsive import review';
     } else if(method==='tools/call' && params.name==='review_outcome' && stage>=12) {
       expect(JSON.stringify(params.arguments.outcome.final_operations[0].input)===JSON.stringify(companyDraft()),
         'The outcome must report the approved payload including any owner-accepted reason.');
       reply({structuredContent:{status:'saved'}});
-      if(stage===15)result.textContent='PASS: saved-query and Company JSON review';
-      else next();
+      next();
     } else if (id) {
       reply({});
     }
@@ -505,8 +565,8 @@ if __name__ == "__main__":
              f"--user-data-dir={profile}", "--dump-dom", "--virtual-time-budget=12000", origin],
             text=True, capture_output=True, timeout=40, check=True,
         )
-    expected = '<output id="result">PASS: saved-query and Company JSON review</output>'
+    expected = '<output id="result">PASS: saved-query, Company JSON and responsive import review</output>'
     if expected not in run.stdout:
         raise SystemExit(run.stdout.partition('<output id="result">')[2].partition("</output>")[0]
                          or run.stderr)
-    print("PASS: saved-query and Company JSON review")
+    print("PASS: saved-query, Company JSON and responsive import review")

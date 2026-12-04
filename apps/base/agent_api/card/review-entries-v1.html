@@ -66,6 +66,7 @@ input[aria-invalid=true],textarea[aria-invalid=true],select[aria-invalid=true] {
 textarea { resize:vertical; }
 #banner { padding:12px; border-left:5px solid var(--info); background:var(--info-surface); color:var(--info-ink); }
 #banner.production { border:0; background:transparent; color:inherit; }
+:root[data-bilibi-browser] main { border-top:0; }
 #banner.staging { border-color:var(--warning); background:var(--warning-surface); color:var(--warning-ink); }
 .identity { display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-weight:700; font-size:14px; }
 .role { border:1px solid currentColor; border-radius:4px; font-size:11px; padding:2px 6px; text-transform:uppercase; letter-spacing:.05em; }
@@ -97,8 +98,44 @@ td .field { min-width:160px; }
 td .field>label { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
 td .field:has(>input:not([type=checkbox])) { padding:2px 6px; } td input,td select { padding:2px 6px; min-height:28px; }
 tr[data-state=done] { background:var(--success-surface); } tr[data-state=excluded] { opacity:.6; }
+.grid-scroll:has(.import-grid) { max-height:68vh; }
+/* Import uses quiet, editable cells rather than a form in every row. */
+.import-grid { table-layout:fixed; }
+.import-grid :is(th,td) { padding:2px 6px; overflow-wrap:anywhere; }
+.import-grid th { white-space:normal; }
+.import-grid :is(th,td):first-child { position:static; width:92px; min-width:0; }
+.import-grid th:first-child { position:sticky; }
+.import-grid td .field { min-width:0; gap:0; }
+.import-grid td .field:has(>input:not([type=checkbox])) { padding:0 2px; }
+.import-grid td :is(input:not([type=checkbox]),select) { font-size:inherit; }
+.import-grid td .field:has(>input:not([type=checkbox])) { border-color:transparent; }
+.import-grid td :is(input,select):not([type=checkbox]) { background:transparent; }
+.import-grid td .field:is(:hover,:focus-within):has(>input:not([type=checkbox])) { border-color:var(--line-strong); }
+.import-grid td .field:has(>[aria-invalid=true]) { box-shadow:inset 0 0 0 1px var(--danger); }
+.import-grid td .field > .muted { display:none; }
+.import-grid td .field > .error:empty { display:none; }
+.import-grid .state { display:inline; margin:0; }
+.import-grid .cell-label { display:none; }
+.import-grid td .row { gap:4px; }
+.import-grid .entry-actions { min-height:28px; }
+.import-grid .entry-actions .state { white-space:normal; }
+.import-grid .row-error { margin:2px 0; white-space:normal; }
+@media(max-width:760px) {
+  .import-grid,.import-grid tbody { display:block; }
+  .import-grid thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  .import-grid tr { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); gap:4px; padding:6px; border-bottom:1px solid var(--line); }
+  .import-grid td { min-width:0; border:0; }
+  .import-grid td:first-child { grid-column:1/-1; width:auto; background:transparent; }
+  .import-grid td .cell-label { display:block; color:var(--ink-muted); font-size:11px; }
+  .import-grid td:empty { display:none; }
+}
+@media(pointer:coarse) {
+  .import-grid input:not([type=checkbox]),.import-grid select { min-height:40px; }
+  .import-grid .entry-actions label { display:flex; align-items:center; min-height:40px; gap:6px; }
+}
 .state { display:block; margin-top:4px; font-size:11px; }
 .status { padding:8px 12px; border-radius:6px; background:var(--info-surface); color:var(--info-ink); }
+.status[data-tone=ready] { background:var(--surface-muted); color:var(--ink); }
 .status[data-tone=danger] { background:var(--danger-surface); color:var(--danger-ink); }
 .status[data-tone=success] { background:var(--success-surface); color:var(--success-ink); }
 .status[data-tone=warning] { background:var(--warning-surface); color:var(--warning-ink); }
@@ -284,6 +321,8 @@ window.addEventListener('message',event=>{
 new ResizeObserver(()=>notify('ui/notifications/size-changed',{height:Math.ceil(document.documentElement.getBoundingClientRect().height)})).observe(document.body);
 function busy(value) {state.busy=value;buttons();}
 const terminal=()=>state.cancelled||state.uncertain||state.finished||state.replaced;
+const importing=()=>state.data?.importing===true;
+const actionWord=()=>importing()?'Import':'Approve';
 const entryWord=()=>state.data?.linked?'Step':'Entry';
 const companyCreate=row=>(row.key||state.data.key)==='core.company.create';
 const linkedCompanyReview=()=>state.data.linked&&state.rows.some(companyCreate);
@@ -296,7 +335,7 @@ const needsDuplicateReason=row=>row.state==='draft'&&companyCreate(row)&&preview
 // Why Approve cannot save now, and what to do next; ready only for the exact checked revision.
 function approveState() {
   if(!state.data)return {ready:false,reason:'Connecting to Bilibi…'};
-  if(state.replaced)return {ready:false,reason:'Replaced by a newer review. Approve the newer review instead.'};
+  if(state.replaced)return {ready:false,reason:'Replaced by a newer review. Open that review instead.'};
   if(state.cancelled)return {ready:false,reason:'This review was cancelled. Ask your assistant for a new review.'};
   if(state.uncertain)return {ready:false,reason:'The last save was not confirmed. Ask your assistant to check the records before trying again.'};
   if(state.finished)return {ready:false,reason:'This review is finished.'};
@@ -304,7 +343,7 @@ function approveState() {
   if(state.busy)return {ready:false,reason:'Loading choices…'};
   if(state.stepup)return {ready:false,reason:'Enter your current 2FA code above, then confirm.'};
   const included=state.rows.filter(row=>row.state==='draft');
-  if(!included.length)return {ready:false,reason:state.rows.some(row=>row.state==='done')?'Everything included here is saved.':'Include at least one entry to approve.'};
+  if(!included.length)return {ready:false,reason:state.rows.some(row=>row.state==='done')?'Everything included here is saved.':'Include at least one entry to '+actionWord().toLowerCase()+'.'};
   if(state.checkProblem)return {ready:false,problem:true,reason:state.checkProblem};
   if(state.checkTimer||state.planning)return {ready:false,reason:'Checking your latest edits…'};
   if(state.checkFailed)return {ready:false,problem:true,reason:'The check could not finish: '+state.checkFailed+' Press Check again.'};
@@ -337,7 +376,7 @@ function buttons() {
   $('add').disabled=inlineCompanyReview()||state.busy||done||!state.data||state.rows.some(row=>row.state==='done')||state.rows.length>=state.data.review_max_entries;
   $('stop').hidden=!state.planning||state.rows.filter(row=>row.state==='draft').length<=(state.data?.plan_max_operations||Infinity);$('stop').disabled=!state.planning||state.stopRequested;
   for(const control of $('editor').querySelectorAll('input,select,textarea,button')) control.disabled=state.busy||done||control.dataset.locked==='true';
-  const text='Approve'+(approval.ready?' '+state.plans.reduce((n,p)=>n+p.rows.length,0)+' on '+state.data.instance.label:'');
+  const text=actionWord()+(approval.ready?' '+state.plans.reduce((n,p)=>n+p.rows.length,0)+' on '+state.data.instance.label:'');
   if(approve.textContent!==text)approve.textContent=text;
 }
 setInterval(buttons,1000);
@@ -398,10 +437,13 @@ async function opened(answer) {
   let data=answer?.structuredContent;
   if(data===undefined) {const text=answer?.content?.find(c=>c.type==='text');data=text?JSON.parse(text.text):{};}
   if(answer?.isError||!data.operation)throw new Error(data.error||'Bilibi could not open this review.');
+  data.importing=browserReview&&!data.linked&&data.entries?.length>1&&/\.create$/.test(data.key);
   const rows=data.operations?data.operations.map((op,index)=>({...newRow(op.input,data.descriptions[index]),key:op.key,operation:data.descriptions[index],originalInput:inputSignature(op.input)})):data.entries.map(input=>newRow(input,data.operation));
   delete data.entries;delete data.operations;state.data=data;state.rows=rows;state.renderedRows=Math.min(RENDER_STEP,state.rows.length);applyHost({});state.fields=fields(data.operation.input);
   banner(data.instance);
-  $('title').textContent=data.linked?'Review linked steps':data.operation.title;
+  $('title').textContent=importing()?'Review import':data.linked?'Review linked steps':data.operation.title;
+  $('add').hidden=importing();
+  if(importing())$('paste-hint').textContent='Edit cells directly, or paste spreadsheet cells. Untick a row to leave it out.';
   $('row-actions').hidden=!!data.linked||inlineCompanyReview();
   if(inlineCompanyReview()&&data.review_url) {
     const link=recordLink(data.review_url,'Open this review in Bilibi to make changes');
@@ -697,7 +739,10 @@ function renderEditor() {
   // Rebuilding the editor must not take the cursor away from someone typing.
   const active=document.activeElement,activeId=$('editor').contains(active)?active.id:null;
   let selection=null;try{if(activeId&&active.selectionStart!=null)selection=[active.selectionStart,active.selectionEnd];}catch(_){}
+  const grid=$('editor').querySelector('.grid-scroll');
+  const scroll=grid&&[grid.scrollLeft,grid.scrollTop];
   renderEditorNow();
+  if(scroll)$('editor').querySelector('.grid-scroll')?.scrollTo(...scroll);
   if(activeId) {
     const next=document.getElementById(activeId);
     if(next&&next!==document.activeElement&&!next.disabled){next.focus({preventScroll:true});try{if(selection)next.setSelectionRange(...selection);}catch(_){}}
@@ -707,7 +752,7 @@ function renderEditorNow() {
   applyHost({});
   for(const row of state.rows)row.placed=new Set();
   if(!state.rows.length){$('editor').replaceChildren(el('p',{class:'preview muted',text:'Add an entry to begin.'}));buttons();return;}
-  const grid=state.rows.length>1;
+  const grid=importing()||state.rows.length>1;
   if(state.data.linked) {
     const list=el('div');
     state.rows.forEach((row,index)=>{
@@ -725,20 +770,31 @@ function renderEditorNow() {
     const problem=unplacedErrors(row);
     $('editor').replaceChildren(...[problem&&el('div',{class:'step-heading'},[problem]),form].filter(Boolean));
   } else {
-    state.fields=fields(state.data.operation.input).filter(([key,schema])=>schema['x-bilibi-review-requires-choice']||state.rows.some(row=>shownFields(schemaFor(row),row.input,row).some(([shown])=>shown===key)));
-    const table=el('table',{'aria-label':'Draft entries'});
-    table.append(el('thead',{},[el('tr',{},[el('th',{scope:'col',text:'Entry'}),...state.fields.map(([key,schema])=>el('th',{scope:'col',text:schema.title||label(key)})),el('th',{scope:'col',text:'Review'})])]));
-    const body=el('tbody');
+    state.fields=fields(state.data.operation.input).filter(([,schema])=>!importing()||!(schema.type==='object'&&schema.additionalProperties===true)).filter(([key,schema])=>schema['x-bilibi-review-requires-choice']||state.rows.some(row=>shownFields(schemaFor(row),row.input,row).some(([shown])=>shown===key)));
+    const table=el('table',{'aria-label':'Draft entries',class:importing()?'import-grid':undefined,role:'table'});
+    table.append(el('thead',{role:'rowgroup'},[el('tr',{role:'row'},[el('th',{scope:'col',role:'columnheader',text:'Entry'}),...state.fields.map(([key,schema])=>el('th',{scope:'col',role:'columnheader',text:schema.title||label(key)})),!importing()&&el('th',{scope:'col',text:'Review'})])]));
+    const body=el('tbody',{role:'rowgroup'});
     const shown=Math.min(state.renderedRows,state.rows.length);
     state.rows.slice(0,shown).forEach((row,index)=>{
-      const checkbox=el('input',{type:'checkbox',checked:row.state!=='excluded','aria-label':'Include entry '+(index+1),'data-locked':row.state==='done'||row.state==='uncertain',onchange:()=>{
+      const checkbox=el('input',{id:'include-entry-'+index,type:'checkbox',checked:row.state!=='excluded','aria-label':'Include entry '+(index+1),'data-locked':row.state==='done'||row.state==='uncertain',onchange:()=>{
         if(inlineCompanyReview())return;
         row.state=checkbox.checked?'draft':'excluded';invalidate();renderEditor();
       }});
-      const first=el('td',{},[el('div',{class:'row'},[!inlineCompanyReview()&&checkbox,el('span',{text:String(index+1)}),!inlineCompanyReview()&&el('button',{type:'button',text:'×','aria-label':'Remove entry '+(index+1),title:'Remove entry','data-locked':row.state==='done'||row.state==='uncertain',onclick:()=>{state.rows.splice(index,1);invalidate();renderEditor();focusCell(Math.min(index,state.rows.length-1),0);}})]),el('span',{class:'state',text:row.state==='draft'?(row.error?'Refused':row.preview?'Ready':'Draft'):label(row.state)})]);
-      const tr=el('tr',{'data-state':row.state},[first]);
-      state.fields.forEach(([key,schema],col)=>tr.append(el('td',{},[control(row,schema,[key],state.data.operation.input.required?.includes(key),{row:index,col})])));
-      tr.append(el('td',{},[el('span',{class:row.error?'error':'muted',text:row.error?errorText(row.error):row.state==='done'?'Saved':row.preview?'See changes below':'Checking…'})]));body.append(tr);
+      const problems=importing()?Object.entries(row.fields).filter(([key])=>
+        !state.fields.some(([field])=>key===field||key.startsWith(field+'.'))).map(([key,messages])=>label(key)+': '+messages.join(' ')):[];
+      const first=importing()?el('td',{role:'cell'},[
+        el('div',{class:'row entry-actions'},[el('label',{},[checkbox,el('span',{text:String(index+1)})]),
+          el('span',{class:'state',text:row.state==='draft'?(row.error?'Needs attention':null):label(row.state)})]),
+        problems.length&&el('p',{class:'error row-error',text:problems.join(' · ')+' Untick this row or correct the source.'}),
+        row.error&&!Object.keys(row.fields).length&&el('p',{class:'error row-error',text:errorText(row.error)}),
+      ]):el('td',{},[el('div',{class:'row'},[!inlineCompanyReview()&&checkbox,el('span',{text:String(index+1)}),!inlineCompanyReview()&&el('button',{type:'button',text:'×','aria-label':'Remove entry '+(index+1),title:'Remove entry','data-locked':row.state==='done'||row.state==='uncertain',onclick:()=>{state.rows.splice(index,1);invalidate();renderEditor();focusCell(Math.min(index,state.rows.length-1),0);}})]),el('span',{class:'state',text:row.state==='draft'?(row.error?'Refused':row.preview?'Ready':'Draft'):label(row.state)})]);
+      const tr=el('tr',{'data-state':row.state,role:'row'},[first]);
+      state.fields.forEach(([key,schema],col)=>{
+        const field=control(row,schema,[key],state.data.operation.input.required?.includes(key),{row:index,col});
+        tr.append(el('td',{role:'cell'},[importing()&&field&&el('span',{class:'cell-label','aria-hidden':'true',text:schema.title||label(key)}),field]));
+      });
+      if(!importing())tr.append(el('td',{},[el('span',{class:row.error?'error':'muted',text:row.error?errorText(row.error):row.state==='done'?'Saved':row.preview?'See changes below':'Checking…'})]));
+      body.append(tr);
     });table.append(body);
     const parts=[el('div',{class:'grid-scroll'},[table])];
     if(shown<state.rows.length)parts.push(el('div',{class:'row more'},[el('span',{class:'muted',text:'Showing '+shown+' of '+state.rows.length+' entries.'}),el('button',{type:'button',text:'Show '+Math.min(RENDER_STEP,state.rows.length-shown)+' more',onclick:()=>{state.renderedRows=Math.min(state.rows.length,shown+RENDER_STEP);renderEditor();}})]));
@@ -748,7 +804,7 @@ function renderEditorNow() {
 }
 function focusCell(row,col) {
   const input=$('editor').querySelector('[data-row="'+row+'"][data-col="'+col+'"]:not(:disabled):not([hidden])');
-  if(input)input.focus();else $('add').focus();
+  if(input)input.focus();else $(importing()?'approve':'add').focus();
 }
 function navigate(event,{row,col}) {
   if(!event.altKey||!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(event.key))return;
@@ -777,6 +833,7 @@ function paste(event,startRow,startCol) {
   event.preventDefault();
   try {
     const matrix=tsv(text);if(matrix.some(row=>row.length+startCol>state.fields.length))throw new Error('The pasted block has more columns than this review.');
+    if(importing()&&startRow+matrix.length>state.rows.length)throw new Error('The pasted block extends beyond the entries in this import.');
     if(startRow+matrix.length>state.data.review_max_entries)throw new Error('A review can hold up to '+state.data.review_max_entries.toLocaleString()+' entries. Split this into smaller reviews.');
     // Paste is all-or-nothing for locked/structured cells. Validation remains the owner's plan.
     for(let r=0;r<matrix.length;r++)for(let c=0;c<matrix[r].length;c++) {
@@ -853,6 +910,16 @@ function facts(value,row) {
   const updating=/\.(update|edit|replace|end)$/.test(row.key||state.data.key);
   const lines=el('div'),choices=new Map(labelledChoices(row));
   function line(name,to,from,changed=false,verbatim=false,structured=false) {
+    if(importing()&&structured) {
+      // Keep machine-supplied data in the checked payload. Show human-readable
+      // values on demand without turning every row into a raw JSON editor.
+      const structuredText=value=>Array.isArray(value)?value.map(structuredText).join(', '):
+        value&&typeof value==='object'?Object.entries(value).map(([key,item])=>label(key)+': '+structuredText(item)).join('; ') || 'Empty':
+        valueText(value);
+      lines.append(el('details',{},[el('summary',{text:name}),
+        el('p',{class:'value-line',text:changed?structuredText(from)+' → '+structuredText(to):structuredText(to)})]));
+      return;
+    }
     if(verbatim||structured) {
       const display=structured?value=>JSON.stringify(value,null,2):valueText;
       const block=el('div',{class:'value-line'},[el('p',{text:name}),el('pre',{class:'verbatim',text:display(to)})]);
@@ -1086,7 +1153,7 @@ async function check() {
       const refusal=JSON.stringify(contextRows(state.rows));
       if(refusal!==state.lastRefusal){state.lastRefusal=refusal;context('Review entries were refused on '+state.data.instance.label+(state.data.linked?'. Correct the linked steps before planning again.':'. Correct or exclude them before planning again.'),{rows:contextRows(state.rows)});}
     }
-    status(refused?refused+' '+(refused===1?(state.data.linked?'step needs':'entry needs'):(state.data.linked?'steps need':'entries need'))+' a change. Fix the marked fields'+(state.data.linked?'':' or untick the entry')+'; the review checks again as you edit.':needsReason?duplicateReasonHelp():rows.length+' '+(rows.length===1?'entry is':'entries are')+' ready on '+state.data.instance.label+'. Review every change below, then approve.',refused?'warning':'info');
+    status(refused?refused+' '+(refused===1?(state.data.linked?'step needs':'entry needs'):(state.data.linked?'steps need':'entries need'))+' a change. Fix the marked fields'+(state.data.linked?'':' or untick the entry')+'; the review checks again as you edit.':needsReason?duplicateReasonHelp():rows.length+' '+(rows.length===1?'entry is':'entries are')+' ready on '+state.data.instance.label+(importing()?'. Review, edit, and import.':'. Review every change below, then approve.'),refused?'warning':importing()&&!needsReason?'ready':'info');
   }catch(error){
     if(revision!==state.revision){stale=true;return;}
     discardPlans();state.checkFailed=error.message;status('The check could not finish: '+error.message+' Your edits are kept. Press Check again.','danger');
@@ -1183,7 +1250,7 @@ async function approve(stepUpCode) {
         for(const result of answer.body.results||[])if(result.valid===false){const row=batch.rows[result.index];if(row){row.error=result.error;row.saveError=result.error;row.fields=result.error?.fields||{};marked=true;}}
         if(!marked)for(const row of batch.rows)row.saveError=answer.body;
         scrubRows(state.rows);discardPlans();
-        status('Not saved: '+errorText(answer.body)+'. Nothing in this '+(state.plans.length>1?'batch':'review')+' was saved'+(state.next>0?'; earlier batches stay saved':'')+'. Your edits are kept: fix the marked fields and approve again.','danger');
+        status('Not saved: '+errorText(answer.body)+'. Nothing in this '+(state.plans.length>1?'batch':'review')+' was saved'+(state.next>0?'; earlier batches stay saved':'')+'. Your edits are kept: fix the marked fields and try again.','danger');
         context('Review stopped on '+state.data.instance.label+'. Earlier saved batches remain saved.',{rows:contextRows(batch.rows,positions),summary:reviewSummary()});
         await outcome('refused',{final_operations:finalOperations,reason:errorText(answer.body),refusal:answer.body});
         // Check the unchanged draft again, so Approve says exactly what is still needed.
@@ -1219,7 +1286,7 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
 window.addEventListener('focus',recheckCurrent);
 $('stop').addEventListener('click',()=>{if(!state.planning||state.stopRequested)return;state.stopRequested=true;status('Stopping after the current group…','warning');buttons();});
 $('add').addEventListener('click',()=>{
-  if(inlineCompanyReview())return;
+  if(importing()||inlineCompanyReview())return;
   if(state.rows.length>=state.data.review_max_entries)return status('A review can hold up to '+state.data.review_max_entries.toLocaleString()+' entries. Split this into smaller reviews.','warning');
   const showingAll=state.renderedRows>=state.rows.length;
   state.rows.push(newRow());if(showingAll)state.renderedRows=state.rows.length;invalidate();renderEditor();
@@ -1231,7 +1298,7 @@ $('fullscreen').addEventListener('click',async()=>{
   }catch(error){status('The host could not expand this review. You can keep editing here.','warning');}
 });
 request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'bilibi-review-entries',version:'1'},appCapabilities:{availableDisplayModes:['inline','fullscreen']}})
-  .then(result=>{browserReview=result.hostInfo?.name==='bilibi-browser'&&hostOrigin===location.origin;applyHost(result.hostContext||{});notify('ui/notifications/initialized');})
+  .then(result=>{browserReview=result.hostInfo?.name==='bilibi-browser'&&hostOrigin===location.origin;document.documentElement.toggleAttribute('data-bilibi-browser',browserReview);applyHost(result.hostContext||{});notify('ui/notifications/initialized');})
   .catch(error=>status('Open this review in a host that supports MCP Apps. '+error.message,'warning'));
 })();
 </script></body></html>
