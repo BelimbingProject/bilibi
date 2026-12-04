@@ -26,9 +26,9 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageChrome, PageFuture, PageRequest,
     },
-    params, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Choice, EmptyState, Field,
-    FlashMap, FlexRow, FlexTable, Html, IconButton, ListColumns, RadioGroup, StatusKind,
-    TableEmpty, Toggle, NO_FLASH,
+    params, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Choice, CommitStates,
+    CommitStatus, EmptyState, FlashMap, FlexRow, FlexTable, Html, IconButton, InlineEdit,
+    InlineField, ListColumns, RadioGroup, StatusKind, TableEmpty, Toggle, NO_FLASH,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -884,7 +884,7 @@ struct ConnectionsPage {
     role_cap_columns: ListColumns,
     pending: Option<i64>,
     pending_permission: Option<crate::save_without_asking_ui::PendingPermission>,
-    pending_rename: Option<(i64, String, Vec<String>)>,
+    rename_statuses: CommitStates,
     pending_role_cap: Option<crate::role_caps_ui::PendingRoleCap>,
     flash: Option<Flash>,
     show_earlier: bool,
@@ -918,12 +918,11 @@ enum ConnectionsEvent {
     ConfirmPermission {
         level: String,
     },
-    Rename {
+    RenameConnectionLabel {
         id: String,
-    },
-    CancelRename,
-    ConfirmRename {
-        label: String,
+        field: String,
+        original: String,
+        value: String,
     },
     RoleCap {
         role_code: String,
@@ -974,6 +973,13 @@ struct ConnectionInstant {
 }
 
 #[derive(Template)]
+#[template(path = "connection_status.html")]
+struct ConnectionStatus<'a> {
+    toggle: Html,
+    detail: &'a str,
+}
+
+#[derive(Template)]
 #[template(path = "connections.html")]
 struct ConnectionsView {
     flash: FlashMap<'static>,
@@ -982,7 +988,6 @@ struct ConnectionsView {
     history: Html,
     pending: Option<i64>,
     auto_save_modal: Html,
-    rename_modal: Html,
     role_cap_modal: Html,
     role_caps: Html,
     /// Impersonation and an agent facet see the table's refusal, not the prompt.
@@ -1000,12 +1005,6 @@ struct ConnectionsView {
     /// The MCP address and the name a tool saves it under, for the manual steps.
     address: String,
     server_name: String,
-}
-#[derive(Template)]
-#[template(path = "rename_connection_modal.html")]
-struct RenameConnectionView {
-    field: Html,
-    actions: Html,
 }
 /// What a person on their own account sees below the table.
 struct Setup {
@@ -1051,7 +1050,7 @@ impl ConnectionsPage {
             ]),
             pending: None,
             pending_permission: None,
-            pending_rename: None,
+            rename_statuses: CommitStates::default(),
             pending_role_cap: None,
             role_cap_columns: crate::role_caps_ui::columns()?,
             flash: None,
@@ -1174,7 +1173,6 @@ impl ConnectionsPage {
                         }
                         .to_owned()
                     } else {
-                        let state = if row.enabled { "On" } else { "Off" };
                         // A connection moved by `core.agent.tenant.switch`
                         // still answers to this page's switch and Revoke.
                         if !row.working_available && row.enabled {
@@ -1183,10 +1181,10 @@ impl ConnectionsPage {
                                 crate::save_without_asking_ui::UNAVAILABLE
                             )
                         } else {
-                            match &row.working_in {
-                                Some(tenant) => format!("{state} · Working in {tenant}"),
-                                None => state.to_owned(),
-                            }
+                            row.working_in
+                                .as_ref()
+                                .map(|tenant| format!("Working in {tenant}"))
+                                .unwrap_or_default()
                         }
                     },
                     seen: row
@@ -1218,11 +1216,44 @@ impl ConnectionsPage {
         let rows = rows
             .into_iter()
             .map(|row| {
+                let name = if row.revoked {
+                    Html::text(&row.agent_id)
+                } else {
+                    let field_id = format!("connection-label-{}", row.id);
+                    let mut field = InlineField::new(&field_id, "label", "App name", &row.agent_id)
+                        .status(self.rename_statuses.get(&field_id))
+                        .allow_empty();
+                    field.id_value = row.id.clone();
+                    field.save_event = "rename_connection_label".into();
+                    Html::render(&InlineEdit { field }).map_err(|_| Error::Internal)?
+                };
+                let status = if row.revoked {
+                    Html::text(&row.status)
+                } else {
+                    Html::render(&ConnectionStatus {
+                        toggle: Html::render(&Toggle {
+                            on: row.enabled,
+                            label: &format!("{} connection", row.agent_id),
+                            id: &row.toggle_id,
+                            event: if row.enabled {
+                                "switch_off"
+                            } else {
+                                "switch_on"
+                            },
+                            name: "id",
+                            value: &row.id,
+                            ..Toggle::default()
+                        })
+                        .map_err(|_| Error::Internal)?,
+                        detail: &row.status,
+                    })
+                    .map_err(|_| Error::Internal)?
+                };
                 let mut rendered = FlexRow::new(&row.id)
-                    .slot("agent", Html::text(&row.agent_id))
+                    .slot("agent", name)
                     .slot("approved_client", Html::text(&row.approved_client))
                     .slot("last_used", row.last_used)
-                    .slot("status", Html::text(&row.status))
+                    .slot("status", status)
                     .slot("permission", row.permission)
                     .slot(
                         "seen",
@@ -1237,41 +1268,14 @@ impl ConnectionsPage {
                     .slot("client_identity", Html::text(&row.client_identity));
                 rendered.dom_id = Some(row.dom_id);
                 if !row.revoked {
-                    let mut actions = Html::render(&Toggle {
-                        on: row.enabled,
-                        label: &format!("{} connection", row.agent_id),
-                        id: &row.toggle_id,
-                        event: if row.enabled {
-                            "switch_off"
-                        } else {
-                            "switch_on"
-                        },
+                    rendered.actions = Html::render(&IconButton {
+                        id: &row.revoke_id,
+                        event: "revoke",
                         name: "id",
                         value: &row.id,
-                        ..Toggle::default()
+                        ..IconButton::new("unlink", "Revoke connection")
                     })
                     .map_err(|_| Error::Internal)?;
-                    actions.push(
-                        &Html::render(&IconButton {
-                            id: &format!("rename-{}", row.id),
-                            event: "rename",
-                            name: "id",
-                            value: &row.id,
-                            ..IconButton::new("pencil", "Rename app")
-                        })
-                        .map_err(|_| Error::Internal)?,
-                    );
-                    actions.push(
-                        &Html::render(&IconButton {
-                            id: &row.revoke_id,
-                            event: "revoke",
-                            name: "id",
-                            value: &row.id,
-                            ..IconButton::new("unlink", "Revoke connection")
-                        })
-                        .map_err(|_| Error::Internal)?,
-                    );
-                    rendered.actions = actions;
                 }
                 Ok(rendered)
             })
@@ -1319,40 +1323,6 @@ impl ConnectionsPage {
             }
             None => Html::EMPTY,
         };
-        let rename_modal = match &self.pending_rename {
-            Some((_, label, errors)) => {
-                let field = Html::render(
-                    &Field::named("label")
-                        .id("rename-connection-label")
-                        .label("Label")
-                        .value(label)
-                        .errors(errors.clone()),
-                )
-                .map_err(|_| Error::Internal)?;
-                let mut actions = Html::render(&Button {
-                    id: "rename-connection-save",
-                    button_type: "submit",
-                    variant: ButtonVariant::Primary,
-                    working: "Saving…",
-                    body: Html::text("Save"),
-                    ..Button::default()
-                })
-                .map_err(|_| Error::Internal)?;
-                actions.push(
-                    &Html::render(&Button {
-                        id: "rename-connection-cancel",
-                        button_type: "button",
-                        event: "cancel_rename",
-                        body: Html::text("Cancel"),
-                        ..Button::default()
-                    })
-                    .map_err(|_| Error::Internal)?,
-                );
-                Html::render(&RenameConnectionView { field, actions })
-                    .map_err(|_| Error::Internal)?
-            }
-            None => Html::EMPTY,
-        };
         let role_cap_modal = match &self.pending_role_cap {
             Some(pending) if role_caps_entries.is_some() => {
                 crate::role_caps_ui::render_modal(pending)?
@@ -1360,7 +1330,11 @@ impl ConnectionsPage {
             _ => Html::EMPTY,
         };
         let role_caps = match role_caps_entries.as_deref() {
-            Some(entries) => crate::role_caps_ui::render_section(&self.role_cap_columns, entries)?,
+            Some(entries) => crate::role_caps_ui::render_section(
+                &self.role_cap_columns,
+                entries,
+                &scope.tenant_name,
+            )?,
             None => Html::EMPTY,
         };
         let setup = self.setup(db, scope).await?;
@@ -1393,7 +1367,6 @@ impl ConnectionsPage {
             },
             pending: self.pending,
             auto_save_modal,
-            rename_modal,
             role_cap_modal,
             role_caps,
             show_setup,
@@ -1552,46 +1525,54 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                 }
                             }
                         }
-                        ConnectionsEvent::Rename { id } => {
-                            let id = id
-                                .parse::<i64>()
-                                .ok()
-                                .filter(|id| *id > 0)
-                                .ok_or(Error::Invalid)?;
-                            let label = self
-                                .pages
-                                .access
-                                .list_connections(request.db, request.scope)
-                                .await
-                                .map_err(oauth_error)?
-                                .into_iter()
-                                .find(|row| row.id == id && row.revoked_at.is_none())
-                                .map(|row| row.label)
-                                .ok_or(Error::NotFound)?;
-                            self.pending_rename = Some((id, label, Vec::new()));
-                        }
-                        ConnectionsEvent::CancelRename => self.pending_rename = None,
-                        ConnectionsEvent::ConfirmRename { label } => {
-                            if let Some((id, _, _)) = self.pending_rename.take() {
-                                let label = label.trim().to_owned();
-                                if !crate::valid_label(&label) {
-                                    self.pending_rename = Some((
-                                        id,
-                                        label,
-                                        vec!["Use 1 to 255 printable characters.".to_owned()],
-                                    ));
-                                } else {
-                                    self.pages
-                                        .access
-                                        .rename_connection(request.db, request.scope, id, &label)
-                                        .await
-                                        .map_err(oauth_error)?;
-                                    self.flash = Some(Flash {
-                                        kind: StatusKind::Success,
-                                        message: "App renamed.",
-                                    });
-                                }
+                        ConnectionsEvent::RenameConnectionLabel {
+                            id,
+                            field,
+                            original,
+                            value,
+                        } => {
+                            if field != "label" {
+                                return Err(Error::Invalid);
                             }
+                            let id = parse_connection_id(&id)?;
+                            let label = value.trim();
+                            let status = if !crate::valid_label(label) {
+                                CommitStatus::refusal(
+                                    "app name",
+                                    label,
+                                    &["must use 1 to 255 printable characters"],
+                                )
+                            } else {
+                                match self
+                                    .pages
+                                    .access
+                                    .rename_connection(
+                                        request.db,
+                                        request.scope,
+                                        id,
+                                        &original,
+                                        label,
+                                    )
+                                    .await
+                                {
+                                    Ok(None) => CommitStatus::Saved,
+                                    Ok(Some(current)) => CommitStatus::Conflict {
+                                        label: "App name".into(),
+                                        value: Html::text(&current),
+                                    },
+                                    Err(OAuthError::NotFound | OAuthError::InvalidGrant) => {
+                                        self.flash = Some(Flash {
+                                            kind: StatusKind::Error,
+                                            message:
+                                                "This connection is no longer available to rename.",
+                                        });
+                                        CommitStatus::failure()
+                                    }
+                                    Err(_) => CommitStatus::failure(),
+                                }
+                            };
+                            self.rename_statuses
+                                .put(format!("connection-label-{id}"), status);
                         }
                         ConnectionsEvent::RoleCap { role_code } => {
                             let client = request.db.get().await?;

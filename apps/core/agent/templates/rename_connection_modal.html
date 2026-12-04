@@ -1,7 +1,0 @@
-{% import "dialog.html" as dialog %}
-{% call dialog::modal(id="rename-connection-dialog", title="Rename AI Connect app", cancel_event="cancel_rename", width=bilibi_ui::ModalWidth::Narrow) %}
-<form id="rename-connection-form" data-event="confirm_rename" class="space-y-4">
-{{ field }}
-<div class="flex flex-wrap justify-end gap-2">{{ actions }}</div>
-</form>
-{% endcall %}

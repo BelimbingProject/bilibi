@@ -180,6 +180,90 @@ async fn sign_in_session(client: &Client, tenant: i64, user: i64) -> Result<()> 
         .await?;
     Ok(())
 }
+async fn check_connections_ui(
+    db: &mut Db,
+    scope: &Scope,
+    page: &mut dyn bilibi_ui::page::LiveState<Scope, Error>,
+    id: i64,
+) -> Result<()> {
+    use bilibi_ui::page::{LiveInput, LiveRequest};
+
+    let original: String = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT COALESCE(display_label, agent_id) FROM core_agent_connections WHERE id = $1",
+            &[&id],
+        )
+        .await?
+        .get(0);
+    let initial = page
+        .update(LiveRequest {
+            scope,
+            credential: "walkthrough-1-1",
+            input: LiveInput::Refresh,
+            db,
+        })
+        .await?
+        .html;
+    let status_cell = format!("id=\"agent-connections-cell-{id}-status\"");
+    let status = initial
+        .split_once(&status_cell)
+        .and_then(|(_, rest)| rest.split_once("</td>"))
+        .map(|(cell, _)| cell)
+        .ok_or(Error::Internal)?;
+    let setup = initial.find("How to connect your AI app to BiliBi");
+    let trouble = initial.find("Trouble connecting?");
+    let role_caps = initial.find("AI permission limits by role");
+    if !status.contains(&format!("id=\"connection-toggle-{id}\""))
+        || !initial.contains(&format!(
+            "id=\"connection-label-{id}\" data-hook=\"InlineEdit\""
+        ))
+        || initial.contains("rename-connection-dialog")
+        || !matches!((setup, trouble, role_caps), (Some(a), Some(b), Some(c)) if a < b && b < c)
+    {
+        return Err(Error::Internal);
+    }
+
+    let changed = "Walkthrough app name";
+    for (expected, value, status) in [
+        (original.as_str(), "", "error"),
+        (original.as_str(), changed, "saved"),
+        (original.as_str(), "Stale rename", "conflict"),
+        (changed, original.as_str(), "saved"),
+    ] {
+        let event = json!({
+            "type": "rename_connection_label", "id": id.to_string(), "field": "label",
+            "original": expected, "value": value,
+        });
+        let html = page
+            .update(LiveRequest {
+                scope,
+                credential: "walkthrough-1-1",
+                input: LiveInput::Event(&event),
+                db,
+            })
+            .await?
+            .html;
+        let field = format!("id=\"connection-label-{id}\" data-hook=\"InlineEdit\"");
+        let state = html
+            .split_once(&field)
+            .and_then(|(_, rest)| rest.split_once('>'))
+            .map(|(state, _)| state)
+            .ok_or(Error::Internal)?;
+        if !state.contains(&format!("data-status=\"{status}\"")) {
+            return Err(Error::Internal);
+        }
+        if status == "conflict" && !state.contains("data-value=\"Walkthrough app name\"") {
+            return Err(Error::Internal);
+        }
+    }
+    println!(
+        "AI Connect: inline rename, validation, stale edit, Status switch and admin placement passed"
+    );
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     if [
@@ -619,6 +703,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         })
         .await?
         .ok_or(Error::Internal)?;
+    check_connections_ui(db, &actor, &mut *page, connection_id).await?;
+
     let open = json!({"type":"permission", "id":connection_id.to_string()});
     page.update(bilibi_ui::page::LiveRequest {
         scope: &actor,
@@ -921,7 +1007,9 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     ) {
         return Err(Error::Internal.into());
     }
-    println!("Direct and browser confirmations open a sliding window; every-time proof is single-use: true");
+    println!(
+        "Direct and browser confirmations open a sliding window; every-time proof is single-use: true"
+    );
     let reset_target: i64 = db
         .get()
         .await?
@@ -1612,7 +1700,9 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     println!(
         "after 25 more distinct IDs: kept {} of limit {SEEN_LIMIT}; oldest kept={:?}; '(not stated)' kept={}",
         seen.len(),
-        seen.iter().min_by_key(|(name, at)| (at.as_str(), name.as_str())).map(|(name, _)| name),
+        seen.iter()
+            .min_by_key(|(name, at)| (at.as_str(), name.as_str()))
+            .map(|(name, _)| name),
         seen.contains_key("(not stated)")
     );
     println!(
@@ -2596,7 +2686,9 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     {
         return Err(Error::Internal.into());
     }
-    println!("only the same portable staff identity sees its tenant-bound approval as read-only inventory");
+    println!(
+        "only the same portable staff identity sees its tenant-bound approval as read-only inventory"
+    );
     let xt_in_tenant2 = grants
         .list_connections(db, &switched_browser)
         .await?

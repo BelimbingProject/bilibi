@@ -320,8 +320,8 @@ impl WriteHandler for Rename {
             if !crate::valid_label(&label) {
                 return Err(invalid("label", "Use 1 to 255 printable characters."));
             }
-            access
-                .rename_connection_in(tx, &connection, &label)
+            let _ = access
+                .rename_connection_in(tx, &connection, None, &label)
                 .await
                 .map_err(AgentError::Backend)?;
             Ok(Output::from(json!({"label": label})))
