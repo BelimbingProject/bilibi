@@ -217,6 +217,12 @@ enum Write {
     ImportUndo,
 }
 impl WriteHandler for Write {
+    fn requires_work_company(&self) -> bool {
+        // Creating an unaffiliated Person targets the tenant, not a company.
+        // The owner's capability and field checks still apply.
+        !matches!(self, Self::Create)
+    }
+
     fn validate_supplied_fields<'a>(
         &'a self,
         client: &'a dyn bilibi_tenancy::ReadClient,

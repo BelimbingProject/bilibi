@@ -103,6 +103,149 @@ fn reference_operation(value: i64, version: i64) -> PlannedOperation {
         input: json!({"value":value,"expected_version":version}),
     }
 }
+async fn check_deskless_contact_review(
+    db: &mut Db,
+    services: &Services,
+    authentication: &Authentication,
+    grants: &AgentAccess,
+    registry: &Registry,
+    plans: &Plans,
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    use bilibi_agent_api::mcp::{self, Outcome, Session};
+
+    // Disposable fixture: active Core Admin, with the same no-Person/no-desk
+    // shape as a newly admitted tenant admin. Do this after the desk tests.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE users SET person_id=NULL,last_desk_id=NULL WHERE tenant_id=1 AND id=6",
+            &[],
+        )
+        .await?;
+    let actor = authentication
+        .authenticate(&**db.get().await?, 1, 6, "walkthrough".into())
+        .await?;
+    let (_, tokens) = connect(db, grants, &actor, "Deskless contact review").await?;
+    let claims = grants.authenticate(db, &tokens.access_token, None).await?;
+    let scope = grants
+        .seal(db, &claims, "deskless-contact-review", None)
+        .await?;
+    if scope.actor().person().is_some() || scope.current_company().is_some() {
+        return Err("contact regression must use an unlinked membership with no desk".into());
+    }
+    let authority = AgentPlan {
+        grants,
+        claims: &claims,
+    };
+    let step_up = services.get::<bilibi_step_up::StepUp>(bilibi_step_up::SERVICE)?;
+    let reviews = services.get::<bilibi_agent_api::Reviews>("base/agent_api.reviews")?;
+    let session = || Session {
+        scope: &scope,
+        authority: &authority,
+        step_up: &step_up,
+        reviews: &reviews,
+    };
+    let key = "core.person.create";
+    let entries: Vec<_> = (1..=19)
+        .map(|i| json!({"name":format!("Deskless Review Contact {i}"),"kind":"human","phone":format!("+60 12 500 {i:04}")}))
+        .collect();
+    let operations: Vec<_> = entries
+        .iter()
+        .cloned()
+        .map(|input| PlannedOperation {
+            key: key.into(),
+            input,
+        })
+        .collect();
+    let mut mixed = operations[..1].to_vec();
+    mixed.push(PlannedOperation {
+        key: "core.affiliation.create".into(),
+        input: json!({"person_id":1,"organisation_id":1,"title":"Deskless"}),
+    });
+    if !matches!(
+        plans.preview(db, &authority, &mixed).await,
+        Err(bilibi_agent_api::Error::Backend(Error::Forbidden))
+    ) {
+        return Err("a mixed plan must still require the company step's desk".into());
+    }
+
+    let Outcome::Reply(open) = mcp::dispatch(
+        db,
+        registry,
+        plans,
+        Some(session()),
+        &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+            "name":"review_entries","arguments":{"key":key,"entries":entries}
+        }}),
+    )
+    .await
+    else {
+        return Err("could not open the deskless contact review".into());
+    };
+    let review_id = open["result"]["structuredContent"]["review_id"]
+        .as_str()
+        .ok_or("deskless contact review did not return an ID")?;
+    let checked = mcp::card_call(
+        db,
+        registry,
+        plans,
+        session(),
+        "plan",
+        json!({"operations":operations}),
+    )
+    .await?;
+    let plan = &checked["structuredContent"];
+    if plan["valid"] != true
+        || !plan["work_company_id"].is_null()
+        || plan["results"].as_array().map(Vec::len) != Some(19)
+    {
+        return Err("deskless contact review did not validate all 19 entries".into());
+    }
+    let unreviewed = mcp::card_call(
+        db,
+        registry,
+        plans,
+        session(),
+        "commit",
+        json!({"operations":operations,"without_review":true}),
+    )
+    .await?;
+    if unreviewed["structuredContent"]["error"] != "review_required" {
+        return Err(
+            "deskless contact creation must still honor the connection's review requirement".into(),
+        );
+    }
+    let saved = mcp::card_call(
+        db,
+        registry,
+        plans,
+        session(),
+        "commit",
+        json!({"operations":operations,"review_id":review_id}),
+    )
+    .await?;
+    if saved["structuredContent"]["results"]
+        .as_array()
+        .map(Vec::len)
+        != Some(19)
+    {
+        return Err("the reviewed contact write did not return all 19 results".into());
+    }
+    let count: i64 = db.get().await?.query_one(
+        "SELECT count(*) FROM persons WHERE tenant_id=1 AND name LIKE 'Deskless Review Contact %'",
+        &[],
+    ).await?.get(0);
+    if count != 19 {
+        return Err(
+            "exactly the 19 reviewed contacts must be persisted in the owning tenant".into(),
+        );
+    }
+    println!(
+        "19 reviewed contacts saved by deskless Core Admin; direct bypass and mixed work refused"
+    );
+    Ok(())
+}
+
 fn outcome<T>(result: &std::result::Result<T, OAuthError>) -> String {
     match result {
         Ok(_) => "ok".into(),
@@ -2839,6 +2982,9 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     println!(
         "remove_membership in second tenant revokes AI connections homed there and keeps others: true"
     );
+
+    check_deskless_contact_review(db, &services, &authentication, &grants, &registry, &plans)
+        .await?;
 
     println!("\n== audit evidence ==");
     for row in db.get().await?
