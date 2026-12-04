@@ -51,6 +51,49 @@ fn check(label: &str, ok: bool) -> Outcome {
         Err(label.to_owned().into())
     }
 }
+fn restriction_mode(rows: &Value, table: &str, field: &str, mode: &str) -> bool {
+    rows.as_array().is_some_and(|rows| {
+        rows.iter()
+            .any(|row| row["table_id"] == table && row["field_id"] == field && row["mode"] == mode)
+    })
+}
+fn snapshot_mode(snapshot: &Value, table: &str, field: &str, mode: &str) -> bool {
+    snapshot.as_array().is_some_and(|items| {
+        items.iter().any(|item| {
+            item["table_id"] == table
+                && item["field_id"] == field
+                && item["rows"].as_array().is_some_and(|rows| {
+                    !rows.is_empty() && rows.iter().all(|row| row["mode"] == mode)
+                })
+        })
+    })
+}
+async fn role_for(db: &mut Db, tenant: i64, company: i64, name: &str) -> Outcome<i64> {
+    let id = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT id FROM roles WHERE tenant_id=$1 AND company_id=$2 AND name=$3",
+            &[&tenant, &company, &name],
+        )
+        .await?
+        .get(0);
+    db.release();
+    Ok(id)
+}
+async fn field_snapshot(
+    db: &mut Db,
+    restrictions: &FieldRestrictions,
+    actor: &Scope,
+    fields: &[(String, String)],
+) -> Outcome<Value> {
+    let snapshot = {
+        let client = db.get().await?;
+        restrictions.snapshot_on(&**client, actor, fields).await?
+    };
+    db.release();
+    Ok(snapshot)
+}
 async fn wait_for_policy_lock(holder: &Transaction<'_>, waiter: i32) -> Outcome {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -337,9 +380,16 @@ async fn main() -> Outcome {
         input: json!({"kind":"window","minutes":20,"hours":4,"expected":expected}),
     }];
     let review = plans.preview(&mut db, &authority, &operations).await?;
+    let shown = &review["results"][0]["preview"]["result"];
     check(
         "tenant administrator reviews only the tenant window",
-        review["valid"] == true && review["results"][0]["preview"]["result"]["before"] == expected,
+        review["valid"] == true
+            && shown["before"] == expected
+            && shown.get("minutes").is_some()
+            && shown.get("hours").is_some()
+            && shown.get("mode").is_none()
+            && shown.get("floor").is_none()
+            && shown.get("key").is_none(),
     )?;
     check(
         "review refuses two writes to the same window",
@@ -433,16 +483,7 @@ async fn main() -> Outcome {
     let created = browser.event(&mut db, &mut *roles_page, json!({
         "type":"create-role","role[name]":"Browser parity role","role[company_id]":"company:1",
     })).await?;
-    let role_id: i64 = db
-        .get()
-        .await?
-        .query_one(
-            "SELECT id FROM roles WHERE tenant_id=$1 AND name=$2",
-            &[&human.tenant(), &"Browser parity role"],
-        )
-        .await?
-        .get(0);
-    db.release();
+    let role_id = role_for(&mut db, human.tenant(), 1, "Browser parity role").await?;
     let role_agent = agent(
         &plans,
         &mut db,
@@ -455,10 +496,11 @@ async fn main() -> Outcome {
     let agent_role_id = role_agent["results"][0]["result"]["result"]["role_id"]
         .as_i64()
         .ok_or("missing agent role ID")?;
+    let persisted_agent_role = role_for(&mut db, human.tenant(), 1, "Agent parity role").await?;
     check(
-        "browser and agent create roles",
+        "browser and agent create the requested role",
         created.redirect.as_deref() == Some(format!("/authz/roles/{role_id}").as_str())
-            && agent_role_id != role_id,
+            && agent_role_id == persisted_agent_role,
     )?;
     let catalog = {
         let client = db.get().await?;
@@ -466,22 +508,28 @@ async fn main() -> Outcome {
     };
     let seeded = restrictions.list(&db, &human).await?;
     db.release();
-    let fields: Vec<(String, String)> = catalog
+    let mask = catalog
+        .field("companies", "email")
+        .filter(|(_, field)| field.personal.is_some())
+        .map(|_| ("companies".to_owned(), "email".to_owned()))
+        .ok_or("companies.email is not a known maskable field")?;
+    let withhold = catalog
         .tables()
         .iter()
-        .flat_map(|t| {
-            t.fields
+        .flat_map(|table| {
+            table
+                .fields
                 .iter()
-                .map(move |f| (t.id.to_owned(), f.id.to_string()))
+                .map(move |field| (table.id.to_owned(), field.id.to_string()))
         })
-        .filter(|(table, field)| {
-            !seeded
-                .iter()
-                .any(|row| &row.table_id == table && &row.field_id == field)
+        .find(|(table, field)| {
+            (table.as_str(), field.as_str()) != ("companies", "email")
+                && !seeded
+                    .iter()
+                    .any(|row| &row.table_id == table && &row.field_id == field)
         })
-        .take(2)
-        .collect();
-    check("two restrictable fields available", fields.len() == 2)?;
+        .ok_or("no second restrictable field")?;
+    let fields = vec![mask, withhold];
     let mut fields_page = browser
         .mount(&mut db, "field-restrictions", HashMap::new())
         .await?;
@@ -491,7 +539,7 @@ async fn main() -> Outcome {
         json!({
             "type":"validate","restriction[role_ids][]":role_id.to_string(),
             "restriction[table_ids][]":fields[0].0,"restriction[field_keys][]":browser_field,
-            "restriction[mode]":"withhold",
+            "restriction[mode]":"mask",
         }),
         json!({"type":"restrict"}),
     ] {
@@ -522,16 +570,82 @@ async fn main() -> Outcome {
     let rows = restrictions.list(&db, &human).await?;
     check(
         "both paths persist field restrictions",
-        fields.iter().all(|(table, field)| {
-            rows.iter().any(|row| {
-                &row.table_id == table && &row.field_id == field && row.role_ids == [role_id]
-            })
+        rows.iter().any(|row| {
+            row.table_id == fields[0].0
+                && row.field_id == fields[0].1
+                && row.role_ids == [role_id]
+                && row.mode.as_str() == "mask"
+        }) && rows.iter().any(|row| {
+            row.table_id == fields[1].0
+                && row.field_id == fields[1].1
+                && row.role_ids == [role_id]
+                && row.mode.as_str() == "withhold"
         }),
+    )?;
+    let saved = registry
+        .read(
+            &mut db,
+            &scope,
+            "base.authz_agent.field_restriction.read",
+            &json!({"fields": fields}),
+        )
+        .await?;
+    check(
+        "both paths read the submitted restriction mode",
+        restriction_mode(
+            &saved["result"]["restrictions"],
+            &fields[0].0,
+            &fields[0].1,
+            "mask",
+        ) && restriction_mode(
+            &saved["result"]["restrictions"],
+            &fields[1].0,
+            &fields[1].1,
+            "withhold",
+        ) && snapshot_mode(
+            &saved["result"]["snapshot"],
+            &fields[0].0,
+            &fields[0].1,
+            "mask",
+        ) && snapshot_mode(
+            &saved["result"]["snapshot"],
+            &fields[1].0,
+            &fields[1].1,
+            "withhold",
+        ),
+    )?;
+    let snap0 = field_snapshot(&mut db, &restrictions, &human, &fields[..1]).await?;
+    let snap1 = field_snapshot(&mut db, &restrictions, &human, &fields[1..]).await?;
+    let set_mask = PlannedOperation {
+        key: FIELD.into(),
+        input: json!({"fields":[fields[0].clone()],"roles":[role_id],"mode":"mask","expected":snap0}),
+    };
+    let remove_mask = PlannedOperation {
+        key: REMOVE.into(),
+        input: json!({"fields":[fields[0].clone()],"expected":snap0}),
+    };
+    let remove_other = PlannedOperation {
+        key: REMOVE.into(),
+        input: json!({"fields":[fields[1].clone()],"expected":snap1}),
+    };
+    check(
+        "review refuses setting and removing the same field",
+        plans
+            .preview(&mut db, &authority, &[set_mask.clone(), remove_mask])
+            .await?["results"][1]["error"]["code"]
+            == "invalid_input",
+    )?;
+    check(
+        "review can set one field and remove another",
+        plans
+            .preview(&mut db, &authority, &[set_mask, remove_other])
+            .await?["valid"]
+            == true,
     )?;
     db.release();
     for event in [
         json!({"type":"edit","key":browser_field}),
-        json!({"type":"validate","restriction[role_ids][]":agent_role_id.to_string()}),
+        json!({"type":"validate","restriction[role_ids][]":agent_role_id.to_string(),"restriction[mode]":"mask"}),
         json!({"type":"save_roles"}),
     ] {
         browser.event(&mut db, &mut *fields_page, event).await?;
@@ -543,6 +657,7 @@ async fn main() -> Outcome {
             row.table_id == fields[0].0
                 && row.field_id == fields[0].1
                 && row.role_ids == [agent_role_id]
+                && row.mode.as_str() == "mask"
         }),
     )?;
     db.release();
@@ -592,6 +707,25 @@ async fn main() -> Outcome {
             .any(|row| row.table_id == fields[1].0 && row.field_id == fields[1].1),
     )?;
     db.release();
+    let gone_fields = vec![fields[1].clone()];
+    let gone = field_snapshot(&mut db, &restrictions, &human, &gone_fields).await?;
+    let gone_removal = [PlannedOperation {
+        key: REMOVE.into(),
+        input: json!({"fields": gone_fields, "expected": gone}),
+    }];
+    check(
+        "review refuses removal of a restriction that is already gone",
+        plans.preview(&mut db, &authority, &gone_removal).await?["results"][0]["error"]["code"]
+            == "rejected",
+    )?;
+    check(
+        "commit refuses removal of a restriction that is already gone",
+        matches!(
+            plans.commit(&mut db, &scope, &authority, &gone_removal).await,
+            Err(bilibi_agent_api::Error::PlanRejected(ref results))
+                if results[0]["error"]["code"] == "rejected"
+        ),
+    )?;
     let mut policy_page = browser
         .mount(
             &mut db,
@@ -666,9 +800,16 @@ async fn main() -> Outcome {
                 },
             ];
             let review = plans.preview(&mut db, &authority, &overlap).await?;
+            let shown = &review["results"][0]["preview"]["result"];
             check(
                 "review refuses overlapping mode and floor changes",
                 review["results"][0]["valid"] == true
+                    && shown["kind"] == "mode"
+                    && shown.get("key").is_some()
+                    && shown.get("mode").is_some()
+                    && shown.get("floor").is_none()
+                    && shown.get("minutes").is_none()
+                    && shown.get("hours").is_none()
                     && review["results"][1]["error"]["code"] == "invalid_input",
             )?;
             browser
@@ -742,6 +883,59 @@ async fn main() -> Outcome {
         "review refuses overlapping installation and tenant window changes",
         review["results"][0]["valid"] == true
             && review["results"][1]["error"]["code"] == "invalid_input",
+    )?;
+    let unused = [PlannedOperation {
+        key: POLICY.into(),
+        input: json!({"kind":"window","minutes":18,"hours":4,"mode":"on","expected":expected}),
+    }];
+    check(
+        "review refuses inputs the window change does not use",
+        plans.preview(&mut db, &authority, &unused).await?["results"][0]["error"]["code"]
+            == "invalid_input",
+    )?;
+    check(
+        "commit refuses inputs the window change does not use",
+        matches!(
+            plans.commit(&mut db, &scope, &authority, &unused).await,
+            Err(bilibi_agent_api::Error::PlanRejected(ref results))
+                if results[0]["error"]["code"] == "invalid_input"
+        ),
+    )?;
+    let floor_key = "core.agent.connection.approve";
+    let floor_snapshot = {
+        let client = db.get().await?;
+        step_up
+            .policy_snapshot_on(&**client, &human, floor_key)
+            .await?
+    };
+    db.release();
+    check(
+        "review refuses a null installation floor",
+        plans
+            .preview(
+                &mut db,
+                &authority,
+                &[PlannedOperation {
+                    key: POLICY.into(),
+                    input: json!({"kind":"floor","key":floor_key,"floor":null,"expected":floor_snapshot}),
+                }],
+            )
+            .await?["results"][0]["error"]["code"]
+            == "invalid_input",
+    )?;
+    check(
+        "review refuses an omitted installation floor",
+        plans
+            .preview(
+                &mut db,
+                &authority,
+                &[PlannedOperation {
+                    key: POLICY.into(),
+                    input: json!({"kind":"floor","key":floor_key,"expected":floor_snapshot}),
+                }],
+            )
+            .await?["results"][0]["error"]["code"]
+            == "invalid_input",
     )?;
     agent(&plans, &mut db, &scope, &authority, POLICY, limits_input).await?;
     let window = step_up.window(&human).await?;
@@ -1007,6 +1201,73 @@ async fn main() -> Outcome {
             None,
         )
         .await?;
+    {
+        let grant_key = "base.authz.principal_role.set";
+        let expected = {
+            let client = db.get().await?;
+            step_up
+                .policy_snapshot_on(&**client, &human, grant_key)
+                .await?
+        };
+        db.release();
+        let changing = [PlannedOperation {
+            key: POLICY.into(),
+            input: json!({"kind":"mode","key":grant_key,"mode":"on","expected":expected}),
+        }];
+        plans.preview(&mut db, &authority, &changing).await?;
+        let waiting_pid: i32 = db
+            .get()
+            .await?
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await?
+            .get(0);
+        let boundary = app
+            .services
+            .get::<MutationBoundary>("base/database.mutations")?;
+        let mut editor = bilibi_walkthrough_fixture::checking().await?;
+        let hold = boundary
+            .begin(
+                &mut editor,
+                human.mutation_context(bilibi_step_up::POLICY_UPDATE),
+            )
+            .await?;
+        hold.sql()
+            .execute(
+                "SELECT pg_advisory_xact_lock(841318,$1::integer)",
+                &[&i32::try_from(human.tenant())?],
+            )
+            .await?;
+        let saving = plans.commit(&mut db, &scope, &authority, &changing);
+        tokio::pin!(saving);
+        tokio::select! {
+            _ = &mut saving => return Err("policy write passed the grant lock without waiting".into()),
+            blocked = wait_for_policy_lock(hold.sql(), waiting_pid) => blocked?,
+        }
+        // A second pool checkout on this task is refused while the plan commit
+        // still holds its unit. The checking connection is outside that pool,
+        // and it does not take the grant lock the commit is waiting on.
+        bilibi_walkthrough_fixture::checking().await?.execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed,reach) VALUES($1,$2,'admin.authz.step-up.manage',false,'all') ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=EXCLUDED.is_allowed",
+            &[&human.tenant(), &human.user()],
+        ).await?;
+        hold.rollback().await?;
+        check(
+            "permission revoked under the grant lock refuses the policy write",
+            matches!(
+                saving.await,
+                Err(bilibi_agent_api::Error::Backend(Error::Forbidden))
+            ),
+        )?;
+    }
+    grants
+        .set_direct(
+            &mut db,
+            &human,
+            human.user(),
+            "admin.authz.step-up.manage",
+            None,
+        )
+        .await?;
     let selected = vec![fields[0].clone()];
     let expected = {
         let client = db.get().await?;
@@ -1026,6 +1287,67 @@ async fn main() -> Outcome {
         stale_input.clone(),
     )
     .await?;
+    let current = field_snapshot(&mut db, &restrictions, &human, &selected).await?;
+    let unchanged = [PlannedOperation {
+        key: FIELD.into(),
+        input: json!({"fields":selected,"roles":[role_id],"mode":"withhold","expected":current}),
+    }];
+    let reviewed = plans.preview(&mut db, &authority, &unchanged).await?;
+    check(
+        "an unchanged restriction has one no-change preview",
+        reviewed["valid"] == true
+            && reviewed["results"][0]["preview"]["result"]["unchanged"] == true,
+    )?;
+    let committed = plans
+        .commit(&mut db, &scope, &authority, &unchanged)
+        .await?;
+    check(
+        "an unchanged restriction has the same no-change commit",
+        committed["results"][0]["result"]["result"]["unchanged"] == true,
+    )?;
+    let other = vec![fields[1].clone()];
+    let other_before = field_snapshot(&mut db, &restrictions, &human, &other).await?;
+    agent(
+        &plans,
+        &mut db,
+        &scope,
+        &authority,
+        FIELD,
+        json!({"fields":other,"roles":[role_id],"mode":"withhold","expected":other_before}),
+    )
+    .await?;
+    let kept = field_snapshot(&mut db, &restrictions, &human, &selected).await?;
+    let removed = field_snapshot(&mut db, &restrictions, &human, &other).await?;
+    plans
+        .commit(
+            &mut db,
+            &scope,
+            &authority,
+            &[
+                PlannedOperation {
+                    key: FIELD.into(),
+                    input: json!({"fields":selected,"roles":[agent_role_id],"mode":"withhold","expected":kept}),
+                },
+                PlannedOperation {
+                    key: REMOVE.into(),
+                    input: json!({"fields":other,"expected":removed}),
+                },
+            ],
+        )
+        .await?;
+    let rows = restrictions.list(&db, &human).await?;
+    check(
+        "one review sets one field and removes another",
+        rows.iter().any(|row| {
+            row.table_id == fields[0].0
+                && row.field_id == fields[0].1
+                && row.role_ids == [agent_role_id]
+                && row.mode.as_str() == "withhold"
+        }) && !rows
+            .iter()
+            .any(|row| row.table_id == fields[1].0 && row.field_id == fields[1].1),
+    )?;
+    db.release();
     let stale = [PlannedOperation {
         key: FIELD.into(),
         input: stale_input,
@@ -1080,6 +1402,97 @@ async fn main() -> Outcome {
         after == expected,
     )?;
     bilibi_walkthrough_fixture::set_instance_role(&db, "production").await?;
+    // A confirmed authenticator lets the On-mode check reach the agent window.
+    // The secret is never spent: the window row is the proof for the first step.
+    db.get().await?.execute(
+        "INSERT INTO user_two_factor(identity_id,secret,confirmed_at) SELECT identity_id,'{}'::jsonb,now() FROM users WHERE tenant_id=$1 AND id=$2 ON CONFLICT(identity_id) DO UPDATE SET confirmed_at=EXCLUDED.confirmed_at",
+        &[&human.tenant(), &human.user()],
+    ).await?;
+    db.get().await?.execute(
+        "INSERT INTO base_step_up_agent_windows(tenant_id,user_id,connection_id,checked_at,used_at) VALUES($1,$2,$3,now(),now())",
+        &[&human.tenant(), &human.user(), &authority.claims.connection],
+    ).await?;
+    db.release();
+    let policy_key = bilibi_step_up::POLICY_UPDATE;
+    let first_step = {
+        let client = db.get().await?;
+        step_up
+            .policy_snapshot_on(&**client, &human, policy_key)
+            .await?
+    };
+    db.release();
+    let second_key = "core.agent.connection.approve";
+    let second_step = {
+        let client = db.get().await?;
+        step_up
+            .policy_snapshot_on(&**client, &human, second_key)
+            .await?
+    };
+    db.release();
+    check(
+        "the policy operation still uses its default before the same-plan proof",
+        first_step["choice"].is_null(),
+    )?;
+    let same_plan = [
+        PlannedOperation {
+            key: POLICY.into(),
+            input: json!({"kind":"mode","key":policy_key,"mode":"every_time","expected":first_step}),
+        },
+        PlannedOperation {
+            key: POLICY.into(),
+            input: json!({"kind":"mode","key":second_key,"mode":"every_time","expected":second_step}),
+        },
+    ];
+    check(
+        "same-plan policy steps preview",
+        plans.preview(&mut db, &authority, &same_plan).await?["valid"] == true,
+    )?;
+    check(
+        "a later step sees the uncommitted every-time policy",
+        matches!(
+            plans.commit(&mut db, &scope, &authority, &same_plan).await,
+            Err(bilibi_agent_api::Error::Backend(Error::StepUpRequired { operation, .. }))
+                if operation == policy_key
+        ),
+    )?;
+    let audits: Vec<(String, String)> = db
+        .get()
+        .await?
+        .query(
+            "SELECT event, payload->>'mode' FROM base_audit_actions WHERE tenant_id=$1 AND actor_id=$2 AND payload->>'operation'=$3 AND event IN ('step_up.passed','step_up.refused') ORDER BY id DESC LIMIT 2",
+            &[&human.tenant(), &human.user(), &policy_key],
+        )
+        .await?
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    db.release();
+    let same_plan_proved = audits.len() == 2
+        && audits[0] == ("step_up.refused".to_owned(), "every_time".to_owned())
+        && audits[1] == ("step_up.passed".to_owned(), "on".to_owned());
+    if !same_plan_proved {
+        println!("same-plan step-up audits: {audits:?}");
+    }
+    check(
+        "the first step passed on the prior policy and the next step refused every time",
+        same_plan_proved,
+    )?;
+    let stored = {
+        let client = db.get().await?;
+        step_up
+            .policy_snapshot_on(&**client, &human, policy_key)
+            .await?
+    };
+    db.release();
+    check(
+        "the refused same-plan change leaves the policy operation unchanged",
+        stored["choice"].is_null(),
+    )?;
+    db.get().await?.execute(
+        "DELETE FROM base_step_up_agent_windows WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3",
+        &[&human.tenant(), &human.user(), &authority.claims.connection],
+    ).await?;
+    db.release();
     let expected = {
         let client = db.get().await?;
         step_up
