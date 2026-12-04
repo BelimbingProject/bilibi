@@ -1,6 +1,6 @@
 //! Immutable, eagerly validated catalogs. Consumers own their payload type and
 //! validation; contributors carry source provenance and never run boot-time IO.
-use crate::{Layer, Module, RegistryError, Result};
+use crate::{Module, RegistryError, Result};
 use std::{
     any::{Any, TypeId},
     collections::{BTreeMap, BTreeSet},
@@ -164,10 +164,10 @@ impl Catalog {
                     .entries()
                     .iter()
                     .any(|p| matches!(p, Pending::Events { .. } | Pending::Every { .. }))
-                    && (contribution.consumer == HOST_WRITES || owner.layer != Layer::Domains)
+                    && (contribution.consumer == HOST_WRITES || !owner.layer.mounted())
                 {
                     return Err(invalid(format!(
-                        "page writes {} uses a legacy allowance reserved for Domain live pages",
+                        "page writes {} uses a mounted-only legacy allowance",
                         contribution.id
                     )));
                 }
