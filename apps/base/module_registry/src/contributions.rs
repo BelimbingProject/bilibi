@@ -1,6 +1,6 @@
 //! Immutable, eagerly validated catalogs. Consumers own their payload type and
 //! validation; contributors carry source provenance and never run boot-time IO.
-use crate::{Layer, Module, RegistryError, Result};
+use crate::{Module, RegistryError, Result};
 use std::{
     any::{Any, TypeId},
     collections::{BTreeMap, BTreeSet},
@@ -153,24 +153,6 @@ impl Catalog {
                     "wrong payload type for {} in {}",
                     contribution.id, contribution.consumer
                 )));
-            }
-            if matches!(contribution.consumer, PAGE_WRITES | HOST_WRITES) {
-                let writes = contribution
-                    .payload
-                    .downcast_ref::<PageWrites>()
-                    .expect("checked payload type");
-                if writes
-                    .pending
-                    .entries()
-                    .iter()
-                    .any(|p| matches!(p, Pending::Events { .. } | Pending::Every { .. }))
-                    && (contribution.consumer == HOST_WRITES || owner.layer != Layer::Domains)
-                {
-                    return Err(invalid(format!(
-                        "page writes {} uses a legacy allowance reserved for Domain live pages",
-                        contribution.id
-                    )));
-                }
             }
             // Catalogs are data flowing down into Base, never Base importing Core.
             entries
@@ -743,15 +725,6 @@ pub struct PageWrites {
 #[derive(Debug)]
 pub enum Pending {
     None,
-    /// Legacy mounted declaration, pending migration to classified events.
-    Events {
-        events: &'static [&'static str],
-        reason: &'static str,
-    },
-    /// Legacy mounted declaration covering events without a contract.
-    Every {
-        reason: &'static str,
-    },
     Temporary {
         events: &'static [&'static str],
         reason: &'static str,
@@ -819,15 +792,6 @@ fn validate_page_writes(entries: &[Entry]) -> Result<()> {
                     (*events, *reason)
                 }
                 Pending::HumanOnly { events, reason } => (*events, *reason),
-                Pending::Events { events, reason } => (*events, *reason),
-                Pending::Every { reason } => {
-                    if !reason_text(reason) || reason.contains(['\n', '\r', '\t']) {
-                        return Err(invalid(format!(
-                            "{at} needs a one-line reason of 1 to 200 characters"
-                        )));
-                    }
-                    continue;
-                }
                 _ => return Err(invalid(format!("{at} has an unclassified allowance"))),
             };
             if pending.is_empty() || !reason_text(reason) || reason.contains(['\n', '\r', '\t']) {

@@ -379,7 +379,7 @@ Run `cargo run --locked -p bilibi-web --bin bilibi-web -- page-writes` to list a
 - `human-only` names the events and explains why the person must act directly. Consent, review decisions, credentials and impersonation remain human-owned.
 - `view-state` identifies a browser preference that changes only the person's view.
 
-Declare live exceptions in the owner's `PageWrites` using `Pending::Temporary` or `Pending::HumanOnly`. Use `Pending::Multiple` when a service needs both. Registry validation rejects missing reasons, missing or invalid issue links and duplicate events. Base, Core, Extension and host declarations must use these event-level forms. Domain live pages can still use `Pending::Events` or `Pending::Every` until their companion migrations merge. The inventory lists these legacy allowances as temporary under [issue 1011](https://github.com/BelimbingProject/bilibi/issues/1011) and uses a wildcard row for `Every`. The inventory includes host actions that use browser sessions directly, as well as live page events. It does not change the checks or audit records for those actions.
+Declare live exceptions in the owner's `PageWrites` using `Pending::Temporary` or `Pending::HumanOnly`; use `Pending::Multiple` when a service needs both. Every exception names its exact events: page-wide and wildcard allowances do not exist. Registry validation rejects missing reasons, missing or invalid issue links and duplicate events. The inventory includes host actions that use browser sessions directly, as well as live page events. It does not change the checks or audit records for those actions.
 
 For reviews after AI switches workspace, see [browser review access](#editable-write-reviews).
 

@@ -220,10 +220,6 @@ pub fn inventory(catalog: &Catalog) -> bilibi_module_registry::Result<Vec<String
                         .iter()
                         .map(|event| format!("{service}\t{event}\thuman-only\t{reason}")),
                 ),
-                Pending::Events { events, reason } => rows.extend(events.iter().map(|event| {
-                    format!("{service}\t{event}\ttemporary\t{reason}\thttps://github.com/BelimbingProject/bilibi/issues/1011")
-                })),
-                Pending::Every { reason } => rows.push(format!("{service}\t*\ttemporary\t{reason}\thttps://github.com/BelimbingProject/bilibi/issues/1011")),
                 _ => {
                     return Err(RegistryError::Contribution(format!(
                         "page writes {service} has an unclassified allowance"
@@ -291,9 +287,9 @@ impl PageContracts {
             .entries()
             .iter()
             .any(|allowance| match allowance {
-                Pending::Temporary { events, .. }
-                | Pending::HumanOnly { events, .. }
-                | Pending::Events { events, .. } => events.contains(&event),
+                Pending::Temporary { events, .. } | Pending::HumanOnly { events, .. } => {
+                    events.contains(&event)
+                }
                 _ => false,
             })
         {
@@ -305,17 +301,7 @@ impl PageContracts {
             .filter(|(name, _)| *name == event)
             .map(|(_, key)| *key)
             .collect();
-        if contracts.is_empty()
-            && writes
-                .pending
-                .entries()
-                .iter()
-                .any(|p| matches!(p, Pending::Every { .. }))
-        {
-            Permit::Pending
-        } else {
-            Permit::Contracts(contracts)
-        }
+        Permit::Contracts(contracts)
     }
 
     /// A read contract, called directly: the same validation and logged
