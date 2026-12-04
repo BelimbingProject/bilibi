@@ -1536,8 +1536,9 @@ impl AgentAccess {
         &self,
         tx: &mut MutationTransaction<'_>,
         connection: &Connection,
+        expected: Option<&str>,
         label: &str,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         if !valid_label(label) {
             return Err(Error::Invalid);
         }
@@ -1550,6 +1551,9 @@ impl AgentAccess {
             )
             .await?
             .get(0);
+        if expected.is_some_and(|expected| expected != old) {
+            return Ok(Some(old));
+        }
         let label = label.to_owned();
         tx.mutate(move |sql| Box::pin(async move {
             sql.execute("UPDATE core_agent_connections SET display_label=$4,updated_at=now() WHERE id=$1 AND tenant_id=$2 AND user_id=$3", &[&id,&tenant,&user,&label]).await?;
@@ -1567,7 +1571,7 @@ impl AgentAccess {
                 });
             }
         });
-        Ok(())
+        Ok(None)
     }
 
     /// Changes one owned connection from the browser. A lower level commits
@@ -1661,8 +1665,9 @@ impl AgentAccess {
         db: &mut Db,
         scope: &Scope,
         id: i64,
+        expected: &str,
         label: &str,
-    ) -> std::result::Result<(), OAuthError> {
+    ) -> std::result::Result<Option<String>, OAuthError> {
         self_service(scope)?;
         let client = db.get_mut().await?;
         let mut tx = self
@@ -1680,10 +1685,15 @@ impl AgentAccess {
             tx.rollback().await?;
             return Err(OAuthError::NotFound);
         }
-        self.rename_connection_in(&mut tx, &connection, label)
+        let conflict = self
+            .rename_connection_in(&mut tx, &connection, Some(expected), label)
             .await?;
-        tx.commit().await?;
-        Ok(())
+        if conflict.is_some() {
+            tx.rollback().await?;
+        } else {
+            tx.commit().await?;
+        }
+        Ok(conflict)
     }
     /// Ends one of the person's live connections and every token under it.
     pub async fn revoke(
