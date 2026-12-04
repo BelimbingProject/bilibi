@@ -375,7 +375,7 @@ inventory::submit! { Contribution::new(PAGE_WRITES, SERVICE, provenance!(), &Pag
 
 Run `cargo run --locked -p bilibi-web --bin bilibi-web -- page-writes` to list actions in the linked composition without a database. Each row names the service, event and shared operation, or classifies an exception:
 
-- `temporary` names the events, a reason and a follow-up issue. Remove the allowance when the events use shared operations. The remaining parity work is tracked in [issue 1011](https://github.com/BelimbingProject/bilibi/issues/1011); upload allowances also retain their earlier issue references.
+- `temporary` names the events, a reason and a follow-up issue. Remove the allowance when the events use shared operations. Upload allowances retain their earlier issue references.
 - `human-only` names the events and explains why the person must act directly. Consent, review decisions, credentials and impersonation remain human-owned.
 - `view-state` identifies a browser preference that changes only the person's view.
 

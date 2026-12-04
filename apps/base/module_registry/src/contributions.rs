@@ -739,18 +739,17 @@ pub struct PageWrites {
     pub pending: Pending,
 }
 
-/// Event-specific exceptions to operation contracts.
+/// Exceptions to operation contracts. For migration guidance on legacy mounted
+/// declarations, see "Browser action inventory" in `apps/base/agent_api/README.md`.
 #[derive(Debug)]
 pub enum Pending {
     None,
-    /// Legacy mounted declaration for named events. Migrate to classified
-    /// events as tracked in [issue 1134](https://github.com/BelimbingProject/bilibi/issues/1134).
+    /// Legacy mounted declaration for named events.
     Events {
         events: &'static [&'static str],
         reason: &'static str,
     },
     /// Legacy mounted declaration covering events without a contract.
-    /// Migrate to classified events as tracked in [issue 1134](https://github.com/BelimbingProject/bilibi/issues/1134).
     Every {
         reason: &'static str,
     },
