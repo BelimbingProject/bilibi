@@ -5,6 +5,8 @@
 //! the reviewed Company operation, which asks `admin.company.create`, `.update`
 //! or `.delete` again at the moment of the call, so a `can_*` here only decides which
 //! controls render, and a refusal is a flash, never a page-clearing error.
+//! A legal entity type's `code` and `is_active` show the restricted marker to
+//! a reader restricted from them, whose controls to set them are hidden.
 use super::{allowed, render, Flash};
 use crate::reference_types::{
     self, check_new, check_update, DepartmentType, Direction, LegalEntityType, NewType, TypeSort,
@@ -22,10 +24,13 @@ use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice,
     ConfirmDialog, CreateButton, Field, FlashMap, FlexRow, FlexTable, Header, Html, IconButton,
-    IconKind, InputKind, ListColumns, Modal, StatusKind, TableEmpty,
+    IconKind, InputKind, ListColumns, Modal, Restricted, RestrictedField, StatusKind, TableEmpty,
 };
 use serde_json::Value;
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 const DENIED: &str = "You do not have permission to change company administration data.";
 
@@ -208,11 +213,11 @@ struct View<'a> {
 struct FormView<'a> {
     form_id: &'a str,
     save_event: &'a str,
-    code: Field,
+    code: Html,
     name: Field,
     category: Option<Field>,
     description: Field,
-    active: Option<Field>,
+    active: Option<Html>,
 }
 
 pub(super) struct ReferenceTypes {
@@ -222,6 +227,8 @@ pub(super) struct ReferenceTypes {
     /// `all` or one of `CATEGORIES`; department types only.
     category: String,
     rows: Vec<TypeRow>,
+    /// The catalog fields the reader is restricted from.
+    restricted: HashSet<String>,
     flash: Flash,
     draft: Option<Draft>,
     pending_delete: Option<TypeRow>,
@@ -269,6 +276,7 @@ impl ReferenceTypes {
                 .map_err(|_| Error::Internal)?,
             category: "all".into(),
             rows: Vec::new(),
+            restricted: HashSet::new(),
             flash: Flash::default(),
             draft: None,
             pending_delete: None,
@@ -278,6 +286,9 @@ impl ReferenceTypes {
     async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         let client = db.get().await?;
         bilibi_authz::authorize_operator(&**client, scope, crate::LIST).await?;
+        self.restricted =
+            reference_types::restrictions(&**client, scope, self.spec.kind == Kind::DepartmentType)
+                .await?;
         self.rows = match self.spec.kind {
             Kind::LegalEntityType => {
                 reference_types::list_legal_entity_types(&**client, TypeSort::Name, Direction::Asc)
@@ -325,7 +336,10 @@ impl ReferenceTypes {
 
     fn open_new(&mut self) {
         self.flash.clear();
-        let mut values = HashMap::from([("is_active".into(), "true".into())]);
+        let mut values = HashMap::new();
+        if !self.restricted.contains("is_active") {
+            values.insert("is_active".into(), "true".into());
+        }
         if self.spec.category() {
             values.insert("category".into(), "operational".into());
         }
@@ -377,7 +391,10 @@ impl ReferenceTypes {
                 None
             },
             description: text("description"),
-            is_active: Some(values.get("is_active").map(String::as_str) == Some("true")),
+            // A reader restricted from availability posts none: the type starts active.
+            is_active: values
+                .get("is_active")
+                .map(|value| value.as_str() == "true"),
         }
     }
     fn type_update(values: &HashMap<String, String>, category: bool, version: i64) -> TypeUpdate {
@@ -654,13 +671,21 @@ impl ReferenceTypes {
                 .attr("data-debounce", "300")
         };
         let editing = matches!(draft.action, ModalAction::Edit { .. });
-        let mut code = field("code")
-            .label("Code")
-            .placeholder(spec.code_placeholder)
-            .required();
-        if let ModalAction::Edit { code: loaded, .. } = &draft.action {
-            code = code.value(loaded.clone()).disabled();
-        }
+        let code = if self.restricted.contains("code") {
+            render(
+                &RestrictedField::new(format!("{}-code", spec.dom_field), "Code")
+                    .grid_field("legal_entity_types.code"),
+            )?
+        } else {
+            let mut code = field("code")
+                .label("Code")
+                .placeholder(spec.code_placeholder)
+                .required();
+            if let ModalAction::Edit { code: loaded, .. } = &draft.action {
+                code = code.value(loaded.clone()).disabled();
+            }
+            render(&code)?
+        };
         let name = field("name")
             .label("Label")
             .hint(spec.name_placeholder)
@@ -675,18 +700,27 @@ impl ReferenceTypes {
         let description = field("description")
             .kind(InputKind::Textarea)
             .label("Description");
-        let active = (!editing).then(|| {
-            Field::in_form(spec.form_as, "is_active")
-                .grid_field(if spec.kind == Kind::LegalEntityType {
-                    "legal_entity_types.is_active"
-                } else {
-                    ""
-                })
-                .id(format!("{}-active", spec.dom_field))
-                .kind(InputKind::Checkbox)
-                .label("Active")
-                .checked(draft.values.get("is_active").map(String::as_str) == Some("true"))
-        });
+        let active = if editing {
+            None
+        } else if self.restricted.contains("is_active") {
+            Some(render(
+                &RestrictedField::new(format!("{}-active", spec.dom_field), "Active")
+                    .grid_field("legal_entity_types.is_active"),
+            )?)
+        } else {
+            Some(render(
+                &Field::in_form(spec.form_as, "is_active")
+                    .grid_field(if spec.kind == Kind::LegalEntityType {
+                        "legal_entity_types.is_active"
+                    } else {
+                        ""
+                    })
+                    .id(format!("{}-active", spec.dom_field))
+                    .kind(InputKind::Checkbox)
+                    .label("Active")
+                    .checked(draft.values.get("is_active").map(String::as_str) == Some("true")),
+            )?)
+        };
         render(&FormView {
             form_id: spec.dom_form,
             save_event: if editing {
@@ -718,7 +752,8 @@ impl ReferenceTypes {
             title: "Back to companies",
             ..BackLink::default()
         })?;
-        if can_create {
+        // A new type always sets its code, which a restricted reader may not.
+        if can_create && !self.restricted.contains("code") {
             actions.push(&render(&CreateButton {
                 noun: spec.add_label,
                 id: spec.dom_new,
@@ -763,14 +798,28 @@ impl ReferenceTypes {
         let mut rows = Vec::with_capacity(self.rows.len());
         for row in &self.rows {
             let id = row.id.to_string();
+            let code = if self.restricted.contains("code") {
+                render(&Restricted::new(format!("{}-{id}-code", spec.dom_field)))?
+            } else {
+                Html::raw(format!(
+                    "<code class=\"text-xs font-medium\">{}</code>",
+                    Html::text(&row.code)
+                ))
+            };
+            let status = if self.restricted.contains("is_active") {
+                render(&Restricted::new(format!("{}-{id}-active", spec.dom_field)))?
+            } else {
+                render(&Badge::status(
+                    if row.is_active {
+                        BadgeKind::Success
+                    } else {
+                        BadgeKind::Neutral
+                    },
+                    if row.is_active { "active" } else { "inactive" },
+                ))?
+            };
             let mut flex = FlexRow::new(&id)
-                .slot(
-                    "code",
-                    Html::raw(format!(
-                        "<code class=\"text-xs font-medium\">{}</code>",
-                        Html::text(&row.code)
-                    )),
-                )
+                .slot("code", code)
                 .slot(
                     "name",
                     Html::raw(format!(
@@ -785,17 +834,7 @@ impl ReferenceTypes {
                         Html::text(row.description.as_deref().unwrap_or("—"))
                     )),
                 )
-                .slot(
-                    "is_active",
-                    render(&Badge::status(
-                        if row.is_active {
-                            BadgeKind::Success
-                        } else {
-                            BadgeKind::Neutral
-                        },
-                        if row.is_active { "active" } else { "inactive" },
-                    ))?,
-                );
+                .slot("is_active", status);
             if let Some(category) = &row.category {
                 flex = flex.slot(
                     "category",
@@ -809,11 +848,14 @@ impl ReferenceTypes {
             }
             let mut actions = Html::EMPTY;
             if can_update {
-                actions.push(&Html::raw(format!(
-                    "<button type=\"button\" id=\"{}-{id}\" data-event=\"toggle_active\" data-id=\"{id}\" class=\"text-xs text-ink-subtle hover:text-ink hover:underline\">{}</button>",
-                    spec.dom_toggle,
-                    if row.is_active { "Deactivate" } else { "Activate" }
-                )));
+                // Availability the reader is restricted from offers no toggle.
+                if !self.restricted.contains("is_active") {
+                    actions.push(&Html::raw(format!(
+                        "<button type=\"button\" id=\"{}-{id}\" data-event=\"toggle_active\" data-id=\"{id}\" class=\"text-xs text-ink-subtle hover:text-ink hover:underline\">{}</button>",
+                        spec.dom_toggle,
+                        if row.is_active { "Deactivate" } else { "Activate" }
+                    )));
+                }
                 let button_id = format!("{}-{id}", spec.dom_edit);
                 let label = format!("Edit {}", row.name);
                 actions.push(&render(&IconButton {

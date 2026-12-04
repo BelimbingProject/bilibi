@@ -1,4 +1,4 @@
-use super::{invalid, positive, reserve_writable_company, write_error};
+use super::{invalid, positive, reserve_writable_company, write_error, WRITES};
 use crate::{organisation, primary};
 use bilibi_agent_api::{OperationClient, OperationFuture, WriteHandler};
 use bilibi_database::MutationTransaction;
@@ -12,6 +12,9 @@ impl WriteHandler for PrimaryDesignate {
     }
     fn requires_homogeneous_plan(&self) -> bool {
         true
+    }
+    fn plan_companions(&self) -> &'static [&'static str] {
+        WRITES
     }
     fn owner(&self) -> &'static str {
         "core/company"
@@ -83,6 +86,9 @@ impl WriteHandler for PrimaryCreate {
     fn requires_homogeneous_plan(&self) -> bool {
         true
     }
+    fn plan_companions(&self) -> &'static [&'static str] {
+        WRITES
+    }
     fn owner(&self) -> &'static str {
         "core/company"
     }
@@ -112,6 +118,8 @@ impl WriteHandler for PrimaryCreate {
             }
             Ok(json!({"summary":"Create the primary company","changes":[
                 {"field":"name","from":null,"to":preview.company.name},
+                {"field":"code","from":null,"to":preview.company.code},
+                {"field":"status","from":null,"to":preview.company.status},
                 {"field":"legal_name","from":null,"to":preview.company.legal_name},
                 {"field":"registration_number","from":null,"to":preview.company.registration_number},
                 {"field":"tax_id","from":null,"to":preview.company.tax_id},

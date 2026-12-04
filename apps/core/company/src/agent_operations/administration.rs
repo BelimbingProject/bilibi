@@ -34,6 +34,21 @@ pub(crate) const REFERENCE_TOGGLE: &str = "core.company.reference_type.toggle";
 pub(crate) const REFERENCE_DELETE: &str = "core.company.reference_type.delete";
 pub(crate) const PRIMARY_DESIGNATE: &str = "core.company.primary.designate";
 pub(crate) const PRIMARY_CREATE: &str = "core.company.primary.create";
+/// Every administration write records its own operation key as history, so
+/// they may share a plan with each other. A plan that adds any other write is
+/// refused, so none of these changes is recorded under the generic AI write.
+const WRITES: &[&str] = &[
+    DEPARTMENT_CREATE,
+    DEPARTMENT_STATUS,
+    DEPARTMENT_HEAD,
+    DEPARTMENT_DELETE,
+    REFERENCE_CREATE,
+    REFERENCE_UPDATE,
+    REFERENCE_TOGGLE,
+    REFERENCE_DELETE,
+    PRIMARY_DESIGNATE,
+    PRIMARY_CREATE,
+];
 pub(crate) const REFERENCE_IN_USE: &str = "is still in use";
 pub(crate) const ARCHIVED_INPUT: &str = "is archived and read-only";
 

@@ -102,12 +102,26 @@ async fn ai_write(
         key: key.into(),
         input,
     }];
+    Ok(result(
+        &ai_plan(db, plans, agent, scope, &operations).await?,
+    ))
+}
+
+/// Reviews and commits one plan as AI Connect does, returning the whole answer.
+async fn ai_plan(
+    db: &mut Db,
+    plans: &Plans,
+    agent: &Agent<'_>,
+    scope: &Scope,
+    operations: &[PlannedOperation],
+) -> Result<Value, Error> {
+    let key = operations.first().map_or("", |op| op.key.as_str());
     let request = Agent {
         access: agent.access,
         claims: agent.claims.clone(),
         trace: bilibi_database::Context::user(scope.tenant(), scope.user(), key).trace_id,
     };
-    let preview = plans.preview(db, &request, &operations).await?;
+    let preview = plans.preview(db, &request, operations).await?;
     if preview["valid"] != true {
         return Err(format!("{key} AI preview failed: {preview}").into());
     }
@@ -115,11 +129,9 @@ async fn ai_write(
         .access
         .seal(db, &request.claims, &request.trace, None)
         .await?;
-    Ok(result(
-        &plans
-            .commit(db, &request_scope, &request, &operations)
-            .await?,
-    ))
+    Ok(plans
+        .commit(db, &request_scope, &request, operations)
+        .await?)
 }
 
 type Pages = PageService<Scope, bilibi_database::Error>;
@@ -170,7 +182,30 @@ impl Browser<'_> {
     }
 }
 
+/// Fills and submits a rendered form in Chromium with the live transport.
 async fn submit_form(body: &LiveBody, form_id: &str, values: Value) -> Result<Value, Error> {
+    let action = format!(
+        r#"const form = document.getElementById({});
+        for (const [name, value] of Object.entries({})) {{
+            const field = form.elements.namedItem(name);
+            field.value = value;
+        }}
+        form.requestSubmit(form.querySelector('button[type=submit]'));"#,
+        json!(form_id),
+        values
+    );
+    browser_intent(body, form_id, &action).await
+}
+
+/// Clicks a rendered control in Chromium with the live transport.
+async fn click(body: &LiveBody, control_id: &str) -> Result<Value, Error> {
+    let action = format!("document.getElementById({}).click();", json!(control_id));
+    browser_intent(body, control_id, &action).await
+}
+
+/// Loads a rendered page in Chromium with the live transport, runs `action`
+/// and returns the event payload the transport sends to the server.
+async fn browser_intent(body: &LiveBody, label: &str, action: &str) -> Result<Value, Error> {
     let dir = std::env::current_dir()?.join("company-administration-browser");
     std::fs::create_dir_all(&dir)?;
     let page = dir.join("form.html");
@@ -194,16 +229,9 @@ async fn submit_form(body: &LiveBody, form_id: &str, values: Value) -> Result<Va
         </script>
         <script src="live.js"></script>
         <script>
-        const form = document.getElementById({});
-        for (const [name, value] of Object.entries({})) {{
-            const field = form.elements.namedItem(name);
-            field.value = value;
-        }}
-        form.requestSubmit(form.querySelector('button[type=submit]'));
+        {}
         </script>"#,
-            body.html,
-            json!(form_id),
-            values
+            body.html, action
         ),
     )?;
     let chromium = std::env::var_os("WALKTHROUGH_CHROMIUM").unwrap_or_else(|| "chromium".into());
@@ -224,7 +252,7 @@ async fn submit_form(body: &LiveBody, form_id: &str, values: Value) -> Result<Va
         .kill_on_drop(true);
     let output = tokio::time::timeout(Duration::from_secs(25), command.output()).await??;
     if !output.status.success() {
-        return Err(format!("Chromium could not submit {form_id}: {}", output.status).into());
+        return Err(format!("Chromium could not drive {label}: {}", output.status).into());
     }
     let html = String::from_utf8(output.stdout)?;
     let wire = html
@@ -232,7 +260,7 @@ async fn submit_form(body: &LiveBody, form_id: &str, values: Value) -> Result<Va
         .and_then(|(_, rest)| rest.split_once("</script>"))
         .map(|(wire, _)| wire)
         .filter(|wire| !wire.is_empty())
-        .ok_or_else(|| format!("{form_id} did not send a live submit event"))?;
+        .ok_or_else(|| format!("{label} did not send a live event"))?;
     let intent: Value = serde_json::from_str(wire)?;
     Ok(intent["payload"].clone())
 }
@@ -541,13 +569,10 @@ async fn main() -> Result<(), Error> {
                 ("deactivate", "inactive"),
                 ("activate", "active"),
             ] {
-                browser
-                    .send(
-                        db,
-                        &mut departments,
-                        Some(json!({"type":event,"id":browser_department.to_string()})),
-                    )
-                    .await?;
+                let page = browser.send(db, &mut departments, None).await?;
+                let clicked = click(&page, &format!("{event}-dept-{browser_department}")).await?;
+                assert_eq!(clicked["type"], event);
+                browser.send(db, &mut departments, Some(clicked)).await?;
                 row = ai_write(db, &plans, &agent, &agent_scope, DEPARTMENT_STATUS,
                     json!({"company_id":1,"department_id":agent_department,"version":row["version"],"status":status})).await?;
                 let stored: String = client
@@ -572,21 +597,18 @@ async fn main() -> Result<(), Error> {
                 )
                 .await?;
             assert_eq!(seeded, 2);
-            browser.send(db, &mut departments, None).await?;
-            browser
-                .send(
-                    db,
-                    &mut departments,
-                    Some(json!({"type":"edit_head","id":browser_department.to_string()})),
-                )
-                .await?;
-            browser
-                .send(
-                    db,
-                    &mut departments,
-                    Some(json!({"type":"save_head","department_head[head_id]":""})),
-                )
-                .await?;
+            let page = browser.send(db, &mut departments, None).await?;
+            let opened = click(&page, &format!("edit-dept-head-{browser_department}")).await?;
+            assert_eq!(opened["type"], "edit_head");
+            let form = browser.send(db, &mut departments, Some(opened)).await?;
+            let submitted = submit_form(
+                &form,
+                "department-head-form",
+                json!({"department_head[head_id]":""}),
+            )
+            .await?;
+            assert_eq!(submitted["type"], "save_head");
+            browser.send(db, &mut departments, Some(submitted)).await?;
             let head_version: i64 = client
                 .query_one(
                     "SELECT version FROM company_departments WHERE tenant_id=$1 AND id=$2",
@@ -627,16 +649,13 @@ async fn main() -> Result<(), Error> {
                 plans.preview(db, &agent, &stale_delete).await?["valid"],
                 false
             );
-            browser
-                .send(
-                    db,
-                    &mut departments,
-                    Some(json!({"type":"request_delete","id":browser_department.to_string()})),
-                )
-                .await?;
-            browser
-                .send(db, &mut departments, Some(json!({"type":"delete"})))
-                .await?;
+            let page = browser.send(db, &mut departments, None).await?;
+            let requested = click(&page, &format!("delete-dept-{browser_department}")).await?;
+            assert_eq!(requested["type"], "request_delete");
+            let confirm = browser.send(db, &mut departments, Some(requested)).await?;
+            let confirmed = click(&confirm, "delete-dept-confirm-confirm").await?;
+            assert_eq!(confirmed["type"], "delete");
+            browser.send(db, &mut departments, Some(confirmed)).await?;
             ai_write(
                 db,
                 &plans,
@@ -683,13 +702,15 @@ async fn main() -> Result<(), Error> {
             ));
         }
 
-        browser
-            .send(
-                db,
-                &mut catalog,
-                Some(json!({"type":"toggle_active","id":browser_id.to_string()})),
-            )
-            .await?;
+        let (toggle, remove) = if kind == "legal_entity_type" {
+            ("toggle-type", "delete-type")
+        } else {
+            ("toggle-dept-type", "delete-dept-type")
+        };
+        let page = browser.send(db, &mut catalog, None).await?;
+        let clicked = click(&page, &format!("{toggle}-{browser_id}")).await?;
+        assert_eq!(clicked["type"], "toggle_active");
+        browser.send(db, &mut catalog, Some(clicked)).await?;
         let same_state = [PlannedOperation {
             key: REFERENCE_TOGGLE.into(),
             input: json!({"kind":kind,"id":agent_id,"version":edited["version"],"is_active":true}),
@@ -721,16 +742,13 @@ async fn main() -> Result<(), Error> {
             plans.preview(db, &agent, &stale_delete).await?["valid"],
             false
         );
-        browser
-            .send(
-                db,
-                &mut catalog,
-                Some(json!({"type":"request_delete","id":browser_id.to_string()})),
-            )
-            .await?;
-        browser
-            .send(db, &mut catalog, Some(json!({"type":"delete"})))
-            .await?;
+        let page = browser.send(db, &mut catalog, None).await?;
+        let requested = click(&page, &format!("{remove}-{browser_id}")).await?;
+        assert_eq!(requested["type"], "request_delete");
+        let confirm = browser.send(db, &mut catalog, Some(requested)).await?;
+        let confirmed = click(&confirm, &format!("{remove}-confirm-confirm")).await?;
+        assert_eq!(confirmed["type"], "delete");
+        browser.send(db, &mut catalog, Some(confirmed)).await?;
         ai_write(
             db,
             &plans,
@@ -764,19 +782,9 @@ async fn main() -> Result<(), Error> {
     let mut setup = browser
         .mount(db, "platform_operator_setup", HashMap::new())
         .await?;
-    for (key, input, event, expected_id) in [
-        (
-            PRIMARY_DESIGNATE,
-            json!({"company_id":1}),
-            json!({"type":"designate","company_id":"2"}),
-            Some(2),
-        ),
-        (
-            PRIMARY_CREATE,
-            json!({"name":"Parity Agent Primary"}),
-            json!({"type":"create","name":"Parity Browser Primary"}),
-            None,
-        ),
+    for (key, input, expected_id) in [
+        (PRIMARY_DESIGNATE, json!({"company_id":1}), Some(2)),
+        (PRIMARY_CREATE, json!({"name":"Parity Agent Primary"}), None),
     ] {
         client
             .execute(
@@ -784,6 +792,33 @@ async fn main() -> Result<(), Error> {
                 &[&tenant],
             )
             .await?;
+        if key == PRIMARY_CREATE {
+            // The review names the generated code and the initial status.
+            let review = plans
+                .preview(
+                    db,
+                    &agent,
+                    &[PlannedOperation {
+                        key: key.into(),
+                        input: input.clone(),
+                    }],
+                )
+                .await?;
+            let changes = review["results"][0]["preview"]["result"]["changes"]
+                .as_array()
+                .ok_or("primary create review missing")?;
+            let to = |field: &str| {
+                changes
+                    .iter()
+                    .find(|change| change["field"] == field)
+                    .map(|change| change["to"].clone())
+            };
+            assert!(
+                to("code").is_some_and(|code| code.as_str().is_some_and(|code| !code.is_empty())),
+                "primary create review names the generated code: {review}"
+            );
+            assert_eq!(to("status"), Some(json!("active")), "{review}");
+        }
         let written = ai_write(db, &plans, &agent, &agent_scope, key, input).await?;
         let agent_id = written["company_id"]
             .as_i64()
@@ -800,6 +835,32 @@ async fn main() -> Result<(), Error> {
                 &[&tenant],
             )
             .await?;
+        let page = browser.send(db, &mut setup, None).await?;
+        let event = if key == PRIMARY_DESIGNATE {
+            submit_form(
+                &page,
+                "platform-operator-designate-form",
+                json!({"company_id":"2"}),
+            )
+            .await?
+        } else {
+            let switched = click(&page, "platform-operator-switch-create").await?;
+            let form = browser.send(db, &mut setup, Some(switched)).await?;
+            submit_form(
+                &form,
+                "platform-operator-create-form",
+                json!({"name":"Parity Browser Primary"}),
+            )
+            .await?
+        };
+        assert_eq!(
+            event["type"],
+            if key == PRIMARY_DESIGNATE {
+                "designate"
+            } else {
+                "create"
+            }
+        );
         let landed = browser.send(db, &mut setup, Some(event)).await?;
         let browser_id: i64 = client
             .query_one(
@@ -821,6 +882,18 @@ async fn main() -> Result<(), Error> {
             json!({"tenant_id":tenant,"company_id":browser_id})
         );
     }
+
+    batch_locks(db, &plans, &agent, &agent_scope, tenant).await?;
+    mixed_plans(db, &plans, &agent, &agent_scope, tenant).await?;
+    restrictions(
+        db,
+        &plans,
+        &registry,
+        &browser,
+        (&agent, &agent_scope),
+        tenant,
+    )
+    .await?;
 
     let viewer_browser = Browser {
         scope: &viewer,
@@ -866,5 +939,364 @@ async fn main() -> Result<(), Error> {
         .is_none());
 
     println!("Company administration live page events, AI writes, history and refusals verified");
+    Ok(())
+}
+
+/// Two department changes in one plan take their row locks in id order before
+/// any owner commit, whatever order the plan lists them in: while another
+/// session holds the lower row, the plan waits for it without holding the
+/// higher one.
+async fn batch_locks(
+    db: &mut Db,
+    plans: &Plans,
+    agent: &Agent<'_>,
+    scope: &Scope,
+    tenant: i64,
+) -> Result<(), Error> {
+    let client = bilibi_walkthrough_fixture::checking().await?;
+    let rows = client
+        .query(
+            "SELECT id,version FROM company_departments WHERE tenant_id=$1 AND company_id=1 ORDER BY id LIMIT 2",
+            &[&tenant],
+        )
+        .await?;
+    let [low, high] = [&rows[0], &rows[1]].map(|row| (row.get::<_, i64>(0), row.get::<_, i64>(1)));
+    let batch = [high, low].map(|(id, version)| PlannedOperation {
+        key: DEPARTMENT_STATUS.into(),
+        input: json!({"company_id":1,"department_id":id,"version":version,"status":"suspended"}),
+    });
+    let holder = bilibi_walkthrough_fixture::checking().await?;
+    holder
+        .batch_execute(&format!(
+            "BEGIN; SELECT id FROM company_departments WHERE id={} FOR UPDATE",
+            low.0
+        ))
+        .await?;
+    let probe = bilibi_walkthrough_fixture::checking().await?;
+    // The holder and the probe run on their own task and connections, beside
+    // the plan's unit of work.
+    let high_id = high.0;
+    let probing = tokio::spawn(async move {
+        let mut waiting = false;
+        for _ in 0..200 {
+            let blocked: i64 = probe
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'",
+                    &[],
+                )
+                .await?
+                .get(0);
+            if blocked > 0 {
+                waiting = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let free = probe
+            .batch_execute(&format!(
+                "BEGIN; SELECT id FROM company_departments WHERE id={high_id} FOR UPDATE NOWAIT"
+            ))
+            .await
+            .is_ok();
+        probe.batch_execute("ROLLBACK").await?;
+        holder.batch_execute("ROLLBACK").await?;
+        Ok::<_, tokio_postgres::Error>((waiting, free))
+    });
+    let committed = ai_plan(db, plans, agent, scope, &batch).await;
+    let (waiting, free) = probing.await??;
+    let committed = committed?;
+    assert!(
+        waiting,
+        "the batch did not wait for the held department row"
+    );
+    assert!(
+        free,
+        "the batch locked department {} out of id order while it waited for {}",
+        high.0, low.0
+    );
+    assert_eq!(committed["results"].as_array().map(Vec::len), Some(2));
+    let statuses: Vec<String> = client
+        .query(
+            "SELECT status FROM company_departments WHERE tenant_id=$1 AND id=ANY($2)",
+            &[&tenant, &vec![low.0, high.0]],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(statuses, ["suspended", "suspended"]);
+    Ok(())
+}
+
+/// Different administration writes share a plan and each records its own
+/// operation history; a plan that adds a write recorded as generic AI history
+/// is refused.
+async fn mixed_plans(
+    db: &mut Db,
+    plans: &Plans,
+    agent: &Agent<'_>,
+    scope: &Scope,
+    tenant: i64,
+) -> Result<(), Error> {
+    let client = bilibi_walkthrough_fixture::checking().await?;
+    let rows = client
+        .query(
+            "SELECT id,version FROM company_departments WHERE tenant_id=$1 AND company_id=1 ORDER BY id LIMIT 2",
+            &[&tenant],
+        )
+        .await?;
+    let [low, high] = [&rows[0], &rows[1]].map(|row| (row.get::<_, i64>(0), row.get::<_, i64>(1)));
+    let mixed = [
+        PlannedOperation {
+            key: DEPARTMENT_STATUS.into(),
+            input: json!({"company_id":1,"department_id":low.0,"version":low.1,"status":"active"}),
+        },
+        PlannedOperation {
+            key: DEPARTMENT_HEAD.into(),
+            input: json!({"company_id":1,"department_id":high.0,"version":high.1,"head_affiliation_id":null}),
+        },
+    ];
+    let committed = ai_plan(db, plans, agent, scope, &mixed).await?;
+    assert_eq!(committed["results"].as_array().map(Vec::len), Some(2));
+    let events: Vec<String> = client
+        .query_one(
+            "SELECT array_agg(a.event ORDER BY a.event) FROM base_audit_actions a
+             WHERE a.tenant_id=$1 AND a.trace_id=(SELECT m.trace_id FROM base_audit_mutations m
+               WHERE m.tenant_id=$1 AND m.auditable_type='company.department' AND m.auditable_id=$2
+               ORDER BY m.id DESC LIMIT 1)",
+            &[&tenant, &low.0.to_string()],
+        )
+        .await?
+        .get(0);
+    assert_eq!(events, [DEPARTMENT_STATUS, DEPARTMENT_HEAD]);
+
+    let version: i64 = client
+        .query_one(
+            "SELECT version FROM companies WHERE tenant_id=$1 AND id=1",
+            &[&tenant],
+        )
+        .await?
+        .get(0);
+    let generic = [
+        PlannedOperation {
+            key: DEPARTMENT_STATUS.into(),
+            input: json!({"company_id":1,"department_id":low.0,"version":low.1 + 1,"status":"inactive"}),
+        },
+        PlannedOperation {
+            key: "core.company.update".into(),
+            input: json!({"id":1,"version":version,"fields":{"website":"parity.example.test"}}),
+        },
+    ];
+    let refused = match plans.preview(db, agent, &generic).await {
+        Ok(answer) => answer.to_string(),
+        Err(error) => format!("{error:?}"),
+    };
+    assert!(
+        refused.contains("Use a separate plan for other operations"),
+        "a plan mixing administration with a generic-history write: {refused}"
+    );
+    Ok(())
+}
+
+/// A role restricted from a department's type code and status, and from a
+/// legal entity type's code and availability, sees the restricted marker in
+/// both channels and cannot write those fields from either.
+async fn restrictions(
+    db: &mut Db,
+    plans: &Plans,
+    registry: &bilibi_agent_api::Registry,
+    browser: &Browser<'_>,
+    (agent, scope): (&Agent<'_>, &Scope),
+    tenant: i64,
+) -> Result<(), Error> {
+    let restricted = json!({"restricted":true});
+    let client = bilibi_walkthrough_fixture::checking().await?;
+    client
+        .execute(
+            "INSERT INTO field_restrictions (tenant_id,role_id,table_id,field_id)
+             SELECT r.tenant_id,r.id,f.table_id,f.field_id FROM roles r,
+               (VALUES ('departments','status'),('departments','type_code'),
+                       ('legal_entity_types','code'),('legal_entity_types','is_active')) AS f(table_id,field_id)
+             WHERE r.tenant_id=$1 AND r.name='manager'",
+            &[&tenant],
+        )
+        .await?;
+    let department = client
+        .query_one(
+            "SELECT id,version,status FROM company_departments WHERE tenant_id=$1 AND company_id=1 ORDER BY id LIMIT 1",
+            &[&tenant],
+        )
+        .await?;
+    let (department_id, version, status): (i64, i64, String) =
+        (department.get(0), department.get(1), department.get(2));
+
+    let listed = result(
+        &registry
+            .read(db, scope, DEPARTMENT_LIST, &json!({"company_id":1}))
+            .await?,
+    );
+    for row in listed.as_array().ok_or("department list rows")? {
+        assert_eq!(row["status"], restricted, "{row}");
+        assert_eq!(row["type_code"], restricted, "{row}");
+        assert!(row["type_name"].is_string(), "{row}");
+    }
+    let change = [PlannedOperation {
+        key: DEPARTMENT_STATUS.into(),
+        input: json!({"company_id":1,"department_id":department_id,"version":version,"status":"suspended"}),
+    }];
+    let refused = plans.preview(db, agent, &change).await?;
+    assert_eq!(
+        refused["results"][0]["error"]["fields"]["status"][0], "is restricted",
+        "{refused}"
+    );
+    let available = result(
+        &registry
+            .read(
+                db,
+                scope,
+                DEPARTMENT_AVAILABLE_TYPES,
+                &json!({"company_id":1}),
+            )
+            .await?,
+    );
+    let type_id = available[0]["id"].clone();
+    let create = [PlannedOperation {
+        key: DEPARTMENT_CREATE.into(),
+        input: json!({"company_id":1,"department_type_id":type_id,"status":"suspended"}),
+    }];
+    let refused = plans.preview(db, agent, &create).await?;
+    assert_eq!(
+        refused["results"][0]["error"]["fields"]["status"][0], "is restricted",
+        "{refused}"
+    );
+    let remove = [PlannedOperation {
+        key: DEPARTMENT_DELETE.into(),
+        input: json!({"company_id":1,"department_id":department_id,"version":version}),
+    }];
+    let review = plans.preview(db, agent, &remove).await?;
+    let removed = &review["results"][0]["preview"]["result"]["changes"][0]["from"];
+    assert_eq!(removed["status"], restricted, "{review}");
+    assert_eq!(removed["type_code"], restricted, "{review}");
+
+    let mut departments = browser
+        .mount(
+            db,
+            "departments",
+            HashMap::from([("id".into(), "1".into())]),
+        )
+        .await?;
+    let page = browser.send(db, &mut departments, None).await?;
+    assert!(page
+        .html
+        .contains(&format!("company-department-{department_id}-status")));
+    assert!(page
+        .html
+        .contains(&format!("company-department-{department_id}-code")));
+    for control in ["activate-dept", "suspend-dept", "deactivate-dept"] {
+        assert!(!page.html.contains(&format!("{control}-{department_id}")));
+    }
+    let form = browser
+        .send(db, &mut departments, Some(json!({"type":"new"})))
+        .await?;
+    assert!(!form.html.contains("department[status]"));
+    browser
+        .send(
+            db,
+            &mut departments,
+            Some(json!({"type":"suspend","id":department_id.to_string()})),
+        )
+        .await?;
+    let stored: String = client
+        .query_one(
+            "SELECT status FROM company_departments WHERE tenant_id=$1 AND id=$2",
+            &[&tenant, &department_id],
+        )
+        .await?
+        .get(0);
+    assert_eq!(
+        stored, status,
+        "a forged status event changed a restricted status"
+    );
+
+    let listed = result(
+        &registry
+            .read(
+                db,
+                scope,
+                REFERENCE_LIST,
+                &json!({"kind":"legal_entity_type"}),
+            )
+            .await?,
+    );
+    let rows = listed.as_array().ok_or("legal entity type rows")?;
+    for row in rows {
+        assert_eq!(row["code"], restricted, "{row}");
+        assert_eq!(row["is_active"], restricted, "{row}");
+        assert!(row["name"].is_string(), "{row}");
+    }
+    let legal = client
+        .query_one(
+            "SELECT id,version,is_active FROM company_legal_entity_types WHERE code='sdn_bhd'",
+            &[],
+        )
+        .await?;
+    let (legal_id, legal_version, active): (i64, i64, bool) =
+        (legal.get(0), legal.get(1), legal.get(2));
+    let toggle = [PlannedOperation {
+        key: REFERENCE_TOGGLE.into(),
+        input: json!({"kind":"legal_entity_type","id":legal_id,"version":legal_version,"is_active":!active}),
+    }];
+    let refused = plans.preview(db, agent, &toggle).await?;
+    assert_eq!(
+        refused["results"][0]["error"]["fields"]["is_active"][0], "is restricted",
+        "{refused}"
+    );
+    let create = [PlannedOperation {
+        key: REFERENCE_CREATE.into(),
+        input: json!({"kind":"legal_entity_type","code":"PARITY_RESTRICTED","name":"Parity Restricted"}),
+    }];
+    let refused = plans.preview(db, agent, &create).await?;
+    assert_eq!(
+        refused["results"][0]["error"]["fields"]["code"][0], "is restricted",
+        "{refused}"
+    );
+    let mut catalog = browser
+        .mount(db, "legal_entity_types", HashMap::new())
+        .await?;
+    let page = browser.send(db, &mut catalog, None).await?;
+    assert!(page
+        .html
+        .contains(&format!("legal-entity-type-{legal_id}-code")));
+    assert!(page
+        .html
+        .contains(&format!("legal-entity-type-{legal_id}-active")));
+    assert!(!page.html.contains(">sdn_bhd<"));
+    assert!(!page.html.contains("toggle-type-"));
+    assert!(!page.html.contains("new-legal-entity-type-btn"));
+    browser
+        .send(
+            db,
+            &mut catalog,
+            Some(json!({"type":"toggle_active","id":legal_id.to_string()})),
+        )
+        .await?;
+    let stored: bool = client
+        .query_one(
+            "SELECT is_active FROM company_legal_entity_types WHERE id=$1",
+            &[&legal_id],
+        )
+        .await?
+        .get(0);
+    assert_eq!(
+        stored, active,
+        "a forged toggle changed a restricted availability"
+    );
+
+    client
+        .execute(
+            "DELETE FROM field_restrictions WHERE tenant_id=$1 AND table_id IN ('departments','legal_entity_types')",
+            &[&tenant],
+        )
+        .await?;
     Ok(())
 }
