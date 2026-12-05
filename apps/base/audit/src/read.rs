@@ -373,6 +373,18 @@ pub async fn toggle_retained(
     Ok(row.get::<_, Option<bool>>(0).zip(row.get(1)))
 }
 
+/// Locks one action of this tenant as [`toggle_retained`] does, so a caller
+/// changing several in one transaction can take them in ID order rather than
+/// request order, and two such callers never wait on each other's rows.
+pub async fn lock_action(tx: &Transaction<'_>, scope: &Scope, action_id: i64) -> Result<()> {
+    tx.query_opt(
+        "SELECT 1 FROM base_audit_actions WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+        &[&scope.tenant(), &action_id],
+    )
+    .await?;
+    Ok(())
+}
+
 /// The tenant's latest mutations, newest first.
 pub async fn recent_mutations(
     client: &impl GenericClient,

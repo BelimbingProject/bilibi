@@ -18,14 +18,14 @@ pub use erasure::{
     Cleared, DueEvidence, Minimum,
 };
 pub use read::{
-    kinds_history, list_actions, list_mutations, oversight_activity, recent_mutations,
+    kinds_history, list_actions, list_mutations, lock_action, oversight_activity, recent_mutations,
     subject_history, toggle_retained, ActionEntry, ActionPage, ActionQuery, MutationEntry,
     MutationPage, MutationQuery, RecentMutation, EVENT_FAMILIES, MAX_COUNT, MAX_PAGE_SIZE,
     MAX_SEARCH,
 };
 pub use verification::{
-    advance_verification, latest_verification, request_verification, ChainBreak, ChainReport,
-    Verification, STEP_LINKS, VERIFICATION_KIND,
+    advance_verification, hold_verification_start, latest_verification, request_verification,
+    verification_running, ChainBreak, ChainReport, Verification, STEP_LINKS, VERIFICATION_KIND,
 };
 
 use bilibi_database::{Capture, CaptureFuture, Change, Context, Error, Independent, Result};

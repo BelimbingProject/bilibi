@@ -18,6 +18,8 @@ use tokio_postgres::{Client, GenericClient, Row, Transaction};
 pub const STEP_LINKS: i32 = 10_000;
 /// The audit kind of a verification's own change rows.
 pub const VERIFICATION_KIND: &str = "base/audit.verification";
+/// A running verification that has not progressed for this long lost its job.
+const ABANDONED: &str = "interval '30 minutes'";
 /// Each step is one short transaction under this.
 const STEP_BOUNDS: &str = "SET LOCAL statement_timeout = '60s'";
 
@@ -100,6 +102,32 @@ pub async fn latest_verification(client: &impl GenericClient) -> Result<Option<V
         .map(Verification::from_row))
 }
 
+/// Waits for any other verification start to end and holds off new ones until
+/// the caller's transaction ends. A caller that starts a verification and
+/// also locks other rows takes this first, so it never holds those rows while
+/// waiting for another start. Platform-wide: callers must restrict it to
+/// platform operators.
+pub async fn hold_verification_start(tx: &Transaction<'_>) -> Result<()> {
+    tx.batch_execute("LOCK TABLE base_audit_verifications IN SHARE ROW EXCLUSIVE MODE")
+        .await?;
+    Ok(())
+}
+
+/// Whether a verification is running and still progressing, so
+/// [`request_verification`] would refuse another with `Conflict`.
+/// Platform-wide evidence: callers must restrict it to platform operators.
+pub async fn verification_running<C: bilibi_tenancy::ProofClient + ?Sized>(
+    client: &C,
+) -> Result<bool> {
+    Ok(client
+        .query_opt(
+            &format!("SELECT 1 FROM base_audit_verifications WHERE finished_at IS NULL AND progressed_at >= clock_timestamp() - {ABANDONED}"),
+            &[],
+        )
+        .await?
+        .is_some())
+}
+
 /// Starts a verification in the caller's audited transaction and returns its
 /// ID; the caller enqueues the job that walks it in the same transaction.
 /// `Conflict` while another is running. One that has not progressed for 30
@@ -111,8 +139,8 @@ pub async fn request_verification(tx: &mut MutationTransaction<'_>, scope: &Scop
     }
     tx.sql()
         .execute(
-            "UPDATE base_audit_verifications SET state='abandoned',finished_at=clock_timestamp() \
-             WHERE finished_at IS NULL AND progressed_at < clock_timestamp() - interval '30 minutes'",
+            &format!("UPDATE base_audit_verifications SET state='abandoned',finished_at=clock_timestamp() \
+             WHERE finished_at IS NULL AND progressed_at < clock_timestamp() - {ABANDONED}"),
             &[],
         )
         .await?;
@@ -150,6 +178,8 @@ pub async fn advance_verification(
 ) -> Result<Verification> {
     let tx = client.transaction().await?;
     tx.batch_execute(STEP_BOUNDS).await?;
+    tx.batch_execute("LOCK TABLE base_audit_verifications IN ROW EXCLUSIVE MODE")
+        .await?;
     let Some(row) = tx
         .query_opt(
             "SELECT chain,chain_tenant,tenant_done,seq,hash,checked,tenants,reports \

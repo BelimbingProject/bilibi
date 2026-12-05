@@ -35,6 +35,9 @@ fn id(input: &Value) -> Result<i64> {
 fn retained(input: &Value) -> Result<bool> {
     input["retained"].as_bool().ok_or(Error::Invalid)
 }
+/// Plan-local reservations: one retention change per action, one verification start.
+const RETAIN_RESERVED: &str = "base/audit_views.retention";
+const VERIFY_RESERVED: &str = "base/audit_views.verification";
 struct Retain;
 impl WriteHandler for Retain {
     fn requires_work_company(&self) -> bool {
@@ -60,12 +63,23 @@ impl WriteHandler for Retain {
             bilibi_authz::authorize_proof(client, scope, crate::MANAGE).await?;
             let id = id(input)?;
             let desired = retained(input)?;
+            if !client.reserve_preview_value(RETAIN_RESERVED, &id.to_string()) {
+                return Err(bilibi_agent_api::invalid(
+                    "id",
+                    "An earlier operation in this plan changes this action's retention.",
+                ));
+            }
             let row = client.query_opt("SELECT a.event, COALESCE(m.is_retained,a.is_retained) FROM base_audit_actions a LEFT JOIN base_audit_action_metadata m ON m.partition_month=a.partition_month AND m.action_id=a.id WHERE a.tenant_id=$1 AND a.id=$2", &[&scope.tenant(), &id]).await?.ok_or(Error::NotFound)?;
             let current: bool = row.get(1);
             if current == desired {
                 return Err(Error::Conflict.into());
             }
             let event: String = row.get(0);
+            // A plan takes its actions in ID order, so two plans changing the
+            // same actions never hold one each while waiting for the other.
+            client.reserve_plan_row(MODULE, id, |tx, scope, id| {
+                Box::pin(async move { Ok(bilibi_audit::lock_action(tx, scope, id).await?) })
+            });
             Ok(json!({
                 "summary": format!("{} audit action {} ({})", if desired { "Retain" } else { "Release" }, id, event),
                 "id": id,
@@ -129,12 +143,31 @@ impl WriteHandler for Verify {
             if scope.impersonator().is_some() {
                 return Err(Error::Forbidden.into());
             }
+            if !client.reserve_preview_value(VERIFY_RESERVED, "start") {
+                return Err(bilibi_agent_api::invalid(
+                    "operations",
+                    "An earlier operation in this plan already starts a verification.",
+                ));
+            }
+            if bilibi_audit::verification_running(client).await? {
+                return Err(Error::Conflict.into());
+            }
             Ok(json!({
                 "summary": "Start a background verification of the audit history across all workspaces.",
                 "scope": "All workspaces"
             })
             .into())
         })
+    }
+    /// Taken before any action a plan retains, so a plan never holds an
+    /// action while waiting for another plan's verification start.
+    fn lock_before_plan<'a>(
+        &'a self,
+        tx: &'a tokio_postgres::Transaction<'_>,
+        _scope: &'a Scope,
+        _input: &'a Value,
+    ) -> OperationFuture<'a, ()> {
+        Box::pin(async move { Ok(bilibi_audit::hold_verification_start(tx).await?) })
     }
     fn commit<'a>(
         &'a self,
