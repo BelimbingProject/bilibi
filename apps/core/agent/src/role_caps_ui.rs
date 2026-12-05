@@ -180,7 +180,7 @@ pub(crate) fn render_modal(pending: &PendingRoleCap) -> Result<Html> {
         title: &title,
         cancel_event: "cancel_role_cap",
         width: ModalWidth::Narrow,
-        description: "People with this role cannot raise an AI Connect app above this level. Lowering a cap takes effect immediately.",
+        description: "People with this role cannot raise an AI Connect app above this level. Lowering a cap takes effect immediately and permanently cancels pending permission raises it puts above the new cap. Restoring the cap does not reopen them.",
         role: "dialog",
         close_icon: true,
         flash: None,

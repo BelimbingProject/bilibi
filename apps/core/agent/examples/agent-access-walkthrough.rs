@@ -407,6 +407,422 @@ async fn check_connections_ui(
     Ok(())
 }
 
+struct RoleCapCheck<'a> {
+    plans: &'a Plans,
+    registry: &'a Registry,
+    grants: &'a AgentAccess,
+    claims: &'a AgentClaims,
+    authority: &'a AgentPlan<'a>,
+    actor: &'a Scope,
+    connection_id: i64,
+    custom_role_id: i64,
+}
+
+type Checked<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+/// Lowering a role cap cancels only the unexpired pending raises that this
+/// edit makes ineligible, against each connection's resulting workplace, and
+/// audits each cancellation on its connection. Expired, unavailable and
+/// unrelated requests are left for their own status check, and both review
+/// surfaces say that the cancellation is permanent.
+async fn check_role_cap_cancellation_scope(
+    db: &mut Db,
+    pool: &bilibi_database_pool::Pool,
+    check: RoleCapCheck<'_>,
+    page: &mut dyn bilibi_ui::page::LiveState<Scope, Error>,
+) -> Checked<()> {
+    use bilibi_ui::page::{LiveInput, LiveRequest};
+
+    println!("\n== role-cap cancellation scope ==");
+    let RoleCapCheck {
+        plans,
+        registry,
+        grants,
+        claims,
+        authority,
+        actor,
+        connection_id,
+        custom_role_id,
+    } = check;
+    let set_cap = async |db: &mut Db, scope: &Scope, role: &str, level: &str| -> Checked<()> {
+        plans
+            .commit(
+                db,
+                scope,
+                authority,
+                &[PlannedOperation {
+                    key: bilibi_agent::SET_ROLE_CAP.into(),
+                    input: json!({"role_code": role, "level": level}),
+                }],
+            )
+            .await?;
+        Ok(())
+    };
+    let raise = async |db: &mut Db, scope: &Scope| -> Checked<String> {
+        let committed = plans
+            .commit(
+                db,
+                scope,
+                authority,
+                &[PlannedOperation {
+                    key: "core.agent.permission.set".into(),
+                    input: json!({"level": "skip_review"}),
+                }],
+            )
+            .await?;
+        let result = &committed["results"][0]["result"]["result"];
+        if result["status"] != "confirmation_required" {
+            return Err("a permission raise must wait for 2FA".into());
+        }
+        Ok(result["confirm_id"]
+            .as_str()
+            .ok_or(Error::Internal)?
+            .to_owned())
+    };
+    let stored = async |db: &mut Db, id: &str| -> Checked<String> {
+        Ok(db
+            .get()
+            .await?
+            .query_one(
+                "SELECT status FROM core_agent_confirmations WHERE id=$1",
+                &[&id],
+            )
+            .await?
+            .get(0))
+    };
+    let reported = async |db: &mut Db, scope: &Scope, id: &str| -> Checked<String> {
+        let status = registry
+            .read(
+                db,
+                scope,
+                "core.agent.confirm.status",
+                &json!({"confirm_id": id, "wait_seconds": 0}),
+            )
+            .await?;
+        Ok(status["result"]["status"]
+            .as_str()
+            .ok_or(Error::Internal)?
+            .to_owned())
+    };
+    let add_role = async |db: &mut Db, code: &str| -> Checked<i64> {
+        Ok(db
+            .get()
+            .await?
+            .query_one(
+                "INSERT INTO roles(tenant_id,name,code,is_system,grant_all,description) VALUES(1,$1,$1,false,false,'Walkthrough custom role') RETURNING id",
+                &[&code],
+            )
+            .await?
+            .get(0))
+    };
+    let permanent = "Restoring the cap does not reopen them";
+
+    // Both review surfaces say that the cancellation is permanent.
+    let preview = plans
+        .preview(
+            db,
+            authority,
+            &[PlannedOperation {
+                key: bilibi_agent::SET_ROLE_CAP.into(),
+                input: json!({"role_code": "ops_custom", "level": "review"}),
+            }],
+        )
+        .await?;
+    if preview["valid"] != true || !preview.to_string().contains(permanent) {
+        return Err("the agent preview must say that cancelled raises stay cancelled".into());
+    }
+    let open = json!({"type": "role_cap", "role_code": "ops_custom"});
+    let dialog = page
+        .update(LiveRequest {
+            scope: actor,
+            credential: "walkthrough-1-1",
+            input: LiveInput::Event(&open),
+            db,
+        })
+        .await?
+        .html;
+    if !dialog.contains("id=\"role-cap-dialog\"")
+        || !dialog.contains("permanently cancels pending permission raises")
+        || !dialog.contains(permanent)
+    {
+        return Err("the browser dialog must say that cancelled raises stay cancelled".into());
+    }
+    let close = json!({"type": "cancel_role_cap"});
+    page.update(LiveRequest {
+        scope: actor,
+        credential: "walkthrough-1-1",
+        input: LiveInput::Event(&close),
+        db,
+    })
+    .await?;
+    println!("agent preview and browser dialog: cancelled raises stay cancelled");
+
+    // An expired link is reported as expired, never cancelled by a cap write.
+    let scope = grants.seal(db, claims, "cap-scope", None).await?;
+    let expired = raise(db, &scope).await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_confirmations SET expires_at=now()-interval '1 second' WHERE id=$1",
+            &[&expired],
+        )
+        .await?;
+    set_cap(db, &scope, "ops_custom", "review").await?;
+    let left = stored(db, &expired).await?;
+    set_cap(db, &scope, "ops_custom", "skip_review").await?;
+    let shown = reported(db, &scope, &expired).await?;
+    if left != "pending" || shown != "expired" {
+        return Err(format!("an expired raise was {left}, then reported {shown}").into());
+    }
+    println!("expired raise left to expire: reported {shown}");
+
+    // A raise the edit makes ineligible is cancelled and audited on its
+    // connection, with no confirmation link or session in the facts.
+    let since: i64 = db
+        .get()
+        .await?
+        .query_one("SELECT coalesce(max(id),0) FROM base_audit_mutations", &[])
+        .await?
+        .get(0);
+    let audited = raise(db, &scope).await?;
+    set_cap(db, &scope, "ops_custom", "review").await?;
+    let state = stored(db, &audited).await?;
+    set_cap(db, &scope, "ops_custom", "skip_review").await?;
+    let session = bilibi_base::session::session_id("walkthrough-1-1");
+    let evidence = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*), coalesce(bool_or(concat(old_values::text,new_values::text) LIKE '%'||$3||'%' OR concat(old_values::text,new_values::text) LIKE '%'||$4||'%' OR concat(old_values::text,new_values::text) ~* 'confirm|session'), false) FROM base_audit_mutations WHERE id>$1 AND auditable_type='agent_connection' AND auditable_id=$2 AND new_values->>'reason'='role_cap_lowered' AND new_values->>'permission_request'='cancelled' AND new_values->>'requested_permission'='skip_review'",
+            &[&since, &connection_id.to_string(), &audited, &session],
+        )
+        .await?;
+    let (rows, leaked): (i64, bool) = (evidence.get(0), evidence.get(1));
+    if state != "cancelled" || rows != 1 || leaked {
+        return Err(format!(
+            "a capped raise was {state} with {rows} audit rows (link or session leaked: {leaked})"
+        )
+        .into());
+    }
+    println!("capped raise cancelled; audit rows on the connection: {rows}, link or session in facts: {leaked}");
+
+    // Editing a role the person does not hold cancels nothing, even when the
+    // request was already above the person's cap before the edit.
+    let unheld = add_role(db, "ops_unheld").await?;
+    let unrelated = raise(db, &scope).await?;
+    set_cap(db, &scope, "ops_unheld", "skip_review").await?;
+    let eligible = stored(db, &unrelated).await?;
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM principal_roles WHERE tenant_id=1 AND user_id=1 AND role_id=$1",
+            &[&custom_role_id],
+        )
+        .await?;
+    set_cap(db, &scope, "ops_unheld", "review").await?;
+    let already_above = stored(db, &unrelated).await?;
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(1,1,$1)",
+            &[&custom_role_id],
+        )
+        .await?;
+    let shown = reported(db, &scope, &unrelated).await?;
+    if eligible != "pending" || already_above != "pending" || shown != "pending" {
+        return Err(format!(
+            "an unrelated role edit left the raise {eligible}, then {already_above}, reported {shown}"
+        )
+        .into());
+    }
+    println!("unrelated role edits left the raise pending");
+
+    // A working membership that is temporarily unavailable keeps its request.
+    let other_session = bilibi_base::session::session_id("walkthrough-1-3");
+    let other_connection: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "INSERT INTO core_agent_connections(tenant_id,user_id,agent_id,expires_at,enabled_session_id) VALUES(1,3,'Walkthrough unavailable app',now()+interval '1 hour',$1) RETURNING id",
+            &[&other_session],
+        )
+        .await?
+        .get(0);
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(1,3,$1)",
+            &[&custom_role_id],
+        )
+        .await?;
+    let unavailable: String = db
+        .get()
+        .await?
+        .query_one(
+            "INSERT INTO core_agent_confirmations(id,tenant_id,user_id,step_up_tenant_id,step_up_user_id,connection_id,connection_tenant_id,connection_user_id,browser_session_hash,kind,operation,reason,requested_permission,expires_at) VALUES(md5('walkthrough-unavailable-'||$1::bigint),1,3,1,3,$1::bigint,1,3,sha256(convert_to($2,'UTF8')),'permission',$3,'code_required','skip_review',now()+interval '10 minutes') RETURNING id",
+            &[&other_connection, &other_session, &bilibi_agent::STEP_UP_PERMISSION],
+        )
+        .await?
+        .get(0);
+    let status: String = db
+        .get()
+        .await?
+        .query_one(
+            "UPDATE users u SET status='suspended' FROM users before WHERE u.tenant_id=1 AND u.id=3 AND before.tenant_id=u.tenant_id AND before.id=u.id RETURNING before.status",
+            &[],
+        )
+        .await?
+        .get(0);
+    set_cap(db, &scope, "ops_custom", "review").await?;
+    let while_unavailable = stored(db, &unavailable).await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE users SET status=$1 WHERE tenant_id=1 AND id=3",
+            &[&status],
+        )
+        .await?;
+    set_cap(db, &scope, "ops_custom", "skip_review").await?;
+    let after_return = stored(db, &unavailable).await?;
+    db.get()
+        .await?
+        .batch_execute(&format!(
+            "DELETE FROM core_agent_confirmations WHERE connection_id={other_connection}; DELETE FROM core_agent_connections WHERE id={other_connection}; DELETE FROM principal_roles WHERE tenant_id=1 AND user_id=3 AND role_id={custom_role_id};"
+        ))
+        .await?;
+    if while_unavailable != "pending" || after_return != "pending" {
+        return Err(format!(
+            "a raise with an unavailable membership was {while_unavailable}, then {after_return}"
+        )
+        .into());
+    }
+    println!("unavailable working membership kept its raise pending");
+
+    // A working-company change in flight finishes before the cap write
+    // compares caps, which then judges the raise in the resulting company.
+    let desk = add_role(db, "ops_desk").await?;
+    let desks: Vec<i64> = db
+        .get()
+        .await?
+        .query(
+            "INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,u.person_id,c FROM users u CROSS JOIN unnest(ARRAY[1,2]::bigint[]) c WHERE u.tenant_id=1 AND u.id=1 AND u.person_id IS NOT NULL ON CONFLICT DO NOTHING RETURNING company_id",
+            &[],
+        )
+        .await?
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    db.get()
+        .await?
+        .batch_execute(&format!(
+            "UPDATE principal_roles SET company_id=1 WHERE tenant_id=1 AND user_id=1 AND role_id={custom_role_id}; INSERT INTO principal_roles(tenant_id,user_id,role_id,company_id) VALUES(1,1,{desk},2);"
+        ))
+        .await?;
+    set_cap(db, &scope, "ops_desk", "skip_review").await?;
+    plans
+        .commit(
+            db,
+            &scope,
+            authority,
+            &[PlannedOperation {
+                key: "core.agent.company.switch".into(),
+                input: json!({"company_id": 1}),
+            }],
+        )
+        .await?;
+    let in_company = grants.seal(db, claims, "company-1", None).await?;
+    if in_company.current_company().map(|company| company.get()) != Some(1)
+        || in_company.agent().map(|agent| agent.permission_cap())
+            != Some(bilibi_tenancy::AgentPermission::SkipReview)
+    {
+        return Err("the connection must work in company 1 at Save without asking".into());
+    }
+    let switching = raise(db, &in_company).await?;
+    // A concurrent request on its own unit switches the company and holds
+    // its transaction open until told to commit.
+    let (ready_tx, ready) = tokio::sync::oneshot::channel::<()>();
+    let (commit, commit_rx) = tokio::sync::oneshot::channel::<()>();
+    let switch_unit = pool.open();
+    let switch = tokio::spawn(async move {
+        let held = switch_unit.get().await?;
+        held.batch_execute(&format!(
+            "BEGIN; UPDATE core_agent_connections SET previous_tenant_id=acting_tenant_id,previous_user_id=acting_user_id,previous_company_id=acting_company_id,acting_company_id=2,switched_at=clock_timestamp() WHERE id={connection_id};"
+        ))
+        .await?;
+        let _ = ready_tx.send(());
+        let _ = commit_rx.await;
+        held.batch_execute("COMMIT").await?;
+        Ok::<(), Error>(())
+    });
+    ready.await?;
+    let open = json!({"type": "role_cap", "role_code": "ops_desk"});
+    page.update(LiveRequest {
+        scope: actor,
+        credential: "walkthrough-1-1",
+        input: LiveInput::Event(&open),
+        db,
+    })
+    .await?;
+    let finished = std::cell::Cell::new(false);
+    let lower = json!({"type": "confirm_role_cap", "level": "review"});
+    let (lowered, waited) = tokio::join!(
+        async {
+            let lowered = page
+                .update(LiveRequest {
+                    scope: actor,
+                    credential: "walkthrough-1-1",
+                    input: LiveInput::Event(&lower),
+                    db,
+                })
+                .await;
+            finished.set(true);
+            lowered
+        },
+        async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let waited = !finished.get();
+            let _ = commit.send(());
+            waited
+        }
+    );
+    lowered?;
+    switch.await??;
+    let state = stored(db, &switching).await?;
+    let caps = registry
+        .read(db, actor, bilibi_agent::LIST_ROLE_CAPS, &json!({}))
+        .await;
+    let desk_cap = caps.as_ref().ok().and_then(|caps| {
+        caps["result"]["roles"]
+            .as_array()?
+            .iter()
+            .find(|role| role["code"] == "ops_desk")
+            .map(|role| role["cap"].clone())
+    });
+    db.get()
+        .await?
+        .batch_execute(&format!(
+            "UPDATE core_agent_connections SET acting_company_id=NULL,previous_company_id=NULL WHERE id={connection_id}; UPDATE principal_roles SET company_id=NULL WHERE tenant_id=1 AND user_id=1 AND role_id={custom_role_id}; DELETE FROM principal_roles WHERE tenant_id=1 AND role_id IN ({desk},{unheld}); DELETE FROM roles WHERE tenant_id=1 AND id IN ({desk},{unheld});"
+        ))
+        .await?;
+    for company in desks {
+        db.get()
+            .await?
+            .execute(
+                "DELETE FROM user_desks WHERE tenant_id=1 AND company_id=$1 AND person_id=(SELECT person_id FROM users WHERE tenant_id=1 AND id=1)",
+                &[&company],
+            )
+            .await?;
+    }
+    if !waited || state != "cancelled" || desk_cap != Some(json!("review")) {
+        return Err(format!(
+            "the cap write waited for the company switch: {waited}; raise {state}; cap {desk_cap:?}"
+        )
+        .into());
+    }
+    println!("cap write waited for the company switch and cancelled the raise in company 2");
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     if [
@@ -939,6 +1355,22 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     if cancelled["result"]["status"] != "cancelled" || stored != "review" {
         return Err(Error::Internal.into());
     }
+    check_role_cap_cancellation_scope(
+        db,
+        &pool,
+        RoleCapCheck {
+            plans: &plans,
+            registry: &registry,
+            grants: &grants,
+            claims: &full_claims,
+            authority: &authority,
+            actor: &actor,
+            connection_id,
+            custom_role_id,
+        },
+        &mut *page,
+    )
+    .await?;
     // Restore core_admin to full, remove temporary custom role, and restore connection permission.
     db.get()
         .await?
