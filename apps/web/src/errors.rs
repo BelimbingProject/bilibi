@@ -1,9 +1,11 @@
 //! Error documents for browsers. Handlers keep returning bare statuses and
 //! `HttpError` text (API clients, fetches and media tags read those); this
-//! layer swaps a bare failure for a proper page when the request asked for
-//! HTML, so no route can leak a framework default. A debug build shows an
-//! internal error to its developer with the cause chain, backtrace, request and
-//! matched route; a release build shows the visitor the plain card only.
+//! layer swaps a bare failure for a standalone card when the request asked for
+//! HTML, so no route can leak a framework default. A signed-in staff page that
+//! `dispatch` already drew inside the shell is HTML, so this layer leaves it.
+//! A debug build shows an internal error to its developer with the cause
+//! chain, backtrace, request and matched route; a release build shows the
+//! visitor the plain card only.
 use crate::App;
 use axum::{
     body::Body,
@@ -128,7 +130,7 @@ struct Seen {
     headers: HeaderMap,
 }
 
-fn accepts_html(headers: &HeaderMap) -> bool {
+pub(crate) fn accepts_html(headers: &HeaderMap) -> bool {
     headers
         .get(header::ACCEPT)
         .and_then(|value| value.to_str().ok())

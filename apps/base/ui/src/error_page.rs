@@ -1,8 +1,10 @@
 //! The error documents: the production card for every failed page request
-//! (the credential layout, one sentence and a way back)
-//! and, for debug builds only, the developer page that explains an internal
-//! error (Phoenix's debug error page). Both are whole documents that link only
-//! the stylesheet, so a broken script or live session cannot break them.
+//! (one sentence and a way back) and, for debug builds only, the developer
+//! page that explains an internal error (Phoenix's debug error page).
+//! `error_card` is that card alone, for a signed-in staff page inside the
+//! shell. `error_document` wraps it in the credential layout as a whole
+//! document that links only the stylesheet, so a broken script or live
+//! session cannot break a signed-out or non-page failure.
 use crate::{AuthLayout, Brand, Html, NO_FLASH};
 use askama::Template;
 
@@ -128,6 +130,15 @@ struct ErrorDocument<'a> {
     /// The staff brand; `None` on a portal page, which shows no icon.
     brand: Option<&'a Brand>,
     body: Html,
+}
+
+/// The error card alone, so a signed-in staff page can draw it inside the
+/// workspace shell. Signed-out visitors and requests that are not pages keep
+/// [`error_document`].
+pub fn error_card(status: u16) -> askama::Result<Html> {
+    Html::render(&ErrorCard {
+        copy: copy_for(status),
+    })
 }
 
 /// The whole production document for `status`, under the installation's

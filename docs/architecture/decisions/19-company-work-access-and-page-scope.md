@@ -1,12 +1,37 @@
 # ADR 19: Company work access, page scope and background work
 
 **Document Type:** Architecture Decision Record
-**Status:** Accepted; implemented
-**Agents:** codex/gpt-6 (author)
+**Status:** Accepted; implemented. A revision is proposed and not yet built (see [Proposed revision](#proposed-revision-company-is-a-field-not-a-session-gate)).
+**Agents:** codex/gpt-6 (author), grok-build/grok-4.7-high (revision)
 **Scope:** Assignment to a company's work, the company switcher, page scope and the company captured by background jobs
-**Last Updated:** 2026-12-04
+**Last Updated:** 2026-12-05
 
 The owner agreed this design on 2026-10-31. The Platform implements it. Official Domains adopt the route, menu and workplace contracts through companion changes. Amended 2026-11-08: an archived company stays readable to the people with desks there (see [Archived workplaces stay readable](#archived-workplaces-stay-readable)).
+
+## Proposed revision: company is a field, not a session gate
+
+**Status of this revision:** Proposed. The owner directed it on 2026-12-05: let the user do things; company is just a data point about the user. It is not built. The sections below stay the implemented record until this revision is accepted and the code follows it.
+
+This revision replaces the rule that a company-scoped page or a write is gated on the session's current desk. Desks, the switcher, archived workplaces and the company a queued job records stay as written below, except where this revision says otherwise. The host does not create a Person or a desk so that a page can open.
+
+Company is a field on a record. A missing desk or current company never blocks a page.
+
+- Authorization is the tenant plus the role. A desk is not a grant.
+- A list shows every company the actor can see. Company is a column and a filter on that list.
+- A create form carries an explicit company field. When the session has a current desk, that field defaults to the desk's company.
+- A write does not need a current desk. The company is the value on the form or the record.
+- The current desk remains a default and a convenience only. The top bar may still show it and switch it.
+- Restricting a role to one company is possible later. It is not part of this revision.
+
+A queued job records the company on the work it was given. It does not refuse because the browser later has another desk or none. Re-proving the actor's tenant and role stays.
+
+Rejected for this revision:
+
+- Keeping the session desk as a gate keeps blocking an invited account that has a role and no desk.
+- Hiding company-scoped menu items until a desk exists hides pages that can name a company themselves.
+- Creating a Person and a desk on invitation, so a gate can pass, invents a workplace the invitation did not assign.
+
+Pages and reads that still refuse or show an empty state when there is no desk are follow-up. This revision does not rewrite their copy. Domains change lists, filters and create forms when they adopt it. Until then they keep their current queries. Per-company roles are not introduced.
 
 ## Context
 

@@ -103,8 +103,8 @@ pub use components::{
     StatItem, StatKind, StatStrip, Toggle, DEMOTED_ACTION_CLASS, NO_COUNT, WEEKDAYS,
 };
 pub use error_page::{
-    copy_for, debug_document, error_document, portal_copy_for, portal_error_document, DebugFrame,
-    DebugReport, ErrorCopy,
+    copy_for, debug_document, error_card, error_document, portal_copy_for, portal_error_document,
+    DebugFrame, DebugReport, ErrorCopy,
 };
 pub use feedback::{
     Alert, ConfirmDialog, ConnectionBanners, ErrorSummary, Flash, FlashGroup, FlashMap,

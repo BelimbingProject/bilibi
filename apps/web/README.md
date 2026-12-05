@@ -328,9 +328,11 @@ OAuth discovery advertises `/oauth/register` and client ID metadata documents. P
 
 ## Desk context
 
-**The top bar always names the selected desk; the route says whether it filters the page.** Routes declare `CompanyScope::Company` or `CompanyScope::Tenant`. Company pages show the desk label or switcher. Tenant-wide pages retain it as a plain label without the switcher. Menu leaves default to tenant scope; `.company_scoped()` must agree with the route, checked at boot.
+**The top bar names the selected desk when there is one. A missing desk does not stop the page.** Routes declare `CompanyScope::Company` or `CompanyScope::Tenant`. Company pages show the desk label or switcher. Tenant-wide pages retain it as a plain label without the switcher. Menu leaves default to tenant scope; `.company_scoped()` must agree with the route, checked at boot. The declaration is presentation. It does not gate the route.
 
-Staff work access comes from explicit desks. The shell offers only the person's live desks, and Session/Tenancy prove the selection on every request. One desk renders a plain label; several render **Switch desk** and **Your desks**. Removing a desk ends the person's sessions; the next sign-in selects another valid desk or no desk. Live pages retain their company fence and reload before acting when that context changes. Decision: [ADR 19](../../docs/architecture/decisions/19-company-work-access-and-page-scope.md).
+Staff work access comes from explicit desks. The shell offers only the person's live desks, and Session/Tenancy prove the selection on every request. One desk renders a plain label; several render **Switch desk** and **Your desks**. Removing a desk ends the person's sessions; the next sign-in selects another valid desk or no desk. Live pages reload before acting when that context changes. Decision: [ADR 19](../../docs/architecture/decisions/19-company-work-access-and-page-scope.md), including its proposed revision: company is a field on the record, and the current desk is only a default.
+
+The host does not replace a page when the session has no desk, and it does not create a Person or a desk. A signed-in staff error is the shared error card inside the workspace shell (`src/page_outcome.rs`). A signed-out visitor and a request that is not a page keep the standalone card from `src/errors.rs`.
 
 ## Client address
 
