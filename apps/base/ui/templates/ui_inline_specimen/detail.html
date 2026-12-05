@@ -1,0 +1,6 @@
+{%- import "components.html" as ui -%}
+{%- import "inline.html" as inline -%}
+{% call ui::fact(title="Relationship") %}{% call inline::inline_choice(field=kind.field, display=kind.display, editor=kind.editor) %}{% endcall %}{% endcall %}
+{% call ui::fact(title="Region") %}{% call inline::inline_choice(field=region.field, display=region.display, editor=region.editor) %}{% endcall %}{% endcall %}
+{% call ui::fact(title="Notes") %}{% call inline::inline_long_text(field=notes.field, rows=notes.rows) %}{% endcall %}{% endcall %}
+{% call ui::fact(title="Readonly") %}{% call inline::inline_edit(field=managed.field) %}{% endcall %}{% endcall %}

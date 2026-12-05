@@ -1,6 +1,7 @@
 //! Deterministic view for the `u5-inline` running-app specimen. The controls
 //! mirror the read-first inline facts. All behavior is driven by
 //! its live server owner, rather than a browser-only imitation.
+use crate::section::sections;
 use crate::{
     choices, Combobox, CommitStates, CommitStatus, Field, Html, InlineChoice, InlineEdit,
     InlineField, InlineLongText, InputKind,
@@ -23,6 +24,7 @@ pub fn inline_specimen_values() -> BTreeMap<String, String> {
     .collect()
 }
 
+/// The page is cut into sections, each its own template; see `section`.
 #[derive(Template)]
 #[template(path = "ui_inline_specimen.html")]
 pub struct InlineSpecimen {
@@ -38,6 +40,14 @@ pub struct InlineSpecimen {
     region: InlineChoice,
     managed: InlineEdit,
 }
+
+sections! {
+    InlineSpecimen {
+        identity_facts: "ui_inline_specimen/identity.html",
+        detail_facts: "ui_inline_specimen/detail.html",
+    }
+}
+
 impl InlineSpecimen {
     pub fn new(
         values: &BTreeMap<String, String>,
