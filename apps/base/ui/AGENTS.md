@@ -92,7 +92,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 
 ## Error pages
 
-- A failed browser request gets its page from `apps/web/src/errors.rs` (a layer over every route, using `error_document` and `debug_document` from `src/error_page.rs`), not from the handler: return a bare status or `HttpError` and never hand-render a 403/404/500 body, so the copy, the ids (`error-not-found`, `error-unavailable`) and the stylesheet-only document stay in one place. Word a new status in `copy_for`.
+- A failed browser request gets its page from `apps/web/src/errors.rs` when the handler returned a bare status or `HttpError` and the request asked for HTML. A signed-in staff page is the exception: `apps/web/src/routes.rs` draws that same card (`error_card` in `src/error_page.rs`) inside the workspace shell, and the layer leaves the HTML alone. Signed-out visitors and requests that are not pages keep the standalone card. Return a bare status from a handler and never hand-render a 403/404/500 body, so the copy and the ids (`error-not-found`, `error-unavailable`) stay in one place. Word a new status in `copy_for`. A debug server error stays the standalone developer page.
 - The developer debug page (cause chain, backtrace, request, matched route) is built only when `cfg!(debug_assertions)`; never add internals to the production card, and never put credentials in `SHOWN_HEADERS`.
 - The page Caddy serves while the backend is down is the static `scripts/waiting-page.html`, registered by `scripts/local-https-api.py`; it must not depend on `/assets`, which the downed backend serves.
 

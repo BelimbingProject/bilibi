@@ -15,6 +15,7 @@ mod landing;
 mod live;
 mod mcp;
 mod media;
+mod page_outcome;
 mod page_search;
 mod pdf;
 mod perf;

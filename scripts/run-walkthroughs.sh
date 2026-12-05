@@ -263,6 +263,7 @@ WALKTHROUGHS=(
   'web|grid-shared-views|apps/web|g6-shared-views|none|BILIBI_GRID_DEMO=disposable DATABASE_POOL_SIZE=1|-'
   'web|menu-order|apps/web|menu-order-walkthrough|none|BILIBI_MENU_ORDER_DEMO=disposable|-'
   'web|page-search-descriptions|apps/web|page-search-descriptions|none|BILIBI_PAGE_SEARCH_DEMO=disposable|-'
+  'web|no-desk|apps/web|no-desk-walkthrough|none|BILIBI_NO_DESK_DEMO=disposable|-'
   'web|live-upload|apps/web|live-upload-walkthrough|none|BILIBI_DISPOSABLE_LIVE_UPLOAD_DEMO=yes|-'
   'web|live-wake|apps/web|live-wake-walkthrough|none|BILIBI_DISPOSABLE_LIVE_WAKE_DEMO=yes|-'
   'web|tenant-dialog|apps/web|tenant-dialog-walkthrough|none|BILIBI_DISPOSABLE_TENANT_DIALOG_DEMO=yes|-'
