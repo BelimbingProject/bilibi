@@ -2,7 +2,8 @@
 //! record with no session behind it. Before the owner is called, this module
 //! proves a signed one-time ticket the page showed (a replay answers with the
 //! first receipt), the trap field a person never fills, the time a person
-//! takes to fill the form, and a place in the subject's hour, counted in
+//! takes to fill the form, the challenge token when the action and the tenant ask for one,
+//! and a place in the subject's hour, counted in
 //! PostgreSQL under the subject's lock so every server shares it. A request
 //! caught as spam never reaches the owner: it gets a receipt whose page reads
 //! as accepted, so a robot learns nothing.
@@ -11,7 +12,11 @@
 //! shows, never a typed value. Abuse counts (trap, too fast, busy, expired)
 //! are kept per subject and hour, written at most once a minute per subject
 //! by each server.
-use crate::{contributions::PublicAction, Local, Public, PublicScope};
+use crate::{
+    challenge::{Verdict, CHALLENGE_FIELD},
+    contributions::PublicAction,
+    Local, Public, PublicScope,
+};
 use bilibi_database::Db;
 use bilibi_database::{Change, Context, Error, Result};
 use bilibi_ui::{Field, Html, InputKind};
@@ -563,6 +568,7 @@ impl Public {
         let trap = fields
             .remove(&format!("{FORM}[{TRAP}]"))
             .unwrap_or_default();
+        let challenge = fields.remove(CHALLENGE_FIELD).unwrap_or_default();
         fields.retain(|name, _| !name.starts_with("public["));
         // The form is shown again with the visit's carried fields.
         let again = |what: &str| -> Result<Local> {
@@ -630,6 +636,13 @@ impl Public {
                 self.count(db, tenant, id, &subject, abuse).await?;
             }
             return receipt();
+        }
+        // A failed challenge spends no place and does not use the ticket up,
+        // so the visitor can send the same form again with a new token.
+        if action.checks.challenge
+            && self.verify_challenge(db, scope, &challenge).await? == Verdict::Fail
+        {
+            return again("challenge");
         }
         let places = match action.checks.places_per_hour {
             Some(setting) => {

@@ -1,8 +1,9 @@
-//! The public site's one owner: what modules serve there (pages and token
-//! links), the per-sender budgets that guard it, and the sealed scope an
-//! owner receives. A Domain declares a page or link and gets a request that
-//! the host already admitted; it never sees a sender address, a cookie or a
-//! header. Contract: `README.md`.
+//! The public site's one owner: what modules serve there (pages, token links
+//! and actions), the per-sender budgets that guard it, the challenge an
+//! Extension provides, and the sealed scope an owner receives. A Domain
+//! declares a page, link or action and gets a request that the host already
+//! admitted; it never sees a sender address, a cookie, a header or a vendor.
+//! Contract: `README.md`.
 use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::{
     contributions::{CredentialPath, CREDENTIAL_PATHS},
@@ -17,6 +18,7 @@ use std::{
 
 mod actions;
 mod budget;
+mod challenge;
 mod contributions;
 pub mod link;
 mod operations;
@@ -29,6 +31,10 @@ pub use actions::{
     SUBJECT_MAX, TICKET_SECONDS,
 };
 pub use budget::{Counter, SenderBudget};
+pub use challenge::{
+    Challenge, ChallengeFuture, ChallengeOffer, ChallengeService, Verdict, CHALLENGE,
+    CHALLENGE_FIELD, PUBLIC_CHALLENGES,
+};
 pub use contributions::{
     Checks, PublicAction, PublicLink, PublicPage, LOOKUPS_PER_HOUR, LOOKUPS_PER_MINUTE,
     PUBLIC_ACTIONS, PUBLIC_LINKS, PUBLIC_PAGES, SENDER_PER_HOUR, SENDER_PER_MINUTE,
@@ -93,6 +99,8 @@ pub struct Public {
     /// Each declared action's checks by contribution ID, which the host
     /// hands over when it binds them (`Public::adopt`).
     actions: std::sync::RwLock<HashMap<String, Checks>>,
+    /// The Extension that answers the challenge port, when one is mounted.
+    challenge: std::sync::RwLock<Option<challenge::Bound>>,
     /// Abuse counts waiting to be written (`actions.rs`).
     tallies: Mutex<actions::Tallies>,
     listener: Counter,
@@ -126,6 +134,7 @@ impl Public {
             media,
             mutations,
             actions: Default::default(),
+            challenge: std::sync::RwLock::default(),
             tallies: Mutex::default(),
             listener: Counter::with_capacity(LISTENER_SENDERS),
             policy: Mutex::default(),

@@ -62,6 +62,10 @@ pub struct Checks {
     /// actions one subject takes in an hour, counted in PostgreSQL so every
     /// server shares the count. `None` counts nothing.
     pub places_per_hour: Option<&'static str>,
+    /// The page embeds `Public::challenge`, so while the tenant setting
+    /// `public.challenge` is on and an Extension provides the check, the post
+    /// must carry a passing token. `false` never checks one.
+    pub challenge: bool,
 }
 
 /// A POST from the public site's own pages that makes a record with no
@@ -69,7 +73,8 @@ pub struct Checks {
 /// (`Public::ticket`) and posts here; the service resolves to
 /// [`crate::ActionService`], whose owner receives only a checked request.
 /// The answer is always a 303 back to the request's own path with
-/// `?receipt=…`, `?busy=1` or `?expired=1`, and the page reads the receipt
+/// `?receipt=…`, `?busy=1` or `?expired=1` (and `?challenge=1` when
+/// [`Checks::challenge`] is set), and the page reads the receipt
 /// (`Public::receipt`).
 #[derive(Clone, Copy, Debug)]
 pub struct PublicAction {

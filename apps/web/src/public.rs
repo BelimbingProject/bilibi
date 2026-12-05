@@ -32,6 +32,9 @@ struct BoundPage {
     page: &'static PublicPage,
     service: Arc<PageService>,
     counter: Arc<Counter>,
+    /// The action at this page's path sets `Checks::challenge`, so the page
+    /// embeds the challenge and may load the provider's origins.
+    challenge: bool,
 }
 #[derive(Clone)]
 struct BoundLink {
@@ -111,9 +114,9 @@ pub fn bind(services: &Services, pages: &Pages, downloads: &Downloads) -> Result
     let catalog = services.catalog()?;
     // The credential rule first: a `{token}` path its module did not declare.
     let declared = Public::declared(catalog)?;
-    services
-        .get::<Public>(bilibi_base::public::SERVICE)?
-        .adopt(&declared);
+    let public = services.get::<Public>(bilibi_base::public::SERVICE)?;
+    public.adopt(&declared);
+    public.adopt_challenge(services)?;
     let mut bound = PublicRoutes {
         pages: Vec::new(),
         links: Vec::new(),
@@ -141,6 +144,7 @@ pub fn bind(services: &Services, pages: &Pages, downloads: &Downloads) -> Result
             page,
             service: services.get(page.service)?,
             counter: Arc::new(Counter::route()),
+            challenge: false,
         });
     }
     for entry in catalog.entries::<PublicLink>(PUBLIC_LINKS)? {
@@ -167,6 +171,12 @@ pub fn bind(services: &Services, pages: &Pages, downloads: &Downloads) -> Result
             service: services.get(action.service)?,
             counter: Arc::new(Counter::route()),
         });
+    }
+    for page in &mut bound.pages {
+        page.challenge = bound
+            .actions
+            .iter()
+            .any(|action| action.action.path == page.page.path && action.action.checks.challenge);
     }
     Ok(bound)
 }
@@ -360,7 +370,19 @@ async fn page(
         .as_deref()
         .or_else(|| bound.service.0.title(bound.page.operation))
         .unwrap_or(brand.product());
-    Ok(crate::document_themed(title, &page.html, "system", &brand)?.into_response())
+    let mut response = crate::document_themed(title, &page.html, "system", &brand)?.into_response();
+    // A page that embeds the challenge may load the active provider's
+    // origins while this tenant asks for one. Otherwise the host's usual
+    // policy stands.
+    if bound.challenge {
+        if let Some(policy) = app.public.content_policy(db, &scope).await? {
+            let value = HeaderValue::from_str(&policy).map_err(|_| Error::Internal)?;
+            response
+                .headers_mut()
+                .insert(header::CONTENT_SECURITY_POLICY, value);
+        }
+    }
+    Ok(response)
 }
 
 /// The one answer to anything refused: an unknown token, a known one whose
