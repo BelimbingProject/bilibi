@@ -100,6 +100,11 @@ pub struct SharedDocument {
     /// The latest end among the shares that reach this customer; `None`
     /// when one of them does not end.
     pub shared_until: Option<Timestamp>,
+    /// When the document was shared with this customer: the latest
+    /// `shared_at` among the unended shares that reach them (their Person's
+    /// and their Company's). Sharing again with the same recipient moves it
+    /// to that time. Another customer's share never counts.
+    pub shared_at: Timestamp,
 }
 impl SharedDocument {
     /// Whether the file can be downloaded now: only a clean scan can.
@@ -148,6 +153,10 @@ const SHARED: &str = "d.tenant_id=$1 AND d.deleting_at IS NULL AND d.source='int
     AND EXISTS (SELECT 1 FROM core_document_customer_shares s WHERE s.tenant_id=d.tenant_id AND s.document_id=d.id
         AND (s.expires_at IS NULL OR s.expires_at > now()) AND (s.person_id=$2 OR s.company_id=$3))";
 const SHARED_UNTIL: &str = "(SELECT CASE WHEN bool_or(s.expires_at IS NULL) THEN NULL ELSE max(s.expires_at) END FROM core_document_customer_shares s
+    WHERE s.tenant_id=d.tenant_id AND s.document_id=d.id AND (s.expires_at IS NULL OR s.expires_at > now()) AND (s.person_id=$2 OR s.company_id=$3))";
+/// When the document was shared with this customer, over the same shares as
+/// `SHARED_UNTIL`.
+const SHARED_AT: &str = "(SELECT max(s.shared_at) FROM core_document_customer_shares s
     WHERE s.tenant_id=d.tenant_id AND s.document_id=d.id AND (s.expires_at IS NULL OR s.expires_at > now()) AND (s.person_id=$2 OR s.company_id=$3))";
 const SHARE_COLUMNS: &str = "id,person_id,company_id,expires_at,shared_by,shared_at";
 
@@ -498,12 +507,14 @@ pub(crate) async fn list(
         Sort::Name => "lower(d.name)",
         Sort::PublishDate => "d.publish_date",
         Sort::Created => "d.created_at",
+        // The selected `SHARED_AT` column: this customer's own share time.
+        Sort::SharedAt => "shared_at",
     };
     let direction = if filter.descending { "DESC" } else { "ASC" };
     let rows = client
         .query(
             &format!(
-                "SELECT d.id,d.name,d.publish_date::text AS publish_date,d.revision,d.last_revision_at,r.file_name,r.byte_size,r.scan_status,{SHARED_UNTIL} AS shared_until
+                "SELECT d.id,d.name,d.publish_date::text AS publish_date,d.revision,d.last_revision_at,r.file_name,r.byte_size,r.scan_status,{SHARED_UNTIL} AS shared_until,{SHARED_AT} AS shared_at
                  FROM core_documents d
                  LEFT JOIN core_document_revisions r ON r.tenant_id=d.tenant_id AND r.document_id=d.id AND r.revision=d.revision
                  WHERE {visible} ORDER BY {order} {direction}, d.id {direction} LIMIT {page_size} OFFSET {offset}"
@@ -534,6 +545,7 @@ pub(crate) async fn list(
                     .get::<_, Option<SystemTime>>("shared_until")
                     .map(time)
                     .transpose()?,
+                shared_at: time(row.get("shared_at"))?,
             })
         })
         .collect::<Result<Vec<_>>>()?;

@@ -367,6 +367,11 @@ pub enum Sort {
     Name,
     PublishDate,
     Created,
+    /// When the document was shared with a customer. In `shared_with_me` it
+    /// is the signed-in customer's own share time (`SharedDocument::shared_at`);
+    /// in the staff list it is the latest share with any customer, and a
+    /// document shared with nobody sorts last.
+    SharedAt,
 }
 
 /// A page of the documents the reader may see. `page` counts from 1.
