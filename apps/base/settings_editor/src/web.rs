@@ -1398,6 +1398,7 @@ impl Editor {
             &self.picked,
             self.pending_restore.as_deref(),
             restore_step_up,
+            scope.csrf.as_str(),
         )?;
         let message = |kind| match &self.flash {
             Some((k, text)) if *k == kind => text.as_str(),

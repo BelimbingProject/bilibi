@@ -9,7 +9,9 @@
 //! - a valid code sends one invitation and lands on the success redirect;
 //! - inside the window the field is absent and the invite succeeds;
 //! - a window that expires after render and before submit sends nothing,
-//!   shows the field, and says the check has expired.
+//!   shows the field, and says the check has expired;
+//! - without JavaScript the same form posts, a wrong code stays on the page,
+//!   and a valid code sends one invitation.
 //!
 //! Environment: BILIBI_DISPOSABLE_INLINE_STEP_UP=yes and DATABASE_URL.
 use bilibi_authz::grants::Grants;
@@ -17,6 +19,7 @@ use bilibi_database::{Error, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 
@@ -194,6 +197,53 @@ async fn invitations(db: &mut bilibi_database::Db, email: &str) -> Result<i64> {
     Ok(count)
 }
 
+fn form_body(csrf: &str, name: &str, email: &str, role: i64, code: &str) -> String {
+    url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("csrf", csrf)
+        .append_pair("_event", "invite")
+        .append_pair("invitation[name]", name)
+        .append_pair("invitation[email]", email)
+        .append_pair("invitation[roles][]", &role.to_string())
+        .append_pair("step_up_code", code)
+        .finish()
+}
+
+async fn post_form(
+    addr: &str,
+    origin: &str,
+    token: &str,
+    form: &str,
+) -> Result<(u16, String, String)> {
+    let mut stream = TcpStream::connect(addr).await.map_err(internal)?;
+    let request = format!(
+        "POST {PATH} HTTP/1.1\r\nHost: {addr}\r\nOrigin: {origin}\r\nCookie: __Host-bilibi_session={token}\r\nConnection: close\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",
+        form.len()
+    );
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .map_err(internal)?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.map_err(internal)?;
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split(' ').nth(1))
+        .and_then(|status| status.parse().ok())
+        .unwrap_or(0);
+    let location = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("location")
+                .then(|| value.trim().to_owned())
+        })
+        .unwrap_or_default();
+    Ok((status, location, body.to_owned()))
+}
+
 fn invite(request_id: i64, name: &str, email: &str, role: i64, code: Option<&str>) -> Value {
     let mut payload = json!({
         "type": "invite",
@@ -295,6 +345,36 @@ async fn main() -> Result<()> {
         "outside the window the invite form shows the 2FA field",
         mounted["type"] == "page" && shows_code(page),
         format!("type {}", mounted["type"]),
+    );
+    run.expect(
+        "the invite form posts its submit event with the session token",
+        page.contains("method=\"post\"")
+            && page.contains(&format!("name=\"csrf\" value=\"{csrf}\""))
+            && page.contains("name=\"_event\" value=\"invite\""),
+        "post",
+    );
+    let (status, _, body) = post_form(
+        &addr,
+        &host,
+        &token,
+        &form_body(
+            &csrf,
+            "Ada Posted",
+            "ada-posted@example.test",
+            staff,
+            "000000",
+        ),
+    )
+    .await?;
+    run.expect(
+        "a posted wrong code stays on the form and sends nothing",
+        status == 200
+            && body.contains("Ada Posted")
+            && body.contains(
+                "That code was not accepted. Enter the current code from your authenticator app.",
+            )
+            && invitations(db, "ada-posted@example.test").await? == 0,
+        format!("status {status}"),
     );
 
     let missing = ask(
@@ -459,6 +539,26 @@ async fn main() -> Result<()> {
             && shows_code(expired_html)
             && invitations(db, "ada-expired@example.test").await? == 0,
         "expired",
+    );
+    let (status, location, _) = post_form(
+        &addr,
+        &host,
+        &token,
+        &form_body(
+            &csrf,
+            "Ada Post",
+            "ada-post@example.test",
+            staff,
+            &totp(&enrollment.key, 1),
+        ),
+    )
+    .await?;
+    run.expect(
+        "a posted valid code sends one invitation",
+        status == 303
+            && location.starts_with("/users")
+            && invitations(db, "ada-post@example.test").await? == 1,
+        format!("status {status} location {location}"),
     );
 
     if run.failures > 0 {

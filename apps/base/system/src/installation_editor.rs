@@ -202,7 +202,7 @@ impl Editor {
                 ..Default::default()
             })?);
         }
-        let form = render(Form {
+        let form = Form {
             id: "installation-policy",
             event: "save_installation_mode",
             body,
@@ -214,7 +214,9 @@ impl Editor {
                 ..Default::default()
             })?,
             ..Default::default()
-        })?;
+        }
+        .posting(scope.csrf.as_str())
+        .map_err(|_| Error::Internal)?;
         let mut content = render(Header {
             title: Html::text("Installation policy"),
             subtitle: DESCRIPTION,

@@ -15,7 +15,7 @@ use bilibi_ui::{
 
 #[derive(Template)]
 #[template(path = "invitation_form.html")]
-struct Form {
+struct Form<'a> {
     invited: bool,
     name: Html,
     email: Html,
@@ -23,6 +23,7 @@ struct Form {
     step_up: Html,
     submit: Html,
     cancel: Html,
+    csrf: &'a str,
 }
 
 const ROLE_STEP_UP: &str = "base.authz.principal_role.set";
@@ -272,6 +273,7 @@ impl Invite {
                 body: Html::text("Send Invitation"),
                 ..Button::default()
             })?,
+            csrf: scope.csrf.as_str(),
             cancel: render(&Button {
                 id: "invitation-cancel",
                 button_type: "button",

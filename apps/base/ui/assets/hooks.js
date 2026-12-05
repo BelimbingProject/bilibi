@@ -1486,17 +1486,33 @@
       this.boxesWrap = this.el.querySelector("[data-step-up-boxes]")
       this.boxes = [...this.el.querySelectorAll("[data-digit]")]
       this.sawInvalid = false
+      this.editing = false
+      this.form = this.el.closest("form")
+      this.onSubmit = () => {
+        this.editing = false
+        this.sawInvalid = false
+      }
       this.onInput = event => {
         const box = event.target
         if (!box.dataset || box.dataset.digit == null) return
         const index = Number(box.dataset.digit)
         const digits = box.value.replace(/\D/g, "")
+        // A filled box keeps the new digit. A longer insert is a paste or autofill.
+        if (event.inputType === "insertText" && /^\d$/.test(event.data || "") && digits.length > 1) {
+          box.value = event.data
+          this.sync()
+          this.dismissError()
+          this.focus(index + 1)
+          return
+        }
         if (digits.length > 1) {
           this.fill(index, digits)
+          this.dismissError()
           return
         }
         box.value = digits
         this.sync()
+        this.dismissError()
         if (digits) this.focus(index + 1)
       }
       this.onKey = event => {
@@ -1513,11 +1529,13 @@
           if (box.value) {
             box.value = ""
             this.sync()
+            this.dismissError()
           } else if (index > 0) {
             event.preventDefault()
             this.boxes[index - 1].value = ""
             this.focus(index - 1)
             this.sync()
+            this.dismissError()
           }
         }
       }
@@ -1528,6 +1546,7 @@
         if (text == null) return
         event.preventDefault()
         this.fill(Number(box.dataset.digit), text)
+        this.dismissError()
       }
       this.block = event => {
         if (event.target.closest && event.target.closest("[data-step-up-boxes], [data-step-up-value]")) {
@@ -1536,6 +1555,7 @@
       }
       this.el.addEventListener("input", this.block)
       this.el.addEventListener("change", this.block)
+      this.form?.addEventListener("submit", this.onSubmit)
       for (const box of this.boxes) {
         box.addEventListener("input", this.onInput)
         box.addEventListener("keydown", this.onKey)
@@ -1576,15 +1596,38 @@
       for (const box of this.boxes) box.value = ""
       this.fallback.value = ""
     },
+    // The red boxes and the line are for the refused code. The next edit drops them.
+    dismissError() {
+      this.editing = true
+      for (const box of this.boxes) box.removeAttribute("data-invalid")
+      const group = this.el.querySelector("[role='group']")
+      if (group) {
+        group.removeAttribute("aria-invalid")
+        group.removeAttribute("aria-describedby")
+      }
+      if (this.fallback) this.fallback.removeAttribute("aria-invalid")
+      const error = this.el.querySelector("[id$='-error']")
+      if (error) error.hidden = true
+    },
     applyInvalid(fromMount) {
       const invalid = this.el.hasAttribute("data-invalid")
-      for (const box of this.boxes) box.toggleAttribute("data-invalid", invalid)
-      if (invalid && !this.sawInvalid) {
+      if (!invalid) {
+        this.sawInvalid = false
+        this.editing = false
+        for (const box of this.boxes) box.removeAttribute("data-invalid")
+        return
+      }
+      if (this.editing) {
+        this.dismissError()
+        return
+      }
+      for (const box of this.boxes) box.setAttribute("data-invalid", "")
+      if (!this.sawInvalid) {
         this.sawInvalid = true
         this.clear()
-        if (fromMount || document.activeElement !== this.boxes[0]) this.boxes[0]?.focus()
+        const first = this.boxes[0]
+        if (first && (fromMount || document.activeElement !== first)) first.focus()
       }
-      if (!invalid) this.sawInvalid = false
     },
     updated() {
       this.enhance()
@@ -1593,6 +1636,7 @@
     destroyed() {
       this.el.removeEventListener("input", this.block)
       this.el.removeEventListener("change", this.block)
+      this.form?.removeEventListener("submit", this.onSubmit)
       for (const box of this.boxes) {
         box.removeEventListener("input", this.onInput)
         box.removeEventListener("keydown", this.onKey)

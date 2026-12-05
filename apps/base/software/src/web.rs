@@ -702,7 +702,7 @@ impl View {
                 .render("software-step-up", &review.step_up_error)
                 .map_err(|_| Error::Internal)?;
             return Ok(self
-                .review_dialog(&instance, lost, review, code, &display)?
+                .review_dialog(&instance, lost, review, code, &display, scope.csrf.as_str())?
                 .to_string());
         }
         let status = read(db, &pages.contracts, scope, "base.software.status").await?;
@@ -1405,6 +1405,7 @@ impl View {
         review: &Review,
         code: Html,
         display: &DisplayContext,
+        csrf: &str,
     ) -> Result<Html> {
         let facts = &review.facts;
         let label = instance.label.as_str();
@@ -1598,6 +1599,7 @@ impl View {
             code,
             actions,
             error,
+            csrf: csrf.to_owned(),
         })?;
         render(
             bilibi_ui::StepUpGate::action_with_heading("Software", heading, body)
@@ -1710,6 +1712,7 @@ struct ReviewBody {
     code: Html,
     actions: Html,
     error: Html,
+    csrf: String,
 }
 
 #[derive(Template)]

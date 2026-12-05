@@ -332,7 +332,7 @@ impl ReleaseFiles {
             })?);
         }
         body.push(&job);
-        let mut source = self.source_section(&facts, manages, code)?;
+        let mut source = self.source_section(&facts, manages, code, scope.csrf.as_str())?;
         source.push(&render(Fold {
             id: "software-security-details",
             title: "Security details",
@@ -577,7 +577,7 @@ impl ReleaseFiles {
             render(table)?,
         )
     }
-    fn source_section(&self, facts: &Value, manages: bool, code: Html) -> Result<Html> {
+    fn source_section(&self, facts: &Value, manages: bool, code: Html, csrf: &str) -> Result<Html> {
         let github = &facts["github"];
         let repository = github["repository"].as_str().unwrap_or("Not set");
         let minutes = github["refresh_minutes"].as_i64().unwrap_or(15);
@@ -633,14 +633,18 @@ impl ReleaseFiles {
                 body: Html::text("Save"),
                 ..Button::default()
             })?;
-            body.push(&render(Form {
-                id: "release-files-github-form",
-                event: "github_source",
-                class: "mt-3",
-                body: fields,
-                actions,
-                ..Form::default()
-            })?);
+            body.push(
+                &Form {
+                    id: "release-files-github-form",
+                    event: "github_source",
+                    class: "mt-3",
+                    body: fields,
+                    actions,
+                    ..Form::default()
+                }
+                .posting(csrf)
+                .map_err(|_| Error::Internal)?,
+            );
         }
         Ok(body)
     }

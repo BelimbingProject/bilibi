@@ -104,19 +104,23 @@ impl Ownership {
                         .code(scope, "ownership-accept-step-up", crate::ownership::ACCEPT)
                         .await?,
                 );
-                body.push(&render(&Form {
-                    id: "ownership-response-form",
-                    event: "request_accept_ownership",
-                    body: accept_body,
-                    actions: render(&Button {
-                        id: "ownership-accept",
-                        button_type: "submit",
-                        variant: ButtonVariant::Primary,
-                        body: Html::text("Accept ownership"),
+                body.push(
+                    &Form {
+                        id: "ownership-response-form",
+                        event: "request_accept_ownership",
+                        body: accept_body,
+                        actions: render(&Button {
+                            id: "ownership-accept",
+                            button_type: "submit",
+                            variant: ButtonVariant::Primary,
+                            body: Html::text("Accept ownership"),
+                            ..Default::default()
+                        })?,
                         ..Default::default()
-                    })?,
-                    ..Default::default()
-                })?);
+                    }
+                    .posting(scope.csrf.as_str())
+                    .map_err(|_| Error::Internal)?,
+                );
             } else {
                 body.push(&render(&Alert {
                     kind: StatusKind::Info,
@@ -178,7 +182,7 @@ impl Ownership {
                 })?,
                 ..Default::default()
             }
-            .submit_event("request_offer_ownership")
+            .submit_event_posting("request_offer_ownership", scope.csrf.as_str())
             .map_err(|_| Error::Internal)?;
             body.push(&form);
             body.push(&render(&Alert {

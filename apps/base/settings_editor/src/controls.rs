@@ -298,7 +298,7 @@ pub(super) async fn build_row(
             .kind(InputKind::Hidden)
             .value(field.key),
     )?);
-    let mut editor = render(Form {
+    let mut editor = Form {
         id: &form_id,
         event: if args.image.is_some() {
             "save_image_setting"
@@ -311,7 +311,9 @@ pub(super) async fn build_row(
         body,
         actions: actions.into_iter().collect(),
         ..Form::default()
-    })?;
+    }
+    .posting(scope.csrf.as_str())
+    .map_err(|_| Error::Internal)?;
     if !args.reveal_step_up.is_empty() {
         let mut reveal_body = args.reveal_step_up;
         reveal_body.push(&render(
@@ -325,14 +327,18 @@ pub(super) async fn build_row(
             body: Html::text("Show stored value"),
             ..Button::default()
         })?;
-        editor.push(&render(Form {
-            id: &format!("reveal-{}", field.dom()),
-            event: "request_secret_reveal",
-            class: "ui-compact-controls mt-2",
-            body: reveal_body,
-            actions: show,
-            ..Form::default()
-        })?);
+        editor.push(
+            &Form {
+                id: &format!("reveal-{}", field.dom()),
+                event: "request_secret_reveal",
+                class: "ui-compact-controls mt-2",
+                body: reveal_body,
+                actions: show,
+                ..Form::default()
+            }
+            .posting(scope.csrf.as_str())
+            .map_err(|_| Error::Internal)?,
+        );
     }
     let cell = render(InlineForm {
         compact: args.compact,
@@ -553,6 +559,7 @@ pub(super) fn restore_dialog(
     picked: &Picked,
     pending_restore: Option<&[String]>,
     step_up: Html,
+    csrf: &str,
 ) -> Result<Html> {
     let Some(held) = pending_restore else {
         return Ok(Html::EMPTY);
@@ -595,13 +602,15 @@ pub(super) fn restore_dialog(
     })?;
     let mut actions = cancel;
     actions.push(&confirm);
-    let form = render(Form {
+    let form = Form {
         id: "restore-defaults-form",
         event: "restore_defaults",
         body: step_up,
         actions,
         ..Form::default()
-    })?;
+    }
+    .posting(csrf)
+    .map_err(|_| Error::Internal)?;
     render(Modal {
         id: "restore-defaults-confirm",
         title: &consequence,
