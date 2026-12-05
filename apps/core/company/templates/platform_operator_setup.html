@@ -7,19 +7,19 @@
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="platform-operator-setup", variant=bilibi_ui::PageVariant::Form) %}
 {{ header|safe }}
-{% if select_mode && has_companies %}<section id="platform-operator-select" class="rounded-xl border border-line bg-surface px-6 py-5">
+{% if select_mode && has_companies %}<section id="platform-operator-select" class="ui-inset rounded-xl border border-line bg-surface px-6">
 <h2 class="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">Select Existing Company</h2>
-<form id="platform-operator-designate-form" data-event="designate" class="mt-4 max-w-md space-y-4">{{ company|safe }}{{ designate|safe }}</form>
-<p class="mt-4 text-xs text-ink-muted">Or <button id="platform-operator-switch-create" type="button" data-event="set_mode" data-value-mode="create" class="text-action hover:underline">create a new company</button></p>
+<form id="platform-operator-designate-form" data-event="designate" class="ui-before ui-form max-w-md">{{ company|safe }}{{ designate|safe }}</form>
+<p class="ui-before text-xs text-ink-muted">Or <button id="platform-operator-switch-create" type="button" data-event="set_mode" data-value-mode="create" class="text-action hover:underline">create a new company</button></p>
 </section>{% endif %}
-{% if !select_mode || !has_companies %}<section id="platform-operator-create" class="rounded-xl border border-line bg-surface px-6 py-5">
+{% if !select_mode || !has_companies %}<section id="platform-operator-create" class="ui-inset rounded-xl border border-line bg-surface px-6">
 <h2 class="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">Create Primary Company</h2>
-<form id="platform-operator-create-form" data-event="create" class="mt-4 space-y-4">
+<form id="platform-operator-create-form" data-event="create" class="ui-before ui-form">
 <div class="grid gap-x-4 sm:grid-cols-2">{% for field in identity %}{{ field|safe }}{% endfor %}</div>
 <div class="grid gap-x-4 sm:grid-cols-3">{% for field in contacts %}{{ field|safe }}{% endfor %}</div>
 {{ save|safe }}
 </form>
-{% if has_companies %}<p class="mt-4 text-xs text-ink-muted">Or <button id="platform-operator-switch-select" type="button" data-event="set_mode" data-value-mode="select" class="text-action hover:underline">select an existing company</button></p>{% endif %}
+{% if has_companies %}<p class="ui-before text-xs text-ink-muted">Or <button id="platform-operator-switch-select" type="button" data-event="set_mode" data-value-mode="select" class="text-action hover:underline">select an existing company</button></p>{% endif %}
 </section>{% endif %}
 {% endcall %}
 </div>

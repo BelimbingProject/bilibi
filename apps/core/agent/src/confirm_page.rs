@@ -142,7 +142,7 @@ impl ConfirmPage {
             Some(message) => Html::render(&Alert {
                 kind: StatusKind::Error,
                 id: "ai-confirm-error",
-                class: "mb-3",
+                class: "mb-2",
                 body: Html::text(message),
             })
             .map_err(|_| Error::Internal)?,

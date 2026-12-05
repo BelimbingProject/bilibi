@@ -633,7 +633,7 @@ async fn preferences(db: &mut Db, pages: &Pages, scope: &Scope, saved: bool) -> 
     let body = match pages.search.preferences(db, scope).await {
         Err(Error::Forbidden) => render(Card {
             id: "search-preferences",
-            inner_class: "px-2 py-8",
+            inner_class: "px-2",
             body: render(
                 EmptyState::forbidden("search records").id("search-preferences-forbidden"),
             )?,
@@ -642,7 +642,7 @@ async fn preferences(db: &mut Db, pages: &Pages, scope: &Scope, saved: bool) -> 
         Err(error) => return Err(error),
         Ok(kinds) if kinds.is_empty() => render(Card {
             id: "search-preferences",
-            inner_class: "px-2 py-8",
+            inner_class: "px-2",
             body: render(
                 EmptyState::missing(
                     "No records available to search",

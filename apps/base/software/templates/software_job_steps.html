@@ -1,6 +1,6 @@
 {#- Installer steps. Rendered separately so shared folds never nest in one template. -#}
 {%- import "components.html" as ui -%}
-<ol id="software-job-steps" class="mt-3 grid gap-1.5">
+<ol id="software-job-steps" class="mt-2 grid gap-1.5">
 {% for step in steps %}
 <li id="{{ step.id }}" data-step-state="{{ step.state }}" class="flex items-start gap-2 text-sm">
 {% call ui::icon(name=step.icon, class=step.icon_class()) %}{% endcall %}

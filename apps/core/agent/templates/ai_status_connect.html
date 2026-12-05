@@ -1,7 +1,7 @@
 {#- The connect steps inside the AI panel (ai_status.html): the prompt and the
     address, each with its copy icon,. One
     ClipboardCopy hook covers both icons; each shows its own check. -#}
-<div id="app-ai-copy-values" data-hook="ClipboardCopy" class="space-y-3">
+<div id="app-ai-copy-values" data-hook="ClipboardCopy" class="ui-surface">
 <p class="text-ink-muted">Paste this prompt into your AI app's chat. If it needs approval, open the link it gives you on this device.</p>
 {% call ui::copy_box(id="app-ai-prompt", label="Prompt for your AI app", text=prompt_text, copy_label="Copy prompt") %}{% endcall %}
 <div class="space-y-1">

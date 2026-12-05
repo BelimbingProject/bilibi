@@ -5,7 +5,7 @@
 {%- import "feedback.html" as feedback -%}
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
-{% call ui::page(id="report-show", variant=bilibi_ui::PageVariant::Detail, class="space-y-3") %}
+{% call ui::page(id="report-show", variant=bilibi_ui::PageVariant::Detail) %}
 {{ header }}
 {{ facts }}
 {{ tabs }}

@@ -20,7 +20,7 @@ pub(super) fn dialog(dialog: &PersonDialog) -> Result<Html> {
         body.push(&render(Alert {
             kind: StatusKind::Error,
             id: "activity-person-errors",
-            class: "mb-3",
+            class: "mb-2",
             body: Html::text(&dialog.errors.join(" ")),
         })?);
     }

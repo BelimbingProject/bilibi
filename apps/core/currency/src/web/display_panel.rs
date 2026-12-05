@@ -110,7 +110,7 @@ impl DisplayCurrencyPanel {
                 id: &format!("{}-notice", self.id),
                 kind,
                 dismiss_event: "dismiss_display_notice",
-                class: "mb-3",
+                class: "mb-2",
                 body: Html::text(message),
             })?);
         }

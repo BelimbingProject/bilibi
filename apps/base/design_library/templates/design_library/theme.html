@@ -2,8 +2,8 @@
 {% import "feedback.html" as fb %}
 {% import "dialog.html" as d %}
 {% import "tiling.html" as tile %}
-      <section id="foundations" class="space-y-8">
-        <section id="theme-surfaces-lines" class="space-y-4">
+      <section id="foundations" class="ui-stack">
+        <section id="theme-surfaces-lines" class="ui-stack">
           <div>
             <h2 class="text-base font-semibold text-ink-strong">Surfaces &amp; Lines</h2>
             <p class="text-sm text-ink-muted">
@@ -11,10 +11,10 @@
             </p>
           </div>
 
-          <div class="space-y-5 rounded-xl border border-line bg-surface p-4 shadow-xs">
+          <div class="ui-stack ui-inset rounded-xl border border-line bg-surface shadow-xs">
             <div>
               <h3 class="mb-2 text-sm font-semibold text-ink">Surfaces and line contrast</h3>
-              <div id="theme-line-contrast" class="mb-3 space-y-2">
+              <div id="theme-line-contrast" class="mb-2 space-y-2">
                 <p class="text-xs text-ink-muted">
                   Each surface below is paired with all three line contrasts, from high to low.
                 </p>
@@ -35,7 +35,7 @@
               </div>
               <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
                 <div class="overflow-hidden rounded-lg border border-line">
-                  <div class="flex h-16 flex-col justify-between bg-canvas p-3">
+                  <div class="ui-inset flex h-16 flex-col justify-between bg-canvas">
                     <span class="h-px bg-high-contrast-line"></span>
                     <span class="h-px bg-line"></span>
                     <span class="h-px bg-low-contrast-line"></span>
@@ -46,7 +46,7 @@
                   </div>
                 </div>
                 <div class="overflow-hidden rounded-lg border border-line">
-                  <div class="flex h-16 flex-col justify-between bg-surface p-3">
+                  <div class="ui-inset flex h-16 flex-col justify-between bg-surface">
                     <span class="h-px bg-high-contrast-line"></span>
                     <span class="h-px bg-line"></span>
                     <span class="h-px bg-low-contrast-line"></span>
@@ -57,7 +57,7 @@
                   </div>
                 </div>
                 <div class="overflow-hidden rounded-lg border border-line">
-                  <div class="flex h-16 flex-col justify-between bg-surface-sunken p-3">
+                  <div class="ui-inset flex h-16 flex-col justify-between bg-surface-sunken">
                     <span class="h-px bg-high-contrast-line"></span>
                     <span class="h-px bg-line"></span>
                     <span class="h-px bg-low-contrast-line"></span>
@@ -68,7 +68,7 @@
                   </div>
                 </div>
                 <div class="overflow-hidden rounded-lg border border-line">
-                  <div class="flex h-16 flex-col justify-between bg-surface-muted p-3">
+                  <div class="ui-inset flex h-16 flex-col justify-between bg-surface-muted">
                     <span class="h-px bg-high-contrast-line"></span>
                     <span class="h-px bg-line"></span>
                     <span class="h-px bg-low-contrast-line"></span>
@@ -79,7 +79,7 @@
                   </div>
                 </div>
                 <div class="overflow-hidden rounded-lg border border-line">
-                  <div class="flex h-16 flex-col justify-between bg-surface-sidebar p-3">
+                  <div class="ui-inset flex h-16 flex-col justify-between bg-surface-sidebar">
                     <span class="h-px bg-high-contrast-line"></span>
                     <span class="h-px bg-line"></span>
                     <span class="h-px bg-low-contrast-line"></span>
@@ -92,10 +92,10 @@
               </div>
             </div>
 
-            <div id="theme-line-thickness" class="border-t border-line pt-4">
+            <div id="theme-line-thickness" class="ui-inset border-t border-line">
               <h3 class="mb-2 text-sm font-semibold text-ink">Line thickness</h3>
               <div class="grid gap-3 sm:grid-cols-3">
-                <div class="rounded-lg bg-canvas p-3">
+                <div class="ui-inset rounded-lg bg-canvas">
                   <div class="mb-2 flex items-center gap-3">
                     <span class="text-sm text-ink">Hairline</span>
                     <span class="h-px flex-1 bg-line"></span>
@@ -108,14 +108,14 @@
           </div>
         </section>
 
-        <section id="theme-identity" class="space-y-4">
+        <section id="theme-identity" class="ui-stack">
           <div>
             <h2 class="text-base font-semibold text-ink-strong">Identity &amp; Action</h2>
             <p class="text-sm text-ink-muted">Primary action, selection, and brand roles.</p>
           </div>
-          <div class="grid gap-2 rounded-xl border border-line bg-surface p-4 shadow-xs sm:grid-cols-3">
+          <div class="ui-inset grid gap-2 rounded-xl border border-line bg-surface shadow-xs sm:grid-cols-3">
             <div class="space-y-2">
-              <div class="rounded-lg bg-action p-3 text-action-ink">
+              <div class="ui-inset rounded-lg bg-action text-action-ink">
                 <p class="text-sm font-semibold">Primary action</p>
                 <p class="text-xs opacity-80">The next committed step</p>
               </div>
@@ -125,7 +125,7 @@
               </div>
             </div>
             <div class="space-y-2">
-              <div class="rounded-lg border border-selection-line bg-brand-surface p-3 text-brand-ink">
+              <div class="ui-inset rounded-lg border border-selection-line bg-brand-surface text-brand-ink">
                 <p class="text-sm font-semibold">Selection</p>
                 <p class="text-xs opacity-80">Current place or choice</p>
               </div>
@@ -135,7 +135,7 @@
               </div>
             </div>
             <div class="space-y-2">
-              <div class="rounded-lg bg-brand p-3 text-brand-ink">
+              <div class="ui-inset rounded-lg bg-brand text-brand-ink">
                 <p class="text-sm font-semibold">Brand accent</p>
                 <p class="text-xs opacity-80">Bilibi identity</p>
               </div>
@@ -147,14 +147,14 @@
           </div>
         </section>
 
-        <section id="theme-feedback" class="space-y-4">
+        <section id="theme-feedback" class="ui-stack">
           <div>
             <h2 class="text-base font-semibold text-ink-strong">Feedback</h2>
             <p class="text-sm text-ink-muted">Success, warning, and danger roles.</p>
           </div>
-          <div class="grid gap-2 rounded-xl border border-line bg-surface p-4 shadow-xs sm:grid-cols-3">
+          <div class="ui-inset grid gap-2 rounded-xl border border-line bg-surface shadow-xs sm:grid-cols-3">
             <div class="space-y-2">
-              <div class="rounded-lg border border-success-line bg-success-surface p-3 text-success-ink">
+              <div class="ui-inset rounded-lg border border-success-line bg-success-surface text-success-ink">
                 <p class="text-sm font-semibold">Success</p>
                 <p class="text-xs opacity-80">Completed as intended</p>
               </div>
@@ -164,7 +164,7 @@
               </div>
             </div>
             <div class="space-y-2">
-              <div class="rounded-lg border border-warning-line bg-warning-surface p-3 text-warning-ink">
+              <div class="ui-inset rounded-lg border border-warning-line bg-warning-surface text-warning-ink">
                 <p class="text-sm font-semibold">Warning</p>
                 <p class="text-xs opacity-80">Attention is needed</p>
               </div>
@@ -174,7 +174,7 @@
               </div>
             </div>
             <div class="space-y-2">
-              <div class="rounded-lg border border-danger-line bg-danger-surface p-3 text-danger-ink">
+              <div class="ui-inset rounded-lg border border-danger-line bg-danger-surface text-danger-ink">
                 <p class="text-sm font-semibold">Danger</p>
                 <p class="text-xs opacity-80">Failure or destructive work</p>
               </div>
@@ -186,14 +186,14 @@
           </div>
         </section>
 
-        <section id="theme-typography" class="space-y-4">
+        <section id="theme-typography" class="ui-stack">
           <div>
             <h2 class="text-base font-semibold text-ink-strong">Typography</h2>
             <p class="text-sm text-ink-muted">
               Ink hierarchy and Instrument Sans throughout Bilibi.
             </p>
           </div>
-          <div class="space-y-5 rounded-xl border border-line bg-surface p-4 shadow-xs">
+          <div class="ui-stack ui-inset rounded-xl border border-line bg-surface shadow-xs">
             <div id="theme-text">
               <h3 class="mb-2 text-sm font-semibold text-ink">Ink hierarchy</h3>
               <div class="grid gap-3 sm:grid-cols-3">
@@ -223,11 +223,11 @@
                 </div>
               </div>
 
-              <div class="mt-4">
+              <div class="ui-before">
                 <h4 class="mb-2 text-xs font-semibold uppercase tracking-wide text-ink-muted">
                   Navigation text
                 </h4>
-                <div id="theme-navigation-text" class="grid gap-3 rounded-lg bg-surface-sidebar p-3 sm:grid-cols-3">
+                <div id="theme-navigation-text" class="ui-inset grid gap-3 rounded-lg bg-surface-sidebar sm:grid-cols-3">
                   <div>
                     <p class="text-sm text-link">Link</p>
                     <p class="text-xs text-ink-muted">Default navigation and links</p>
@@ -244,10 +244,10 @@
               </div>
             </div>
 
-            <div id="theme-type" class="border-t border-line pt-4">
-              <h3 class="mb-3 text-sm font-semibold text-ink">Type</h3>
+            <div id="theme-type" class="ui-inset border-t border-line">
+              <h3 class="mb-2 text-sm font-semibold text-ink">Type</h3>
               <div class="grid gap-3 lg:grid-cols-2">
-                <div class="space-y-4">
+                <div class="ui-stack">
                   <div>
                     <p class="text-xs text-ink-muted">Page heading</p>
                     <p class="text-lg font-semibold leading-8 tracking-tight text-action">
@@ -265,7 +265,7 @@
                     </p>
                   </div>
                 </div>
-                <div class="space-y-4">
+                <div class="ui-stack">
                   <div>
                     <p class="text-xs text-ink-muted">Label</p>
                     <p class="text-sm font-medium text-ink">Company name</p>
@@ -286,7 +286,7 @@
           </div>
         </section>
 
-        <section id="theme-shape" class="space-y-4">
+        <section id="theme-shape" class="ui-stack">
           <div>
             <h2 class="text-base font-semibold text-ink-strong">Shape &amp; Density</h2>
             <p class="text-sm text-ink-muted">
@@ -294,18 +294,18 @@
             </p>
           </div>
           <div class="grid gap-3 sm:grid-cols-3">
-            <div class="rounded-lg border border-line bg-surface p-4">
-              <div class="mb-3 h-9 rounded-lg border border-line bg-surface shadow-xs"></div>
+            <div class="ui-inset rounded-lg border border-line bg-surface">
+              <div class="mb-2 h-9 rounded-lg border border-line bg-surface shadow-xs"></div>
               <p class="text-sm font-medium text-ink">Standard field</p>
               <p class="text-xs text-ink-muted">Comfortable form entry</p>
             </div>
-            <div class="rounded-lg border border-line bg-surface p-4">
-              <div class="mb-3 h-7 rounded-md border border-line bg-surface"></div>
+            <div class="ui-inset rounded-lg border border-line bg-surface">
+              <div class="mb-2 h-7 rounded-md border border-line bg-surface"></div>
               <p class="text-sm font-medium text-ink">Compact control</p>
               <p class="text-xs text-ink-muted">Dense navigation and tables</p>
             </div>
-            <div class="rounded-xl border border-line bg-surface p-4 shadow-xs">
-              <div class="mb-3 h-7 rounded-lg bg-surface-sunken"></div>
+            <div class="ui-inset rounded-xl border border-line bg-surface shadow-xs">
+              <div class="mb-2 h-7 rounded-lg bg-surface-sunken"></div>
               <p class="text-sm font-medium text-ink">Grouped surface</p>
               <p class="text-xs text-ink-muted">Related work stays together</p>
             </div>

@@ -59,7 +59,7 @@ pub(crate) fn render_section(
     let mut section = Html::render(&SectionHeading {
         id: "ai-tenant-administration-heading",
         title: &administration,
-        class: "mt-6",
+        class: "ui-before",
         ..SectionHeading::default()
     })
     .map_err(|_| Error::Internal)?;

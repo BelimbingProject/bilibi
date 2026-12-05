@@ -772,7 +772,7 @@ impl PortalPage {
                 id: "customer-options-edit",
                 event: "edit_options",
                 button_type: "button",
-                class: "mt-3",
+                class: "mt-2",
                 body: Html::text("Change"),
                 ..Button::default()
             })?);

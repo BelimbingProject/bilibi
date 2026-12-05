@@ -22,7 +22,7 @@ const VALUE_MAX: usize = 500;
 
 #[derive(Template)]
 #[template(
-    source = r#"<div class="space-y-6">{% for part in parts %}{{ part|safe }}{% endfor %}</div>"#,
+    source = r#"<div class="ui-stack">{% for part in parts %}{{ part|safe }}{% endfor %}</div>"#,
     ext = "html"
 )]
 struct Stack {
@@ -30,7 +30,7 @@ struct Stack {
 }
 #[derive(Template)]
 #[template(
-    source = r#"<div class="space-y-3">{% for part in parts %}{{ part|safe }}{% endfor %}</div>"#,
+    source = r#"<div class="ui-surface">{% for part in parts %}{{ part|safe }}{% endfor %}</div>"#,
     ext = "html"
 )]
 struct Rows {

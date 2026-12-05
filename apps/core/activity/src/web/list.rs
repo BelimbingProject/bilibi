@@ -960,7 +960,7 @@ impl Index {
         body.push(&render(Tabs {
             id: "activities-display",
             label: "Show activities as",
-            class: "mb-4",
+            class: "ui-after",
             tabs: vec![
                 Tab {
                     id: "activities-display-calendar",

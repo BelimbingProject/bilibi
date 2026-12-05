@@ -167,7 +167,7 @@ impl ReferenceState {
             &instant,
         ))?);
         html.push(&Html::raw(
-            r#"<p class="mt-6 mb-3 text-xs text-ink-muted">The plainest table, inside a card.</p>"#,
+            r#"<p class="ui-before mb-2 text-xs text-ink-muted">The plainest table, inside a card.</p>"#,
         ));
         html.push(&render(Card {
             id: "sample-flex-plain-card",
@@ -179,7 +179,7 @@ impl ReferenceState {
             ..Card::default()
         })?);
         html.push(&Html::raw(
-            r#"<p class="mt-6 mb-3 text-xs text-ink-muted">A list with its own columns: reorder, remove or add back a column, and change the row height.</p>"#,
+            r#"<p class="ui-before mb-2 text-xs text-ink-muted">A list with its own columns: reorder, remove or add back a column, and change the row height.</p>"#,
         ));
         html.push(&render(Card {
             id: "vendors-card",
@@ -209,7 +209,7 @@ impl ReferenceState {
             )
         };
         Html::raw(format!(
-            r#"<div id="clock-switch" role="group" aria-label="Timestamp clock" class="mb-6 flex items-center gap-1 text-xs text-ink-muted"><span class="mr-1">Timestamps in</span>{}{}{}</div>"#,
+            r#"<div id="clock-switch" role="group" aria-label="Timestamp clock" class="ui-after flex items-center gap-1 text-xs text-ink-muted"><span class="mr-1">Timestamps in</span>{}{}{}</div>"#,
             button(Mode::Company, "Company (Kuala Lumpur)"),
             button(Mode::Utc, "UTC"),
             button(Mode::Local, "Local"),

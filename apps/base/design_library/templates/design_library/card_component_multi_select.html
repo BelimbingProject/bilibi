@@ -5,13 +5,13 @@
 
                 <p class="mb-2 text-xs text-ink-muted">One line (default), with overflow</p>
                 {{ self.control("design-library-multi-select-required")? }}
-                <div class="border-t border-line pt-3">
+                <div class="ui-inset border-t border-line">
                   <p class="mb-2 text-xs text-ink-muted">
                     Multiple lines: the field grows to show every selected chip
                   </p>
                   {{ self.control("design-library-multi-select-chips")? }}
                 </div>
-                <div class="border-t border-line pt-3">
+                <div class="ui-inset border-t border-line">
                   <p class="mb-2 text-xs text-ink-muted">Empty selection</p>
                   {{ self.control("design-library-multi-select-plain")? }}
                 </div>

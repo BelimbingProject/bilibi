@@ -722,7 +722,7 @@ impl ReleaseFiles {
             body.push(&render(Form {
                 id: "release-files-github-form",
                 event: "github_source",
-                class: "mt-3",
+                class: "mt-2",
                 body: render(step)?,
                 ..Form::default()
             })?);

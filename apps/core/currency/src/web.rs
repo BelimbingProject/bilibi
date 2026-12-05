@@ -612,7 +612,7 @@ impl CurrencyPage {
         let tabs = render(Tabs {
             id: "currency-tabs",
             label: "Currency views",
-            class: "mb-3",
+            class: "mb-2",
             tabs: vec![
                 Tab {
                     id: "currency-tab-base",

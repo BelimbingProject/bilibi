@@ -258,7 +258,7 @@ impl Sharing {
         })?);
         let mut card = render(Card {
             id: "document-customer-sharing",
-            class: "mt-6",
+            class: "ui-before",
             role: "region",
             labelledby: "document-customer-sharing-heading",
             body,

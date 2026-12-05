@@ -5,18 +5,18 @@
 {% call ui::page(id="database-query-show") %}
   <span data-history="params" hidden></span>
   {{ header }}
-  <div class="space-y-6">
+  <div class="ui-stack">
     {% call ui::card(id="query-details-card", role="region", labelledby="query-details-heading") %}
       {% call ui::section_heading(id="query-details-heading", title="Query details") %}{% endcall %}
       {{ details }}
     {% endcall %}
-    {% call ui::card(id="sql-editor-card", inner_class="p-5 sm:p-6", role="region", labelledby="sql-editor-heading") %}
+    {% call ui::card(id="sql-editor-card", role="region", labelledby="sql-editor-heading") %}
       {% call ui::section_heading(id="sql-editor-heading", title="SQL Query", actions=run) %}{% endcall %}
       <form id="query-sql-form" data-event="change_field" data-change>{{ sql }}</form>
       {{ review }}
       {{ caution }}
       {% if !parameters.is_empty() %}
-      <div id="detected-parameters-section" class="mt-4 pt-3 border-t border-line">
+      <div id="detected-parameters-section" class="ui-before ui-inset border-t border-line">
         <h4 class="text-xs font-semibold uppercase tracking-wider text-ink-subtle mb-2">Query Parameters</h4>
         <form id="query-params-form" data-event="change_param" data-change><div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
           {% for field in parameters %}{{ field }}{% endfor %}
