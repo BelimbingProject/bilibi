@@ -2,7 +2,7 @@
 //! record with no session behind it. Before the owner is called, this module
 //! proves a signed one-time ticket the page showed (a replay answers with the
 //! first receipt), the trap field a person never fills, the time a person
-//! takes to fill the form, the challenge token when the tenant asks for one,
+//! takes to fill the form, the challenge token when the action and the tenant ask for one,
 //! and a place in the subject's hour, counted in
 //! PostgreSQL under the subject's lock so every server shares it. A request
 //! caught as spam never reaches the owner: it gets a receipt whose page reads
@@ -639,7 +639,9 @@ impl Public {
         }
         // A failed challenge spends no place and does not use the ticket up,
         // so the visitor can send the same form again with a new token.
-        if self.verify_challenge(db, scope, &challenge).await? == Verdict::Fail {
+        if action.checks.challenge
+            && self.verify_challenge(db, scope, &challenge).await? == Verdict::Fail
+        {
             return again("challenge");
         }
         let places = match action.checks.places_per_hour {

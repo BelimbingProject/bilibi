@@ -1,10 +1,11 @@
 //! The vendor-neutral bot check a public form can ask for. The host owns the
-//! port. One Extension provides it. A tenant setting is the only switch: while
-//! it is off, a form renders and accepts exactly as it does without this port.
+//! port. One Extension provides it. A form opts in with `Checks::challenge`
+//! and the tenant setting turns it on: while either is off, or no Extension is
+//! installed, a form renders and accepts exactly as it does without this port.
 //! A Domain calls [`Public::challenge`] and never names a vendor. The host
 //! calls [`Public::verify_challenge`] with the posted token.
 use crate::{Public, PublicScope};
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Db, Result};
 use bilibi_module_registry::{
     Consumer, Contribution, Entry, Layer, Module, Provenance, RegistryError,
     Result as RegistryResult, Services,
@@ -212,7 +213,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, CHALLENGE, provenance!(), &S
     value_type: ValueType::Boolean, scopes: &[ScopeKind::Tenant], default: || json!(false), nullable: false, encrypted: false,
     minimum: None, maximum: None, validator: None,
     editor: Some(Editor { group: "Public site", label: "Bot check on public forms",
-        help: "When on, each public form asks the visitor to complete the check provided by the installed extension, and a submission without a passing check is sent back to the form. When off, forms are unchanged. Turn it on only after that extension is installed.",
+        help: "When on, public forms built to offer a bot check ask the visitor to complete the check provided by the installed extension, and a submission without a passing check is sent back to the form. Other forms, and every form while no such extension is installed, are unchanged.",
         capability: None, reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(TENANT_ADMIN, CHALLENGE, provenance!(), &TenantAdmin) }
@@ -293,39 +294,38 @@ impl Public {
     }
 
     /// What the page embeds when this tenant asks for a challenge. `None`
-    /// while the setting is off, so the form is unchanged. An error when the
-    /// setting is on and no Extension is installed: the form must not offer a
-    /// submission that cannot pass.
+    /// while the setting is off or no Extension is installed, so the form is
+    /// unchanged.
     pub async fn challenge(&self, db: &mut Db, scope: &PublicScope) -> Result<Option<Html>> {
+        let Some(provider) = self.provider() else {
+            return Ok(None);
+        };
         if !self.challenge_on(db, scope).await? {
             return Ok(None);
         }
-        let Some(provider) = self.provider() else {
-            return Err(Error::Internal);
-        };
         Ok(Some(provider.0.render(db, scope).await?))
     }
 
-    /// Pass or fail for the posted token. While the setting is off this is
-    /// [`Verdict::Pass`] and the provider is not called. While it is on, an
-    /// empty or oversized token fails closed, and so does a tenant with no
-    /// provider. The owner of an action does not call this: [`Public::submit`]
-    /// does, before the owner runs.
+    /// Pass or fail for the posted token. While the setting is off or no
+    /// Extension is installed this is [`Verdict::Pass`] and no provider is
+    /// called. Otherwise an empty or oversized token fails closed. The owner
+    /// of an action does not call this: [`Public::submit`] does, for an
+    /// action with `Checks::challenge`, before the owner runs.
     pub async fn verify_challenge(
         &self,
         db: &mut Db,
         scope: &PublicScope,
         token: &str,
     ) -> Result<Verdict> {
+        let Some(provider) = self.provider() else {
+            return Ok(Verdict::Pass);
+        };
         if !self.challenge_on(db, scope).await? {
             return Ok(Verdict::Pass);
         }
         if token.is_empty() || token.len() > TOKEN_MAX {
             return Ok(Verdict::Fail);
         }
-        let Some(provider) = self.provider() else {
-            return Ok(Verdict::Fail);
-        };
         provider.0.verify(db, scope, token).await
     }
 

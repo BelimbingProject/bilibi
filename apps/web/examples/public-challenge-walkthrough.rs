@@ -19,7 +19,10 @@
 //! - that same ticket with the embedded token then reaches the owner once, and
 //!   the owner does not see `public[challenge]`;
 //! - the other tenant, whose setting is still off, embeds nothing and accepts
-//!   a submission with no token.
+//!   a submission with no token;
+//! - a plain form (`/reference/plain`) whose action does not set
+//!   `Checks::challenge` and whose page never asks still accepts a submission
+//!   with no token while the setting is on.
 //!
 //! `--refusals` adds each wrong provider to the real catalog and prints its
 //! refusal. It needs no database.
@@ -52,6 +55,8 @@ const OWNER: &str = "challenge_form/contact.owner";
 const CHECK: &str = "challenge_check/provider.check";
 const ACTION: &str = "challenge_form.contact";
 const PATH: &str = "/reference/challenge";
+const PLAIN_ACTION: &str = "challenge_form.plain";
+const PLAIN_PATH: &str = "/reference/plain";
 const ONE: &str = "one.challenge.localhost";
 const TWO: &str = "two.challenge.localhost";
 const ORIGIN_HOST: &str = "https://checks.example.test";
@@ -86,13 +91,17 @@ impl Page<PublicScope, Error> for ContactPage {
     fn render<'a>(&'a self, request: PageRequest<'a, PublicScope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::NotFound)?;
+            let asks = request.operation == "contact";
+            let action = if asks { ACTION } else { PLAIN_ACTION };
             let mut fields = self
                 .0
-                .ticket(request.db, scope, ACTION, "contact:1")
+                .ticket(request.db, scope, action, "contact:1")
                 .await?
                 .fields()?;
-            if let Some(embed) = self.0.challenge(request.db, scope).await? {
-                fields.push(embed);
+            if asks {
+                if let Some(embed) = self.0.challenge(request.db, scope).await? {
+                    fields.push(embed);
+                }
             }
             fields.push(
                 Html::render(
@@ -235,7 +244,16 @@ inventory::submit! { Contribution::new(PUBLIC_PAGES, "challenge_form.contact_pag
 inventory::submit! { Contribution::new(PUBLIC_ACTIONS, ACTION, provenance!(), &PublicAction {
     path: PATH, service: OWNER, operation: "contact",
     budget: SenderBudget { per_minute: 100, per_hour: 1000 },
-    checks: Checks { trap_field: false, min_fill_seconds: 0, places_per_hour: None },
+    checks: Checks { trap_field: false, min_fill_seconds: 0, places_per_hour: None, challenge: true },
+    carry: &["utm_source"],
+}) }
+inventory::submit! { Contribution::new(PUBLIC_PAGES, "challenge_form.plain_page", provenance!(), &PublicPage {
+    path: PLAIN_PATH, service: PAGES, operation: "plain", budget: SenderBudget { per_minute: 100, per_hour: 1000 },
+}) }
+inventory::submit! { Contribution::new(PUBLIC_ACTIONS, PLAIN_ACTION, provenance!(), &PublicAction {
+    path: PLAIN_PATH, service: OWNER, operation: "plain",
+    budget: SenderBudget { per_minute: 100, per_hour: 1000 },
+    checks: Checks { trap_field: false, min_fill_seconds: 0, places_per_hour: None, challenge: false },
     carry: &["utm_source"],
 }) }
 inventory::submit! { Contribution::new(PUBLIC_CHALLENGES, "challenge_check.provider", provider_provenance!(), &ChallengeOffer {
@@ -571,6 +589,27 @@ async fn main() -> Result<std::process::ExitCode> {
             && !LEAKED.load(Ordering::SeqCst),
     )?;
 
+    let plain = request(&address, ONE, "GET", PLAIN_PATH, None, "").await?;
+    let ticket = ticket_of(&plain.body)?;
+    let posted = request(
+        &address,
+        ONE,
+        "POST",
+        PLAIN_PATH,
+        origin.as_deref(),
+        &form(&ticket, "cy@example.test", None),
+    )
+    .await?;
+    check(
+        "with the setting on, a form whose action does not ask embeds nothing and accepts a submission with no token",
+        plain.status == 200
+            && challenge_of(&plain.body).is_none()
+            && posted.status == 303
+            && posted.location.starts_with(&format!("{PLAIN_PATH}?receipt="))
+            && CALLS.load(Ordering::SeqCst) == calls + 2
+            && !LEAKED.load(Ordering::SeqCst),
+    )?;
+
     let other = request(&address, TWO, "GET", PATH, None, "").await?;
     let two = format!("http://{TWO}:{port}");
     let ticket = ticket_of(&other.body)?;
@@ -589,7 +628,7 @@ async fn main() -> Result<std::process::ExitCode> {
             && !other.csp.contains(ORIGIN_HOST)
             && posted.status == 303
             && posted.location.contains("receipt=")
-            && CALLS.load(Ordering::SeqCst) == calls + 2
+            && CALLS.load(Ordering::SeqCst) == calls + 3
             && !LEAKED.load(Ordering::SeqCst),
     )?;
 
@@ -598,6 +637,6 @@ async fn main() -> Result<std::process::ExitCode> {
         .await
         .map_err(|_| Error::Internal)?
         .map_err(|_| Error::Internal)?;
-    println!("public challenge: setting, embed, policy, fail, pass and the other tenant passed");
+    println!("public challenge: setting, embed, policy, fail, pass, the plain form and the other tenant passed");
     Ok(std::process::ExitCode::SUCCESS)
 }
