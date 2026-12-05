@@ -187,7 +187,7 @@ pub fn acted_through_ai(
     permission.is_some() || client.is_some() || report.is_some()
 }
 
-/// TODO(maintainer): this line is the recorded event word (`Created`,
+/// TODO(copy): this line is the recorded event word (`Created`,
 /// `Updated`, `Deleted`, or the event key passed through `humanize`), the
 /// record kind's last segment, and the recorded name when one was stored.
 /// It is not a written sentence.

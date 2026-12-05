@@ -41,7 +41,7 @@ struct Panel {
 }
 
 struct Entry {
-    /// TODO(maintainer): `present::activity_line`, not a written sentence.
+    /// TODO(copy): `present::activity_line`, not a written sentence.
     label: String,
     href: Option<String>,
     when: Html,

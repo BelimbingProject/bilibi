@@ -339,7 +339,7 @@ impl Panel {
             ) && entry.client_identity.is_none()
                 && entry.agent_self_report.is_none()
             {
-                // TODO(maintainer): the existing term, with no level to put after it.
+                // TODO(copy): the existing term, with no level to put after it.
                 actor.push_str(" · AI Connect");
             }
             entries.push(Entry {
