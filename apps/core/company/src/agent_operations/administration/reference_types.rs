@@ -1,4 +1,4 @@
-use super::{invalid, positive, write_error};
+use super::{invalid, positive, write_error, WRITES};
 use crate::{
     reference_types::{self, NewType, Outcome as ReferenceOutcome, TypeUpdate},
     FieldError,
@@ -36,6 +36,9 @@ impl ReferenceKind {
             Self::LegalEntity => "legal_entity_type",
             Self::Department => "department_type",
         }
+    }
+    fn department(self) -> bool {
+        matches!(self, Self::Department)
     }
     fn path(self) -> &'static str {
         match self {
@@ -82,13 +85,30 @@ impl ReadHandler for ReferenceList {
             let kind = ReferenceKind::parse(input)?;
             let sql = client.sql_client().await?;
             bilibi_authz::authorize_operator(sql, scope, crate::LIST).await?;
+            let restricted = reference_types::restrictions(sql, scope, kind.department()).await?;
             let rows = match kind {
                 ReferenceKind::LegalEntity => reference_types::list_legal_entity_types(sql, reference_types::TypeSort::Name, reference_types::Direction::Asc).await?.into_iter().map(|row| json!({"id":row.id,"code":row.code,"name":row.name,"description":row.description,"is_active":row.is_active,"version":row.version})).collect(),
                 ReferenceKind::Department => reference_types::list_department_types(sql, None, false, reference_types::TypeSort::Name, reference_types::Direction::Asc).await?.into_iter().map(|row| json!({"id":row.id,"code":row.code,"name":row.name,"category":row.category,"description":row.description,"is_active":row.is_active,"version":row.version})).collect(),
             };
-            Ok(Output::Data(Data::Json(Value::Array(rows))))
+            Ok(Output::Data(Data::restricted(
+                Value::Array(rows),
+                &restricted,
+            )))
         })
     }
+}
+
+/// Reserves the catalog row for the plan, which locks every reserved row in
+/// id order before any owner commit rechecks its version.
+fn reserve_reference_row(client: &dyn OperationClient, kind: ReferenceKind, id: i64) {
+    client.reserve_plan_lock(
+        "core/company",
+        kind.key().into(),
+        id,
+        Box::new(move |tx, _, id| {
+            Box::pin(async move { Ok(reference_types::lock_row(tx, kind.department(), id).await?) })
+        }),
+    );
 }
 
 pub(super) struct ReferenceCreate;
@@ -98,6 +118,9 @@ impl WriteHandler for ReferenceCreate {
     }
     fn requires_homogeneous_plan(&self) -> bool {
         true
+    }
+    fn plan_companions(&self) -> &'static [&'static str] {
+        WRITES
     }
     fn owner(&self) -> &'static str {
         "core/company"
@@ -115,6 +138,13 @@ impl WriteHandler for ReferenceCreate {
             let kind = ReferenceKind::parse(input)?;
             let sql = client.sql_client().await?;
             reference_types::authorize_write(sql, scope, crate::CREATE).await?;
+            let refused = reference_types::refuse_restricted_new(
+                &new_reference(input),
+                &reference_types::restrictions(sql, scope, kind.department()).await?,
+            );
+            if !refused.is_empty() {
+                return Err(invalid(refused));
+            }
             let new = reference_types::normalize_new(
                 &new_reference(input),
                 matches!(kind, ReferenceKind::Department),
@@ -179,15 +209,20 @@ impl WriteHandler for ReferenceCreate {
     }
 }
 
+/// The catalog row as a review shows it, with the fields the reader is
+/// restricted from replaced by the restricted marker.
 async fn reference_snapshot(
-    client: &impl tokio_postgres::GenericClient,
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
     kind: ReferenceKind,
     id: i64,
 ) -> bilibi_agent_api::Result<Value> {
-    match kind {
+    let restricted = reference_types::restrictions(client, scope, kind.department()).await?;
+    let row = match kind {
         ReferenceKind::LegalEntity => reference_types::get_legal_entity_type(client, id).await?.map(|row| json!({"id":row.id,"code":row.code,"name":row.name,"description":row.description,"is_active":row.is_active,"version":row.version})),
         ReferenceKind::Department => reference_types::get_department_type(client, id).await?.map(|row| json!({"id":row.id,"code":row.code,"name":row.name,"category":row.category,"description":row.description,"is_active":row.is_active,"version":row.version})),
-    }.ok_or(bilibi_agent_api::Error::NotFound)
+    }.ok_or(bilibi_agent_api::Error::NotFound)?;
+    Ok(Data::restricted(row, &restricted).encode())
 }
 
 pub(super) struct ReferenceUpdate;
@@ -197,6 +232,9 @@ impl WriteHandler for ReferenceUpdate {
     }
     fn requires_homogeneous_plan(&self) -> bool {
         true
+    }
+    fn plan_companions(&self) -> &'static [&'static str] {
+        WRITES
     }
     fn owner(&self) -> &'static str {
         "core/company"
@@ -216,7 +254,7 @@ impl WriteHandler for ReferenceUpdate {
             let update = reference_update(input, kind)?;
             let sql = client.sql_client().await?;
             reference_types::authorize_write(sql, scope, crate::UPDATE).await?;
-            let before = reference_snapshot(sql, kind, id).await?;
+            let before = reference_snapshot(sql, scope, kind, id).await?;
             if before["version"].as_i64() != Some(update.version) {
                 return Err(bilibi_database::Error::Conflict.into());
             }
@@ -231,6 +269,7 @@ impl WriteHandler for ReferenceUpdate {
             ) {
                 return Err(bilibi_database::Error::Conflict.into());
             }
+            reserve_reference_row(client, kind, id);
             let mut changes = vec![
                 json!({"field":"name","from":before["name"],"to":update.name}),
                 json!({"field":"description","from":before["description"],"to":update.description}),
@@ -284,6 +323,9 @@ impl WriteHandler for ReferenceToggle {
     fn requires_homogeneous_plan(&self) -> bool {
         true
     }
+    fn plan_companions(&self) -> &'static [&'static str] {
+        WRITES
+    }
     fn owner(&self) -> &'static str {
         "core/company"
     }
@@ -305,7 +347,11 @@ impl WriteHandler for ReferenceToggle {
                 .ok_or_else(|| invalid(vec![FieldError::new("is_active", "must be a boolean")]))?;
             let sql = client.sql_client().await?;
             reference_types::authorize_write(sql, scope, crate::UPDATE).await?;
-            let before = reference_snapshot(sql, kind, id).await?;
+            reference_types::refuse_restricted_availability(
+                &reference_types::restrictions(sql, scope, kind.department()).await?,
+            )
+            .map_err(write_error)?;
+            let before = reference_snapshot(sql, scope, kind, id).await?;
             if before["version"] != version {
                 return Err(bilibi_database::Error::Conflict.into());
             }
@@ -319,6 +365,7 @@ impl WriteHandler for ReferenceToggle {
             ) {
                 return Err(bilibi_database::Error::Conflict.into());
             }
+            reserve_reference_row(client, kind, id);
             Ok(json!({"summary":"Change reference type availability","kind":kind.key(),"id":id,"changes":[{"field":"is_active","from":before["is_active"],"to":is_active}]}).into())
         })
     }
@@ -366,6 +413,9 @@ impl WriteHandler for ReferenceDelete {
     fn requires_homogeneous_plan(&self) -> bool {
         true
     }
+    fn plan_companions(&self) -> &'static [&'static str] {
+        WRITES
+    }
     fn owner(&self) -> &'static str {
         "core/company"
     }
@@ -384,7 +434,7 @@ impl WriteHandler for ReferenceDelete {
             let version = positive(input, "version")?;
             let sql = client.sql_client().await?;
             reference_types::authorize_write(sql, scope, crate::DELETE).await?;
-            let before = reference_snapshot(sql, kind, id).await?;
+            let before = reference_snapshot(sql, scope, kind, id).await?;
             if before["version"] != version {
                 return Err(bilibi_database::Error::Conflict.into());
             }
@@ -397,6 +447,7 @@ impl WriteHandler for ReferenceDelete {
             ) {
                 return Err(bilibi_database::Error::Conflict.into());
             }
+            reserve_reference_row(client, kind, id);
             Ok(json!({"summary":"Delete a company reference type","kind":kind.key(),"id":id,"changes":[{"field":"reference_type","from":before,"to":null}]}).into())
         })
     }

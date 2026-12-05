@@ -1,4 +1,4 @@
-use super::{invalid, positive, reserve_writable_company, write_error, DEPARTMENT_CREATE};
+use super::{invalid, positive, reserve_writable_company, write_error, DEPARTMENT_CREATE, WRITES};
 use crate::{
     departments::{self, Department, Outcome as DepartmentOutcome},
     organisation, reference_types, FieldError,
@@ -12,7 +12,7 @@ use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 
 fn department_json(department: &Department) -> Value {
-    json!({
+    let mut value = json!({
         "id": department.id,
         "company_id": department.company_id,
         "department_type_id": department.department_type_id,
@@ -22,20 +22,37 @@ fn department_json(department: &Department) -> Value {
         "head_affiliation_id": department.head_affiliation_id,
         "status": department.status,
         "version": department.version,
-    })
+    });
+    for field in &department.restricted {
+        value[*field] = Data::Restricted.encode();
+    }
+    value
 }
 
+/// Checks the target company without locking it: the plan reserves the
+/// company row and then the department row, and takes them in that stable
+/// order before any owner commit rechecks them.
 async fn preview_department_target(
     client: &dyn OperationClient,
     scope: &Scope,
     company_id: i64,
+    department_id: i64,
 ) -> bilibi_agent_api::Result<()> {
     let sql = client.sql_client().await?;
     organisation::authorize_target(sql, scope, company_id, crate::UPDATE).await?;
-    organisation::require_writable(sql, scope, company_id, true)
+    organisation::require_writable(sql, scope, company_id, false)
         .await
         .map_err(write_error)?;
-    reserve_writable_company(client, company_id, "company_id")
+    reserve_writable_company(client, company_id, "company_id")?;
+    client.reserve_plan_lock(
+        "core/company",
+        "department".into(),
+        department_id,
+        Box::new(move |tx, scope, id| {
+            Box::pin(async move { Ok(departments::lock_row(tx, scope, company_id, id).await?) })
+        }),
+    );
+    Ok(())
 }
 
 pub(super) struct DepartmentList;
@@ -106,6 +123,9 @@ impl WriteHandler for DepartmentCreate {
     fn requires_homogeneous_plan(&self) -> bool {
         true
     }
+    fn plan_companions(&self) -> &'static [&'static str] {
+        WRITES
+    }
     fn owner(&self) -> &'static str {
         "core/company"
     }
@@ -124,14 +144,21 @@ impl WriteHandler for DepartmentCreate {
         Box::pin(async move {
             let company_id = positive(input, "company_id")?;
             let department_type_id = positive(input, "department_type_id")?;
-            let status = input["status"].as_str().unwrap_or("active");
-            if !departments::STATUSES.contains(&status) {
+            let status = input["status"].as_str();
+            if status.is_some_and(|status| !departments::STATUSES.contains(&status)) {
                 return Err(invalid(vec![FieldError::new("status", "is invalid")]));
             }
             let sql = client.sql_client().await?;
             let available = departments::available_types(sql, scope, company_id)
                 .await
                 .map_err(write_error)?;
+            if let Some(error) = departments::refuse_restricted_status(
+                &departments::restrictions(sql, scope).await?,
+                status,
+            ) {
+                return Err(invalid(vec![error]));
+            }
+            let status = status.unwrap_or(departments::DEFAULT_STATUS);
             reserve_writable_company(client, company_id, "company_id")?;
             let department_type = available
                 .into_iter()
@@ -169,7 +196,9 @@ impl WriteHandler for DepartmentCreate {
         Box::pin(async move {
             let company_id = positive(input, "company_id")?;
             let department_type_id = positive(input, "department_type_id")?;
-            let status = input["status"].as_str().unwrap_or("active");
+            let status = input["status"]
+                .as_str()
+                .unwrap_or(departments::DEFAULT_STATUS);
             match departments::create(tx, scope, company_id, department_type_id, status)
                 .await
                 .map_err(write_error)?
@@ -188,6 +217,9 @@ impl WriteHandler for DepartmentStatus {
     }
     fn requires_homogeneous_plan(&self) -> bool {
         true
+    }
+    fn plan_companions(&self) -> &'static [&'static str] {
+        WRITES
     }
     fn owner(&self) -> &'static str {
         "core/company"
@@ -209,14 +241,20 @@ impl WriteHandler for DepartmentStatus {
             let department_id = positive(input, "department_id")?;
             let version = positive(input, "version")?;
             let status = input["status"].as_str().unwrap_or_default();
-            preview_department_target(client, scope, company_id).await?;
+            preview_department_target(client, scope, company_id, department_id).await?;
             if !departments::STATUSES.contains(&status) {
                 return Err(invalid(vec![FieldError::new("status", "is invalid")]));
             }
-            let current =
-                departments::get(client.sql_client().await?, scope, company_id, department_id)
-                    .await
-                    .map_err(write_error)?;
+            let sql = client.sql_client().await?;
+            if let Some(error) = departments::refuse_restricted_status(
+                &departments::restrictions(sql, scope).await?,
+                None,
+            ) {
+                return Err(invalid(vec![error]));
+            }
+            let current = departments::get(sql, scope, company_id, department_id)
+                .await
+                .map_err(write_error)?;
             if current.version != version {
                 return Err(bilibi_database::Error::Conflict.into());
             }
@@ -257,6 +295,9 @@ impl WriteHandler for DepartmentHead {
     fn requires_homogeneous_plan(&self) -> bool {
         true
     }
+    fn plan_companions(&self) -> &'static [&'static str] {
+        WRITES
+    }
     fn owner(&self) -> &'static str {
         "core/company"
     }
@@ -285,7 +326,7 @@ impl WriteHandler for DepartmentHead {
                     )])
                 })?),
             };
-            preview_department_target(client, scope, company_id).await?;
+            preview_department_target(client, scope, company_id, department_id).await?;
             let sql = client.sql_client().await?;
             let current = departments::get(sql, scope, company_id, department_id)
                 .await
@@ -353,6 +394,9 @@ impl WriteHandler for DepartmentDelete {
     fn requires_homogeneous_plan(&self) -> bool {
         true
     }
+    fn plan_companions(&self) -> &'static [&'static str] {
+        WRITES
+    }
     fn owner(&self) -> &'static str {
         "core/company"
     }
@@ -372,7 +416,7 @@ impl WriteHandler for DepartmentDelete {
             let company_id = positive(input, "company_id")?;
             let department_id = positive(input, "department_id")?;
             let version = positive(input, "version")?;
-            preview_department_target(client, scope, company_id).await?;
+            preview_department_target(client, scope, company_id, department_id).await?;
             let current =
                 departments::get(client.sql_client().await?, scope, company_id, department_id)
                     .await

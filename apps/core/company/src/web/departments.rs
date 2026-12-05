@@ -20,7 +20,7 @@ use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, Alert, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice,
     ConfirmDialog, Field, FlashMap, FlexRow, FlexTable, Html, IconButton, IconKind, InputKind,
-    ListColumns, Modal, SectionHeading, StatusKind, TableEmpty,
+    ListColumns, Modal, Restricted, RestrictedField, SectionHeading, StatusKind, TableEmpty,
 };
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
@@ -72,7 +72,9 @@ struct CardBody {
 #[template(path = "department_form.html")]
 struct FormView {
     department_type: Field,
-    status: Field,
+    /// The initial status select, or the restricted marker for a reader
+    /// restricted from it (the department then starts active).
+    status: Html,
     no_types: bool,
 }
 #[derive(Template)]
@@ -101,6 +103,8 @@ struct Shown {
     can_update: bool,
     departments: Vec<Department>,
     heads: HashMap<i64, String>,
+    /// Whether the reader is restricted from a department's status.
+    status_restricted: bool,
 }
 
 pub(super) struct Departments {
@@ -159,6 +163,9 @@ impl Departments {
         )
         .await?;
         let heads = departments::head_names(&**client, scope, &departments).await?;
+        let status_restricted = departments::restrictions(&**client, scope)
+            .await?
+            .contains("status");
         self.columns
             .load(&departments, |department| department.id.to_string());
         self.shown = Some(Shown {
@@ -168,6 +175,7 @@ impl Departments {
             can_update,
             departments,
             heads,
+            status_restricted,
         });
         Ok(())
     }
@@ -537,6 +545,10 @@ impl Departments {
         errors: &[FieldError],
         types: &[DepartmentType],
     ) -> Result<Html> {
+        let status_restricted = self
+            .shown
+            .as_ref()
+            .is_some_and(|shown| shown.status_restricted);
         let field = |key: &str| {
             Field::in_form(FORM, key)
                 .value(values.get(key).cloned().unwrap_or_default())
@@ -566,13 +578,22 @@ impl Departments {
                         .collect(),
                 )
                 .required(),
-            status: field("status")
-                .id("department-status")
-                .kind(InputKind::Select)
-                .label("Initial Status")
-                .grid_field("departments.status")
-                .options(status_options())
-                .required(),
+            status: if status_restricted {
+                render(
+                    &RestrictedField::new("department-status", "Initial Status")
+                        .grid_field("departments.status"),
+                )?
+            } else {
+                render(
+                    &field("status")
+                        .id("department-status")
+                        .kind(InputKind::Select)
+                        .label("Initial Status")
+                        .grid_field("departments.status")
+                        .options(status_options())
+                        .required(),
+                )?
+            },
             no_types: types.is_empty(),
         })
     }
@@ -660,14 +681,28 @@ impl Departments {
                 .and_then(|head| shown.heads.get(&head))
                 .map(String::as_str)
                 .unwrap_or("—");
+            let code = if department.is_restricted("type_code") {
+                render(&Restricted::new(format!("company-department-{id}-code")))?
+            } else {
+                Html::raw(format!(
+                    "<code class=\"text-xs font-medium\">{}</code>",
+                    Html::text(&department.type_code)
+                ))
+            };
+            let status = if department.is_restricted("status") {
+                render(&Restricted::new(format!("company-department-{id}-status")))?
+            } else {
+                render(&Badge::status(
+                    match department.status.as_str() {
+                        "active" => BadgeKind::Success,
+                        "suspended" => BadgeKind::Warning,
+                        _ => BadgeKind::Neutral,
+                    },
+                    &department.status,
+                ))?
+            };
             row = row
-                .slot(
-                    "code",
-                    Html::raw(format!(
-                        "<code class=\"text-xs font-medium\">{}</code>",
-                        Html::text(&department.type_code)
-                    )),
-                )
+                .slot("code", code)
                 .slot(
                     "name",
                     Html::raw(format!(
@@ -687,20 +722,13 @@ impl Departments {
                     })?,
                 )
                 .slot("head", Html::text(head))
-                .slot(
-                    "status",
-                    render(&Badge::status(
-                        match department.status.as_str() {
-                            "active" => BadgeKind::Success,
-                            "suspended" => BadgeKind::Warning,
-                            _ => BadgeKind::Neutral,
-                        },
-                        &department.status,
-                    ))?,
-                );
+                .slot("status", status);
             let mut actions = Html::EMPTY;
             if can_update {
                 let name = &department.type_name;
+                // A status the reader is restricted from offers no change.
+                let status =
+                    (!department.is_restricted("status")).then_some(department.status.as_str());
                 // Each status change is its own event (one `update_status` with
                 // `phx-value-status`); the row id travels
                 // as the button's value.
@@ -714,7 +742,7 @@ impl Departments {
                         IconKind::Neutral,
                     ),
                     (
-                        department.status != "active",
+                        status.is_some_and(|status| status != "active"),
                         "activate-dept",
                         "success",
                         format!("Activate {name}"),
@@ -722,7 +750,7 @@ impl Departments {
                         IconKind::Neutral,
                     ),
                     (
-                        department.status != "suspended",
+                        status.is_some_and(|status| status != "suspended"),
                         "suspend-dept",
                         "pause",
                         format!("Suspend {name}"),
@@ -730,7 +758,7 @@ impl Departments {
                         IconKind::Neutral,
                     ),
                     (
-                        department.status != "inactive",
+                        status.is_some_and(|status| status != "inactive"),
                         "deactivate-dept",
                         "x-circle",
                         format!("Deactivate {name}"),

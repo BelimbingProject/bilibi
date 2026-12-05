@@ -7,6 +7,9 @@
 //! name one across the module boundary (Affiliation depends on Company), so
 //! the affiliation owner binds a [`HeadDirectory`] at boot and `update_head`
 //! accepts only an affiliation that directory offers for the company.
+//! Reads clear the fields a role is restricted from on the `departments` Grid
+//! table (`type_code`, `status`) and name them in `Department::restricted`;
+//! writes refuse a status the actor may not see.
 use crate::{
     contributions::{UPDATE, VIEW},
     organisation::{authorize_target, require_live, require_writable},
@@ -17,7 +20,7 @@ use bilibi_tenancy::Scope;
 use serde::Serialize;
 use serde_json::json;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     future::Future,
     pin::Pin,
     sync::{Arc, OnceLock},
@@ -25,6 +28,13 @@ use std::{
 use tokio_postgres::{types::ToSql, GenericClient, Row};
 
 pub const STATUSES: [&str; 3] = ["active", "inactive", "suspended"];
+/// The status a department starts in when the request names none.
+pub const DEFAULT_STATUS: &str = "active";
+/// The Grid table whose field restrictions apply to departments.
+pub(crate) const TABLE: &str = "departments";
+/// The `departments` fields a role may be restricted from: the rest are the
+/// key, label, time or hidden fields Grid protects.
+const RESTRICTABLE: [&str; 2] = ["type_code", "status"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Department {
@@ -37,6 +47,8 @@ pub struct Department {
     pub head_affiliation_id: Option<i64>,
     pub status: String,
     pub version: i64,
+    /// The fields cleared because the reader is restricted from them.
+    pub restricted: Vec<&'static str>,
 }
 const COLUMNS: &str = "d.id,d.company_id,d.department_type_id,t.code AS type_code,t.name AS type_name,t.category AS type_category,d.head_affiliation_id,d.status,d.version";
 const FROM: &str =
@@ -53,7 +65,25 @@ impl Department {
             head_affiliation_id: row.get("head_affiliation_id"),
             status: row.get("status"),
             version: row.get("version"),
+            restricted: Vec::new(),
         }
+    }
+    /// Clears every field in `restricted` and names it, so a screen or an
+    /// agent answer shows the restricted marker instead of the value.
+    fn redact(mut self, restricted: &HashSet<String>) -> Self {
+        for field in RESTRICTABLE {
+            if restricted.contains(field) {
+                match field {
+                    "type_code" => self.type_code.clear(),
+                    _ => self.status.clear(),
+                }
+                self.restricted.push(field);
+            }
+        }
+        self
+    }
+    pub fn is_restricted(&self, field: &str) -> bool {
+        self.restricted.contains(&field)
     }
     fn to_json(&self) -> serde_json::Value {
         json!({"company_id":self.company_id,"department_type_id":self.department_type_id,"head_affiliation_id":self.head_affiliation_id,"status":self.status,"version":self.version})
@@ -93,6 +123,12 @@ pub async fn list(
     bilibi_authz::authorize_key(client, scope, VIEW).await?;
     require_live(client, scope, company_id).await?;
     crate::setup::admit(client, scope, company_id).await?;
+    let restricted = restrictions(client, scope).await?;
+    let sort = match sort {
+        DepartmentSort::Code if restricted.contains("type_code") => DepartmentSort::Name,
+        DepartmentSort::Status if restricted.contains("status") => DepartmentSort::Name,
+        sort => sort,
+    };
     let sql = format!(
         "SELECT {COLUMNS} FROM {FROM} WHERE d.tenant_id=$1 AND d.company_id=$2 ORDER BY {}",
         order(sort, direction)
@@ -101,8 +137,45 @@ pub async fn list(
         .query(&sql, &[&scope.tenant(), &company_id])
         .await?
         .iter()
-        .map(Department::from_row)
+        .map(|row| Department::from_row(row).redact(&restricted))
         .collect())
+}
+
+/// The `departments` fields the scope is restricted from, on the caller's
+/// connection or transaction.
+pub(crate) async fn restrictions(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+) -> Result<HashSet<String>> {
+    bilibi_authz::restrictions_for(client, scope, TABLE).await
+}
+
+/// The refusal of a status the actor is restricted from: a create may take
+/// only the default status, which an absent status would give it anyway, and
+/// a status change is refused outright.
+pub(crate) fn refuse_restricted_status(
+    restricted: &HashSet<String>,
+    status: Option<&str>,
+) -> Option<FieldError> {
+    (restricted.contains("status") && status.is_none_or(|status| status != DEFAULT_STATUS))
+        .then(|| FieldError::new("status", "is restricted"))
+}
+
+/// Locks one department row for a reviewed plan before any owner commit, so
+/// a batch takes its department locks in id order after the company rows.
+pub(crate) async fn lock_row(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    department_id: i64,
+) -> Result<()> {
+    client
+        .execute(
+            "SELECT id FROM company_departments WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE",
+            &[&scope.tenant(), &company_id, &department_id],
+        )
+        .await?;
+    Ok(())
 }
 
 /// The active department types the company does not have yet: what a create
@@ -163,9 +236,12 @@ pub async fn create(
     status: &str,
 ) -> std::result::Result<Outcome, WriteError> {
     authorize_add(tx.sql(), scope, company_id, true).await?;
+    let restricted = restrictions(tx.sql(), scope).await?;
     let mut errors = Vec::new();
     if !STATUSES.contains(&status) {
         errors.push(FieldError::new("status", "is invalid"));
+    } else if let Some(error) = refuse_restricted_status(&restricted, Some(status)) {
+        errors.push(error);
     }
     let department_type =
         crate::reference_types::get_department_type(tx.sql(), department_type_id).await?;
@@ -207,7 +283,7 @@ pub async fn create(
             })
         })
         .await?;
-    Ok(Outcome::Saved(created))
+    Ok(Outcome::Saved(created.redact(&restricted)))
 }
 
 async fn lock(
@@ -219,13 +295,7 @@ async fn lock(
     if department_id <= 0 {
         return Err(WriteError::NotFound);
     }
-    client
-        .execute(
-            "SELECT id FROM company_departments WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE",
-            &[&scope.tenant(), &company_id, &department_id],
-        )
-        .await
-        .map_err(Error::from)?;
+    lock_row(client, scope, company_id, department_id).await?;
     find(client, scope, company_id, department_id).await
 }
 
@@ -238,7 +308,10 @@ pub(crate) async fn get(
     bilibi_authz::authorize_key(client, scope, VIEW).await?;
     require_live(client, scope, company_id).await?;
     crate::setup::admit(client, scope, company_id).await?;
-    find(client, scope, company_id, department_id).await
+    let restricted = restrictions(client, scope).await?;
+    Ok(find(client, scope, company_id, department_id)
+        .await?
+        .redact(&restricted))
 }
 
 async fn find(
@@ -282,8 +355,12 @@ pub async fn update_status(
             "is invalid",
         )]));
     }
+    let restricted = restrictions(tx.sql(), scope).await?;
+    if let Some(error) = refuse_restricted_status(&restricted, None) {
+        return Ok(Outcome::Refused(vec![error]));
+    }
     if before.status == status {
-        return Ok(Outcome::Saved(before));
+        return Ok(Outcome::Saved(before.redact(&restricted)));
     }
     let status = status.to_owned();
     let tenant = scope.tenant();
@@ -298,7 +375,7 @@ pub async fn update_status(
             })
         })
         .await?;
-    Ok(Outcome::Saved(saved))
+    Ok(Outcome::Saved(saved.redact(&restricted)))
 }
 
 pub async fn delete(
@@ -443,6 +520,7 @@ pub async fn update_head(
     if before.version != version {
         return Err(WriteError::Stale);
     }
+    let restricted = restrictions(tx.sql(), scope).await?;
     if let Some(head) = head_affiliation_id {
         let eligible = match head_directory() {
             Some(directory) => directory
@@ -460,7 +538,7 @@ pub async fn update_head(
         }
     }
     if before.head_affiliation_id == head_affiliation_id {
-        return Ok(Outcome::Saved(before));
+        return Ok(Outcome::Saved(before.redact(&restricted)));
     }
     let tenant = scope.tenant();
     let saved = tx
@@ -474,5 +552,5 @@ pub async fn update_head(
             })
         })
         .await?;
-    Ok(Outcome::Saved(saved))
+    Ok(Outcome::Saved(saved.redact(&restricted)))
 }

@@ -13,6 +13,7 @@ use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::HashSet;
 use tokio_postgres::{GenericClient, Row};
 
 pub const CATEGORIES: [&str; 4] = ["administrative", "operational", "revenue", "support"];
@@ -396,6 +397,10 @@ pub async fn create_legal_entity_type(
     new: &NewType,
 ) -> Result<Outcome<LegalEntityType>> {
     authorize_write(tx.sql(), scope, CREATE).await?;
+    let refused = refuse_restricted_new(new, &restrictions(tx.sql(), scope, false).await?);
+    if !refused.is_empty() {
+        return Ok(Outcome::Refused(refused));
+    }
     let new = match normalize_new(new, false) {
         Ok(new) => new,
         Err(errors) => return Ok(Outcome::Refused(errors)),
@@ -462,6 +467,74 @@ pub async fn create_department_type(
         })
         .await?;
     Ok(Outcome::Saved(created))
+}
+
+/// The Grid table whose field restrictions apply to legal entity types.
+/// Department types are not a Grid table, so none of their fields is
+/// restrictable.
+pub(crate) const LEGAL_ENTITY_TABLE: &str = "legal_entity_types";
+
+/// The catalog fields the scope is restricted from (a legal entity type's
+/// `code` and `is_active`), on the caller's connection or transaction.
+pub(crate) async fn restrictions(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    department: bool,
+) -> Result<HashSet<String>> {
+    if department {
+        return Ok(HashSet::new());
+    }
+    bilibi_authz::restrictions_for(client, scope, LEGAL_ENTITY_TABLE).await
+}
+
+/// A new type may not set a field the actor is restricted from: the code is
+/// always set, the availability only when supplied (absent is active).
+pub(crate) fn refuse_restricted_new(
+    new: &NewType,
+    restricted: &HashSet<String>,
+) -> Vec<FieldError> {
+    let mut errors = Vec::new();
+    if restricted.contains("code") {
+        errors.push(FieldError::new("code", "is restricted"));
+    }
+    if new.is_active.is_some() && restricted.contains("is_active") {
+        errors.push(FieldError::new("is_active", "is restricted"));
+    }
+    errors
+}
+
+/// An availability change writes `is_active`, which a restricted actor may not.
+pub(crate) fn refuse_restricted_availability(
+    restricted: &HashSet<String>,
+) -> std::result::Result<(), WriteError> {
+    if restricted.contains("is_active") {
+        return Err(WriteError::Invalid(vec![FieldError::new(
+            "is_active",
+            "is restricted",
+        )]));
+    }
+    Ok(())
+}
+
+/// Locks one catalog row for a reviewed plan before any owner commit, so a
+/// batch takes its catalog locks in id order.
+pub(crate) async fn lock_row(
+    client: &(impl GenericClient + Sync),
+    department: bool,
+    id: i64,
+) -> Result<()> {
+    let table = if department {
+        "company_department_types"
+    } else {
+        "company_legal_entity_types"
+    };
+    client
+        .execute(
+            &format!("SELECT id FROM {table} WHERE id=$1 FOR UPDATE"),
+            &[&id],
+        )
+        .await?;
+    Ok(())
 }
 
 /// The row as the update will overwrite it, locked; `Stale` when the form's
@@ -569,6 +642,7 @@ pub async fn set_legal_entity_type_availability(
     is_active: bool,
 ) -> std::result::Result<LegalEntityType, WriteError> {
     authorize_write(tx.sql(), scope, UPDATE).await?;
+    refuse_restricted_availability(&restrictions(tx.sql(), scope, false).await?)?;
     let row = lock_version(
         tx.sql(),
         "company_legal_entity_types",
