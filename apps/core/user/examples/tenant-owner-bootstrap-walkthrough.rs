@@ -791,6 +791,7 @@ async fn main() -> Result<()> {
                 name: "Member".into(),
                 email: member_email.into(),
                 roles: Vec::new(),
+                company: None,
             },
         )
         .await

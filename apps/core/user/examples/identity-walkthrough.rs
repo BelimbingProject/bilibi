@@ -896,6 +896,7 @@ async fn account_bounds(
                 name: "Invited while impersonating".into(),
                 email: "impersonated-invite@example.test".into(),
                 roles: Vec::new(),
+                company: None,
             },
         )
         .await;

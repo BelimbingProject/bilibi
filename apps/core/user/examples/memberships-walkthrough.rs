@@ -291,6 +291,7 @@ async fn main() -> Result<()> {
                 name: "Ada in the other workspace".into(),
                 email: "manager@example.test".into(),
                 roles: Vec::new(),
+                company: None,
             },
         )
         .await
@@ -745,6 +746,7 @@ async fn main() -> Result<()> {
                 name: "New Member".into(),
                 email: "new-member@example.test".into(),
                 roles: Vec::new(),
+                company: None,
             },
         )
         .await
@@ -768,6 +770,26 @@ async fn main() -> Result<()> {
     if scope.tenant() != 2 || new_user != new_invitation.user || scope.user() != new_user {
         return Err(Error::Internal);
     }
+    let unseated: bool = client
+        .query_one(
+            "SELECT u.person_id IS NOT NULL OR EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.person_id=u.person_id) FROM users u WHERE u.tenant_id=$1 AND u.id=$2",
+            &[&scope.tenant(), &new_user],
+        )
+        .await?
+        .get(0);
+    let stored_company: Option<i64> = client
+        .query_one(
+            "SELECT company_id FROM user_invitations WHERE tenant_id=$1 AND user_id=$2",
+            &[&scope.tenant(), &new_user],
+        )
+        .await?
+        .get(0);
+    println!(
+        "Invitation without a company leaves no desk: seated={unseated} company={stored_company:?}"
+    );
+    if unseated || stored_company.is_some() {
+        return Err(Error::Internal);
+    }
     if !matches!(
         users
             .accept_new_member_invitation(db, &new_token, "new-member-password")
@@ -785,6 +807,146 @@ async fn main() -> Result<()> {
         .get(0);
     println!("Token one-time and digest-only: reused=false plaintext_stored={stored_plaintext}");
     if stored_plaintext {
+        return Err(Error::Internal);
+    }
+
+    let wrong = users
+        .invite_member(
+            db,
+            &inviter,
+            &InvitationInput {
+                name: "Wrong company".into(),
+                email: "wrong-company@example.test".into(),
+                roles: Vec::new(),
+                company: Some(1),
+            },
+        )
+        .await;
+    let wrong_company = matches!(
+        &wrong,
+        Err(InvitationError::Validation(errors))
+            if errors.iter().any(|error| error.field == "company_id" && error.message.contains("no longer available"))
+    );
+    println!("A company of another workspace is refused: {wrong_company}");
+    if !wrong_company {
+        println!("{wrong:?}");
+        return Err(Error::Internal);
+    }
+    let home: i64 = client
+        .query_one(
+            "SELECT id FROM companies WHERE tenant_id=$1 AND deleted_at IS NULL AND status='active' ORDER BY id LIMIT 1",
+            &[&inviter.tenant()],
+        )
+        .await?
+        .get(0);
+    client
+        .execute(
+            "UPDATE companies SET status='archived' WHERE tenant_id=$1 AND id=$2",
+            &[&inviter.tenant(), &home],
+        )
+        .await?;
+    let archived = users
+        .invite_member(
+            db,
+            &inviter,
+            &InvitationInput {
+                name: "Archived company".into(),
+                email: "archived-company@example.test".into(),
+                roles: Vec::new(),
+                company: Some(home),
+            },
+        )
+        .await;
+    client
+        .execute(
+            "UPDATE companies SET status='active' WHERE tenant_id=$1 AND id=$2",
+            &[&inviter.tenant(), &home],
+        )
+        .await?;
+    let archived_company = matches!(
+        &archived,
+        Err(InvitationError::Validation(errors))
+            if errors.iter().any(|error| error.field == "company_id" && error.message.contains("archived"))
+    );
+    println!("An archived company is refused: {archived_company}");
+    if !archived_company {
+        println!("{archived:?}");
+        return Err(Error::Internal);
+    }
+
+    let admin_login = users
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await
+        .map_err(|_| Error::Unauthorized)?;
+    let admin = app.security.guard(db, &admin_login.token).await?;
+    let staff: i64 = client
+        .query_one(
+            "SELECT id FROM roles WHERE tenant_id=$1 AND code='staff'",
+            &[&admin.tenant()],
+        )
+        .await?
+        .get(0);
+    let workplace: i64 = client
+        .query_one(
+            "SELECT id FROM companies WHERE tenant_id=$1 AND deleted_at IS NULL AND status='active' ORDER BY id LIMIT 1",
+            &[&admin.tenant()],
+        )
+        .await?
+        .get(0);
+    let before = count(&mailbox);
+    let seated_invitation = users
+        .invite_member(
+            db,
+            &admin,
+            &InvitationInput {
+                name: "Seated Member".into(),
+                email: "seated-member@example.test".into(),
+                roles: vec![staff],
+                company: Some(workplace),
+            },
+        )
+        .await
+        .map_err(|error| {
+            println!("seated invitation refused: {error}");
+            Error::Invalid
+        })?;
+    let stored: Option<i64> = client
+        .query_one(
+            "SELECT company_id FROM user_invitations WHERE id=$1",
+            &[&seated_invitation.id],
+        )
+        .await?
+        .get(0);
+    let seated_token = invitation_token(&mailbox, before).await?;
+    let seated_user = users
+        .accept_new_member_invitation(db, &seated_token, "seated-member-password")
+        .await
+        .map_err(|error| {
+            println!("seated acceptance refused: {error}");
+            Error::Invalid
+        })?;
+    let row = client
+        .query_one(
+            "SELECT u.person_id, EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.person_id=u.person_id AND d.company_id=$3) FROM users u WHERE u.tenant_id=$1 AND u.id=$2",
+            &[&admin.tenant(), &seated_user, &workplace],
+        )
+        .await?;
+    let person: Option<i64> = row.get(0);
+    let desk: bool = row.get(1);
+    let seated_login = users
+        .login(db, "seated-member@example.test", "seated-member-password")
+        .await
+        .map_err(|_| Error::Unauthorized)?;
+    let seated = app.security.guard(db, &seated_login.token).await?;
+    let landed = seated.current_company().map(|company| company.get());
+    println!(
+        "Invitation company seats the member: stored={stored:?} person={person:?} desk={desk} company={landed:?}"
+    );
+    if stored != Some(workplace) || person.is_none() || !desk || landed != Some(workplace) {
         return Err(Error::Internal);
     }
     Ok(())

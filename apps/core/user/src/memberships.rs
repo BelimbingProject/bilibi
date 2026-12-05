@@ -25,6 +25,9 @@ pub struct InvitationInput {
     pub email: String,
     /// Authorization roles to preassign to the pending tenant account.
     pub roles: Vec<i64>,
+    /// The company the new member works in once they accept. `None` stores
+    /// none and leaves them with no desk.
+    pub company: Option<i64>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -88,9 +91,11 @@ pub struct OpenInvitation {
     pub sent_at: String,
     pub expires_at: String,
     pub expired: bool,
+    /// The company the invitation will seat them at, when one was chosen.
+    pub company: Option<i64>,
 }
 
-const OPEN_INVITATION: &str = "SELECT v.id,v.user_id,u.name,v.email,to_char(v.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),to_char(v.expires_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),v.expires_at<=clock_timestamp() FROM user_invitations v JOIN users u ON u.tenant_id=v.tenant_id AND u.id=v.user_id WHERE v.tenant_id=$1 AND v.accepted_at IS NULL AND v.revoked_at IS NULL AND u.status='invited' AND u.deleted_at IS NULL";
+const OPEN_INVITATION: &str = "SELECT v.id,v.user_id,u.name,v.email,to_char(v.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),to_char(v.expires_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),v.expires_at<=clock_timestamp(),v.company_id FROM user_invitations v JOIN users u ON u.tenant_id=v.tenant_id AND u.id=v.user_id WHERE v.tenant_id=$1 AND v.accepted_at IS NULL AND v.revoked_at IS NULL AND u.status='invited' AND u.deleted_at IS NULL";
 
 fn open_invitation(row: &tokio_postgres::Row) -> OpenInvitation {
     OpenInvitation {
@@ -101,6 +106,7 @@ fn open_invitation(row: &tokio_postgres::Row) -> OpenInvitation {
         sent_at: row.get(4),
         expires_at: row.get(5),
         expired: row.get(6),
+        company: row.get(7),
     }
 }
 
@@ -373,6 +379,7 @@ impl UserService {
                 format!("include role {role}, which you cannot give"),
             )]));
         }
+        crate::invitation_company::require_company(client, scope.tenant(), input.company).await?;
         Ok(client
             .query_opt(
                 "SELECT 1 FROM user_invitations WHERE tenant_id=$1 AND email=$2 AND accepted_at IS NULL AND revoked_at IS NULL",
@@ -476,6 +483,8 @@ impl UserService {
                 "already belongs to this workspace",
             )]));
         }
+        crate::invitation_company::require_company(tx.sql(), tenant, input.company).await?;
+        let company = input.company;
         let tenant_name: String = tx
             .sql()
             .query_one(
@@ -525,8 +534,8 @@ impl UserService {
                         .get(0);
                     let id: i64 = sql
                         .query_one(
-                            "INSERT INTO user_invitations(tenant_id,user_id,email,token_hash,invited_by,expires_at) VALUES($1,$2,$3,$4,$5,now()+make_interval(days=>$6::int)) RETURNING id",
-                            &[&tenant, &user, &insert_email, &token_hash, &inviter, &days],
+                            "INSERT INTO user_invitations(tenant_id,user_id,email,token_hash,invited_by,expires_at,company_id) VALUES($1,$2,$3,$4,$5,now()+make_interval(days=>$6::int),$7) RETURNING id",
+                            &[&tenant, &user, &insert_email, &token_hash, &inviter, &days, &company],
                         )
                         .await?
                         .get(0);
@@ -540,7 +549,7 @@ impl UserService {
                         kind: "user.invitation".into(),
                         id,
                         old: json!(null),
-                        new: json!({"user_id": user, "email": insert_email, "status": "pending"}),
+                        new: json!({"user_id": user, "email": insert_email, "status": "pending", "company_id": company}),
                     });
                     Ok((Invitation { id, user, email: insert_email }, changes))
                 })
@@ -596,7 +605,7 @@ impl UserService {
         bilibi_authz::authorize_key(&**client, &scope, INVITE).await?;
         let Some(row) = client
             .query_opt(
-                "SELECT u.name,inv.email FROM users u JOIN user_invitations inv ON inv.tenant_id=u.tenant_id AND inv.user_id=u.id WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.status='invited' AND u.deleted_at IS NULL AND inv.accepted_at IS NULL AND inv.revoked_at IS NULL ORDER BY inv.id DESC LIMIT 1",
+                "SELECT u.name,inv.email,inv.company_id FROM users u JOIN user_invitations inv ON inv.tenant_id=u.tenant_id AND inv.user_id=u.id WHERE u.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.status='invited' AND u.deleted_at IS NULL AND inv.accepted_at IS NULL AND inv.revoked_at IS NULL ORDER BY inv.id DESC LIMIT 1",
                 &[&scope.tenant(), &user],
             )
             .await?
@@ -617,6 +626,7 @@ impl UserService {
                 name: row.get(0),
                 email: row.get(1),
                 roles,
+                company: row.get(2),
             },
             named,
         )))
@@ -842,6 +852,7 @@ impl UserService {
         };
         self.settle_tenant_owner_in(&mut tx, tenant, user, invitation)
             .await?;
+        crate::invitation_company::seat(self, &mut tx, tenant, user, &digest(raw_token)).await?;
         tx.commit().await?;
         Ok(user)
     }
@@ -898,6 +909,7 @@ impl UserService {
             tx.rollback().await?;
             return refusal;
         }
+        crate::invitation_company::seat(self, &mut tx, tenant, user, &digest(raw_token)).await?;
         tx.commit().await?;
         Ok(user)
     }
