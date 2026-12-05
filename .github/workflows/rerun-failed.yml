@@ -37,7 +37,7 @@ jobs:
               });
               if (run.event !== 'pull_request' || run.head_sha !== pr.head.sha ||
                   run.head_branch !== pr.head.ref || run.head_repository?.id !== pr.head.repo.id ||
-                  run.status !== 'completed' || run.conclusion !== 'failure') {
+                  run.status !== 'completed' || !['failure', 'timed_out'].includes(run.conclusion)) {
                 throw new Error('That run must be a failed pull-request workflow for the current head of this PR.');
               }
               if (run.pull_requests.length) {
