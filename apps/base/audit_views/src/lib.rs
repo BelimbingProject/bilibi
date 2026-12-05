@@ -18,6 +18,7 @@ mod extensions;
 mod history;
 mod integrity;
 mod mutations;
+mod names;
 mod operations;
 mod partitions;
 mod period;
@@ -163,7 +164,7 @@ bilibi_dashboard::contribute!(
 
 inventory::submit! {
     Module { id: MODULE, layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/audit", "base/authz", "base/grid", "base/ui", "base/dashboard", "base/menu", "base/datetime", "base/locale", "base/queue", "base/settings", "base/agent_api"],
+        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/audit", "base/authz", "base/grid", "base/ui", "base/dashboard", "base/menu", "base/datetime", "base/locale", "base/queue", "base/settings", "base/agent_api", "base/principal_directory", "base/records"],
         migrations: &[],
         services: &[
             Service { id: operations::SERVICE, factory: |services| {
@@ -177,6 +178,7 @@ inventory::submit! {
                     contracts: services.get(bilibi_agent_api::page::SERVICE)?,
                     display: services.get("base/datetime.display")?,
                     locales: services.get("base/locale.locales")?,
+                    directory: services.get("base/principal_directory.directory")?,
                 }))))
             } },
             Service { id: "base/audit_views.integrity", factory: |services| {
@@ -195,12 +197,15 @@ inventory::submit! {
                 Ok(Arc::new(PageService::<Scope, Error>(Arc::new(mutations::Pages {
                     display: services.get("base/datetime.display")?,
                     locales: services.get("base/locale.locales")?,
+                    directory: services.get("base/principal_directory.directory")?,
+                    records: services.get(bilibi_records::SERVICE)?,
                 }))))
             } },
             Service { id: "base/audit_views.history", factory: |services| {
                 Ok(Arc::new(PageService::<Scope, Error>(Arc::new(history::Panels {
                     display: services.get("base/datetime.display")?,
                     locales: services.get("base/locale.locales")?,
+                    directory: services.get("base/principal_directory.directory")?,
                     extensions: Arc::new(extensions::by_record()?),
                 }))))
             } },
@@ -208,6 +213,7 @@ inventory::submit! {
                 Ok(Arc::new(PageService::<Scope, Error>(Arc::new(activity::Panels {
                     display: services.get("base/datetime.display")?,
                     locales: services.get("base/locale.locales")?,
+                    records: services.get(bilibi_records::SERVICE)?,
                 }))))
             } },
         ],

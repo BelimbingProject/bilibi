@@ -196,6 +196,10 @@ pub struct RecentMutation {
     pub id: i64,
     pub event: String,
     pub auditable_type: String,
+    pub auditable_id: String,
+    /// The recorded subject name, or `new_values.name` when the subject
+    /// column was left empty.
+    pub subject_name: Option<String>,
     pub occurred_at: SystemTime,
 }
 
@@ -256,7 +260,13 @@ pub async fn list_actions(
             "(a.event ILIKE ${n} OR coalesce(a.actor_role,'') ILIKE ${n} OR coalesce(a.url,'') ILIKE ${n} OR coalesce(a.trace_id,'') ILIKE ${n} OR coalesce(a.agent_self_report,'') ILIKE ${n} OR coalesce(a.client_identity,'') ILIKE ${n} OR coalesce(a.agent_permission,'') ILIKE ${n} OR (a.agent_permission='skip_review' AND ${skip}::text ILIKE ${n}) OR (a.agent_permission='full' AND ${full}::text ILIKE ${n}) OR a.actor_type ILIKE ${n} OR a.payload::text ILIKE ${n})"
         ));
     }
-    if !query.actor_type.is_empty() {
+    if query.actor_type == "ai" {
+        // AI Connect writes stay `actor_type = user`. The employee kind is
+        // `agent`, so this filter is the recorded AI Connect fields.
+        filters.push(
+            "(a.agent_permission IS NOT NULL OR a.client_identity IS NOT NULL OR a.agent_self_report IS NOT NULL)".into(),
+        );
+    } else if !query.actor_type.is_empty() {
         params.push(&query.actor_type);
         filters.push(format!("a.actor_type=${}", params.len()));
     }
@@ -374,7 +384,7 @@ pub async fn recent_mutations(
     }
     Ok(client
         .query(
-            "SELECT id,event,auditable_type,occurred_at FROM base_audit_mutations \
+            "SELECT id,event,auditable_type,auditable_id,coalesce(subject_name, new_values->>'name'),occurred_at FROM base_audit_mutations \
              WHERE tenant_id=$1 ORDER BY occurred_at DESC,id DESC LIMIT $2",
             &[&scope.tenant(), &limit],
         )
@@ -384,7 +394,9 @@ pub async fn recent_mutations(
             id: row.get(0),
             event: row.get(1),
             auditable_type: row.get(2),
-            occurred_at: row.get(3),
+            auditable_id: row.get(3),
+            subject_name: row.get(4),
+            occurred_at: row.get(5),
         })
         .collect())
 }

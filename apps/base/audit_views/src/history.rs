@@ -52,6 +52,7 @@ const MAX_RECORDS: usize = 8192;
 pub(crate) struct Panels {
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
+    pub directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
     /// Other modules' kinds that extend a record kind (`HISTORY_KINDS`).
     pub extensions: Arc<std::collections::BTreeMap<&'static str, Vec<&'static str>>>,
 }
@@ -235,6 +236,7 @@ impl Page<Scope, Error> for Panels {
                 pages: Panels {
                     display: self.display.clone(),
                     locales: self.locales.clone(),
+                    directory: self.directory.clone(),
                     extensions: self.extensions.clone(),
                 },
                 id,
@@ -300,14 +302,27 @@ impl Panel {
             }
         };
         mutations::withhold(&**client, scope, &mut trail).await?;
+        let mut ids = Vec::new();
+        for entry in &trail {
+            if entry.actor_id > 0 {
+                ids.push(entry.actor_id);
+            }
+            if let Some(id) = entry.impersonator_id.filter(|id| *id > 0) {
+                ids.push(id);
+            }
+        }
+        let names = crate::names::Names::read(&self.pages.directory, &**client, scope, ids).await;
         let mut entries = Vec::new();
         for entry in &trail {
             let prefix = format!("{}-entry-{}", self.id, entry.id);
             let (badge, event) = event_badge(&entry.event);
             let mut actor = format!(
                 "{}{}",
-                present::actor_label(&entry.into()),
-                present::impersonated_suffix(&entry.into())
+                present::actor_label(&entry.into(), names.get(entry.actor_id)),
+                present::impersonated_suffix(
+                    &entry.into(),
+                    entry.impersonator_id.and_then(|id| names.get(id)),
+                )
             );
             if let Some(client) = &entry.client_identity {
                 actor.push_str(&format!(" · {}: {client}", ClientIdentity::LABEL));
@@ -317,6 +332,15 @@ impl Panel {
             }
             if let Some(permission) = crate::permission_label(entry.agent_permission.as_deref()) {
                 actor.push_str(&format!(" · AI Connect: {permission}"));
+            } else if present::acted_through_ai(
+                entry.agent_permission.as_deref(),
+                entry.client_identity.as_deref(),
+                entry.agent_self_report.as_deref(),
+            ) && entry.client_identity.is_none()
+                && entry.agent_self_report.is_none()
+            {
+                // TODO(copy): the existing term, with no level to put after it.
+                actor.push_str(" · AI Connect");
             }
             entries.push(Entry {
                 id: entry.id,
