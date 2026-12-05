@@ -333,15 +333,18 @@ impl Public {
     /// for a challenge and a provider is bound. `None` leaves the host's usual
     /// policy in place, which is every page while the setting is off.
     pub async fn content_policy(&self, db: &Db, scope: &PublicScope) -> Result<Option<String>> {
-        if !self.challenge_on(db, scope).await? {
-            return Ok(None);
-        }
         let offer = self
             .challenge
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref()
             .map(|bound| bound.offer);
-        Ok(offer.map(policy))
+        let Some(offer) = offer else {
+            return Ok(None);
+        };
+        if !self.challenge_on(db, scope).await? {
+            return Ok(None);
+        }
+        Ok(Some(policy(offer)))
     }
 }
