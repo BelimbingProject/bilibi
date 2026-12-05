@@ -46,10 +46,27 @@ fn mode(input: &Value) -> Result<Mode> {
         .and_then(Mode::parse)
         .ok_or(Error::Invalid)
 }
+fn removal_gone(snapshot: &Value) -> bool {
+    snapshot.as_array().is_some_and(|items| {
+        !items.is_empty()
+            && items.iter().all(|item| {
+                item.get("rows")
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty)
+            })
+    })
+}
 struct Read;
 impl ReadHandler for Read {
     fn owner(&self) -> &'static str {
         MODULE
+    }
+    /// Catalog, saved rows, role choices and the selected snapshot are one read.
+    fn requires_transaction(&self) -> bool {
+        true
+    }
+    fn isolation(&self) -> tokio_postgres::IsolationLevel {
+        tokio_postgres::IsolationLevel::RepeatableRead
     }
     fn call<'a>(
         &'a self,
@@ -58,7 +75,7 @@ impl ReadHandler for Read {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let tx = client.sql_client().await?;
+            let tx = client.transaction().ok_or(Error::Internal)?;
             let selected = if input["fields"].is_null() {
                 Vec::new()
             } else {
@@ -102,6 +119,13 @@ impl WriteHandler for Write {
     fn requires_homogeneous_plan(&self) -> bool {
         true
     }
+    fn plan_companions(&self) -> &'static [&'static str] {
+        if self.0 {
+            &[SET]
+        } else {
+            &[REMOVE]
+        }
+    }
     fn owner(&self) -> &'static str {
         MODULE
     }
@@ -122,20 +146,15 @@ impl WriteHandler for Write {
             if self.0 && fields.len() != 1 {
                 return Err(Error::Invalid.into());
             }
+            let sql = client.transaction().ok_or(Error::Internal)?;
+            let selected_roles = if self.0 { Vec::new() } else { roles(input)? };
+            let selected_mode = if self.0 { Mode::Withhold } else { mode(input)? };
             if !self.0 {
                 owner()?
-                    .validate_on(
-                        client.sql_client().await?,
-                        scope,
-                        &fields,
-                        &roles(input)?,
-                        mode(input)?,
-                    )
+                    .validate_on(sql, scope, &fields, &selected_roles, selected_mode)
                     .await?;
             }
-            let before = owner()?
-                .snapshot_on(client.sql_client().await?, scope, &fields)
-                .await?;
+            let before = owner()?.snapshot_on(sql, scope, &fields).await?;
             if before != input["expected"] {
                 return Err(Error::Conflict.into());
             }
@@ -147,6 +166,21 @@ impl WriteHandler for Write {
                         "Review each field restriction once per plan.",
                     ));
                 }
+            }
+            if self.0 && removal_gone(&before) {
+                return Err(Error::NotFound.into());
+            }
+            if !self.0
+                && owner()?
+                    .set_is_unchanged(sql, scope, &fields, &selected_roles, selected_mode)
+                    .await?
+            {
+                return Ok(FieldRestrictions::unchanged_set(
+                    &fields,
+                    &selected_roles,
+                    selected_mode,
+                )
+                .into());
             }
             Ok(json!({"summary":if self.0 { "Remove field restriction" } else { "Change field restrictions" },"fields":fields,"before":before,"roles":input.get("roles"),"mode":input.get("mode")}).into())
         })
@@ -174,8 +208,21 @@ impl WriteHandler for Write {
                     return Err(Error::NotFound.into());
                 }
             } else {
+                let selected_roles = roles(input)?;
+                let selected_mode = mode(input)?;
+                if owner()?
+                    .set_is_unchanged(tx.sql(), scope, &fields, &selected_roles, selected_mode)
+                    .await?
+                {
+                    return Ok(FieldRestrictions::unchanged_set(
+                        &fields,
+                        &selected_roles,
+                        selected_mode,
+                    )
+                    .into());
+                }
                 owner()?
-                    .put_many_mode_in(tx, scope, &fields, &roles(input)?, mode(input)?)
+                    .put_many_mode_in(tx, scope, &fields, &selected_roles, selected_mode)
                     .await?;
             }
             Ok(json!({"fields":fields}).into())
