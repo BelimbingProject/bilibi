@@ -291,6 +291,7 @@ async fn main() -> Result<()> {
                 name: "Ada in the other workspace".into(),
                 email: "manager@example.test".into(),
                 roles: Vec::new(),
+                company: None,
             },
         )
         .await
@@ -745,6 +746,7 @@ async fn main() -> Result<()> {
                 name: "New Member".into(),
                 email: "new-member@example.test".into(),
                 roles: Vec::new(),
+                company: None,
             },
         )
         .await
@@ -768,6 +770,26 @@ async fn main() -> Result<()> {
     if scope.tenant() != 2 || new_user != new_invitation.user || scope.user() != new_user {
         return Err(Error::Internal);
     }
+    let unseated: bool = client
+        .query_one(
+            "SELECT u.person_id IS NOT NULL OR EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.person_id=u.person_id) FROM users u WHERE u.tenant_id=$1 AND u.id=$2",
+            &[&scope.tenant(), &new_user],
+        )
+        .await?
+        .get(0);
+    let stored_company: Option<i64> = client
+        .query_one(
+            "SELECT company_id FROM user_invitations WHERE tenant_id=$1 AND user_id=$2",
+            &[&scope.tenant(), &new_user],
+        )
+        .await?
+        .get(0);
+    println!(
+        "Invitation without a company leaves no desk: seated={unseated} company={stored_company:?}"
+    );
+    if unseated || stored_company.is_some() {
+        return Err(Error::Internal);
+    }
     if !matches!(
         users
             .accept_new_member_invitation(db, &new_token, "new-member-password")
@@ -785,6 +807,279 @@ async fn main() -> Result<()> {
         .get(0);
     println!("Token one-time and digest-only: reused=false plaintext_stored={stored_plaintext}");
     if stored_plaintext {
+        return Err(Error::Internal);
+    }
+
+    let wrong = users
+        .invite_member(
+            db,
+            &inviter,
+            &InvitationInput {
+                name: "Wrong company".into(),
+                email: "wrong-company@example.test".into(),
+                roles: Vec::new(),
+                company: Some(1),
+            },
+        )
+        .await;
+    let wrong_company = matches!(
+        &wrong,
+        Err(InvitationError::Validation(errors))
+            if errors.iter().any(|error| error.field == "company_id" && error.message.contains("no longer available"))
+    );
+    println!("A company of another workspace is refused: {wrong_company}");
+    if !wrong_company {
+        println!("{wrong:?}");
+        return Err(Error::Internal);
+    }
+    let home: i64 = client
+        .query_one(
+            "SELECT id FROM companies WHERE tenant_id=$1 AND deleted_at IS NULL AND status='active' ORDER BY id LIMIT 1",
+            &[&inviter.tenant()],
+        )
+        .await?
+        .get(0);
+    client
+        .execute(
+            "UPDATE companies SET status='archived' WHERE tenant_id=$1 AND id=$2",
+            &[&inviter.tenant(), &home],
+        )
+        .await?;
+    let archived = users
+        .invite_member(
+            db,
+            &inviter,
+            &InvitationInput {
+                name: "Archived company".into(),
+                email: "archived-company@example.test".into(),
+                roles: Vec::new(),
+                company: Some(home),
+            },
+        )
+        .await;
+    client
+        .execute(
+            "UPDATE companies SET status='active' WHERE tenant_id=$1 AND id=$2",
+            &[&inviter.tenant(), &home],
+        )
+        .await?;
+    let archived_company = matches!(
+        &archived,
+        Err(InvitationError::Validation(errors))
+            if errors.iter().any(|error| error.field == "company_id" && error.message.contains("archived"))
+    );
+    println!("An archived company is refused: {archived_company}");
+    if !archived_company {
+        println!("{archived:?}");
+        return Err(Error::Internal);
+    }
+
+    let admin_login = users
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await
+        .map_err(|_| Error::Unauthorized)?;
+    let admin = app.security.guard(db, &admin_login.token).await?;
+    let staff: i64 = client
+        .query_one(
+            "SELECT id FROM roles WHERE tenant_id=$1 AND code='staff'",
+            &[&admin.tenant()],
+        )
+        .await?
+        .get(0);
+    let workplace: i64 = client
+        .query_one(
+            "SELECT id FROM companies WHERE tenant_id=$1 AND deleted_at IS NULL AND status='active' ORDER BY id LIMIT 1",
+            &[&admin.tenant()],
+        )
+        .await?
+        .get(0);
+    let before = count(&mailbox);
+    let seated_invitation = users
+        .invite_member(
+            db,
+            &admin,
+            &InvitationInput {
+                name: "Seated Member".into(),
+                email: "seated-member@example.test".into(),
+                roles: vec![staff],
+                company: Some(workplace),
+            },
+        )
+        .await
+        .map_err(|error| {
+            println!("seated invitation refused: {error}");
+            Error::Invalid
+        })?;
+    let stored: Option<i64> = client
+        .query_one(
+            "SELECT company_id FROM user_invitations WHERE id=$1",
+            &[&seated_invitation.id],
+        )
+        .await?
+        .get(0);
+    let seated_token = invitation_token(&mailbox, before).await?;
+    let seated_user = users
+        .accept_new_member_invitation(db, &seated_token, "seated-member-password")
+        .await
+        .map_err(|error| {
+            println!("seated acceptance refused: {error}");
+            Error::Invalid
+        })?;
+    let row = client
+        .query_one(
+            "SELECT u.person_id, EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.person_id=u.person_id AND d.company_id=$3) FROM users u WHERE u.tenant_id=$1 AND u.id=$2",
+            &[&admin.tenant(), &seated_user, &workplace],
+        )
+        .await?;
+    let person: Option<i64> = row.get(0);
+    let desk: bool = row.get(1);
+    let seated_login = users
+        .login(db, "seated-member@example.test", "seated-member-password")
+        .await
+        .map_err(|_| Error::Unauthorized)?;
+    let seated = app.security.guard(db, &seated_login.token).await?;
+    let landed = seated.current_company().map(|company| company.get());
+    println!(
+        "Invitation company seats the member: stored={stored:?} person={person:?} desk={desk} company={landed:?}"
+    );
+    if stored != Some(workplace) || person.is_none() || !desk || landed != Some(workplace) {
+        return Err(Error::Internal);
+    }
+
+    // No role, so the invitee does not hold admin.person.create. The company
+    // still seats them: the invitation authorised the Person and the desk.
+    let before = count(&mailbox);
+    let unroled = users
+        .invite_member(
+            db,
+            &admin,
+            &InvitationInput {
+                name: "No Role Member".into(),
+                email: "no-role-member@example.test".into(),
+                roles: Vec::new(),
+                company: Some(workplace),
+            },
+        )
+        .await
+        .map_err(|error| {
+            println!("no-role invitation refused: {error}");
+            Error::Invalid
+        })?;
+    let unroled_token = invitation_token(&mailbox, before).await?;
+    let unroled_user = users
+        .accept_new_member_invitation(db, &unroled_token, "no-role-member-password")
+        .await
+        .map_err(|error| {
+            println!("no-role acceptance refused: {error}");
+            Error::Invalid
+        })?;
+    let row = client
+        .query_one(
+            "SELECT u.person_id, \
+                    EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.person_id=u.person_id AND d.company_id=$3), \
+                    (SELECT count(*) FROM authz_identity_roles r WHERE r.tenant_id=u.tenant_id AND r.user_id=u.id), \
+                    (SELECT p.tenant_id FROM persons p WHERE p.id=u.person_id) \
+             FROM users u WHERE u.tenant_id=$1 AND u.id=$2",
+            &[&admin.tenant(), &unroled_user, &workplace],
+        )
+        .await?;
+    let unroled_person: Option<i64> = row.get(0);
+    let unroled_desk: bool = row.get(1);
+    let unroled_roles: i64 = row.get(2);
+    let person_tenant: Option<i64> = row.get(3);
+    let unroled_login = users
+        .login(db, "no-role-member@example.test", "no-role-member-password")
+        .await
+        .map_err(|_| Error::Unauthorized)?;
+    let unroled_scope = app.security.guard(db, &unroled_login.token).await?;
+    let unroled_landed = unroled_scope.current_company().map(|company| company.get());
+    let person_id = unroled_person.unwrap_or(0);
+    let person_key = person_id.to_string();
+    let audit: i64 = client
+        .query_one(
+            "SELECT count(*) FROM base_audit_mutations \
+             WHERE tenant_id=$1 AND actor_type='system' AND system_principal='invitation-accept' \
+               AND ((auditable_type='person' AND auditable_id=$2) \
+                 OR (auditable_type='user.desk' AND auditable_id IN \
+                    (SELECT id::text FROM user_desks WHERE tenant_id=$1 AND person_id=$3)))",
+            &[&admin.tenant(), &person_key, &person_id],
+        )
+        .await?
+        .get(0);
+    let other_tenant: i64 = client
+        .query_one(
+            "SELECT count(*) FROM base_audit_mutations \
+             WHERE tenant_id<>$1 AND ((auditable_type='person' AND auditable_id=$2) \
+                OR (auditable_type='user.desk' AND auditable_id IN \
+                   (SELECT id::text FROM user_desks WHERE person_id=$3)))",
+            &[&admin.tenant(), &person_key, &person_id],
+        )
+        .await?
+        .get(0);
+    println!(
+        "Invitation with no role still seats: invitation={} person={unroled_person:?} desk={unroled_desk} roles={unroled_roles} company={unroled_landed:?} person_tenant={person_tenant:?} audit={audit} other_tenant={other_tenant}",
+        unroled.id
+    );
+    if unroled_person.is_none()
+        || !unroled_desk
+        || unroled_roles != 0
+        || unroled_landed != Some(workplace)
+        || person_tenant != Some(admin.tenant())
+        || audit < 2
+        || other_tenant != 0
+    {
+        return Err(Error::Internal);
+    }
+
+    // A display name past the contact limit still seats. The account keeps it;
+    // the Person name is the 160-character prefix.
+    let long_name = "L".repeat(200);
+    let before = count(&mailbox);
+    users
+        .invite_member(
+            db,
+            &admin,
+            &InvitationInput {
+                name: long_name.clone(),
+                email: "long-name-member@example.test".into(),
+                roles: Vec::new(),
+                company: Some(workplace),
+            },
+        )
+        .await
+        .map_err(|error| {
+            println!("long-name invitation refused: {error}");
+            Error::Invalid
+        })?;
+    let long_token = invitation_token(&mailbox, before).await?;
+    let long_user = users
+        .accept_new_member_invitation(db, &long_token, "long-name-member-password")
+        .await
+        .map_err(|error| {
+            println!("long-name acceptance refused: {error}");
+            Error::Invalid
+        })?;
+    let row = client
+        .query_one(
+            "SELECT length(u.name), length(p.name), p.name=left(u.name, 160), \
+                    EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.person_id=p.id AND d.company_id=$3) \
+             FROM users u JOIN persons p ON p.tenant_id=u.tenant_id AND p.id=u.person_id \
+             WHERE u.tenant_id=$1 AND u.id=$2",
+            &[&admin.tenant(), &long_user, &workplace],
+        )
+        .await?;
+    let account_len: i32 = row.get(0);
+    let contact_len: i32 = row.get(1);
+    let prefix: bool = row.get(2);
+    let long_desk: bool = row.get(3);
+    println!(
+        "A long display name still seats: account={account_len} contact={contact_len} prefix={prefix} desk={long_desk}"
+    );
+    if account_len != 200 || contact_len != 160 || !prefix || !long_desk {
         return Err(Error::Internal);
     }
     Ok(())

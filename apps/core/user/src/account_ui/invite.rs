@@ -9,8 +9,8 @@ use bilibi_database::Db;
 use bilibi_step_up::InlinePrompt;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    BackLink, Button, ButtonVariant, Choice, Field, Header, InputKind, MultiSelect, PageVariant,
-    StepUpCode, StepUpSlot,
+    Attrs, BackLink, Button, ButtonVariant, Choice, Combobox, Field, Header, InputKind,
+    MultiSelect, PageVariant, StepUpCode, StepUpSlot,
 };
 
 #[derive(Template)]
@@ -19,6 +19,7 @@ struct Form<'a> {
     invited: bool,
     name: Html,
     email: Html,
+    company: Html,
     roles: Html,
     step_up: Html,
     submit: Html,
@@ -214,6 +215,46 @@ impl Invite {
             email_field = email_field.readonly();
         }
         let email = render(&email_field)?;
+        let company_label = self
+            .pages
+            .labels
+            .labels(&**client, scope)
+            .await?
+            .record("companies", "Company");
+        let companies = crate::invitation_company::companies(&**client, scope.tenant()).await?;
+        let chosen = if self.untouched && self.replacing.is_none() {
+            crate::invitation_company::default_company(&**client, scope).await?
+        } else {
+            self.input.company
+        };
+        let chosen = chosen.filter(|id| companies.iter().any(|company| company.id == *id));
+        let company_errors = self
+            .errors
+            .iter()
+            .filter(|error| error.field == "company")
+            .map(|error| bilibi_ui::error_sentence(&company_label, &error.message))
+            .collect();
+        let mut company = Combobox::new("invitation-company", "invitation[company]")
+            .label(company_label)
+            .options(
+                companies
+                    .iter()
+                    .map(|company| {
+                        Choice::new(&company.name, company.id.to_string()).detail(&company.code)
+                    })
+                    .collect(),
+            )
+            .errors(company_errors);
+        if let Some(id) = chosen {
+            company = company.value(id.to_string());
+        }
+        if !can_invite {
+            company = company.attrs(Attrs {
+                disabled: true,
+                ..Attrs::default()
+            });
+        }
+        let company = render(&company)?;
         let mut roles_field = MultiSelect::in_form("invitation", "roles")
             .id("invitation-roles")
             .label("Roles")
@@ -262,6 +303,7 @@ impl Invite {
             invited: self.invited,
             name,
             email,
+            company,
             roles,
             step_up,
             submit: render(&Button {
@@ -355,6 +397,14 @@ impl LiveState<Scope, Error> for Invite {
                         None => fields.get("email").cloned().unwrap_or_default(),
                     },
                     roles,
+                    company: fields.get("company").and_then(|value| {
+                        let value = value.trim();
+                        if value.is_empty() {
+                            None
+                        } else {
+                            value.parse::<i64>().ok().filter(|id| *id > 0)
+                        }
+                    }),
                 };
                 self.notice.clear();
                 if action == "invite" {
@@ -389,6 +439,7 @@ impl LiveState<Scope, Error> for Invite {
                         "name": self.input.name.trim(),
                         "email": self.input.email.trim(),
                         "role_ids": self.input.roles,
+                        "company_id": self.input.company,
                     });
                     match self.pages.contracts.submit(request.db, &call, input).await {
                         Ok(_) => self.invited = true,
@@ -397,6 +448,7 @@ impl LiveState<Scope, Error> for Invite {
                                 let label = match field.as_str() {
                                     "name" => "name",
                                     "email" => "email",
+                                    "company_id" => "company",
                                     _ => "roles",
                                 };
                                 self.errors.extend(messages.into_iter().map(|message| {
@@ -425,7 +477,17 @@ impl LiveState<Scope, Error> for Invite {
                         Err(_) => self.notice = "The invitation was not sent. Try again.".into(),
                     }
                 } else {
-                    self.errors = crate::memberships::validate_invitation_input(&self.input);
+                    // A company change posts the whole form. Do not mark an
+                    // untouched name or email as blank until the invitation
+                    // is sent; a value that is present is still checked.
+                    self.errors = crate::memberships::validate_invitation_input(&self.input)
+                        .into_iter()
+                        .filter(|error| match error.field {
+                            "name" => !self.input.name.trim().is_empty(),
+                            "email" => !self.input.email.trim().is_empty(),
+                            _ => true,
+                        })
+                        .collect();
                 }
             }
             self.view(request.db, request.scope).await
