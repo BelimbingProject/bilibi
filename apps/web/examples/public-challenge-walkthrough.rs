@@ -21,8 +21,8 @@
 //! - the other tenant, whose setting is still off, embeds nothing and accepts
 //!   a submission with no token;
 //! - a plain form (`/reference/plain`) whose action does not set
-//!   `Checks::challenge` and whose page never asks still accepts a submission
-//!   with no token while the setting is on.
+//!   `Checks::challenge` and whose page never asks keeps the usual policy and
+//!   still accepts a submission with no token while the setting is on.
 //!
 //! `--refusals` adds each wrong provider to the real catalog and prints its
 //! refusal. It needs no database.
@@ -601,9 +601,11 @@ async fn main() -> Result<std::process::ExitCode> {
     )
     .await?;
     check(
-        "with the setting on, a form whose action does not ask embeds nothing and accepts a submission with no token",
+        "with the setting on, a form whose action does not ask embeds nothing, keeps the usual policy and accepts a submission with no token",
         plain.status == 200
             && challenge_of(&plain.body).is_none()
+            && !plain.csp.contains(ORIGIN_HOST)
+            && plain.csp.contains("script-src 'self'")
             && posted.status == 303
             && posted.location.starts_with(&format!("{PLAIN_PATH}?receipt="))
             && CALLS.load(Ordering::SeqCst) == calls + 2

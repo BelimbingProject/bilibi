@@ -329,9 +329,10 @@ impl Public {
         provider.0.verify(db, scope, token).await
     }
 
-    /// The content-security policy a public page needs while this tenant asks
-    /// for a challenge and a provider is bound. `None` leaves the host's usual
-    /// policy in place, which is every page while the setting is off.
+    /// The content-security policy a page that embeds the challenge needs
+    /// while this tenant asks for one and a provider is bound. `None` leaves
+    /// the host's usual policy in place. The host asks only for the page at
+    /// the path of an action with `Checks::challenge`.
     pub async fn content_policy(&self, db: &Db, scope: &PublicScope) -> Result<Option<String>> {
         let offer = self
             .challenge
