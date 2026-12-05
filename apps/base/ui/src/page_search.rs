@@ -12,7 +12,7 @@ use crate::{Html, ModalWidth};
 use askama::Template;
 
 /// The classes of one row of the dialog, a page or a record.
-const OPTION_CLASS: &str = "flex min-w-0 flex-col rounded-md px-2 py-1 text-link hover:bg-surface-muted aria-selected:bg-brand-surface aria-selected:text-brand-strong max-sm:py-3";
+const OPTION_CLASS: &str = "flex min-w-0 flex-col rounded-md px-2 py-1 text-link hover:bg-surface-muted aria-selected:bg-brand-surface aria-selected:text-brand-ink max-sm:py-3";
 
 /// One page the signed-in person may open.
 #[derive(Clone, Debug)]

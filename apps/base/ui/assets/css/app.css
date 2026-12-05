@@ -267,7 +267,10 @@
   --color-ink: var(--color-stone-900);
   --color-ink-muted: var(--color-stone-600);
   --color-ink-subtle: color-mix(in srgb, var(--color-stone-600) 50%, var(--color-stone-500));
-  --color-ink-faint: var(--color-stone-400);
+  /* Quiet text still has to be readable. Stone 400 is 2.59:1 on white.
+   * This mix stays lighter than ink-subtle and clears 4.5:1 on white,
+   * the sidebar and a sunken row. */
+  --color-ink-faint: color-mix(in srgb, var(--color-stone-600) 40%, var(--color-stone-500));
   --color-ink-inverse: var(--color-white);
   --color-link: var(--color-stone-700);
   --color-muted: var(--color-stone-600);
@@ -285,6 +288,14 @@
   --color-brand-line: var(--color-brand);
   --color-brand-strong: var(--color-lime-600);
   --color-brand-ink: var(--color-lime-950);
+  /* Focus outline. Solid brand-strong is 3.06:1 on white and 2.80:1 on the
+   * sidebar, under the 3:1 bar for a focus indicator. Mixing in brand-ink
+   * clears 3:1 on the sidebar and on sunken rows. Dark theme and adopter
+   * accents follow, because both colours are those roles. */
+  --color-focus: color-mix(in srgb, var(--color-brand-strong) 75%, var(--color-brand-ink));
+  /* The edge that identifies a text field or a secondary button. A 20%
+   * ink line is about 1.5:1; this clears 3:1 against the surface. */
+  --color-control-line: color-mix(in srgb, var(--color-ink) 55%, transparent);
 
   /* Selection — current place or choice. */
   --color-selection-line: var(--color-lime-300);
@@ -369,7 +380,7 @@
     --color-ink: var(--color-stone-100);
     --color-ink-muted: var(--color-stone-400);
     --color-ink-subtle: color-mix(in srgb, var(--color-stone-400) 60%, var(--color-stone-500));
-    --color-ink-faint: var(--color-stone-600);
+    --color-ink-faint: color-mix(in srgb, var(--color-stone-400) 55%, var(--color-stone-500));
     --color-ink-inverse: var(--color-stone-950);
     --color-link: var(--color-stone-300);
     --color-muted: var(--color-stone-400);
@@ -436,7 +447,7 @@
   --color-ink: var(--color-stone-100);
   --color-ink-muted: var(--color-stone-400);
   --color-ink-subtle: color-mix(in srgb, var(--color-stone-400) 60%, var(--color-stone-500));
-  --color-ink-faint: var(--color-stone-600);
+  --color-ink-faint: color-mix(in srgb, var(--color-stone-400) 55%, var(--color-stone-500));
   --color-ink-inverse: var(--color-stone-950);
   --color-link: var(--color-stone-300);
   --color-muted: var(--color-stone-400);
@@ -1104,15 +1115,14 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
 
 /* Sidebar pin and tile buttons. One utility, not the same 342-byte utility
  * list on every destination: that list was most of the sidebar's bytes.
- * `icon_button` with `chrome={:nav}` is the only caller. Properties match the
- * utilities it replaced, including the hover-media query and the disabled
- * opacity winning over focus. Do not paste the list back onto the button. */
+ * `icon_button` with `chrome={:nav}` is the only caller. The box is 24px so
+ * the hit target meets the minimum; the glyph stays the small icon. */
 @utility nav-icon-button {
   display: grid;
   flex-shrink: 0;
   place-items: center;
-  width: calc(var(--spacing) * 4);
-  height: calc(var(--spacing) * 4);
+  width: calc(var(--spacing) * 6);
+  height: calc(var(--spacing) * 6);
   border-radius: var(--radius-sm);
   color: var(--color-ink-muted);
   opacity: 0%;
@@ -1285,22 +1295,41 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
 .app-nav-menu .app-nav-item[aria-current="page"],
 .app-nav-menu .app-nav-parent-link[aria-current="page"] {
   font-weight: 350;
-  color: var(--color-brand-strong);
+  color: var(--color-brand-ink);
   background-color: var(--color-surface);
+  box-shadow: inset 2px 0 0 var(--color-brand-strong);
 }
 
-/* Parent branch ascent when it contains the active menu item */
-.app-nav-menu .app-nav-parent.text-brand-strong,
-.app-nav-menu .app-nav-parent.text-brand-strong .app-nav-container,
-.app-nav-menu .app-nav-parent.text-brand-strong .app-nav-parent-link,
-.app-nav-menu .app-nav-parent.text-brand-strong .app-nav-label,
-.app-nav-menu .app-nav-parent.text-brand-strong .app-nav-caret,
+/* The current section's words are brand-ink. The caret stays lime: that is
+ * the marker, and lime text on the sidebar is about 2.8:1. */
+.app-nav-menu .app-nav-parent.text-brand-ink,
+.app-nav-menu .app-nav-parent.text-brand-ink .app-nav-container,
+.app-nav-menu .app-nav-parent.text-brand-ink .app-nav-parent-link,
+.app-nav-menu .app-nav-parent.text-brand-ink .app-nav-label,
 .app-nav-menu .app-nav-branch:has([aria-current="page"]) > .app-nav-parent,
 .app-nav-menu .app-nav-branch:has([aria-current="page"]) > .app-nav-parent .app-nav-container,
 .app-nav-menu .app-nav-branch:has([aria-current="page"]) > .app-nav-parent .app-nav-parent-link,
-.app-nav-menu .app-nav-branch:has([aria-current="page"]) > .app-nav-parent .app-nav-label,
+.app-nav-menu .app-nav-branch:has([aria-current="page"]) > .app-nav-parent .app-nav-label {
+  color: var(--color-brand-ink);
+}
+
+.app-nav-menu .app-nav-parent.text-brand-ink .app-nav-caret,
 .app-nav-menu .app-nav-branch:has([aria-current="page"]) > .app-nav-parent .app-nav-caret {
   color: var(--color-brand-strong);
+}
+
+/* Sidebar rows. The type stays 12px; the padding makes the link 24px tall. */
+.app-nav-menu .app-nav-item,
+.app-nav-menu .app-nav-parent-link,
+.app-nav-menu .app-nav-container,
+#app-pinned .app-pinned-link {
+  padding-block: 0.375rem;
+  min-height: 1.5rem;
+}
+
+.app-nav-menu .app-nav-toggle {
+  width: 1.5rem;
+  height: 1.5rem;
 }
 
 .app-nav-menu .app-nav-icon {
@@ -1570,3 +1599,31 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
 [data-progress="success"] .ui-progress::-moz-progress-bar { background: var(--color-success); }
 [data-progress="error"] .ui-progress::-webkit-progress-value { background: var(--color-danger); }
 [data-progress="error"] .ui-progress::-moz-progress-bar { background: var(--color-danger); }
+
+/* Skip link. Off screen until focused, then a solid button at the top left. */
+.ui-skip-link {
+  position: absolute;
+  left: 0.5rem;
+  top: 0.5rem;
+  z-index: 80;
+  transform: translateY(-200%);
+  border-radius: 0.375rem;
+  background: var(--color-action);
+  color: var(--color-action-ink);
+  padding: 0.375rem 0.75rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.25rem;
+}
+.ui-skip-link:focus {
+  transform: none;
+}
+
+/* One focus indicator for every control: 2px, 2px offset, at least 3:1 on
+ * white, the sidebar and a sunken row. The old lime ring at 30% was about
+ * 1.4:1 on white, so it is cleared wherever a utility painted it. */
+:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+  --tw-ring-shadow: 0 0 #0000;
+}

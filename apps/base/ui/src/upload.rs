@@ -458,6 +458,7 @@ impl Uploads {
             class: String::new(),
             wrapper_class: String::new(),
             disabled: false,
+            required: false,
             immediate: false,
             spec,
             entries: self
@@ -709,6 +710,8 @@ pub struct FileInput<'a> {
     pub class: String,
     pub wrapper_class: String,
     pub disabled: bool,
+    /// The file is mandatory. The label shows the star and the input is `required`.
+    pub required: bool,
     /// Choose one file with a button and submit its enclosing form on arrival.
     pub immediate: bool,
     pub spec: &'a UploadSpec,
@@ -748,6 +751,11 @@ impl FileInput<'_> {
     /// are disabled.
     pub fn disabled(mut self) -> Self {
         self.disabled = true;
+        self
+    }
+
+    pub fn required(mut self) -> Self {
+        self.required = true;
         self
     }
 
