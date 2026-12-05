@@ -431,7 +431,7 @@ pub fn install_staff(
         router = router.route(
             bound.route.path,
             on(
-                method_filter(bound.route.method),
+                browser_methods(bound.route.method),
                 move |State(app): State<App>,
                       method: axum::http::Method,
                       uri: Uri,
@@ -448,6 +448,7 @@ pub fn install_staff(
                         query,
                         body,
                         method == axum::http::Method::HEAD,
+                        method == axum::http::Method::POST,
                     )
                 },
             ),
@@ -462,6 +463,15 @@ pub(crate) fn method_filter(method: Method) -> MethodFilter {
         Method::Put => MethodFilter::PUT,
         Method::Patch => MethodFilter::PATCH,
         Method::Delete => MethodFilter::DELETE,
+    }
+}
+
+/// A browser page also accepts the form post its own markup sends when
+/// JavaScript is off. The portal router stays on [`method_filter`].
+fn browser_methods(method: Method) -> MethodFilter {
+    match method {
+        Method::Get => MethodFilter::GET.or(MethodFilter::POST),
+        other => method_filter(other),
     }
 }
 
@@ -671,6 +681,7 @@ async fn dispatch(
     query: HashMap<String, String>,
     body: Bytes,
     head: bool,
+    posted: bool,
 ) -> std::result::Result<Response, HttpError> {
     // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
@@ -714,6 +725,33 @@ async fn dispatch(
             {
                 return Err(Error::Forbidden.into());
             }
+        }
+    } else if posted {
+        origin(&app, &headers)?;
+        let Some(scope) = scope.as_ref() else {
+            return Err(Error::Forbidden.into());
+        };
+        let Some(credential) = credential.as_deref() else {
+            return Err(Error::Forbidden.into());
+        };
+        if let crate::form_post::Posted::Acted(response) = crate::form_post::accept(
+            db,
+            &app,
+            crate::form_post::Post {
+                bound: &bound,
+                uri: &uri,
+                path: &path,
+                query: &query,
+                headers: &headers,
+                body: &body,
+                framed,
+                scope,
+                credential,
+            },
+        )
+        .await?
+        {
+            return Ok(response);
         }
     }
     let signed_in = scope.is_some();

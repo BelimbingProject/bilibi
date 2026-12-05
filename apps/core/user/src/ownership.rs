@@ -263,11 +263,7 @@ impl UserService {
     ) -> std::result::Result<(), OwnershipError> {
         not_impersonated(scope)?;
         let target = target.to_string();
-        if scope.agent().is_some() {
-            self.step_up.require(scope, operation, &target).await?;
-        } else {
-            self.step_up.require_code(scope, operation, &target).await?;
-        }
+        self.step_up.require(scope, operation, &target).await?;
         Ok(())
     }
 

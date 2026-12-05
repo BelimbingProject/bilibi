@@ -500,6 +500,7 @@ impl UserService {
                     operation: pending.operation,
                     target: &target,
                     channel: Channel::Web,
+                    opens_window: false,
                 },
             )
             .await?;
@@ -595,6 +596,7 @@ impl UserService {
                     operation: pending.operation,
                     target: &target,
                     channel: Channel::Web,
+                    opens_window: false,
                 },
             )
             .await?;

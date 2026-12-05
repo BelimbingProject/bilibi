@@ -101,6 +101,14 @@ card!(
 );
 card!(COMPONENT_CODE_INPUT, "component-code_input", "Code input");
 card!(
+    COMPONENT_STEP_UP_CODE,
+    "component-step-up-code",
+    "2FA code",
+    "2FA",
+    "step-up",
+    "one-time code"
+);
+card!(
     COMPONENT_PERIOD_FILTER,
     "component-period_filter",
     "Period filter"

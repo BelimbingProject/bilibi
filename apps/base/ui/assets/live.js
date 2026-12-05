@@ -817,6 +817,8 @@
     const values = {};
     for (const [key, value] of new FormData(form, submitter)) {
       if (value instanceof File) continue;
+      // The no-JS post carries these. The socket event is the same shape as before.
+      if (key === "csrf" || key === "_event") continue;
       if (key.endsWith('[]')) (values[key] ||= []).push(value);
       else values[key] = value;
     }

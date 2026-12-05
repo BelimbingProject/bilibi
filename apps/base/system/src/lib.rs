@@ -108,55 +108,33 @@ impl SystemPages {
 fn render(template: impl askama::Template) -> Result<Html> {
     Html::render(&template).map_err(|_| Error::Internal)
 }
-async fn action_gate(
+/// The six-box field for `keys`, or empty while every key's window holds.
+async fn inline_html(
     step_up: &bilibi_step_up::StepUp,
     scope: &Scope,
-    title: &str,
-    return_to: &str,
-    event: &str,
-    notice: Option<&str>,
-) -> Result<String> {
-    use bilibi_ui::{
-        Alert, Button, ButtonVariant, Form, ProofInput, ProofMethod, StatusKind, StepUpGate,
-    };
+    id: &str,
+    keys: &[&str],
+    back: &str,
+    error: &str,
+) -> Result<Html> {
+    use bilibi_step_up::InlinePrompt;
+    use bilibi_ui::{ProofMethod, StepUpSlot};
 
-    let methods = step_up
-        .enrolled_methods(scope)
-        .await?
-        .into_iter()
-        .map(|method| ProofMethod::new(method.id, method.label, method.code_length, method.numeric))
-        .collect::<Vec<_>>();
-    let mut body = Html::EMPTY;
-    if let Some(notice) = notice {
-        body.push(&render(Alert {
-            kind: StatusKind::Warning,
-            body: Html::text(notice),
-            ..Default::default()
-        })?);
-    }
-    let enrolled = !methods.is_empty();
-    let impersonating = scope.impersonator().is_some();
-    let setup_href = if enrolled || impersonating {
-        String::new()
-    } else {
-        step_up.prompt(scope, return_to).await.unwrap_or_default()
+    let prompt = step_up.inline_prompt(scope, keys, back).await?;
+    let slot = match prompt {
+        InlinePrompt::Hidden => StepUpSlot::Hidden,
+        InlinePrompt::Unavailable => StepUpSlot::Unavailable,
+        InlinePrompt::Setup { href } => StepUpSlot::Setup { href },
+        InlinePrompt::Code { methods } => StepUpSlot::Code {
+            methods: methods
+                .iter()
+                .map(|method| {
+                    ProofMethod::new(method.id, method.label, method.code_length, method.numeric)
+                })
+                .collect(),
+        },
     };
-    let mut step = bilibi_ui::StepUp::new(enrolled, setup_href).impersonating(impersonating);
-    step.code = render(ProofInput::new("step-up-action-code", "proof", methods))?;
-    step.actions = render(Button {
-        button_type: "submit",
-        variant: ButtonVariant::Primary,
-        body: Html::text("Verify and save"),
-        ..Default::default()
-    })?;
-    body.push(&render(Form {
-        id: "step-up-action-form",
-        event,
-        body: render(step)?,
-        ..Default::default()
-    })?);
-    let gate = StepUpGate::action(title, "Security check", body).map_err(|_| Error::Internal)?;
-    Ok(render(gate)?.to_string())
+    slot.render(id, error).map_err(|_| Error::Internal)
 }
 
 impl Page<Scope, Error> for SystemPages {

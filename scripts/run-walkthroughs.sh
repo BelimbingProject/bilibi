@@ -266,6 +266,7 @@ WALKTHROUGHS=(
   'web|live-upload|apps/web|live-upload-walkthrough|none|BILIBI_DISPOSABLE_LIVE_UPLOAD_DEMO=yes|-'
   'web|live-wake|apps/web|live-wake-walkthrough|none|BILIBI_DISPOSABLE_LIVE_WAKE_DEMO=yes|-'
   'web|tenant-dialog|apps/web|tenant-dialog-walkthrough|none|BILIBI_DISPOSABLE_TENANT_DIALOG_DEMO=yes|-'
+  'web|inline-step-up|apps/web|inline-step-up-walkthrough|none|BILIBI_DISPOSABLE_INLINE_STEP_UP=yes|-'
   'web|reports|apps/web|r1-reports|migrate|BILIBI_GRID_DEMO=disposable|-'
   'web|report-create|apps/web|report-create-walkthrough|migrate||-'
   'web|seams|apps/web|p1-seams|migrate||-'
