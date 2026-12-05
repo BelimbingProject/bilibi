@@ -13,6 +13,7 @@ use bilibi_dashboard::{PanelArgs, PanelCache};
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayPolicy;
 use bilibi_locale::Locales;
+use bilibi_records::Records;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{
@@ -28,18 +29,21 @@ const FEED: i64 = 5;
 pub(crate) struct Panels {
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
+    pub records: Arc<Records>,
 }
 
 struct Panel {
     display: Arc<DisplayPolicy>,
     locales: Arc<Locales>,
+    records: Arc<Records>,
     args: PanelArgs,
     cache: PanelCache,
 }
 
 struct Entry {
-    event: String,
-    kind: String,
+    /// TODO(maintainer): `present::activity_line`, not a written sentence.
+    label: String,
+    href: Option<String>,
     when: Html,
 }
 enum Feed {
@@ -69,6 +73,7 @@ impl Page<Scope, Error> for Panels {
             let state: Box<dyn LiveState<Scope, Error>> = Box::new(Panel {
                 display: self.display.clone(),
                 locales: self.locales.clone(),
+                records: self.records.clone(),
                 args: PanelArgs::from_request(&request)?,
                 cache: PanelCache::default(),
             });
@@ -78,20 +83,39 @@ impl Page<Scope, Error> for Panels {
 }
 
 impl Panel {
-    async fn read(&self, db: &Db, scope: &Scope) -> Result<String> {
-        let client = db.get().await?;
-        let allowed = effective_capabilities(&**client, scope)
-            .await?
-            .contains(LIST);
-        let feed = if allowed {
-            let locale = self.locales.resolve(&**client, scope, None).await?.locale;
-            let display = self.display.display(&**client, scope, None, locale).await?;
-            let recent = bilibi_audit::recent_mutations(&**client, scope, FEED).await?;
+    async fn read(&self, db: &mut Db, scope: &Scope) -> Result<String> {
+        let (allowed, prepared) = {
+            let client = db.get().await?;
+            let allowed = effective_capabilities(&**client, scope)
+                .await?
+                .contains(LIST);
+            if !allowed {
+                (false, None)
+            } else {
+                let locale = self.locales.resolve(&**client, scope, None).await?.locale;
+                let display = self.display.display(&**client, scope, None, locale).await?;
+                let recent = bilibi_audit::recent_mutations(&**client, scope, FEED).await?;
+                (true, Some((display, recent)))
+            }
+        };
+        let feed = if !allowed {
+            Feed::Pending
+        } else if let Some((display, recent)) = prepared {
             if recent.is_empty() {
                 Feed::Empty
             } else {
+                let refs: Vec<bilibi_records::Reference> = recent
+                    .iter()
+                    .map(|mutation| {
+                        bilibi_records::Reference::new(
+                            &mutation.auditable_type,
+                            &mutation.auditable_id,
+                        )
+                    })
+                    .collect();
+                let resolved = self.records.resolve(db, scope, &refs).await.ok();
                 let mut entries = Vec::new();
-                for mutation in recent {
+                for (index, mutation) in recent.iter().enumerate() {
                     entries.push(Entry {
                         when: present::time(
                             &display,
@@ -99,8 +123,15 @@ impl Panel {
                             mutation.occurred_at,
                             "text-xs tabular-nums text-ink-faint",
                         )?,
-                        event: mutation.event,
-                        kind: mutation.auditable_type,
+                        label: present::activity_line(
+                            &mutation.event,
+                            &mutation.auditable_type,
+                            mutation.subject_name.as_deref(),
+                        ),
+                        href: resolved
+                            .as_ref()
+                            .and_then(|rows| rows.get(index))
+                            .and_then(|row| row.path.clone()),
                     });
                 }
                 Feed::Entries(entries)

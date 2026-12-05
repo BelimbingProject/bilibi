@@ -114,6 +114,8 @@ A module can also delegate one exact, company-scoped editable setting to company
 - Stored secrets remain masked (`null` in agent responses, keep-current mask on the page) and strictly write-only for delegated administrators ("Show stored value" is never offered and forged reveal requests are refused and audited). Agent Set refuses encrypted settings so secrets are never echoed in plans; Agent Restore of an encrypted company setting requires `base.settings_editor.company.secret.change` step-up. Delegated Restore on `/system/settings` clears overrides atomically in one `PageContracts::submit_many` transaction and requires 2FA enrollment before clearing an overridden encrypted setting.
 - Archived companies remain readable through `base.settings_editor.company.list` and existing sessions, while every write and switch refuses with "This company is archived and read-only, so its settings were not changed."
 
+`keys` on the same address limits which settings are listed. A token that ends with `.` keeps keys with that prefix. Any other token keeps that exact key. Several tokens are comma-separated. An empty `keys` does not filter.
+
 Run the `company-settings` walkthrough (`scripts/run-walkthroughs.sh company-settings`) to exercise delegated company-admin reads, secret writes, cross-module/global/sibling refusals, archived-company write refusals, and live capability/desk revocation across `/system/settings` and `base.settings_editor.company.*`.
 
 ## Manual walkthrough

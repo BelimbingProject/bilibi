@@ -60,6 +60,10 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
             ("company".into(), Filter::string(GLOBAL)),
             ("area".into(), Filter::string("")),
             ("module".into(), Filter::string("")),
+            // Comma-separated setting keys. A token that ends with `.` matches
+            // that prefix (`finance.einvoice.supplier.`), so one card can open
+            // only its own settings.
+            ("keys".into(), Filter::string("")),
         ]
         .into(),
         omit_defaults: true,
@@ -1167,8 +1171,20 @@ impl Editor {
             .filter(|field| {
                 let area = &self.list.filters["area"];
                 let module = &self.list.filters["module"];
+                let keys = &self.list.filters["keys"];
+                let keyed = keys.split(',').any(|token| {
+                    let token = token.trim();
+                    if token.is_empty() {
+                        false
+                    } else if let Some(prefix) = token.strip_suffix('.') {
+                        field.key.starts_with(token) || field.key == prefix
+                    } else {
+                        field.key == token
+                    }
+                });
                 (area.is_empty() || field.editor.group == area)
                     && (module.is_empty() || field.module == module)
+                    && (keys.is_empty() || keyed)
             })
             .filter(|field| {
                 wanted.is_empty()

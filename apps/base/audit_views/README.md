@@ -19,7 +19,9 @@ cycle. The screens sit above both. The audit capabilities (`admin.audit.log.list
 Newest first, one period at a time. Search (event, URL, actor role, trace, actor type, payload text),
 event family (HTTP, Authentication, Console, SQL console, Queue, Domain),
 result (Failures, Retained), diagnostic traffic (hidden by default; failures
-still show) and actor type narrow the list in SQL; the URL keeps every filter,
+still show) and actor type narrow the list in SQL. Actor type includes AI Connect
+(`ai`): a row whose action recorded an AI Connect permission, a client identity
+or a self-report. A staff path on the action is a link. The URL keeps every filter,
 the period, the order and `page_size`, so Back and reload restore the view. The table is the
 shared FlexTable over `ListColumns` (reorder, remove, row height).
 
@@ -59,9 +61,12 @@ a key naming a password, secret, token, key or hash is capture-redacted and
 reads muted.
 
 `src/diff.rs` is the one diff model both this screen and the history panel
-render, so a change reads the same on both. Actor labels
-(`User #7`, `Employee #3`, `System · name`, `… · impersonated by User #5`)
-are `src/present.rs`, shared with Actions.
+render, so a change reads the same on both. Actor labels are the person's
+directory name, or the durable `User 7` / `Employee 3` / `Customer 3` when
+the directory has none (`System · name`, `… · impersonated by User 5`).
+An AI Connect permission, client identity or self-report adds the existing
+AI Connect badge beside that person. A subject whose record resolves is a
+link to that record. Labels are `src/present.rs`, shared with Actions.
 
 ### Withheld fields
 
@@ -116,9 +121,12 @@ inventory::submit! { Contribution::new(bilibi_audit_views::HISTORY_KINDS, "cx.pr
 
 `bilibi_dashboard` entry `base-dashboard-recent-audit` (medium, order 30, offered
 to holders of `admin.audit.log.list`, refreshed every two minutes) drawn by the
-`audit.dashboard-activity` embed: the five latest mutations in the tenant. The
-embed is `SignedIn` so a card already on the page survives a revoked grant and
-shows an em dash without reading. The open control goes to `/audit/mutations`.
+`audit.dashboard-activity` embed: the five latest mutations in the tenant. Each
+line is the event word, the record kind's last segment and the recorded name
+when one was stored (`Created User Session Admission`). A resolved record is a
+link. The embed is `SignedIn` so a card already on the page survives a revoked
+grant and shows an em dash without reading. The open control goes to
+`/audit/mutations`.
 
 ## Running it
 

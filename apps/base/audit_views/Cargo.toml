@@ -18,7 +18,9 @@ bilibi-datetime = { path = "../datetime" }
 bilibi-locale = { path = "../locale" }
 bilibi-menu.workspace = true
 bilibi-module-registry.workspace = true
+bilibi-principal-directory.workspace = true
 bilibi-queue.workspace = true
+bilibi-records.workspace = true
 bilibi-tenancy = { path = "../tenancy" }
 bilibi-ui.workspace = true
 inventory.workspace = true
