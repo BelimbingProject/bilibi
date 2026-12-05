@@ -111,9 +111,9 @@ pub fn bind(services: &Services, pages: &Pages, downloads: &Downloads) -> Result
     let catalog = services.catalog()?;
     // The credential rule first: a `{token}` path its module did not declare.
     let declared = Public::declared(catalog)?;
-    services
-        .get::<Public>(bilibi_base::public::SERVICE)?
-        .adopt(&declared);
+    let public = services.get::<Public>(bilibi_base::public::SERVICE)?;
+    public.adopt(&declared);
+    public.adopt_challenge(services)?;
     let mut bound = PublicRoutes {
         pages: Vec::new(),
         links: Vec::new(),
@@ -360,7 +360,16 @@ async fn page(
         .as_deref()
         .or_else(|| bound.service.0.title(bound.page.operation))
         .unwrap_or(brand.product());
-    Ok(crate::document_themed(title, &page.html, "system", &brand)?.into_response())
+    let mut response = crate::document_themed(title, &page.html, "system", &brand)?.into_response();
+    // While this tenant asks for a challenge, the page may load the active
+    // provider's origins. Otherwise the host's usual policy stands.
+    if let Some(policy) = app.public.content_policy(db, &scope).await? {
+        let value = HeaderValue::from_str(&policy).map_err(|_| Error::Internal)?;
+        response
+            .headers_mut()
+            .insert(header::CONTENT_SECURITY_POLICY, value);
+    }
+    Ok(response)
 }
 
 /// The one answer to anything refused: an unknown token, a known one whose

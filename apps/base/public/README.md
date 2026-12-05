@@ -10,14 +10,14 @@
 
 | Item | Value |
 | --- | --- |
-| Facade | `Public`, service `base/public.site`: site records and hostnames (`site_of`, `set_site_in`, `add_hostname_in`, `remove_hostname_in`, with previews), hostname resolution (`resolve`; `resolve_from` for a request, spending its sender's lookup budget), the address for emailed links (`origin`), the site a request reached (`site`, `logo_matches`), the listener budget (`admit`), action tickets and receipts (`ticket`, `receipt`, `tally`, `submit`) and the deployment binding (`bind_hostname`) |
+| Facade | `Public`, service `base/public.site`: site records and hostnames (`site_of`, `set_site_in`, `add_hostname_in`, `remove_hostname_in`, with previews), hostname resolution (`resolve`; `resolve_from` for a request, spending its sender's lookup budget), the address for emailed links (`origin`), the site a request reached (`site`, `logo_matches`), the listener budget (`admit`), action tickets and receipts (`ticket`, `receipt`, `tally`, `submit`), the challenge port (`challenge`, `verify_challenge`, `content_policy`) and the deployment binding (`bind_hostname`) |
 | Staff page | **Administration → Public site** at `/public-site` (`admin.public-site.view`; writes need `admin.public-site.manage`) |
 | Agent operations | `base.public.site.get` (read), `base.public.site.set`, `base.public.hostname.add`, `base.public.hostname.remove` (safe writes); the page writes through the same contracts |
 | Command | `bilibi-web public-hostname --tenant ID --hostname NAME [--on]` (`install-server.sh public-hostname`) |
-| Contributions | `PUBLIC_PAGES` (`PublicPage`), `PUBLIC_LINKS` (`PublicLink`), `PUBLIC_ACTIONS` (`PublicAction` with `Checks`) |
-| Owner types | `PageService` (`bilibi_ui::page::PageService<PublicScope, Error>`), `LinkService`, `Link`, `LinkRequest`, `Reply`, `Target`, `Cache`, `PIXEL`; `ActionService`, `Action`, `ActionRequest`, `Acted`, `Ticket`, `Receipt`, `Tally` |
+| Contributions | `PUBLIC_PAGES` (`PublicPage`), `PUBLIC_LINKS` (`PublicLink`), `PUBLIC_ACTIONS` (`PublicAction` with `Checks`), `PUBLIC_CHALLENGES` (`ChallengeOffer`) |
+| Owner types | `PageService` (`bilibi_ui::page::PageService<PublicScope, Error>`), `LinkService`, `Link`, `LinkRequest`, `Reply`, `Target`, `Cache`, `PIXEL`; `ActionService`, `Action`, `ActionRequest`, `Acted`, `Ticket`, `Receipt`, `Tally`; `Challenge`, `ChallengeService`, `Verdict` |
 | Budgets | `SenderBudget { per_minute, per_hour }`, required on every page and link; `Counter` holds one budget's counters |
-| Settings | Installation-wide: `public.lookups_per_minute` (default 120) and `public.lookups_per_hour` (default 2,000), the lookup budget; `public.sender_per_minute` (default 1,200) and `public.sender_per_hour` (default 20,000), the listener budget |
+| Settings | Installation-wide: `public.lookups_per_minute` (default 120) and `public.lookups_per_hour` (default 2,000), the lookup budget; `public.sender_per_minute` (default 1,200) and `public.sender_per_hour` (default 20,000), the listener budget. Per tenant: `public.challenge` (default off), whether public forms ask for the installed extension's bot check |
 | Tables | `public_sites` (one per tenant: address, title, logo, on or off, its ticket key), `public_site_hostnames` (unique across the installation, one primary per site), `public_receipts` (one per used ticket, kept 7 days), `public_abuse_counts` (per action, subject and hour, kept 30 days) |
 
 ## Sites and hostnames
@@ -82,6 +82,7 @@ inventory::submit! { Contribution::new(PUBLIC_ACTIONS, "cx/forms.submit", proven
 | Ticket: signed for this action with this site's key, at most a day old | 303 to `?expired=1` with the `carry` fields; counted as expired | not called |
 | Used before | 303 to the first receipt again | not called |
 | Trap field filled, or sent back sooner than `min_fill_seconds` | spam: a receipt whose page reads as accepted; counted | not called |
+| Challenge: the tenant setting `public.challenge` is on, and `public[challenge]` is missing, too long or fails the extension's check (or no extension is installed) | 303 to `?challenge=1` with the `carry` fields; the ticket stays unused | not called |
 | Places: this hour's receipts for the subject (spam not counted) under the tenant setting, counted under one PostgreSQL lock so every server shares it | 303 to `?busy=1` with the `carry` fields; counted as busy | not called |
 | Otherwise | a pending receipt, then the owner | `act(ActionRequest)` |
 
@@ -90,6 +91,23 @@ inventory::submit! { Contribution::new(PUBLIC_ACTIONS, "cx/forms.submit", proven
 - **Receipts** keep the ticket's and the receipt's SHA-256 digests, the outcome and the refusal's words, never a typed value; later actions remove those older than 7 days, 100 at a time. Receipts and counts are audited as `system · public-site`.
 - **Abuse counts** (trap, too fast, busy, expired) are kept per tenant, action, subject and hour. Each server writes a subject's counts at most once a minute, so a flood writes little; later writes remove hours older than 30 days, 100 at a time. The owner's staff page reads them with `Public::tally`.
 - **Each site signs with its own key**, so a ticket from one tenant's page is an expired ticket on another tenant's hostname.
+
+## A challenge
+
+**A bot check the page asks for only when the tenant turns it on.** The provider is one Extension. A Domain never names a vendor, and never sees the token or a sender address.
+
+```rust
+inventory::submit! { Contribution::new(PUBLIC_CHALLENGES, "checks/provider.challenge", provenance!(), &ChallengeOffer {
+    service: "checks/provider.challenge",
+    script: &["https://checks.example"], frame: &["https://checks.example"],
+    connect: &[], style: &[], img: &[],
+}) }
+```
+
+- **The switch** is the tenant setting `public.challenge`, off until a tenant administrator turns it on (Public site group). While it is off, `Public::challenge` returns `None` and a POST does not check a token, so the form behaves as it does without this port.
+- **Render.** The page calls `Public::challenge(db, scope)` and, when it gets markup, puts that `Html` in the form. The markup posts its token as `public[challenge]`. With the setting on and no Extension installed, the call fails and the page does not offer a form that cannot be sent.
+- **Verify.** On the action's POST the host calls the provider with that token. Pass continues to the places check. Fail sends the visitor back to `?challenge=1` with the carried fields and does not call the owner or use the ticket, so the same form can be sent again. The owner of the action does not call `verify_challenge` itself. While the setting is off the host does not call the provider, and the answer is pass.
+- **The page's content-security policy**, while the setting is on and a provider is bound, is the host's usual policy plus that provider's origins on `script-src`, `style-src`, `img-src` and `connect-src`, and on `frame-src` when it names a frame. While the setting is off the page keeps the host's usual policy. An origin is a bare `https` address (`https://host` or `https://host:port`): a wildcard, a path, a user or any other scheme is refused at boot, and so is a list of more than eight. Embedding the form on another origin is not this port.
 
 ## Budgets
 
@@ -108,7 +126,7 @@ Every public request passes these counts, in order, before the owner is called. 
 
 ## Boot refusals
 
-Discovery refuses a page, link or action with a malformed path, an empty operation, a path under `/portal`, a zero limit or a minute limit above its hour's, a repeated pattern, a link that is not GET or POST or has no `{token}`, and an action whose fill time is over an hour, whose places setting is blank or whose carried field is empty or under `public[`. When the host binds the public site, it refuses a `{token}` page, link or action whose own module did not declare it under `CREDENTIAL_PATHS`, and one that overlaps a host path or another public route. `apps/web/examples/public-site-reference.rs --refusals` prints each.
+Discovery refuses a page, link or action with a malformed path, an empty operation, a path under `/portal`, a zero limit or a minute limit above its hour's, a repeated pattern, a link that is not GET or POST or has no `{token}`, and an action whose fill time is over an hour, whose places setting is blank or whose carried field is empty or under `public[`. When the host binds the public site, it refuses a `{token}` page, link or action whose own module did not declare it under `CREDENTIAL_PATHS`, and one that overlaps a host path or another public route. `apps/web/examples/public-site-reference.rs --refusals` prints each. It also refuses two challenge providers, a provider from a module that is not an Extension, and an origin that is not a bare https address. `apps/web/examples/public-challenge-walkthrough.rs --refusals` prints each.
 
 ## PublicScope
 
@@ -117,10 +135,14 @@ Discovery refuses a page, link or action with a malformed path, an empty operati
 
 ## Proof
 
-`apps/web/examples/public-site-reference.rs --sender-admission` (walkthrough `public-sender-admission`) drives the real public router with two tenants' sites on two hostnames: a page and its POST link refuse a sender past its minute budget and admit another sender, an hour budget still refuses after the minute resets, each hostname names its own tenant and a link of one tenant is refused on the other's hostname like an unknown token, an unknown hostname and the listener's bare address get a bare 404, a site switched off answers 404 while the other still answers, and with a listener budget of 3 a fourth request from one sender is refused even on a link with room of its own while another sender is admitted. `public-actions-walkthrough` (walkthrough `public-actions`) proves an action through the real router: a POST without the page's `Origin` is refused, a missing or forged ticket goes back expired with its UTM field, a ticket sent back within the fill time and a filled trap field are spam that reads as accepted and never reaches the owner, a good submission reaches the owner once and its replay answers with the same receipt, the owner's refusal shows its words, past the tenant's places the form comes back busy, tenant 1's ticket on tenant 2's hostname is refused, and the abuse counts are written. `site-boundary-walkthrough` proves the hostnames at the portal and a customer of one tenant being nobody on the other's hostname; then, with the listener budget spent, a path under `/webhooks/` that is no webhook is refused while five deliveries to the registered signed webhook still reach its boundary, and with a lookup budget of 5 a sender rotating made-up hostnames on `/webhooks/x` gets five 404s and then 429 for twenty more new names without a lookup, while another sender's lookup and a hostname read in the last five seconds still answer, and a `Host` whose port is not a number names nothing.
+`apps/web/examples/public-site-reference.rs --sender-admission` (walkthrough `public-sender-admission`) drives the real public router with two tenants' sites on two hostnames: a page and its POST link refuse a sender past its minute budget and admit another sender, an hour budget still refuses after the minute resets, each hostname names its own tenant and a link of one tenant is refused on the other's hostname like an unknown token, an unknown hostname and the listener's bare address get a bare 404, a site switched off answers 404 while the other still answers, and with a listener budget of 3 a fourth request from one sender is refused even on a link with room of its own while another sender is admitted. `public-actions-walkthrough` (walkthrough `public-actions`) proves an action through the real router: a POST without the page's `Origin` is refused, a missing or forged ticket goes back expired with its UTM field, a ticket sent back within the fill time and a filled trap field are spam that reads as accepted and never reaches the owner, a good submission reaches the owner once and its replay answers with the same receipt, the owner's refusal shows its words, past the tenant's places the form comes back busy, tenant 1's ticket on tenant 2's hostname is refused, and the abuse counts are written. `site-boundary-walkthrough` proves the hostnames at the portal and a customer of one tenant being nobody on the other's hostname; then, with the listener budget spent, a path under `/webhooks/` that is no webhook is refused while five deliveries to the registered signed webhook still reach its boundary, and with a lookup budget of 5 a sender rotating made-up hostnames on `/webhooks/x` gets five 404s and then 429 for twenty more new names without a lookup, while another sender's lookup and a hostname read in the last five seconds still answer, and a `Host` whose port is not a number names nothing. `public-challenge-walkthrough` (walkthrough `public-challenge`) proves the challenge port through the real router: with the tenant setting off the page embeds nothing, keeps the usual content-security policy and accepts a submission with no token; with it on the page embeds the extension's markup, the policy names that extension's origins, a missing or wrong token comes back as `?challenge=1` without calling the owner or using the ticket, the same ticket then passes and reaches the owner once, and the other tenant, whose setting is still off, is unchanged.
 
 ## Not yet
 
 - Verifying a custom hostname (a TXT record) and base-domain subdomains for a shared server; the on-demand TLS "ask" address.
 - Rotating a site's ticket key; abuse counts on the Public site page.
-- Guest cookie, caching rules, the public content-security policy and the challenge port.
+- Guest cookie, caching rules, and a public content-security policy beyond the host default plus the active challenge provider's origins.
+
+## Upgrade notes for agents
+
+None required. A public form may ask for a bot check by calling `Public::challenge` and embedding the returned markup; the host verifies `public[challenge]` on that form's action while the tenant setting `public.challenge` is on. An Extension may contribute one `ChallengeOffer` to `PUBLIC_CHALLENGES`. With the setting off, forms are unchanged. A Domain does not name a vendor.
