@@ -800,7 +800,7 @@ impl UserService {
         let client = db.get_mut().await.map_err(Error::from)?;
         let row = client
             .query_opt(
-                "SELECT i.tenant_id,i.user_id,i.email,b.invitation_id IS NOT NULL
+                "SELECT i.tenant_id,i.user_id,i.email,b.invitation_id IS NOT NULL,i.company_id
                  FROM user_invitations i
                  JOIN users u ON u.tenant_id=i.tenant_id AND u.id=i.user_id
                  LEFT JOIN user_tenant_owner_bootstraps b
@@ -814,6 +814,7 @@ impl UserService {
             .ok_or(InvitationError::Link)?;
         let (tenant, user, email): (i64, i64, String) = (row.get(0), row.get(1), row.get(2));
         let owner: bool = row.get(3);
+        let company: Option<i64> = row.get(4);
         let existing: Option<i64> = client
             .query_opt(
                 "SELECT id FROM user_identities WHERE kind='staff' AND deleted_at IS NULL AND lower(email)=$1",
@@ -829,7 +830,7 @@ impl UserService {
             .mutations
             .begin(
                 &mut *client,
-                Context::user(tenant, user, "user.invitation.accept"),
+                crate::invitation_company::accept_context(tenant, user, company, owner),
             )
             .await?;
         self.lock_tenant_owner_in(&tx, tenant, user).await?;
@@ -865,17 +866,18 @@ impl UserService {
     ) -> std::result::Result<i64, InvitationError> {
         let row = client
             .query_opt(
-                "SELECT v.tenant_id,v.user_id FROM user_invitations v JOIN users u ON u.tenant_id=v.tenant_id AND u.id=v.user_id WHERE v.token_hash=$1 AND v.accepted_at IS NULL AND v.revoked_at IS NULL AND v.expires_at>clock_timestamp() AND u.status='invited' AND u.identity_id IS NULL AND u.deleted_at IS NULL",
+                "SELECT v.tenant_id,v.user_id,v.company_id FROM user_invitations v JOIN users u ON u.tenant_id=v.tenant_id AND u.id=v.user_id WHERE v.token_hash=$1 AND v.accepted_at IS NULL AND v.revoked_at IS NULL AND v.expires_at>clock_timestamp() AND u.status='invited' AND u.identity_id IS NULL AND u.deleted_at IS NULL",
                 &[&digest(raw_token)],
             )
             .await?
             .ok_or(InvitationError::Link)?;
         let (tenant, user): (i64, i64) = (row.get(0), row.get(1));
+        let company: Option<i64> = row.get(2);
         let mut tx = self
             .mutations
             .begin(
                 client,
-                Context::user(tenant, user, "user.invitation.accept"),
+                crate::invitation_company::accept_context(tenant, user, company, false),
             )
             .await?;
         let identity = match self.hold_invitation_sign_in(tx.sql(), signed_in).await {

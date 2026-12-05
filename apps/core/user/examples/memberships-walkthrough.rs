@@ -949,5 +949,138 @@ async fn main() -> Result<()> {
     if stored != Some(workplace) || person.is_none() || !desk || landed != Some(workplace) {
         return Err(Error::Internal);
     }
+
+    // No role, so the invitee does not hold admin.person.create. The company
+    // still seats them: the invitation authorised the Person and the desk.
+    let before = count(&mailbox);
+    let unroled = users
+        .invite_member(
+            db,
+            &admin,
+            &InvitationInput {
+                name: "No Role Member".into(),
+                email: "no-role-member@example.test".into(),
+                roles: Vec::new(),
+                company: Some(workplace),
+            },
+        )
+        .await
+        .map_err(|error| {
+            println!("no-role invitation refused: {error}");
+            Error::Invalid
+        })?;
+    let unroled_token = invitation_token(&mailbox, before).await?;
+    let unroled_user = users
+        .accept_new_member_invitation(db, &unroled_token, "no-role-member-password")
+        .await
+        .map_err(|error| {
+            println!("no-role acceptance refused: {error}");
+            Error::Invalid
+        })?;
+    let row = client
+        .query_one(
+            "SELECT u.person_id, \
+                    EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.person_id=u.person_id AND d.company_id=$3), \
+                    (SELECT count(*) FROM authz_identity_roles r WHERE r.tenant_id=u.tenant_id AND r.user_id=u.id), \
+                    (SELECT p.tenant_id FROM persons p WHERE p.id=u.person_id) \
+             FROM users u WHERE u.tenant_id=$1 AND u.id=$2",
+            &[&admin.tenant(), &unroled_user, &workplace],
+        )
+        .await?;
+    let unroled_person: Option<i64> = row.get(0);
+    let unroled_desk: bool = row.get(1);
+    let unroled_roles: i64 = row.get(2);
+    let person_tenant: Option<i64> = row.get(3);
+    let unroled_login = users
+        .login(db, "no-role-member@example.test", "no-role-member-password")
+        .await
+        .map_err(|_| Error::Unauthorized)?;
+    let unroled_scope = app.security.guard(db, &unroled_login.token).await?;
+    let unroled_landed = unroled_scope.current_company().map(|company| company.get());
+    let person_id = unroled_person.unwrap_or(0);
+    let person_key = person_id.to_string();
+    let audit: i64 = client
+        .query_one(
+            "SELECT count(*) FROM base_audit_mutations \
+             WHERE tenant_id=$1 AND actor_type='system' AND system_principal='invitation-accept' \
+               AND ((auditable_type='person' AND auditable_id=$2) \
+                 OR (auditable_type='user.desk' AND auditable_id IN \
+                    (SELECT id::text FROM user_desks WHERE tenant_id=$1 AND person_id=$3)))",
+            &[&admin.tenant(), &person_key, &person_id],
+        )
+        .await?
+        .get(0);
+    let other_tenant: i64 = client
+        .query_one(
+            "SELECT count(*) FROM base_audit_mutations \
+             WHERE tenant_id<>$1 AND ((auditable_type='person' AND auditable_id=$2) \
+                OR (auditable_type='user.desk' AND auditable_id IN \
+                   (SELECT id::text FROM user_desks WHERE person_id=$3)))",
+            &[&admin.tenant(), &person_key, &person_id],
+        )
+        .await?
+        .get(0);
+    println!(
+        "Invitation with no role still seats: invitation={} person={unroled_person:?} desk={unroled_desk} roles={unroled_roles} company={unroled_landed:?} person_tenant={person_tenant:?} audit={audit} other_tenant={other_tenant}",
+        unroled.id
+    );
+    if unroled_person.is_none()
+        || !unroled_desk
+        || unroled_roles != 0
+        || unroled_landed != Some(workplace)
+        || person_tenant != Some(admin.tenant())
+        || audit < 2
+        || other_tenant != 0
+    {
+        return Err(Error::Internal);
+    }
+
+    // A display name past the contact limit still seats. The account keeps it;
+    // the Person name is the 160-character prefix.
+    let long_name = "L".repeat(200);
+    let before = count(&mailbox);
+    users
+        .invite_member(
+            db,
+            &admin,
+            &InvitationInput {
+                name: long_name.clone(),
+                email: "long-name-member@example.test".into(),
+                roles: Vec::new(),
+                company: Some(workplace),
+            },
+        )
+        .await
+        .map_err(|error| {
+            println!("long-name invitation refused: {error}");
+            Error::Invalid
+        })?;
+    let long_token = invitation_token(&mailbox, before).await?;
+    let long_user = users
+        .accept_new_member_invitation(db, &long_token, "long-name-member-password")
+        .await
+        .map_err(|error| {
+            println!("long-name acceptance refused: {error}");
+            Error::Invalid
+        })?;
+    let row = client
+        .query_one(
+            "SELECT length(u.name), length(p.name), p.name=left(u.name, 160), \
+                    EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.person_id=p.id AND d.company_id=$3) \
+             FROM users u JOIN persons p ON p.tenant_id=u.tenant_id AND p.id=u.person_id \
+             WHERE u.tenant_id=$1 AND u.id=$2",
+            &[&admin.tenant(), &long_user, &workplace],
+        )
+        .await?;
+    let account_len: i32 = row.get(0);
+    let contact_len: i32 = row.get(1);
+    let prefix: bool = row.get(2);
+    let long_desk: bool = row.get(3);
+    println!(
+        "A long display name still seats: account={account_len} contact={contact_len} prefix={prefix} desk={long_desk}"
+    );
+    if account_len != 200 || contact_len != 160 || !prefix || !long_desk {
+        return Err(Error::Internal);
+    }
     Ok(())
 }

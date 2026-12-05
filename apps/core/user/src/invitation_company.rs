@@ -1,13 +1,42 @@
 //! The company a membership invitation seats its member at.
 //!
-//! The company is a fact on the invitation, not a gate. A missing company, a
-//! company that can no longer take a desk, or a member who cannot create the
-//! contact the desk needs still accepts and leaves them with no desk.
+//! The company is a fact on the invitation, not a gate. A missing company, or
+//! a company that can no longer take a desk, still accepts and leaves them
+//! with no desk. When a company is named and can take a desk, acceptance
+//! always creates the Person and the desk: the invitation authorised that
+//! step, so the invitee's capabilities are not consulted.
 use crate::{accounts::field_error, InvitationError, UserService};
 use bilibi_company::{require_writable_in, WriteError};
-use bilibi_database::{Error, MutationTransaction, Result};
+use bilibi_database::{Context, Error, MutationTransaction, Result};
 use bilibi_person::{PersonInput, PersonKind};
 use bilibi_tenancy::Scope;
+
+/// Audit principal for an acceptance that seats a company. The invitation
+/// authorised the Person and the desk; the invitee is not that authority.
+pub(crate) const ACCEPT_PRINCIPAL: &str = "invitation-accept";
+
+/// A named company on a member invitation makes acceptance a system step.
+/// An owner invitation keeps the accepting owner: that seating runs on their
+/// transaction, and the invitation does not name a company.
+pub(crate) fn accept_context(tenant: i64, user: i64, company: Option<i64>, owner: bool) -> Context {
+    if company.is_some() && !owner {
+        Context::system(tenant, ACCEPT_PRINCIPAL, "user.invitation.accept")
+    } else {
+        Context::user(tenant, user, "user.invitation.accept")
+    }
+}
+
+/// A contact name holds 160 characters. The account keeps the display name;
+/// the Person receives this prefix, on a character boundary, so a longer
+/// name still gets a desk.
+fn contact_name(name: &str) -> String {
+    name.trim()
+        .chars()
+        .take(160)
+        .collect::<String>()
+        .trim_end()
+        .to_owned()
+}
 
 /// The role-assignment sentence for a company that is not one of this tenant.
 const GONE: &str = "is no longer available; choose another company";
@@ -111,6 +140,10 @@ pub(crate) async fn company_name(
 /// write `core.user.desk.set` uses (`desks::write_in` through
 /// [`UserService::initialize_desk_in`]). `set_desk` is not this path: it also
 /// demands desk administration, which the new member does not hold.
+///
+/// The Person is `provision_in` on this system transaction. The invitee's
+/// `admin.person.create` is not consulted. A failure rolls the acceptance
+/// back; it does not leave the membership without the desk.
 pub(crate) async fn seat(
     service: &UserService,
     tx: &mut MutationTransaction<'_>,
@@ -130,6 +163,8 @@ pub(crate) async fn seat(
     let Some(company) = company else {
         return Ok(());
     };
+    // The company row is locked. Gone or archived: no desk can be written,
+    // and no contact is created for a desk that will not exist.
     match require_writable_in(tx.sql(), tenant, company, true).await {
         Ok(_) => {}
         Err(WriteError::NotFound | WriteError::Archived) => return Ok(()),
@@ -143,28 +178,23 @@ pub(crate) async fn seat(
     let person = if let Some(person) = scope.actor().person() {
         person
     } else {
-        match bilibi_person::create_person(
-            tx,
-            &scope,
-            &PersonInput {
-                name: scope.user_name.clone(),
-                kind: PersonKind::Human,
-                email: Some(scope.email.clone()),
-                phone: None,
-            },
-        )
-        .await
-        {
-            Ok(person) => person.id,
-            // No contact capability, or a name a contact cannot hold. The
-            // company is not a gate: the invitation still stands, with no desk.
-            Err(
-                bilibi_person::WriteError::Backend(Error::Forbidden)
-                | bilibi_person::WriteError::Validation(_),
-            ) => return Ok(()),
-            Err(bilibi_person::WriteError::Backend(error)) => return Err(error),
-            Err(_) => return Err(Error::Invalid),
-        }
+        service
+            .persons
+            .provision_in(
+                tx,
+                &PersonInput {
+                    name: contact_name(&scope.user_name),
+                    kind: PersonKind::Human,
+                    email: Some(scope.email.clone()),
+                    phone: None,
+                },
+            )
+            .await
+            .map_err(|error| match error {
+                bilibi_person::WriteError::Backend(error) => error,
+                _ => Error::Invalid,
+            })?
+            .id
     };
     let organisation =
         bilibi_affiliation::OrganisationId::new(company).map_err(|_| Error::Internal)?;
