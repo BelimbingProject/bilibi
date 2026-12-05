@@ -316,8 +316,15 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 
 ## Writing and tone
 
-- Keep titles and section headings short noun phrases, never sentences. Write each help line as a clear instruction starting with a verb.
+Interface copy follows [ASD-STE100](https://www.asd-ste100.org/) Simplified Technical English, adapted for screens. Bilibi does not use the aerospace word list. Use the words in [docs/GLOSSARY.md](docs/GLOSSARY.md).
 
+- **One sentence, one instruction.** A sentence gives one instruction or one fact. Write an instruction in the imperative and in the active voice.
+- **Short.** A procedure stays within 20 words. A description stays within 25. A title, label, badge or hint is usually much shorter. Titles and section headings are short noun phrases, never sentences. A help line is an instruction and starts with a verb.
+- **One topic.** A paragraph, a hint and a dialog have one topic.
+- **One word, one meaning.** Use the glossary word for that thing on every screen. A word does not take a second meaning. Technical names and technical verbs are allowed: tenant, posting, journal, principal, SST, e-invoice. Do not replace an existing term with a longer description of it. A roundabout description makes the reader guess which term is meant. Name the thing.
+- **No doubtful pronoun.** Do not write it, they or this when the reader could point at two nouns. Repeat the noun.
+- **No stacks.** Do not use a verb's -ing form as a noun. Do not put more than three nouns in a row.
+- **Literal sentences.** This is part of the same standard. Write short, plain, literal sentences. Avoid a long abstract rule, clauses chained with semicolons, a riddle for a closing line, and a clever cadence. "One choice covers every schedule below; withdrawing it stops work before it starts." names nothing. "This consent covers every schedule below. Withdraw the consent and those schedules do not start."
 - **Scan before reading.** Headings, labels, badges, counts and table structure carry the workflow. Do not explain what a visible label already says.
 - **Put information where it acts.** A page title stays true across tabs. Tab guidance lives in the tab.
 - **Consistency.** Same thing, same look, same place.
@@ -333,8 +340,6 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 - **True words.** Fact-check every word against what this page does for this reader: "Manage" on a read-only page is false; "Add the first rate" is false once a rate exists.
 - **No product notes.** Notes for builders ("Draft, awaiting accountant review" on a template) never show to users.
 - **No internals in hints.** Do not explain how the system works behind the page (how filters relate to the top bar, how reports roll up, which rows are hidden). Say what the person can do.
-- **Terms.** System and business terms are not bad. Use the standard term when the people using that screen know it: tenant, posting, journal, principal, SST, e-invoice. Do not replace an existing term with a longer description of it. A roundabout description makes the reader guess which term is meant. Name the thing.
-- **Sentences.** Write short, plain, literal sentences. Avoid a long abstract rule, clauses chained with semicolons, a riddle for a closing line, and a clever cadence. "One choice covers every schedule below; withdrawing it stops work before it starts." names nothing. "This consent covers every schedule below. Withdraw the consent and those schedules do not start."
 - **Help text** (subtitles, section descriptions, field hints, empty states) uses short, plain sentences. A page hint explains the concept the page manages as well as what the person can do. Leave help text out when the title already says it or no short plain sentence helps. No text beats text that leaves the reader wondering. Keep a rule the reader needs, such as "This cannot be undone." Say "2FA", not "two-factor" or "MFA".
 
 | Before | After |
@@ -366,7 +371,7 @@ Run this on every page you changed, in the browser at `APP_ORIGIN`, once with a 
 1. Does every subtitle, hint and empty state say something the title and labels do not?
 2. Is every word true for this page and this reader (no "manage" on read-only, no "first" once done)?
 3. Is every hint free of how the system works behind the page, and of product notes, and short enough to read at a glance?
-4. Is each thing named with the standard term the people on that screen use, with no roundabout description, no "your developer" and no advice paragraph where one fact does?
+4. Does the copy use the glossary word, one instruction or one fact per sentence, in the active voice, with no roundabout description, no doubtful pronoun, no "your developer" and no advice paragraph where one fact does?
 5. Does every page lead forward, with no loop between two pages and no dead end?
 6. Does every "Go to X" land on the exact place to act, and does a finished step land on the next one?
 7. Does every empty state and every list row offer its next step?
