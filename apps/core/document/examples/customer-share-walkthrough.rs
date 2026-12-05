@@ -792,26 +792,27 @@ async fn main() -> Result<()> {
             && at(&cai_page, ids["company"]) == Some(company_shared),
         "Ben sees his own newer share time; Cai sees the company's, never Ben's",
     )?;
-    // Staff: the latest share with any customer, documents shared with nobody last.
-    let staff_page = documents
-        .list(
-            db,
-            &admin,
-            &Filter {
-                sort: Sort::SharedAt,
-                descending: true,
-                page_size: 100,
-                ..Filter::default()
-            },
-        )
-        .await?;
-    let staff_order = staff_page.entries.iter().map(|d| d.id).collect::<Vec<_>>();
-    let position = |id: i64| staff_order.iter().position(|x| *x == id);
+    // Staff: Sort::SharedAt reveals nothing about customer shares; it orders
+    // the staff list exactly as Sort::LastRevision.
+    let mut staff_orders = Vec::new();
+    for sort in [Sort::SharedAt, Sort::LastRevision] {
+        let staff_page = documents
+            .list(
+                db,
+                &admin,
+                &Filter {
+                    sort,
+                    descending: true,
+                    page_size: 100,
+                    ..Filter::default()
+                },
+            )
+            .await?;
+        staff_orders.push(staff_page.entries.iter().map(|d| d.id).collect::<Vec<_>>());
+    }
     check(
-        staff_order.first() == Some(&ids["company"])
-            && position(ids["private"]) > position(ids["ann"])
-            && position(ids["private"]) > position(ids["pending"]),
-        "in the staff list Sort::SharedAt ranks by the latest share with anyone, unshared last",
+        !staff_orders[0].is_empty() && staff_orders[0] == staff_orders[1],
+        "in the staff list Sort::SharedAt orders exactly as Sort::LastRevision",
     )?;
     check(
         listed(db, &documents, &dee).await?.is_empty(),

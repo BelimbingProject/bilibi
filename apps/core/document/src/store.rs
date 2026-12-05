@@ -891,21 +891,15 @@ impl Store<'_> {
             .await?
             .ok_or(Error::Internal)?
             .get(0);
-        let (order, nulls) = match filter.sort {
-            Sort::LastRevision => ("d.last_revision_at", ""),
-            Sort::Name => ("lower(d.name)", ""),
-            Sort::PublishDate => ("d.publish_date", ""),
-            Sort::Created => ("d.created_at", ""),
-            // The latest share with any customer; a document shared with
-            // nobody sorts last in either direction.
-            Sort::SharedAt => (
-                "(SELECT max(s.shared_at) FROM core_document_customer_shares s WHERE s.tenant_id=d.tenant_id AND s.document_id=d.id)",
-                " NULLS LAST",
-            ),
+        let order = match filter.sort {
+            Sort::LastRevision | Sort::SharedAt => "d.last_revision_at",
+            Sort::Name => "lower(d.name)",
+            Sort::PublishDate => "d.publish_date",
+            Sort::Created => "d.created_at",
         };
         let direction = if filter.descending { "DESC" } else { "ASC" };
         let sql = format!(
-            "SELECT {COLUMNS} FROM core_documents d WHERE {conditions} ORDER BY {order} {direction}{nulls}, d.id {direction} LIMIT {page_size} OFFSET {offset}"
+            "SELECT {COLUMNS} FROM core_documents d WHERE {conditions} ORDER BY {order} {direction}, d.id {direction} LIMIT {page_size} OFFSET {offset}"
         );
         let entries = client
             .query(&sql, &params)
