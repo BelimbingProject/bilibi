@@ -132,9 +132,11 @@ enum Spend {
     /// Opens the browser session's step-up window.
     StepUp,
     /// Covers one step-up action the contract names (an agent's code).
+    /// `opens_window` is set for an inline browser form.
     Purpose {
         operation: String,
         channel: &'static str,
+        opens_window: bool,
     },
 }
 
@@ -144,14 +146,17 @@ async fn spent_for(
     scope: &Scope,
     spend: Spend,
 ) -> Result<()> {
-    // A browser code spent on an action is the same check the confirm page
-    // records: the session window opens, so the next form can omit the field.
-    let browser = match &spend {
-        Spend::StepUp => true,
-        Spend::Purpose { channel, .. } => *channel == bilibi_tenancy::Channel::Web.as_str(),
-    };
-    if browser {
-        sessions.step_up(sql, scope).await?;
+    match &spend {
+        Spend::StepUp => sessions.step_up(sql, scope).await?,
+        // The inline form's code is the check the confirm page used to record.
+        // No matching session (a sign-in that has not landed) leaves the spend.
+        Spend::Purpose {
+            opens_window: true, ..
+        } => match sessions.step_up(sql, scope).await {
+            Ok(()) | Err(Error::Unauthorized) => {}
+            Err(error) => return Err(error),
+        },
+        Spend::Purpose { .. } => {}
     }
     Ok(())
 }
@@ -431,6 +436,7 @@ impl UserService {
             Spend::Purpose {
                 operation: "core.user.two_factor.move".into(),
                 channel: "web",
+                opens_window: false,
             },
         )
         .await?;
@@ -571,7 +577,11 @@ impl UserService {
         let (tenant, user) = (scope.tenant(), scope.user());
         let event = "user.two_factor.verified";
         let purpose = match &spend {
-            Spend::Purpose { operation, channel } => json!({"for": operation, "channel": channel}),
+            Spend::Purpose {
+                operation, channel, ..
+            } => {
+                json!({"for": operation, "channel": channel})
+            }
             _ => json!({}),
         };
         let sessions = self.sessions.clone();

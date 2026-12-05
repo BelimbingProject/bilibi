@@ -91,7 +91,10 @@ pub fn present_inline(scope: &Scope, code: &str, method: &str) -> Scope {
     } else {
         format!("{method}:{code}")
     };
-    scope.clone().presenting_step_up(&qualified)
+    scope
+        .clone()
+        .presenting_step_up(&qualified)
+        .opening_step_up_window()
 }
 
 /// Turn a facade refusal into the line the form shows, leaving every other

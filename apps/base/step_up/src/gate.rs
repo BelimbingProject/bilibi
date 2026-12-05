@@ -26,6 +26,8 @@ pub struct Purpose<'a> {
     pub operation: &'a str,
     pub target: &'a str,
     pub channel: Channel,
+    /// An inline browser form. Accepting the code opens the session window.
+    pub opens_window: bool,
 }
 
 /// What a provider says about a presented code.
@@ -587,6 +589,7 @@ impl StepUp {
                         operation: purpose.operation,
                         target: purpose.target,
                         channel: purpose.channel,
+                        opens_window: false,
                     },
                 )
                 .await?
@@ -965,6 +968,7 @@ impl StepUp {
                 operation: declared.operation.key,
                 target,
                 channel: scope.channel(),
+                opens_window: scope.step_up_code().is_some_and(|code| code.opens_window()),
             };
             let spent = provider.spend(scope, presented, purpose).await?;
             if spent == Spent::Accepted {
