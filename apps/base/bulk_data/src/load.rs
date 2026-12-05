@@ -624,7 +624,7 @@ impl BulkData {
         let user = scope.user();
         let run = tx.mutate(move |sql| Box::pin(async move {
             let row = sql.query_opt(&format!(
-                "UPDATE base_bulk_data_runs SET source_artifact=$3,mapping=$4,state=$5,pass=$6,job_id=$7,trace_id=$8,version=version+CASE WHEN $7::bigint IS NULL THEN 0 ELSE 1 END,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND source_artifact IS NULL AND cardinality(erased_for)=0 RETURNING {}",
+                "UPDATE base_bulk_data_runs SET source_artifact=$3,mapping=$4,state=$5,pass=$6,job_id=$7,trace_id=$8,pass_mappings=CASE WHEN $6::text IS NOT NULL AND jsonb_typeof($4::jsonb)='object' THEN jsonb_set(pass_mappings, ARRAY[$6::text], $4::jsonb, true) ELSE pass_mappings END,version=version+CASE WHEN $7::bigint IS NULL THEN 0 ELSE 1 END,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND source_artifact IS NULL AND cardinality(erased_for)=0 RETURNING {}",
                 store::COLUMNS,
             ), &[&tenant, &id, &artifact, &mapping, &state, &pass, &job, &trace]).await?.ok_or(Error::NotFound)?;
             let run = Run::from_row(&row)?;

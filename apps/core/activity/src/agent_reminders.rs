@@ -21,6 +21,13 @@ fn name(input: &Value) -> bilibi_agent_api::Result<&str> {
 
 struct CreatePersonGuest;
 impl WriteHandler for CreatePersonGuest {
+    fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
+        // The commit id is the guest, not the activity, so it has no activity page.
+        Some(bilibi_agent_api::CreatedRecord {
+            kind: "guest",
+            id_pointer: "/id",
+        })
+    }
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
@@ -196,6 +203,21 @@ fn review_output() -> Value {
     json!({"type":"object","description":"The review shows what will be stored; the commit returns the result."})
 }
 
+fn guest_import(value: &Value) -> bilibi_database::Result<bilibi_bulk_data::ImportResult> {
+    let id = value
+        .get("id")
+        .and_then(Value::as_i64)
+        .or_else(|| value.pointer("/guest/id").and_then(Value::as_i64))
+        .filter(|id| *id > 0)
+        .ok_or(bilibi_database::Error::Internal)?;
+    Ok(bilibi_bulk_data::ImportResult {
+        outcome: bilibi_bulk_data::ImportOutcome::Create,
+        record_id: None,
+        message: Some(format!("Guest {id}")),
+        links: Vec::new(),
+    })
+}
+
 static CREATE_PERSON_GUEST: CreatePersonGuest = CreatePersonGuest;
 static GET_DEFAULTS: GetDefaults = GetDefaults;
 static SET_DEFAULTS: SetDefaults = SetDefaults;
@@ -207,3 +229,4 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/activity.reminder_oper
     ],
     guides: &[],
 }) }
+inventory::submit! { Contribution::new(bilibi_bulk_data::IMPORT_RESULTS, "core.activity.create_person_guest", Provenance { module: crate::MODULE, source: file!(), line: line!() }, &bilibi_bulk_data::ImportResults { interpret: guest_import }) }

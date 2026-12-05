@@ -84,7 +84,8 @@ impl BulkData {
         let registered = self.types.get(key).ok_or(Error::NotFound)?;
         let import = registered.import()?;
         registered.authorize_import(client, scope).await?;
-        let (offered_fields, restricted_fields) = self.offered(client, scope, registered).await?;
+        let (mut offered_fields, restricted_fields) =
+            self.offered(client, scope, registered).await?;
         if restricted_fields.iter().any(|field| field.required) {
             return Err(Error::Forbidden);
         }
@@ -126,24 +127,36 @@ impl BulkData {
         let mut picklist_keys = HashSet::new();
         collect_picklists(&input_schema, &mut picklist_keys);
         let mut resolved_picklists = BTreeMap::new();
+        let mut choice_codes: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for list_key in picklist_keys {
             let Ok(list) = self.picklists.list(&list_key) else {
                 continue;
             };
             let values = self
                 .picklists
-                .choices(client, scope, &list_key, None)
+                .active_choices(client, scope, &list_key)
                 .await?;
             let choices: Vec<Value> = values
-                .into_iter()
-                .map(|choice| json!({"code":choice.value,"label":choice.label}))
+                .iter()
+                .map(|choice| {
+                    let mut value = json!({"code": choice.code, "label": choice.label});
+                    if list.parent.is_some() {
+                        value["parents"] = json!(choice.parents);
+                    }
+                    value
+                })
                 .collect();
             let resolved = match list.parent {
                 Some(parent) => json!({"parent_list":parent,"choices":choices}),
                 None => json!(choices),
             };
-            resolved_picklists.insert(list_key, resolved);
+            resolved_picklists.insert(list_key.clone(), resolved);
+            choice_codes.insert(
+                list_key,
+                values.into_iter().map(|choice| choice.code).collect(),
+            );
         }
+        assign_listed_choices(&mut offered_fields, &input_schema, &choice_codes);
         materialize_picklists(&mut input_schema, &resolved_picklists);
         for field in &mut custom_fields_json {
             if let Some(choices) = field["picklist"]
@@ -212,6 +225,72 @@ impl BulkData {
             })
             .collect();
         Ok((format!("{slug}-template.csv"), bytes))
+    }
+}
+
+impl BulkData {
+    /// Current active codes for each annotated field, read on this call.
+    /// `codes` holds the lists already read by the same call, by key.
+    pub(crate) async fn fill_live_choices(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        registered: &Registered,
+        definitions: &[bilibi_custom_fields::Definition],
+        codes: &mut BTreeMap<String, Vec<String>>,
+        fields: &mut [Field],
+    ) -> Result<()> {
+        let mut keys = HashSet::new();
+        collect_picklists(&registered.input_schema, &mut keys);
+        let custom_lists: BTreeMap<String, &str> = definitions
+            .iter()
+            .filter_map(|definition| {
+                definition
+                    .picklist
+                    .as_deref()
+                    .map(|list| (format!("cf_{}", definition.key), list))
+            })
+            .collect();
+        keys.extend(custom_lists.values().map(|list| (*list).to_owned()));
+        for key in keys {
+            if codes.contains_key(&key) || self.picklists.list(&key).is_err() {
+                continue;
+            }
+            let active = self.picklists.active_codes(client, scope, &key).await?;
+            codes.insert(key, active);
+        }
+        assign_listed_choices(fields, &registered.input_schema, codes);
+        for field in fields {
+            if let Some(choices) = custom_lists
+                .get(&field.name)
+                .and_then(|list| codes.get(*list))
+            {
+                field.choices = choices.clone();
+            }
+        }
+        Ok(())
+    }
+}
+
+fn assign_listed_choices(
+    fields: &mut [Field],
+    schema: &Value,
+    codes: &BTreeMap<String, Vec<String>>,
+) {
+    let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
+        return;
+    };
+    for field in fields {
+        let Some(key) = properties
+            .get(&field.name)
+            .and_then(|property| property.get("x-bilibi-picklist"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        if let Some(choices) = codes.get(key) {
+            field.choices = choices.clone();
+        }
     }
 }
 

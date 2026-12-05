@@ -1089,7 +1089,20 @@ impl Detail {
                     .id(format!("{id}-value"))
                     .label("Value")
                     .value(value);
-                input = if !field.choices.is_empty() {
+                let several = matches!(
+                    field.kind,
+                    Kind::Custom(bilibi_custom_fields::Kind::Choices)
+                );
+                input = if several {
+                    input.hint(if field.choices.is_empty() {
+                        "Pick-list codes, separated by ;".to_owned()
+                    } else {
+                        format!(
+                            "Pick-list codes, separated by ;: {}",
+                            field.choices.join(", ")
+                        )
+                    })
+                } else if !field.choices.is_empty() {
                     let options: Vec<(String, String)> = field
                         .choices
                         .iter()
@@ -1114,11 +1127,6 @@ impl Detail {
                     Kind::Date | Kind::Custom(bilibi_custom_fields::Kind::Date)
                 ) {
                     input.kind(InputKind::Date)
-                } else if matches!(
-                    field.kind,
-                    Kind::Custom(bilibi_custom_fields::Kind::Choices)
-                ) {
-                    input.hint("Pick-list codes, separated by ;")
                 } else if matches!(
                     field.kind,
                     Kind::Custom(bilibi_custom_fields::Kind::Reference)
