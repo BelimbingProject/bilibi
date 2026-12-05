@@ -4,8 +4,8 @@ use crate::{OwnershipError, OwnershipState, OFFER_MINUTES};
 use bilibi_agent_api::page::Call;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    Alert, Button, ButtonVariant, Card, Form, Header, ProofInput, ProofMethod, RecordPicker,
-    StatusKind, StepUpGate,
+    Alert, Button, ButtonVariant, Card, Form, Header, ProofMethod, RecordPicker, StatusKind,
+    StepUpSlot,
 };
 
 const ACCOUNT: bilibi_ui::NamedKind<'static> = bilibi_ui::NamedKind {
@@ -26,18 +26,12 @@ struct View {
     card: Html,
 }
 
-enum Pending {
-    Offer(i64, String),
-    Accept(i64, String),
-}
-
 pub(crate) struct Ownership {
     pages: Pages,
     query: String,
     selected: Option<(i64, String)>,
-    pending: Option<Pending>,
     flash: Flash,
-    proof_error: Option<String>,
+    step_up_error: String,
 }
 
 fn review_id(value: &Value) -> Result<i64> {
@@ -54,89 +48,38 @@ impl Ownership {
             pages,
             query: String::new(),
             selected: None,
-            pending: None,
             flash: Flash::default(),
-            proof_error: None,
+            step_up_error: String::new(),
         }
     }
 
-    async fn gate(
-        &self,
-        scope: &Scope,
-        event: &str,
-        action: &str,
-        subject: &str,
-        id: i64,
-    ) -> Result<LiveBody> {
-        let methods = self
+    async fn code(&self, scope: &Scope, id: &str, key: &str) -> Result<Html> {
+        let prompt = self
             .pages
             .users
             .step_up
-            .enrolled_methods(scope)
-            .await?
-            .into_iter()
-            .map(|method| {
-                ProofMethod::new(method.id, method.label, method.code_length, method.numeric)
-            })
-            .collect::<Vec<_>>();
-        let mut body = render(&Alert {
-            kind: StatusKind::Info,
-            body: Html::text(subject),
-            ..Default::default()
-        })?;
-        if let Some(error) = &self.proof_error {
-            body.push(&render(&Alert {
-                kind: StatusKind::Error,
-                body: Html::text(error),
-                ..Default::default()
-            })?);
-        }
-        let enrolled = !methods.is_empty();
-        let impersonating = scope.impersonator().is_some();
-        let setup_href = if enrolled || impersonating {
-            String::new()
-        } else {
-            self.pages
-                .users
-                .step_up
-                .prompt(scope, "/settings/ownership")
-                .await
-                .unwrap_or_default()
+            .inline_prompt(scope, &[key], "/settings/ownership")
+            .await?;
+        let slot = match prompt {
+            bilibi_step_up::InlinePrompt::Hidden => StepUpSlot::Hidden,
+            bilibi_step_up::InlinePrompt::Unavailable => StepUpSlot::Unavailable,
+            bilibi_step_up::InlinePrompt::Setup { href } => StepUpSlot::Setup { href },
+            bilibi_step_up::InlinePrompt::Code { methods } => StepUpSlot::Code {
+                methods: methods
+                    .iter()
+                    .map(|method| {
+                        ProofMethod::new(
+                            method.id,
+                            method.label,
+                            method.code_length,
+                            method.numeric,
+                        )
+                    })
+                    .collect(),
+            },
         };
-        let mut fields = render(
-            &bilibi_ui::Field::named("ownership_id")
-                .kind(bilibi_ui::InputKind::Hidden)
-                .value(id.to_string()),
-        )?;
-        let mut step = bilibi_ui::StepUp::new(enrolled, setup_href).impersonating(impersonating);
-        step.reason = if event == "confirm_accept_ownership" {
-            "to accept installation ownership.".into()
-        } else {
-            "to transfer installation ownership.".into()
-        };
-        step.code = render(&ProofInput::new("ownership-proof", "proof", methods))?;
-        step.actions = render(&Button {
-            id: "ownership-proof-submit",
-            button_type: "submit",
-            variant: ButtonVariant::Primary,
-            body: Html::text(action),
-            ..Default::default()
-        })?;
-        fields.push(&render(&step)?);
-        body.push(&render(&Form {
-            id: "ownership-proof-form",
-            event,
-            body: fields,
-            ..Default::default()
-        })?);
-        Ok(LiveBody {
-            html: render(
-                &StepUpGate::action("Installation ownership", "Security check", body)
-                    .map_err(|_| Error::Internal)?,
-            )?
-            .to_string(),
-            ..Default::default()
-        })
+        slot.render(id, &self.step_up_error)
+            .map_err(|_| Error::Internal)
     }
 
     async fn body(&self, db: &Db, scope: &Scope, state: &OwnershipState) -> Result<Html> {
@@ -151,23 +94,33 @@ impl Ownership {
                     )),
                     ..Default::default()
                 })?);
-                body.push(&render(&Form {
-                    id: "ownership-response-form",
-                    event: "request_accept_ownership",
-                    body: render(
-                        &bilibi_ui::Field::named("ownership_id")
-                            .kind(bilibi_ui::InputKind::Hidden)
-                            .value(offer.id.to_string()),
-                    )?,
-                    actions: render(&Button {
-                        id: "ownership-accept",
-                        button_type: "submit",
-                        variant: ButtonVariant::Primary,
-                        body: Html::text("Accept ownership"),
+                let mut accept_body = render(
+                    &bilibi_ui::Field::named("ownership_id")
+                        .kind(bilibi_ui::InputKind::Hidden)
+                        .value(offer.id.to_string()),
+                )?;
+                accept_body.push(
+                    &self
+                        .code(scope, "ownership-accept-step-up", crate::ownership::ACCEPT)
+                        .await?,
+                );
+                body.push(
+                    &Form {
+                        id: "ownership-response-form",
+                        event: "request_accept_ownership",
+                        body: accept_body,
+                        actions: render(&Button {
+                            id: "ownership-accept",
+                            button_type: "submit",
+                            variant: ButtonVariant::Primary,
+                            body: Html::text("Accept ownership"),
+                            ..Default::default()
+                        })?,
                         ..Default::default()
-                    })?,
-                    ..Default::default()
-                })?);
+                    }
+                    .posting(scope.csrf.as_str())
+                    .map_err(|_| Error::Internal)?,
+                );
             } else {
                 body.push(&render(&Alert {
                     kind: StatusKind::Info,
@@ -208,11 +161,17 @@ impl Ownership {
                 ("pick_ownership_target", "change_ownership_target"),
                 Vec::new(),
             );
+            let mut offer_body = render(&picker)?;
+            offer_body.push(
+                &self
+                    .code(scope, "ownership-offer-step-up", crate::ownership::START)
+                    .await?,
+            );
             let form = Form {
                 id: "ownership-offer-form",
                 event: "search_ownership_target",
                 change: true,
-                body: render(&picker)?,
+                body: offer_body,
                 actions: render(&Button {
                     id: "ownership-offer",
                     button_type: "submit",
@@ -223,7 +182,7 @@ impl Ownership {
                 })?,
                 ..Default::default()
             }
-            .submit_event("request_offer_ownership")
+            .submit_event_posting("request_offer_ownership", scope.csrf.as_str())
             .map_err(|_| Error::Internal)?;
             body.push(&form);
             body.push(&render(&Alert {
@@ -235,28 +194,11 @@ impl Ownership {
         Ok(body)
     }
 
-    fn failure(&mut self, error: OwnershipError) -> Result<()> {
-        if !matches!(error, OwnershipError::Access(Error::StepUpRequired { .. })) {
-            self.pending = None;
-        }
+    fn failure(&mut self, error: OwnershipError, field_posted: bool) -> Result<()> {
         match error {
             OwnershipError::Access(Error::Unauthorized) => return Err(Error::Unauthorized),
-            OwnershipError::Access(
-                error @ Error::StepUpRequired {
-                    reason: "not_enrolled",
-                    ..
-                },
-            ) => return Err(error),
             OwnershipError::Access(Error::StepUpRequired { reason, .. }) => {
-                self.proof_error = Some(
-                    match reason {
-                        "invalid_code" => "That 2FA code was not accepted.",
-                        "locked" => "Too many wrong codes. Wait, then use a fresh code.",
-                        "impersonating" => "2FA is unavailable while viewing as someone else.",
-                        _ => "Enter the current code from your 2FA method.",
-                    }
-                    .into(),
-                );
+                self.step_up_error = bilibi_step_up::inline_refusal(reason, field_posted).to_owned();
             }
             OwnershipError::Expired => self.flash.error("That ownership offer expired. The installation owner did not change."),
             OwnershipError::Unavailable => self.flash.error("That ownership offer is no longer waiting. The installation owner did not change."),
@@ -333,121 +275,76 @@ impl LiveState<Scope, Error> for Ownership {
                     "change_ownership_target" => self.selected = None,
                     "request_offer_ownership" => {
                         let target = self.selected.as_ref().cloned().ok_or(Error::Invalid)?;
-                        self.pending = Some(Pending::Offer(target.0, target.1));
-                        self.proof_error = None;
-                    }
-                    "confirm_offer_ownership" => {
-                        let Some(Pending::Offer(target, _)) = &self.pending else {
-                            return Err(Error::Invalid);
-                        };
-                        if review_id(value)? != *target {
-                            return Err(Error::Invalid);
-                        }
-                        let proof = value
-                            .get("proof")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
-                        let scope = request.scope.clone().presenting_step_up(proof);
+                        let post = bilibi_ui::StepUpCode::posted(value);
+                        let scope =
+                            bilibi_step_up::present_inline(request.scope, post.code, post.method);
+                        self.step_up_error.clear();
                         let call = Call {
                             scope: &scope,
                             credential: request.credential,
                             service: "core/user.pages",
-                            event: "confirm_offer_ownership",
+                            event: "request_offer_ownership",
                             contract: crate::ownership::START,
                         };
                         match self
                             .pages
                             .contracts
-                            .submit(request.db, &call, serde_json::json!({"user_id":target}))
+                            .submit(request.db, &call, serde_json::json!({"user_id": target.0}))
                             .await
                         {
                             Ok(_) => {
-                                self.pending = None;
                                 self.selected = None;
                                 self.flash.success(
                                     "Ownership offered. The named person has 15 minutes to accept.",
                                 );
                             }
-                            Err(error) => {
-                                self.failure(crate::ownership_agent::page_error(error))?
-                            }
+                            Err(error) => self.failure(
+                                crate::ownership_agent::page_error(error),
+                                post.field_posted,
+                            )?,
                         }
                     }
                     "request_accept_ownership" => {
                         let id = review_id(value)?;
-                        match self
+                        let post = bilibi_ui::StepUpCode::posted(value);
+                        let scope =
+                            bilibi_step_up::present_inline(request.scope, post.code, post.method);
+                        self.step_up_error.clear();
+                        if let Err(error) = self
                             .pages
                             .users
                             .review_acceptance(request.db, request.scope, id)
                             .await
                         {
-                            Ok(from) => {
-                                self.pending = Some(Pending::Accept(id, from));
-                                self.proof_error = None;
-                            }
-                            Err(error) => self.failure(error)?,
-                        }
-                    }
-                    "confirm_accept_ownership" => {
-                        let Some(Pending::Accept(offer, _)) = &self.pending else {
-                            return Err(Error::Invalid);
-                        };
-                        if review_id(value)? != *offer {
-                            return Err(Error::Invalid);
-                        }
-                        let proof = value
-                            .get("proof")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
-                        let scope = request.scope.clone().presenting_step_up(proof);
-                        let call = Call {
-                            scope: &scope,
-                            credential: request.credential,
-                            service: "core/user.pages",
-                            event: "confirm_accept_ownership",
-                            contract: crate::ownership::ACCEPT,
-                        };
-                        match self
-                            .pages
-                            .contracts
-                            .submit(request.db, &call, serde_json::json!({"offer_id":offer}))
-                            .await
-                        {
-                            Ok(_) => {
-                                self.pending = None;
-                                self.flash.success("You are now the installation owner.");
-                            }
-                            Err(error) => {
-                                self.failure(crate::ownership_agent::page_error(error))?
+                            self.failure(error, post.field_posted)?;
+                        } else {
+                            let call = Call {
+                                scope: &scope,
+                                credential: request.credential,
+                                service: "core/user.pages",
+                                event: "request_accept_ownership",
+                                contract: crate::ownership::ACCEPT,
+                            };
+                            match self
+                                .pages
+                                .contracts
+                                .submit(request.db, &call, serde_json::json!({"offer_id": id}))
+                                .await
+                            {
+                                Ok(_) => {
+                                    self.flash.success("You are now the installation owner.");
+                                }
+                                Err(error) => self.failure(
+                                    crate::ownership_agent::page_error(error),
+                                    post.field_posted,
+                                )?,
                             }
                         }
                     }
                     _ => return Err(Error::Invalid),
                 }
             }
-            match &self.pending {
-                Some(Pending::Offer(id, name)) => {
-                    self.gate(
-                        request.scope,
-                        "confirm_offer_ownership",
-                        "Confirm offer",
-                        &format!("Offer installation ownership to {name}."),
-                        *id,
-                    )
-                    .await
-                }
-                Some(Pending::Accept(id, from)) => {
-                    self.gate(
-                        request.scope,
-                        "confirm_accept_ownership",
-                        "Accept ownership",
-                        &format!("Accept installation ownership offer #{id} from {from}."),
-                        *id,
-                    )
-                    .await
-                }
-                None => self.view(request.db, request.scope).await,
-            }
+            self.view(request.db, request.scope).await
         })
     }
 }

@@ -7,6 +7,7 @@
 //! second-factor method. Contract: `README.md`.
 mod declaration;
 mod gate;
+mod inline;
 mod policy;
 
 pub use declaration::{Operation, OPERATIONS};
@@ -14,6 +15,10 @@ pub use gate::{
     end_agent_windows, window_snapshot, Availability, Challenge, Declared, Enforcement,
     FactorAccount, Lifecycle, Method, MethodChoice, Provider, Purpose, Rule, SessionProof,
     SessionProvider, Spent, StepUp, Window, WindowState,
+};
+pub use inline::{
+    inline_refusal, inline_result, present_inline, InlinePrompt, ENTER_CODE_LINE, LOCKED_LINE,
+    WRONG_CODE_LINE,
 };
 pub use policy::{Mode, CAP_RANGE, WINDOW_RANGE};
 #[doc(hidden)]

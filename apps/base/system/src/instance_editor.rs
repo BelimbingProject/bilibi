@@ -131,13 +131,7 @@ impl Instances {
                 before.role.env_value(),
                 input.role.env_value()
             );
-            if scope.agent().is_some() {
-                self.step_up.require(scope, CHANGE_ROLE, &target).await?;
-            } else {
-                self.step_up
-                    .require_code(scope, CHANGE_ROLE, &target)
-                    .await?;
-            }
+            self.step_up.require(scope, CHANGE_ROLE, &target).await?;
             self.settings
                 .put(
                     tx,
@@ -188,7 +182,7 @@ pub(super) struct Editor {
     role: Role,
     flash: Option<String>,
     draft: Option<Value>,
-    pending: Option<InstanceSettings>,
+    step_up_error: String,
 }
 impl Editor {
     pub(super) async fn new(db: &Db, pages: SystemPages) -> Result<Self> {
@@ -198,7 +192,7 @@ impl Editor {
             role,
             flash: None,
             draft: None,
-            pending: None,
+            step_up_error: String::new(),
         })
     }
     pub(super) async fn body(&self, db: &Db, scope: &Scope) -> Result<String> {
@@ -206,35 +200,12 @@ impl Editor {
             let client = db.get().await?;
             Instances::authorize_in(&**client, scope).await?;
         }
-        if self.pending.is_some() {
-            return super::action_gate(
-                &self.pages.instances.step_up,
-                scope,
-                "Server Instance",
-                "/system/instance",
-                "save_instance",
-                self.flash.as_deref(),
-            )
-            .await;
-        }
         let instance = self.pages.instances.resolve(db).await?;
         let draft = |key: &str| {
             self.draft
                 .as_ref()
                 .and_then(|value| value.get(format!("instance[{key}]")))
                 .and_then(Value::as_str)
-        };
-        let enrolled = self.pages.instances.step_up.enrolled(scope).await?;
-        let impersonating = scope.impersonator().is_some();
-        let setup_href = if enrolled || impersonating {
-            String::new()
-        } else {
-            self.pages
-                .instances
-                .step_up
-                .prompt(scope, "/system/instance")
-                .await
-                .unwrap_or_default()
         };
         let role_field = render(
             Field::named("instance[role]")
@@ -248,11 +219,19 @@ impl Editor {
                     Choice::new("Production", "production"),
                 ]),
         )?;
-        let mut role_step =
-            bilibi_ui::StepUp::new(enrolled, setup_href).impersonating(impersonating);
-        role_step.body = role_field;
-        role_step.reason = "to change the server role.".into();
-        let mut body = render(role_step)?;
+        let mut body = role_field;
+        let code = super::inline_html(
+            &self.pages.instances.step_up,
+            scope,
+            "instance-step-up",
+            &[CHANGE_ROLE],
+            "/system/instance",
+            &self.step_up_error,
+        )
+        .await?;
+        if !code.is_empty() {
+            body.push(&code);
+        }
         let client = db.get().await?;
         for (key, label, hint) in [
             (INSTANCE_LABEL_KEY, "Server Label", "Display server name"),
@@ -293,7 +272,7 @@ impl Editor {
                 body.push(&render(field)?);
             }
         }
-        let form = render(Form {
+        let form = Form {
             id: "instance-settings",
             event: "save_instance",
             body,
@@ -305,7 +284,9 @@ impl Editor {
                 ..Default::default()
             })?,
             ..Default::default()
-        })?;
+        }
+        .posting(scope.csrf.as_str())
+        .map_err(|_| Error::Internal)?;
         let mut content = render(Header {
             title: Html::text("Server Instance"),
             subtitle: DESCRIPTION,
@@ -366,38 +347,27 @@ impl LiveState<Scope, Error> for Editor {
                 match value.get("type").and_then(Value::as_str) {
                     Some("clear-flash") => self.flash = None,
                     Some("save_instance") => {
-                        let proof = value.get("proof").and_then(Value::as_str);
-                        let input = match (self.pending.take(), proof) {
-                            (Some(input), Some(_)) => Ok(input),
-                            (None, None) => {
-                                self.draft = Some(Value::Object(
-                                    ["role", INSTANCE_LABEL_KEY, INSTANCE_COLOUR_KEY]
-                                        .into_iter()
-                                        .filter_map(|key| {
-                                            let key = format!("instance[{key}]");
-                                            value.get(&key).cloned().map(|value| (key, value))
-                                        })
-                                        .collect(),
-                                ));
-                                self.settings(value)
-                            }
-                            (pending, _) => {
-                                self.pending = pending;
-                                return Err(Error::Invalid);
-                            }
-                        };
+                        let post = bilibi_ui::StepUpCode::posted(value);
+                        self.draft = Some(Value::Object(
+                            ["role", INSTANCE_LABEL_KEY, INSTANCE_COLOUR_KEY]
+                                .into_iter()
+                                .filter_map(|key| {
+                                    let key = format!("instance[{key}]");
+                                    value.get(&key).cloned().map(|value| (key, value))
+                                })
+                                .collect(),
+                        ));
+                        let input = self.settings(value);
                         let scope =
-                            proof.map(|code| request.scope.clone().presenting_step_up(code));
-                        let scope = scope.as_ref().unwrap_or(request.scope);
+                            bilibi_step_up::present_inline(request.scope, post.code, post.method);
                         self.flash = None;
                         let result = match input {
                             Ok(input) => {
-                                let result = self
-                                    .pages
+                                self.pages
                                     .writer
                                     .submit(
                                         request.db,
-                                        scope,
+                                        &scope,
                                         request.credential,
                                         "save_instance",
                                         INSTANCE_SAVE,
@@ -408,28 +378,16 @@ impl LiveState<Scope, Error> for Editor {
                                             "colour": input.colour.clone(),
                                         }),
                                     )
-                                    .await;
-                                if matches!(
-                                    result,
-                                    Err(Error::StepUpRequired {
-                                        reason: "code_required" | "invalid_code" | "locked",
-                                        ..
-                                    })
-                                ) {
-                                    self.pending = Some(input);
-                                }
-                                result
+                                    .await
                             }
                             Err(error) => Err(error),
                         };
                         match result {
                             Ok(()) => return Ok(LiveBody { redirect: Some("/system/instance".into()), flash: Some((StatusKind::Success, "Instance settings saved.".into())), ..Default::default() }),
-                            Err(Error::StepUpRequired { .. }) if self.pending.is_some() => {
-                                if proof.is_some() {
-                                    self.flash = Some("The 2FA code was refused.".into());
-                                }
+                            Err(Error::StepUpRequired { reason, .. }) => {
+                                self.step_up_error = bilibi_step_up::inline_refusal(reason, post.field_posted).to_owned();
                             }
-                            Err(error @ Error::StepUpRequired { reason: "not_enrolled", .. }) | Err(error @ Error::Unauthorized) => return Err(error),
+                            Err(Error::Unauthorized) => return Err(Error::Unauthorized),
                             Err(Error::Forbidden) => self.flash = Some("Only a Core Administrator can change instance settings.".into()),
                             Err(Error::Invalid) => self.flash = Some("The settings were refused. Check the values, then reload if the server role has changed.".into()),
                             Err(_) => self.flash = Some("The instance settings could not be saved. Try again.".into()),

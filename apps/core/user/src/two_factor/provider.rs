@@ -154,6 +154,7 @@ impl Provider for Authenticator {
             let spend = Spend::Purpose {
                 operation: purpose.operation.to_owned(),
                 channel: purpose.channel.as_str(),
+                opens_window: purpose.opens_window,
             };
             let mut unit = self.0.independent.open(STEP_UP_CONNECTION);
             unit.try_get().await?;

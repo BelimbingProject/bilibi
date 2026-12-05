@@ -85,6 +85,7 @@ component_composite_patterns: "design_library/component_composite_patterns.html"
 card_surface_56: "design_library/card_surface_56.html",
 card_component_filter_toolbar: "design_library/card_component_filter_toolbar.html",
 card_component_code_input: "design_library/card_component_code_input.html",
+card_component_step_up_code: "design_library/card_component_step_up_code.html",
 card_component_period_filter: "design_library/card_component_period_filter.html",
 components: "design_library/components_catalog.html",
 graphic: "design_library/graphic.html",

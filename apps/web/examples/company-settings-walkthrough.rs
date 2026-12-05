@@ -1510,18 +1510,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 credential: &delegated_login.token,
                 input: LiveInput::Event(&json!({"type": "restore_defaults"})),
             })
-            .await;
+            .await?;
         ensure(
-            matches!(
-                refused_restore,
-                Err(Error::StepUpRequired {
-                    reason: "not_enrolled",
-                    ..
-                })
-            ),
+            refused_restore.html.contains("/settings/two-factor")
+                && refused_restore.html.contains("Set up 2FA"),
             &format!(
-                "unenrolled delegated restore must ask for 2FA setup, got {:?}",
-                refused_restore.as_ref().map(|reply| &reply.notice)
+                "unenrolled delegated restore must ask for 2FA setup, got notice {:?}",
+                refused_restore.notice
             ),
         )?;
         let remaining_after_unenrolled: i64 = {
@@ -1583,15 +1578,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             })
             .await?;
         ensure(
-            prompted.html.contains("settings-action-code-proof")
-                && prompted.html.contains("data-proof-name=\"code\""),
+            prompted.html.contains("name=\"step_up_code\"")
+                && prompted.html.contains("2FA required"),
             "enrolled delegated restore with encrypted override must prompt for 2FA code",
         )?;
         live.update(LiveRequest {
             db,
             scope: &delegated,
             credential: &delegated_login.token,
-            input: LiveInput::Event(&json!({"type": "cancel_setting"})),
+            input: LiveInput::Event(&json!({"type": "cancel_restore"})),
         })
         .await?;
         let remaining_after_cancel: i64 = {
@@ -1626,7 +1621,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             })
             .await?;
         ensure(
-            prompted_again.html.contains("settings-action-code-proof"),
+            prompted_again.html.contains("name=\"step_up_code\""),
             "second delegated bulk restore attempt must prompt for 2FA code",
         )?;
         let completed = live
@@ -1636,7 +1631,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 credential: &delegated_login.token,
                 input: LiveInput::Event(&json!({
                     "type": "restore_defaults",
-                    "code": totp(&enrollment.key, 0)
+                    "step_up_code": totp(&enrollment.key, 0)
                 })),
             })
             .await?;
