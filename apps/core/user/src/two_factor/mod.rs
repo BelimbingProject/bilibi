@@ -144,7 +144,13 @@ async fn spent_for(
     scope: &Scope,
     spend: Spend,
 ) -> Result<()> {
-    if let Spend::StepUp = spend {
+    // A browser code spent on an action is the same check the confirm page
+    // records: the session window opens, so the next form can omit the field.
+    let browser = match &spend {
+        Spend::StepUp => true,
+        Spend::Purpose { channel, .. } => *channel == bilibi_tenancy::Channel::Web.as_str(),
+    };
+    if browser {
         sessions.step_up(sql, scope).await?;
     }
     Ok(())

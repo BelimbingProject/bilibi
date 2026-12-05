@@ -248,7 +248,9 @@ pub(super) async fn build_row(
             args.can_reveal,
             args.keyed,
             args.draft,
-            !args.reveal_step_up.is_empty(),
+            args.reveal_step_up
+                .as_str()
+                .contains("name=\"step_up_code\""),
         )?
     };
     let save = render(Button {

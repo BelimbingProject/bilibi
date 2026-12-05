@@ -14,6 +14,6 @@
 <ol id="software-review-steps" class="mt-1 list-decimal pl-5 text-sm text-ink-muted">{% for step in steps %}<li>{{ step }}</li>{% endfor %}</ol>
 <form id="software-confirm" data-event="{{ event }}" class="mt-4 space-y-3 border-t border-line pt-3">
 {{ error|safe }}
-{{ code|safe }}
-<div class="flex flex-wrap justify-end gap-2">{{ actions|safe }}</div>
+{{ code }}
+<div class="flex flex-wrap justify-end gap-2">{{ actions }}</div>
 </form>
