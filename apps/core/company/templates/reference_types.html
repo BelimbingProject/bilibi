@@ -7,7 +7,7 @@
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id=page_id) %}
 {{ header|safe }}
-{% if !categories.is_empty() %}<div class="mb-4 flex flex-wrap items-center gap-2"><span class="w-full text-xs font-semibold text-ink-subtle sm:w-auto">Category:</span>{% for button in categories %}{{ button|safe }}{% endfor %}</div>{% endif %}
+{% if !categories.is_empty() %}<div class="ui-after flex flex-wrap items-center gap-2"><span class="w-full text-xs font-semibold text-ink-subtle sm:w-auto">Category:</span>{% for button in categories %}{{ button|safe }}{% endfor %}</div>{% endif %}
 {{ card|safe }}
 {{ modal|safe }}
 {{ confirm|safe }}

@@ -24,7 +24,7 @@ impl Panel {
             id: &format!("{}-notice", self.anchor),
             kind: *kind,
             dismiss_event: "clear_notice",
-            class: "mb-3",
+            class: "mb-2",
             body: Html::text(message),
         })
     }

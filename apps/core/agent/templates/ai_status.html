@@ -16,7 +16,7 @@
 <span class="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">AI</span>
 <span id="app-ai-state" class="font-medium {% if any_direct_save %}text-warning-ink{% else if connected %}text-ink{% else %}text-ink-muted{% endif %}">{{ state_text }}</span>
 </div>
-<div class="max-h-[70vh] space-y-4 overflow-y-auto p-3">
+<div class="ui-stack ui-inset max-h-[70vh] overflow-y-auto">
 {% if show_connect && local_only %}
 {% call fb::alert(kind=bilibi_ui::StatusKind::Info, id="app-ai-local-only") %}This installation cannot be reached from the internet, so AI websites and bots cannot connect to it. Use an AI program on this computer, such as Claude Code, Codex or Pi.{% endcall %}
 {% endif %}

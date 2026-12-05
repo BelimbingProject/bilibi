@@ -678,8 +678,7 @@ impl Show {
             body.push(&render(Card {
                 id: "database-table-migration",
                 title: "Migration source",
-                class: "mt-4",
-                inner_class: "p-4",
+                class: "ui-before",
                 body: render(Source {
                     module: owner.module,
                     version: owner.version,
@@ -820,7 +819,7 @@ fn section(id: &str, title: &str, description: &str, table: Html) -> Result<Html
     render(Card {
         id,
         title,
-        class: "mt-4",
+        class: "ui-before",
         inner_class: "p-0",
         body,
         ..Card::default()
@@ -839,7 +838,7 @@ struct Notice {
 
 #[derive(Template)]
 #[template(
-    source = r#"<p class="mb-2 text-sm text-ink-muted">Created by <span class="font-mono text-ink">{{ version }}</span> of <span class="font-mono text-ink">{{ module }}</span>.</p><pre class="max-h-96 overflow-auto rounded-lg bg-surface-sunken p-3 font-mono text-xs leading-5 text-ink whitespace-pre-wrap">{{ sql }}</pre>"#,
+    source = r#"<p class="mb-2 text-sm text-ink-muted">Created by <span class="font-mono text-ink">{{ version }}</span> of <span class="font-mono text-ink">{{ module }}</span>.</p><pre class="ui-inset max-h-96 overflow-auto rounded-lg bg-surface-sunken font-mono text-xs leading-5 text-ink whitespace-pre-wrap">{{ sql }}</pre>"#,
     ext = "html"
 )]
 struct Source<'a> {

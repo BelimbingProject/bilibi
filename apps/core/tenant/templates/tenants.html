@@ -15,14 +15,14 @@
     styles bare form elements outside a data-shared-ui subtree. -#}
 {% if let Some(create) = create %}
 {% call dialog::modal(id="tenant-create-modal", title="Add Tenant", cancel_event="cancel_create", owns_flash=true, messages=flash) %}
-<form id="tenant-create-form" data-event="create" data-preserve-newer-draft class="mt-6 space-y-4">
+<form id="tenant-create-form" data-event="create" data-preserve-newer-draft class="ui-before ui-form">
 {% call feedback::error_summary(summary=create.summary) %}{% endcall %}
 {% call form::input(field=create.name) %}{% endcall %}
 {% call form::input(field=create.parent) %}{% endcall %}
 {% call form::input(field=create.primary_company) %}{% endcall %}
 {% call form::input(field=create.additional_companies) %}{% endcall %}
 {{ create.owner }}
-<div class="flex items-center gap-4 pt-2">
+<div class="gap-2 flex items-center pt-2">
 {% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, button_type="submit") %}Create{% endcall %}
 {% call ui::button(button_type="button", event="cancel_create") %}Cancel{% endcall %}
 </div>

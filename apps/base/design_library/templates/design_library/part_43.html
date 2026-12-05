@@ -4,7 +4,7 @@
 {% import "tiling.html" as tile %}
 
                 
-                <form id="design-library-modal-form" data-event="close-modal" class="mt-4 space-y-4">
+                <form id="design-library-modal-form" data-event="close-modal" class="ui-before ui-form">
                   {{ self.control("design-library-modal-name")? }}
                   <div class="flex justify-end gap-2">
                     {% call ui::button(button_type="button", event="close-modal") %}Cancel{% endcall %}

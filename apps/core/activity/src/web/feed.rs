@@ -62,7 +62,7 @@ struct View {
 /// The link just made, as one copy box (the key is shown only here).
 #[derive(Template)]
 #[template(
-    source = r#"{% import "components.html" as ui %}<div class="space-y-3" data-hook="ClipboardCopy">{% call ui::copy_box(id="feed-link", label="Your calendar feed link", text=link, copy_label="Copy link") %}{% endcall %}</div>"#,
+    source = r#"{% import "components.html" as ui %}<div class="ui-surface" data-hook="ClipboardCopy">{% call ui::copy_box(id="feed-link", label="Your calendar feed link", text=link, copy_label="Copy link") %}{% endcall %}</div>"#,
     ext = "html"
 )]
 struct LinkBox<'a> {
@@ -514,7 +514,7 @@ impl Feed {
             Some(message) => render(bilibi_ui::Alert {
                 kind: StatusKind::Error,
                 id: "feed-code-error",
-                class: "mb-3",
+                class: "mb-2",
                 body: Html::text(message),
             })?,
             None => Html::EMPTY,
@@ -679,7 +679,7 @@ impl Feed {
             body.push(&render(Alert {
                 kind: StatusKind::Warning,
                 id: "feed-keys-unsearchable",
-                class: "mb-3",
+                class: "mb-2",
                 body: Html::text("Too many people have a link to search them by name here. Clear the search and sort by Made or Last read instead."),
             })?);
         }

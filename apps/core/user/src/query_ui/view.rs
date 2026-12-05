@@ -376,7 +376,7 @@ pub(super) fn detail(state: &detail::Detail, editor: bool) -> Result<String> {
         id: "query-details-form",
         event: "change_field",
         change: true,
-        class: "mt-3",
+        class: "mt-2",
         body: fragment(&metadata_field(
             "description",
             "query-description-input",

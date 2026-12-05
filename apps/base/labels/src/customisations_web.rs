@@ -506,7 +506,7 @@ impl Index {
         let mut card = render(Alert {
             id: "customisations-ai-note",
             kind: StatusKind::Info,
-            class: "mb-3",
+            class: "mb-2",
             body: ai_body,
         })?;
         card.push(&render(Card {

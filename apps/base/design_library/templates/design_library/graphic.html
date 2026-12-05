@@ -2,40 +2,40 @@
 {% import "feedback.html" as fb %}
 {% import "dialog.html" as d %}
 {% import "tiling.html" as tile %}
-      <section id="graphics" class="space-y-8">
-        <div id="component-icon" class="space-y-8">
-          <section id="graphic-mark" class="space-y-4">
+      <section id="graphics" class="ui-stack">
+        <div id="component-icon" class="ui-stack">
+          <section id="graphic-mark" class="ui-stack">
             <div>
               <h2 class="text-base font-semibold text-ink-strong">Bilibi mark</h2><p class="text-sm text-ink-muted">
                 One mark, shown at the sizes and surfaces currently in use.
               </p>
             </div>
             <div class="grid gap-3 sm:grid-cols-3">
-              <div class="grid min-h-36 place-items-center rounded-xl border border-line bg-canvas p-4">
+              <div class="ui-inset grid min-h-36 place-items-center rounded-xl border border-line bg-canvas">
                 <div class="text-center">
-                  <img src="/assets/logo.svg" alt="Bilibi" class="mx-auto size-9" /><p class="mt-3 text-xs text-ink-muted">
+                  <img src="/assets/logo.svg" alt="Bilibi" class="mx-auto size-9" /><p class="mt-2 text-xs text-ink-muted">
                     Sign in · 36px
                   </p>
                 </div>
               </div>
-              <div class="grid min-h-36 place-items-center rounded-xl border border-line bg-surface-sidebar p-4">
+              <div class="ui-inset grid min-h-36 place-items-center rounded-xl border border-line bg-surface-sidebar">
                 <div class="text-center">
-                  <img src="/assets/logo.svg" alt="Bilibi" class="mx-auto size-6" /><p class="mt-3 text-xs text-ink-muted">
+                  <img src="/assets/logo.svg" alt="Bilibi" class="mx-auto size-6" /><p class="mt-2 text-xs text-ink-muted">
                     App bar · 24px
                   </p>
                 </div>
               </div>
-              <div class="grid min-h-36 place-items-center rounded-xl border border-line bg-surface p-4 shadow-xs">
+              <div class="ui-inset grid min-h-36 place-items-center rounded-xl border border-line bg-surface shadow-xs">
                 <div class="text-center">
-                  <img src="/favicon.svg" alt="Bilibi favicon" class="mx-auto size-8" /><p class="mt-3 text-xs text-ink-muted">
+                  <img src="/favicon.svg" alt="Bilibi favicon" class="mx-auto size-8" /><p class="mt-2 text-xs text-ink-muted">
                     Browser icon · 32px
                   </p>
                 </div>
               </div>
             </div>
-            <div class="rounded-xl border border-line bg-surface p-4 shadow-xs">
+            <div class="ui-inset rounded-xl border border-line bg-surface shadow-xs">
               <h3 class="mb-2 text-sm font-semibold text-ink">Product icons</h3>
-              <div class="flex flex-wrap gap-5">
+              <div class="gap-2 flex flex-wrap">
                 <div class="flex items-center gap-2">
                   {% call ui::icon(name="pin", class="size-5 text-action") %}{% endcall %}<span class="text-sm text-ink">Pin to sidebar</span>
                 </div><div class="flex items-center gap-2">
@@ -45,22 +45,22 @@
             </div>
           </section>
 
-          <section id="graphic-icons" class="space-y-4">
+          <section id="graphic-icons" class="ui-stack">
             <div>
               <h2 class="text-base font-semibold text-ink-strong">Icons</h2><p class="text-sm text-ink-muted">
                 Outline icons are the current default. Familiar actions share one named glyph so the mapping cannot drift.
               </p>
             </div>
-            <div class="space-y-5 rounded-xl border border-line bg-surface p-4 shadow-xs">
+            <div class="ui-stack ui-inset rounded-xl border border-line bg-surface shadow-xs">
               <div>
                 <h3 class="mb-2 text-sm font-semibold text-ink">Navigation</h3><div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                  <div class="flex items-center gap-3 rounded-lg bg-canvas p-3">
+                  <div class="ui-inset flex items-center gap-3 rounded-lg bg-canvas">
                     {% call ui::icon(name="building-office-2", class="size-5 text-action") %}{% endcall %}<span class="text-sm text-ink">Companies</span>
-                  </div><div class="flex items-center gap-3 rounded-lg bg-canvas p-3">
+                  </div><div class="ui-inset flex items-center gap-3 rounded-lg bg-canvas">
                     {% call ui::icon(name="users", class="size-5 text-action") %}{% endcall %}<span class="text-sm text-ink">Users</span>
-                  </div><div class="flex items-center gap-3 rounded-lg bg-canvas p-3">
+                  </div><div class="ui-inset flex items-center gap-3 rounded-lg bg-canvas">
                     {% call ui::icon(name="shield-check", class="size-5 text-action") %}{% endcall %}<span class="text-sm text-ink">Security</span>
-                  </div><div class="flex items-center gap-3 rounded-lg bg-canvas p-3">
+                  </div><div class="ui-inset flex items-center gap-3 rounded-lg bg-canvas">
                     {% call ui::icon(name="cog-6-tooth", class="size-5 text-action") %}{% endcall %}<span class="text-sm text-ink">System</span>
                   </div>
                 </div>
@@ -74,7 +74,7 @@
                 </div>
               </div>
               <div>
-                <h3 class="mb-2 text-sm font-semibold text-ink">Status</h3><div class="flex flex-wrap gap-5">
+                <h3 class="mb-2 text-sm font-semibold text-ink">Status</h3><div class="gap-2 flex flex-wrap">
                   <div class="flex items-center gap-2 text-success-ink">
                     {% call ui::icon(name="success", class="size-5") %}{% endcall %}<span class="text-sm">Completed</span>
                   </div><div class="flex items-center gap-2 text-warning-ink">
@@ -86,9 +86,9 @@
                   </div>
                 </div>
               </div>
-              <div id="graphic-icon-variants" class="border-t border-line pt-4">
+              <div id="graphic-icon-variants" class="ui-inset border-t border-line">
                 <h3 class="mb-2 text-sm font-semibold text-ink">Icon treatments</h3>
-                <div class="flex flex-wrap items-end gap-6">
+                <div class="gap-2 flex flex-wrap items-end">
                   <div class="text-center">
                     {% call ui::icon(name="check-circle", class="mx-auto text-success") %}{% endcall %}
                     <p class="mt-1 text-xs text-ink-muted">Outline — the default</p>
@@ -102,13 +102,13 @@
                     <p class="mt-1 text-xs text-ink-muted">Mini</p>
                   </div>
                 </div>
-                <p class="mt-3 text-xs text-ink-muted">
+                <p class="mt-2 text-xs text-ink-muted">
                   Outline and solid use regular dimensions; Mini is a smaller-optimized drawing intended for compact use.
                 </p>
-                <h3 class="mb-2 mt-4 text-sm font-semibold text-ink">
+                <h3 class="ui-before mb-2 text-sm font-semibold text-ink">
                   Size and color are set where the icon is used
                 </h3>
-                <div class="flex flex-wrap items-end gap-6">
+                <div class="gap-2 flex flex-wrap items-end">
                   <div class="text-center">
                     {% call ui::icon(name="check-circle", class="mx-auto size-4 text-success") %}{% endcall %}
                     <p class="mt-1 text-xs text-ink-muted">Small, success green</p>
@@ -118,12 +118,12 @@
                     <p class="mt-1 text-xs text-ink-muted">Large, muted</p>
                   </div>
                 </div>
-                <p class="mt-3 text-xs text-ink-muted">
+                <p class="mt-2 text-xs text-ink-muted">
                   Icons have no built-in interaction or disabled state; the name chooses the drawing and the screen sets its size and color.
                 </p>
               </div>
             </div>
           </section>
 
-<section id="graphic-icon-catalog" class="space-y-4">{{ self.catalog()? }}</section>
+<section id="graphic-icon-catalog" class="ui-stack">{{ self.catalog()? }}</section>
 </div></section>

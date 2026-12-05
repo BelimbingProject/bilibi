@@ -2,7 +2,7 @@
 {% import "feedback.html" as fb %}
 {% import "dialog.html" as d %}
 {% import "tiling.html" as tile %}
-<section id="component-composite-patterns" class="scroll-mt-4 space-y-3">
+<section id="component-composite-patterns" class="ui-surface scroll-mt-4">
             <div>
               <h2 class="text-base font-semibold text-ink-strong">J. Composite patterns</h2>
               <p class="text-sm text-ink-muted">One index page end to end: search, table, empty result and pagination. Not shown yet: form and detail pages, destructive workflow, first arrival.</p>
@@ -11,5 +11,5 @@
               {{ self.control("pattern_search")? }}
             </form>
             {% call ui::card(id=crate::sections::COMPONENT_INDEX_PATTERN.anchor, inner_class="p-0") %}{{ self.card_surface_56()? }}{% endcall %}
-            {% call ui::card(id=crate::sections::COMPONENT_FILTER_TOOLBAR.anchor, title=crate::sections::COMPONENT_FILTER_TOOLBAR.title, inner_class="space-y-3 p-3") %}{{ self.card_component_filter_toolbar()? }}{% endcall %}
+            {% call ui::card(id=crate::sections::COMPONENT_FILTER_TOOLBAR.anchor, title=crate::sections::COMPONENT_FILTER_TOOLBAR.title, inner_class="ui-surface") %}{{ self.card_component_filter_toolbar()? }}{% endcall %}
           </section>

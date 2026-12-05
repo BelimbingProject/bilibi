@@ -387,7 +387,7 @@ impl Pages {
 
 #[derive(Template)]
 #[template(
-    source = r#"{% if grant_all %}<p id="role-grant-all" class="mt-1 text-xs text-ink-subtle">This role can do everything, including anything added later.</p>{% endif %}{% if !capabilities.is_empty() %}<ul id="role-capabilities" class="mt-2 flex flex-wrap gap-1.5">{% for capability in capabilities %}<li class="rounded-md bg-surface-sunken px-2 py-1 font-mono text-xs text-ink-muted">{{ capability.key }}{% if capability.reach != Reach::All %}<span class="ml-1.5 font-sans text-ink-subtle">· {{ capability.reach.label() }}</span>{% endif %}</li>{% endfor %}</ul>{% elif !grant_all %}<p class="mt-2 rounded-xl border border-line bg-surface px-4 py-6 text-center text-sm text-ink-muted">This role grants no permissions.</p>{% endif %}"#,
+    source = r#"{% if grant_all %}<p id="role-grant-all" class="mt-1 text-xs text-ink-subtle">This role can do everything, including anything added later.</p>{% endif %}{% if !capabilities.is_empty() %}<ul id="role-capabilities" class="mt-2 flex flex-wrap gap-1.5">{% for capability in capabilities %}<li class="rounded-md bg-surface-sunken px-2 py-1 font-mono text-xs text-ink-muted">{{ capability.key }}{% if capability.reach != Reach::All %}<span class="ml-1.5 font-sans text-ink-subtle">· {{ capability.reach.label() }}</span>{% endif %}</li>{% endfor %}</ul>{% elif !grant_all %}<p class="ui-inset mt-2 rounded-xl border border-line bg-surface px-4 text-center text-sm text-ink-muted">This role grants no permissions.</p>{% endif %}"#,
     ext = "html"
 )]
 struct CapabilityList<'a> {
@@ -404,8 +404,7 @@ fn section(id: &str, card: &str, title: &str, body: Html) -> Result<Html> {
     inner.push(&body);
     render(Card {
         id: card,
-        class: "mt-6",
-        inner_class: "p-5 sm:p-6",
+        class: "ui-before",
         role: "region",
         labelledby: id,
         body: inner,
@@ -556,7 +555,7 @@ fn render_role(
 
 #[derive(Template)]
 #[template(
-    source = r#"<form id="role-form" data-preserve-newer-draft{% if created %} data-draft-saved{% endif %} data-event="role-change" data-change data-submit-event="create-role" class="space-y-5"><section class="rounded-xl border border-line bg-surface px-6 py-5">{{ company }}{{ name }}{{ code }}{{ description }}</section><section class="rounded-xl border border-line bg-surface px-6 py-5">{{ permissions_heading }}{{ permission_search }}{{ permissions }}</section><div class="flex items-center justify-end gap-3"><a id="role-cancel" href="/authz/roles" class="text-sm font-medium text-ink-muted hover:text-ink">Cancel</a>{{ save }}</div></form>"#,
+    source = r#"<form id="role-form" data-preserve-newer-draft{% if created %} data-draft-saved{% endif %} data-event="role-change" data-change data-submit-event="create-role" class="ui-form"><section class="ui-inset rounded-xl border border-line bg-surface px-6">{{ company }}{{ name }}{{ code }}{{ description }}</section><section class="ui-inset rounded-xl border border-line bg-surface px-6">{{ permissions_heading }}{{ permission_search }}{{ permissions }}</section><div class="flex items-center justify-end gap-3"><a id="role-cancel" href="/authz/roles" class="text-sm font-medium text-ink-muted hover:text-ink">Cancel</a>{{ save }}</div></form>"#,
     ext = "html"
 )]
 struct RoleForm {

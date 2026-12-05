@@ -5,7 +5,7 @@
 {%- import "components.html" as ui -%}
 {%- import "dialog.html" as dialog -%}
 {% call dialog::modal(id="field-restrictions-dialog", title="Restrict fields", cancel_event="close_dialog", description="Fields every reader needs, such as a record's name or code, are not offered.", owns_flash=true, messages=flash) %}
-<form id="field-restrictions-form" data-event="validate" data-change class="mt-4 space-y-4">
+<form id="field-restrictions-form" data-event="validate" data-change class="ui-before ui-form">
 {{ roles }}
 {{ tables }}
 {{ fields }}

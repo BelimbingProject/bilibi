@@ -19,7 +19,7 @@ struct Value {
 }
 #[derive(Template)]
 #[template(
-    source = r#"<div class="mt-5 grid gap-4 md:grid-cols-2">{% for card in cards %}{{ card|safe }}{% endfor %}</div>"#,
+    source = r#"<div class="ui-before ui-group-gap grid md:grid-cols-2">{% for card in cards %}{{ card|safe }}{% endfor %}</div>"#,
     ext = "html"
 )]
 struct Grid {

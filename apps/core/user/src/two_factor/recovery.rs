@@ -410,7 +410,7 @@ pub(crate) async fn close_membership_requests(
 
 #[derive(Template)]
 #[template(
-    source = r#"{% import "dialog.html" as dialog %}{% import "forms.html" as form %}{% call dialog::modal(id="reset-two-factor-confirm", title=consequence, cancel_event="cancel_reset_two_factor", width=bilibi_ui::ModalWidth::Compact, description="They will be signed out everywhere and emailed. They must set up 2FA again after signing in.", role="alertdialog") %}<form id="reset-two-factor-form" data-event="reset_two_factor" class="space-y-4">{{ error }}{% call form::step_up(step=step_up) %}{% endcall %}</form>{% endcall %}"#,
+    source = r#"{% import "dialog.html" as dialog %}{% import "forms.html" as form %}{% call dialog::modal(id="reset-two-factor-confirm", title=consequence, cancel_event="cancel_reset_two_factor", width=bilibi_ui::ModalWidth::Compact, description="They will be signed out everywhere and emailed. They must set up 2FA again after signing in.", role="alertdialog") %}<form id="reset-two-factor-form" data-event="reset_two_factor" class="ui-form">{{ error }}{% call form::step_up(step=step_up) %}{% endcall %}</form>{% endcall %}"#,
     ext = "html"
 )]
 struct ResetDialog<'a> {
@@ -444,7 +444,7 @@ impl UserService {
             Some(message) => Html::render(&bilibi_ui::Alert {
                 kind: bilibi_ui::StatusKind::Error,
                 id: "reset-two-factor-error",
-                class: "mb-3",
+                class: "mb-2",
                 body: Html::text(message),
             })
             .map_err(|_| Error::Internal)?,

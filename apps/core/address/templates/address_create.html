@@ -10,7 +10,7 @@
 {% call ui::page(id="address-create-page", variant=bilibi_ui::PageVariant::Form) %}
 {{ header|safe }}
 {% call feedback::error_summary(summary=summary) %}{% endcall %}
-<form id="address-form" data-event="validate" data-change data-submit-event="create" class="space-y-4" novalidate>
+<form id="address-form" data-event="validate" data-change data-submit-event="create" class="ui-form" novalidate>
 {% call forms::section(labelledby="address-contact-heading", heading="Address details") %}
 <div class="grid gap-x-4 sm:grid-cols-2">{% for field in contact %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}{% for field in restricted %}{% call forms::restricted_field(field=field) %}{% endcall %}{% endfor %}</div>
 {% for field in lines %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}
@@ -25,7 +25,7 @@
 {% call forms::input(field=raw_input) %}{% endcall %}
 {% endcall %}
 {% endcall %}
-<div class="flex items-center gap-4">{{ submit|safe }}<a id="address-cancel" href="/addresses" class="text-sm font-medium text-ink-muted hover:text-ink">Cancel</a></div>
+<div class="gap-2 flex items-center">{{ submit|safe }}<a id="address-cancel" href="/addresses" class="text-sm font-medium text-ink-muted hover:text-ink">Cancel</a></div>
 </form>
 {% endcall %}
 </div>

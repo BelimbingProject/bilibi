@@ -570,8 +570,7 @@ impl StepUpPolicy {
         body.push(&facts);
         render(Card {
             id,
-            class: "mb-6",
-            inner_class: "p-5 sm:p-6",
+            class: "ui-after",
             role: "region",
             labelledby: &heading,
             body,
@@ -720,7 +719,7 @@ impl StepUpPolicy {
         html.push(&render(Tabs {
             id: "step-up-tabs",
             label: "Step-up 2FA views",
-            class: "mb-6",
+            class: "ui-after",
             tabs: tab_paths
                 .iter()
                 .map(|(dom, href, id, label)| Tab {

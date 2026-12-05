@@ -10,9 +10,9 @@
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="public-site-page", variant=bilibi_ui::PageVariant::List) %}
 {% call ui::header(subtitle=crate::web::DESCRIPTION, actions=hostname_actions) %}Public site{% endcall %}
-{% call ui::card(id="public-site-card", title="Site", class="mb-4") %}
+{% call ui::card(id="public-site-card", title="Site") %}
 {% if let Some(edit) = site_form %}
-<form id="public-site-form" data-event="refresh_site" data-change data-submit-event="save_site" class="space-y-4">
+<form id="public-site-form" data-event="refresh_site" data-change data-submit-event="save_site" class="ui-form">
 {% call feedback::error_summary(summary=edit.summary) %}{% endcall %}
 {% call form::input(field=edit.address) %}{% endcall %}
 {% call form::input(field=edit.title) %}{% endcall %}
@@ -22,7 +22,7 @@
 {% if let Some(note) = edit.logo_note %}<p class="text-sm text-ink-muted" id="public-site-logo-note">{{ note }}</p>{% endif %}
 {% call ui::button(button_type="button", event="store_logo", id="public-site-logo-use", working="Storing…") %}Use this image{% endcall %}
 {% if let Some(remove) = edit.remove_logo %}{% call form::input(field=remove) %}{% endcall %}{% endif %}
-<div class="flex items-center gap-4">
+<div class="gap-2 flex items-center">
 {% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, button_type="submit", id="public-site-save", working="Saving…") %}Save{% endcall %}
 {% call ui::button(button_type="button", event="cancel_site", id="public-site-cancel") %}Cancel{% endcall %}
 </div>
@@ -35,11 +35,11 @@
 {% endcall %}
 {% if let Some(add) = add %}
 {% call dialog::modal(id="public-site-hostname-modal", title="Add Hostname", cancel_event="cancel_add", owns_flash=true, messages=flash) %}
-<form id="public-site-hostname-form" data-event="refresh_add" data-change data-submit-event="add" class="mt-6 space-y-4" novalidate>
+<form id="public-site-hostname-form" data-event="refresh_add" data-change data-submit-event="add" class="ui-before ui-form" novalidate>
 {% call feedback::error_summary(summary=add.summary) %}{% endcall %}
 {% call form::input(field=add.hostname) %}{% endcall %}
 {% call form::input(field=add.primary) %}{% endcall %}
-<div class="flex items-center gap-4 pt-2">
+<div class="gap-2 flex items-center pt-2">
 {% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, button_type="submit", id="public-site-hostname-add", working="Adding…") %}Add hostname{% endcall %}
 {% call ui::button(button_type="button", event="cancel_add", id="public-site-hostname-cancel") %}Cancel{% endcall %}
 </div>

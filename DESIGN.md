@@ -113,9 +113,25 @@ Shared UI sizes follow the sidebar's 12 px text and tight row rhythm; pages do n
 | Touch targets | Utility `IconButton`, tabs, pagination and choice labels on coarse pointers: 40 px minimum, with the exceptions under [Lists](#lists) and [Record pages](#record-pages). `Button` keeps 24 px on phones and touch screens |
 | Card | 12 px body padding; header 8 px vertically and 12 px horizontally; table frames stay at zero |
 | Feedback | 8 px vertically and 12 px horizontally; panel notices use 6 px vertically |
-| Spacing | 4 px steps: 4 within a group, 8 between controls, 12 within surfaces, 16 between groups |
+| Spacing | 4 px steps, owned by the shared layout. See [Spacing](#spacing) |
 
 The scale lives in `apps/base/ui/assets/css/app.css`. Keep named sizes and shared macros; a caller's padding utilities do not change card density. Standard and compact table row zooms remain available.
+
+## Spacing
+
+Every page uses these distances, from the shared layout, and no others. A page does not set its own vertical gap.
+
+| Place | Distance | Owner |
+| --- | --- | --- |
+| Under the page title, before the first group | 12 px | `header` padding. The first group adds no margin |
+| Between groups (cards, sections, toolbars, the next group) | 16 px | Page rhythm, and `stack(wide=true)` |
+| Under a section heading, before its own group | 12 px | `section_heading` |
+| Inside a card, and between fields of a form | 12 px | Card padding; `form` |
+| Between a form's fields and its actions | 16 px | `form` |
+| Between controls on one row | 8 px | `cluster`, header actions |
+| Within a group (a label and its hint, an icon and its text) | 4 px | The component |
+
+`page`, `card`, `form` and `section_heading` discard a caller's `mt-*`, `mb-*`, `space-y-*` and, on `form` and `section_heading`, padding. The page rhythm then sets the group gap, including when a template still carries the class. An unframed table's notch reserves its 16 px inside the card, so a card with a table lines up with one without. `scripts/page-spacing.py` fails the build when a page template outside `apps/base/ui` carries a vertical spacing utility above the within-group and between-controls steps.
 
 ## Page layout
 
@@ -129,7 +145,7 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 
 - Never set a page's own max width.
 - Compact does not mean cramped. Keep related controls close and the primary action clear.
-- **Standard gaps only.** Sections, cards, toolbars and tables are spaced by the shared stack and the Compact scale, never page-owned margins. No element touches another; a missing gap is a bug, not a style.
+- **Standard gaps only.** Sections, cards, toolbars and tables are spaced by the shared stack and the Compact scale, never page-owned margins. No element touches another; a missing gap is a bug, not a style. The distances and which macro owns each one are in [Spacing](#spacing).
 - **Touch screens.** Targets follow the [Compact scale](#compact-scale); every close button and icon button must still sit inside its box (a flash's ✕ once hung outside the message). Check each page in touch mode.
 - **Flow.** Every page leads somewhere and never in a circle:
   - No loop between two pages (Book → Chart of accounts → Book). Each link leads forward or Back.

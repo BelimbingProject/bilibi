@@ -135,7 +135,7 @@ struct View<'a> {
 }
 #[derive(Template)]
 #[template(
-    source = r#"<div class="px-5 pt-5 sm:px-6 sm:pt-6">{{ heading }}</div>{{ table }}"#,
+    source = r#"<div class="ui-inset px-5 sm:px-6">{{ heading }}</div>{{ table }}"#,
     ext = "html"
 )]
 struct CardBody {

@@ -1349,7 +1349,7 @@ impl ConnectionsPage {
             table: render(Html::render(&table))?,
             history: if has_earlier {
                 render(Html::render(&Button {
-                    class: "mt-3",
+                    class: "mt-2",
                     event: if self.show_earlier {
                         "hide_earlier"
                     } else {

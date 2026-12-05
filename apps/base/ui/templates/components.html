@@ -165,7 +165,7 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
     Set the shared compact body size at the ported-page boundary so legacy
     inherited text cannot enlarge a page. -#}
 {% macro page(id="", variant=bilibi_ui::PageVariant::List, class="") %}
-<div{% if !id.is_empty() %} id="{{ id }}"{% endif %} data-page="{{ variant.name() }}" data-shared-ui class="mx-auto text-sm {{ variant.width() }}{% if !class.is_empty() %} {{ class }}{% endif %}">{{ caller() }}</div>
+<div{% if !id.is_empty() %} id="{{ id }}"{% endif %} data-page="{{ variant.name() }}" data-shared-ui class="mx-auto text-sm {{ variant.width() }}{% if !bilibi_ui::page_class(class).is_empty() %} {{ bilibi_ui::page_class(class) }}{% endif %}">{{ caller() }}</div>
 {% endmacro %}
 
 
@@ -178,11 +178,11 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
 
 {#- Heading row of one section on a detail page; count=Some(n) adds a badge. -#}
 {% macro section_heading(title, id="", count=bilibi_ui::NO_COUNT, class="", title_actions=bilibi_ui::Html::EMPTY, description="", description_html=bilibi_ui::Html::EMPTY, actions=bilibi_ui::Html::EMPTY) %}
-<div class="mb-3 flex items-start justify-between gap-3{% if !class.is_empty() %} {{ class }}{% endif %}"><div class="min-w-0"><div class="flex items-center gap-2"><h2{% if !id.is_empty() %} id="{{ id }}"{% endif %} class="text-xs font-semibold uppercase tracking-wider text-ink-subtle">{{ title }}</h2>{% if let Some(count) = count %}{% call badge() %}{{ count }}{% endcall %}{% endif %}{{ title_actions|safe }}</div>{% if !description_html.is_empty() %}<div class="mt-0.5 text-xs text-ink-subtle">{{ description_html|safe }}</div>{% elif !description.is_empty() %}<div class="mt-0.5 text-xs text-ink-subtle">{{ description }}</div>{% endif %}</div>{% if !actions.is_empty() %}<div class="flex shrink-0 items-center gap-2">{{ actions|safe }}</div>{% endif %}</div>
+<div data-section-heading class="mb-3 flex items-start justify-between gap-3{% if !bilibi_ui::section_heading_class(class).is_empty() %} {{ bilibi_ui::section_heading_class(class) }}{% endif %}"><div class="min-w-0"><div class="flex items-center gap-2"><h2{% if !id.is_empty() %} id="{{ id }}"{% endif %} class="text-xs font-semibold uppercase tracking-wider text-ink-subtle">{{ title }}</h2>{% if let Some(count) = count %}{% call badge() %}{{ count }}{% endcall %}{% endif %}{{ title_actions|safe }}</div>{% if !description_html.is_empty() %}<div class="mt-0.5 text-xs text-ink-subtle">{{ description_html|safe }}</div>{% elif !description.is_empty() %}<div class="mt-0.5 text-xs text-ink-subtle">{{ description }}</div>{% endif %}</div>{% if !actions.is_empty() %}<div class="flex shrink-0 items-center gap-2">{{ actions|safe }}</div>{% endif %}</div>
 {% endmacro %}
 
 {#- Fragments the shared models rendered (a notice, a chart, a table),
-    stacked a compact step apart, or a section step apart when wide.
+    stacked 8 px apart, or 16 px apart when wide (between groups).
     Trim fragment edges so interleaved whitespace cannot make the keyed
     patcher move retained siblings when a section appears. -#}
 {% macro stack(parts, wide=false) -%}
@@ -224,7 +224,7 @@ ui-icon-button grid shrink-0 place-items-center transition focus-visible:outline
     Askama refuses a macro nested in its own body, so a card inside a card
     renders the inner one through the typed `bilibi_ui::Card` model as Html. -#}
 {% macro card(id="", title="", class="", inner_class="", role="", labelledby="") %}
-<div{% if !id.is_empty() %} id="{{ id }}"{% endif %} data-card class="{% if !bilibi_ui::card_flat(inner_class) %}rounded-xl {% endif %}border border-line bg-surface shadow-xs{% if !class.is_empty() %} {{ class }}{% endif %}"{% if !role.is_empty() %} role="{{ role }}"{% endif %}{% if !labelledby.is_empty() %} aria-labelledby="{{ labelledby }}"{% endif %}>{% if !title.is_empty() %}<div class="border-b border-line px-panel py-2"><h3 class="text-sm font-semibold text-ink">{{ title }}</h3></div>{% endif %}<div data-card-body class="{{ bilibi_ui::card_body_class(inner_class) }}">{{ caller() }}</div></div>
+<div{% if !id.is_empty() %} id="{{ id }}"{% endif %} data-card class="{% if !bilibi_ui::card_flat(inner_class) %}rounded-xl {% endif %}border border-line bg-surface shadow-xs{% if !bilibi_ui::card_outer_class(class).is_empty() %} {{ bilibi_ui::card_outer_class(class) }}{% endif %}"{% if !role.is_empty() %} role="{{ role }}"{% endif %}{% if !labelledby.is_empty() %} aria-labelledby="{{ labelledby }}"{% endif %}>{% if !title.is_empty() %}<div class="border-b border-line px-panel py-2"><h3 class="text-sm font-semibold text-ink">{{ title }}</h3></div>{% endif %}<div data-card-body class="{{ bilibi_ui::card_body_class(inner_class) }}">{{ caller() }}</div></div>
 {% endmacro %}
 
 {#- Received mail (bilibi_ui::MailFrame): sanitised HTML as a whole document

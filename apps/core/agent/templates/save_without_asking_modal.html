@@ -1,6 +1,6 @@
 {% import "dialog.html" as dialog %}
 {% call dialog::modal(id=id, title=title, cancel_event="cancel_permission", width=bilibi_ui::ModalWidth::Narrow, description=description) %}
-<form id="{{ form_id }}" data-event="confirm_permission" class="space-y-4">
+<form id="{{ form_id }}" data-event="confirm_permission" class="ui-form">
 {{ error }}
 {{ choices }}
 <div class="flex flex-wrap justify-end gap-2">{{ actions }}</div>

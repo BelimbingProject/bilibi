@@ -526,7 +526,6 @@ impl Show {
         }
         render(Card {
             id: &dom,
-            inner_class: "p-5 sm:p-6",
             role: "region",
             labelledby: &format!("{dom}-heading"),
             body,
@@ -676,7 +675,6 @@ impl Show {
         })?);
         let summary = render(Card {
             id: "watcher-summary",
-            inner_class: "p-5 sm:p-6",
             role: "region",
             labelledby: "watcher-summary-heading",
             body: summary_body,

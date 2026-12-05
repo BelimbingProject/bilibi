@@ -462,7 +462,6 @@ impl Detail {
         })?);
         render(&Card {
             id: "user-details-card",
-            inner_class: "p-5 sm:p-6",
             role: "region",
             labelledby: "user-details-heading",
             body,
@@ -930,7 +929,6 @@ impl Detail {
         })?;
         render(&Card {
             id: "user-roles-card",
-            inner_class: "p-5 sm:p-6",
             role: "region",
             labelledby: "user-roles-heading",
             body,

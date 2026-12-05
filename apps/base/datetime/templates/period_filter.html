@@ -14,7 +14,7 @@
 </form>
 {%- if open -%}
 {% call dialog::modal(id=self.range_id(), title="Custom date range", cancel_event=self.cancel_event(), width=bilibi_ui::ModalWidth::Compact, description="Choose the first and last dates to include.") %}
-<form id="{{ self.id }}-range-form" data-event="{{ self.apply_event() }}" class="mt-4 space-y-4">
+<form id="{{ self.id }}-range-form" data-event="{{ self.apply_event() }}" class="ui-before ui-form">
 {% if let Some(error) = error %}<p id="{{ self.id }}-range-error" role="alert" class="text-sm text-danger-ink">{{ error }}</p>{% endif %}
 <div class="grid gap-3 sm:grid-cols-2">{% call form::input(field=self.from_field()) %}{% endcall %}{% call form::input(field=self.to_field()) %}{% endcall %}</div>
 <div class="flex justify-end gap-2">{% call ui::button(id="{}-cancel"|format(self.id), button_type="button", event=self.cancel_event()) %}Cancel{% endcall %}{% call ui::button(id="{}-apply"|format(self.id), button_type="submit") %}Apply range{% endcall %}</div>

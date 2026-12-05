@@ -13,9 +13,9 @@
 {{ auto_save_modal }}
 {{ role_cap_modal }}
 {% if show_setup %}
-<div id="ai-setup" class="mt-6 space-y-3">
+<div id="ai-setup" class="ui-before ui-surface">
 {% call ui::card(id="ai-connect", title="How to connect your AI app to BiliBi") %}
-<div class="space-y-3" data-hook="ClipboardCopy">
+<div class="ui-surface" data-hook="ClipboardCopy">
 <p class="text-ink-muted">Give this prompt to your AI app. If it needs approval, open the link it gives you on this device.</p>
 {% call ui::copy_box(id="ai-prompt", label="Prompt for your AI app", text=prompt_text, copy_label="Copy prompt") %}{% endcall %}
 <p class="text-ink-muted">If the app gives you a code without a link, enter it here.</p>
@@ -23,7 +23,7 @@
 </div>
 {% endcall %}
 {% call ui::fold(id="ai-trouble", title="Trouble connecting?") %}
-<div class="space-y-3 text-ink-muted">
+<div class="ui-surface text-ink-muted">
 <p>To connect an app yourself, use one of these commands:</p>
 <ul class="list-disc space-y-1 pl-5">
 <li>Claude Code: <code id="ai-manual-claude" class="break-all">claude mcp add --transport http {{ server_name }} {{ address }}</code>. Open <code>/mcp</code> to sign in.</li>

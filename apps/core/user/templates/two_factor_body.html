@@ -2,17 +2,17 @@
 {% import "components.html" as ui %}
 {% import "feedback.html" as fb %}
 {% import "forms.html" as forms %}
-<div id="two-factor" class="space-y-4">
+<div id="two-factor" class="ui-stack">
 {%- if !notice.is_empty() %}{% call fb::alert(kind=bilibi_ui::StatusKind::Warning, id="two-factor-notice") %}{{ notice }}{% endcall %}{% endif -%}
 {%- if stage == "off" %}
 {% call ui::card(id="two-factor-off") %}<div class="flex items-center gap-2"><span class="text-sm font-medium text-ink">Status</span>{% call ui::badge(kind=bilibi_ui::BadgeKind::Neutral, dot=true) %}Not set up{% endcall %}</div>{% call forms::hint(id="two-factor-status", text=recovery_hint) %}{% endcall %}
-<form id="two-factor-start-form" data-event="start" class="space-y-4">{{ password }}<div class="flex justify-end">{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, id="two-factor-start", button_type="submit", working="Checking…") %}Set up{% endcall %}</div></form>{% endcall %}
+<form id="two-factor-start-form" data-event="start" class="ui-form">{{ password }}<div class="flex justify-end">{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, id="two-factor-start", button_type="submit", working="Checking…") %}Set up{% endcall %}</div></form>{% endcall %}
 {%- elif stage == "setup" || stage == "move" %}
-<div id="{% if stage == "move" %}two-factor-move{% else %}two-factor-setup{% endif %}" class="space-y-5 rounded-xl border border-line bg-surface p-6">
+<div id="{% if stage == "move" %}two-factor-move{% else %}two-factor-setup{% endif %}" class="ui-stack ui-inset rounded-xl border border-line bg-surface">
 {% include "two_factor_enroll.html" %}
 </div>
 {%- else %}
 {% call ui::card(id="two-factor-on") %}<div class="flex items-center gap-2"><span class="text-sm font-medium text-ink">Status</span>{% call ui::badge(kind=bilibi_ui::BadgeKind::Success, dot=true) %}On{% endcall %}</div>{% call forms::hint(id="two-factor-status", text=recovery_hint) %}{% endcall %}{% endcall %}
-<form id="two-factor-move-form" data-event="move" class="space-y-4 rounded-xl border border-line bg-surface p-6"><h3 class="text-sm font-semibold text-ink">Move to a new phone</h3><p class="text-sm text-muted">{% if portal %}Enter the code from your current phone. Then you scan a new QR code with your new phone, and the old phone stops working.{% else %}Enter the code from your current phone. Then scan a new QR code with your new phone and confirm the first code from that app. After confirmation, you can no longer use the old phone.{% endif %}</p>{{ move_code }}<div class="flex justify-end">{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, id="two-factor-move", button_type="submit", working="Checking…") %}Move to a new phone{% endcall %}</div></form>
+<form id="two-factor-move-form" data-event="move" class="ui-form ui-inset rounded-xl border border-line bg-surface"><h3 class="text-sm font-semibold text-ink">Move to a new phone</h3><p class="text-sm text-muted">{% if portal %}Enter the code from your current phone. Then you scan a new QR code with your new phone, and the old phone stops working.{% else %}Enter the code from your current phone. Then scan a new QR code with your new phone and confirm the first code from that app. After confirmation, you can no longer use the old phone.{% endif %}</p>{{ move_code }}<div class="flex justify-end">{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, id="two-factor-move", button_type="submit", working="Checking…") %}Move to a new phone{% endcall %}</div></form>
 {%- endif %}
 </div>

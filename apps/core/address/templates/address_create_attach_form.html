@@ -1,11 +1,11 @@
 {%- import "forms.html" as forms -%}
-{{ notice|safe }}<form id="create-attach-address-form" data-event="validate_create_address" data-change data-submit-event="save_create_address" class="mt-4 space-y-4" novalidate>
-<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">{% for field in contact %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}{% for field in restricted %}{% call forms::restricted_field(field=field) %}{% endcall %}{% endfor %}</div>
+{{ notice|safe }}<form id="create-attach-address-form" data-event="validate_create_address" data-change data-submit-event="save_create_address" class="ui-before ui-form" novalidate>
+<div class="ui-group-gap grid grid-cols-1 sm:grid-cols-2">{% for field in contact %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}{% for field in restricted %}{% call forms::restricted_field(field=field) %}{% endcall %}{% endfor %}</div>
 {% for field in lines %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}
 {{ location|safe }}
-<div class="border-t border-line pt-4"><h4 class="mb-3 text-xs font-semibold uppercase tracking-wider text-ink-subtle">Link Settings</h4><div class="space-y-3">
-<fieldset><legend class="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-ink-subtle">Kind</legend><div class="flex flex-wrap gap-4">{% for field in kinds %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}</div></fieldset>
-<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">{% call forms::input(field=primary) %}{% endcall %}{% call forms::input(field=priority) %}{% endcall %}</div>
+<div class="ui-inset border-t border-line"><h4 class="mb-2 text-xs font-semibold uppercase tracking-wider text-ink-subtle">Link Settings</h4><div class="ui-surface">
+<fieldset><legend class="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-ink-subtle">Kind</legend><div class="gap-2 flex flex-wrap">{% for field in kinds %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}</div></fieldset>
+<div class="ui-group-gap grid grid-cols-1 sm:grid-cols-2">{% call forms::input(field=primary) %}{% endcall %}{% call forms::input(field=priority) %}{% endcall %}</div>
 </div></div>
-<div class="flex items-center justify-end gap-3 border-t border-line pt-4">{{ cancel|safe }}{{ submit|safe }}</div>
+<div class="ui-inset flex items-center justify-end gap-3 border-t border-line">{{ cancel|safe }}{{ submit|safe }}</div>
 </form>

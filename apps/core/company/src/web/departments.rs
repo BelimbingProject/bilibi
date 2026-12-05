@@ -624,7 +624,7 @@ impl Departments {
             render(&Alert {
                 kind: StatusKind::Warning,
                 id: "company-archived",
-                class: "mt-4",
+                class: "ui-before",
                 body: Html::text("This company is archived and read-only."),
             })?
         } else {
@@ -781,7 +781,7 @@ impl Departments {
         }
         let card = render(&Card {
             id: "company-departments-card",
-            class: "mt-6",
+            class: "ui-before",
             inner_class: "p-0",
             role: "region",
             labelledby: "company-departments-heading",
