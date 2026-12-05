@@ -892,7 +892,7 @@ impl Store<'_> {
             .ok_or(Error::Internal)?
             .get(0);
         let order = match filter.sort {
-            Sort::LastRevision => "d.last_revision_at",
+            Sort::LastRevision | Sort::SharedAt => "d.last_revision_at",
             Sort::Name => "lower(d.name)",
             Sort::PublishDate => "d.publish_date",
             Sort::Created => "d.created_at",
