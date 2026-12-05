@@ -27,6 +27,18 @@ pub struct Cleared {
     pub warnings: i64,
 }
 
+/// The stored sentence. A detail is appended after normalisation so the names
+/// in it survive; the template itself stays free of interpolated values.
+fn recorded(template: &str, detail: &str) -> String {
+    let message = normalized(template);
+    let detail = bilibi_module_registry::log_detail(detail);
+    if detail.is_empty() {
+        message
+    } else {
+        format!("{message} ({detail})")
+    }
+}
+
 fn normalized(template: &str) -> String {
     let template = template
         .strip_prefix("error: ")
@@ -114,7 +126,7 @@ impl Recorder {
             LogLevel::Error => "error",
         };
         let source = item.source;
-        let message = normalized(item.template);
+        let message = recorded(item.template, &item.detail);
         let client = db.get().await?;
         let keep = keep_days(&self.settings, &**client).await?;
         client

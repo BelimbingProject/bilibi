@@ -19,7 +19,8 @@ seed ledgers are lifecycle writes, rather than business mutations.
 During a live page event `begin` also asks the page-write check
 ([src/page_write.rs](src/page_write.rs)): it refuses a business transaction
 the page's declaration does not cover (the contract, the allowance and the
-host's part are in `apps/base/agent_api/README.md`). A person's own view state
+host's part are in `apps/base/agent_api/README.md`). The refusal log names the
+page service, the event and the action. A person's own view state
 (list columns, arrangement, theme, pins) opens `begin_view_state` instead,
 which the check leaves alone; never use it for business data.
 

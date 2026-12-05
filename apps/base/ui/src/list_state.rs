@@ -335,6 +335,17 @@ impl ListState {
         }
         self.page = 1;
     }
+    /// Whether the reader narrowed this list. A search, or a filter that is
+    /// not its default, counts. The page and the sort do not.
+    pub fn has_filters(&self) -> bool {
+        !self.search.trim().is_empty()
+            || self.filters.iter().any(|(key, value)| {
+                self.spec
+                    .filters
+                    .get(key)
+                    .is_none_or(|filter| value != filter.default_value())
+            })
+    }
     pub fn filters_form(&self) -> HashMap<String, String> {
         let mut form: HashMap<_, _> = self.filters.clone().into_iter().collect();
         form.insert("search".into(), self.search.clone());

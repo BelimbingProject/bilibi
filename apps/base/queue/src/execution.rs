@@ -410,6 +410,50 @@ enum Loop {
     Slot,
     Endings,
 }
+impl Loop {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Slot => "slot",
+            Self::Endings => "endings",
+        }
+    }
+}
+
+/// Why a loop task ended, when it did not simply return.
+fn loop_end(
+    ended: std::result::Result<(tokio::task::Id, Result<()>), tokio::task::JoinError>,
+) -> (tokio::task::Id, Option<String>) {
+    match ended {
+        Ok((id, Ok(()))) => (id, None),
+        Ok((id, Err(error))) => (id, Some(error.to_string())),
+        Err(error) => {
+            let id = error.id();
+            (id, Some(join_cause(error)))
+        }
+    }
+}
+
+fn join_cause(error: tokio::task::JoinError) -> String {
+    if error.is_cancelled() {
+        return "cancelled".to_owned();
+    }
+    let Ok(payload) = error.try_into_panic() else {
+        return "ended".to_owned();
+    };
+    let text = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied());
+    let Some(line) = text.and_then(|text| text.lines().next()) else {
+        return "panicked".to_owned();
+    };
+    let line = bilibi_module_registry::log_detail(line);
+    if line.is_empty() {
+        "panicked".to_owned()
+    } else {
+        format!("panicked: {line}")
+    }
+}
 pub struct Executor {
     /// The host's pool: one unit per claim, attempt, heartbeat and ending.
     pool: Pool,
@@ -512,6 +556,9 @@ impl Executor {
     /// A slot (or the endings loop) that ends while the process still runs, by
     /// a panic or an unexpected return, is started again after a poll interval:
     /// the pages keep serving, so a silently idle executor would go unnoticed.
+    /// Shutdown is not that failure. The loop returns as soon as it sees the
+    /// watch, which is often before this select takes the shutdown branch, so
+    /// that return is not logged and the loop is not started again.
     pub async fn run(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) -> Result<()> {
         let mut slots = JoinSet::new();
         let mut running = BTreeMap::new();
@@ -527,9 +574,26 @@ impl Executor {
                 change = shutdown.changed() => { if change.is_err() || *shutdown.borrow() { break; } }
                 ended = slots.join_next_with_id() => {
                     let Some(ended) = ended else { break };
-                    let id = match &ended { Ok((id, _)) => *id, Err(error) => error.id() };
+                    let (id, cause) = loop_end(ended);
                     let Some(which) = running.remove(&id) else { continue };
-                    bilibi_module_registry::server_log!(Error,"queue {which:?} loop ended; restarting it");
+                    if *shutdown.borrow() {
+                        continue;
+                    }
+                    let cause = cause.unwrap_or_else(|| "returned without an error".to_owned());
+                    let cause = bilibi_module_registry::log_detail(&cause);
+                    let cause = if cause.is_empty() {
+                        "unknown".to_owned()
+                    } else {
+                        cause
+                    };
+                    let detail = format!("{}: {cause}", which.label());
+                    bilibi_module_registry::server_log!(
+                        Error,
+                        "queue loop ended; restarting it" =>
+                        "queue loop ended; restarting it: {detail}",
+                        detail: detail.clone(),
+                        detail = detail.as_str()
+                    );
                     self.start(&mut slots, &mut running, which, &shutdown, true);
                 }
             }
