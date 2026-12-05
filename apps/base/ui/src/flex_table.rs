@@ -20,8 +20,13 @@
 //! The zoom is the height of a row in pixels and takes only [`ZOOM_STEPS`]:
 //! every one draws a visibly different table. Each press is its own intent and
 //! the transport queues them, so three presses on "Taller rows" are three steps.
+//!
+//! Below 640 px the same rows are cards: a primary name, a status when the
+//! list has one, and up to two key fields ([`FlexTable::phone_columns`]).
+//! The desktop table is unchanged. Tapping a card follows the row's record link.
 use crate::list_state::SortDir;
 use crate::lists::{Column, SortView, TableEmpty};
+pub use crate::phone_list::PhoneRole;
 use crate::Html;
 use askama::Template;
 use std::collections::{BTreeMap, BTreeSet};
@@ -764,7 +769,9 @@ pub struct Cost {
 pub struct FlexTable<'a> {
     pub id: &'a str,
     pub columns: Vec<FlexColumn>,
-    /// Column specs to place first below 640 px; other columns keep their order.
+    /// Column specs on the phone card, in order: the primary name, then the
+    /// status when one of them is a status column, then up to two key fields.
+    /// Empty picks those columns. Specs match [`FlexColumn::spec`] or `id`.
     pub phone_columns: Vec<&'a str>,
     pub rows: Vec<FlexRow>,
     /// The height of a row, one of [`ZOOM_STEPS`]; it decides the mode.
@@ -866,18 +873,24 @@ impl<'a> FlexTable<'a> {
         }
     }
 
-    /// Put these visible column specs first on a phone. Missing specs are ignored;
-    /// unlisted columns follow in their current order. Desktop and saved views stay intact.
+    /// Columns on the phone card, in order. The first is the primary name.
+    /// A later status, result or badge column is the status chip. Up to two
+    /// of the rest are the key fields. Missing specs are ignored. Desktop
+    /// columns and saved views stay as they are. An empty list picks a name,
+    /// a status and two key fields from the visible columns.
     pub fn phone_columns(mut self, specs: &[&'a str]) -> Self {
         self.phone_columns = specs.to_vec();
         self
     }
 
+    /// Where this column sits on the phone card, if it is one of the card's columns.
+    pub fn phone_role(&self, column: &FlexColumn) -> Option<crate::phone_list::PhoneRole> {
+        crate::phone_list::role(self, column)
+    }
+
+    /// Sort key that puts the phone card's columns first. Desktop order ignores it.
     pub fn phone_rank(&self, column: &FlexColumn) -> usize {
-        self.phone_columns
-            .iter()
-            .position(|spec| *spec == column.spec)
-            .unwrap_or(self.phone_columns.len())
+        crate::phone_list::rank(self, column)
     }
 
     pub fn sorted(mut self, sort_by: Option<&'a str>, sort_dir: Option<SortDir>) -> Self {

@@ -59,6 +59,9 @@ pub struct State {
     pub version: u64,
     pub clicks: u64,
     pub modal: String,
+    /// The create-dialog specimen is open.
+    pub creating: bool,
+    pub create_note: String,
     pub confirm_request: Option<String>,
     pub confirm_rows: Vec<&'static str>,
     pub outcome: String,
@@ -164,6 +167,8 @@ impl State {
             version: 0,
             clicks: 0,
             modal: String::new(),
+            creating: false,
+            create_note: String::new(),
             confirm_request: None,
             confirm_rows: vec!["sole", "llc"],
             outcome: String::new(),
@@ -284,6 +289,15 @@ impl State {
                 .into()
             }
             "close-modal" => self.modal.clear(),
+            "open-create" => {
+                self.creating = true;
+                self.create_note.clear();
+            }
+            "close-create" => self.creating = false,
+            "save-create" => {
+                self.creating = false;
+                self.create_note = "The action link sent its request. Nothing changed.".into();
+            }
             "confirm-request" => {
                 self.confirm_request =
                     get("id").filter(|id| self.confirm_rows.contains(&id.as_str()));

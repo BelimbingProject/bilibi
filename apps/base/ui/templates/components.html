@@ -43,7 +43,7 @@
     up". Never `capitalize`, which raised every word ("Set Up", "Past Due");
     ::first-letter needs the inline-block text box (a flex box has none). -#}
 {% macro badge(kind=bilibi_ui::BadgeKind::Neutral, dot=true, class="") %}
-<span data-badge class="inline-flex items-center gap-1.5 rounded-full px-1.5 py-px text-xs font-medium {{ kind.class() }}{% if !class.is_empty() %} {{ class }}{% endif %}">{% if dot %}<span class="size-1.5 rounded-full bg-current opacity-70"></span>{% endif %}<span class="inline-block first-letter:uppercase">{{ caller() }}</span></span>
+<span data-badge class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-1.5 py-px text-xs font-medium {{ kind.class() }}{% if !class.is_empty() %} {{ class }}{% endif %}">{% if dot %}<span class="size-1.5 shrink-0 rounded-full bg-current opacity-70"></span>{% endif %}<span class="inline-block whitespace-nowrap first-letter:uppercase">{{ caller() }}</span></span>
 {% endmacro %}
 
 {#- One resolved day: its date, its type as a tint and as a word, then the

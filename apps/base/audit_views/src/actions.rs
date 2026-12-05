@@ -340,7 +340,8 @@ impl Actions {
             rows.push(row(&shown.display, shown.can_manage, action)?);
         }
         let mut table = FlexTable::new("actions-table", self.columns.flex_columns(), rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+            .phone_columns(&["event", "result", "actor_type", "occurred_at"]);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;

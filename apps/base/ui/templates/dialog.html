@@ -38,3 +38,11 @@
 </div>
 {% endcall %}
 {% endmacro %}
+
+{#- A list's create form. The header's "+ Noun" button (CreateButton, event
+    open_event) opens it; render this while the draft is open and stop
+    rendering it when the person cancels or the record is saved. The body is
+    the form. On a phone the shared dialog fills the screen and scrolls. -#}
+{% macro create_dialog(id, title, cancel_event, body, width=bilibi_ui::ModalWidth::Narrow, description="", open=false) %}
+{% if open %}{% call modal(id=id, title=title, cancel_event=cancel_event, width=width, description=description) %}{{ body|safe }}{% endcall %}{% endif %}
+{% endmacro %}

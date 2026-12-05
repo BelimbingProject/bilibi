@@ -25,6 +25,10 @@
                 <p class="text-xs text-ink-muted">Inside a padless card, which is its only frame, as the companies and users lists have it.</p>
                 {% call ui::card(id=crate::sections::SAMPLE_FLEX_PLAIN_CARD.anchor, inner_class="p-0") %}{{ self.card_sample_flex_plain_card()? }}{% endcall %}
               </div>
+              {% call ui::card(id=crate::sections::COMPONENT_PHONE_LIST.anchor, title=crate::sections::COMPONENT_PHONE_LIST.title, inner_class="space-y-2 p-3") %}
+                <p class="text-xs text-ink-muted">TODO(copy)</p>
+                <div class="max-w-sm">{{ self.phone_list()? }}</div>
+              {% endcall %}
             </div>
             <div class="grid gap-3 lg:grid-cols-2">
               {% call ui::card(id=crate::sections::COMPONENT_CARD.anchor, title=crate::sections::COMPONENT_CARD.title, inner_class="space-y-3 p-3") %}{{ self.card_component_card()? }}{% endcall %}

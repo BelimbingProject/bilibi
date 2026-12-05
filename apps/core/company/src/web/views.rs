@@ -475,6 +475,7 @@ pub(super) async fn list(
             SortDir::Asc
         }),
     );
+    table.phone_columns = vec!["name", "status", "code", "jurisdiction"];
     table.caption = "Companies";
     table.framed = false;
     table.actions = true;
