@@ -727,11 +727,19 @@ impl State {
         }
         let mut table = columns.flex_table(if price { "product-prices" } else { "products" }, rows);
         table.caption = if price { "Selling prices" } else { "Products" };
-        table.empty = Some(TableEmpty::Content(Html::text(if price {
-            "No selling prices for this company. A missing price is not zero."
+        table.empty = Some(if price {
+            TableEmpty::Content(Html::text(
+                "No selling prices for this company. A missing price is not zero.",
+            ))
+        } else if self.list.has_filters() {
+            TableEmpty::State(EmptyState::missing(
+                "No products match. Create a product or change the filters.",
+                "Change the search or filters.",
+            ))
         } else {
-            "No products match. Create a product or change the filters."
-        })));
+            // TODO(copy): a sentence for a catalogue that has no products yet.
+            TableEmpty::State(EmptyState::missing("TODO(copy)", "TODO(copy)"))
+        });
         let mut body = render(table)?;
         body.push(&render(Pagination::new(
             "product-pagination",

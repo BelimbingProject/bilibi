@@ -67,7 +67,7 @@ returns `Outcome::Completed` to release the worker slot.
 Only bounded safe failure codes are stored, never error payloads or arguments.
 One failed heartbeat (a database error) does not end the attempt if the next beat still falls inside its lease; otherwise the handler is dropped. A pending heartbeat (behind the row lock of an owner's fenced transaction, or waiting for a busy pool) stays in flight while the attempt runs, without a separate heartbeat timeout. An answer that the lease is gone stops the handler; the overall attempt timeout and shutdown still apply.
 
-A slot or the endings loop that ends while the process runs, by a panic or an unexpected return, is started again after a poll interval.
+A slot or the endings loop that ends while the process runs, by a panic or an unexpected return, is started again after a poll interval. The log names which loop and the cause. Shutdown is not that end: the loop returns because the process is stopping, often before the supervisor notices the watch, and that return is not logged and not restarted.
 
 A slot that ran a job claims the next at once, so a busy process is not capped at
 one job a second per slot; it waits a poll interval only when it claimed nothing

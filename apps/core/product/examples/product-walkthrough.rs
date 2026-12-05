@@ -1,11 +1,15 @@
 //! Real owner and Records calls on an explicitly disposable migrated database.
 //! This installs the walkthrough fixture. Never use a shared database.
+use bilibi_database::page_write::{self, Event, Permit};
 use bilibi_database::Db;
 use bilibi_database::MutationBoundary;
 use bilibi_product::{PriceInput, ProductInput, Products};
 use bilibi_records::{Records, Reference};
 use bilibi_tenancy::Scope;
+use bilibi_ui::page::{PageRequest, PageService};
 use serde_json::json;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -18,6 +22,59 @@ inventory::submit! {
 }
 
 type Error = Box<dyn std::error::Error>;
+
+async fn products_html(
+    app: &bilibi_web::App,
+    db: &mut Db,
+    scope: &Scope,
+    query: &HashMap<String, String>,
+) -> Result<String, Error> {
+    let pages = app
+        .services
+        .get::<PageService<Scope, bilibi_database::Error>>("core/product.pages")?;
+    let path = HashMap::new();
+    let body = pages
+        .as_ref()
+        .0
+        .render(PageRequest {
+            operation: "list",
+            scope: Some(scope),
+            path: &path,
+            query,
+            body: &[],
+            framed: false,
+            db,
+        })
+        .await?;
+    Ok(body.html)
+}
+
+async fn uncontracted_write(
+    db: &mut Db,
+    boundary: &MutationBoundary,
+    scope: &Scope,
+    name: &str,
+) -> Result<(), Error> {
+    let failed = page_write::during(
+        Event {
+            service: "core/product.pages",
+            name: name.to_owned(),
+            permit: Permit::Contracts(vec![]),
+        },
+        async {
+            let client = db.get_mut().await?;
+            boundary
+                .begin(client, scope.mutation_context("product.walkthrough"))
+                .await
+        },
+    )
+    .await;
+    if failed.is_ok() {
+        return Err("page write without a contract was allowed".into());
+    }
+    Ok(())
+}
+
 async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope, Error> {
     let login = app
         .user
@@ -47,6 +104,50 @@ async fn main() -> Result<(), Error> {
     let manager = login(db, &app, "manager@example.test").await?;
     let viewer = login(db, &app, "viewer@example.test").await?;
     let other = login(db, &app, "manager@other.example.test").await?;
+    let empty = products_html(&app, db, &manager, &HashMap::new()).await?;
+    if !empty.contains("TODO(copy)") || empty.contains("No products match") {
+        return Err("unfiltered products empty state".into());
+    }
+    let narrowed = products_html(
+        &app,
+        db,
+        &manager,
+        &HashMap::from([("search".into(), "no-such-product".into())]),
+    )
+    .await?;
+    if !narrowed.contains("No products match. Create a product or change the filters.")
+        || !narrowed.contains("Change the search or filters.")
+        || narrowed.contains("TODO(copy)")
+    {
+        return Err("filtered products empty state".into());
+    }
+    println!("products empty state branches on the filters");
+    let seen = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let capture = seen.clone();
+    bilibi_module_registry::install_log_sink(move |event| {
+        capture
+            .lock()
+            .expect("log sink")
+            .push((event.template.to_owned(), event.detail));
+    });
+    uncontracted_write(db, &boundary, &manager, "create").await?;
+    uncontracted_write(db, &boundary, &manager, "<script>").await?;
+    let details: Vec<String> = seen
+        .lock()
+        .expect("log sink")
+        .iter()
+        .filter(|(template, _)| template.contains("page write without a contract"))
+        .map(|(_, detail)| detail.clone())
+        .collect();
+    if details.len() != 2
+        || !details[0].contains("event create on core/product.pages began product.walkthrough")
+        || details[1].contains('<')
+        || details[1].contains("script")
+        || !details[1].contains("event unlisted on core/product.pages began product.walkthrough")
+    {
+        return Err(format!("page-write logs: {details:?}").into());
+    }
+    println!("page write without a contract names the event");
     let client = db.get_mut().await?;
     let input = ProductInput {
         code: String::new(),
