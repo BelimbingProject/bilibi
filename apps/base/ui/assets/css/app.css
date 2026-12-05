@@ -988,6 +988,139 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   padding-block: 0;
 }
 
+/* A narrow list is a stack of cards (name, status, one or two key fields).
+ * The container is the list itself, so a narrow tile matches a phone.
+ * Wide lists keep the table. Column customization stays on the wide table. */
+.flex-table {
+  container-type: inline-size;
+  container-name: flex-table;
+}
+
+@container flex-table (width < 40rem) {
+  .flex-table [data-table-customize] {
+    display: none;
+  }
+
+  .flex-table [data-viewport] {
+    overflow: visible;
+  }
+
+  .flex-table [data-viewport] > table {
+    display: block;
+    min-width: 0;
+  }
+
+  .flex-table [data-viewport] > table > thead {
+    display: none;
+  }
+
+  .flex-table [data-viewport] > table > tbody {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .flex-table [data-viewport] > table > tbody > tr:has([data-phone-role="name"]) {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 0.5rem;
+    row-gap: 0.125rem;
+    align-items: center;
+    min-height: 2.75rem;
+    padding: 0.5rem 0.75rem;
+  }
+
+  .flex-table [data-viewport] > table > tbody > tr:has([data-phone-role="select"]):has([data-phone-role="name"]) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .flex-table [data-viewport] > table > tbody > tr:not(:has([data-phone-role])) {
+    display: none;
+  }
+
+  .flex-table [data-viewport] > table > tbody > tr > td {
+    display: none;
+    height: auto;
+    width: auto;
+    min-width: 0;
+    padding: 0;
+    white-space: normal;
+  }
+
+  .flex-table [data-viewport] td[data-phone-role="name"] {
+    display: block;
+    grid-column: 1;
+    grid-row: 1;
+    overflow: hidden;
+    font-weight: 500;
+    color: var(--color-ink-strong);
+  }
+
+  .flex-table [data-viewport] tr:has([data-phone-role="select"]) td[data-phone-role="name"] {
+    grid-column: 2;
+  }
+
+  .flex-table [data-viewport] td[data-phone-role="status"] {
+    display: flex;
+    grid-column: -1;
+    grid-row: 1;
+    justify-content: flex-end;
+    align-items: center;
+  }
+
+  .flex-table [data-viewport] td[data-phone-role="field"] {
+    display: flex;
+    grid-column: 1 / -1;
+    gap: 0.375rem;
+    min-width: 0;
+    align-items: baseline;
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+    color: var(--color-ink);
+  }
+
+  .flex-table [data-viewport] td[data-phone-role="field"]::before {
+    content: attr(data-phone-label);
+    flex: none;
+    color: var(--color-ink-muted);
+  }
+
+  .flex-table [data-viewport] td[data-phone-role="select"] {
+    display: flex;
+    grid-column: 1;
+    grid-row: 1;
+    position: relative;
+    z-index: 1;
+  }
+
+  .flex-table [data-viewport] td[data-phone-role="actions"] {
+    display: flex;
+    grid-column: 1 / -1;
+    position: relative;
+    z-index: 1;
+    justify-content: flex-end;
+  }
+
+  .flex-table [data-viewport] td[data-phone-role="actions"]:not(:has(button, a)) {
+    display: none;
+  }
+
+  .flex-table [data-viewport] td[data-phone-role="empty"] {
+    display: block;
+    padding: 1rem 0.5rem;
+  }
+
+  .flex-table [data-viewport] tr:has([data-phone-role="empty"]) {
+    display: block;
+  }
+
+  .flex-table [data-viewport] tr:has(a[data-record-link], [data-record-select]) :is(a[data-record-link], [data-record-select])::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
+}
+
 /* A record fact (`fact` in components.html, marked `data-fact`) is a
  * filled-in floating field without its box: its value cell has the box's
  * size, and its label sits where the field floats its label. An inline
@@ -1535,6 +1668,20 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
     dialog[data-filter-sheet]::backdrop {
       background: color-mix(in oklab, var(--color-ink) 40%, transparent);
     }
+  }
+}
+
+/* A form dialog fills the phone and scrolls inside. Unlayered so it wins
+ * over the dialog's width and top-margin utilities. */
+@media (width < 40rem) {
+  dialog[data-hook="Modal"]:modal:not([data-filter-sheet]) {
+    position: fixed;
+    inset: 0.5rem;
+    margin: 0;
+    width: auto;
+    max-width: none;
+    height: auto;
+    max-height: calc(100dvh - 1rem);
   }
 }
 

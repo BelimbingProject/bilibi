@@ -26,7 +26,7 @@ Opening a record from a `FlexTable` carries the grid path and query into the rec
 
 Header action labels and row-link touch targets follow [DESIGN.md’s record-page](../../../DESIGN.md#record-pages) and [list rules](../../../DESIGN.md#lists).
 
-Declare a list’s phone order with `.phone_columns(&["number", "status", "date"])` on `FlexTable::new(...)`, using the visible columns’ exact `spec` values. Below 640 px, matching columns move first in that order; missing specs are ignored and unlisted columns retain their current order. The browser moves headings and cells together, including after live patches, and restores the server’s arrangement at desktop width. The default is empty, preserving every existing list’s column order and saved settings.
+Declare a list’s phone card with `.phone_columns(&["name", "status", "code"])` on `FlexTable::new(...)`, using the visible columns’ `spec` or `id`. Below 640 px of the list’s own width, each row is a card: the first declared column is the primary name, a later status, result or badge column is the status chip, and up to two further columns are key fields with their headings. Missing specs are ignored. An empty declaration picks the column that links to the record (or the first column), a status column, and the next two columns. Tapping the card follows that record link. The desktop table, its column arrangement and saved views stay as they are. A list adds a record from a `CreateButton` ("+ Noun") in the header; the form is a `CreateDialog` rendered only while it is open.
 
 ## Record facts
 

@@ -22,9 +22,10 @@
 (() => {
   const FlexTable = {
     mounted() {
-      this.phone = window.matchMedia('(width < 640px)')
-      this.onPhoneChange = () => this.orderColumns()
-      this.phone.addEventListener('change', this.onPhoneChange)
+      // The card layout follows the list's own width, so a narrow tile on a
+      // wide screen matches a phone. A zero width is not laid out yet.
+      this.widths = new ResizeObserver(() => this.orderColumns())
+      this.widths.observe(this.el)
       this.onLocation = () => this.applyReturnAddress()
       window.addEventListener('bilibi:location', this.onLocation)
       this.drag = null
@@ -57,7 +58,7 @@
     },
 
     destroyed() {
-      this.phone.removeEventListener('change', this.onPhoneChange)
+      this.widths.disconnect()
       window.removeEventListener('bilibi:location', this.onLocation)
       clearTimeout(this.opReset)
       this.el.removeEventListener('dragstart', this.onDragStart)
@@ -86,15 +87,17 @@
       }
     },
 
-    // Move the actual cells so reading and keyboard order match the display.
-    // Column indices restore the server's saved arrangement at desktop width.
+    // Move the actual cells so reading order on a phone is name, status, then
+    // the key fields. Column indices restore the server's arrangement once the
+    // list is wide enough for the table.
     orderColumns() {
+      const phone = this.el.clientWidth > 0 && this.el.clientWidth < 640
       for (const row of this.el.querySelectorAll('[data-viewport] > table > thead > tr, [data-viewport] > table > tbody > tr')) {
         const cells = Array.from(row.children).filter(cell => cell.hasAttribute('data-column-index'))
         if (!cells.length) continue
         const end = cells[cells.length - 1].nextSibling
         const original = [...cells]
-        cells.sort((a, b) => (this.phone.matches ? Number(a.dataset.phoneRank) - Number(b.dataset.phoneRank) : 0) || Number(a.dataset.columnIndex) - Number(b.dataset.columnIndex))
+        cells.sort((a, b) => (phone ? Number(a.dataset.phoneRank) - Number(b.dataset.phoneRank) : 0) || Number(a.dataset.columnIndex) - Number(b.dataset.columnIndex))
         if (cells.every((cell, index) => cell === original[index])) continue
         const active = document.activeElement
         const focused = cells.some(cell => cell.contains(active))
