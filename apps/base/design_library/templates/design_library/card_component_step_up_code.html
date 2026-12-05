@@ -1,0 +1,10 @@
+{% import "components.html" as ui %}
+
+            <form id="design-library-step-up-normal" class="space-y-3">
+              {{ self.step_up_code_normal()? }}
+              {% call ui::button(button_type="submit", variant=bilibi_ui::ButtonVariant::Primary) %}Submit{% endcall %}
+            </form>
+            <form id="design-library-step-up-error" class="space-y-3">
+              {{ self.step_up_code_error()? }}
+              {% call ui::button(button_type="submit", variant=bilibi_ui::ButtonVariant::Primary) %}Submit{% endcall %}
+            </form>

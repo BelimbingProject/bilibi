@@ -9,14 +9,14 @@ use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::ValueType;
-use bilibi_step_up::StepUp;
+use bilibi_step_up::{InlinePrompt, StepUp};
 use bilibi_tenancy::{OrganisationSearch, Scope};
 use bilibi_ui::{
     choices,
     forms::{Field as Control, InputKind},
-    Alert, Button, ButtonVariant, Choice, CommitStatus, ConfirmDialog, EmptyState, FilterToolbar,
-    FlashMap, FlexRow, Form, Html, IdentityImage, InlineForm, ListState, ProofInput, ProofMethod,
-    SecretInput, StatusKind, StepUpGate, ToolbarControl, Uploads, SECRET_MASK,
+    Button, ButtonVariant, Choice, CommitStatus, ConfirmDialog, EmptyState, FilterToolbar,
+    FlashMap, FlexRow, Form, Html, IdentityImage, InlineForm, ListState, Modal, ModalWidth,
+    ProofMethod, SecretInput, StepUpSlot, ToolbarControl, Uploads, SECRET_MASK,
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -71,6 +71,7 @@ pub(super) fn control(
     can_reveal: bool,
     keyed: bool,
     draft: Option<&str>,
+    inline_reveal: bool,
 ) -> Result<Html> {
     let id = format!("input-{}", field.dom());
     let name = format!("settings[{}]", field.key);
@@ -94,7 +95,7 @@ pub(super) fn control(
             .wrapper_class("mb-0");
         if field.stored_secret {
             secret = secret.stored();
-            if can_reveal && field.revealable() {
+            if can_reveal && field.revealable() && !inline_reveal {
                 secret = secret.stored_reveal("request_secret_reveal", field.key);
             }
         }
@@ -119,60 +120,30 @@ pub(super) fn control(
     }
 }
 
-pub(super) async fn render_proof(
+/// The six-box field for `keys`, or empty while every key's window holds.
+pub(super) async fn inline_block(
     step_up: &StepUp,
     scope: &Scope,
-    flash: Option<&(StatusKind, String)>,
-    input: &Value,
-) -> Result<String> {
-    let methods = step_up
-        .enrolled_methods(scope)
-        .await?
-        .into_iter()
-        .map(|m| ProofMethod::new(m.id, m.label, m.code_length, m.numeric))
-        .collect::<Vec<_>>();
-    let enrolled = !methods.is_empty();
-    let impersonating = scope.impersonator().is_some();
-    let setup_href = if enrolled || impersonating {
-        String::new()
-    } else {
-        step_up
-            .prompt(scope, "/system/settings")
-            .await
-            .unwrap_or_default()
+    id: &str,
+    keys: &[&str],
+    back: &str,
+    error: &str,
+) -> Result<Html> {
+    let prompt = step_up.inline_prompt(scope, keys, back).await?;
+    let slot = match prompt {
+        InlinePrompt::Hidden => StepUpSlot::Hidden,
+        InlinePrompt::Unavailable => StepUpSlot::Unavailable,
+        InlinePrompt::Setup { href } => StepUpSlot::Setup { href },
+        InlinePrompt::Code { methods } => StepUpSlot::Code {
+            methods: methods
+                .iter()
+                .map(|method| {
+                    ProofMethod::new(method.id, method.label, method.code_length, method.numeric)
+                })
+                .collect(),
+        },
     };
-    let mut step = bilibi_ui::StepUp::new(enrolled, setup_href).impersonating(impersonating);
-    step.code = render(ProofInput::new("settings-action-code", "code", methods))?;
-    step.actions = render(Button {
-        button_type: "submit",
-        variant: ButtonVariant::Primary,
-        body: Html::text("Confirm"),
-        ..Button::default()
-    })?;
-    step.secondary_actions = render(Button {
-        button_type: "button",
-        event: "cancel_setting",
-        body: Html::text("Cancel"),
-        ..Button::default()
-    })?;
-    let mut body = Html::EMPTY;
-    if let Some((kind, message)) = flash {
-        body.push(&render(Alert {
-            kind: *kind,
-            body: Html::text(message),
-            ..Default::default()
-        })?);
-    }
-    body.push(&render(step)?);
-    let form = render(Form {
-        id: "settings-action-proof",
-        event: input["type"].as_str().ok_or(Error::Internal)?,
-        body,
-        ..Default::default()
-    })?;
-    let gate =
-        StepUpGate::action("Settings", "Security check", form).map_err(|_| Error::Internal)?;
-    Ok(render(gate)?.to_string())
+    slot.render(id, error).map_err(|_| Error::Internal)
 }
 
 #[derive(Template)]
@@ -232,6 +203,10 @@ pub(super) struct RowArgs<'a> {
     pub draft: Option<&'a str>,
     pub row_status: &'a CommitStatus,
     pub applies_to: String,
+    /// Six boxes for the save, empty while that action's window holds.
+    pub step_up: Html,
+    /// Six boxes for showing a stored secret, empty while that window holds.
+    pub reveal_step_up: Html,
 }
 
 pub(super) async fn build_row(
@@ -268,7 +243,13 @@ pub(super) async fn build_row(
             label: field.editor.label.to_lowercase(),
         })?
     } else {
-        control(field, args.can_reveal, args.keyed, args.draft)?
+        control(
+            field,
+            args.can_reveal,
+            args.keyed,
+            args.draft,
+            !args.reveal_step_up.is_empty(),
+        )?
     };
     let save = render(Button {
         variant: ButtonVariant::Primary,
@@ -307,12 +288,15 @@ pub(super) async fn build_row(
     actions.push(cancel);
     let form_id = format!("form-{}", field.dom());
     let mut body = control;
+    if !args.step_up.is_empty() {
+        body.push(&args.step_up);
+    }
     body.push(&render(
         Control::named("key")
             .kind(InputKind::Hidden)
             .value(field.key),
     )?);
-    let editor = render(Form {
+    let mut editor = render(Form {
         id: &form_id,
         event: if args.image.is_some() {
             "save_image_setting"
@@ -326,6 +310,28 @@ pub(super) async fn build_row(
         actions: actions.into_iter().collect(),
         ..Form::default()
     })?;
+    if !args.reveal_step_up.is_empty() {
+        let mut reveal_body = args.reveal_step_up;
+        reveal_body.push(&render(
+            Control::named("key")
+                .kind(InputKind::Hidden)
+                .value(field.key),
+        )?);
+        let show = render(Button {
+            variant: ButtonVariant::Primary,
+            button_type: "submit",
+            body: Html::text("Show stored value"),
+            ..Button::default()
+        })?;
+        editor.push(&render(Form {
+            id: &format!("reveal-{}", field.dom()),
+            event: "request_secret_reveal",
+            class: "ui-compact-controls mt-2",
+            body: reveal_body,
+            actions: show,
+            ..Form::default()
+        })?);
+    }
     let cell = render(InlineForm {
         compact: args.compact,
         id: format!("value-{}", field.dom()),
@@ -541,7 +547,11 @@ pub(super) fn render_toolbar(
     render(FilterToolbar::new("settings-search-form", controls))
 }
 
-pub(super) fn restore_dialog(picked: &Picked, pending_restore: Option<&[String]>) -> Result<Html> {
+pub(super) fn restore_dialog(
+    picked: &Picked,
+    pending_restore: Option<&[String]>,
+    step_up: Html,
+) -> Result<Html> {
     let Some(held) = pending_restore else {
         return Ok(Html::EMPTY);
     };
@@ -554,14 +564,52 @@ pub(super) fn restore_dialog(picked: &Picked, pending_restore: Option<&[String]>
         "This clears {} in {scope_name}, including any hidden by your search or filters.",
         form::count(held.len(), "changed setting").unwrap_or_default()
     );
-    render(ConfirmDialog {
-        id: "restore-defaults-confirm",
-        consequence: &consequence,
-        detail: "Each setting returns to its inherited value or default. This cannot be undone.",
-        confirm: "Restore",
+    let detail = "Each setting returns to its inherited value or default. This cannot be undone.";
+    if step_up.is_empty() {
+        return render(ConfirmDialog {
+            id: "restore-defaults-confirm",
+            consequence: &consequence,
+            detail,
+            confirm: "Restore",
+            working: "Restoring…",
+            confirm_event: "restore_defaults",
+            cancel_event: "cancel_restore",
+        });
+    }
+    let cancel = render(Button {
+        id: "restore-defaults-confirm-cancel",
+        button_type: "button",
+        event: "cancel_restore",
+        body: Html::text("Cancel"),
+        ..Button::default()
+    })?;
+    let confirm = render(Button {
+        id: "restore-defaults-confirm-confirm",
+        button_type: "submit",
+        variant: ButtonVariant::Danger,
         working: "Restoring…",
-        confirm_event: "restore_defaults",
+        body: Html::text("Restore"),
+        ..Button::default()
+    })?;
+    let mut actions = cancel;
+    actions.push(&confirm);
+    let form = render(Form {
+        id: "restore-defaults-form",
+        event: "restore_defaults",
+        body: step_up,
+        actions,
+        ..Form::default()
+    })?;
+    render(Modal {
+        id: "restore-defaults-confirm",
+        title: &consequence,
         cancel_event: "cancel_restore",
+        width: ModalWidth::Compact,
+        description: detail,
+        role: "alertdialog",
+        close_icon: true,
+        flash: None,
+        body: form,
     })
 }
 

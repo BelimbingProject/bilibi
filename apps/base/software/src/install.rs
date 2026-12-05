@@ -356,9 +356,7 @@ impl Software {
         let review = self
             .trust_review_with(tx.sql(), scope, input, &prepared)
             .await?;
-        self.step_up
-            .require_code(scope, STEP_UP, &review.target)
-            .await?;
+        self.step_up.require(scope, STEP_UP, &review.target).await?;
         prepared
             .installer_activation
             .map_err(|message| SoftwareError::field("installer", &message))?;

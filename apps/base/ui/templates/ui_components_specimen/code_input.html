@@ -11,6 +11,15 @@
 {% call form::proof_input(proof=controls.proof) %}{% endcall %}
 {% endcall %}
 
+{% call ui::card(id="specimen-step-up-code", title="2FA code") %}
+{% let step_up_code = bilibi_ui::StepUpCode::digits("specimen-step-up-code") %}
+{% let step_up_code_error = bilibi_ui::StepUpCode::digits("specimen-step-up-code-error").error("That code was not accepted. Enter the current code from your authenticator app.") %}
+<div class="space-y-3">
+{% call form::step_up_code(code=step_up_code) %}{% endcall %}
+{% call form::step_up_code(code=step_up_code_error) %}{% endcall %}
+</div>
+{% endcall %}
+
 {% call ui::card(id="specimen-step-up", title="2FA step-up setup and impersonation") %}
 <div class="space-y-3">
 {% call form::step_up(step=controls.step_up_unenrolled) %}{% endcall %}

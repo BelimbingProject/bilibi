@@ -11,7 +11,7 @@
 use crate::{
     access::{self, COMPANY_ARCHIVED, COMPANY_DENIED, PLATFORM_DENIED},
     controls::{
-        build_row, displayed, render, render_proof, render_toolbar, restore_dialog, scope_options,
+        build_row, displayed, inline_block, render, render_toolbar, restore_dialog, scope_options,
         withheld_wording, RowArgs, SettingsView,
     },
     form::{self, Field, Mode, Plan, Step},
@@ -153,7 +153,10 @@ struct Editor {
     columns: ListColumns,
     editing: Option<String>,
     row_status: CommitStatus,
-    pending_proof: Option<Value>,
+    /// The one line under the boxes after a refused submit. Empty when none.
+    step_up_error: String,
+    /// Which form owns `step_up_error`: `save`, `reveal`, or `restore`.
+    step_up_where: &'static str,
     draft: Option<String>,
     uploads: Uploads,
 }
@@ -223,7 +226,8 @@ impl Editor {
             .map_err(|_| Error::Internal)?,
             editing: None,
             row_status: CommitStatus::None,
-            pending_proof: None,
+            step_up_error: String::new(),
+            step_up_where: "",
             draft: None,
             uploads,
         };
@@ -253,7 +257,8 @@ impl Editor {
         self.editing = None;
         self.flash = None;
         self.pending_restore = None;
-        self.pending_proof = None;
+        self.step_up_error.clear();
+        self.step_up_where = "";
         self.uploads.clear(IMAGE_UPLOAD);
     }
     /// Whose value a row shows: the picked scope when it holds its own, else
@@ -275,6 +280,22 @@ impl Editor {
             "Default (inherited)".to_owned()
         }
     }
+
+    /// Operation keys a save or restore of `field` will actually require.
+    fn save_keys<'a>(&'a self, field: &Field) -> Vec<&'a str> {
+        let mut keys = Vec::new();
+        if let Some(guard) = self.core.step_up.guarding_setting(field.key) {
+            keys.push(guard.operation.key);
+        }
+        if field.encrypted() && !self.operator {
+            keys.push(match &self.picked {
+                Picked::Company(_) => crate::COMPANY_SECRET_CHANGE,
+                _ => crate::TENANT_SECRET_CHANGE,
+            });
+        }
+        keys
+    }
+
     async fn plan(&mut self, db: &Db, scope: &Scope) -> Result<Plan> {
         let client = db.get().await?;
         self.operator = access::is_operator_manager(&**client, scope).await?;
@@ -608,19 +629,9 @@ impl Editor {
     ) -> Result<()> {
         let get = |key: &str| payload.get(key).and_then(Value::as_str);
         let event = get("type").ok_or(Error::Invalid)?;
-        if let Some(pending) = &self.pending_proof {
-            if event != "cancel_setting"
-                && (pending["type"].as_str() != Some(event) || get("code").is_none())
-            {
-                return Err(Error::Invalid);
-            }
-        } else if get("code").is_some() {
-            return Err(Error::Invalid);
-        }
-        let code = get("code").unwrap_or_default();
-        let held = self.pending_proof.take();
-        let payload = held.as_ref().unwrap_or(payload);
-        let get = |key: &str| payload.get(key).and_then(Value::as_str);
+        let post = bilibi_ui::StepUpCode::posted(payload);
+        let presented = bilibi_step_up::present_inline(scope, post.code, post.method);
+        let step_scope = &presented;
         match event {
             "clear-flash" => self.flash = None,
             "filters" => {
@@ -668,13 +679,13 @@ impl Editor {
                 self.draft = None;
                 self.editing = None;
                 self.row_status = CommitStatus::None;
+                self.step_up_error.clear();
+                self.step_up_where = "";
                 self.uploads.clear(IMAGE_UPLOAD);
             }
             "save_settings" | "save_secret_setting" => {
                 self.row_status = CommitStatus::None;
-                let presented = (!code.is_empty()).then(|| scope.clone().presenting_step_up(code));
-                let step_scope = presented.as_ref().unwrap_or(scope);
-                if let Err(error) = self
+                match self
                     .save(
                         db,
                         step_scope,
@@ -684,17 +695,49 @@ impl Editor {
                     )
                     .await
                 {
-                    return self.proof_refused(error, payload);
+                    Err(error) => self.note_step_up(error, "save", post.field_posted)?,
+                    Ok(()) => {
+                        self.step_up_error.clear();
+                        self.step_up_where = "";
+                        self.finish_row_save();
+                    }
                 }
-                self.finish_row_save();
             }
             "save_image_setting" => {
-                self.write_image(db, scope, credential, get("key").unwrap_or_default(), true)
-                    .await?
+                match self
+                    .write_image(
+                        db,
+                        step_scope,
+                        credential,
+                        get("key").unwrap_or_default(),
+                        true,
+                    )
+                    .await
+                {
+                    Err(error) => self.note_step_up(error, "save", post.field_posted)?,
+                    Ok(()) => {
+                        self.step_up_error.clear();
+                        self.step_up_where = "";
+                    }
+                }
             }
             "remove_image_setting" => {
-                self.write_image(db, scope, credential, get("key").unwrap_or_default(), false)
-                    .await?
+                match self
+                    .write_image(
+                        db,
+                        step_scope,
+                        credential,
+                        get("key").unwrap_or_default(),
+                        false,
+                    )
+                    .await
+                {
+                    Err(error) => self.note_step_up(error, "save", post.field_posted)?,
+                    Ok(()) => {
+                        self.step_up_error.clear();
+                        self.step_up_where = "";
+                    }
+                }
             }
             "request_restore" => {
                 let plan = self.plan(db, scope).await?;
@@ -708,19 +751,23 @@ impl Editor {
                     self.flash(StatusKind::Info, form::restored_message(0));
                 } else {
                     self.flash = None;
+                    self.step_up_error.clear();
+                    self.step_up_where = "";
                     self.pending_restore = Some(overridden);
                 }
             }
-            "cancel_restore" => self.pending_restore = None,
-            "restore_defaults" => {
-                let presented = (!code.is_empty()).then(|| scope.clone().presenting_step_up(code));
-                if let Err(error) = self
-                    .restore(db, presented.as_ref().unwrap_or(scope), credential)
-                    .await
-                {
-                    return self.proof_refused(error, payload);
-                }
+            "cancel_restore" => {
+                self.pending_restore = None;
+                self.step_up_error.clear();
+                self.step_up_where = "";
             }
+            "restore_defaults" => match self.restore(db, step_scope, credential).await {
+                Err(error) => self.note_step_up(error, "restore", post.field_posted)?,
+                Ok(()) => {
+                    self.step_up_error.clear();
+                    self.step_up_where = "";
+                }
+            },
             "switch_scope" => match get("scope[company_id]") {
                 Some(GLOBAL) if self.operator => self.pick(Picked::Global),
                 Some(TENANT) if self.operator => self.pick(Picked::Tenant),
@@ -748,9 +795,12 @@ impl Editor {
                 };
                 if offered {
                     db.release();
-                    let presented = scope.clone().presenting_step_up(code);
-                    if let Err(error) = self.reveal(db, &presented, &plan, key).await {
-                        return self.proof_refused(error, payload);
+                    if let Err(error) = self.reveal(db, step_scope, &plan, key).await {
+                        self.editing = Some(key.to_owned());
+                        self.note_step_up(error, "reveal", post.field_posted)?;
+                    } else {
+                        self.step_up_error.clear();
+                        self.step_up_where = "";
                     }
                 } else {
                     let client = db.get().await?;
@@ -1025,39 +1075,22 @@ impl Editor {
             .unwrap_or(count))
     }
 
-    fn proof_refused(&mut self, error: Error, input: &Value) -> Result<()> {
-        let Error::StepUpRequired { reason, .. } = error else {
-            return Err(error);
-        };
-        if reason == "not_enrolled" {
-            return Err(error);
-        }
-        let message = match reason {
-            "invalid_code" => "That code was not accepted. Enter a current 2FA code.",
-            "locked" => "Too many wrong codes. Wait a while, then try again with a fresh code.",
-            "impersonating" => "This action is unavailable while viewing as someone else.",
-            "unavailable" => "No 2FA method is available.",
-            _ => "",
-        };
-        if matches!(reason, "impersonating" | "unavailable") {
-            self.flash(StatusKind::Error, message);
-        } else {
-            let event = input["type"].as_str().ok_or(Error::Internal)?;
-            let mut pending = json!({"type": event});
-            match event {
-                "save_settings" | "save_secret_setting" => {
-                    let key = self.editing.as_deref().ok_or(Error::Internal)?;
-                    let field = format!("settings[{key}]");
-                    pending[field.as_str()] = input.get(&field).cloned().ok_or(Error::Internal)?;
-                }
-                "request_secret_reveal" => pending["key"] = input["key"].clone(),
-                "restore_defaults" => {}
-                _ => return Err(Error::Internal),
+    /// A step-up refusal stays on the form. Every other error propagates.
+    fn note_step_up(
+        &mut self,
+        error: Error,
+        where_: &'static str,
+        field_posted: bool,
+    ) -> Result<()> {
+        match error {
+            Error::StepUpRequired { reason, .. } => {
+                self.step_up_where = where_;
+                self.step_up_error =
+                    bilibi_step_up::inline_refusal(reason, field_posted).to_owned();
+                Ok(())
             }
-            self.pending_proof = Some(pending);
-            self.flash = (!message.is_empty()).then(|| (StatusKind::Error, message.into()));
+            other => Err(other),
         }
-        Ok(())
     }
 
     /// A refused or failed write is a flash, never a page-clearing error; only
@@ -1072,6 +1105,7 @@ impl Editor {
         let label = field.map(|field| field.editor.label);
         let message = match error {
             Error::Unauthorized => return Err(Error::Unauthorized),
+            Error::StepUpRequired { .. } => return Err(error),
             Error::Forbidden if self.picked.company().is_some() => COMPANY_ARCHIVED.to_owned(),
             Error::Forbidden => PLATFORM_DENIED.to_owned(),
             Error::NotFound if self.picked.company().is_some() => {
@@ -1137,9 +1171,6 @@ impl Editor {
     }
 
     async fn render(&mut self, db: &Db, scope: &Scope) -> Result<String> {
-        if let Some(input) = &self.pending_proof {
-            return render_proof(&self.core.step_up, scope, self.flash.as_ref(), input).await;
-        }
         let plan = self.plan(db, scope).await?;
         self.list
             .filters
@@ -1202,6 +1233,7 @@ impl Editor {
             }
         });
         // Restore covers all visible settings, even while a search hides rows.
+        let mut restore_keys = Vec::new();
         for field in &plan.fields {
             if !self.operator && field.encrypted() && field.overridden && !enrolled {
                 protected_override = true;
@@ -1215,12 +1247,77 @@ impl Editor {
                         .required(scope, guard.operation.key)
                         .await?;
             }
+            if self
+                .pending_restore
+                .as_ref()
+                .is_some_and(|held| held.iter().any(|key| key == field.key))
+            {
+                restore_keys.extend(self.save_keys(field));
+            }
         }
+        restore_keys.sort_unstable();
+        restore_keys.dedup();
+        let restore_error = if self.step_up_where == "restore" {
+            self.step_up_error.as_str()
+        } else {
+            ""
+        };
+        let restore_step_up = if self.pending_restore.is_some() {
+            inline_block(
+                &self.core.step_up,
+                scope,
+                "settings-restore-step-up",
+                &restore_keys,
+                "/system/settings",
+                restore_error,
+            )
+            .await?
+        } else {
+            Html::EMPTY
+        };
         let page = self.list.paginate(&fields);
         let counts = page.counts;
         let compact = self.columns.mode() == bilibi_ui::flex_table::RowMode::Compact;
+        let save_error = if self.step_up_where == "save" {
+            self.step_up_error.as_str()
+        } else {
+            ""
+        };
+        let reveal_error = if self.step_up_where == "reveal" {
+            self.step_up_error.as_str()
+        } else {
+            ""
+        };
         for field in page.entries {
             let editing = self.editing.as_deref() == Some(field.key);
+            let (step_up, reveal_step_up) = if editing {
+                let keys = self.save_keys(field);
+                let step_up = inline_block(
+                    &self.core.step_up,
+                    scope,
+                    "settings-step-up",
+                    &keys,
+                    "/system/settings",
+                    save_error,
+                )
+                .await?;
+                let reveal_step_up = if can_reveal && field.revealable() {
+                    inline_block(
+                        &self.core.step_up,
+                        scope,
+                        "settings-reveal-step-up",
+                        &[reveal::STEP_UP],
+                        "/system/settings",
+                        reveal_error,
+                    )
+                    .await?
+                } else {
+                    Html::EMPTY
+                };
+                (step_up, reveal_step_up)
+            } else {
+                (Html::EMPTY, Html::EMPTY)
+            };
             rows.push(
                 build_row(
                     &**client,
@@ -1237,6 +1334,8 @@ impl Editor {
                         draft: if editing { self.draft.as_deref() } else { None },
                         row_status: &self.row_status,
                         applies_to: self.applies_to(field),
+                        step_up,
+                        reveal_step_up,
                     },
                 )
                 .await?,
@@ -1295,7 +1394,11 @@ impl Editor {
             &self.company_query,
             &options,
         )?;
-        let dialog = restore_dialog(&self.picked, self.pending_restore.as_deref())?;
+        let dialog = restore_dialog(
+            &self.picked,
+            self.pending_restore.as_deref(),
+            restore_step_up,
+        )?;
         let message = |kind| match &self.flash {
             Some((k, text)) if *k == kind => text.as_str(),
             _ => "",
@@ -1322,10 +1425,11 @@ impl Editor {
             toolbar,
             pagination,
             restore: if protected_override {
-                render(
-                    bilibi_ui::StepUp::new(false, restore_setup)
-                        .impersonating(scope.impersonator().is_some()),
-                )?
+                Html::render(&bilibi_ui::StepUpCode::setup(
+                    "settings-restore-setup",
+                    &restore_setup,
+                ))
+                .map_err(|_| Error::Internal)?
             } else {
                 render(Button {
                     id: "settings-restore",
@@ -1386,7 +1490,8 @@ impl LiveState<Scope, Error> for Editor {
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(values) => {
-                    self.pending_proof = None;
+                    self.step_up_error.clear();
+                    self.step_up_where = "";
                     self.pending_restore = None;
                     let explicit = values.get("company").is_some_and(|v| !v.is_empty());
                     self.list = list(values)?;

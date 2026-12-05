@@ -188,6 +188,7 @@ struct Review {
     input: Value,
     facts: Value,
     error: Option<String>,
+    step_up_error: String,
 }
 enum Dialog {
     Review(Review),
@@ -403,15 +404,9 @@ impl View {
             }
             "cancel_dialog" => self.dialog = None,
             "install" | "undo" | "go" => {
-                let code = values.get("code").cloned().unwrap_or_default();
-                self.commit(
-                    db,
-                    scope,
-                    credential,
-                    get("type").unwrap_or_default(),
-                    &code,
-                )
-                .await?
+                let post = bilibi_ui::StepUpCode::posted(value);
+                self.commit(db, scope, credential, get("type").unwrap_or_default(), post)
+                    .await?
             }
             "request_cancel" => {
                 let job = &status["job"];
@@ -450,9 +445,17 @@ impl View {
                         };
                         self.flash(StatusKind::Success, message);
                     }
-                    Err(ContractError::Backend(
-                        error @ (Error::StepUpRequired { .. } | Error::Unauthorized),
-                    )) => return Err(error),
+                    Err(ContractError::Backend(Error::Unauthorized)) => {
+                        return Err(Error::Unauthorized)
+                    }
+                    Err(ContractError::Backend(Error::StepUpRequired { .. })) => {
+                        // TODO(copy): no existing sentence for a step-up owed on a
+                        // preview or cancel that has no code field.
+                        self.flash(
+                            StatusKind::Error,
+                            "Enter the current code from your authenticator app.",
+                        )
+                    }
                     Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                         self.flash(StatusKind::Error, DENIED)
                     }
@@ -517,6 +520,7 @@ impl View {
                         input,
                         facts,
                         error: None,
+                        step_up_error: String::new(),
                     }));
                 } else {
                     let fields: BTreeMap<String, Vec<String>> =
@@ -533,9 +537,15 @@ impl View {
                     refused(self, message);
                 }
             }
-            Err(ContractError::Backend(
-                error @ (Error::StepUpRequired { .. } | Error::Unauthorized),
-            )) => return Err(error),
+            Err(ContractError::Backend(Error::Unauthorized)) => return Err(Error::Unauthorized),
+            Err(ContractError::Backend(Error::StepUpRequired { .. })) => {
+                // TODO(copy): no existing sentence for a step-up owed on a
+                // preview or cancel that has no code field.
+                self.flash(
+                    StatusKind::Error,
+                    "Enter the current code from your authenticator app.",
+                )
+            }
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
                 self.flash(StatusKind::Error, DENIED)
             }
@@ -555,7 +565,7 @@ impl View {
         scope: &Scope,
         credential: &str,
         event: &str,
-        code: &str,
+        post: bilibi_ui::StepUpPost<'_>,
     ) -> Result<()> {
         let Some(Dialog::Review(review)) = &mut self.dialog else {
             return Ok(());
@@ -563,12 +573,7 @@ impl View {
         if Kind::parse(event) != Some(review.kind) {
             return Err(Error::Invalid);
         }
-        let code = code.trim();
-        if code.is_empty() {
-            review.error = Some("Enter the 6-digit code from your authenticator app.".into());
-            return Ok(());
-        }
-        let presented = scope.clone().presenting_step_up(code);
+        let presented = bilibi_step_up::present_inline(scope, post.code, post.method);
         let kind = review.kind;
         let call = Call {
             scope: &presented,
@@ -600,19 +605,10 @@ impl View {
                 self.dialog = None;
                 self.flash(StatusKind::Success, message);
             }
-            Err(ContractError::Backend(Error::StepUpRequired { reason, operation })) => {
-                let message = match reason {
-                    // Enrolment is the host's prompt: it enrols and comes back.
-                    "not_enrolled" => {
-                        return Err(Error::StepUpRequired { reason, operation });
-                    }
-                    "invalid_code" => "That code was not accepted. Enter the current code from your authenticator app.",
-                    "locked" => "Too many wrong codes. Wait a while, then try again with a fresh code.",
-                    "impersonating" => "The software cannot be changed while viewing as someone else.",
-                    "unavailable" => "No authenticator is set up on this server, so the software cannot be changed.",
-                    _ => "Enter the current 6-digit code from your authenticator app.",
-                };
-                review.error = Some(message.into());
+            Err(ContractError::Backend(Error::StepUpRequired { reason, .. })) => {
+                review.error = None;
+                review.step_up_error =
+                    bilibi_step_up::inline_refusal(reason, post.field_posted).to_owned();
             }
             Err(ContractError::Backend(Error::Unauthorized)) => return Err(Error::Unauthorized),
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
@@ -620,12 +616,14 @@ impl View {
                 self.flash(StatusKind::Error, DENIED);
             }
             Err(ContractError::InvalidInput(fields)) => {
+                review.step_up_error.clear();
                 review.error = Some(first_message(&fields));
             }
             Err(ContractError::PlanRejected(results)) => {
                 let fields: BTreeMap<String, Vec<String>> =
                     serde_json::from_value(results[0]["error"]["fields"].clone())
                         .unwrap_or_default();
+                review.step_up_error.clear();
                 review.error = Some(if fields.is_empty() {
                     "The request was not accepted. Close the dialog and review the page.".into()
                 } else {
@@ -633,21 +631,22 @@ impl View {
                 });
             }
             Err(ContractError::Backend(Error::Conflict)) => {
+                review.step_up_error.clear();
                 review.error = Some(if kind == Kind::Go {
                     "The job changed; it may have been stopped or already approved. Close the dialog and review its status.".into()
                 } else {
                     "Another job was queued. Close the dialog and review its status.".into()
                 });
             }
-            Err(_) => review.error = Some(UNAVAILABLE.into()),
+            Err(_) => {
+                review.step_up_error.clear();
+                review.error = Some(UNAVAILABLE.into());
+            }
         }
         Ok(())
     }
 
     async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
-        if let Some(gate) = self.releases.github_gate(scope).await? {
-            return Ok(gate.to_string());
-        }
         let pages = self.pages.clone();
         let client = db.get().await?;
         let locale = pages.locales.resolve(&**client, scope, None).await?.locale;
@@ -670,35 +669,40 @@ impl View {
             _ => None,
         };
         if let Some(Dialog::Review(review)) = &self.dialog {
-            let methods = pages
+            let prompt = pages
                 .software
                 .step_up
-                .enrolled_methods(scope)
-                .await?
-                .into_iter()
-                .map(|m| bilibi_ui::ProofMethod::new(m.id, m.label, m.code_length, m.numeric))
-                .collect::<Vec<_>>();
-            let impersonating = scope.impersonator().is_some();
-            let setup_href = if !methods.is_empty() || impersonating {
-                String::new()
-            } else {
-                pages
-                    .software
-                    .step_up
-                    .prompt(scope, &params::address(PATH, &self.query))
-                    .await
-                    .unwrap_or_default()
+                .inline_prompt(
+                    scope,
+                    &[crate::STEP_UP],
+                    &params::address(PATH, &self.query),
+                )
+                .await?;
+            let slot = match prompt {
+                bilibi_step_up::InlinePrompt::Hidden => bilibi_ui::StepUpSlot::Hidden,
+                bilibi_step_up::InlinePrompt::Unavailable => bilibi_ui::StepUpSlot::Unavailable,
+                bilibi_step_up::InlinePrompt::Setup { href } => {
+                    bilibi_ui::StepUpSlot::Setup { href }
+                }
+                bilibi_step_up::InlinePrompt::Code { methods } => bilibi_ui::StepUpSlot::Code {
+                    methods: methods
+                        .iter()
+                        .map(|method| {
+                            bilibi_ui::ProofMethod::new(
+                                method.id,
+                                method.label,
+                                method.code_length,
+                                method.numeric,
+                            )
+                        })
+                        .collect(),
+                },
             };
+            let code = slot
+                .render("software-step-up", &review.step_up_error)
+                .map_err(|_| Error::Internal)?;
             return Ok(self
-                .review_dialog(
-                    &instance,
-                    lost,
-                    review,
-                    &methods,
-                    impersonating,
-                    &setup_href,
-                    &display,
-                )?
+                .review_dialog(&instance, lost, review, code, &display)?
                 .to_string());
         }
         let status = read(db, &pages.contracts, scope, "base.software.status").await?;
@@ -1399,9 +1403,7 @@ impl View {
         instance: &Instance,
         lost: Option<u64>,
         review: &Review,
-        methods: &[bilibi_ui::ProofMethod],
-        impersonating: bool,
-        setup_href: &str,
+        code: Html,
         display: &DisplayContext,
     ) -> Result<Html> {
         let facts = &review.facts;
@@ -1558,11 +1560,6 @@ impl View {
                 what_happens.push_str(&format!(" Undo restores this file on the server: {file}"));
             }
         }
-        let code = render(bilibi_ui::ProofInput::new(
-            "software-code",
-            "code",
-            methods.to_vec(),
-        ))?;
         let error = match &review.error {
             Some(message) => render(Alert {
                 kind: StatusKind::Error,
@@ -1587,11 +1584,8 @@ impl View {
             body: Html::text(&submit),
             ..Button::default()
         })?;
-        let mut step_up =
-            bilibi_ui::StepUp::new(!methods.is_empty(), setup_href).impersonating(impersonating);
-        step_up.code = code;
-        step_up.actions = confirm;
-        step_up.secondary_actions = cancel;
+        let mut actions = cancel;
+        actions.push(&confirm);
         let body = render(ReviewBody {
             banner,
             lead,
@@ -1601,7 +1595,8 @@ impl View {
             what_happens,
             steps,
             event: review.kind.event(),
-            step_up,
+            code,
+            actions,
             error,
         })?;
         render(
@@ -1712,7 +1707,8 @@ struct ReviewBody {
     what_happens: String,
     steps: Vec<String>,
     event: &'static str,
-    step_up: bilibi_ui::StepUp,
+    code: Html,
+    actions: Html,
     error: Html,
 }
 
@@ -1741,7 +1737,6 @@ impl LiveState<Scope, Error> for View {
             self.rows_changed = true;
             match request.input {
                 LiveInput::Params(query) => {
-                    self.releases.cancel_github();
                     self.query = query.clone();
                     self.modules.params(query)?;
                     self.backup_list = ListState::parse(

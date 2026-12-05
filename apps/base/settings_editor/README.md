@@ -43,7 +43,7 @@ Settings appear in the shared `FlexTable`, with Setting, Value, Applies to and A
 - Area and Module filters follow search, then Settings for, in the shared toolbar, wrapping below it on narrow screens. Options come only from settings the person may see in the selected scope; search and both filters combine before sorting and pagination.
 - Click a heading to sort; click again to reverse. `ListState` keeps search, area, module, sort, company and pagination in the URL.
 - Click a Value cell to open only its editor. Save or Enter saves; Cancel or Escape discards the draft. A successful save returns to reading. Validation and 2FA refusals stay beside the value.
-- Protected values use the shared `StepUp` form, with setup guidance before enrollment and an inline `ProofInput` method choice and code afterwards.
+- A protected save, reveal or restore shows `StepUpCode` on that form when the operation's window does not hold. The same submit sends `step_up_code`. A refusal stays on the row or dialog with one line under the boxes.
 
 ## Fields
 

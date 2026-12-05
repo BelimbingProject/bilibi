@@ -122,11 +122,7 @@ impl Instances {
             return Err(Error::Invalid);
         }
         let target = format!("installation.mode:{}:{}", before.as_str(), mode.as_str());
-        if scope.agent().is_some() {
-            self.step_up.require(scope, CHANGE, &target).await?;
-        } else {
-            self.step_up.require_code(scope, CHANGE, &target).await?;
-        }
+        self.step_up.require(scope, CHANGE, &target).await?;
         self.settings
             .put(
                 tx,
@@ -143,7 +139,9 @@ impl Instances {
 pub(super) struct Editor {
     pages: SystemPages,
     mode: InstallationMode,
-    pending: Option<InstallationMode>,
+    /// The mode chosen on a refused submit, so the select stays on it.
+    draft: Option<InstallationMode>,
+    step_up_error: String,
     flash: Option<String>,
 }
 impl Editor {
@@ -152,7 +150,8 @@ impl Editor {
         Ok(Self {
             pages,
             mode,
-            pending: None,
+            draft: None,
+            step_up_error: String::new(),
             flash: None,
         })
     }
@@ -162,46 +161,32 @@ impl Editor {
             let client = db.get().await?;
             bilibi_tenancy::prove_owner(&**client, scope).await?;
         }
-        if self.pending.is_some() {
-            return super::action_gate(
-                &self.pages.instances.step_up,
-                scope,
-                "Installation policy",
-                "/system/installation",
-                "save_installation_mode",
-                self.flash.as_deref(),
-            )
-            .await;
-        }
         let customer = self.pages.instances.composition.customer_extensions();
+        let shown = self.draft.unwrap_or(self.mode);
         let field = render(
             Field::named("installation[mode]")
                 .id("installation-mode")
                 .kind(InputKind::Select)
                 .label("Installation mode")
-                .value(self.mode.as_str())
+                .value(shown.as_str())
                 .options(vec![
                     Choice::new("Shared service", "shared"),
                     Choice::new("Isolated installation", "isolated"),
                 ]),
         )?;
-        let enrolled = self.pages.instances.step_up.enrolled(scope).await?;
-        let impersonating = scope.impersonator().is_some();
-        let setup_href = if enrolled || impersonating {
-            String::new()
-        } else {
-            self.pages
-                .instances
-                .step_up
-                .prompt(scope, "/system/installation")
-                .await
-                .unwrap_or_default()
-        };
-        let mut protected =
-            bilibi_ui::StepUp::new(enrolled, setup_href).impersonating(impersonating);
-        protected.body = field;
-        protected.reason = "to change which Extension code this installation admits.".into();
-        let mut body = render(protected)?;
+        let code = super::inline_html(
+            &self.pages.instances.step_up,
+            scope,
+            "installation-step-up",
+            &[CHANGE],
+            "/system/installation",
+            &self.step_up_error,
+        )
+        .await?;
+        let mut body = field;
+        if !code.is_empty() {
+            body.push(&code);
+        }
         body.push(&render(Alert {
             kind: StatusKind::Info,
             body: Html::text("Shared service admits only Platform or operator-reviewed Extensions. Isolated installation also admits customer code Extensions. Data settings, custom fields, labels, views and rules work the same in both modes."),
@@ -225,7 +210,6 @@ impl Editor {
                 id: "installation-save",
                 button_type: "submit",
                 variant: ButtonVariant::Primary,
-                disabled: !enrolled,
                 body: Html::text("Save installation mode"),
                 ..Default::default()
             })?,
@@ -263,23 +247,15 @@ impl LiveState<Scope, Error> for Editor {
                 match value.get("type").and_then(Value::as_str) {
                     Some("clear-flash") => self.flash = None,
                     Some("save_installation_mode") => {
-                        let proof = value.get("proof").and_then(Value::as_str);
-                        let (mode, scope) = match (self.pending, proof) {
-                            (Some(mode), Some(proof)) => {
-                                (mode, request.scope.clone().presenting_step_up(proof))
-                            }
-                            (None, None) => {
-                                let mode =
-                                    match value.get("installation[mode]").and_then(Value::as_str) {
-                                        Some("shared") => InstallationMode::Shared,
-                                        Some("isolated") => InstallationMode::Isolated,
-                                        _ => return Err(Error::Invalid),
-                                    };
-                                (mode, request.scope.clone())
-                            }
+                        let post = bilibi_ui::StepUpCode::posted(value);
+                        let scope =
+                            bilibi_step_up::present_inline(request.scope, post.code, post.method);
+                        let mode = match value.get("installation[mode]").and_then(Value::as_str) {
+                            Some("shared") => InstallationMode::Shared,
+                            Some("isolated") => InstallationMode::Isolated,
                             _ => return Err(Error::Invalid),
                         };
-                        self.pending = None;
+                        self.draft = Some(mode);
                         self.flash = None;
                         match self
                             .pages
@@ -298,20 +274,12 @@ impl LiveState<Scope, Error> for Editor {
                             .await
                         {
                             Ok(()) => return Ok(LiveBody { redirect: Some("/system/installation".into()), flash: Some((StatusKind::Success, "Installation mode saved.".into())), ..Default::default() }),
-                            Err(Error::StepUpRequired { reason: "code_required" | "invalid_code" | "locked", .. }) => {
-                                self.pending = Some(mode);
-                                if proof.is_some() {
-                                    self.flash = Some("The 2FA code was refused.".into());
-                                }
-                            }
-                            Err(error @ Error::StepUpRequired { reason: "not_enrolled", .. }) => {
-                                return Err(error);
-                            }
-                            Err(Error::StepUpRequired { reason: "impersonating", .. }) => {
-                                self.flash = Some("2FA is unavailable while viewing as someone else.".into());
+                            Err(Error::StepUpRequired { reason, .. }) => {
+                                self.step_up_error = bilibi_step_up::inline_refusal(reason, post.field_posted).to_owned();
                             }
                             Err(Error::Invalid) if mode == InstallationMode::Shared && !self.pages.instances.composition.customer_extensions().is_empty() => self.flash = Some("Shared service was refused because customer code is still composed. Build and install a code-free release first.".into()),
                             Err(Error::Forbidden) => self.flash = Some("Only the installation owner can change this setting.".into()),
+                            Err(Error::Unauthorized) => return Err(Error::Unauthorized),
                             Err(error) => return Err(error),
                         }
                     }

@@ -9,6 +9,7 @@
             </div>
 
             {% call ui::card(id=crate::sections::COMPONENT_CODE_INPUT.anchor, title=crate::sections::COMPONENT_CODE_INPUT.title, inner_class="space-y-2 p-3") %}{{ self.card_component_code_input()? }}{% endcall %}
+            {% call ui::card(id=crate::sections::COMPONENT_STEP_UP_CODE.anchor, title=crate::sections::COMPONENT_STEP_UP_CODE.title, inner_class="space-y-3 p-3") %}{{ self.card_component_step_up_code()? }}{% endcall %}
             {% call ui::card(id=crate::sections::COMPONENT_PERIOD_FILTER.anchor, title=crate::sections::COMPONENT_PERIOD_FILTER.title, inner_class="space-y-2 p-3") %}{{ self.card_component_period_filter()? }}{% endcall %}
 
             {% call ui::card(id=crate::sections::DESIGN_LIBRARY_INPUT_GUIDANCE.anchor, title=crate::sections::DESIGN_LIBRARY_INPUT_GUIDANCE.title, inner_class="p-3") %}{{ self.card_design_library_input_guidance()? }}{% endcall %}

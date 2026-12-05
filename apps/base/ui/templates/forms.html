@@ -263,6 +263,35 @@
 <form id="{{ id }}" data-event="{{ event }}"{% if change %} data-change{% endif %}{% if !submit_event.is_empty() %} data-submit-event="{{ submit_event }}"{% endif %} class="space-y-3{% if !class.is_empty() %} {{ class }}{% endif %}">{{ caller() }}{% if !actions.is_empty() %}<div class="flex flex-wrap items-center gap-2">{{ actions|safe }}</div>{% endif %}</form>
 {% endmacro %}
 
+{#- Inline 2FA: the label and six digit boxes, or setup / unavailable.
+    The fallback input is what the form posts. The hook shows the boxes and
+    copies them into that input; without JavaScript the fallback stays visible. -#}
+{% macro step_up_code(code) %}
+{% if code.kind == bilibi_ui::StepUpKind::Unavailable %}
+<p id="{{ code.id }}" class="text-sm text-ink">2FA is unavailable while viewing as someone else.</p>
+{% elif code.kind == bilibi_ui::StepUpKind::Setup %}
+<div id="{{ code.id }}" class="space-y-1.5">
+<p class="text-sm font-medium text-ink">2FA required</p>
+{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, href=code.setup_href, step_up_setup=true) %}Set up 2FA{% endcall %}
+</div>
+{% else %}
+<div id="{{ code.id }}" data-hook="StepUpCode"{% if code.invalid() %} data-invalid{% endif %} class="space-y-1.5">
+<div id="{{ code.id }}-label" class="text-sm font-medium text-ink">2FA required</div>
+<div role="group" aria-labelledby="{{ code.id }}-label"{% if code.invalid() %} aria-invalid="true" aria-describedby="{{ code.id }}-error"{% endif %}>
+{% if code.methods.len() > 1 %}
+<label for="{{ code.id }}-method" class="sr-only">2FA method</label>
+<select id="{{ code.id }}-method" data-live-ignore name="{{ bilibi_ui::STEP_UP_METHOD_FIELD }}" class="ui-field mb-1.5 block min-h-control rounded-md border border-line bg-surface px-2 py-1.5 text-base text-ink shadow-xs focus:border-brand-strong focus:outline-none focus:ring-2 focus:ring-brand-strong/30">{% for method in code.methods %}<option value="{{ method.id }}">{{ method.label }}</option>{% endfor %}</select>
+{% endif %}
+<div data-step-up-boxes data-live-ignore hidden class="flex items-center gap-1">{% for (index, label) in code.digit_slots() %}
+<input id="{{ code.id }}-digit-{{ index }}" data-digit="{{ index }}" type="text" inputmode="numeric" autocomplete="{% if index == 0 %}one-time-code{% else %}off{% endif %}" maxlength="6" spellcheck="false" autocapitalize="off" aria-label="{{ label }}" class="size-10 rounded-md border border-line bg-surface text-center font-mono text-base text-ink shadow-xs focus:border-brand-strong focus:outline-none focus:ring-2 focus:ring-brand-strong/30 data-[invalid]:border-danger data-[invalid]:focus:border-danger data-[invalid]:focus:ring-danger/20"{% if code.invalid() && index == 0 %} autofocus{% endif %}>
+{% endfor %}</div>
+<input id="{{ code.id }}-value" data-step-up-value data-live-ignore name="{{ code.name }}" value="" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]*" spellcheck="false" autocapitalize="off" aria-label="2FA required"{% if code.invalid() %} aria-invalid="true" aria-describedby="{{ code.id }}-error" autofocus{% endif %} class="min-h-control w-36 rounded-md border border-line bg-surface px-2 py-1.5 text-center font-mono text-base tracking-[0.3em] text-ink shadow-xs focus:border-brand-strong focus:outline-none focus:ring-2 focus:ring-brand-strong/30{% if code.invalid() %} border-danger focus:border-danger focus:ring-danger/20{% endif %}">
+</div>
+{% if code.invalid() %}<p id="{{ code.id }}-error" class="text-sm text-danger-ink">{{ code.error }}</p>{% endif %}
+</div>
+{% endif %}
+{% endmacro %}
+
 {#- Shared enrollment-first proof and submit actions. -#}
 {% macro step_up(step) %}
 {% if !step.body.is_empty() %}<fieldset{% if !step.enrolled %} disabled{% endif %}>{{ step.body|safe }}</fieldset>{% endif %}{% if step.enrolled %}{{ step.code|safe }}{% if !step.secondary_actions.is_empty() || !step.actions.is_empty() %}<div class="flex flex-wrap justify-end gap-2">{{ step.secondary_actions|safe }}{{ step.actions|safe }}</div>{% endif %}{% elif step.impersonating %}{% call fb::alert(kind=bilibi_ui::StatusKind::Warning, class="mb-3") %}2FA is unavailable while viewing as someone else.{% endcall %}{% if !step.secondary_actions.is_empty() %}<div class="flex flex-wrap justify-end gap-2">{{ step.secondary_actions|safe }}</div>{% endif %}{% else %}{% call fb::alert(kind=bilibi_ui::StatusKind::Info, class="mb-3") %}<p class="font-medium text-ink">2FA is required {{ step.reason }}</p><p class="mt-0.5 text-ink-muted">Set up an authenticator app now; you will stay on this page.</p>{% if step.secondary_actions.is_empty() %}<div class="mt-2">{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, href=step.fallback_href(), step_up_setup=true) %}{% call ui::icon(name="shield-check", class="size-4") %}{% endcall %}Set up 2FA{% endcall %}</div>{% endif %}{% endcall %}{% if !step.secondary_actions.is_empty() %}<div class="flex flex-wrap justify-end gap-2">{{ step.secondary_actions|safe }}{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, href=step.fallback_href(), step_up_setup=true) %}{% call ui::icon(name="shield-check", class="size-4") %}{% endcall %}Set up 2FA{% endcall %}</div>{% endif %}{% endif %}
