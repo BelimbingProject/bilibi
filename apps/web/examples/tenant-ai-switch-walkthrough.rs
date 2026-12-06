@@ -201,6 +201,8 @@ async fn main() -> Result<()> {
     let session_t1_id = bilibi_base::session::session_id(session_t1_raw);
     let session_t2_raw = "2222222222222222222222222222222b";
     let session_t2_id = bilibi_base::session::session_id(session_t2_raw);
+    let session_staff_raw = "3333333333333333333333333333333c";
+    let session_staff_id = bilibi_base::session::session_id(session_staff_raw);
     {
         let client = db.get().await?;
         let identity_id: i64 = client
@@ -246,11 +248,21 @@ async fn main() -> Result<()> {
                 &[&session_t2_id],
             )
             .await?;
+        client
+            .execute(
+                "INSERT INTO sessions(id,tenant_id,user_id,csrf,expires_at,authentication_authority) VALUES($1,1,3,'csrf-staff',now()+interval '24 hours','portable') ON CONFLICT (id) DO NOTHING",
+                &[&session_staff_id],
+            )
+            .await?;
     }
 
     let browser_t1 = {
         let client = db.get().await?;
         sessions.check(&**client, session_t1_raw).await?
+    };
+    let browser_staff = {
+        let client = db.get().await?;
+        sessions.check(&**client, session_staff_raw).await?
     };
 
     // Connect three apps: API in Tenant 1, MCP in Tenant 1, and a portable app approved in Tenant 1 working in Tenant 2.
@@ -483,6 +495,35 @@ async fn main() -> Result<()> {
             )
             .await?;
     }
+
+    let (_staff_conn, staff_token) = connect_device(
+        db,
+        &grants,
+        &browser_staff,
+        "Walkthrough Staff",
+        None,
+        &mcp_resource,
+    )
+    .await
+    .map_err(internal)?;
+    let staff_auth = format!("Bearer {staff_token}");
+
+    let r = send_http(
+        &addr,
+        "POST",
+        "/api/v1/plans",
+        &[
+            ("Authorization", &staff_auth),
+            ("Content-Type", "application/json"),
+        ],
+        &switch_off_plan,
+    )
+    .await?;
+    run.check(
+        "staff user lacking admin.agent.tenant-switch.manage gets missing_capability on switch-off plan",
+        r.status == 200 && r.json()["valid"] == false && r.body.contains("missing_capability"),
+        format!("status={} body={}", r.status, r.body),
+    );
 
     // 2b. Ask-before-saving shutoff: review_entries refuses x-plan-only, without_review is refused,
     // and reviewed plan + commit from the default Ask-before-saving MCP connection succeeds.
