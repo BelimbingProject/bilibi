@@ -186,33 +186,48 @@ impl Ai {
             } else {
                 self.configured(&**client, scope, request.provider).await?
             };
-            let key = match &configured {
-                Configured::Ready { provider, .. } => {
+            match configured {
+                Configured::Ready { provider, timeout } => {
                     let key_scope = if scope.principal().is_some() {
-                        Some(
-                            self.authentication
-                                .for_principal(&**client, scope.tenant(), GATEWAY_PRINCIPAL)
-                                .await?,
-                        )
+                        match self
+                            .authentication
+                            .for_principal(&**client, scope.tenant(), GATEWAY_PRINCIPAL)
+                            .await
+                        {
+                            Ok(gateway) => Ok(Some(gateway)),
+                            Err(Error::Forbidden) => Err(Reason::Disabled),
+                            Err(error) => return Err(error),
+                        }
                     } else {
-                        None
+                        Ok(None)
                     };
-                    let stored = self
-                        .settings
-                        .get(
-                            &**client,
-                            key_scope.as_ref().unwrap_or(scope),
-                            Target::Tenant,
-                            PROVIDER_KEYS,
-                        )
-                        .await?;
-                    providers::keys(&stored.value)
-                        .ok_or(Error::Internal)?
-                        .remove(&provider.name)
+                    match key_scope {
+                        Err(reason) => (Configured::Unavailable(reason), None),
+                        Ok(key_scope) => match self
+                            .settings
+                            .get(
+                                &**client,
+                                key_scope.as_ref().unwrap_or(scope),
+                                Target::Tenant,
+                                PROVIDER_KEYS,
+                            )
+                            .await
+                        {
+                            Ok(stored) => {
+                                let key = providers::keys(&stored.value)
+                                    .ok_or(Error::Internal)?
+                                    .remove(&provider.name);
+                                (Configured::Ready { provider, timeout }, key)
+                            }
+                            Err(Error::Forbidden) => {
+                                (Configured::Unavailable(Reason::Disabled), None)
+                            }
+                            Err(error) => return Err(error),
+                        },
+                    }
                 }
-                Configured::Unavailable(_) => None,
-            };
-            (configured, key)
+                Configured::Unavailable(reason) => (Configured::Unavailable(reason), None),
+            }
         };
         let id = interaction_id();
         let input_characters = request.instructions.chars().count() + request.text.chars().count();

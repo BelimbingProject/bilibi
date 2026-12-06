@@ -23,7 +23,9 @@ The owner decided on 2026-11-19 to keep this small: a Base service for one-shot 
 - **Off by default.** AI works only when the installation switch and the company's switch are both on. For `base/watchers` calls as the `watchers` principal, the tenant's automation switch (`ai.automation_enabled`) stands in for the company's (#863). For an approved Domain system principal explicitly registered in `base/ai.system_callers` (exact principal name, no wildcard, owned by the calling Domain module), the tenant's `ai.domain_enabled` switch stands in for the company's, off by default, and every call is logged in `base_ai_interactions` with the principal.
 - **Each call is logged as metadata:** who asked, the calling module, the provider, input and output size, the outcome and the duration. Instructions, text and replies are never stored.
 - **Unavailable is an answer, not an error.** AI switched off, no provider, a timeout or a provider failure all return "unavailable", so the page carries on without AI. Every call has a deadline bounded by a setting.
-- **Output is untrusted text.** It is shown escaped and never applied, sent or published without a person's reviewed write through the owner's operation contract. One exception (#863): an approved watcher may ask one declared question about its trigger record and keep only a label from a fixed list. The label can only decide whether actions a person approved run; it never names an action, an input or a record, and only the fields shown at approval are sent. A draft trial may send its declared fields with Watchers Approve permission and current read access.
+- **Output is untrusted text.** It is shown escaped and never applied, sent or published without a person's reviewed write through the owner's operation contract. Two bounded exceptions apply:
+  1. **Approved watchers (#863):** an approved watcher may ask one declared question about its trigger record and keep only a label from a fixed list. The label can only decide whether actions a person approved run; it never names an action, an input or a record, and only the fields shown at approval are sent. A draft trial may send its declared fields with Watchers Approve permission and current read access.
+  2. **Approved Domain system principals (owner decision 2026-12-01, #1155):** an explicitly registered Domain system principal's output may be sent directly to the same party in the same conversation whose text was sent, only from tenant-public knowledge with citations and an AI label. It is never applied as a write and never names an action, a record or an input, and the tenant switch (`ai.domain_enabled`) is off by default.
 
 ## Not in scope
 
@@ -32,7 +34,7 @@ The owner decided on 2026-11-19 to keep this small: a Base service for one-shot 
 
 ## Prompt injection
 
-Text sent with a call may contain instructions written by someone else. ADR 01's position stands: there is no general solution. These rules limit the damage: the module's instructions go in the system message and the text in the user message; there are no tools for the model to call; and output is never acted on without a person's review.
+Text sent with a call may contain instructions written by someone else. ADR 01's position stands: there is no general solution. These rules limit the damage: the module's instructions go in the system message and the text in the user message; there are no tools for the model to call; and output is never acted on without a person's review except under the two bounded exceptions above (an approved watcher choosing a fixed label, or an approved Domain system principal replying to the same party in the same conversation from tenant-public knowledge with citations and an AI label, never writing or naming an action, record or input).
 
 ## Alternatives rejected
 

@@ -1105,6 +1105,32 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         matches!(direct_key, Err(Error::Forbidden)),
         format!("{:?}", direct_key.err()),
     );
+    // Denying ai-gateway's standing grant maps the Forbidden key read to
+    // Unavailable(Disabled) and still records an interaction row.
+    let before_deny_rows = rows(&**db.get().await?).await?;
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO authz_system_grants(tenant_id,principal,capability,is_allowed) VALUES(1,'ai-gateway','admin.system.ai-provider-keys.view',false) ON CONFLICT(tenant_id,principal,capability) DO UPDATE SET is_allowed=false",
+            &[],
+        )
+        .await?;
+    let denied_key = ai
+        .generate(db, &bot_t1, bot_request(DOMAIN_BOT_MODULE, Some("keyed")))
+        .await;
+    let after_deny_rows = rows(&**db.get().await?).await?;
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM authz_system_grants WHERE tenant_id=1 AND principal='ai-gateway'",
+            &[],
+        )
+        .await?;
+    checks.check(
+        "denying ai-gateway maps Forbidden key read to Unavailable(Disabled) and logs the interaction",
+        reason(&denied_key) == Some(Reason::Disabled) && after_deny_rows == before_deny_rows + 1,
+        format!("{denied_key:?}, rows +{}", after_deny_rows - before_deny_rows),
+    );
     let bot_t2_answer = ai
         .generate(db, &bot_t2, bot_request(DOMAIN_BOT_MODULE, None))
         .await;
