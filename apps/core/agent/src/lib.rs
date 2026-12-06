@@ -144,18 +144,12 @@ pub enum OAuthError {
     #[error("invalid_token")]
     ConnectionEnded {
         connection: i64,
-        tenant: i64,
-        user: i64,
         end_reason: Option<String>,
     },
     /// The presented access token has expired while its connection is still
     /// live, so the client should renew silently with its saved refresh token.
     #[error("invalid_token")]
-    AccessTokenExpired {
-        connection: i64,
-        tenant: i64,
-        user: i64,
-    },
+    AccessTokenExpired,
     #[error("invalid_user_code")]
     InvalidUserCode,
     #[error("person_required")]
@@ -250,63 +244,92 @@ pub struct ConnectionRefusal {
     pub occurred_at: SystemTime,
 }
 
-/// Wire reason category for an ended connection's 401 `invalid_token` answer.
-pub fn end_reason_code(reason: Option<&str>) -> &'static str {
+/// Single source mapping recorded `end_reason` values to `(wire_category, words)`.
+fn end_reason_info(reason: Option<&str>) -> (&'static str, &'static str) {
     match reason {
-        Some("password_reset") => "password_reset",
-        Some("password_changed") => "password_changed",
-        Some("signed_out") => "signed_out",
-        Some("replaced") => "replaced",
-        Some("admin_action") => "admin_action",
-        Some("account_change") => "account_change",
-        Some("security_event") => "refresh_token_reused",
-        _ => "revoked",
+        Some("password_reset") => ("password_reset", "you reset your password"),
+        Some("password_changed") => ("password_changed", "you changed your password"),
+        Some("signed_out") => ("signed_out", "you signed out"),
+        Some("turned_off") => ("revoked", "you turned it off"),
+        Some("replaced") => ("replaced", "replaced by a newer connection"),
+        Some("admin_action") => ("admin_action", "an administrator revoked it"),
+        Some("account_change") => ("account_change", "your account was changed"),
+        Some("security_event") => (
+            "refresh_token_reused",
+            "someone reused the connection credentials",
+        ),
+        _ => ("revoked", "it was revoked"),
     }
 }
 
-/// Plain-English explanation of why a connection ended.
-pub fn end_reason_words(reason: Option<&str>) -> &'static str {
+/// Revoked connection status text for the AI Connect page.
+pub(crate) fn end_reason_status(reason: Option<&str>) -> String {
     match reason {
-        Some("password_reset") => "you reset your password",
-        Some("password_changed") => "you changed your password",
-        Some("signed_out") => "you signed out",
-        Some("turned_off") => "you revoked it",
-        Some("replaced") => "it was replaced by a newer connection",
-        Some("admin_action") => "an administrator revoked it",
-        Some("account_change") => "your account was changed",
-        Some("security_event" | "refresh_token_reused") => "a refresh token was reused",
-        _ => "it was revoked",
+        Some(raw) => format!("Revoked: {}", end_reason_info(Some(raw)).1),
+        None => "Revoked".to_owned(),
     }
 }
 
 /// Plain-English label for a connection's latest refusal, shared by the AI
 /// Connect page, the status-bar AI panel and `core.agent.connection.list`.
-pub fn refusal_words(code: &str) -> &'static str {
+pub(crate) fn refusal_words(code: &str) -> &'static str {
     match code {
         "ai_switched_off" => "Refused: app is switched off",
-        "ai_tenant_off" => "Refused: AI Connect is turned off for this tenant",
         "tenant_unavailable" => "Refused: working tenant is unavailable",
-        "access_token_expired" => "Refused: access token expired",
-        "rate_limited" => "Refused: too many requests",
-        "review_required" => "Refused: requires review before saving",
-        "step_up_required" => "Refused: 2FA confirmation required",
         "forbidden" => "Refused: permission denied",
-        "connection_ended:password_reset" => "Refused: connection ended (password reset)",
-        "connection_ended:password_changed" => "Refused: connection ended (password changed)",
-        "connection_ended:signed_out" => "Refused: connection ended (signed out)",
-        "connection_ended:turned_off" | "connection_ended:revoked" => {
-            "Refused: connection ended (revoked)"
+        "connection_ended:password_reset" => "Refused: connection ended (you reset your password)",
+        "connection_ended:password_changed" => {
+            "Refused: connection ended (you changed your password)"
         }
-        "connection_ended:replaced" => "Refused: connection ended (replaced)",
+        "connection_ended:signed_out" => "Refused: connection ended (you signed out)",
+        "connection_ended:revoked" => "Refused: connection ended (revoked)",
+        "connection_ended:replaced" => "Refused: connection ended (replaced by a newer connection)",
         "connection_ended:admin_action" => {
-            "Refused: connection ended (revoked by an administrator)"
+            "Refused: connection ended (an administrator revoked it)"
         }
-        "connection_ended:account_change" => "Refused: connection ended (account changed)",
-        "connection_ended:security_event" | "connection_ended:refresh_token_reused" => {
-            "Refused: connection ended (refresh token reused)"
+        "connection_ended:account_change" => "Refused: connection ended (your account was changed)",
+        "connection_ended:refresh_token_reused" => {
+            "Refused: connection ended (someone reused the connection credentials)"
         }
-        "connection_ended" => "Refused: connection ended",
         _ => "Refused",
+    }
+}
+
+impl OAuthError {
+    /// Structured `401 invalid_token` payload for a known-token refusal, plus
+    /// `(connection_id, refusal_code)` when the refusal should be recorded on
+    /// the connection. Ordinary access-token expiry is not recorded so healthy
+    /// connections do not appear refused during normal hourly renewal.
+    pub fn invalid_token_refusal(&self) -> Option<(Option<(i64, String)>, Value)> {
+        match self {
+            Self::ConnectionEnded {
+                connection,
+                end_reason,
+            } => {
+                let (category, words) = end_reason_info(end_reason.as_deref());
+                let code = format!("connection_ended:{category}");
+                Some((
+                    Some((*connection, code)),
+                    json!({
+                        "error": "invalid_token",
+                        "reason": "connection_ended",
+                        "end_reason": category,
+                        "error_description": format!(
+                            "This AI connection ended: {words}. Connect again to continue; keep the person's draft."
+                        ),
+                    }),
+                ))
+            }
+            Self::AccessTokenExpired => Some((
+                None,
+                json!({
+                    "error": "invalid_token",
+                    "reason": "access_token_expired",
+                    "error_description": "This access token has expired. Renew it with your saved refresh token and retry without reconnecting.",
+                }),
+            )),
+            _ => None,
+        }
     }
 }
 
@@ -1326,17 +1349,11 @@ impl AgentAccess {
             if row.get::<_, bool>("revoked") {
                 return Err(OAuthError::ConnectionEnded {
                     connection: row.get("id"),
-                    tenant: row.get("tenant_id"),
-                    user: row.get("user_id"),
                     end_reason: row.get("end_reason"),
                 });
             }
             if !row.get::<_, bool>("unexpired") {
-                return Err(OAuthError::AccessTokenExpired {
-                    connection: row.get("id"),
-                    tenant: row.get("tenant_id"),
-                    user: row.get("user_id"),
-                });
+                return Err(OAuthError::AccessTokenExpired);
             }
             let organisation = row
                 .get::<_, Option<i64>>("organisation_id")
@@ -1358,7 +1375,7 @@ impl AgentAccess {
         }
         if let Some(ended) = client
             .query_opt(
-                "SELECT c.id,c.tenant_id,c.user_id,c.resource,c.end_reason FROM core_agent_ended_tokens e JOIN core_agent_connections c ON c.id=e.connection_id WHERE e.token_hash=$1 AND c.revoked_at IS NOT NULL",
+                "SELECT c.id,c.resource,c.end_reason FROM core_agent_ended_tokens e JOIN core_agent_connections c ON c.id=e.connection_id WHERE e.token_hash=$1 AND c.revoked_at IS NOT NULL",
                 &[&digest],
             )
             .await?
@@ -1366,8 +1383,6 @@ impl AgentAccess {
             if ended.get::<_, Option<String>>("resource").as_deref() == resource {
                 return Err(OAuthError::ConnectionEnded {
                     connection: ended.get("id"),
-                    tenant: ended.get("tenant_id"),
-                    user: ended.get("user_id"),
                     end_reason: ended.get("end_reason"),
                 });
             }
@@ -1376,18 +1391,24 @@ impl AgentAccess {
     }
     /// Record the latest refusal for a known connection (bounded to one row
     /// per connection) and wake the owner's live AI Connect and AI panel views.
-    pub async fn record_refusal(
-        &self,
-        db: &Db,
-        tenant: i64,
-        user: i64,
-        connection: i64,
-        code: &str,
-    ) -> Result<()> {
+    /// Tenant and owner are derived from `core_agent_connections` so callers
+    /// never pass raw tenant or user IDs and cross-tenant acting connections
+    /// always keep their home tenant.
+    pub async fn record_refusal(&self, db: &Db, connection: i64, code: &str) -> Result<()> {
         let client = db.get().await?;
+        let Some(owner) = client
+            .query_opt(
+                "SELECT tenant_id,user_id FROM core_agent_connections WHERE id=$1",
+                &[&connection],
+            )
+            .await?
+        else {
+            return Ok(());
+        };
+        let (tenant, user): (i64, i64) = (owner.get(0), owner.get(1));
         client
             .execute(
-                "INSERT INTO core_agent_connection_refusals(connection_id,tenant_id,reason,occurred_at) VALUES($1,$2,$3,now()) ON CONFLICT (connection_id) DO UPDATE SET reason=EXCLUDED.reason,occurred_at=EXCLUDED.occurred_at WHERE core_agent_connection_refusals.tenant_id=$2",
+                "INSERT INTO core_agent_connection_refusals(connection_id,tenant_id,reason,occurred_at) VALUES($1,$2,$3,now()) ON CONFLICT (connection_id) DO UPDATE SET tenant_id=EXCLUDED.tenant_id,reason=EXCLUDED.reason,occurred_at=EXCLUDED.occurred_at",
                 &[&connection, &tenant, &code],
             )
             .await?;

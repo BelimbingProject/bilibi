@@ -2,8 +2,7 @@
 -- ended to the token's holder without keeping live rows in core_agent_tokens.
 CREATE TABLE core_agent_ended_tokens (
  token_hash bytea PRIMARY KEY CHECK (octet_length(token_hash) = 32),
- connection_id bigint NOT NULL REFERENCES core_agent_connections(id) ON DELETE CASCADE,
- ended_at timestamptz NOT NULL DEFAULT now()
+ connection_id bigint NOT NULL REFERENCES core_agent_connections(id) ON DELETE CASCADE
 );
 CREATE INDEX core_agent_ended_tokens_connection_idx ON core_agent_ended_tokens(connection_id);
 
@@ -14,4 +13,3 @@ CREATE TABLE core_agent_connection_refusals (
  reason text NOT NULL,
  occurred_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX core_agent_connection_refusals_tenant_idx ON core_agent_connection_refusals(tenant_id);

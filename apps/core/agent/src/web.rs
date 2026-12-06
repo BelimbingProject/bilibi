@@ -1186,18 +1186,7 @@ impl ConnectionsPage {
                         .map_err(|_| Error::Internal)?
                     },
                     status: if row.revoked_at.is_some() {
-                        match row.end_reason.as_deref() {
-                            Some("password_changed") => "Revoked: you changed your password",
-                            Some("password_reset") => "Revoked: you reset your password",
-                            Some("signed_out") => "Revoked: you signed out",
-                            Some("turned_off") => "Revoked: you turned it off",
-                            Some("replaced") => "Revoked: replaced by a newer connection",
-                            Some("admin_action") => "Revoked: an administrator revoked it",
-                            Some("account_change") => "Revoked: your account was changed",
-                            Some("security_event") => "Revoked: a refresh token was reused",
-                            _ => "Revoked",
-                        }
-                        .to_owned()
+                        crate::end_reason_status(row.end_reason.as_deref())
                     } else {
                         // A connection moved by `core.agent.tenant.switch`
                         // still answers to this page's switch and Revoke.

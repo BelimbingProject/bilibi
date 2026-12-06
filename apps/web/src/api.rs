@@ -311,15 +311,7 @@ async fn record(State(app): State<App>, mut request: Request, next: Next) -> Res
                 };
                 if let Some(code) = refusal_code {
                     let db = app.pool.open();
-                    note_refusal(
-                        &app.api.access,
-                        &db,
-                        scope.tenant(),
-                        scope.user(),
-                        agent.connection(),
-                        code,
-                    )
-                    .await;
+                    note_refusal(&app.api.access, &db, agent.connection(), code).await;
                 }
             }
             integration.record_incoming(scope, &incoming).await
@@ -859,18 +851,8 @@ fn refused_with(body: Value) -> Refusal {
     }
 }
 
-async fn note_refusal(
-    access: &AgentAccess,
-    db: &Db,
-    tenant: i64,
-    user: i64,
-    connection: i64,
-    code: &str,
-) {
-    if let Err(error) = access
-        .record_refusal(db, tenant, user, connection, code)
-        .await
-    {
+async fn note_refusal(access: &AgentAccess, db: &Db, connection: i64, code: &str) {
+    if let Err(error) = access.record_refusal(db, connection, code).await {
         bilibi_module_registry::server_log!(
             Warning,
             "warning: agent refusal for connection {connection} was not recorded: {error}"
@@ -918,58 +900,22 @@ pub(crate) async fn authenticate(
         access.authenticate(db, token, resource).await
     } {
         Ok(claims) => claims,
-        Err(OAuthError::ConnectionEnded {
-            connection,
-            tenant,
-            user,
-            end_reason,
-        }) => {
-            let category = bilibi_agent::end_reason_code(end_reason.as_deref());
-            let words = bilibi_agent::end_reason_words(end_reason.as_deref());
-            note_refusal(
-                access,
-                db,
-                tenant,
-                user,
-                connection,
-                &format!("connection_ended:{category}"),
-            )
-            .await;
-            return Err(refused_with(json!({
-                "error": "invalid_token",
-                "reason": "connection_ended",
-                "end_reason": category,
-                "error_description": format!("This AI connection ended: {words}. Connect again to continue; keep the person's draft."),
-            })));
+        Err(error) => {
+            if let Some((record, body)) = error.invalid_token_refusal() {
+                if let Some((connection, code)) = record {
+                    note_refusal(access, db, connection, &code).await;
+                }
+                return Err(refused_with(body));
+            }
+            return Err(fail(error));
         }
-        Err(OAuthError::AccessTokenExpired {
-            connection,
-            tenant,
-            user,
-        }) => {
-            note_refusal(access, db, tenant, user, connection, "access_token_expired").await;
-            return Err(refused_with(json!({
-                "error": "invalid_token",
-                "reason": "access_token_expired",
-                "error_description": "This access token has expired. Renew it with your saved refresh token and retry without reconnecting.",
-            })));
-        }
-        Err(error) => return Err(fail(error)),
     };
     let allowed = access
         .session_switch_on(db, &claims)
         .await
         .map_err(|error| unavailable(&error))?;
     if !allowed {
-        note_refusal(
-            access,
-            db,
-            claims.tenant,
-            claims.user,
-            claims.connection,
-            "ai_switched_off",
-        )
-        .await;
+        note_refusal(access, db, claims.connection, "ai_switched_off").await;
         let settings_url = format!("{}/settings/ai-connections", origin(app));
         return Err(refusal(
             StatusCode::FORBIDDEN,
@@ -984,15 +930,7 @@ pub(crate) async fn authenticate(
     let scope = match access.seal(db, &claims, &trace.id, report).await {
         Ok(scope) => scope,
         Err(OAuthError::TenantUnavailable) => {
-            note_refusal(
-                access,
-                db,
-                claims.tenant,
-                claims.user,
-                claims.connection,
-                "tenant_unavailable",
-            )
-            .await;
+            note_refusal(access, db, claims.connection, "tenant_unavailable").await;
             return Err(fail(OAuthError::TenantUnavailable));
         }
         Err(error) => return Err(fail(error)),
