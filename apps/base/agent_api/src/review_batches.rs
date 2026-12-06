@@ -322,6 +322,89 @@ pub(crate) async fn record_batch(
     Ok(())
 }
 
+pub(crate) fn normalize_outcome_rows(outcome: &mut Value, batches_value: &Value) {
+    let Some(obj) = outcome.as_object_mut() else {
+        return;
+    };
+    let Some(final_ops) = obj.get("final_operations").and_then(Value::as_array) else {
+        return;
+    };
+    let batches: Vec<CommittedBatch> =
+        serde_json::from_value(batches_value.clone()).unwrap_or_default();
+    let mut committed_items: Vec<(usize, &PlannedOperation)> = Vec::new();
+    for batch in &batches {
+        for (&step, op) in batch.rows.iter().zip(&batch.operations) {
+            committed_items.push((step, op));
+        }
+    }
+    let valid_caller_rows = obj
+        .get("final_rows")
+        .and_then(Value::as_array)
+        .is_some_and(|rows| {
+            if rows.len() != final_ops.len() {
+                return false;
+            }
+            let mut seen = BTreeSet::new();
+            let mut step_pos = std::collections::BTreeMap::new();
+            for (pos, value) in rows.iter().enumerate() {
+                if value.is_null() {
+                    continue;
+                }
+                let Some(step) = value.as_u64().and_then(|n| usize::try_from(n).ok()) else {
+                    return false;
+                };
+                if !seen.insert(step) {
+                    return false;
+                }
+                step_pos.insert(step, pos);
+            }
+            committed_items.iter().all(|&(step, committed_op)| {
+                let Some(&pos) = step_pos.get(&step) else {
+                    return false;
+                };
+                let op = &final_ops[pos];
+                op.get("key").and_then(Value::as_str) == Some(committed_op.key.as_str())
+                    && op.get("input").is_some_and(|input| {
+                        input == &committed_op.input || json_numeric_eq(input, &committed_op.input)
+                    })
+            })
+        });
+    if valid_caller_rows {
+        return;
+    }
+    if committed_items.is_empty() {
+        obj.remove("final_rows");
+        return;
+    }
+    let mut used = vec![false; committed_items.len()];
+    let mut derived = Vec::with_capacity(final_ops.len());
+    for op in final_ops {
+        let key = op.get("key").and_then(Value::as_str);
+        let input = op.get("input");
+        let matched = committed_items
+            .iter()
+            .enumerate()
+            .find(|(idx, (_, committed_op))| {
+                !used[*idx]
+                    && Some(committed_op.key.as_str()) == key
+                    && input.is_some_and(|value| {
+                        value == &committed_op.input || json_numeric_eq(value, &committed_op.input)
+                    })
+            });
+        if let Some((idx, &(step, _))) = matched {
+            used[idx] = true;
+            derived.push(json!(step));
+        } else {
+            derived.push(Value::Null);
+        }
+    }
+    if derived.iter().any(|value| !value.is_null()) {
+        obj.insert("final_rows".into(), Value::Array(derived));
+    } else {
+        obj.remove("final_rows");
+    }
+}
+
 fn committed_indices(batches: &[CommittedBatch]) -> BTreeSet<usize> {
     batches
         .iter()

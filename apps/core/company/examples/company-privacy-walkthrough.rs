@@ -321,6 +321,8 @@ async fn main() -> Result<()> {
     let review_a_pending = "0000000000000000000000000000000c";
     let review_a_uncertain_excluded = "0000000000000000000000000000000d";
     let review_b_refused_excluded = "0000000000000000000000000000000e";
+    let review_a_uncertain_server_committed = "0000000000000000000000000000000f";
+    let review_a_saved_no_results = "00000000000000000000000000000010";
     let a_input = json!({
         "name": "Ada Lovelace Consulting",
         "legal_name": "Ada Lovelace",
@@ -431,6 +433,95 @@ async fn main() -> Result<()> {
          VALUES($1,1,$4,1,$2,$3,$5,'refused',$6,NULL,$7,$8)",
         &[&review_b_refused_excluded, &review_hash, &b_refused_card, &admin.user(), &b_refused_orig, &b_refused_outcome, &b_refused_batches, &json!([{"step":1,"kind":"company","id":b}])],
     ).await?;
+    let agent_access = app
+        .services
+        .get::<bilibi_core::agent::AgentAccess>("core/agent.grants")?;
+    let device = agent_access
+        .start_device(
+            db,
+            bilibi_core::agent::CLIENT_ID,
+            "Company privacy walkthrough",
+        )
+        .await?;
+    agent_access
+        .decide(
+            db,
+            &admin,
+            &device.user_code,
+            bilibi_core::agent::Decision::Approve,
+        )
+        .await?;
+    let connection = agent_access
+        .list_connections(db, &admin)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or("device approval created no agent connection")?;
+    let claims = agent_access
+        .review_claims(db, &admin, connection.id, admin.tenant(), admin.user())
+        .await?;
+    let agent_scope = agent_access
+        .seal(db, &claims, "Company privacy walkthrough", None)
+        .await?;
+    let agent_session = agent_scope
+        .agent()
+        .and_then(|agent| agent.browser_session_fingerprint())
+        .ok_or("missing agent browser session fingerprint")?
+        .to_vec();
+    let reviews = app
+        .services
+        .get::<bilibi_agent_api::Reviews>("base/agent_api.reviews")?;
+    let a_op = json!({"key": "core.company.create", "input": a_input});
+    let excluded_op = json!({"key": "core.company.create", "input": {"name": "Excluded Co"}});
+    let a_excluded_card = json!({
+        "key": "core.company.create",
+        "instance": instance_meta,
+        "entries": [excluded_op["input"], a_input]
+    });
+    let a_excluded_orig = json!([excluded_op, a_op]);
+    let a_step1_batches = json!([{
+        "rows": [1],
+        "operations": [a_op],
+        "results": [{"record": {"id": a, "name": "Ada Lovelace Consulting", "legal_name": "Ada Lovelace", "email": EMAIL, "metadata": {"owner": "Ada Lovelace"}}}]
+    }]);
+    let a_step1_refs = json!([{"step": 1, "kind": "company", "id": a}]);
+    for id in [
+        review_a_uncertain_server_committed,
+        review_a_saved_no_results,
+    ] {
+        client.execute(
+            "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,status,outcome,ended_at,committed_batches,record_refs)
+             VALUES($1,1,$4,$8,$2,$3,$5,'open',NULL,NULL,$6,$7)",
+            &[&id, &agent_session, &a_excluded_card, &admin.user(), &a_excluded_orig, &a_step1_batches, &a_step1_refs, &connection.id],
+        ).await?;
+    }
+    reviews
+        .finish_agent(
+            db,
+            &agent_scope,
+            review_a_uncertain_server_committed,
+            "uncertain",
+            json!({
+                "summary": {"total": 2, "states": {"excluded": 1, "uncertain": 1}},
+                "final_operations": [a_op],
+                "final_rows": [1],
+                "results": [null],
+                "reason": "The host did not confirm the commit outcome."
+            }),
+        )
+        .await?;
+    reviews
+        .finish_agent(
+            db,
+            &agent_scope,
+            review_a_saved_no_results,
+            "saved",
+            json!({
+                "summary": {"total": 2, "states": {"excluded": 1, "saved": 1}},
+                "final_operations": [a_op]
+            }),
+        )
+        .await?;
 
     println!("== access request: person 1, {EMAIL}, {PHONE}");
     let access = privacy
@@ -638,6 +729,8 @@ async fn main() -> Result<()> {
         review_a_saved,
         review_a_pending,
         review_a_uncertain_excluded,
+        review_a_uncertain_server_committed,
+        review_a_saved_no_results,
     ] {
         let rev = client
             .query_one(
@@ -690,6 +783,25 @@ async fn main() -> Result<()> {
         rev_uncertain["final_operations"][1]["input"]["name"] == "Uncertain Co",
         "uncertain sole-proprietorship review with excluded leading entry keeps later uncertain entry intact",
     )?;
+    for id in [
+        review_a_uncertain_server_committed,
+        review_a_saved_no_results,
+    ] {
+        let finished_outcome = client
+            .query_one(
+                "SELECT outcome FROM base_agent_api_reviews WHERE tenant_id=1 AND id=$1",
+                &[&id],
+            )
+            .await?
+            .get::<_, Value>(0);
+        ensure(
+            finished_outcome["final_operations"][0]["input"]["name"] == "[erased]"
+                && finished_outcome["final_operations"][0]["input"]["metadata"] == "[erased]"
+                && finished_outcome["final_operations"][0]["input"]["scope_activities"]
+                    == "[erased]",
+            &format!("sole-proprietorship review {id} scrubs final_operations even when outcome results are null or omitted"),
+        )?;
+    }
     let rev_b = client
         .query_one(
             "SELECT outcome::text FROM base_agent_api_reviews WHERE tenant_id=1 AND id=$1",

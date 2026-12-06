@@ -154,7 +154,7 @@ impl Reviews {
             let mut changed = false;
             changed |= scrub_operations_array(&mut original, &matched.draft_steps, &by_id);
             changed |= scrub_card(&mut card, &matched.draft_steps, &by_id);
-            changed |= scrub_batches(&mut batches, &matched.draft_steps, &by_id);
+            changed |= scrub_batches(&mut batches, &matched.committed_steps, &by_id);
             if let Some(outcome_obj) = outcome.as_mut() {
                 changed |= scrub_outcome(outcome_obj, &matched, &by_id);
             }
@@ -225,6 +225,7 @@ impl Reviews {
 
 struct MatchedCompanies {
     draft_steps: BTreeMap<usize, i64>,
+    committed_steps: BTreeMap<usize, i64>,
     outcome_steps: BTreeMap<usize, i64>,
     companies: BTreeSet<i64>,
 }
@@ -277,21 +278,13 @@ fn matched_companies(
     outcome: Option<&Value>,
     by_id: &BTreeMap<i64, &ErasedCompany>,
 ) -> MatchedCompanies {
-    let mut draft_steps = BTreeMap::new();
+    let mut committed_steps = BTreeMap::new();
     let mut outcome_steps = BTreeMap::new();
     let mut companies = BTreeSet::new();
     for r in refs {
         if r.kind == "company" && by_id.contains_key(&r.id) {
-            draft_steps.insert(r.step, r.id);
+            committed_steps.insert(r.step, r.id);
             companies.insert(r.id);
-        }
-    }
-    if let Some(ops) = original.as_array() {
-        for (index, op) in ops.iter().enumerate() {
-            if let Some(id) = op_company_id(op).filter(|id| by_id.contains_key(id)) {
-                draft_steps.entry(index).or_insert(id);
-                companies.insert(id);
-            }
         }
     }
     if let Some(list) = batches.as_array() {
@@ -301,12 +294,12 @@ fn matched_companies(
             let results = batch.get("results").and_then(Value::as_array);
             for (pos, &step) in rows.iter().enumerate() {
                 let op = ops.and_then(|items| items.get(pos));
-                if let Some(id) = op
-                    .and_then(op_company_id)
-                    .filter(|id| by_id.contains_key(id))
-                {
-                    draft_steps.entry(step).or_insert(id);
-                    companies.insert(id);
+                if let Some(explicit_id) = op.and_then(op_company_id) {
+                    if by_id.contains_key(&explicit_id) {
+                        committed_steps.entry(step).or_insert(explicit_id);
+                        companies.insert(explicit_id);
+                    }
+                    continue;
                 }
                 if op.is_none_or(is_company_op) {
                     if let Some(id) = results
@@ -314,37 +307,60 @@ fn matched_companies(
                         .and_then(result_company_id)
                         .filter(|id| by_id.contains_key(id))
                     {
-                        draft_steps.entry(step).or_insert(id);
+                        committed_steps.entry(step).or_insert(id);
                         companies.insert(id);
                     }
                 }
             }
         }
     }
-    let final_ops = outcome.and_then(|o| o.get("final_operations").and_then(Value::as_array));
-    if let Some(ops) = final_ops {
+    let mut draft_steps = committed_steps.clone();
+    if let Some(ops) = original.as_array() {
         for (index, op) in ops.iter().enumerate() {
             if let Some(id) = op_company_id(op).filter(|id| by_id.contains_key(id)) {
+                draft_steps.entry(index).or_insert(id);
+                companies.insert(id);
+            }
+        }
+    }
+    let final_ops = outcome.and_then(|o| o.get("final_operations").and_then(Value::as_array));
+    let results = outcome.and_then(|o| o.get("results").and_then(Value::as_array));
+    let final_rows = outcome.and_then(|o| o.get("final_rows").and_then(Value::as_array));
+    let outcome_len = final_ops
+        .map_or(0, Vec::len)
+        .max(results.map_or(0, Vec::len))
+        .max(final_rows.map_or(0, Vec::len));
+    for index in 0..outcome_len {
+        let op = final_ops.and_then(|ops| ops.get(index));
+        if let Some(explicit_id) = op.and_then(op_company_id) {
+            if by_id.contains_key(&explicit_id) {
+                outcome_steps.entry(index).or_insert(explicit_id);
+                companies.insert(explicit_id);
+            }
+            continue;
+        }
+        if op.is_none_or(is_company_op) {
+            if let Some(id) = results
+                .and_then(|items| items.get(index))
+                .and_then(result_company_id)
+                .filter(|id| by_id.contains_key(id))
+            {
+                outcome_steps.entry(index).or_insert(id);
+                companies.insert(id);
+            } else if let Some(id) = final_rows
+                .and_then(|rows| rows.get(index))
+                .and_then(Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .and_then(|step| committed_steps.get(&step).copied())
+            {
                 outcome_steps.entry(index).or_insert(id);
                 companies.insert(id);
             }
         }
     }
-    if let Some(results) = outcome.and_then(|o| o.get("results").and_then(Value::as_array)) {
-        for (index, result) in results.iter().enumerate() {
-            if final_ops
-                .and_then(|ops| ops.get(index))
-                .is_none_or(is_company_op)
-            {
-                if let Some(id) = result_company_id(result).filter(|id| by_id.contains_key(id)) {
-                    outcome_steps.entry(index).or_insert(id);
-                    companies.insert(id);
-                }
-            }
-        }
-    }
     MatchedCompanies {
         draft_steps,
+        committed_steps,
         outcome_steps,
         companies,
     }
@@ -384,6 +400,39 @@ fn scrub_company_object(
     changed
 }
 
+fn op_target_company<'a>(
+    op: &Value,
+    step_company: Option<i64>,
+    by_id: &'a BTreeMap<i64, &ErasedCompany>,
+) -> Option<&'a ErasedCompany> {
+    match op_company_id(op) {
+        Some(id) => by_id.get(&id).copied(),
+        None => is_company_op(op)
+            .then_some(step_company)
+            .flatten()
+            .and_then(|id| by_id.get(&id).copied()),
+    }
+}
+
+fn result_target_company<'a>(
+    op: Option<&Value>,
+    result: &Value,
+    step_company: Option<i64>,
+    by_id: &'a BTreeMap<i64, &ErasedCompany>,
+) -> Option<&'a ErasedCompany> {
+    if let Some(op) = op {
+        if !is_company_op(op) {
+            return None;
+        }
+        if let Some(id) = op_company_id(op) {
+            return by_id.get(&id).copied();
+        }
+    }
+    result_company_id(result)
+        .or(step_company)
+        .and_then(|id| by_id.get(&id).copied())
+}
+
 fn scrub_operations_array(
     value: &mut Value,
     steps: &BTreeMap<usize, i64>,
@@ -394,7 +443,7 @@ fn scrub_operations_array(
     };
     let mut changed = false;
     for (index, item) in items.iter_mut().enumerate() {
-        let Some(company) = steps.get(&index).and_then(|id| by_id.get(id)) else {
+        let Some(company) = op_target_company(item, steps.get(&index).copied(), by_id) else {
             continue;
         };
         if let Some(Value::Object(input)) = item.get_mut("input") {
@@ -428,7 +477,7 @@ fn scrub_card(
 
 fn scrub_batches(
     batches: &mut Value,
-    draft_steps: &BTreeMap<usize, i64>,
+    committed_steps: &BTreeMap<usize, i64>,
     by_id: &BTreeMap<i64, &ErasedCompany>,
 ) -> bool {
     let Some(list) = batches.as_array_mut() else {
@@ -437,19 +486,17 @@ fn scrub_batches(
     let mut changed = false;
     for batch in list {
         let rows = batch_rows(batch);
-        let op_is_company: Vec<bool> = batch
+        let ops_snapshot = batch
             .get("operations")
             .and_then(Value::as_array)
-            .map(|ops| ops.iter().map(is_company_op).collect())
+            .cloned()
             .unwrap_or_default();
         if let Some(ops) = batch.get_mut("operations").and_then(Value::as_array_mut) {
             for (pos, op) in ops.iter_mut().enumerate() {
-                let company = rows
+                let step_company = rows
                     .get(pos)
-                    .and_then(|step| draft_steps.get(step))
-                    .and_then(|id| by_id.get(id))
-                    .or_else(|| op_company_id(op).and_then(|id| by_id.get(&id)));
-                if let Some(company) = company {
+                    .and_then(|step| committed_steps.get(step).copied());
+                if let Some(company) = op_target_company(op, step_company, by_id) {
                     if let Some(Value::Object(input)) = op.get_mut("input") {
                         changed |= scrub_company_object(input, company);
                     }
@@ -458,18 +505,12 @@ fn scrub_batches(
         }
         if let Some(results) = batch.get_mut("results").and_then(Value::as_array_mut) {
             for (pos, result) in results.iter_mut().enumerate() {
-                let allow_result_id = op_is_company.get(pos).copied().unwrap_or(true);
-                let company = rows
+                let step_company = rows
                     .get(pos)
-                    .and_then(|step| draft_steps.get(step))
-                    .and_then(|id| by_id.get(id))
-                    .or_else(|| {
-                        allow_result_id
-                            .then(|| result_company_id(result))
-                            .flatten()
-                            .and_then(|id| by_id.get(&id))
-                    });
-                if let Some(company) = company {
+                    .and_then(|step| committed_steps.get(step).copied());
+                if let Some(company) =
+                    result_target_company(ops_snapshot.get(pos), result, step_company, by_id)
+                {
                     changed |= scrub_result_value(result, company);
                 }
             }
@@ -508,28 +549,20 @@ fn scrub_outcome(
             }
         }
     }
-    let op_is_company: Vec<bool> = outcome
+    let final_ops_snapshot = outcome
         .get("final_operations")
         .and_then(Value::as_array)
-        .map(|ops| ops.iter().map(is_company_op).collect())
+        .cloned()
         .unwrap_or_default();
     if let Some(final_ops) = outcome.get_mut("final_operations") {
         changed |= scrub_operations_array(final_ops, &matched.outcome_steps, by_id);
     }
     if let Some(results) = outcome.get_mut("results").and_then(Value::as_array_mut) {
         for (index, result) in results.iter_mut().enumerate() {
-            let allow_result_id = op_is_company.get(index).copied().unwrap_or(true);
-            let company = allow_result_id
-                .then(|| result_company_id(result))
-                .flatten()
-                .and_then(|id| by_id.get(&id))
-                .or_else(|| {
-                    matched
-                        .outcome_steps
-                        .get(&index)
-                        .and_then(|id| by_id.get(id))
-                });
-            if let Some(company) = company {
+            let step_company = matched.outcome_steps.get(&index).copied();
+            if let Some(company) =
+                result_target_company(final_ops_snapshot.get(index), result, step_company, by_id)
+            {
                 changed |= scrub_result_value(result, company);
             }
         }
