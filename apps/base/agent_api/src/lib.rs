@@ -305,11 +305,17 @@ pub enum Error {
     /// Caller asked to skip review while this AI Connect permission requires it.
     #[error("review_required")]
     ReviewRequired { settings_url: String },
+    /// An administrator turned AI Connect off in the target tenant.
+    #[error("ai_tenant_off")]
+    TenantOff,
     #[error("not_found")]
     NotFound,
     #[error(transparent)]
     Backend(#[from] bilibi_database::Error),
 }
+
+/// Wire description returned with every `403 ai_tenant_off` refusal.
+pub const TENANT_OFF_MESSAGE: &str = "An administrator turned AI Connect off in this tenant. Nothing was done. Ask a tenant administrator to turn AI Connect back on.";
 
 pub(crate) fn settings_url(instance: &bilibi_system::Instance) -> String {
     format!(

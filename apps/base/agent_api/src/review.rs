@@ -348,6 +348,32 @@ impl Reviews {
         Ok(())
     }
 
+    /// Cancels every open or refused review in `tenant` inside the caller's
+    /// transaction, leaving any review currently committing in this transaction
+    /// alone so a reviewed tenant-shutoff card finishes cleanly.
+    pub async fn cancel_tenant_in(
+        &self,
+        sql: &(impl tokio_postgres::GenericClient + Sync),
+        tenant: i64,
+        reason: &str,
+    ) -> Result<Vec<String>> {
+        let rows = sql
+            .query(
+                "UPDATE base_agent_api_reviews SET status='cancelled',outcome=jsonb_build_object('reason',$2::text),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb,committed_batches='[]'::jsonb WHERE tenant_id=$1 AND status IN ('open','refused') AND id IS DISTINCT FROM NULLIF(current_setting('bilibi.committing_review_id', true), '') RETURNING id",
+                &[&tenant, &reason],
+            )
+            .await
+            .map_err(bilibi_database::Error::from)?;
+        Ok(rows.into_iter().map(|row| row.get(0)).collect())
+    }
+
+    /// Wakes `review_status` waiters after review changes have committed.
+    pub fn notify(&self, ids: impl IntoIterator<Item = String>) {
+        for id in ids {
+            let _ = self.changed.send(id);
+        }
+    }
+
     /// Ends the account's pending reviews whose browser session no longer
     /// lives. A termination event reaches `cancel_session` only while this
     /// program listens, so one lost to a restart would leave its review `open`

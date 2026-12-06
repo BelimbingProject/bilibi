@@ -454,6 +454,7 @@ impl Plans {
                 {
                     return Err(Error::Backend(error))
                 }
+                Err(Error::TenantOff) => return Err(Error::TenantOff),
                 Err(error) => {
                     valid = false;
                     let reason = match &error {
@@ -860,6 +861,15 @@ impl Plans {
         }
         let mut committed = Vec::new();
         let mut audit_events = Vec::new();
+        if let Some(claim) = review_commit {
+            tx.sql()
+                .query_one(
+                    "SELECT set_config('bilibi.committing_review_id', $1, true)",
+                    &[&claim.id],
+                )
+                .await
+                .map_err(bilibi_database::Error::from)?;
+        }
         for (index, op) in operations.iter().enumerate() {
             let registered = self
                 .registry

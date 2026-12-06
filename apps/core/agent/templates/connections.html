@@ -5,10 +5,16 @@
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="ai-connections-page", variant=bilibi_ui::PageVariant::List) %}
 {% call settings::layout(header=header, current=bilibi_ui::SettingsTab::AiConnections, heading="AI Connect") %}
+{% if !tenant_ai_enabled %}
+{% call feedback::alert(kind=bilibi_ui::StatusKind::Info, id="ai-tenant-off-notice") %}An administrator turned AI Connect off in this tenant. Connections keep their switches and permissions and resume when AI Connect is turned back on.{% endcall %}
+{% endif %}
 {{ table }}
 {{ history }}
 {% if pending.is_some() %}
 {% call dialog::confirm_dialog(id="revoke-connection-dialog", consequence="Disconnect this app?", detail="Access ends immediately. To connect again, approve a new connection.", confirm="Revoke", working="Revoking…", confirm_event="confirm_revoke", cancel_event="cancel_revoke") %}{% endcall %}
+{% endif %}
+{% if pending_tenant_ai_off %}
+{% call dialog::confirm_dialog(id="tenant-ai-off-dialog", consequence="Turn AI Connect off in this tenant?", detail="Every AI request, open review and pending 2FA confirmation in this tenant stops immediately. Connections keep their switches and permissions and resume when AI Connect is turned back on.", confirm="Turn off", working="Turning off…", confirm_event="confirm_tenant_ai_off", cancel_event="cancel_tenant_ai_off") %}{% endcall %}
 {% endif %}
 {{ auto_save_modal }}
 {{ role_cap_modal }}
@@ -41,6 +47,6 @@
 {% endcall %}
 </div>
 {% endif %}
-{{ role_caps }}
+{{ tenant_admin }}
 {% endcall %}
 {% endcall %}

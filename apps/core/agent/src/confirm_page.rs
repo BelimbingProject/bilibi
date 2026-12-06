@@ -81,7 +81,7 @@ impl ConfirmPage {
         {
             Ok(conf) => conf,
             Err(OAuthError::NotFound) => return Err(Error::NotFound),
-            Err(OAuthError::AccessDenied) => return Err(Error::Forbidden),
+            Err(OAuthError::AccessDenied | OAuthError::TenantOff) => return Err(Error::Forbidden),
             Err(OAuthError::Other(error)) => return Err(error),
             Err(_) => return Err(Error::Forbidden),
         };
