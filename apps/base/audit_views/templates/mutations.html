@@ -12,6 +12,7 @@
 {{ period|safe }}
 </div>
 {% if let Some(error) = range_error %}<p id="mutations-range-error" role="alert" class="mb-2 text-sm text-danger-ink">{{ error }}</p>{% endif %}
+{% if let Some(error) = filter_error %}<p id="mutations-filter-error" role="alert" class="mb-2 text-sm text-danger-ink">{{ error }}</p>{% endif %}
 {% if timed_out %}<p id="mutations-timed-out" role="alert" class="mb-2 text-sm text-danger-ink">This search took too long and was stopped. Choose a shorter period or narrower filters.</p>{% endif %}
 {% if more %}<p id="mutations-more" class="mb-2 text-xs text-ink-muted">More than 10,000 data changes match. The pages cover the first 10,000; choose a shorter period or narrower filters to reach the rest.</p>{% endif %}
 {{ table|safe }}

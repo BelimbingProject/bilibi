@@ -7,18 +7,25 @@
 //! flashes instead of clearing the page. Retaining flips a bookmark beside the
 //! immutable record (`bilibi_audit::toggle_retained`) and is itself audited.
 //!
+//! Actor type narrows the list to a group of actors; with an actor ID beside
+//! it (`actor_id`) it is one actor's stable identity, and every row listed is
+//! that actor's (`exact`).
+//!
 //! Dates are shown through the request's `DisplayContext`. The list reads one
 //! period at a time (`period::ListPeriod`, the last 30 days by default), counts
 //! its matches only up to `bilibi_audit::MAX_COUNT` and orders by time alone,
 //! because the ledger can be large.
 use crate::{
+    exact::{self, ACTOR_ID, ACTOR_TYPE},
     period::{Changed, ListPeriod},
     present::{self, Presentation},
     MANAGE,
 };
 use askama::Template;
 use bilibi_agent_api::page::{Call, PageContracts};
-use bilibi_audit::{ActionEntry, ActionPage, ActionQuery, EVENT_FAMILIES, MAX_PAGE_SIZE};
+use bilibi_audit::{
+    ActionEntry, ActionPage, ActionQuery, ACTOR_TYPES, EVENT_FAMILIES, MAX_PAGE_SIZE,
+};
 use bilibi_authz::effective_capabilities;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy};
@@ -45,17 +52,8 @@ use std::{
 /// The line under the page title, shared with `Page::description` so page search matches it.
 const DESCRIPTION: &str = "See what people and systems did in a period, newest first.";
 const PAGE_SIZES: [u64; 4] = [25, 50, 100, 300];
-const ACTOR_TYPES: [&str; 9] = [
-    "user",
-    "agent",
-    "guest",
-    "console",
-    "scheduler",
-    "queue",
-    "system",
-    "unknown",
-    "ai",
-];
+/// The recorded AI Connect fields, an actor type filter beside the recorded types.
+const AI: &str = "ai";
 const FORBIDDEN: &str = "You do not have permission to manage audit logs.";
 const NOT_UPDATED: &str = "Could not update retention status.";
 
@@ -73,10 +71,12 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
         page_sizes: PAGE_SIZES.to_vec(),
         page_size_param: "page_size".into(),
         filters: BTreeMap::from([
-            (
-                "actor_type".into(),
-                Filter::one_of(&with_any(&ACTOR_TYPES), ""),
-            ),
+            (ACTOR_TYPE.into(), {
+                let mut types = with_any(&ACTOR_TYPES);
+                types.push(AI);
+                Filter::one_of(&types, "")
+            }),
+            (ACTOR_ID.into(), Filter::string("")),
             (
                 "event_family".into(),
                 Filter::one_of(&with_any(&EVENT_FAMILIES), ""),
@@ -144,6 +144,8 @@ struct Shown {
     can_manage: bool,
     /// Why the chosen range lists nothing, when it cannot be resolved.
     range_error: Option<&'static str>,
+    /// Why the actor filter lists nothing: an actor ID without an actor type.
+    filter_error: Option<&'static str>,
 }
 
 struct Actions {
@@ -175,11 +177,17 @@ impl Actions {
         })
     }
 
-    fn query(&self, since: SystemTime, until: SystemTime) -> ActionQuery {
+    /// The actor ID filter, or why it cannot be read.
+    fn actor_id(&self) -> std::result::Result<Option<i64>, &'static str> {
+        exact::actor_id(&self.list.filters[ACTOR_TYPE], &self.list.filters[ACTOR_ID])
+    }
+
+    fn query(&self, since: SystemTime, until: SystemTime, actor_id: Option<i64>) -> ActionQuery {
         let filter = |key: &str| self.list.filters[key].clone();
         ActionQuery {
             search: self.list.search.clone(),
-            actor_type: filter("actor_type"),
+            actor_type: filter(ACTOR_TYPE),
+            actor_id,
             event_family: filter("event_family"),
             result: filter("result"),
             diagnostics: self.list.filters["diagnostics"] == "show",
@@ -201,17 +209,39 @@ impl Actions {
             .await?
             .contains(MANAGE);
         let (since, until, range_error) = self.period.resolve(&display);
-        let mut page =
-            bilibi_audit::list_actions(&mut *client, scope, &self.query(since, until)).await?;
-        // A read that timed out has no total to clamp against.
-        if !page.timed_out
-            && self
-                .list
-                .clamp_to_last_page(page.total_entries.div_ceil(self.list.page_size), true)
-        {
-            page =
-                bilibi_audit::list_actions(&mut *client, scope, &self.query(since, until)).await?;
-        }
+        let (page, filter_error) = match self.actor_id() {
+            Ok(actor_id) => {
+                let mut page = bilibi_audit::list_actions(
+                    &mut *client,
+                    scope,
+                    &self.query(since, until, actor_id),
+                )
+                .await?;
+                // A read that timed out has no total to clamp against.
+                if !page.timed_out
+                    && self
+                        .list
+                        .clamp_to_last_page(page.total_entries.div_ceil(self.list.page_size), true)
+                {
+                    page = bilibi_audit::list_actions(
+                        &mut *client,
+                        scope,
+                        &self.query(since, until, actor_id),
+                    )
+                    .await?;
+                }
+                (page, None)
+            }
+            Err(message) => (
+                ActionPage {
+                    entries: Vec::new(),
+                    total_entries: 0,
+                    more: false,
+                    timed_out: false,
+                },
+                Some(message),
+            ),
+        };
         // The rows changed: ListColumns forgets an unfinished add box.
         self.columns
             .load(&page.entries, |action| action.id.to_string());
@@ -220,6 +250,7 @@ impl Actions {
             display,
             can_manage,
             range_error,
+            filter_error,
         });
         Ok(())
     }
@@ -318,22 +349,12 @@ impl Actions {
                 ),
                 ToolbarControl::select(
                     "actions-actor-type",
-                    "actor_type",
+                    ACTOR_TYPE,
                     "Filter by actor type",
-                    &form["actor_type"],
-                    choices(&[
-                        ("All Actor Types", ""),
-                        ("User", "user"),
-                        ("Employee", "agent"),
-                        ("Guest", "guest"),
-                        ("Console", "console"),
-                        ("Scheduler", "scheduler"),
-                        ("Queue", "queue"),
-                        ("System", "system"),
-                        ("Unknown", "unknown"),
-                        ("AI Connect", "ai"),
-                    ]),
+                    &form[ACTOR_TYPE],
+                    exact::actor_types(&[("AI Connect", AI)]),
                 ),
+                exact::actor_id_control("actions", &form[ACTOR_ID]),
             ],
         );
         toolbar.class = "mb-0 min-w-0 flex-1";
@@ -365,7 +386,8 @@ impl Actions {
         table.caption = "Audit actions";
         if shown.page.total_entries == 0 {
             let narrowed = !(self.list.search.is_empty()
-                && self.list.filters["actor_type"].is_empty()
+                && self.list.filters[ACTOR_TYPE].is_empty()
+                && self.list.filters[ACTOR_ID].is_empty()
                 && self.list.filters["event_family"].is_empty()
                 && self.list.filters["result"].is_empty());
             table.empty = Some(TableEmpty::Content(Html::text(if shown.page.timed_out {
@@ -390,6 +412,7 @@ impl Actions {
             toolbar,
             period: render(self.period.filter.clone())?,
             range_error: shown.range_error,
+            filter_error: shown.filter_error,
             timed_out: shown.page.timed_out,
             more: shown.page.more,
             hide_diagnostics: self.list.filters["diagnostics"] == "hide",
@@ -408,6 +431,7 @@ struct ActionsView<'a> {
     toolbar: Html,
     period: Html,
     range_error: Option<&'static str>,
+    filter_error: Option<&'static str>,
     timed_out: bool,
     more: bool,
     hide_diagnostics: bool,

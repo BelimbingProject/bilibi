@@ -9,6 +9,7 @@
 //! read names a period (the tenant timeline index serves it), the total is
 //! counted only up to [`MAX_COUNT`], the order is time alone (the one order an
 //! index gives) and both statements run under a local statement timeout.
+use crate::ACTOR_TYPES;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use serde_json::Value;
@@ -20,6 +21,9 @@ use tokio_postgres::{error::SqlState, types::ToSql, Client, GenericClient, Row, 
 
 /// Free-text search is bounded before it reaches SQL.
 pub const MAX_SEARCH: usize = 200;
+/// An exact record kind or record ID is bounded before it reaches SQL.
+pub const MAX_EXACT: usize = 255;
+
 /// The largest operational-list page (25/50/100/300).
 pub const MAX_PAGE_SIZE: u64 = 300;
 /// Event families the Actions screen filters by, with the ledger's own names.
@@ -118,7 +122,12 @@ pub async fn oversight_activity(
 #[derive(Clone, Debug)]
 pub struct ActionQuery {
     pub search: String,
+    /// One of [`ACTOR_TYPES`], `ai` (the recorded AI Connect fields), or empty.
     pub actor_type: String,
+    /// One actor: with an `actor_type` from [`ACTOR_TYPES`], every row listed
+    /// is that actor's. Without one the read is refused, because an ID alone
+    /// names an actor of every type.
+    pub actor_id: Option<i64>,
     /// One of [`EVENT_FAMILIES`], or empty.
     pub event_family: String,
     /// `failure`, `retained`, or empty.
@@ -142,6 +151,7 @@ impl Default for ActionQuery {
         Self {
             search: String::new(),
             actor_type: String::new(),
+            actor_id: None,
             event_family: String::new(),
             result: String::new(),
             diagnostics: false,
@@ -215,6 +225,14 @@ fn escape_like(text: &str) -> String {
     escaped
 }
 
+/// Refuses an actor ID without the actor type that makes it one identity.
+fn check_actor(actor_type: &str, actor_id: Option<i64>) -> Result<()> {
+    if actor_id.is_some_and(|id| id < 0 || !ACTOR_TYPES.contains(&actor_type)) {
+        return Err(Error::Invalid);
+    }
+    Ok(())
+}
+
 /// A payload field as an integer, 0 when absent or not a number: recorded
 /// payloads are free-form, and a stray word must not fail the whole list.
 const STATUS: &str =
@@ -230,6 +248,7 @@ pub async fn list_actions(
     query: &ActionQuery,
 ) -> Result<ActionPage> {
     let search = query.search.trim();
+    check_actor(&query.actor_type, query.actor_id)?;
     if search.len() > MAX_SEARCH
         || query.page == 0
         || query.page_size == 0
@@ -269,6 +288,10 @@ pub async fn list_actions(
     } else if !query.actor_type.is_empty() {
         params.push(&query.actor_type);
         filters.push(format!("a.actor_type=${}", params.len()));
+    }
+    if let Some(actor_id) = &query.actor_id {
+        params.push(actor_id);
+        filters.push(format!("a.actor_id=${}", params.len()));
     }
     // Fixed fragments only: a family outside the list adds no filter.
     match query.event_family.as_str() {
@@ -419,6 +442,15 @@ pub struct MutationQuery {
     pub search: String,
     /// `created`, `updated`, `deleted`, or empty.
     pub event: String,
+    /// The record kind as recorded, matched exactly (`document`, not `doc`).
+    pub auditable_type: String,
+    /// The record ID as recorded, matched exactly: `4` is never `14` or `40`.
+    /// It needs `auditable_type`, because an ID alone names a record of every kind.
+    pub auditable_id: String,
+    /// One of [`ACTOR_TYPES`], or empty.
+    pub actor_type: String,
+    /// One actor, with `actor_type`; refused without it, as on [`ActionQuery`].
+    pub actor_id: Option<i64>,
     /// The period read, `[since, until)` by event time. The default is the
     /// last 30 days.
     pub since: SystemTime,
@@ -435,6 +467,10 @@ impl Default for MutationQuery {
         Self {
             search: String::new(),
             event: String::new(),
+            auditable_type: String::new(),
+            auditable_id: String::new(),
+            actor_type: String::new(),
+            actor_id: None,
             since,
             until,
             descending: true,
@@ -557,7 +593,12 @@ pub async fn list_mutations(
     query: &MutationQuery,
 ) -> Result<MutationPage> {
     let search = query.search.trim();
+    check_actor(&query.actor_type, query.actor_id)?;
     if search.len() > MAX_SEARCH
+        || query.auditable_type.len() > MAX_EXACT
+        || query.auditable_id.len() > MAX_EXACT
+        || (!query.auditable_id.is_empty() && query.auditable_type.is_empty())
+        || !(query.actor_type.is_empty() || ACTOR_TYPES.contains(&query.actor_type.as_str()))
         || query.page == 0
         || query.page_size == 0
         || query.page_size > MAX_PAGE_SIZE
@@ -595,6 +636,22 @@ pub async fn list_mutations(
     if !query.event.is_empty() {
         params.push(&query.event);
         filters.push(format!("m.event=${}", params.len()));
+    }
+    // Exact equality on the recorded columns, so the kind-and-ID index serves
+    // one record's trail and no other record matches.
+    for (column, value) in [
+        ("m.auditable_type", &query.auditable_type),
+        ("m.auditable_id", &query.auditable_id),
+        ("m.actor_type", &query.actor_type),
+    ] {
+        if !value.is_empty() {
+            params.push(value);
+            filters.push(format!("{column}=${}", params.len()));
+        }
+    }
+    if let Some(actor_id) = &query.actor_id {
+        params.push(actor_id);
+        filters.push(format!("m.actor_id=${}", params.len()));
     }
     let filter = filters.join(" AND ");
     let direction = if query.descending { "DESC" } else { "ASC" };
