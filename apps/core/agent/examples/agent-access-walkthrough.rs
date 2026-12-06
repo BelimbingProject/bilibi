@@ -2476,11 +2476,17 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let reset_refused = grants
         .authenticate(db, &reset_connection.access_token, None)
         .await;
-    if !matches!(reset_refused, Err(OAuthError::InvalidToken)) {
+    if !matches!(
+        reset_refused,
+        Err(OAuthError::ConnectionEnded {
+            ref end_reason,
+            ..
+        }) if end_reason.as_deref() == Some("password_reset")
+    ) {
         return Err(Error::Internal.into());
     }
     println!(
-        "password reset: next bearer refused invalid_token; {}",
+        "password reset: next bearer refused connection_ended(password_reset); {}",
         connection_state(&**db.get().await?, reset_id).await?
     );
 
@@ -2499,11 +2505,11 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let two_factor_refused = grants
         .authenticate(db, &two_factor_connection.access_token, None)
         .await;
-    if !matches!(two_factor_refused, Err(OAuthError::InvalidToken)) {
+    if !matches!(two_factor_refused, Err(OAuthError::ConnectionEnded { .. })) {
         return Err(Error::Internal.into());
     }
     println!(
-        "2FA reset: next bearer refused invalid_token; {}",
+        "2FA reset: next bearer refused connection_ended; {}",
         connection_state(&**db.get().await?, two_factor_id).await?
     );
     let ended: i64 = db.get().await?
@@ -3129,7 +3135,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "browser PageContracts switch_off (ai_status & connections) and confirm_revoke verified"
     );
 
-    let (replaced_id, _) = connect(db, &grants, &actor, "Replaced MCP").await?;
+    let (replaced_id, replaced_tokens) = connect(db, &grants, &actor, "Replaced MCP").await?;
     let replacement_start = grants.start_device(db, CLIENT_ID, "Replaced MCP").await?;
     let mut replace_query = std::collections::HashMap::new();
     replace_query.insert("user_code".into(), replacement_start.user_code.clone());
@@ -3177,6 +3183,17 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         || replaced_entry["enabled"] != false
         || replaced_entry["end_reason"] != "replaced"
     {
+        return Err(Error::Internal.into());
+    }
+    if !matches!(
+        grants.authenticate(db, &replaced_tokens.access_token, None).await,
+        Err(OAuthError::ConnectionEnded {
+            connection,
+            ref end_reason,
+            ..
+        }) if connection == replaced_id
+            && bilibi_agent::end_reason_code(end_reason.as_deref()) == "replaced"
+    ) {
         return Err(Error::Internal.into());
     }
     println!("replaced connection clears enabled_session_id and lists enabled=false");
@@ -3417,6 +3434,115 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
     check_deskless_contact_review(db, &services, &authentication, &grants, &registry, &plans)
         .await?;
+
+    println!("\n== ended-connection and expired-token refusal reasons ==");
+    // 1. Expired access token on a live connection returns AccessTokenExpired.
+    let (exp_id, exp_tokens) = connect(db, &grants, &actor, "Expiry check agent").await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_tokens SET expires_at = now() - interval '1 minute' WHERE connection_id = $1 AND kind = 'access'",
+            &[&exp_id],
+        )
+        .await?;
+    if !matches!(
+        grants.authenticate(db, &exp_tokens.access_token, None).await,
+        Err(OAuthError::AccessTokenExpired { connection, .. }) if connection == exp_id
+    ) {
+        return Err(Error::Internal.into());
+    }
+    // Wrong resource on an expired token stays generic InvalidToken.
+    if !matches!(
+        grants
+            .authenticate(
+                db,
+                &exp_tokens.access_token,
+                Some("https://bilibi.localhost/mcp")
+            )
+            .await,
+        Err(OAuthError::InvalidToken)
+    ) {
+        return Err(Error::Internal.into());
+    }
+    // 2. Owner-revoked connection returns ConnectionEnded with category revoked.
+    grants.revoke(db, &actor, exp_id).await?;
+    match grants
+        .authenticate(db, &exp_tokens.access_token, None)
+        .await
+    {
+        Err(OAuthError::ConnectionEnded {
+            connection,
+            end_reason,
+            ..
+        }) if connection == exp_id
+            && bilibi_agent::end_reason_code(end_reason.as_deref()) == "revoked" => {}
+        other => {
+            eprintln!("unexpected revoked auth result: {other:?}");
+            return Err(Error::Internal.into());
+        }
+    }
+    // 3. Refresh-token reuse returns ConnectionEnded with category refresh_token_reused.
+    let (reuse_id, reuse_tokens) = connect(db, &grants, &actor, "Reuse check agent").await?;
+    let reuse_rotated = grants
+        .refresh(db, CLIENT_ID, &reuse_tokens.refresh_token, None)
+        .await?;
+    let _ = grants
+        .refresh(db, CLIENT_ID, &reuse_tokens.refresh_token, None)
+        .await;
+    match grants
+        .authenticate(db, &reuse_rotated.access_token, None)
+        .await
+    {
+        Err(OAuthError::ConnectionEnded {
+            connection,
+            end_reason,
+            ..
+        }) if connection == reuse_id
+            && bilibi_agent::end_reason_code(end_reason.as_deref()) == "refresh_token_reused" => {}
+        other => {
+            eprintln!("unexpected reuse auth result: {other:?}");
+            return Err(Error::Internal.into());
+        }
+    }
+    // 4. Unknown token returns generic InvalidToken without leaking a reason.
+    if !matches!(
+        grants
+            .authenticate(
+                db,
+                "unknown-token-value-that-has-enough-length-0123456789",
+                None
+            )
+            .await,
+        Err(OAuthError::InvalidToken)
+    ) {
+        return Err(Error::Internal.into());
+    }
+    // 5. Latest refusal is recorded and returned on list_connections.
+    grants
+        .record_refusal(
+            db,
+            actor.tenant(),
+            actor.user(),
+            reuse_id,
+            "ai_switched_off",
+        )
+        .await?;
+    let listed = grants.list_connections(db, &actor).await?;
+    let found_refusal = listed
+        .iter()
+        .find(|row| row.id == reuse_id)
+        .and_then(|row| row.last_refusal.as_ref());
+    if !matches!(
+        found_refusal,
+        Some(refusal)
+            if refusal.code == "ai_switched_off"
+                && bilibi_agent::refusal_words(&refusal.code) == "Refused: app is switched off"
+    ) {
+        return Err(Error::Internal.into());
+    }
+    println!(
+        "refusal reasons (expired, revoked, refresh_token_reused, unknown, latest refusal): ok"
+    );
 
     println!("\n== audit evidence ==");
     for row in db.get().await?

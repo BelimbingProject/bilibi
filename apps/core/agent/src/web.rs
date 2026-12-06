@@ -955,6 +955,7 @@ pub struct ConnectionRow {
     pub self_report: String,
     pub client_identity: String,
     pub last_used: Html,
+    pub latest_refusal: Html,
     pub revoked: bool,
 }
 #[derive(Template)]
@@ -969,6 +970,15 @@ struct AutoSaveCell {
     ext = "html"
 )]
 struct ConnectionInstant {
+    instant: Instant,
+}
+#[derive(Template)]
+#[template(
+    source = r#"{% import "datetime.html" as time %}<span class="text-danger">{{ label }}</span> <span class="text-ink-subtle">· {% call time::datetime(instant=instant) %}{% endcall %}</span>"#,
+    ext = "html"
+)]
+struct ConnectionRefusalCell {
+    label: &'static str,
     instant: Instant,
 }
 
@@ -1027,6 +1037,7 @@ impl ConnectionsPage {
                     BuiltinColumn::new("approved_client", "Approved from"),
                     BuiltinColumn::new("last_used", "Last used"),
                     BuiltinColumn::new("status", "Status"),
+                    BuiltinColumn::new("latest_refusal", "Latest refusal"),
                     BuiltinColumn::new("permission", "Permissions"),
                 ],
             )
@@ -1132,6 +1143,23 @@ impl ConnectionsPage {
                         })
                         .transpose()?
                         .unwrap_or_else(|| Html::text("Not used yet")),
+                    latest_refusal: row
+                        .last_refusal
+                        .as_ref()
+                        .map(|refusal| {
+                            let instant = instant(
+                                &display,
+                                format!("connection-{}-refusal", row.id),
+                                refusal.occurred_at,
+                            )?;
+                            Html::render(&ConnectionRefusalCell {
+                                label: crate::refusal_words(&refusal.code),
+                                instant,
+                            })
+                            .map_err(|_| Error::Internal)
+                        })
+                        .transpose()?
+                        .unwrap_or_else(|| Html::text("None")),
                     id: row.id.to_string(),
                     dom_id: format!("connections-{}", row.id),
                     toggle_id: format!("connection-toggle-{}", row.id),
@@ -1166,9 +1194,7 @@ impl ConnectionsPage {
                             Some("replaced") => "Revoked: replaced by a newer connection",
                             Some("admin_action") => "Revoked: an administrator revoked it",
                             Some("account_change") => "Revoked: your account was changed",
-                            Some("security_event") => {
-                                "Revoked: someone reused the connection credentials"
-                            }
+                            Some("security_event") => "Revoked: a refresh token was reused",
                             _ => "Revoked",
                         }
                         .to_owned()
@@ -1254,6 +1280,7 @@ impl ConnectionsPage {
                     .slot("approved_client", Html::text(&row.approved_client))
                     .slot("last_used", row.last_used)
                     .slot("status", status)
+                    .slot("latest_refusal", row.latest_refusal)
                     .slot("permission", row.permission)
                     .slot(
                         "seen",
