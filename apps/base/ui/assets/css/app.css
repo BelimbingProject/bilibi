@@ -970,15 +970,15 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   margin-bottom: 0 !important;
 }
 
-[data-page] > :not([data-page-header], dialog, [hidden], [data-live-panel-slot]:has(> :empty)) ~ :not([data-page-header], dialog, [hidden], [data-live-panel-slot]:has(> :empty)) {
+[data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot]:has(> :empty))) ~ :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot]:has(> :empty))) {
   margin-top: --spacing(4) !important;
 }
 
-[data-page] > [data-page-header] + :not(dialog) {
+[data-page] > [data-page-header] + :where(:not(dialog, [hidden], [data-live-panel-slot]:has(> :empty))) {
   margin-top: 0 !important;
 }
 
-[data-page] > [data-section-heading] + :not(dialog, [hidden], [data-live-panel-slot]:has(> :empty)) {
+[data-page] > [data-section-heading] + :where(:not(dialog, [hidden], [data-live-panel-slot]:has(> :empty))) {
   margin-top: --spacing(3) !important;
 }
 
