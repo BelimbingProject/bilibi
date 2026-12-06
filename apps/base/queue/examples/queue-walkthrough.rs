@@ -240,6 +240,85 @@ async fn main() -> Result<()> {
             .err()
     );
     tx.rollback().await?;
+    let impersonated = authentication
+        .authenticate_session(&**client, 1, 1, Some(4), None, "walkthrough".into())
+        .await?;
+    let mut tx = boundary
+        .begin(
+            &mut client,
+            impersonated.mutation_context("queue.walkthrough.impersonated_user"),
+        )
+        .await?;
+    if !matches!(
+        queue
+            .enqueue_for(
+                &mut tx,
+                &impersonated,
+                "queue/walkthrough",
+                json!({"record_id":1})
+            )
+            .await,
+        Err(Error::Forbidden)
+    ) {
+        return Err(Error::Internal);
+    }
+    println!("impersonated user job: refused (Forbidden)");
+    tx.rollback().await?;
+
+    let mut tx = boundary
+        .begin(
+            &mut client,
+            impersonated.mutation_context("queue.walkthrough.impersonated_system"),
+        )
+        .await?;
+    let system =
+        bilibi_authz::SystemScope::rehydrate(tx.sql(), 1, Some(bilibi_base::events::PRINCIPAL))
+            .await?;
+    let immediate = queue
+        .enqueue_system_within(
+            &mut tx,
+            &system,
+            "queue/walkthrough",
+            json!({"record_id":1}),
+        )
+        .await?;
+    let delayed = queue
+        .enqueue_system_at_within(
+            &mut tx,
+            &system,
+            "queue/walkthrough",
+            json!({"record_id":2}),
+            std::time::SystemTime::now() + std::time::Duration::from_secs(60),
+        )
+        .await?;
+    tx.commit().await?;
+    for job_id in [immediate.id(), delayed.id()] {
+        let row = observer
+            .query_one(
+                "SELECT actor_kind, system_principal FROM base_queue_jobs WHERE id=$1",
+                &[&job_id],
+            )
+            .await?;
+        let audit = observer
+            .query_one(
+                "SELECT actor_type, actor_id, impersonator_id FROM base_audit_mutations WHERE auditable_type='base/queue.job' AND auditable_id=$1",
+                &[&job_id.to_string()],
+            )
+            .await?;
+        if row.get::<_, String>(0) != "system"
+            || row.get::<_, Option<String>>(1).as_deref() != Some(bilibi_base::events::PRINCIPAL)
+            || audit.get::<_, String>(0) != "user"
+            || audit.get::<_, i64>(1) != 1
+            || audit.get::<_, Option<i64>>(2) != Some(4)
+        {
+            return Err(Error::Internal);
+        }
+    }
+    println!(
+        "impersonated system_within jobs={} {}: persisted system principal and actor/impersonator audit",
+        immediate.id(),
+        delayed.id()
+    );
     println!(
         "walkthrough complete; rerun with inspect to read persisted jobs from another process"
     );
