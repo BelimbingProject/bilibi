@@ -1786,9 +1786,6 @@ impl AgentAccess {
             });
         });
     }
-    /// A live panel's subscription to this account's connection changes
-    /// (approved, revoked); with `Integration::subscribe_agent_activity` it
-    /// keeps the status bar's AI tag current without a refresh.
     /// Whether AI Connect is currently turned on for `tenant` (defaults to `true`).
     pub async fn tenant_ai_enabled(&self, db: &Db, tenant: i64) -> Result<bool> {
         let client = db.get().await?;
@@ -1804,6 +1801,9 @@ impl AgentAccess {
         tenant_switch::enable_in_browser(self, db, scope).await
     }
 
+    /// A live panel's subscription to this account's connection changes
+    /// (approved, revoked); with `Integration::subscribe_agent_activity` it
+    /// keeps the status bar's AI tag current without a refresh.
     pub fn subscribe_connections(&self) -> bilibi_ui::page::Subscription {
         self.ensure_session_bridge();
         bilibi_ui::page::Subscription {

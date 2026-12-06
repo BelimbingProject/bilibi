@@ -141,6 +141,22 @@ pub(crate) async fn switch_off_in(
         crate::confirmations::cancel_pending_for_tenant_in(tx.sql(), scope.tenant())
             .await
             .map_err(AgentError::Backend)?;
+    let working_connections: Vec<i64> = tx
+        .sql()
+        .query(
+            "SELECT id FROM core_agent_connections WHERE COALESCE(acting_tenant_id,tenant_id)=$1 AND revoked_at IS NULL",
+            &[&scope.tenant()],
+        )
+        .await
+        .map_err(|error| AgentError::Backend(Error::from(error)))?
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    if !working_connections.is_empty() {
+        bilibi_step_up::clear_agent_fresh(tx.sql(), &working_connections)
+            .await
+            .map_err(AgentError::Backend)?;
+    }
     let review_count = cancelled_reviews.len();
     let confirmation_count = cancelled_confirmations.len();
     let tenant = scope.tenant();
@@ -241,6 +257,8 @@ fn switch_off_input_schema() -> Value {
 fn switch_off_output_schema() -> Value {
     json!({
         "type": "object",
+        "x-plan-only": true,
+        "description": "Review: summary and effects. Commit: enabled=false and cancellation counts. Never opened in a review card: use plan and commit.",
         "additionalProperties": false,
         "required": ["enabled", "changed", "cancelled_reviews", "cancelled_confirmations"],
         "properties": {

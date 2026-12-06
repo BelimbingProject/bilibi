@@ -80,12 +80,44 @@ impl ConfirmPage {
             .await
         {
             Ok(conf) => conf,
+            Err(OAuthError::TenantOff) => return self.render_tenant_off(),
             Err(OAuthError::NotFound) => return Err(Error::NotFound),
-            Err(OAuthError::AccessDenied | OAuthError::TenantOff) => return Err(Error::Forbidden),
+            Err(OAuthError::AccessDenied) => return Err(Error::Forbidden),
             Err(OAuthError::Other(error)) => return Err(error),
             Err(_) => return Err(Error::Forbidden),
         };
         self.render(db, scope, &conf).await
+    }
+
+    fn render_tenant_off(&self) -> Result<String> {
+        let connections = Html::render(&Button {
+            id: "ai-confirm-connections",
+            href: "/settings/ai-connections",
+            body: Html::text("AI Connect"),
+            ..Button::default()
+        })
+        .map_err(|_| Error::Internal)?;
+        let ended = Html::render(
+            &EmptyState::missing("AI Connect is off", bilibi_agent_api::TENANT_OFF_MESSAGE)
+                .id("ai-confirm-ended"),
+        )
+        .map_err(|_| Error::Internal)?;
+        html(ConfirmView {
+            title: "AI Connect is off",
+            subtitle: "AI Connect is turned off in this tenant.".to_owned(),
+            connections,
+            app_name: "",
+            is_permission: false,
+            is_targeted: false,
+            permission_label: "",
+            permission_consequence: "",
+            operation_label: String::new(),
+            step_up_tenant_name: None,
+            status: "cancelled",
+            error: Html::EMPTY,
+            step_up: None,
+            ended,
+        })
     }
 
     async fn render(&self, db: &Db, scope: &Scope, conf: &Confirmation) -> Result<String> {
@@ -287,6 +319,7 @@ impl LiveState<Scope, Error> for ConfirmPage {
                                         _ => "Enter the current 6-digit code from your authenticator app.".to_owned(),
                                     });
                                 }
+                                Err(OAuthError::TenantOff) => {}
                                 Err(OAuthError::NotFound) => return Err(Error::NotFound),
                                 Err(OAuthError::Other(error)) => return Err(error),
                                 Err(_) => return Err(Error::Forbidden),

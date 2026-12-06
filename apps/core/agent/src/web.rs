@@ -186,23 +186,13 @@ impl BrowserReviewPage {
         Ok(Self { pages, review })
     }
 
-    async fn html(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        review: &BrowserReview,
-        check_tenant_enabled: bool,
-    ) -> Result<String> {
-        if check_tenant_enabled
-            && !self
-                .pages
-                .access
-                .tenant_ai_enabled(db, review.tenant)
-                .await?
-        {
-            return Err(Error::Forbidden);
-        }
-        let mut open = review.pending();
+    async fn html(&self, db: &Db, scope: &Scope, review: &BrowserReview) -> Result<String> {
+        let mut tenant_off = !self
+            .pages
+            .access
+            .tenant_ai_enabled(db, review.tenant)
+            .await?;
+        let mut open = !tenant_off && review.pending();
         if open {
             match self
                 .pages
@@ -211,14 +201,18 @@ impl BrowserReviewPage {
                 .await
             {
                 Ok(_) => {}
+                Err(OAuthError::TenantOff) => {
+                    open = false;
+                    tenant_off = true;
+                }
                 Err(OAuthError::InvalidGrant) => open = false,
                 Err(error) => return Err(oauth_error(error)),
             }
         }
-        self.render(review, open)
+        self.render(review, open, tenant_off)
     }
 
-    fn render(&self, review: &BrowserReview, open: bool) -> Result<String> {
+    fn render(&self, review: &BrowserReview, open: bool, tenant_off: bool) -> Result<String> {
         let content = if open {
             let src = bilibi_ui::Assets::url("/assets/review-entries-v1.html");
             Html::render(&bilibi_ui::AppFrame {
@@ -228,28 +222,34 @@ impl BrowserReviewPage {
             })
             .map_err(|_| Error::Internal)?
         } else {
-            let (title, reason) = match review.status.as_str() {
-                "open" => (
-                    "Review cancelled",
-                    "This review ended when its AI connection or browser session ended. Start a new review from the AI app if the changes are still needed.",
-                ),
-                "saved" | "edited_and_saved" => (
-                    "Review complete",
-                    "The proposed changes were saved. There is nothing left to review.",
-                ),
-                "cancelled" => (
-                    "Review cancelled",
-                    "This review ended when its AI connection or browser session ended. Start a new review from the AI app if the changes are still needed.",
-                ),
-                "replaced" => (
-                    "Review replaced",
-                    "A newer review replaced this one, so nothing here can be approved. Open the newer review from the AI app or the bell's To do list.",
-                ),
-                "uncertain" => (
-                    "Review outcome needs checking",
-                    "The result could not be confirmed. Check the affected records before starting another review.",
-                ),
-                _ => ("Review ended", "There is nothing left to review."),
+            let (title, reason) = if tenant_off {
+                ("AI Connect is off", bilibi_agent_api::TENANT_OFF_MESSAGE)
+            } else {
+                match review.status.as_str() {
+                    "open" => (
+                        "Review cancelled",
+                        "This review ended when its AI connection or browser session ended. Start a new review from the AI app if the changes are still needed.",
+                    ),
+                    "saved" | "edited_and_saved" => (
+                        "Review complete",
+                        "The proposed changes were saved. There is nothing left to review.",
+                    ),
+                    "cancelled" => (
+                        "Review cancelled",
+                        review.cancel_reason.as_deref().unwrap_or(
+                            "This review ended when its AI connection or browser session ended. Start a new review from the AI app if the changes are still needed.",
+                        ),
+                    ),
+                    "replaced" => (
+                        "Review replaced",
+                        "A newer review replaced this one, so nothing here can be approved. Open the newer review from the AI app or the bell's To do list.",
+                    ),
+                    "uncertain" => (
+                        "Review outcome needs checking",
+                        "The result could not be confirmed. Check the affected records before starting another review.",
+                    ),
+                    _ => ("Review ended", "There is nothing left to review."),
+                }
             };
             Html::render(&EmptyState::missing(title, reason).id("agent-review-ended"))
                 .map_err(|_| Error::Internal)?
@@ -283,7 +283,7 @@ impl BrowserReviewPage {
             .browser(db, scope, &self.review)
             .await
             .map_err(review_error)?;
-        self.html(db, scope, &review, true).await
+        self.html(db, scope, &review).await
     }
 
     async fn event(
@@ -292,14 +292,41 @@ impl BrowserReviewPage {
         scope: &Scope,
         review: &BrowserReview,
         message: Value,
-        check_tenant_enabled: bool,
     ) -> Result<LiveBody> {
         Ok(LiveBody {
-            html: self.html(db, scope, review, check_tenant_enabled).await?,
+            html: self.html(db, scope, review).await?,
             events: vec![(
                 "app-frame",
                 json!({"frame":"review-card","message":message}),
             )],
+            ..LiveBody::default()
+        })
+    }
+
+    fn tenant_off_event(&self, review: &BrowserReview, message: &Value) -> Result<LiveBody> {
+        let mut events = Vec::new();
+        if let Some(id) = message.get("id").cloned() {
+            events.push((
+                "app-frame",
+                json!({
+                    "frame": "review-card",
+                    "message": {
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": mcp::tool_result(
+                            json!({
+                                "error": "ai_tenant_off",
+                                "error_description": bilibi_agent_api::TENANT_OFF_MESSAGE,
+                            }),
+                            true,
+                        ),
+                    }
+                }),
+            ));
+        }
+        Ok(LiveBody {
+            html: self.render(review, false, true)?,
+            events,
             ..LiveBody::default()
         })
     }
@@ -342,7 +369,10 @@ impl PlanAuthority for BrowserReviewAuthority {
                 .access
                 .prove(tx, &self.claims, true, &self.trace, self.report.as_ref())
                 .await
-                .map_err(oauth_error)?
+                .map_err(|error| match error {
+                    OAuthError::TenantOff => Error::Refused("ai_tenant_off".into()),
+                    other => oauth_error(other),
+                })?
                 .with_client_identity(self.client.clone());
             if (scope.tenant(), scope.user()) != (self.tenant, self.user) {
                 return Err(Error::Forbidden);
@@ -366,7 +396,7 @@ impl LiveState<Scope, Error> for BrowserReviewPage {
                     .await
                     .map_err(review_error)?;
                 return Ok(LiveBody {
-                    html: self.html(request.db, request.scope, &review, true).await?,
+                    html: self.html(request.db, request.scope, &review).await?,
                     ..LiveBody::default()
                 });
             };
@@ -386,11 +416,11 @@ impl LiveState<Scope, Error> for BrowserReviewPage {
                 .map_err(review_error)?;
             if !review.pending() {
                 return Ok(LiveBody {
-                    html: self.html(request.db, request.scope, &review, true).await?,
+                    html: self.html(request.db, request.scope, &review).await?,
                     ..LiveBody::default()
                 });
             }
-            let claims = self
+            let claims = match self
                 .pages
                 .access
                 .review_claims(
@@ -401,7 +431,11 @@ impl LiveState<Scope, Error> for BrowserReviewPage {
                     review.user,
                 )
                 .await
-                .map_err(oauth_error)?;
+            {
+                Ok(claims) => claims,
+                Err(OAuthError::TenantOff) => return self.tenant_off_event(&review, &message),
+                Err(error) => return Err(oauth_error(error)),
+            };
             let report = review
                 .agent_self_report
                 .as_deref()
@@ -420,13 +454,16 @@ impl LiveState<Scope, Error> for BrowserReviewPage {
                 report: report.clone(),
                 client: client.clone(),
             };
-            let agent_scope = self
+            let agent_scope = match self
                 .pages
                 .access
                 .seal(request.db, &claims, &trace, report.as_ref())
                 .await
-                .map_err(oauth_error)?
-                .with_client_identity(client);
+            {
+                Ok(scope) => scope.with_client_identity(client),
+                Err(OAuthError::TenantOff) => return self.tenant_off_event(&review, &message),
+                Err(error) => return Err(oauth_error(error)),
+            };
             if (agent_scope.tenant(), agent_scope.user()) != (review.tenant, review.user) {
                 return Err(Error::Forbidden);
             }
@@ -441,7 +478,6 @@ impl LiveState<Scope, Error> for BrowserReviewPage {
                             "method":"ui/notifications/tool-result",
                             "params":mcp::tool_result(review.card.clone(), false)
                         }),
-                        true,
                     )
                     .await;
             }
@@ -451,7 +487,6 @@ impl LiveState<Scope, Error> for BrowserReviewPage {
                     request.scope,
                     &review,
                     json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}}),
-                    true,
                 )
                 .await;
             }
@@ -483,7 +518,6 @@ impl LiveState<Scope, Error> for BrowserReviewPage {
                 request.scope,
                 &review,
                 json!({"jsonrpc":"2.0","id":id,"result":result}),
-                false,
             )
             .await
         })

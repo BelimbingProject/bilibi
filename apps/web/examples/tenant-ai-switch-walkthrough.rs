@@ -185,9 +185,6 @@ async fn main() -> Result<()> {
     let registry = app
         .services
         .get::<bilibi_base::agent_api::Registry>("base/agent_api.registry")?;
-    let reviews = app
-        .services
-        .get::<bilibi_base::agent_api::Reviews>("base/agent_api.reviews")?;
     let server_app = app.clone();
     tokio::spawn(async move {
         let _ = axum::serve(
@@ -336,6 +333,18 @@ async fn main() -> Result<()> {
             .await?;
     }
 
+    // Also seed an unused single-use 2FA fresh proof for api_conn in Tenant 1
+    // (must be cleared on shutoff) and one for portable_conn in Tenant 2 (must stay).
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "INSERT INTO base_step_up_agent_windows(connection_id,tenant_id,user_id,operation,expires_at) VALUES($1,1,1,'fresh_core.user.ownership.transfer',now()+interval '5 minutes'),($2,2,2,'fresh_core.user.ownership.transfer',now()+interval '5 minutes')",
+                &[&api_conn, &portable_conn],
+            )
+            .await?;
+    }
+
     let mut run = Run { failures: 0 };
     let api_auth = format!("Bearer {api_token}");
     let mcp_auth = format!("Bearer {mcp_token}");
@@ -442,6 +451,170 @@ async fn main() -> Result<()> {
             .await?;
     }
 
+    // 2b. Ask-before-saving shutoff: review_entries refuses x-plan-only, without_review is refused,
+    // and reviewed plan + commit from the default Ask-before-saving MCP connection succeeds.
+    let review_entries_call = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "review_entries",
+            "arguments": {"operations": [{"key": SWITCH_OFF_TENANT_AI, "input": {}}]}
+        }
+    }))
+    .map_err(internal)?;
+    let r = send_http(
+        &addr,
+        "POST",
+        "/mcp",
+        &[
+            ("Authorization", &mcp_auth),
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json"),
+        ],
+        &review_entries_call,
+    )
+    .await?;
+    run.check(
+        "review_entries refuses x-plan-only core.agent.tenant_ai.switch_off",
+        r.status == 200
+            && r.json()["result"]["isError"] == true
+            && r.body.contains("invalid_input"),
+        format!("status={} body={}", r.status, r.body),
+    );
+    let mcp_commit_without_review = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {
+            "name": "commit",
+            "arguments": {
+                "operations": [{"key": SWITCH_OFF_TENANT_AI, "input": {}}],
+                "without_review": true
+            }
+        }
+    }))
+    .map_err(internal)?;
+    let r = send_http(
+        &addr,
+        "POST",
+        "/mcp",
+        &[
+            ("Authorization", &mcp_auth),
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json"),
+        ],
+        &mcp_commit_without_review,
+    )
+    .await?;
+    run.check(
+        "Ask-before-saving connection cannot commit switch_off with without_review=true",
+        r.status == 200
+            && r.json()["result"]["isError"] == true
+            && r.body.contains("review_required"),
+        format!("status={} body={}", r.status, r.body),
+    );
+    let mcp_plan_switch_off = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "tools/call",
+        "params": {
+            "name": "plan",
+            "arguments": {"operations": [{"key": SWITCH_OFF_TENANT_AI, "input": {}}]}
+        }
+    }))
+    .map_err(internal)?;
+    let r = send_http(
+        &addr,
+        "POST",
+        "/mcp",
+        &[
+            ("Authorization", &mcp_auth),
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json"),
+        ],
+        &mcp_plan_switch_off,
+    )
+    .await?;
+    run.check(
+        "Ask-before-saving connection plans core.agent.tenant_ai.switch_off",
+        r.status == 200 && r.json()["result"]["isError"] != true,
+        format!("status={}", r.status),
+    );
+    let mcp_commit_switch_off = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "tools/call",
+        "params": {
+            "name": "commit",
+            "arguments": {"operations": [{"key": SWITCH_OFF_TENANT_AI, "input": {}}]}
+        }
+    }))
+    .map_err(internal)?;
+    let r = send_http(
+        &addr,
+        "POST",
+        "/mcp",
+        &[
+            ("Authorization", &mcp_auth),
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json"),
+        ],
+        &mcp_commit_switch_off,
+    )
+    .await?;
+    run.check(
+        "Ask-before-saving connection commits reviewed core.agent.tenant_ai.switch_off",
+        r.status == 200
+            && r.json()["result"]["isError"] != true
+            && r.body.contains("\"enabled\":false"),
+        format!("status={} body={}", r.status, r.body),
+    );
+    let r = send_http(
+        &addr,
+        "POST",
+        "/mcp",
+        &[
+            ("Authorization", &mcp_auth),
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json"),
+        ],
+        &mcp_hello,
+    )
+    .await?;
+    run.check(
+        "Ask-before-saving connection gets 403 ai_tenant_off immediately after shutoff",
+        r.status == 403 && r.json()["error"] == "ai_tenant_off",
+        format!("status={} body={}", r.status, r.body),
+    );
+    // Re-enable in browser and re-seed Tenant 1 pending review, confirmation, and fresh 2FA proof
+    // for the Save-without-asking shutoff + all-six-doors checks below.
+    grants
+        .enable_tenant_ai(db, &browser_t1)
+        .await
+        .map_err(internal)?;
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "UPDATE base_agent_api_reviews SET status='open',outcome='{}'::jsonb,ended_at=NULL WHERE id=$1",
+                &[&review_t1],
+            )
+            .await?;
+        client
+            .execute(
+                "UPDATE core_agent_confirmations SET status='pending',ended_at=NULL WHERE id=$1",
+                &[&confirm_t1],
+            )
+            .await?;
+        client
+            .execute(
+                "INSERT INTO base_step_up_agent_windows(connection_id,tenant_id,user_id,operation,expires_at) VALUES($1,1,1,'fresh_core.user.ownership.transfer',now()+interval '5 minutes') ON CONFLICT DO NOTHING",
+                &[&api_conn],
+            )
+            .await?;
+    }
+
     // 3. Authorized AI app turns Tenant 1 off via reviewed core.agent.tenant_ai.switch_off.
     let r = send_http(
         &addr,
@@ -535,6 +708,25 @@ async fn main() -> Result<()> {
                 "rev1={rev1_status} conf1={conf1_status} rev2={rev2_status} conf2={conf2_status}"
             ),
         );
+        let fresh_t1: i64 = client
+            .query_one(
+                "SELECT count(*) FROM base_step_up_agent_windows WHERE connection_id=$1 AND operation LIKE 'fresh_%'",
+                &[&api_conn],
+            )
+            .await?
+            .get(0);
+        let fresh_t2: i64 = client
+            .query_one(
+                "SELECT count(*) FROM base_step_up_agent_windows WHERE connection_id=$1 AND operation LIKE 'fresh_%'",
+                &[&portable_conn],
+            )
+            .await?
+            .get(0);
+        run.check(
+            "Tenant 1 single-use 2FA fresh proof cleared; Tenant 2 fresh proof kept",
+            fresh_t1 == 0 && fresh_t2 == 1,
+            format!("fresh_t1={fresh_t1} fresh_t2={fresh_t2}"),
+        );
         run.check(
             "connection not revoked; switch and permission preserved",
             not_revoked && switch_kept && perm_kept == "skip_review",
@@ -602,9 +794,15 @@ async fn main() -> Result<()> {
     )
     .await?;
     run.check(
-        "door 4 (/ai/reviews browser bridge) refuses Tenant 1 with 403",
-        r.status == 403,
-        format!("status={}", r.status),
+        "door 4 (/ai/reviews browser bridge) shows administrator-turned-off message",
+        r.status == 200
+            && r.body.contains(bilibi_base::agent_api::TENANT_OFF_MESSAGE)
+            && !r.body.contains("review-card"),
+        format!(
+            "status={} has_msg={}",
+            r.status,
+            r.body.contains(bilibi_base::agent_api::TENANT_OFF_MESSAGE)
+        ),
     );
 
     let r = send_http(
@@ -616,9 +814,15 @@ async fn main() -> Result<()> {
     )
     .await?;
     run.check(
-        "door 5 (/ai/confirm) refuses Tenant 1 with 403",
-        r.status == 403,
-        format!("status={}", r.status),
+        "door 5 (/ai/confirm) shows administrator-turned-off message",
+        r.status == 200
+            && r.body.contains(bilibi_base::agent_api::TENANT_OFF_MESSAGE)
+            && !r.body.contains("ai-confirm-submit"),
+        format!(
+            "status={} has_msg={}",
+            r.status,
+            r.body.contains(bilibi_base::agent_api::TENANT_OFF_MESSAGE)
+        ),
     );
 
     let switch_into_t1 = serde_json::to_vec(&json!({
@@ -787,13 +991,27 @@ async fn main() -> Result<()> {
             )
             .await?
             .get(0);
-        let _ = reviews;
         run.check(
             "cancelled review and confirmation stay cancelled after restore",
             rev1_status == "cancelled" && conf1_status == "cancelled",
             format!("rev1={rev1_status} conf1={conf1_status}"),
         );
     }
+    let r = send_http(
+        &addr,
+        "GET",
+        &format!("/ai/reviews/{review_t1}"),
+        &[("Cookie", &cookie_t1)],
+        &[],
+    )
+    .await?;
+    run.check(
+        "after restore, /ai/reviews shows stored tenant-switch cancellation reason",
+        r.status == 200
+            && r.body
+                .contains("An administrator turned AI Connect off in this tenant."),
+        format!("status={}", r.status),
+    );
 
     if run.failures > 0 {
         eprintln!("Walkthrough failed with {} failure(s).", run.failures);

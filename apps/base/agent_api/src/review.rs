@@ -116,6 +116,7 @@ pub struct BrowserReview {
     pub user: i64,
     pub card: Value,
     pub status: String,
+    pub cancel_reason: Option<String>,
     pub agent_self_report: Option<String>,
     pub client_identity: Option<String>,
 }
@@ -222,7 +223,7 @@ impl Reviews {
         self.end_orphaned(db, scope.tenant(), scope.user()).await?;
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let row = client.query_opt(
-            "SELECT connection_id,tenant_id,user_id,card,status,agent_self_report,client_identity,committed_batches FROM base_agent_api_reviews WHERE id=$1 AND ((tenant_id=$2 AND user_id=$3) OR browser_session_hash=sha256(convert_to(encode($4,'hex'),'UTF8')))",
+            "SELECT connection_id,tenant_id,user_id,card,status,agent_self_report,client_identity,committed_batches,outcome->>'reason' FROM base_agent_api_reviews WHERE id=$1 AND ((tenant_id=$2 AND user_id=$3) OR browser_session_hash=sha256(convert_to(encode($4,'hex'),'UTF8')))",
             &[&id, &scope.tenant(), &scope.user(), &session],
         ).await.map_err(bilibi_database::Error::from)?.ok_or(Error::Forbidden)?;
         let mut card: Value = row.get(3);
@@ -240,6 +241,7 @@ impl Reviews {
             user: row.get(2),
             card,
             status: row.get(4),
+            cancel_reason: row.get(8),
             agent_self_report: row.get(5),
             client_identity: row.get(6),
         })
@@ -349,8 +351,7 @@ impl Reviews {
     }
 
     /// Cancels every open or refused review in `tenant` inside the caller's
-    /// transaction, leaving any review currently committing in this transaction
-    /// alone so a reviewed tenant-shutoff card finishes cleanly.
+    /// transaction, returning the cancelled review IDs to broadcast after commit.
     pub async fn cancel_tenant_in(
         &self,
         sql: &(impl tokio_postgres::GenericClient + Sync),
@@ -359,7 +360,7 @@ impl Reviews {
     ) -> Result<Vec<String>> {
         let rows = sql
             .query(
-                "UPDATE base_agent_api_reviews SET status='cancelled',outcome=jsonb_build_object('reason',$2::text),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb,committed_batches='[]'::jsonb WHERE tenant_id=$1 AND status IN ('open','refused') AND id IS DISTINCT FROM NULLIF(current_setting('bilibi.committing_review_id', true), '') RETURNING id",
+                "UPDATE base_agent_api_reviews SET status='cancelled',outcome=jsonb_build_object('reason',$2::text),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb,committed_batches='[]'::jsonb WHERE tenant_id=$1 AND status IN ('open','refused') RETURNING id",
                 &[&tenant, &reason],
             )
             .await
