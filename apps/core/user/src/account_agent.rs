@@ -197,7 +197,20 @@ fn reserve_member_locks(
                 Box::pin(async move {
                     Ok(users()?
                         .sessions
-                        .lock_account_credentials(tx, scope.tenant(), user)
+                        .lock_account_delegated_credentials(tx, scope.tenant(), user)
+                        .await?)
+                })
+            }),
+        );
+        client.reserve_plan_lock(
+            "core/user",
+            "2_sessions".into(),
+            user,
+            Box::new(|tx, scope, user| {
+                Box::pin(async move {
+                    Ok(users()?
+                        .sessions
+                        .lock_account_sessions(tx, scope.tenant(), user)
                         .await?)
                 })
             }),
@@ -206,7 +219,7 @@ fn reserve_member_locks(
     if let Some(person) = person {
         client.reserve_plan_lock(
             "core/user",
-            "2_person".into(),
+            "3_person".into(),
             person.get(),
             Box::new(|tx, scope, id| {
                 Box::pin(async move {
@@ -225,7 +238,7 @@ fn reserve_member_locks(
     }
     client.reserve_plan_lock(
         "core/user",
-        "3_user".into(),
+        "4_user".into(),
         user,
         Box::new(|tx, scope, user| {
             Box::pin(async move {

@@ -399,10 +399,10 @@ impl Sessions {
             .cloned()
             .collect())
     }
-    /// Locks an account's delegated credentials and live sessions in ID order
-    /// before an owner locks the account row, matching `AgentAccess::prove`
-    /// and `Sessions::hold` lock ordering (`credentials -> sessions -> user`).
-    pub async fn lock_account_credentials(
+    /// Locks an account's delegated credentials before an owner locks sessions
+    /// or the account row, matching `AgentAccess::prove` and `Sessions::hold`
+    /// lock ordering (`credentials -> sessions -> user`).
+    pub async fn lock_account_delegated_credentials(
         &self,
         sql: &tokio_postgres::Transaction<'_>,
         tenant: i64,
@@ -414,12 +414,39 @@ impl Sessions {
         for revoker in self.credential_revokers()? {
             revoker.lock_before_account(sql, tenant, user).await?;
         }
+        Ok(())
+    }
+    /// Locks an account's live sessions (including sessions where it is the
+    /// impersonating operator) in ID order. Callers must lock delegated
+    /// credentials first via [`Self::lock_account_delegated_credentials`].
+    pub async fn lock_account_sessions(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
+        tenant: i64,
+        user: i64,
+    ) -> Result<()> {
+        if tenant <= 0 || user <= 0 {
+            return Err(Error::Invalid);
+        }
         sql.query(
             "SELECT id FROM sessions WHERE tenant_id=$1 AND (user_id=$2 OR impersonator_id=$2) ORDER BY id FOR UPDATE",
             &[&tenant, &user],
         )
         .await?;
         Ok(())
+    }
+    /// Locks an account's delegated credentials and live sessions in ID order
+    /// before an owner locks the account row, matching `AgentAccess::prove`
+    /// and `Sessions::hold` lock ordering (`credentials -> sessions -> user`).
+    pub async fn lock_account_credentials(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
+        tenant: i64,
+        user: i64,
+    ) -> Result<()> {
+        self.lock_account_delegated_credentials(sql, tenant, user)
+            .await?;
+        self.lock_account_sessions(sql, tenant, user).await
     }
     /// Revoke pending challenges, delegated credentials and all holder
     /// sessions in the owner's audited transaction, except the session the

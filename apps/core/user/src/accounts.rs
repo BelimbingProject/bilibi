@@ -1,7 +1,7 @@
 //! Account administration: the tenant-owned writes behind `/users/{id}` and
 //! the signed-in person's own profile. Every command takes
 //! the sealed scope, re-proves the actor, authorizes its capability inside one
-//! `MutationTransaction`, and honours the Credentials → Company → Person → User
+//! `MutationTransaction`, and honours the Credentials → Sessions → Company → Person → User
 //! lock order for tenant membership changes. Shared identity credentials are never an
 //! administrator input.
 use crate::{
