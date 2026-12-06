@@ -127,6 +127,7 @@ the checks and which fields are withheld.
 | Timeout | The count and the page run in one read-only transaction under a 5 s local statement timeout. A read that outlasts it returns an empty page with `timed_out`, not an error |
 
 - Both take `&mut tokio_postgres::Client`, because the timeout is local to a transaction.
+- `examples/bounded-evidence.rs` (`base/audit_views`) checks each bound.
 
 ### Exact filters
 
@@ -141,7 +142,6 @@ the checks and which fields are withheld.
 - Each is a bound parameter inside the tenant predicate; capability checks stay with the caller.
 - The record trail uses the kind-and-ID index (`auditable_type, auditable_id, occurred_at`), one actor the actor index (`actor_type, actor_id, occurred_at`), both within the period and the bounds above.
 - `examples/exact-filters.rs` (`base/audit_views`) checks both against look-alike rows and on the rendered pages.
-- `examples/bounded-evidence.rs` (`base/audit_views`) checks each bound.
 
 ## Personal-data erasure
 
