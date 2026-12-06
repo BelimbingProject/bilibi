@@ -9,6 +9,7 @@
 //!
 //! `web` is the operator's AI Interactions list and record pages
 //! (`/system/ai-interactions`).
+mod callers;
 mod contributions;
 mod gateway;
 mod providers;
@@ -16,9 +17,10 @@ mod retention;
 mod store;
 mod web;
 
+pub use callers::{SystemCaller, SYSTEM_CALLERS};
 pub use contributions::{
-    AUTOMATION_ENABLED, COMPANY_ENABLED, ENABLED, LIST, PROVIDERS, PROVIDER_KEYS, RETENTION_DAYS,
-    TIMEOUT_SECONDS,
+    AUTOMATION_ENABLED, COMPANY_ENABLED, DOMAIN_ENABLED, ENABLED, LIST, PROVIDERS, PROVIDER_KEYS,
+    RETENTION_DAYS, TIMEOUT_SECONDS,
 };
 pub use gateway::{
     ANSWER_CHARACTERS_MAX, CUT_OFF_GRACE, INSTRUCTIONS_CHARACTERS_MAX, TEXT_CHARACTERS_MAX,
@@ -32,11 +34,11 @@ use bilibi_module_registry::{
     contributions::{
         Access, CompanyScope, Method, PageWrites, Pending, Route, PAGE_WRITES, ROUTES,
     },
-    Contribution, Module, Provenance, Service,
+    Catalog, Contribution, Module, Provenance, Service,
 };
 use bilibi_settings::Settings;
-use bilibi_tenancy::Scope;
-use std::{sync::Arc, time::Duration};
+use bilibi_tenancy::{Authentication, Scope};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio_postgres::GenericClient;
 
 pub const MODULE: &str = "base/ai";
@@ -61,8 +63,8 @@ pub struct Request<'a> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Reason {
     /// AI is off for the installation or the scope's company, the scope has
-    /// no company, or (for a system principal) automation AI is off for the
-    /// tenant.
+    /// no company, or (for a system principal) the principal is not approved
+    /// for the calling module or its tenant switch is off.
     Disabled,
     /// No provider is configured, or none by the requested name.
     NotConfigured,
@@ -108,6 +110,8 @@ pub enum Availability {
 pub struct Ai {
     settings: Arc<Settings>,
     integration: Arc<Integration>,
+    authentication: Arc<Authentication>,
+    system_callers: BTreeMap<&'static str, &'static str>,
 }
 impl Ai {
     /// The newest interactions this scope may see, behind [`LIST`]: its own
@@ -140,9 +144,12 @@ inventory::submit! {
         dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/settings", "base/integration", "base/queue", "base/schedule", "base/ui", "base/datetime", "base/locale", "base/menu", "base/grid", "base/agent_api"],
         migrations: &[("base-ai-001-interactions", include_str!("../migrations/001-interactions.sql"))],
         services: &[Service { id: SERVICE, factory: |services| {
+            let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;
             Ok(Arc::new(Ai {
                 settings: services.get::<Settings>("base/settings.store")?,
                 integration: services.get::<Integration>(bilibi_integration::SERVICE)?,
+                authentication: services.get::<Authentication>("base/tenancy.authentication")?,
+                system_callers: callers::from_catalog(&catalog)?,
             }))
         } }, Service { id: PAGES, factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {

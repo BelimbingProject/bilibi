@@ -23,11 +23,15 @@ use axum::{
     Json, Router,
 };
 use bilibi_ai::{
-    Ai, Answer, Availability, Filter, Reason, Request, COMPANY_ENABLED, ENABLED, LIST, PROVIDERS,
-    PROVIDER_KEYS, RETENTION_WORKER, SERVICE, TEXT_CHARACTERS_MAX, TIMEOUT_SECONDS,
+    Ai, Answer, Availability, Filter, Reason, Request, SystemCaller, AUTOMATION_ENABLED,
+    COMPANY_ENABLED, DOMAIN_ENABLED, ENABLED, LIST, PROVIDERS, PROVIDER_KEYS, RETENTION_WORKER,
+    SERVICE, SYSTEM_CALLERS, TEXT_CHARACTERS_MAX, TIMEOUT_SECONDS,
 };
+use bilibi_authz::{SystemPrincipalDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_database::{Db, Error, MutationBoundary};
-use bilibi_module_registry::{Contribution, Layer, Module, Provenance, Services};
+use bilibi_module_registry::{
+    Catalog, Consumer, Contribution, Layer, Module, Provenance, Services,
+};
 use bilibi_settings::{
     Definition, Editor, ScopeKind, Setting, Settings, Target, ValueType, DEFINITIONS,
 };
@@ -52,9 +56,29 @@ const REVEALABLE: &str = "ai_walkthrough.revealable_secret";
 const REVEALABLE_VALUE: &str = "walkthrough-revealable-value";
 const SECRET_VIEW: &str = "base.settings.secret.view";
 const WALKTHROUGH: &str = "extensions/ai_walkthrough";
+const DOMAIN_BOT_MODULE: &str = "walkthrough/bot";
+const DOMAIN_BOT_PRINCIPAL: &str = "walkthrough-bot";
+const UNAPPROVED_PRINCIPAL: &str = "walkthrough-unapproved";
 
 inventory::submit! { Module { id: WALKTHROUGH, layer: Layer::Extensions,
 dependencies: &["base/settings"], migrations: &[], services: &[] } }
+inventory::submit! { Module { id: DOMAIN_BOT_MODULE, layer: Layer::Domains,
+dependencies: &["base/ai", "base/authz"], migrations: &[], services: &[] } }
+inventory::submit! { Contribution::new(VOCABULARY, DOMAIN_BOT_MODULE,
+Provenance { module: DOMAIN_BOT_MODULE, source: file!(), line: line!() },
+&VocabularyContribution {
+    domains: &[],
+    verbs: &[],
+    capabilities: &[],
+    roles: &[],
+    system_principals: &[
+        SystemPrincipalDefinition { name: DOMAIN_BOT_PRINCIPAL, capabilities: &[] },
+        SystemPrincipalDefinition { name: UNAPPROVED_PRINCIPAL, capabilities: &[] },
+    ],
+}) }
+inventory::submit! { Contribution::new(SYSTEM_CALLERS, "walkthrough/bot.caller",
+Provenance { module: DOMAIN_BOT_MODULE, source: file!(), line: line!() },
+&SystemCaller { principal: DOMAIN_BOT_PRINCIPAL }) }
 inventory::submit! { Contribution::new(DEFINITIONS, REVEALABLE,
 Provenance { module: WALKTHROUGH, source: file!(), line: line!() },
 &Setting::Definition(Definition {
@@ -526,7 +550,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         .collect();
     checks.check(
         "every setting has a System Settings editor",
-        editors.len() == 7,
+        editors.len() == 8,
         editors.join(","),
     );
 
@@ -997,6 +1021,201 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         matches!(record, Err(Error::NotFound)),
         format!("{:?}", record.map(|html| html.len())),
     );
+
+    println!("== approved Domain system principals");
+    let bot_t1 = authentication
+        .for_principal(&**db.get().await?, 1, DOMAIN_BOT_PRINCIPAL)
+        .await?;
+    let bot_t2 = authentication
+        .for_principal(&**db.get().await?, 2, DOMAIN_BOT_PRINCIPAL)
+        .await?;
+    let unapproved = authentication
+        .for_principal(&**db.get().await?, 1, UNAPPROVED_PRINCIPAL)
+        .await?;
+    let bot_request = |module: &'static str, provider: Option<&'static str>| Request {
+        module,
+        provider,
+        instructions: INSTRUCTIONS,
+        text: TEXT,
+        deadline: five,
+    };
+    let before = calls();
+    let unapproved_avail = ai
+        .availability(&**db.get().await?, &unapproved, None)
+        .await?;
+    let unapproved_gen = ai
+        .generate(db, &unapproved, bot_request(DOMAIN_BOT_MODULE, None))
+        .await;
+    checks.check(
+        "unapproved system principal is refused without calling the provider",
+        unapproved_avail == Availability::Unavailable(Reason::Disabled)
+            && reason(&unapproved_gen) == Some(Reason::Disabled)
+            && calls() == before,
+        format!("avail={unapproved_avail:?}, gen={unapproved_gen:?}"),
+    );
+    set(db, Target::Tenant, AUTOMATION_ENABLED, json!(true)).await?;
+    let off_default = ai
+        .generate(db, &bot_t1, bot_request(DOMAIN_BOT_MODULE, None))
+        .await;
+    checks.check(
+        "approved Domain principal stays off by default even when ai.automation_enabled is on",
+        reason(&off_default) == Some(Reason::Disabled) && calls() == before,
+        format!("{off_default:?}"),
+    );
+    set(db, Target::Tenant, DOMAIN_ENABLED, json!(true)).await?;
+    let wrong_module = ai.generate(db, &bot_t1, bot_request(MODULE, None)).await;
+    checks.check(
+        "approved Domain principal calling under another module is refused",
+        reason(&wrong_module) == Some(Reason::Disabled) && calls() == before,
+        format!("{wrong_module:?}"),
+    );
+    let bot_avail = ai.availability(&**db.get().await?, &bot_t1, None).await?;
+    let bot_ok = ai
+        .generate(db, &bot_t1, bot_request(DOMAIN_BOT_MODULE, None))
+        .await?;
+    let bot_keyed = ai
+        .generate(db, &bot_t1, bot_request(DOMAIN_BOT_MODULE, Some("keyed")))
+        .await?;
+    let bot_sent_key = seen
+        .lock()
+        .expect("fake server state")
+        .authorization
+        .clone();
+    let bot_id = match &bot_keyed {
+        Answer::Generated(generated) => generated.interaction_id.clone(),
+        Answer::Unavailable { .. } => String::new(),
+    };
+    let bot_row = ai.interaction(&**db.get().await?, &admin, &bot_id).await?;
+    checks.check(
+        "approved Domain principal generates with default and keyed providers, audited with principal",
+        matches!(bot_avail, Availability::Available { .. })
+            && matches!(&bot_ok, Answer::Generated(g) if g.text == REPLY)
+            && matches!(&bot_keyed, Answer::Generated(g) if g.text == REPLY && g.provider == "keyed")
+            && bot_sent_key.as_deref() == Some(&format!("Bearer {KEY}"))
+            && bot_row.principal.as_deref() == Some(DOMAIN_BOT_PRINCIPAL)
+            && bot_row.user_id.is_none()
+            && bot_row.module == DOMAIN_BOT_MODULE,
+        format!("id={bot_id}, principal={:?}, module={}", bot_row.principal, bot_row.module),
+    );
+    let direct_key = settings
+        .get(&**db.get().await?, &bot_t1, Target::Tenant, PROVIDER_KEYS)
+        .await;
+    checks.check(
+        "approved Domain principal still cannot read ai.provider_keys directly",
+        matches!(direct_key, Err(Error::Forbidden)),
+        format!("{:?}", direct_key.err()),
+    );
+    let bot_t2_answer = ai
+        .generate(db, &bot_t2, bot_request(DOMAIN_BOT_MODULE, None))
+        .await;
+    checks.check(
+        "tenant 1's ai.domain_enabled does not turn tenant 2 on",
+        reason(&bot_t2_answer) == Some(Reason::Disabled),
+        format!("{bot_t2_answer:?}"),
+    );
+    set(db, Target::Global, ENABLED, json!(false)).await?;
+    let bot_master_off = ai
+        .generate(db, &bot_t1, bot_request(DOMAIN_BOT_MODULE, None))
+        .await;
+    checks.check(
+        "installation switch off overrides ai.domain_enabled",
+        reason(&bot_master_off) == Some(Reason::Disabled),
+        format!("{bot_master_off:?}"),
+    );
+    set(db, Target::Global, ENABLED, json!(true)).await?;
+    // Boot refusal checks for invalid SYSTEM_CALLERS contributions: wildcards,
+    // reserved principals, non-Domain layer, undeclared principals, duplicates.
+    let bad_callers: [(&str, Contribution); 5] = [
+        (
+            "wildcard principal",
+            Contribution::new(
+                SYSTEM_CALLERS,
+                "walkthrough/bot.bad_wildcard",
+                Provenance {
+                    module: DOMAIN_BOT_MODULE,
+                    source: file!(),
+                    line: line!(),
+                },
+                &SystemCaller { principal: "cx-*" },
+            ),
+        ),
+        (
+            "reserved watchers principal",
+            Contribution::new(
+                SYSTEM_CALLERS,
+                "walkthrough/bot.bad_watchers",
+                Provenance {
+                    module: DOMAIN_BOT_MODULE,
+                    source: file!(),
+                    line: line!(),
+                },
+                &SystemCaller {
+                    principal: "watchers",
+                },
+            ),
+        ),
+        (
+            "non-Domain module",
+            Contribution::new(
+                SYSTEM_CALLERS,
+                "extensions/ai_walkthrough.bad_layer",
+                Provenance {
+                    module: WALKTHROUGH,
+                    source: file!(),
+                    line: line!(),
+                },
+                &SystemCaller {
+                    principal: DOMAIN_BOT_PRINCIPAL,
+                },
+            ),
+        ),
+        (
+            "undeclared principal",
+            Contribution::new(
+                SYSTEM_CALLERS,
+                "walkthrough/bot.bad_undeclared",
+                Provenance {
+                    module: DOMAIN_BOT_MODULE,
+                    source: file!(),
+                    line: line!(),
+                },
+                &SystemCaller {
+                    principal: "never-declared",
+                },
+            ),
+        ),
+        (
+            "duplicate principal",
+            Contribution::new(
+                SYSTEM_CALLERS,
+                "walkthrough/bot.bad_dup",
+                Provenance {
+                    module: DOMAIN_BOT_MODULE,
+                    source: file!(),
+                    line: line!(),
+                },
+                &SystemCaller {
+                    principal: DOMAIN_BOT_PRINCIPAL,
+                },
+            ),
+        ),
+    ];
+    for (case, bad) in &bad_callers {
+        let consumers = inventory::iter::<Consumer>.into_iter().collect();
+        let mut contributions: Vec<&Contribution> =
+            inventory::iter::<Contribution>.into_iter().collect();
+        contributions.push(bad);
+        let refused = Catalog::build(&modules, consumers, contributions).is_err();
+        checks.check(
+            &format!("boot refuses {case}"),
+            refused,
+            if refused {
+                "refused"
+            } else {
+                "UNEXPECTEDLY accepted"
+            },
+        );
+    }
 
     println!("== retention");
     let scheduled = inventory::iter::<Contribution>.into_iter().any(|entry| {

@@ -6,8 +6,8 @@
 //! the unit's next connection afterwards (ADR 38).
 use crate::{
     contributions::{
-        AUTOMATION_ENABLED, COMPANY_ENABLED, ENABLED, PROVIDERS, PROVIDER_KEYS, TIMEOUT_MAX,
-        TIMEOUT_MIN, TIMEOUT_SECONDS,
+        AUTOMATION_ENABLED, COMPANY_ENABLED, DOMAIN_ENABLED, ENABLED, GATEWAY_PRINCIPAL, PROVIDERS,
+        PROVIDER_KEYS, TIMEOUT_MAX, TIMEOUT_MIN, TIMEOUT_SECONDS,
     },
     providers::{self, Provider},
     store, Ai, Answer, Availability, Generated, Reason, Request,
@@ -91,6 +91,9 @@ impl Ai {
     ) -> Result<Configured> {
         let (target, switch) = match (scope.principal(), scope.current_company()) {
             (Some("watchers"), _) => (Target::Tenant, AUTOMATION_ENABLED),
+            (Some(principal), _) if self.system_callers.contains_key(principal) => {
+                (Target::Tenant, DOMAIN_ENABLED)
+            }
             (Some(_), _) => return Ok(Configured::Unavailable(Reason::Disabled)),
             (None, Some(company)) => (Target::Company(company), COMPANY_ENABLED),
             (None, None) => (Target::Tenant, COMPANY_ENABLED),
@@ -173,16 +176,35 @@ impl Ai {
         let started = Instant::now();
         let (configured, key) = {
             let client = db.get().await?;
-            let configured = if scope.principal().is_some() && request.module != "base/watchers" {
+            let principal_allowed = match scope.principal() {
+                None => true,
+                Some("watchers") => request.module == "base/watchers",
+                Some(principal) => self.system_callers.get(principal) == Some(&request.module),
+            };
+            let configured = if !principal_allowed {
                 Configured::Unavailable(Reason::Disabled)
             } else {
                 self.configured(&**client, scope, request.provider).await?
             };
             let key = match &configured {
                 Configured::Ready { provider, .. } => {
+                    let key_scope = if scope.principal().is_some() {
+                        Some(
+                            self.authentication
+                                .for_principal(&**client, scope.tenant(), GATEWAY_PRINCIPAL)
+                                .await?,
+                        )
+                    } else {
+                        None
+                    };
                     let stored = self
                         .settings
-                        .get(&**client, scope, Target::Tenant, PROVIDER_KEYS)
+                        .get(
+                            &**client,
+                            key_scope.as_ref().unwrap_or(scope),
+                            Target::Tenant,
+                            PROVIDER_KEYS,
+                        )
                         .await?;
                     providers::keys(&stored.value)
                         .ok_or(Error::Internal)?
