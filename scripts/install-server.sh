@@ -6,8 +6,8 @@
 # The layout, and why it is this way, is in docs/server-install.md.
 #
 #   install-server.sh create <instance> --role dev|staging|production --site <staff-host> [--public-site <public-host> | --no-public-site] [--staff-bind <address> | --no-staff-bind] [--public-bind <address>] [--port <n>] [--tls internal|cloudflare] [--cloudflare-token-stdin]
-#   install-server.sh trust <instance> --github|--operator-key <public.pem> --repo <owner/name> --repo-id <n> [--workflow <identity>] --minimum-tag <setup-vX.Y.Z|nightly-YYYY-MM-DD[-HHMM]>
-#   install-server.sh release <instance> <setup archive> --tag <setup-vX.Y.Z|nightly-YYYY-MM-DD[-HHMM]> [--proof <proof.json>]
+#   install-server.sh trust <instance> --github|--operator-key <public.pem> --repo <owner/name> --repo-id <n> [--workflow <identity>] --minimum-tag <app-vX.Y.Z|setup-vX.Y.Z|nightly-YYYY-MM-DD[-HHMM]>
+#   install-server.sh release <instance> <application archive> --tag <app-vX.Y.Z|setup-vX.Y.Z|nightly-YYYY-MM-DD[-HHMM]> [--proof <proof.json>]
 #   install-server.sh mail <instance> --host <relay> --port <n> --username <user> --tls starttls|implicit_tls --from-address <address> [--from-name <name>] --password-stdin
 #   install-server.sh create-owner <instance> --email <owner address> [--name <name>] [--company-name <name>]
 #   install-server.sh tenant-provision <instance> --tenant-name <name> --company-name <name> --company-code <code> --owner-email <address>
@@ -17,16 +17,16 @@
 #   install-server.sh identity-recover <instance> --email <old> --new-email <new>
 #   install-server.sh identity-delete <instance> --email <address> --confirm <address>
 #   install-server.sh identity-retention <instance>
-#   install-server.sh installer <instance> <bilibi-installer binary> --tag <setup-vX.Y.Z|nightly-YYYY-MM-DD[-HHMM]> [--proof <proof.json>]
+#   install-server.sh installer <instance> <bilibi-installer binary> --tag <app-vX.Y.Z|setup-vX.Y.Z|nightly-YYYY-MM-DD[-HHMM]> [--proof <proof.json>]
 #   install-server.sh github-app --client-id <id> --repo <owner/name>   (the App private key on standard input)
 #   install-server.sh github-app --check | --remove
-#   install-server.sh verify <instance> <file> --kind server-tools|installer|setup --tag <setup-vX.Y.Z|nightly-YYYY-MM-DD[-HHMM]> [--proof <proof.json>]
+#   install-server.sh verify <instance> <file> --kind server-tools|installer|setup --tag <app-vX.Y.Z|setup-vX.Y.Z|nightly-YYYY-MM-DD[-HHMM]> [--proof <proof.json>]
 #   install-server.sh switch <instance> <release number>
 #   install-server.sh status [<instance>]
 #   bilibi update <instance> [--to X.Y.Z | --undo]
 #   install-server.sh --json <command> ...   one JSON line per step, for an AI agent or script
 #
-# A tag is a stable setup-vX.Y.Z or a nightly-YYYY-MM-DD[-HHMM]. The trust minimum tag
+# A tag is a stable app-vX.Y.Z (or legacy setup-vX.Y.Z) or a nightly-YYYY-MM-DD[-HHMM]. The trust minimum tag
 # picks the instance's one channel; a tag of the other channel is refused.
 # Only the layout, the first release and the installer service live here.
 # Build releases in a separate development checkout, then install a tested release here.
@@ -70,10 +70,10 @@ say() { printf '%s\n' "$*"; }
 need_root() { [[ $(id -u) -eq 0 ]] || fail 'run this as root' "sudo $0 $*" NOT_ROOT; }
 valid_name() { [[ $1 =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]]; }
 valid_repository() { [[ $1 =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; }
-# A release tag names one channel: a stable setup-vX.Y.Z or a trial nightly-YYYY-MM-DD,
+# A release tag names one channel: a stable app-vX.Y.Z (or legacy setup-vX.Y.Z) or a trial nightly-YYYY-MM-DD,
 # optionally with its build time (nightly-YYYY-MM-DD-HHMM) so one day can have several.
 # Release trust is pinned to one channel, and never mixes the two.
-valid_setup_tag() { [[ $1 =~ ^setup-v[0-9]+\.[0-9]+\.[0-9]+$ || $1 =~ ^nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]{4})?$ ]]; }
+valid_setup_tag() { [[ $1 =~ ^(app|setup)-v[0-9]+\.[0-9]+\.[0-9]+$ || $1 =~ ^nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]{4})?$ ]]; }
 instance_dir() { printf '%s/%s' "$root" "$1"; }
 release_policy() { printf '%s/trust/release.json' "$(instance_dir "$1")"; }
 release_state() { printf '%s/trust/release-state.json' "$(instance_dir "$1")"; }
@@ -789,12 +789,12 @@ EOF
     [[ -z $public_site ]] || say "$instance: the public listener answers for the hostnames of each workspace's public site. Once a workspace exists, add $public_site to it under Administration, Public site (or run: $0 public-hostname $instance --tenant <id> --hostname $public_site)."
     [[ -z $public_site ]] || say "$instance: public site at https://$public_site (backend 127.0.0.1:$public_port)"
     if [[ ! -f $(release_policy "$instance") ]]; then
-        say "Next: pin release trust with: $0 trust $instance --github|--operator-key <public.pem> --repo <owner/name> --repo-id <n> --minimum-tag <setup-vX.Y.Z>"
+        say "Next: pin release trust with: $0 trust $instance --github|--operator-key <public.pem> --repo <owner/name> --repo-id <n> --minimum-tag <app-vX.Y.Z>"
     elif [[ -z $(current_release "$instance") ]]; then
-        say "Next: put a verified release into service with: $0 release $instance <setup archive> --tag <setup-vX.Y.Z> [--proof <proof.json>]"
+        say "Next: put a verified release into service with: $0 release $instance <application archive> --tag <app-vX.Y.Z> [--proof <proof.json>]"
     fi
     if [[ ! -x $(installer_bin "$instance") ]]; then
-        say "Then let the Software page install releases here with: $0 installer $instance <bilibi-installer> --tag <setup-vX.Y.Z> [--proof <proof.json>]"
+        say "Then let the Software page install releases here with: $0 installer $instance <bilibi-installer> --tag <app-vX.Y.Z> [--proof <proof.json>]"
     fi
 }
 
@@ -873,8 +873,8 @@ artifact_target() {
     case $kind in
         setup)
             # A target starts with a letter, so a nightly's -HHMM is never read as part of it.
-            [[ $name =~ ^bilibi-(setup-v[0-9]+\.[0-9]+\.[0-9]+|nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]{4})?)-([A-Za-z][A-Za-z0-9_.-]*)\.tar\.gz$ ]] ||
-                fail 'the setup archive name must be bilibi-setup-vX.Y.Z-<target>.tar.gz or bilibi-nightly-YYYY-MM-DD[-HHMM]-<target>.tar.gz' 'use the published file name unchanged' INVALID_INPUT
+            [[ $name =~ ^bilibi-(app-v[0-9]+\.[0-9]+\.[0-9]+|setup-v[0-9]+\.[0-9]+\.[0-9]+|nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]{4})?)-([A-Za-z][A-Za-z0-9_.-]*)\.tar\.gz$ ]] ||
+                fail 'the application archive name must be bilibi-app-vX.Y.Z-<target>.tar.gz, bilibi-setup-vX.Y.Z-<target>.tar.gz, or bilibi-nightly-YYYY-MM-DD[-HHMM]-<target>.tar.gz' 'use the published file name unchanged' INVALID_INPUT
             printf '%s' "${BASH_REMATCH[3]}"
             ;;
         installer)
@@ -1011,7 +1011,7 @@ installer() {
         esac
     done
     [[ -n $tag ]] || usage
-    valid_setup_tag "$tag" || fail 'the release tag must be setup-vX.Y.Z or nightly-YYYY-MM-DD[-HHMM]' '' INVALID_INPUT
+    valid_setup_tag "$tag" || fail 'the release tag must be app-vX.Y.Z, setup-vX.Y.Z, or nightly-YYYY-MM-DD[-HHMM]' '' INVALID_INPUT
     need_root installer "$@"
     # A downloaded release asset has no execute bit; the verified copy is
     # installed with its own mode below.
@@ -1105,7 +1105,7 @@ verify_command() {
     done
     [[ $kind == setup || $kind == installer || $kind == server-tools ]] || usage
     [[ -n $tag ]] || usage
-    valid_setup_tag "$tag" || fail 'the release tag must be setup-vX.Y.Z or nightly-YYYY-MM-DD[-HHMM]' '' INVALID_INPUT
+    valid_setup_tag "$tag" || fail 'the release tag must be app-vX.Y.Z, setup-vX.Y.Z, or nightly-YYYY-MM-DD[-HHMM]' '' INVALID_INPUT
     need_root verify
     [[ -f $source ]] || fail "$source is not a file"
     stage_source "$source"
@@ -1247,7 +1247,7 @@ release() {
         esac
     done
     [[ -n $tag ]] || usage
-    valid_setup_tag "$tag" || fail 'the release tag must be setup-vX.Y.Z or nightly-YYYY-MM-DD[-HHMM]' '' INVALID_INPUT
+    valid_setup_tag "$tag" || fail 'the release tag must be app-vX.Y.Z, setup-vX.Y.Z, or nightly-YYYY-MM-DD[-HHMM]' '' INVALID_INPUT
     need_root release "$@"
     lock_release_policy "$instance"
     [[ -f $source ]] || fail "$source is not a setup release archive"
@@ -1385,7 +1385,7 @@ create_owner() {
     shift
     instance_exists "$instance" || fail "no instance named $instance" "create it first: $0 create $instance --role production --site <host>" NO_INSTANCE
     local dir; dir=$(instance_dir "$instance")
-    [[ -x $dir/current/bilibi-web ]] || fail "$instance has no release in service" "put one in service first: $0 release $instance <setup archive> --tag <setup-vX.Y.Z> [--proof <proof.json>]" NO_RELEASE
+    [[ -x $dir/current/bilibi-web ]] || fail "$instance has no release in service" "put one in service first: $0 release $instance <application archive> --tag <app-vX.Y.Z> [--proof <proof.json>]" NO_RELEASE
     with_env "$instance" "$dir/current/bilibi-web" create-owner "$@"
 }
 # =========================================================== tenant-provision
@@ -1410,7 +1410,7 @@ tenant_provision() {
     need_root tenant-provision "$instance" "${args[@]}"
     instance_exists "$instance" || fail "no instance named $instance" "create it first: $0 create $instance --role production --site <host>" NO_INSTANCE
     local dir; dir=$(instance_dir "$instance")
-    [[ -x $dir/current/bilibi-web ]] || fail "$instance has no release in service" "put one in service first: $0 release $instance <setup archive> --tag <setup-vX.Y.Z> [--proof <proof.json>]" NO_RELEASE
+    [[ -x $dir/current/bilibi-web ]] || fail "$instance has no release in service" "put one in service first: $0 release $instance <application archive> --tag <app-vX.Y.Z> [--proof <proof.json>]" NO_RELEASE
     with_env "$instance" "$dir/current/bilibi-web" tenant-provision "${args[@]}"
 }
 # ========================================================= two-factor-reset
@@ -1424,7 +1424,7 @@ two_factor_reset() {
     shift
     instance_exists "$instance" || fail "no instance named $instance" "create it first: $0 create $instance --role production --site <host>" NO_INSTANCE
     local dir; dir=$(instance_dir "$instance")
-    [[ -x $dir/current/bilibi-web ]] || fail "$instance has no release in service" "put one in service first: $0 release $instance <setup archive> --tag <setup-vX.Y.Z> [--proof <proof.json>]" NO_RELEASE
+    [[ -x $dir/current/bilibi-web ]] || fail "$instance has no release in service" "put one in service first: $0 release $instance <application archive> --tag <app-vX.Y.Z> [--proof <proof.json>]" NO_RELEASE
     with_env "$instance" "$dir/current/bilibi-web" two-factor-reset "$@"
 }
 # The hostname that names a workspace's public site on the public listener.
@@ -1435,7 +1435,7 @@ public_hostname() {
     shift
     instance_exists "$instance" || fail "no instance named $instance" "create it first: $0 create $instance --role production --site <host> --public-site <host>" NO_INSTANCE
     local dir; dir=$(instance_dir "$instance")
-    [[ -x $dir/current/bilibi-web ]] || fail "$instance has no release in service" "put one in service first: $0 release $instance <setup archive> --repo <owner/name> [--repo-id <n>] --tag <setup-vX.Y.Z>" NO_RELEASE
+    [[ -x $dir/current/bilibi-web ]] || fail "$instance has no release in service" "put one in service first: $0 release $instance <application archive> --repo <owner/name> [--repo-id <n>] --tag <app-vX.Y.Z>" NO_RELEASE
     with_env "$instance" bilibi "$dir/current/bilibi-web" public-hostname "$@"
 }
 # ========================================================= identity lifecycle
@@ -1446,7 +1446,7 @@ identity_lifecycle() {
     need_root "$command" "$instance" "$@"
     instance_exists "$instance" || fail "no instance named $instance"
     local dir; dir=$(instance_dir "$instance")
-    [[ -x $dir/current/bilibi-web ]] || fail "$instance has no release in service" "put one in service first: $0 release $instance <setup archive> --tag <setup-vX.Y.Z> [--proof <proof.json>]"
+    [[ -x $dir/current/bilibi-web ]] || fail "$instance has no release in service" "put one in service first: $0 release $instance <application archive> --tag <app-vX.Y.Z> [--proof <proof.json>]"
     with_env "$instance" "$dir/current/bilibi-web" "$command" "$@"
 }
 switch() {

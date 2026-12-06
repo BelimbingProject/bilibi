@@ -8,31 +8,31 @@ Publish your application's protected setup tag, then download its setup archive,
 
 ```sh
 sudo scripts/install-server.sh create production --role production --site app.example.com --public-site shop.example.com
-sudo scripts/install-server.sh trust production --github --repo your-company/my-bilibi --repo-id 123456789 --minimum-tag setup-v1.0.0
-sudo scripts/install-server.sh release production /path/to/bilibi-setup-v1.0.0-x86_64-unknown-linux-gnu.tar.gz --tag setup-v1.0.0
+sudo scripts/install-server.sh trust production --github --repo your-company/my-bilibi --repo-id 123456789 --minimum-tag app-v1.0.0
+sudo scripts/install-server.sh release production /path/to/bilibi-app-v1.0.0-x86_64-unknown-linux-gnu.tar.gz --tag app-v1.0.0
 ```
 
 ```sh
 printf '%s\n' "$RELAY_PASSWORD" | sudo scripts/install-server.sh mail production --host smtp.example.net --port 587 \
     --tls starttls --username relay-user --from-address bilibi@example.com --password-stdin
 sudo scripts/install-server.sh create-owner production --email owner@example.com --company-name "Example Operations"
-sudo scripts/install-server.sh installer production /path/to/bilibi-installer-x86_64-unknown-linux-gnu --tag setup-v1.0.0
+sudo scripts/install-server.sh installer production /path/to/bilibi-installer-x86_64-unknown-linux-gnu --tag app-v1.0.0
 ```
 
 An operator-signed application pins the public key instead, then gives the proof published beside each asset:
 
 ```sh
 sudo scripts/install-server.sh trust production --operator-key /path/to/operator-release.pub \
-  --repo your-company/my-bilibi --repo-id 123456789 --workflow your-ci/release --minimum-tag setup-v1.0.0
-sudo scripts/install-server.sh release production /path/to/bilibi-setup-v1.0.0-x86_64-unknown-linux-gnu.tar.gz \
-  --tag setup-v1.0.0 --proof /path/to/bilibi-setup-v1.0.0-x86_64-unknown-linux-gnu.tar.gz.proof.json
+  --repo your-company/my-bilibi --repo-id 123456789 --workflow your-ci/release --minimum-tag app-v1.0.0
+sudo scripts/install-server.sh release production /path/to/bilibi-app-v1.0.0-x86_64-unknown-linux-gnu.tar.gz \
+  --tag app-v1.0.0 --proof /path/to/bilibi-app-v1.0.0-x86_64-unknown-linux-gnu.tar.gz.proof.json
 sudo scripts/install-server.sh installer production /path/to/bilibi-installer-x86_64-unknown-linux-gnu \
-  --tag setup-v1.0.0 --proof /path/to/bilibi-installer-x86_64-unknown-linux-gnu.proof.json
+  --tag app-v1.0.0 --proof /path/to/bilibi-installer-x86_64-unknown-linux-gnu.proof.json
 ```
 
 The first command installs PostgreSQL 18 and Caddy, creates the users and folders, writes the service and two proxy site blocks, and prints what to do next. The second pins the repository, immutable repository number, workflow and oldest acceptable tag.
 
-**One channel per instance.** A release tag is either a stable `setup-vX.Y.Z` or a `nightly-YYYY-MM-DD`, which may carry its build time as `nightly-YYYY-MM-DD-HHMM` so one day can have several nightlies. The minimum tag names the one channel the instance accepts: a `setup-v` minimum keeps refusing nightlies, and a `nightly-` minimum accepts only nightlies, ordered by date and then time (an untimed nightly comes before the timed ones of its day). There is no mixing and no fallback between them, because a nightly and a setup version have no common order. The trial site uses the nightly channel:
+**One channel per instance.** A release tag is either a stable `app-vX.Y.Z` (or legacy `setup-vX.Y.Z`) or a `nightly-YYYY-MM-DD`, which may carry its build time as `nightly-YYYY-MM-DD-HHMM` so one day can have several nightlies. The minimum tag names the one channel the instance accepts: an `app-v` / `setup-v` minimum keeps refusing nightlies, and a `nightly-` minimum accepts only nightlies, ordered by date and then time (an untimed nightly comes before the timed ones of its day). There is no mixing and no fallback between them, because a nightly and a stable application version have no common order. The trial site uses the nightly channel:
 
 ```sh
 sudo scripts/install-server.sh trust production --github --repo BelimbingProject/bilibi-try --repo-id 1462459642 --minimum-tag nightly-2026-11-01
@@ -55,7 +55,7 @@ EXPECTED_REPOSITORY_ID=123456789
 gh attestation verify bilibi-server-tools.tar.gz \
   --repo your-company/my-bilibi \
   --signer-workflow your-company/my-bilibi/.github/workflows/release.yml \
-  --source-ref refs/tags/setup-v1.0.0 \
+  --source-ref refs/tags/app-v1.0.0 \
   --format json \
   --jq '.[].verificationResult.signature.certificate.sourceRepositoryIdentifier' |
   awk -v expected="$EXPECTED_REPOSITORY_ID" 'NF { found=1; if ($0 != expected) exit 1 } END { if (!found) exit 1 }'
@@ -68,11 +68,11 @@ For an operator-signed build, take the public key from the operator through a se
 ```sh
 python3 /trusted/bilibi/scripts/lib/release-proof.py make-trust \
   --kind operator --repository your-company/my-bilibi --repository-id 123456789 \
-  --workflow your-ci/release --minimum-tag setup-v1.0.0 \
+  --workflow your-ci/release --minimum-tag app-v1.0.0 \
   --changed-by trusted-workstation --public-key operator-release.pub --output release-trust.json
 python3 /trusted/bilibi/scripts/lib/release-proof.py verify-operator \
   --artifact bilibi-server-tools.tar.gz --proof bilibi-server-tools.tar.gz.proof.json \
-  --trust release-trust.json --tag setup-v1.0.0 --kind server-tools --target server-tools
+  --trust release-trust.json --tag app-v1.0.0 --kind server-tools --target server-tools
 ```
 
 This check is offline: it reads only the archive, proof, pinned trust record and local OpenSSL. It sends no private repository or asset name to a transparency log. Extract and run the tools only after the selected check succeeds. If it fails, delete both files and get them again from the operator's release; never run or repair them by hand. `install-server.sh create` installs the current GitHub CLI for GitHub-attested releases and the offline verifier for operator-signed releases.
@@ -81,8 +81,8 @@ Want a Dev instance on the same machine to try changes first? Add one:
 
 ```sh
 sudo scripts/install-server.sh create dev --role dev --site dev.erp.example.com
-sudo scripts/install-server.sh trust dev --github --repo your-company/my-bilibi --repo-id 123456789 --minimum-tag setup-v1.0.0
-sudo scripts/install-server.sh release dev /path/to/bilibi-setup-v1.0.0-x86_64-unknown-linux-gnu.tar.gz --tag setup-v1.0.0
+sudo scripts/install-server.sh trust dev --github --repo your-company/my-bilibi --repo-id 123456789 --minimum-tag app-v1.0.0
+sudo scripts/install-server.sh release dev /path/to/bilibi-app-v1.0.0-x86_64-unknown-linux-gnu.tar.gz --tag app-v1.0.0
 ```
 
 Notice what you did **not** do: pick ports, write database passwords, write a unit file or a proxy config, or edit the database to get a first login. The script generated them, and it tells you when something you asked for conflicts with what exists.
@@ -212,15 +212,15 @@ Staging is optional. When used, install and check the exact GitHub asset there f
 
 ## Putting a release into service
 
-**After the first release, the owner does this from the Software page or the root-only server command**, and the on-demand installer service does the work: copy and check, pause, back up, update the database, switch, check, and switch back by itself when the check fails. The page also offers Undo. For an instance with a pinned stable setup source, run `sudo bilibi update <instance> [--to X.Y.Z]` from an interactive server terminal. The command lists compatible releases from the pinned repository, shows the same review, asks for the installation owner's fresh 2FA code, queues the same operation and follows every step. By default it selects the newest published stable setup if it is newer than the running setup from that repository. Use `--to X.Y.Z` to select the stable setup tagged `setup-vX.Y.Z`. Either selection requires a fresh, complete release listing and exactly one compatible asset for the selected tag. For Undo, `sudo bilibi update <instance> --undo` reviews and follows Undo. There is no flag to skip 2FA, proof verification or backup. What each step does, and what Undo loses, is in [`apps/installer/README.md`](../apps/installer/README.md).
+**After the first release, the owner does this from the Software page or the root-only server command**, and the on-demand installer service does the work: copy and check, pause, back up, update the database, switch, check, and switch back by itself when the check fails. The page also offers Undo. For an instance with a pinned stable application source, run `sudo bilibi update <instance> [--to X.Y.Z]` from an interactive server terminal. The command lists compatible releases from the pinned repository, shows the same review, asks for the installation owner's fresh 2FA code, queues the same operation and follows every step. By default it selects the newest published stable application release if it is newer than the running release from that repository. Use `--to X.Y.Z` to select the stable release tagged `app-vX.Y.Z` (or legacy `setup-vX.Y.Z`). Either selection requires a fresh, complete release listing and exactly one compatible asset for the selected tag. For Undo, `sudo bilibi update <instance> --undo` reviews and follows Undo. There is no flag to skip 2FA, proof verification or backup. What each step does, and what Undo loses, is in [`apps/installer/README.md`](../apps/installer/README.md).
 
-The installer records the admitted tag and digest before copying a numbered release. A failure after that write consumes the tag. Fix the cause and publish a new setup tag.
+The installer records the admitted tag and digest before copying a numbered release. A failure after that write consumes the tag. Fix the cause and publish a new application tag.
 
-The first release has no program to ask through, so `release` puts a published setup archive in service from the terminal. First run `trust` once, after `create` and before any release. It pins one proof method, repository name and immutable number, workflow identity and minimum tag for that instance; the minimum tag is `setup-vX.Y.Z` or `nightly-YYYY-MM-DD[-HHMM]` and fixes the instance's channel:
+The first release has no program to ask through, so `release` puts a published application archive in service from the terminal. First run `trust` once, after `create` and before any release. It pins one proof method, repository name and immutable number, workflow identity and minimum tag for that instance; the minimum tag is `app-vX.Y.Z` (or legacy `setup-vX.Y.Z`) or `nightly-YYYY-MM-DD[-HHMM]` and fixes the instance's channel:
 
 ```sh
-sudo scripts/install-server.sh trust production --github --repo your-company/my-bilibi --repo-id 123456789 --minimum-tag setup-v1.0.0
-sudo scripts/install-server.sh release production /home/me/bilibi-setup-v1.0.0-x86_64-unknown-linux-gnu.tar.gz --tag setup-v1.0.0
+sudo scripts/install-server.sh trust production --github --repo your-company/my-bilibi --repo-id 123456789 --minimum-tag app-v1.0.0
+sudo scripts/install-server.sh release production /home/me/bilibi-app-v1.0.0-x86_64-unknown-linux-gnu.tar.gz --tag app-v1.0.0
 ```
 
 For an operator key, use `trust <instance> --operator-key <public.pem>` and name the CI workflow with `--workflow`; then add `--proof <asset>.proof.json` to `release`, `installer` and `verify`. The proof is a DSSE envelope over the archive SHA-256, repository name and number, workflow, tag, artifact kind and target. Verification is offline and never falls back to GitHub. GitHub trust refuses an operator proof, and operator trust refuses a missing or wrong proof.
@@ -286,7 +286,7 @@ The App lives in `/opt/bilibi/github-app.json`, one per server, because every in
 | `github-app --client-id <id> --repo <owner/name>` | Check the key on standard input against GitHub, then keep it. Rerun with a new key to replace it |
 | `github-app --check` | Get a token and read the repository, then say whether the App works |
 | `github-app --remove` | Forget the App on this server. Also delete the App, or its key, on GitHub |
-| `verify <instance> <file> --kind server-tools\|installer\|setup --tag <setup-vX.Y.Z\|nightly-YYYY-MM-DD[-HHMM]> [--proof <proof.json>]` | Check a file with the pinned release proof policy without installing it, such as newer server tools before extraction |
+| `verify <instance> <file> --kind server-tools\|installer\|setup --tag <app-vX.Y.Z\|setup-vX.Y.Z\|nightly-YYYY-MM-DD[-HHMM]> [--proof <proof.json>]` | Check a file with the pinned release proof policy without installing it, such as newer server tools before extraction |
 
 Every use refuses, and says what to change on GitHub, when the App can change anything, cannot read Contents and Attestations, is installed on all of the owner's repositories, or its key was deleted. A server only ever needs to read.
 
@@ -297,7 +297,7 @@ Every use refuses, and says what to change on GitHub, when the App can change an
 Download the installer asset from the same published application release, then run:
 
 ```sh
-sudo scripts/install-server.sh installer production /path/to/bilibi-installer-x86_64-unknown-linux-gnu --tag setup-v1.0.0
+sudo scripts/install-server.sh installer production /path/to/bilibi-installer-x86_64-unknown-linux-gnu --tag app-v1.0.0
 ```
 
 For operator trust, add the detached proof:
@@ -465,7 +465,7 @@ Local builds are for development checks. They are not server releases. An applic
 
 ### Application releases
 
-**Prepare application releases from the outer application repository.** Create it from your trial with `./bilibi new <name>`. Commit and push component changes in their own repositories. Run `./bilibi check` with a separate empty disposable database, then `./bilibi build`. Each asks whether to use new commits and saves the record when you accept. Commit and review that record on the application's default branch, then create the protected `setup-vX.Y.Z` tag and run the workflow whose identity the server trusts. The builder verifies the source selection and saved lock; the application's README describes publication. See [application workspaces](application-workspaces.md) for the directory layout and migration.
+**Prepare application releases from the outer application repository.** Create it from your trial with `./bilibi new <name>`. Commit and push component changes in their own repositories. Run `./bilibi check` with a separate empty disposable database, then `./bilibi build`. Each asks whether to use new commits and saves the record when you accept. Commit and review that record on the application's default branch, then create the protected `app-vX.Y.Z` tag and run the workflow whose identity the server trusts. The builder verifies the source selection and saved lock; the application's README describes publication. See [application workspaces](application-workspaces.md) for the directory layout and migration.
 
 GitHub-attested public builds keep the existing release workflow. For operator signatures, generate the Ed25519 key on the operator’s trusted machine and export its public half:
 
@@ -479,7 +479,7 @@ Provision the private key in the CI secret store and distribute the public key t
 ```sh
 python3 path/to/release-proof.py sign --artifact "$asset" --private-key "$RELEASE_SIGNING_KEY" \
   --repository your-company/my-bilibi --repository-id 123456789 --workflow your-ci/release \
-  --tag setup-v1.0.0 --kind setup --target x86_64-unknown-linux-gnu --output "$asset.proof.json"
+  --tag app-v1.0.0 --kind setup --target x86_64-unknown-linux-gnu --output "$asset.proof.json"
 ```
 
 Use `--kind installer --target x86_64-unknown-linux-gnu` for the installer and `--kind server-tools --target server-tools` for server tools. The workflow must not modify an asset after signing it. Bilibi accepts exactly one signature from the pinned key and exact canonical statement; a different digest, repository, workflow, tag, kind or target is refused. The public key is not secret. Rotate it only through the installation owner's fresh-2FA `base.software.trust` operation.
@@ -501,8 +501,8 @@ Script commands:
 | Command | What it does |
 | --- | --- |
 | `create <instance> --role dev\|staging\|production --site <staff-host> [--public-site <public-host> or --no-public-site] [--staff-bind <address> or --no-staff-bind] [--public-bind <address>] [--port <n>] [--tls internal\|cloudflare] [--cloudflare-token-stdin]` | Packages, users, folders, database, protected environment files, service and Caddy blocks. `--public-site` enables the public listener; `--staff-bind` keeps the staff Caddy block on one private interface. Rerun to change the sites. Omitted public-site and bind settings keep their saved values. Use `--no-public-site` to disable the public listener or `--no-staff-bind` to remove the explicit Caddy binds. Changes to listener configuration restart a running instance and check both active listeners. The saved role and staff port stay fixed |
-| `trust <instance> --github\|--operator-key <public.pem> --repo <owner/name> --repo-id <n> [--workflow <identity>] --minimum-tag <setup-vX.Y.Z\|nightly-YYYY-MM-DD[-HHMM]>` | Pin an instance’s first release proof policy and its channel |
-| `release <instance> <setup archive> --tag <setup-vX.Y.Z\|nightly-YYYY-MM-DD[-HHMM]> [--proof <proof.json>]` | Verify the pinned proof and checksums, reject replay, copy into `releases/<n>`, migrate, switch, check |
+| `trust <instance> --github\|--operator-key <public.pem> --repo <owner/name> --repo-id <n> [--workflow <identity>] --minimum-tag <app-vX.Y.Z\|setup-vX.Y.Z\|nightly-YYYY-MM-DD[-HHMM]>` | Pin an instance’s first release proof policy and its channel |
+| `release <instance> <application archive> --tag <app-vX.Y.Z\|setup-vX.Y.Z\|nightly-YYYY-MM-DD[-HHMM]> [--proof <proof.json>]` | Verify the pinned proof and checksums, reject replay, copy into `releases/<n>`, migrate, switch, check |
 | `mail <instance> --host <relay> --port <n> --username <user> --tls starttls\|implicit_tls --from-address <address> [--from-name <name>] --password-stdin` | [Outgoing mail](#outgoing-mail) relay in `env`; restarts a running service |
 | `create-owner <instance> --email <address> [--name <name>] [--company-name <name> [--company-code <code>] [--tenant-name <name>]]` | [Server owner setup](#the-first-account): creates the owner and emails the claim link; rerun to resend or check the claim |
 | `public-hostname <instance> --tenant <id> --hostname <public-host> [--on]` | Gives workspace `<id>`'s public site that hostname as its primary one (making the site, off, if it has none; `--on` turns it on). The same as adding it on **Administration › Public site**. The command is `bilibi-web public-hostname` in the instance's environment |
@@ -513,9 +513,9 @@ Script commands:
 | `identity-recover <instance> --email <old> --new-email <new>` | Recover an installation-wide staff sign-in address and sign it out everywhere |
 | `identity-delete <instance> --email <address> --confirm <address>` | Immediately anonymise a portable identity after its last membership is gone |
 | `identity-retention <instance>` | Anonymise up to 100 unused portable identities whose configured retention ended |
-| `installer <instance> <bilibi-installer> --tag <setup-vX.Y.Z\|nightly-YYYY-MM-DD[-HHMM]> [--proof <proof.json>]` | [Install or update the verified installer and enable activation](#the-installer-service) |
+| `installer <instance> <bilibi-installer> --tag <app-vX.Y.Z\|setup-vX.Y.Z\|nightly-YYYY-MM-DD[-HHMM]> [--proof <proof.json>]` | [Install or update the verified installer and enable activation](#the-installer-service) |
 | `github-app --client-id <id> --repo <owner/name>` (key on standard input), `github-app --check`, `github-app --remove` | [The server's GitHub App](#private-application-repositories) for a private application repository |
-| `verify <instance> <file> --kind server-tools\|installer\|setup --tag <setup-vX.Y.Z\|nightly-YYYY-MM-DD[-HHMM]> [--proof <proof.json>]` | Check a file with the pinned proof policy without installing it |
+| `verify <instance> <file> --kind server-tools\|installer\|setup --tag <app-vX.Y.Z\|setup-vX.Y.Z\|nightly-YYYY-MM-DD[-HHMM]> [--proof <proof.json>]` | Check a file with the pinned proof policy without installing it |
 | `switch <instance> <n>` | Put a kept release in service |
 | `status [<instance>]` | The GitHub App, then each instance's role, address, service and installer states, releases |
 

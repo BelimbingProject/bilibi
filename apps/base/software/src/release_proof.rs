@@ -142,7 +142,7 @@ pub fn review_change(input: &Value) -> Result<Change, (String, String)> {
     if tag_order(minimum_tag).is_none() {
         return field(
             "minimum_tag",
-            "Enter the oldest accepted tag as setup-vX.Y.Z, nightly-YYYY-MM-DD or nightly-YYYY-MM-DD-HHMM.",
+            "Enter the oldest accepted tag as app-vX.Y.Z, setup-vX.Y.Z, nightly-YYYY-MM-DD or nightly-YYYY-MM-DD-HHMM.",
         );
     }
     let public_key = input["public_key"].as_str().map(str::trim);
@@ -539,13 +539,13 @@ fn valid_fingerprint(value: &str) -> bool {
 }
 
 /// The release tag forms, as refusals name them.
-const TAG_FORMS: &str = "setup-vX.Y.Z, nightly-YYYY-MM-DD or nightly-YYYY-MM-DD-HHMM";
+const TAG_FORMS: &str = "app-vX.Y.Z, setup-vX.Y.Z, nightly-YYYY-MM-DD or nightly-YYYY-MM-DD-HHMM";
 
 /// One release tag's place in its channel. A policy is pinned to one channel,
-/// setup or nightly, and never mixes the two (see `Channel`).
+/// setup (app-v / legacy setup-v) or nightly, and never mixes the two (see `Channel`).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Order {
-    /// `setup-vX.Y.Z`, by version.
+    /// `app-vX.Y.Z` or legacy `setup-vX.Y.Z`, by version.
     Setup(u64, u64, u64),
     /// `nightly-YYYY-MM-DD[-HHMM]`, by date, then by the minute of the day
     /// it names. A nightly without a time sorts before every timed nightly of
@@ -561,9 +561,12 @@ pub(crate) enum Channel {
 }
 
 /// The channel a canonical tag belongs to, or `None` when it is neither
-/// `setup-vX.Y.Z` nor `nightly-YYYY-MM-DD[-HHMM]` (or the date or time is not real).
+/// `app-vX.Y.Z`, `setup-vX.Y.Z`, nor `nightly-YYYY-MM-DD[-HHMM]` (or the date or time is not real).
 pub(crate) fn tag_order(tag: &str) -> Option<(Channel, Order)> {
-    if let Some(value) = tag.strip_prefix("setup-v") {
+    if let Some(value) = tag
+        .strip_prefix("app-v")
+        .or_else(|| tag.strip_prefix("setup-v"))
+    {
         let (major, minor, patch) = canonical_version(value)?;
         return Some((Channel::Setup, Order::Setup(major, minor, patch)));
     }
@@ -615,7 +618,7 @@ pub(crate) fn policy_order(minimum: &str, tag: &str) -> Result<Order, String> {
 
 fn channel_name(channel: Channel) -> &'static str {
     match channel {
-        Channel::Setup => "setup-vX.Y.Z",
+        Channel::Setup => "app-vX.Y.Z or setup-vX.Y.Z",
         Channel::Nightly => "nightly-YYYY-MM-DD[-HHMM]",
     }
 }
@@ -652,7 +655,8 @@ fn canonical_version(value: &str) -> Option<(u64, u64, u64)> {
     }
 }
 
-/// `setup-v1.2.3` from a published name like `bilibi-setup-v1.2.3-<target>.tar.gz`,
+/// `app-v1.2.3` from a published name like `bilibi-app-v1.2.3-<target>.tar.gz`,
+/// legacy `setup-v1.2.3` from `bilibi-setup-v1.2.3-<target>.tar.gz`,
 /// or `nightly-2026-11-25` from `bilibi-nightly-2026-11-25-<target>.tar.gz`
 /// (and `nightly-2026-11-25-1305` from `bilibi-nightly-2026-11-25-1305-<target>.tar.gz`).
 pub(crate) fn setup_identity_of(filename: &str) -> Option<(String, String)> {
@@ -675,22 +679,15 @@ pub(crate) fn setup_identity_of(filename: &str) -> Option<(String, String)> {
             .then(|| (tag, target.to_owned()))
             .filter(|(_, target)| valid_target(target));
     }
-    let version = rest.strip_prefix("setup-v")?;
+    let (prefix, version) = ["app-v", "setup-v"]
+        .into_iter()
+        .find_map(|prefix| rest.strip_prefix(prefix).map(|version| (prefix, version)))?;
     let end = version
         .find(|c: char| !c.is_ascii_digit() && c != '.')
         .unwrap_or(version.len());
-    let numbers: Vec<&str> = version[..end].split('.').collect();
-    if numbers.len() != 3
-        || numbers.iter().any(|number| {
-            number.is_empty()
-                || (number.len() > 1 && number.starts_with('0'))
-                || !number.bytes().all(|byte| byte.is_ascii_digit())
-        })
-    {
-        return None;
-    }
+    canonical_version(&version[..end])?;
     let target = version[end..].strip_prefix('-')?.strip_suffix(".tar.gz")?;
-    valid_target(target).then(|| (format!("setup-v{}", &version[..end]), target.to_owned()))
+    valid_target(target).then(|| (format!("{prefix}{}", &version[..end]), target.to_owned()))
 }
 
 /// The target in a published file name: `x86_64-unknown-linux-gnu` and the like.

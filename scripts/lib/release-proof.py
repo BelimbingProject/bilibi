@@ -20,13 +20,14 @@ from datetime import datetime, timezone
 
 PAYLOAD_TYPE = "application/vnd.bilibi.release.v1+json"
 PURPOSE = "https://bilibi.my/provenance/release/v1"
-# A release tag names one channel: a stable setup-vX.Y.Z or a nightly-YYYY-MM-DD,
-# optionally with its build time as nightly-YYYY-MM-DD-HHMM so one day can have
-# several nightlies. A policy is pinned to one channel and never mixes the two.
-TAG = re.compile(r"setup-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
+# A release tag names one channel: a stable app-vX.Y.Z (or legacy setup-vX.Y.Z)
+# or a nightly-YYYY-MM-DD, optionally with its build time as
+# nightly-YYYY-MM-DD-HHMM so one day can have several nightlies. A policy is
+# pinned to one channel and never mixes the two.
+TAG = re.compile(r"(?:app|setup)-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 NIGHTLY = re.compile(r"nightly-([0-9]{4})-([0-9]{2})-([0-9]{2})(?:-([0-9]{2})([0-9]{2}))?\Z")
-TAG_FORMS = "setup-vX.Y.Z, nightly-YYYY-MM-DD or nightly-YYYY-MM-DD-HHMM"
-# The order of one policy's tags: a setup version, or a nightly date and time
+TAG_FORMS = "app-vX.Y.Z, setup-vX.Y.Z, nightly-YYYY-MM-DD or nightly-YYYY-MM-DD-HHMM"
+# The order of one policy's tags: a stable app/setup version, or a nightly date and time
 # (a nightly without a time sorts before every timed nightly of its day). A tag
 # of the other channel has no order here, so it can never be compared or admitted.
 Order = tuple[int, int, int, int, int]

@@ -13,7 +13,7 @@ pub(super) fn latest<'a>(releases: &'a [Value], minimum: &str) -> Option<&'a Val
         .filter(|r| r["draft"] == false)
         .filter_map(|r| {
             let tag = r["tag_name"].as_str()?;
-            if minimum.starts_with("setup-") && r["prerelease"] != false {
+            if !minimum.starts_with("nightly-") && r["prerelease"] != false {
                 return None;
             }
             Some((crate::release_proof::policy_order(minimum, tag).ok()?, r))
@@ -23,8 +23,17 @@ pub(super) fn latest<'a>(releases: &'a [Value], minimum: &str) -> Option<&'a Val
 }
 
 fn version(tag: &str) -> Option<Version> {
-    let parsed = Version::parse(tag.strip_prefix("setup-v")?)?;
-    (tag == format!("setup-v{parsed}")).then_some(parsed)
+    let (prefix, rest) = ["app-v", "setup-v"]
+        .into_iter()
+        .find_map(|prefix| tag.strip_prefix(prefix).map(|rest| (prefix, rest)))?;
+    let parsed = Version::parse(rest)?;
+    (tag == format!("{prefix}{parsed}")).then_some(parsed)
+}
+
+pub(super) fn display_version(tag: &str) -> &str {
+    tag.strip_prefix("app-")
+        .or_else(|| tag.strip_prefix("setup-"))
+        .unwrap_or(tag)
 }
 
 impl Software {
@@ -116,8 +125,21 @@ fn select(
     let tag = if let Some(wanted) = wanted {
         let parsed = Version::parse(wanted)
             .filter(|parsed| parsed.to_string() == wanted)
-            .ok_or("Enter a stable setup version in X.Y.Z format.")?;
-        format!("setup-v{parsed}")
+            .ok_or("Enter a stable application version in X.Y.Z format.")?;
+        let app_tag = format!("app-v{parsed}");
+        let legacy_tag = format!("setup-v{parsed}");
+        let has = |candidate: &str| {
+            listing["releases"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|row| row["tag"] == candidate && row["prerelease"] == false)
+        };
+        if !has(&app_tag) && has(&legacy_tag) {
+            legacy_tag
+        } else {
+            app_tag
+        }
     } else {
         let tag = listing["latest"]
             .as_str()
@@ -178,7 +200,7 @@ pub(super) fn discover_with_record(
     let current = setup["tag"]
         .as_str()
         .and_then(crate::release_proof::tag_order);
-    let mut result = json!({"state":"unavailable","current":setup["tag"].as_str().map(|tag| tag.strip_prefix("setup-").unwrap_or(tag)),"checked_at":listing["fetched_at"]});
+    let mut result = json!({"state":"unavailable","current":setup["tag"].as_str().map(display_version),"checked_at":listing["fetched_at"]});
     let Some(repository) = listing["repository"].as_str() else {
         result["reason"] = json!("source_not_set");
         return result;

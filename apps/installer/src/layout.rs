@@ -135,7 +135,7 @@ impl Layout {
         // (setup or nightly), keyed by the tag's own channel.
         let channel = match source["tag"].as_str() {
             Some(tag) if tag.starts_with("nightly-") => "nightly",
-            Some(tag) if tag.starts_with("setup-v") => "setup",
+            Some(tag) if tag.starts_with("app-v") || tag.starts_with("setup-v") => "setup",
             _ => return false,
         };
         fs::read(self.dir.join("trust/release-state.json"))

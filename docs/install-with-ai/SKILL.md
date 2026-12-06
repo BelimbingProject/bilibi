@@ -48,18 +48,18 @@ Ask the owner to add a DNS record at their domain's DNS host: type `A`, name `er
 
 ## 4. Download and verify the release (on your own computer)
 
-The official release is the newest non-prerelease `setup-v*` release of `BelimbingProject/bilibi-try`; its GitHub repository number is `1462459642`.
+The official release is the newest non-prerelease `app-v*` (or legacy `setup-v*`) release of `BelimbingProject/bilibi-try`; its GitHub repository number is `1462459642`.
 
 This needs the GitHub CLI on your computer; if it asks you to sign in, run `gh auth login` first. The server itself needs no GitHub account.
 
 ```sh
-tag=$(gh release list --repo BelimbingProject/bilibi-try --exclude-pre-releases --json tagName --jq '[.[] | select(.tagName | startswith("setup-v"))][0].tagName')
+tag=$(gh release list --repo BelimbingProject/bilibi-try --exclude-pre-releases --json tagName --jq '[.[] | select(.tagName | startswith("app-v") or startswith("setup-v"))][0].tagName')
 mkdir bilibi-release && cd bilibi-release
 gh release download "$tag" --repo BelimbingProject/bilibi-try \
-  --pattern 'bilibi-setup-*-x86_64-unknown-linux-gnu.tar.gz' \
+  --pattern "bilibi-${tag}-x86_64-unknown-linux-gnu.tar.gz" \
   --pattern 'bilibi-installer-x86_64-unknown-linux-gnu' \
   --pattern 'bilibi-server-tools.tar.gz'
-for asset in bilibi-setup-*.tar.gz bilibi-installer-x86_64-unknown-linux-gnu bilibi-server-tools.tar.gz; do
+for asset in "bilibi-${tag}-x86_64-unknown-linux-gnu.tar.gz" bilibi-installer-x86_64-unknown-linux-gnu bilibi-server-tools.tar.gz; do
   gh attestation verify "$asset" --repo BelimbingProject/bilibi-try \
     --signer-workflow BelimbingProject/bilibi-try/.github/workflows/release.yml \
     --source-ref "refs/tags/$tag" --format json \
@@ -86,7 +86,7 @@ ssh <user>@<address> 'sudo rm -rf /root/bilibi-release && sudo mv bilibi-release
 Run these as root. Over ssh as a sudo user, send each batch of commands as a script on standard input, so no quoting is mangled: `ssh <server> 'sudo -i bash -s' <<'EOF'` … `EOF`. Set `tag` again on the server to the tag from step 4.
 
 ```sh
-tag=setup-vX.Y.Z   # the tag you verified in step 4
+tag=app-vX.Y.Z   # the tag you verified in step 4
 cd /root/bilibi-release
 apt-get update && apt-get install -y python3-snappy   # Rocky/RHEL: dnf install -y python3-snappy
 rm -rf tools && mkdir tools && tar --no-same-owner -xzf bilibi-server-tools.tar.gz -C tools
@@ -105,7 +105,7 @@ Go on only after `"state": "completed"`. On `failed`, do what `code` and `next` 
 | --- | --- | --- |
 | Create | `$i --json create production --role production --site erp.example.com` | `completed` |
 | Release trust | `$i --json trust production --github --repo BelimbingProject/bilibi-try --repo-id 1462459642 --minimum-tag "$tag"` | `completed` |
-| First release | `$i --json release production bilibi-setup-*.tar.gz --tag "$tag"` | `completed` |
+| First release | `$i --json release production "bilibi-${tag}-x86_64-unknown-linux-gnu.tar.gz" --tag "$tag"` | `completed` |
 | Installer service | `$i --json installer production bilibi-installer-x86_64-unknown-linux-gnu --tag "$tag"` | `completed` |
 
 `release` reports success when the same verified release is already in service. If a failed install already recorded the tag in Release trust, publish a new tag before retrying. Its `detail` may warn about integration settings that are unset; those are for later and do not block the install.

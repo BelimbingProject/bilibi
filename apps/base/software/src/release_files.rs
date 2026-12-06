@@ -375,7 +375,7 @@ impl ReleaseFiles {
                 body: {
                     let explanation = match facts["release_trust"]["minimum_tag"].as_str() {
                         Some(tag) if tag.starts_with("nightly-") => "This command stops on a nightly server. Use the Releases tab to review and install a nightly file.",
-                        Some(_) => "This command shows an install review for the newest trusted stable setup release when an update is available. After you approve it with fresh 2FA, the installer backs up the database and installs the release. It switches back if the new release fails its check.",
+                        Some(_) => "This command shows an install review for the newest trusted stable application release when an update is available. After you approve it with fresh 2FA, the installer backs up the database and installs the release. It switches back if the new release fails its check.",
                         None => "Set up release trust before updating from the terminal.",
                     };
                     let mut content = Html::text(explanation);
@@ -669,7 +669,7 @@ impl ReleaseFiles {
         })?;
         if facts["release_trust"]["minimum_tag"]
             .as_str()
-            .is_some_and(|tag| tag.starts_with("setup-"))
+            .is_some_and(|tag| !tag.starts_with("nightly-"))
         {
             actions.push(&render(Button {
                 id: "release-files-github-prerelease",
