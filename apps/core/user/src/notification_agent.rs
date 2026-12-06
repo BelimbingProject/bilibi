@@ -52,9 +52,8 @@ impl ReadHandler for List {
             let page = input["page"].as_i64().unwrap_or(1);
             let status = notifications::Status::All;
             let sql = client.sql_client().await?;
-            let items =
-                notifications::list(sql, scope, status, PAGE_SIZE, (page - 1) * PAGE_SIZE).await?;
-            let count = notifications::count(sql, scope, status).await?;
+            let (items, count) =
+                notifications::page(sql, scope, status, PAGE_SIZE, (page - 1) * PAGE_SIZE).await?;
             Ok(json!({
                 "page":page,"page_size":PAGE_SIZE,"count":count,
                 "notifications":items.into_iter().map(|item| json!({

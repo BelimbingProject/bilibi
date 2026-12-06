@@ -63,8 +63,10 @@ pub(crate) fn utc_rfc3339(ts: SystemTime) -> Option<String> {
     Some(whole.to_string())
 }
 
-/// Cancels all pending confirmations on `connection_ids` inside the caller's
-/// open transaction and returns the cancelled IDs to broadcast after commit.
+/// Cancels all pending confirmations and clears any unused single-use
+/// confirmation proofs on `connection_ids` inside the caller's open
+/// transaction, returning the cancelled confirmation IDs to broadcast after
+/// commit.
 pub(crate) async fn cancel_pending_in(
     sql: &Transaction<'_>,
     connection_ids: &[i64],
@@ -72,6 +74,7 @@ pub(crate) async fn cancel_pending_in(
     if connection_ids.is_empty() {
         return Ok(Vec::new());
     }
+    bilibi_step_up::clear_agent_fresh(sql, connection_ids).await?;
     let rows = sql
         .query(
             "UPDATE core_agent_confirmations SET status='cancelled',ended_at=now() WHERE connection_id=ANY($1) AND status='pending' RETURNING id",
@@ -98,8 +101,9 @@ pub(crate) async fn cancel_pending_kind_in(
     Ok(rows.into_iter().map(|row| row.get(0)).collect())
 }
 
-/// Cancels all pending confirmations tied to a terminated browser session and
-/// wakes waiting AI polls.
+/// Cancels all pending confirmations and clears any unused single-use
+/// confirmation proofs tied to a terminated browser session, waking waiting
+/// AI polls.
 pub(crate) async fn cancel_pending_for_session(
     db: &Db,
     sender: &tokio::sync::broadcast::Sender<String>,
@@ -117,6 +121,16 @@ pub(crate) async fn cancel_pending_for_session(
     else {
         return;
     };
+    if let Ok(connections) = client
+        .query(
+            "SELECT id FROM core_agent_connections WHERE enabled_session_id=$1 AND revoked_at IS NULL",
+            &[&session],
+        )
+        .await
+    {
+        let ids: Vec<i64> = connections.into_iter().map(|row| row.get(0)).collect();
+        let _ = bilibi_step_up::clear_agent_fresh(&**client, &ids).await;
+    }
     for row in rows {
         let _ = sender.send(row.get(0));
     }
@@ -403,7 +417,7 @@ impl AgentAccess {
             let client = db.get().await?;
             let row = client
                 .query_opt(
-                    "SELECT c.kind,c.operation,c.status,c.expires_at<=now() AS expired,c.browser_session_hash=$5 AS same_session,c.requested_permission,c.expires_at,conn.permission_level,conn.revoked_at IS NULL AS live,conn.enabled_session_id,conn.tenant_id,conn.user_id,conn.identity_id,conn.acting_tenant_id,conn.acting_user_id,conn.acting_company_id FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id WHERE c.id=$1 AND ((c.tenant_id=$2 AND c.user_id=$3) OR c.kind='permission') AND c.connection_id=$4",
+                    "SELECT c.kind,c.operation,c.status,c.expires_at<=now() AS expired,c.browser_session_hash=$5 AS same_session,c.requested_permission,c.expires_at,conn.permission_level,conn.revoked_at IS NULL AS live,conn.enabled_session_id,conn.tenant_id,conn.user_id,conn.identity_id,conn.acting_tenant_id,conn.acting_user_id,conn.acting_company_id,c.target_id FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id WHERE c.id=$1 AND ((c.tenant_id=$2 AND c.user_id=$3) OR c.kind='permission') AND c.connection_id=$4",
                     &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session],
                 )
                 .await?
@@ -420,6 +434,7 @@ impl AgentAccess {
             let conn_tenant: i64 = row.get(10);
             let conn_user: i64 = row.get(11);
             let conn_identity: Option<i64> = row.get(12);
+            let target_id: Option<i64> = row.get(16);
             let working_target = working::WorkingTarget {
                 connection_id: agent.connection(),
                 tenant: conn_tenant,
@@ -517,7 +532,7 @@ impl AgentAccess {
                     Err(error) => return Err(error),
                 };
                 let effective = stored.min(cap);
-                body["step_up_window_opened"] = json!(true);
+                body["step_up_window_opened"] = json!(target_id.is_none());
                 body["permission"] = json!(effective.code());
                 body["permission_cap"] = json!(cap.code());
             } else if kind == "permission" {

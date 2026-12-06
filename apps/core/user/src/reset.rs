@@ -121,6 +121,45 @@ pub(crate) fn random_token() -> Result<String, Error> {
     getrandom::fill(&mut bytes).map_err(|_| Error::Internal)?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
+async fn identity_accounts(
+    sql: &tokio_postgres::Transaction<'_>,
+    identity: i64,
+    fallback: (i64, i64),
+) -> Result<Vec<(i64, i64)>, Error> {
+    let mut accounts: Vec<(i64, i64)> = sql
+        .query(
+            "SELECT tenant_id,id FROM users WHERE identity_id=$1 AND deleted_at IS NULL ORDER BY tenant_id,id",
+            &[&identity],
+        )
+        .await?
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    if !accounts.contains(&fallback) {
+        accounts.push(fallback);
+    }
+    Ok(accounts)
+}
+
+async fn lock_with_timeout<T>(
+    sql: &tokio_postgres::Transaction<'_>,
+    work: impl std::future::Future<Output = Result<T, Error>>,
+) -> Result<T, CredentialError> {
+    sql.batch_execute("SET LOCAL lock_timeout = '500ms'")
+        .await?;
+    match work.await {
+        Ok(value) => {
+            sql.batch_execute("SET LOCAL lock_timeout = DEFAULT")
+                .await?;
+            Ok(value)
+        }
+        Err(error) if error.is_retryable_lock_contention() => {
+            Err(CredentialError::Other(Error::Conflict))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 async fn lock_reset_identity(
     sql: &tokio_postgres::Transaction<'_>,
     tenant: i64,
@@ -575,6 +614,13 @@ impl UserService {
             .mutations
             .begin(&mut *client, scope.mutation_context("user.change_password"))
             .await?;
+        let accounts = identity_accounts(tx.sql(), identity, (tenant, user)).await?;
+        lock_with_timeout(
+            tx.sql(),
+            self.sessions
+                .hold_accounts(tx.sql(), &accounts, Some(token)),
+        )
+        .await?;
         self.sessions
             .require_portable_authority(tx.sql(), &scope)
             .await?;
@@ -770,7 +816,17 @@ impl UserService {
                 Context::user(tenant, user, "user.reset_password"),
             )
             .await?;
-        if lock_reset_identity(tx.sql(), tenant, user, &email).await? != Some(identity) {
+        let accounts = identity_accounts(tx.sql(), identity, (tenant, user)).await?;
+        // Hold credentials before the identity row so reset matches the
+        // credential-to-identity lock order of reviewed account writes.
+        let locked = lock_with_timeout(tx.sql(), async {
+            self.sessions
+                .hold_accounts(tx.sql(), &accounts, None)
+                .await?;
+            lock_reset_identity(tx.sql(), tenant, user, &email).await
+        })
+        .await?;
+        if locked != Some(identity) {
             return Err(CredentialError::InvalidOrExpiredToken);
         }
         let claimed = tx

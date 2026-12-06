@@ -837,9 +837,10 @@ impl StepUp {
 
     /// Confirms a step-up operation for an AI connection from a browser
     /// confirmation page (`/ai/confirm/{id}`): requires and spends a fresh 2FA
-    /// code, opens the connection's sliding step-up window, and records a
-    /// single-use 5-minute fresh check for `key` so an every-time operation can
-    /// also proceed once without pasting a code into chat.
+    /// code, records a single-use 5-minute fresh check for `key` (and `target`
+    /// when `confirm_target` is declared), opens the connection's sliding
+    /// step-up window when the operation is not `confirm_target`, and commits
+    /// the step-up success audit row on `tx`.
     pub async fn confirm_for_connection(
         &self,
         tx: &tokio_postgres::Transaction<'_>,
@@ -890,16 +891,33 @@ impl StepUp {
                 Some((declared.operation.key, fresh_target)),
             )
             .await?;
+            let target_passed = Outcome::Passed("target_code");
+            let audit_outcome = if fresh_target.is_some() {
+                &target_passed
+            } else {
+                &outcome
+            };
+            self.audit_on(
+                tx,
+                scope,
+                Some(connection),
+                declared,
+                target,
+                Mode::EveryTime,
+                audit_outcome,
+            )
+            .await?;
+        } else {
+            self.audit_for_connection(
+                scope,
+                Some(connection),
+                declared,
+                target,
+                Mode::EveryTime,
+                &outcome,
+            )
+            .await?;
         }
-        self.audit_for_connection(
-            scope,
-            Some(connection),
-            declared,
-            target,
-            Mode::EveryTime,
-            &outcome,
-        )
-        .await?;
         match outcome {
             Outcome::Passed(_) => Ok(()),
             Outcome::Refused(reason) | Outcome::Failed(reason) => Err(Error::StepUpRequired {
@@ -1176,16 +1194,25 @@ impl StepUp {
         });
         client
             .execute(
-                "DELETE FROM base_step_up_agent_windows WHERE tenant_id=$1 AND checked_at<now()-interval '1 day'",
+                "DELETE FROM base_step_up_agent_windows WHERE tenant_id=$1 AND (checked_at IS NULL OR checked_at<now()-interval '1 day') AND (fresh_until IS NULL OR fresh_until<now())",
                 &[&scope.tenant()],
             )
             .await?;
-        client
-            .execute(
-                "INSERT INTO base_step_up_agent_windows(tenant_id,user_id,connection_id,checked_at,used_at,fresh_operation,fresh_until,fresh_target) VALUES($1,$2,$3,now(),now(),$4,CASE WHEN $4::text IS NOT NULL THEN now()+make_interval(secs => $5::double precision) END,$6) ON CONFLICT ON CONSTRAINT base_step_up_agent_windows_pkey DO UPDATE SET checked_at=now(),used_at=now(),fresh_operation=EXCLUDED.fresh_operation,fresh_until=EXCLUDED.fresh_until,fresh_target=EXCLUDED.fresh_target",
-                &[&scope.tenant(), &scope.user(), &connection, &fresh_operation, &(policy::FRESH_SECONDS as f64), &fresh_target],
-            )
-            .await?;
+        if fresh_target.is_some() {
+            client
+                .execute(
+                    "INSERT INTO base_step_up_agent_windows(tenant_id,user_id,connection_id,checked_at,used_at,fresh_operation,fresh_until,fresh_target) VALUES($1,$2,$3,NULL,NULL,$4,now()+make_interval(secs => $5::double precision),$6) ON CONFLICT ON CONSTRAINT base_step_up_agent_windows_pkey DO UPDATE SET fresh_operation=EXCLUDED.fresh_operation,fresh_until=EXCLUDED.fresh_until,fresh_target=EXCLUDED.fresh_target",
+                    &[&scope.tenant(), &scope.user(), &connection, &fresh_operation, &(policy::FRESH_SECONDS as f64), &fresh_target],
+                )
+                .await?;
+        } else {
+            client
+                .execute(
+                    "INSERT INTO base_step_up_agent_windows(tenant_id,user_id,connection_id,checked_at,used_at,fresh_operation,fresh_until,fresh_target) VALUES($1,$2,$3,now(),now(),$4,CASE WHEN $4::text IS NOT NULL THEN now()+make_interval(secs => $5::double precision) END,NULL) ON CONFLICT ON CONSTRAINT base_step_up_agent_windows_pkey DO UPDATE SET checked_at=now(),used_at=now(),fresh_operation=EXCLUDED.fresh_operation,fresh_until=EXCLUDED.fresh_until,fresh_target=NULL",
+                    &[&scope.tenant(), &scope.user(), &connection, &fresh_operation, &(policy::FRESH_SECONDS as f64)],
+                )
+                .await?;
+        }
         Ok(())
     }
 
@@ -1235,7 +1262,7 @@ impl StepUp {
         let client = unit.try_get().await?;
         let row = client
             .query_opt(
-                "SELECT checked_at>now()-make_interval(secs => $5::double precision), used_at>now()-make_interval(secs => $4::double precision) FROM base_step_up_agent_windows WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3",
+                "SELECT checked_at>now()-make_interval(secs => $5::double precision), used_at>now()-make_interval(secs => $4::double precision) FROM base_step_up_agent_windows WHERE tenant_id=$1 AND user_id=$2 AND connection_id=$3 AND checked_at IS NOT NULL",
                 &[&scope.tenant(), &scope.user(), &connection, &(window_seconds as f64), &(cap_seconds as f64)],
             )
             .await?;
@@ -1274,6 +1301,24 @@ impl StepUp {
         mode: Mode,
         outcome: &Outcome,
     ) -> Result<()> {
+        let unit = self.connection();
+        let client = unit.try_get().await?;
+        self.audit_on(
+            &**client, scope, connection, declared, target, mode, outcome,
+        )
+        .await
+    }
+
+    async fn audit_on(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+        scope: &Scope,
+        connection: Option<i64>,
+        declared: &Declared,
+        target: &str,
+        mode: Mode,
+        outcome: &Outcome,
+    ) -> Result<()> {
         let (event, result, detail) = match outcome {
             // A code accepted opens (or restarts) the holder's window.
             Outcome::Passed("code") => (
@@ -1281,6 +1326,9 @@ impl StepUp {
                 "succeeded",
                 json!({"proof": "code"}),
             ),
+            Outcome::Passed("target_code") => {
+                ("step_up.passed", "succeeded", json!({"proof": "code"}))
+            }
             Outcome::Passed(proof) => ("step_up.passed", "succeeded", json!({"proof": proof})),
             Outcome::Refused(reason) => ("step_up.refused", "refused", json!({"reason": reason})),
             Outcome::Failed(reason) => ("step_up.failed", "failed", json!({"reason": reason})),
@@ -1304,10 +1352,8 @@ impl StepUp {
                 fields.insert("on_behalf_of".into(), json!(scope.user()));
             }
         }
-        let unit = self.connection();
-        let client = unit.try_get().await?;
         record_action(
-            &**client,
+            client,
             &Attribution::from_scope(scope),
             None,
             event,
@@ -1628,6 +1674,23 @@ impl StepUp {
             )
             .await
     }
+}
+
+/// Clears any unused single-use confirmation proofs for `connections`, inside
+/// the caller's transaction when a connection is switched off, rebound or ended.
+pub async fn clear_agent_fresh(
+    sql: &impl tokio_postgres::GenericClient,
+    connections: &[i64],
+) -> Result<()> {
+    if connections.is_empty() {
+        return Ok(());
+    }
+    sql.execute(
+        "UPDATE base_step_up_agent_windows SET fresh_operation=NULL,fresh_until=NULL,fresh_target=NULL WHERE connection_id=ANY($1) AND fresh_operation IS NOT NULL",
+        &[&connections],
+    )
+    .await?;
+    Ok(())
 }
 
 /// Ends every agent window of an account holder, inside the caller's write

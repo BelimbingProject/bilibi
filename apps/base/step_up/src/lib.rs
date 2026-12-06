@@ -12,9 +12,9 @@ mod policy;
 
 pub use declaration::{Operation, OPERATIONS};
 pub use gate::{
-    end_agent_windows, window_snapshot, Availability, Challenge, Declared, Enforcement,
-    FactorAccount, Lifecycle, Method, MethodChoice, Provider, Purpose, Rule, SessionProof,
-    SessionProvider, Spent, StepUp, Window, WindowState,
+    clear_agent_fresh, end_agent_windows, window_snapshot, Availability, Challenge, Declared,
+    Enforcement, FactorAccount, Lifecycle, Method, MethodChoice, Provider, Purpose, Rule,
+    SessionProof, SessionProvider, Spent, StepUp, Window, WindowState,
 };
 pub use inline::{
     inline_refusal, inline_result, present_inline, InlinePrompt, ENTER_CODE_LINE, LOCKED_LINE,
@@ -63,6 +63,7 @@ inventory::submit! {
             ("base-step-up-001-agent-windows", include_str!("../migrations/001-agent-windows.sql")),
             ("base-step-up-002-agent-fresh-check", include_str!("../migrations/002-agent-fresh-check.sql")),
             ("base-step-up-003-agent-fresh-target", include_str!("../migrations/003-agent-fresh-target.sql")),
+            ("base-step-up-004-agent-target-only", include_str!("../migrations/004-agent-target-only.sql")),
         ],
         services: &[bilibi_module_registry::Service { id: SERVICE, factory: |services| Ok(std::sync::Arc::new(StepUp::new(
             services.get(bilibi_database::INDEPENDENT)?,

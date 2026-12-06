@@ -543,6 +543,9 @@ fn failure(error: Error) -> Value {
         Error::Backend(Backend::Conflict) => {
             json!({"error": "rejected", "reason": "record_changed"})
         }
+        Error::Backend(Backend::Refused(why)) => {
+            json!({"error": "rejected", "reason": why})
+        }
         Error::Backend(Backend::Invalid) => json!({"error": "rejected"}),
         Error::Backend(Backend::UnrecoveredTransaction(message)) => {
             json!({"error": "transaction_unrecovered", "message": message})

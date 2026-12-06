@@ -58,7 +58,7 @@ impl From<tokio_postgres::Error> for OwnershipError {
     }
 }
 
-fn not_impersonated(scope: &Scope) -> std::result::Result<(), OwnershipError> {
+pub(crate) fn not_impersonated(scope: &Scope) -> std::result::Result<(), OwnershipError> {
     if scope.impersonator().is_some() || scope.principal().is_some() {
         Err(OwnershipError::BrowserOnly)
     } else {
