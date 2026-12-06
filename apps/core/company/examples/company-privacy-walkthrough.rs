@@ -728,7 +728,6 @@ async fn main() -> Result<()> {
     for id in [
         review_a_saved,
         review_a_pending,
-        review_a_uncertain_excluded,
         review_a_uncertain_server_committed,
         review_a_saved_no_results,
     ] {
@@ -772,16 +771,45 @@ async fn main() -> Result<()> {
             )?;
         }
     }
-    let rev_uncertain = client
+    let rev_uncertain_row = client
         .query_one(
-            "SELECT outcome FROM base_agent_api_reviews WHERE tenant_id=1 AND id=$1",
+            "SELECT status,ended_at IS NOT NULL,erased_at IS NULL,card,original_operations,committed_batches,outcome FROM base_agent_api_reviews WHERE tenant_id=1 AND id=$1",
             &[&review_a_uncertain_excluded],
         )
-        .await?
-        .get::<_, Value>(0);
+        .await?;
+    let (u_status, u_ended, u_not_erased, u_card, u_orig, u_batches, rev_uncertain): (
+        String,
+        bool,
+        bool,
+        Value,
+        Value,
+        Value,
+        Value,
+    ) = (
+        rev_uncertain_row.get(0),
+        rev_uncertain_row.get(1),
+        rev_uncertain_row.get(2),
+        rev_uncertain_row.get(3),
+        rev_uncertain_row.get(4),
+        rev_uncertain_row.get(5),
+        rev_uncertain_row.get(6),
+    );
+    let u_blob = format!("{u_card}{u_orig}{u_batches}{rev_uncertain}");
     ensure(
-        rev_uncertain["final_operations"][1]["input"]["name"] == "Uncertain Co",
-        "uncertain sole-proprietorship review with excluded leading entry keeps later uncertain entry intact",
+        u_status == "uncertain"
+            && u_ended
+            && u_not_erased
+            && u_card == json!({})
+            && u_orig == json!([])
+            && u_batches == json!([])
+            && rev_uncertain["summary"] == "[erased]"
+            && rev_uncertain["final_operations"][0]["input"]["name"] == "[erased]"
+            && rev_uncertain["results"][0]["record"]["name"] == "[erased]"
+            && rev_uncertain["final_operations"][1]["input"]["name"] == "Uncertain Co"
+            && [EMAIL, "Ada Lovelace", "TX-ADA-1815"]
+                .iter()
+                .all(|needle| !u_blob.contains(needle)),
+        "uncertain sole-proprietorship review with un-erased entry scrubs A while keeping erased_at NULL and later uncertain entry intact",
     )?;
     for id in [
         review_a_uncertain_server_committed,

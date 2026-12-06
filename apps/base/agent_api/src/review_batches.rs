@@ -150,6 +150,7 @@ pub(crate) async fn verify_and_claim(
         if rows.len() != operations.len()
             || unique.len() != rows.len()
             || rows.iter().any(|row| committed_rows.contains(row))
+            || (!commit.trusted_card && rows.iter().any(|&row| row >= original_operations.len()))
         {
             return Err(Error::Forbidden);
         }
@@ -292,11 +293,14 @@ pub(crate) async fn record_batch(
                     {
                         refs.push(json!({"step": step, "kind": created.kind, "id": id}));
                     }
-                } else if op.key.starts_with("core.company.") {
+                } else if op.key.starts_with("core.company.")
+                    && !op.key.starts_with("core.company.reference_type.")
+                {
                     if let Some(id) = op
                         .input
                         .get("company_id")
                         .or_else(|| op.input.get("id"))
+                        .or_else(|| entry["result"]["result"].get("company_id"))
                         .and_then(Value::as_i64)
                         .filter(|id| *id > 0)
                     {
@@ -327,6 +331,7 @@ pub(crate) fn normalize_outcome_rows(outcome: &mut Value, batches_value: &Value)
         return;
     };
     let Some(final_ops) = obj.get("final_operations").and_then(Value::as_array) else {
+        obj.remove("final_rows");
         return;
     };
     let batches: Vec<CommittedBatch> =
@@ -336,6 +341,10 @@ pub(crate) fn normalize_outcome_rows(outcome: &mut Value, batches_value: &Value)
         for (&step, op) in batch.rows.iter().zip(&batch.operations) {
             committed_items.push((step, op));
         }
+    }
+    if committed_items.is_empty() {
+        obj.remove("final_rows");
+        return;
     }
     let valid_caller_rows = obj
         .get("final_rows")
@@ -372,30 +381,37 @@ pub(crate) fn normalize_outcome_rows(outcome: &mut Value, batches_value: &Value)
     if valid_caller_rows {
         return;
     }
-    if committed_items.is_empty() {
-        obj.remove("final_rows");
-        return;
-    }
+    let results = obj.get("results").and_then(Value::as_array);
     let mut used = vec![false; committed_items.len()];
-    let mut derived = Vec::with_capacity(final_ops.len());
-    for op in final_ops {
-        let key = op.get("key").and_then(Value::as_str);
-        let input = op.get("input");
-        let matched = committed_items
-            .iter()
-            .enumerate()
-            .find(|(idx, (_, committed_op))| {
-                !used[*idx]
-                    && Some(committed_op.key.as_str()) == key
-                    && input.is_some_and(|value| {
-                        value == &committed_op.input || json_numeric_eq(value, &committed_op.input)
-                    })
-            });
-        if let Some((idx, &(step, _))) = matched {
-            used[idx] = true;
-            derived.push(json!(step));
-        } else {
-            derived.push(Value::Null);
+    let mut derived = vec![Value::Null; final_ops.len()];
+    for require_result in [true, false] {
+        for (pos, op) in final_ops.iter().enumerate() {
+            if !derived[pos].is_null() {
+                continue;
+            }
+            let has_result = results
+                .and_then(|items| items.get(pos))
+                .is_some_and(|r| !r.is_null());
+            if require_result && !has_result {
+                continue;
+            }
+            let key = op.get("key").and_then(Value::as_str);
+            let input = op.get("input");
+            let matched = committed_items
+                .iter()
+                .enumerate()
+                .find(|(idx, (_, committed_op))| {
+                    !used[*idx]
+                        && Some(committed_op.key.as_str()) == key
+                        && input.is_some_and(|value| {
+                            value == &committed_op.input
+                                || json_numeric_eq(value, &committed_op.input)
+                        })
+                });
+            if let Some((idx, &(step, _))) = matched {
+                used[idx] = true;
+                derived[pos] = json!(step);
+            }
         }
     }
     if derived.iter().any(|value| !value.is_null()) {

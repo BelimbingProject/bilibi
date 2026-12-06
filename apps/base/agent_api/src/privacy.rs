@@ -161,11 +161,15 @@ impl Reviews {
             if !changed {
                 continue;
             }
-            let fully_erased = any_sole
-                && refs
-                    .iter()
-                    .filter(|r| r.kind == "company")
-                    .all(|r| by_id.contains_key(&r.id));
+            let fully_erased = review_fully_erased(
+                &refs,
+                &card,
+                &original,
+                &batches,
+                outcome.as_ref(),
+                &matched,
+                &by_id,
+            );
             updates.push((
                 seq,
                 review_id,
@@ -216,11 +220,133 @@ impl Reviews {
             })
         })
         .await?;
-        for review_id in cancelled_ids {
-            let _ = self.changed.send(review_id);
+        if !cancelled_ids.is_empty() {
+            let changed = self.changed.clone();
+            tx.after_commit(move || {
+                for review_id in cancelled_ids {
+                    let _ = changed.send(review_id);
+                }
+            });
         }
         Ok(())
     }
+}
+
+fn is_erased_sole(company: Option<&ErasedCompany>) -> bool {
+    company.is_some_and(|c| c.sole_proprietorship)
+}
+
+fn all_erased_sole_ops_and_results(
+    ops: Option<&Vec<Value>>,
+    results: Option<&Vec<Value>>,
+    step_at: impl Fn(usize) -> Option<i64>,
+    by_id: &BTreeMap<i64, &ErasedCompany>,
+) -> bool {
+    let ops_ok = ops.is_none_or(|items| {
+        items
+            .iter()
+            .enumerate()
+            .all(|(i, op)| is_erased_sole(op_target_company(op, step_at(i), by_id)))
+    });
+    let results_ok = results.is_none_or(|items| {
+        items.iter().enumerate().all(|(i, res)| {
+            if res.is_null() {
+                return ops.is_some_and(|items| {
+                    items
+                        .get(i)
+                        .is_some_and(|op| is_erased_sole(op_target_company(op, step_at(i), by_id)))
+                });
+            }
+            is_erased_sole(result_target_company(
+                ops.and_then(|items| items.get(i)),
+                res,
+                step_at(i),
+                by_id,
+            ))
+        })
+    });
+    ops_ok && results_ok
+}
+
+fn review_fully_erased(
+    refs: &[RecordRef],
+    card: &Value,
+    original: &Value,
+    batches: &Value,
+    outcome: Option<&Value>,
+    matched: &MatchedCompanies,
+    by_id: &BTreeMap<i64, &ErasedCompany>,
+) -> bool {
+    let any_sole = matched
+        .companies
+        .iter()
+        .any(|id| by_id.get(id).is_some_and(|c| c.sole_proprietorship));
+    if !any_sole {
+        return false;
+    }
+    if !refs
+        .iter()
+        .all(|r| r.kind == "company" && is_erased_sole(by_id.get(&r.id).copied()))
+    {
+        return false;
+    }
+    if !all_erased_sole_ops_and_results(
+        original.as_array(),
+        None,
+        |i| matched.draft_steps.get(&i).copied(),
+        by_id,
+    ) {
+        return false;
+    }
+    if let Some(entries) = card.get("entries").and_then(Value::as_array) {
+        if !(0..entries.len()).all(|i| {
+            is_erased_sole(
+                matched
+                    .draft_steps
+                    .get(&i)
+                    .and_then(|id| by_id.get(id).copied()),
+            )
+        }) {
+            return false;
+        }
+    }
+    if !all_erased_sole_ops_and_results(
+        card.get("operations").and_then(Value::as_array),
+        None,
+        |i| matched.draft_steps.get(&i).copied(),
+        by_id,
+    ) {
+        return false;
+    }
+    if let Some(list) = batches.as_array() {
+        for batch in list {
+            let rows = batch_rows(batch);
+            if !all_erased_sole_ops_and_results(
+                batch.get("operations").and_then(Value::as_array),
+                batch.get("results").and_then(Value::as_array),
+                |pos| {
+                    rows.get(pos)
+                        .and_then(|step| matched.committed_steps.get(step).copied())
+                },
+                by_id,
+            ) {
+                return false;
+            }
+        }
+    }
+    if let Some(outcome_obj) = outcome {
+        if !all_erased_sole_ops_and_results(
+            outcome_obj
+                .get("final_operations")
+                .and_then(Value::as_array),
+            outcome_obj.get("results").and_then(Value::as_array),
+            |i| matched.outcome_steps.get(&i).copied(),
+            by_id,
+        ) {
+            return false;
+        }
+    }
+    true
 }
 
 struct MatchedCompanies {
@@ -231,9 +357,9 @@ struct MatchedCompanies {
 }
 
 fn is_company_op(op: &Value) -> bool {
-    op["key"]
-        .as_str()
-        .is_some_and(|key| key.starts_with("core.company."))
+    op["key"].as_str().is_some_and(|key| {
+        key.starts_with("core.company.") && !key.starts_with("core.company.reference_type.")
+    })
 }
 
 fn op_company_id(op: &Value) -> Option<i64> {
@@ -726,7 +852,7 @@ impl Handler for ReviewsStore {
                                  ended_at=CASE WHEN status IN ('open','refused') THEN clock_timestamp() ELSE ended_at END, \
                                  card='{}'::jsonb,original_operations='[]'::jsonb,committed_batches='[]'::jsonb, \
                                  outcome=CASE WHEN outcome IS NULL AND status NOT IN ('open','refused') THEN NULL \
-                                              ELSE jsonb_build_object('reason',$3::text,'summary',coalesce(outcome->'summary',jsonb_build_object('erased',true))) END, \
+                                              ELSE jsonb_build_object('reason',$3::text,'summary',jsonb_build_object('erased',true)) END, \
                                  erased_at=clock_timestamp() \
                              WHERE tenant_id=$1 AND seq=ANY($2) RETURNING seq",
                             &[&tenant, &erase, &ERASED],
