@@ -100,6 +100,8 @@ struct AiStatusView {
     manage: &'static str,
     /// The link to `/settings/ai-connections`, at the foot of the panel in every state.
     manage_link: Html,
+    /// The link to `/ai/chat`, at the foot of the panel.
+    chat_link: Html,
     /// The link to the page listing every request, beside the activity
     /// heading; empty for a reader who cannot open it.
     all_activity_link: Html,
@@ -305,6 +307,14 @@ impl AiStatus {
                 href: MANAGE,
                 method: "",
                 body: Html::text("AI Connect settings"),
+            }))?,
+            chat_link: render(Html::render(&ActionLink {
+                id: "app-ai-chat",
+                icon: "chat-bubble-left-right",
+                title: "Open AI Chat",
+                href: crate::chat_web::CHAT_LIST_PATH,
+                method: "",
+                body: Html::text("AI Chat"),
             }))?,
             all_activity_link: if all_activity {
                 render(Html::render(&ActionLink {

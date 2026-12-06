@@ -274,6 +274,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             authority: &admin_browser,
             step_up: &step_up,
             reviews: &reviews,
+            chat: None,
         }),
         &message,
     )
@@ -337,6 +338,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     authority: &admin_browser,
                     step_up: &step_up,
                     reviews: &reviews,
+                    chat: None,
                 }),
                 &message,
             )

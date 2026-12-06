@@ -9,6 +9,9 @@
 //! SQL against Core account, company or person tables.
 mod ai_status;
 mod auto_save;
+mod chat;
+mod chat_privacy;
+mod chat_web;
 mod confirm_page;
 mod confirmations;
 mod connections_ops;
@@ -31,6 +34,10 @@ mod tenant_switch;
 mod tenant_switch_ui;
 mod throttle;
 mod web;
+pub use chat::{
+    slugify_handle, valid_handle, AddressableApp, ChatMessage, ConversationDetail,
+    ConversationSummary, CHAT_MAX_QUEUED, CHAT_REPLIES_PER_MINUTE, CHAT_RETENTION_DAYS,
+};
 pub use connections_ops::{LIST_CONNECTIONS, REVOKE_CONNECTION, SWITCH_OFF_CONNECTION};
 pub use contributions::MANAGE;
 pub use oauth_client::{proof, AuthorizationRequest, AuthorizeParams, ClientRegistration};
@@ -235,6 +242,8 @@ pub struct ConnectionSummary {
     pub agent_id: String,
     /// The name the person chose. Defaults to the name reported at connection.
     pub label: String,
+    /// The `@handle` used to address this connection in AI Chat.
+    pub handle: String,
     /// Other IDs this connection stated, with the UTC time each was first seen.
     pub seen_agent_ids: BTreeMap<String, String>,
     /// Distinct self-reported `harness/model-version-effort` values, with the
@@ -290,6 +299,9 @@ async fn replace_connections(
     ).await?;
     let revoked_ids: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
     let cancelled = confirmations::cancel_pending_in(sql, &revoked_ids).await?;
+    let _ =
+        crate::chat::fail_queued_for_connections_in(sql, &revoked_ids, crate::chat::REASON_REVOKED)
+            .await?;
     let changes = revoked_ids
         .into_iter()
         .map(|id| {
@@ -331,6 +343,13 @@ pub struct AgentAccess {
     /// Wakes waiting `core.agent.confirm.status` long-polls when the person
     /// confirms or cancels `/ai/confirm/{id}`.
     confirmations: tokio::sync::broadcast::Sender<String>,
+    /// Wakes open Chat pages when messages are sent, delivered, read, replied,
+    /// or marked Not delivered.
+    chat_changes: tokio::sync::broadcast::Sender<bilibi_ui::page::Change>,
+    /// Per-connection reply rate limiter for `chat_reply`.
+    chat_reply_throttle: Throttle,
+    /// Host-provided PostgreSQL LISTEN/NOTIFY relay for `chat_next` waits.
+    notifications: Option<Arc<bilibi_database::Notifications>>,
     session_bridge: std::sync::Once,
     /// The listener that hears ended sessions runs on a unit of its own.
     background: Arc<bilibi_database::Background>,
@@ -773,9 +792,10 @@ impl AgentAccess {
                 Box::pin(async move {
                     let (mut changes, cancelled) =
                         replace_connections(sql, tenant, user, identity, &agent_id, &replace).await?;
+                    let handle = crate::chat::allocate_handle_in(sql, tenant, user, identity, &agent_id).await?;
                     let row = sql.query_one(
-                        "INSERT INTO core_agent_connections(tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,client_id,resource,oauth_scope,expires_at,approved_client,enabled_session_id) VALUES($1,$2,$11,$3,$4,$5,$6,$7,$8,'infinity',$9,$10) RETURNING id",
-                        &[&tenant,&user,&organisation,&person,&agent_id,&client_id,&resource,&oauth_scope,&approved_client,&enabled_session,&identity],
+                        "INSERT INTO core_agent_connections(tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,handle,client_id,resource,oauth_scope,expires_at,approved_client,enabled_session_id) VALUES($1,$2,$11,$3,$4,$5,$12,$6,$7,$8,'infinity',$9,$10) RETURNING id",
+                        &[&tenant,&user,&organisation,&person,&agent_id,&client_id,&resource,&oauth_scope,&approved_client,&enabled_session,&identity,&handle],
                     ).await?;
                     let connection_id: i64 = row.get(0);
                     sql.execute(
@@ -1002,9 +1022,10 @@ impl AgentAccess {
                 }
                 let (mut changes, cancelled) =
                     replace_connections(sql, tenant, user, identity, &agent_id, &replace).await?;
+                let handle = crate::chat::allocate_handle_in(sql, tenant, user, identity, &agent_id).await?;
                 let row = sql.query_one(
-                    "INSERT INTO core_agent_connections(tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,client_id,resource,oauth_scope,expires_at,approved_client,enabled_session_id) VALUES($1,$2,$11,$3,$4,$5,$6,$7,$8,'infinity',$9,$10) RETURNING id,expires_at::text",
-                    &[&tenant,&user,&organisation,&person,&agent_id,&client_id,&resource,&oauth_scope,&browser.name,&enabled_session,&identity],
+                    "INSERT INTO core_agent_connections(tenant_id,user_id,identity_id,organisation_id,person_id,agent_id,handle,client_id,resource,oauth_scope,expires_at,approved_client,enabled_session_id) VALUES($1,$2,$11,$3,$4,$5,$12,$6,$7,$8,'infinity',$9,$10) RETURNING id,expires_at::text",
+                    &[&tenant,&user,&organisation,&person,&agent_id,&client_id,&resource,&oauth_scope,&browser.name,&enabled_session,&identity,&handle],
                 ).await?;
                 let connection: i64 = row.get(0);
                 sql.execute(
@@ -1741,6 +1762,7 @@ impl AgentAccess {
             let reviews = self.reviews.clone();
             let connections = self.connections.clone();
             let confirmations = self.confirmations.clone();
+            let chat_changes = self.chat_changes.clone();
             let users = self.users.clone();
             self.background.spawn("ending agent reviews of ended sessions", move |mut db| async move {
                 loop {
@@ -1754,19 +1776,27 @@ impl AgentAccess {
                     let _ = reviews.cancel_session(&db, &id).await;
                     confirmations::cancel_pending_for_session(&db, &confirmations, &id).await;
                     let Ok(client) = db.get().await else { continue };
-                    let Ok(rows) = client
-                        .query("SELECT DISTINCT tenant_id,user_id,identity_id FROM core_agent_connections WHERE enabled_session_id=$1 AND revoked_at IS NULL", &[&id])
+                    let Ok(conn_rows) = client
+                        .query("SELECT id, tenant_id, user_id, identity_id FROM core_agent_connections WHERE enabled_session_id=$1 AND revoked_at IS NULL", &[&id])
                         .await
                     else {
                         continue;
                     };
+                    let conn_ids: Vec<i64> = conn_rows.iter().map(|row| row.get(0)).collect();
+                    if !conn_ids.is_empty() {
+                        if let Ok(chat_recipients) = crate::chat::fail_queued_for_connections_in(&**client, &conn_ids, crate::chat::REASON_SESSION_ENDED).await {
+                            for (tenant, user) in chat_recipients {
+                                let _ = chat_changes.send(bilibi_ui::page::Change { tenant, user: Some(user) });
+                            }
+                        }
+                    }
                     let mut recipients: Vec<(i64, i64)> = Vec::new();
-                    for row in rows {
-                        let pair = (row.get(0), row.get(1));
+                    for row in conn_rows {
+                        let pair = (row.get(1), row.get(2));
                         if !recipients.contains(&pair) {
                             recipients.push(pair);
                         }
-                        if let Some(identity) = row.get::<_, Option<i64>>(2) {
+                        if let Some(identity) = row.get::<_, Option<i64>>(3) {
                             if let Ok(members) = users.identity_memberships(&**client, identity).await {
                                 for member in members {
                                     if !recipients.contains(&member) {
@@ -1998,6 +2028,8 @@ pub(crate) async fn revoke_rows(
     }
     let ids: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
     let cancelled = confirmations::cancel_pending_in(sql, &ids).await?;
+    let _ =
+        crate::chat::fail_queued_for_connections_in(sql, &ids, crate::chat::REASON_REVOKED).await?;
     let tokens = sql
         .query(
             "DELETE FROM core_agent_tokens WHERE connection_id=ANY($1) RETURNING id,connection_id,kind,expires_at::text",
@@ -2104,8 +2136,8 @@ impl bilibi_tenancy::AgentVerifier for GrantVerifier {
 inventory::submit! {
     bilibi_module_registry::Module {
         id: "core/agent", layer: bilibi_module_registry::Layer::Core,
-        dependencies: &["base/database", "base/settings", "base/session", "base/tenancy", "base/integration", "base/agent_api", "base/records", "base/audit", "base/authz", "base/party_ids", "base/ui", "base/datetime", "base/locale", "base/system", "base/step_up", "base/queue", "base/schedule", "core/user", "core/company"],
-        migrations: &[MIGRATION, SELF_REPORT_MIGRATION, ("core-agent-access-003-client-identity", include_str!("../migrations/003-client-identity.sql")), ("core-agent-access-004-client-registration", include_str!("../migrations/004-client-registration.sql")), ("core-agent-access-005-provider-access", include_str!("../migrations/005-provider-access.sql")), ("core-agent-access-006-session-switch", include_str!("../migrations/006-session-switch.sql")), ("core-agent-access-007-session-holder-id", include_str!("../migrations/007-session-holder-id.sql")), ("core-agent-access-008-pending-authorization", include_str!("../migrations/008-pending-authorization.sql")), ("core-agent-access-009-connection-end-reason", include_str!("../migrations/009-connection-end-reason.sql")), ("core-agent-access-010-approved-session", include_str!("../migrations/010-approved-session.sql")), ("core-agent-access-011-device-resource", include_str!("../migrations/011-device-resource.sql")), ("core-agent-access-012-device-expiry-index", include_str!("../migrations/012-device-expiry-index.sql")), ("core-agent-access-013-acting-membership", include_str!("../migrations/013-acting-membership.sql")), ("core-agent-access-014-save-without-asking", include_str!("../migrations/014-save-without-asking.sql")), ("core-agent-access-015-confirmations", include_str!("../migrations/015-confirmations.sql")), ("core-agent-access-016-connection-permissions", include_str!("../migrations/016-connection-permissions.sql")), ("core-agent-access-017-portable-identity", include_str!("../migrations/017-portable-identity.sql")), ("core-agent-access-018-confirmation-target", include_str!("../migrations/018-confirmation-target.sql"))],
+        dependencies: &["base/database", "base/settings", "base/session", "base/tenancy", "base/integration", "base/agent_api", "base/records", "base/audit", "base/authz", "base/party_ids", "base/ui", "base/menu", "base/personal_data", "base/datetime", "base/locale", "base/system", "base/step_up", "base/queue", "base/schedule", "core/user", "core/company"],
+        migrations: &[MIGRATION, SELF_REPORT_MIGRATION, ("core-agent-access-003-client-identity", include_str!("../migrations/003-client-identity.sql")), ("core-agent-access-004-client-registration", include_str!("../migrations/004-client-registration.sql")), ("core-agent-access-005-provider-access", include_str!("../migrations/005-provider-access.sql")), ("core-agent-access-006-session-switch", include_str!("../migrations/006-session-switch.sql")), ("core-agent-access-007-session-holder-id", include_str!("../migrations/007-session-holder-id.sql")), ("core-agent-access-008-pending-authorization", include_str!("../migrations/008-pending-authorization.sql")), ("core-agent-access-009-connection-end-reason", include_str!("../migrations/009-connection-end-reason.sql")), ("core-agent-access-010-approved-session", include_str!("../migrations/010-approved-session.sql")), ("core-agent-access-011-device-resource", include_str!("../migrations/011-device-resource.sql")), ("core-agent-access-012-device-expiry-index", include_str!("../migrations/012-device-expiry-index.sql")), ("core-agent-access-013-acting-membership", include_str!("../migrations/013-acting-membership.sql")), ("core-agent-access-014-save-without-asking", include_str!("../migrations/014-save-without-asking.sql")), ("core-agent-access-015-confirmations", include_str!("../migrations/015-confirmations.sql")), ("core-agent-access-016-connection-permissions", include_str!("../migrations/016-connection-permissions.sql")), ("core-agent-access-017-portable-identity", include_str!("../migrations/017-portable-identity.sql")), ("core-agent-access-018-confirmation-target", include_str!("../migrations/018-confirmation-target.sql")), ("core-agent-access-019-agent-chat", include_str!("../migrations/019-agent-chat.sql"))],
         services: &[bilibi_module_registry::Service { id: "core/agent.grants", factory: |services| {
             let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
             let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
@@ -2128,6 +2160,9 @@ inventory::submit! {
             device_lookups: Throttle::default(),
             connections: tokio::sync::broadcast::channel(128).0,
             confirmations: tokio::sync::broadcast::channel(128).0,
+            chat_changes: tokio::sync::broadcast::channel(128).0,
+            chat_reply_throttle: Throttle::default(),
+            notifications: services.get(bilibi_database::NOTIFICATIONS).ok(),
             session_bridge: std::sync::Once::new(),
             background: services.get(bilibi_database::BACKGROUND)?,
             });
@@ -2153,6 +2188,10 @@ inventory::submit! {
             records: services.get(bilibi_records::SERVICE)?,
         })))) },
         bilibi_module_registry::Service { id: retention::SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(retention::DeviceRetention {
+            schedule: services.get("base/schedule.store")?,
+            access: services.get("core/agent.grants")?,
+        })))) },
+        bilibi_module_registry::Service { id: chat_privacy::RETENTION_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(chat_privacy::ChatRetention {
             schedule: services.get("base/schedule.store")?,
             access: services.get("core/agent.grants")?,
         })))) },

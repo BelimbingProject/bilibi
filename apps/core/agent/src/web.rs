@@ -88,6 +88,7 @@ impl Page<Scope, Error> for Pages {
             "connections" => Some("My settings"),
             "review" => Some("Review entries"),
             "confirm" => Some(crate::confirm_page::CONFIRM_TITLE),
+            "chat_list" | "chat_detail" => Some("AI Chat"),
             // Named so the shell's search finds it: a person holding a code
             // gets here without the app's link.
             "device" => Some(DEVICE_TITLE),
@@ -130,6 +131,21 @@ impl Page<Scope, Error> for Pages {
                         .view(request.db, scope)
                         .await?
                 }
+                "chat_list" => {
+                    crate::chat_web::ChatListPage::new(
+                        self.clone(),
+                        request.query,
+                        None,
+                        request.framed,
+                    )?
+                    .view(request.db, scope)
+                    .await?
+                }
+                "chat_detail" => {
+                    crate::chat_web::ChatDetailPage::new(self.clone(), request.path, None)?
+                        .view(request.db, scope)
+                        .await?
+                }
                 _ => return Err(Error::NotFound),
             };
             Ok(PageBody {
@@ -159,6 +175,17 @@ impl Page<Scope, Error> for Pages {
                     self.clone(),
                     Some(scope.clone()),
                 )),
+                "chat_list" => Box::new(crate::chat_web::ChatListPage::new(
+                    self.clone(),
+                    request.query,
+                    Some(scope.clone()),
+                    request.framed,
+                )?),
+                "chat_detail" => Box::new(crate::chat_web::ChatDetailPage::new(
+                    self.clone(),
+                    request.path,
+                    Some(scope.clone()),
+                )?),
                 _ => return Err(Error::NotFound),
             };
             Ok(Some(state))
@@ -510,6 +537,7 @@ impl LiveState<Scope, Error> for BrowserReviewPage {
                 authority: &authority,
                 step_up: &self.pages.step_up,
                 reviews: &self.pages.reviews,
+                chat: Some(self.pages.access.as_ref()),
             };
             let result = mcp::card_call(
                 request.db,
@@ -986,6 +1014,12 @@ enum ConnectionsEvent {
         original: String,
         value: String,
     },
+    RenameConnectionHandle {
+        id: String,
+        field: String,
+        original: String,
+        value: String,
+    },
     RoleCap {
         role_code: String,
     },
@@ -1010,6 +1044,7 @@ pub struct ConnectionRow {
     pub toggle_id: String,
     pub revoke_id: String,
     pub agent_id: String,
+    pub handle: String,
     pub approved_client: String,
     pub enabled: bool,
     pub permission: Html,
@@ -1092,6 +1127,7 @@ impl ConnectionsPage {
                 "agent-connections",
                 vec![
                     BuiltinColumn::new("agent", "App"),
+                    BuiltinColumn::new("handle", "Handle"),
                     BuiltinColumn::new("approved_client", "Approved from"),
                     BuiltinColumn::new("last_used", "Last used"),
                     BuiltinColumn::new("status", "Status"),
@@ -1292,6 +1328,7 @@ impl ConnectionsPage {
                     },
                     revoked: row.revoked_at.is_some(),
                     agent_id: row.label,
+                    handle: row.handle,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -1307,6 +1344,16 @@ impl ConnectionsPage {
                         .allow_empty();
                     field.id_value = row.id.clone();
                     field.save_event = "rename_connection_label".into();
+                    Html::render(&InlineEdit { field }).map_err(|_| Error::Internal)?
+                };
+                let handle = if row.revoked {
+                    Html::text(&format!("@{}", row.handle))
+                } else {
+                    let field_id = format!("connection-handle-{}", row.id);
+                    let mut field = InlineField::new(&field_id, "handle", "Handle", &row.handle)
+                        .status(self.rename_statuses.get(&field_id));
+                    field.id_value = row.id.clone();
+                    field.save_event = "rename_connection_handle".into();
                     Html::render(&InlineEdit { field }).map_err(|_| Error::Internal)?
                 };
                 let status = if row.revoked {
@@ -1333,6 +1380,7 @@ impl ConnectionsPage {
                 };
                 let mut rendered = FlexRow::new(&row.id)
                     .slot("agent", name)
+                    .slot("handle", handle)
                     .slot("approved_client", Html::text(&row.approved_client))
                     .slot("last_used", row.last_used)
                     .slot("status", status)
@@ -1664,6 +1712,61 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                             };
                             self.rename_statuses
                                 .put(format!("connection-label-{id}"), status);
+                        }
+                        ConnectionsEvent::RenameConnectionHandle {
+                            id,
+                            field,
+                            original,
+                            value,
+                        } => {
+                            if field != "handle" {
+                                return Err(Error::Invalid);
+                            }
+                            let id = parse_connection_id(&id)?;
+                            let normalized =
+                                value.trim().trim_start_matches('@').to_ascii_lowercase();
+                            let status = if !crate::valid_handle(&normalized) {
+                                CommitStatus::refusal(
+                                    "handle",
+                                    &normalized,
+                                    &["use 1 to 63 lowercase letters, digits, hyphens or underscores, starting with a letter or digit"],
+                                )
+                            } else {
+                                match self
+                                    .pages
+                                    .access
+                                    .rename_handle(
+                                        request.db,
+                                        request.scope,
+                                        id,
+                                        Some(&original),
+                                        &normalized,
+                                    )
+                                    .await
+                                {
+                                    Ok(None) => CommitStatus::Saved,
+                                    Ok(Some(current)) => CommitStatus::Conflict {
+                                        label: "Handle".into(),
+                                        value: Html::text(&current),
+                                    },
+                                    Err(OAuthError::InvalidRequest) => CommitStatus::refusal(
+                                        "handle",
+                                        &normalized,
+                                        &["is already used by another live connection"],
+                                    ),
+                                    Err(OAuthError::NotFound | OAuthError::InvalidGrant) => {
+                                        self.flash = Some(Flash {
+                                            kind: StatusKind::Error,
+                                            message:
+                                                "This connection is no longer available to rename.",
+                                        });
+                                        CommitStatus::failure()
+                                    }
+                                    Err(_) => CommitStatus::failure(),
+                                }
+                            };
+                            self.rename_statuses
+                                .put(format!("connection-handle-{id}"), status);
                         }
                         ConnectionsEvent::RoleCap { role_code } => {
                             let client = request.db.get().await?;

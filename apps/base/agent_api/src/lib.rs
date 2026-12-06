@@ -5,6 +5,7 @@
 //! (ADR 10).
 mod audience_preview;
 pub use audience_preview::AudiencePreview;
+pub mod chat;
 mod hello;
 pub use hello::{hello, HELLO_MESSAGE_LIMIT};
 mod input;

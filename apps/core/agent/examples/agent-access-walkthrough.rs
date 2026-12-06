@@ -144,6 +144,7 @@ async fn check_deskless_contact_review(
         authority: &authority,
         step_up: &step_up,
         reviews: &reviews,
+        chat: None,
     };
     let key = "core.person.create";
     let entries: Vec<_> = (1..=19)

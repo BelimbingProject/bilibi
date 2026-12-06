@@ -20,6 +20,8 @@ bilibi-settings = { path = "../../base/settings" }
 bilibi-session.workspace = true
 bilibi-tenancy = { path = "../../base/tenancy" }
 bilibi-ui.workspace = true
+bilibi-menu.workspace = true
+bilibi-personal-data.workspace = true
 bilibi-system.workspace = true
 bilibi-step-up.workspace = true
 bilibi-queue.workspace = true
@@ -42,6 +44,8 @@ sha2 = "0.11.1"
 zip.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
+reqwest.workspace = true
 bilibi-database-pool.workspace = true
 bilibi-web.workspace = true
 bilibi-walkthrough-fixture = { path = "../../../fixtures/walkthrough" }

@@ -144,6 +144,8 @@ pub fn router(app: App) -> Router<App> {
         .route("/api/v1/plans", post(plan))
         .route("/api/v1/plans/commit", post(commit))
         .route("/api/v1/bulk-data/uploads", post(bulk_upload))
+        .route("/api/v1/chat/next", post(chat_next))
+        .route("/api/v1/chat/reply", post(chat_reply))
         .route("/api/v1", any(not_found))
         .route("/api/v1/{*rest}", any(not_found));
     Router::new()
@@ -912,6 +914,16 @@ pub(crate) async fn authenticate(
         )
         .await
         .map_err(fail)?;
+    if let Some(raw_msg) = headers
+        .get(bilibi_base::agent_api::chat::CHAT_MESSAGE_ID_HEADER)
+        .and_then(|value| value.to_str().ok())
+    {
+        use bilibi_base::agent_api::chat::ChatTransport as _;
+        access
+            .verify_message_tenant(db, &scope, raw_msg)
+            .await
+            .map_err(chat_error)?;
+    }
     Ok(Agent {
         scope: scope.with_client_identity(trace.client_identity.clone()),
         claims,
@@ -1569,4 +1581,79 @@ async fn bulk_upload(State(app): State<App>, request: Request) -> Response {
         Vec::new(),
         result,
     )
+}
+
+fn chat_error(err: bilibi_base::agent_api::chat::ChatError) -> Refusal {
+    use bilibi_base::agent_api::chat::ChatError;
+    match err {
+        ChatError::Refusal(refused) => {
+            let status =
+                StatusCode::from_u16(refused.status).unwrap_or(StatusCode::UNPROCESSABLE_ENTITY);
+            refusal(
+                status,
+                json!({"error": refused.code, "message": refused.message}),
+            )
+        }
+        ChatError::Unauthorized => refused(),
+        ChatError::NotFound => error(StatusCode::NOT_FOUND, "not_found"),
+        ChatError::Forbidden => error(StatusCode::FORBIDDEN, "forbidden"),
+        ChatError::Invalid { field, message } => refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({"error": "invalid_input", "fields": [{"field": field, "message": message}]}),
+        ),
+        ChatError::Backend(err) => unavailable(&err),
+    }
+}
+
+async fn chat_next(State(app): State<App>, request: Request) -> Response {
+    use bilibi_base::agent_api::chat::{ChatNextInput, ChatTransport as _};
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    let trace = trace(&request);
+    let headers = request.headers().clone();
+    let fields = body(request).await;
+    let agent = match authenticate(db, &app, &headers, &trace, None).await {
+        Ok(agent) => agent,
+        Err(refusal) => return refusal.into_response(),
+    };
+    let result = async {
+        let fields = fields?;
+        let input: ChatNextInput =
+            serde_json::from_value(Value::Object(fields)).map_err(|_| invalid_request())?;
+        if input.wait_seconds > 25 || input.limit.is_some_and(|n| !(1..=20).contains(&n)) {
+            return Err(invalid_request());
+        }
+        app.api
+            .access
+            .next(db, &agent.scope, input)
+            .await
+            .map_err(chat_error)
+    }
+    .await;
+    agent.answer(Some("agent_api.chat_next".into()), Vec::new(), result)
+}
+
+async fn chat_reply(State(app): State<App>, request: Request) -> Response {
+    use bilibi_base::agent_api::chat::{ChatReplyInput, ChatTransport as _};
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    let trace = trace(&request);
+    let headers = request.headers().clone();
+    let fields = body(request).await;
+    let agent = match authenticate(db, &app, &headers, &trace, None).await {
+        Ok(agent) => agent,
+        Err(refusal) => return refusal.into_response(),
+    };
+    let result = async {
+        let fields = fields?;
+        let input: ChatReplyInput =
+            serde_json::from_value(Value::Object(fields)).map_err(|_| invalid_request())?;
+        app.api
+            .access
+            .reply(db, &agent.scope, input)
+            .await
+            .map_err(chat_error)
+    }
+    .await;
+    agent.answer(Some("agent_api.chat_reply".into()), Vec::new(), result)
 }

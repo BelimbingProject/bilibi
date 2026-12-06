@@ -18,7 +18,7 @@ use serde_json::json;
 use std::time::SystemTime;
 use tokio_postgres::{GenericClient, Row, Transaction};
 
-const SUMMARY_SELECT: &str = "SELECT c.id,c.agent_id,COALESCE(c.display_label,c.agent_id),c.seen_agent_ids,c.revoked_at,c.end_reason,c.self_reported_agents,c.observed_clients,c.created_at,c.approved_client,c.enabled_session_id,wt.name,c.permission_level,c.acting_tenant_id,c.acting_user_id,c.acting_company_id,c.tenant_id,c.user_id,c.identity_id FROM core_agent_connections c LEFT JOIN tenants wt ON wt.id=COALESCE(c.acting_tenant_id,c.tenant_id) AND COALESCE(c.acting_tenant_id,c.tenant_id)<>$1";
+const SUMMARY_SELECT: &str = "SELECT c.id,c.agent_id,COALESCE(c.display_label,c.agent_id),c.seen_agent_ids,c.revoked_at,c.end_reason,c.self_reported_agents,c.observed_clients,c.created_at,c.approved_client,c.enabled_session_id,wt.name,c.permission_level,c.acting_tenant_id,c.acting_user_id,c.acting_company_id,c.tenant_id,c.user_id,c.identity_id,COALESCE(c.handle,'') FROM core_agent_connections c LEFT JOIN tenants wt ON wt.id=COALESCE(c.acting_tenant_id,c.tenant_id) AND COALESCE(c.acting_tenant_id,c.tenant_id)<>$1";
 
 /// Which AI connections a verified caller may read and control.
 #[derive(Clone, Copy, Debug)]
@@ -370,10 +370,18 @@ impl AgentAccess {
             None => bilibi_tenancy::AgentPermission::Full,
         };
         let permission = stored_permission.min(permission_cap);
+        let label: String = row.get(2);
+        let raw_handle: String = row.get(19);
+        let handle = if crate::chat::valid_handle(&raw_handle) {
+            raw_handle
+        } else {
+            crate::chat::slugify_handle(&label)
+        };
         Ok(ConnectionSummary {
             id: row.get(0),
             agent_id: row.get(1),
-            label: row.get(2),
+            label,
+            handle,
             seen_agent_ids: serde_json::from_value(row.get(3)).unwrap_or_default(),
             revoked_at,
             end_reason: row.get(5),
@@ -480,6 +488,22 @@ impl AgentAccess {
                     } else {
                         Vec::new()
                     };
+                    if !is_enabled {
+                        let _ = crate::chat::fail_queued_for_connections_in(
+                            sql,
+                            &[id],
+                            crate::chat::REASON_SWITCHED_OFF,
+                        )
+                        .await?;
+                    } else if tenant_changed {
+                        let _ = crate::chat::fail_queued_for_connections_in_tenant(
+                            sql,
+                            &[id],
+                            old_working,
+                            crate::chat::REASON_TENANT_MOVED,
+                        )
+                        .await?;
+                    }
                     Ok((
                         (previous, conn_tenant, conn_user, conn_identity, cancelled),
                         vec![change(
@@ -610,6 +634,13 @@ impl TenantSessionSwitch for AgentAccess {
                         }
                         let cancelled =
                             confirmations::cancel_pending_in(sql, &affected_ids).await?;
+                        let _ = crate::chat::fail_queued_for_connections_in_tenant(
+                            sql,
+                            &affected_ids,
+                            from_tenant,
+                            crate::chat::REASON_TENANT_MOVED,
+                        )
+                        .await?;
                         Ok((cancelled, changes))
                     })
                 })

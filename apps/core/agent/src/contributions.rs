@@ -76,6 +76,18 @@ inventory::submit! { Contribution::new(DEFINITIONS, crate::OAUTH_REQUESTS_PER_MI
     value_type: ValueType::Integer, scopes: GLOBAL, default: || json!(60), nullable: false, encrypted: false, minimum: Some(1.0), maximum: Some(10_000.0), validator: None,
     editor: Some(Editor { group: "Agent access", label: "OAuth requests per minute", help: "Most connection requests one address can make per minute, on each server.", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
+inventory::submit! { Contribution::new(DEFINITIONS, crate::CHAT_RETENTION_DAYS, provenance!(), &Setting::Definition(Definition {
+    value_type: ValueType::Integer, scopes: TENANT, default: || json!(90), nullable: false, encrypted: false, minimum: Some(1.0), maximum: Some(3_650.0), validator: None,
+    editor: Some(Editor { group: "AI Connect", label: "AI chat message retention (days)", help: "Days to keep staff AI chat messages before scheduled deletion.", capability: Some(crate::MANAGE_TENANT_SWITCH), reveal_duration_ms: 5_000 }),
+})) }
+inventory::submit! { Contribution::new(DEFINITIONS, crate::CHAT_REPLIES_PER_MINUTE, provenance!(), &Setting::Definition(Definition {
+    value_type: ValueType::Integer, scopes: TENANT, default: || json!(30), nullable: false, encrypted: false, minimum: Some(1.0), maximum: Some(1_000.0), validator: None,
+    editor: Some(Editor { group: "AI Connect", label: "AI chat replies per minute", help: "Most chat replies one AI connection can send per minute.", capability: Some(crate::MANAGE_TENANT_SWITCH), reveal_duration_ms: 5_000 }),
+})) }
+inventory::submit! { Contribution::new(DEFINITIONS, crate::CHAT_MAX_QUEUED, provenance!(), &Setting::Definition(Definition {
+    value_type: ValueType::Integer, scopes: TENANT, default: || json!(50), nullable: false, encrypted: false, minimum: Some(1.0), maximum: Some(1_000.0), validator: None,
+    editor: Some(Editor { group: "AI Connect", label: "AI chat queue depth per connection", help: "Most waiting messages queued for one AI connection at a time.", capability: Some(crate::MANAGE_TENANT_SWITCH), reveal_duration_ms: 5_000 }),
+})) }
 
 // Audit never receives a digest from this module, and the policy also masks the
 // field names should a later change capture a whole row.
@@ -83,6 +95,7 @@ inventory::submit! { Contribution::new(REDACTIONS, "core/agent.devices", provena
 inventory::submit! { Contribution::new(REDACTIONS, "core/agent.tokens", provenance!(), &Redaction { kind: "agent_token", fields: &["token_hash"] }) }
 inventory::submit! { Contribution::new(REDACTIONS, "core/agent.provider", provenance!(), &Redaction { kind: "agent_connection", fields: &["provider_token_hash", "enabled_session_id"] }) }
 inventory::submit! { Contribution::new(REDACTIONS, "core/agent.codes", provenance!(), &Redaction { kind: "agent_authorization_code", fields: &["code_hash", "code_challenge", "enabled_session_id"] }) }
+inventory::submit! { Contribution::new(REDACTIONS, "core/agent.chat_messages", provenance!(), &Redaction { kind: "agent_chat_message", fields: &["body", "text"] }) }
 
 // The three pages (E4). Every signed-in person may open them; `AgentAccess`
 // keeps the self-service gate. The consent pages are never framed.
@@ -101,6 +114,19 @@ inventory::submit! { Contribution::new(ROUTES, "core/agent.review", provenance!(
 inventory::submit! { Contribution::new(ROUTES, "core/agent.confirm", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: Method::Get, path: "/ai/confirm/{confirm}", service: "core/agent.pages", operation: "confirm", access: Access::SignedIn, framed: false,
 }) }
+inventory::submit! { Contribution::new(ROUTES, "core/agent.chat_list", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+    method: Method::Get, path: "/ai/chat", service: "core/agent.pages", operation: "chat_list", access: Access::SignedIn, framed: true,
+}) }
+inventory::submit! { Contribution::new(ROUTES, "core/agent.chat_detail", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+    method: Method::Get, path: "/ai/chat/{id}", service: "core/agent.pages", operation: "chat_detail", access: Access::SignedIn, framed: true,
+}) }
+bilibi_menu::contribute!(
+    "core/agent",
+    bilibi_menu::MenuItem::page("core.agent.chat", "AI Chat", "/ai/chat")
+        .icon("chat-bubble-left-right")
+        .requires(bilibi_menu::Requirement::Open)
+        .order(35)
+);
 // The status bar's AI tag and its panel (`src/ai_status.rs`). Web renders
 // every `EmbedContext::Shell` embed into the shell and mounts it as the panel
 // `#app-ai`; the panel shows only the signed-in person's own connections and

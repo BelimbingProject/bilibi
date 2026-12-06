@@ -451,6 +451,13 @@ impl WriteHandler for SwitchTenant {
                         )
                         .await?;
                         let cancelled = crate::confirmations::cancel_pending_in(sql, &[id]).await?;
+                        let _ = crate::chat::fail_queued_for_connections_in_tenant(
+                            sql,
+                            &[id],
+                            from,
+                            crate::chat::REASON_TENANT_MOVED,
+                        )
+                        .await?;
                         let mut old = json!({"working_tenant_id": from});
                         let mut new = json!({"working_tenant_id": target, "acting_user_id": acting.map(|(_, user)| user)});
                         if old_permission != "review" {
