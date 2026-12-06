@@ -351,6 +351,9 @@ impl WriteHandler for SwitchTenant {
                 ));
             }
             let entering = access.entry(sql, scope, &connection, target).await?;
+            if !crate::tenant_switch::is_enabled(sql, &access.settings, target).await? {
+                return Err(ContractError::TenantOff);
+            }
             let name = tenant_name(sql, target).await?;
             let from = tenant_name(sql, scope.tenant()).await?;
             let (who, effects) = match &entering {
@@ -390,6 +393,9 @@ impl WriteHandler for SwitchTenant {
                 ));
             }
             let entering = access.entry(tx.sql(), scope, &connection, target).await?;
+            if !crate::tenant_switch::is_enabled(tx.sql(), &access.settings, target).await? {
+                return Err(ContractError::TenantOff);
+            }
             let returning_home = entering.is_none();
             let entering = match entering {
                 Some(entering) => entering,

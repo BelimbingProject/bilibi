@@ -76,8 +76,9 @@ struct ActivityView {
 struct AiStatusView {
     /// The rendered `StatusbarTag`.
     tag: Html,
-    /// "On" or "Off", under the panel's title.
+    /// "On", "Off", or "Off in this tenant", under the panel's title.
     state_text: &'static str,
+    tenant_ai_enabled: bool,
     any_direct_save: bool,
     auto_save_modal: Html,
     /// False for an impersonating or agent session, which manages nothing here.
@@ -136,11 +137,14 @@ impl AiStatus {
             .collect();
         // One connection at a time: naming records (below) takes connections
         // of its own, so none is held across it.
-        let (instance, display, last_use, rows, all_activity) = {
+        let (instance, display, tenant_ai_enabled, last_use, rows, all_activity) = {
             let client = db.get().await?;
             let client = &**client;
             let instance = Instance::resolve(&self.pages.settings, client).await?;
             let display = self.pages.display(client, scope).await?;
+            let tenant_ai_enabled =
+                crate::tenant_switch::is_enabled(client, &self.pages.settings, scope.tenant())
+                    .await?;
             let last_use = if own_account {
                 self.pages
                     .integration
@@ -161,7 +165,14 @@ impl AiStatus {
                 && bilibi_authz::holds_proof(client, scope, bilibi_integration::LIST)
                     .await
                     .unwrap_or(false);
-            (instance, display, last_use, rows, all_activity)
+            (
+                instance,
+                display,
+                tenant_ai_enabled,
+                last_use,
+                rows,
+                all_activity,
+            )
         };
         let used = |id: i64| last_use.get(&id.to_string()).copied();
         let mut live = live;
@@ -232,13 +243,16 @@ impl AiStatus {
             })
             .collect::<Result<Vec<_>>>()?;
         let connected = !connections.is_empty();
-        let enabled = connections.iter().any(|connection| connection.enabled);
-        let any_direct_save = connections.iter().any(|connection| {
-            connection.enabled
-                && connection.working_available
-                && connection.permission != bilibi_tenancy::AgentPermission::Review.label()
-        });
-        let tag_title = if !own_account {
+        let enabled = tenant_ai_enabled && connections.iter().any(|connection| connection.enabled);
+        let any_direct_save = tenant_ai_enabled
+            && connections.iter().any(|connection| {
+                connection.enabled
+                    && connection.working_available
+                    && connection.permission != bilibi_tenancy::AgentPermission::Review.label()
+            });
+        let tag_title = if !tenant_ai_enabled {
+            "An administrator turned AI Connect off in this tenant.".to_owned()
+        } else if !own_account {
             "AI apps are connected from your own account".to_owned()
         } else if any_direct_save {
             "An AI Connect app can save without review. Open to manage permissions.".to_owned()
@@ -264,14 +278,18 @@ impl AiStatus {
         html(AiStatusView {
             tag: render(Html::render(&StatusbarTag {
                 id: "app-ai-tag",
-                label: if any_direct_save {
+                label: if !tenant_ai_enabled {
+                    "AI · Off"
+                } else if any_direct_save {
                     "AI · Direct save"
                 } else {
                     "AI"
                 },
                 title: &tag_title,
                 controls: "app-ai-panel",
-                state: if any_direct_save {
+                state: if !tenant_ai_enabled {
+                    "off"
+                } else if any_direct_save {
                     "warning"
                 } else if enabled {
                     "on"
@@ -300,7 +318,14 @@ impl AiStatus {
             } else {
                 Html::EMPTY
             },
-            state_text: if enabled { "On" } else { "Off" },
+            state_text: if !tenant_ai_enabled {
+                "Off in this tenant"
+            } else if enabled {
+                "On"
+            } else {
+                "Off"
+            },
+            tenant_ai_enabled,
             any_direct_save,
             auto_save_modal,
             own_account,

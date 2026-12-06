@@ -116,6 +116,8 @@ pub struct BrowserReview {
     pub user: i64,
     pub card: Value,
     pub status: String,
+    /// True only when Bilibi cancelled this review because the tenant AI Connect switch turned off.
+    pub cancelled_by_tenant_switch: bool,
     pub agent_self_report: Option<String>,
     pub client_identity: Option<String>,
 }
@@ -222,7 +224,7 @@ impl Reviews {
         self.end_orphaned(db, scope.tenant(), scope.user()).await?;
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let row = client.query_opt(
-            "SELECT connection_id,tenant_id,user_id,card,status,agent_self_report,client_identity,committed_batches FROM base_agent_api_reviews WHERE id=$1 AND ((tenant_id=$2 AND user_id=$3) OR browser_session_hash=sha256(convert_to(encode($4,'hex'),'UTF8')))",
+            "SELECT connection_id,tenant_id,user_id,card,status,agent_self_report,client_identity,committed_batches,COALESCE(outcome->>'cancelled_by' = 'tenant_ai_switch', false) FROM base_agent_api_reviews WHERE id=$1 AND ((tenant_id=$2 AND user_id=$3) OR browser_session_hash=sha256(convert_to(encode($4,'hex'),'UTF8')))",
             &[&id, &scope.tenant(), &scope.user(), &session],
         ).await.map_err(bilibi_database::Error::from)?.ok_or(Error::Forbidden)?;
         let mut card: Value = row.get(3);
@@ -240,6 +242,7 @@ impl Reviews {
             user: row.get(2),
             card,
             status: row.get(4),
+            cancelled_by_tenant_switch: row.get(8),
             agent_self_report: row.get(5),
             client_identity: row.get(6),
         })
@@ -280,6 +283,10 @@ impl Reviews {
                 "status".into(),
                 vec!["must be a terminal review outcome".into()],
             )])));
+        }
+        // System cancellation markers are written only by Bilibi, never accepted from callers.
+        if let Some(map) = outcome.as_object_mut() {
+            map.remove("cancelled_by");
         }
         let terminal = status != "refused";
         let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
@@ -346,6 +353,31 @@ impl Reviews {
             let _ = self.changed.send(row.get(0));
         }
         Ok(())
+    }
+
+    /// Cancels every open or refused review in `tenant` inside the caller's
+    /// transaction, returning the cancelled review IDs to broadcast after commit.
+    pub async fn cancel_tenant_in(
+        &self,
+        sql: &(impl tokio_postgres::GenericClient + Sync),
+        tenant: i64,
+        reason: &str,
+    ) -> Result<Vec<String>> {
+        let rows = sql
+            .query(
+                "UPDATE base_agent_api_reviews SET status='cancelled',outcome=jsonb_build_object('reason',$2::text,'cancelled_by','tenant_ai_switch'),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb,committed_batches='[]'::jsonb WHERE tenant_id=$1 AND status IN ('open','refused') RETURNING id",
+                &[&tenant, &reason],
+            )
+            .await
+            .map_err(bilibi_database::Error::from)?;
+        Ok(rows.into_iter().map(|row| row.get(0)).collect())
+    }
+
+    /// Wakes `review_status` waiters after review changes have committed.
+    pub fn notify(&self, ids: impl IntoIterator<Item = String>) {
+        for id in ids {
+            let _ = self.changed.send(id);
+        }
     }
 
     /// Ends the account's pending reviews whose browser session no longer

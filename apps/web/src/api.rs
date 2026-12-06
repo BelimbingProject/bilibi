@@ -831,6 +831,16 @@ pub(crate) fn refused() -> Refusal {
     }
 }
 
+fn tenant_off_refusal() -> Refusal {
+    refusal(
+        StatusCode::FORBIDDEN,
+        json!({
+            "error": "ai_tenant_off",
+            "error_description": bilibi_base::agent_api::TENANT_OFF_MESSAGE,
+        }),
+    )
+}
+
 /// Cookies and caller-supplied identity are unused. `resource` is the audience
 /// the token must have been issued for: none for `/api/v1`, the MCP resource for
 /// `/mcp`, so neither edge accepts the other's tokens.
@@ -855,6 +865,7 @@ pub(crate) async fn authenticate(
                 "error_description": "The tenant this AI connection works in is unavailable to your person. Nothing was done; the connection remains in that tenant. Ask the person to restore access before retrying.",
             }),
         ),
+        OAuthError::TenantOff => tenant_off_refusal(),
         _ => refused(),
     };
     let token = bearer(headers).ok_or_else(refused)?;
@@ -954,6 +965,7 @@ impl PlanAuthority for Grant<'_> {
                 .await
                 .map_err(|error| match error {
                     OAuthError::Other(error) => error,
+                    OAuthError::TenantOff => Error::Refused("ai_tenant_off".into()),
                     _ => Error::Unauthorized,
                 })?;
             Ok(PlanIdentity {
@@ -1046,6 +1058,8 @@ fn api_error(error: bilibi_base::agent_api::Error) -> Refusal {
                 "settings_url": settings_url,
             }),
         ),
+        E::TenantOff => tenant_off_refusal(),
+        E::Backend(Error::Refused(why)) if why == "ai_tenant_off" => tenant_off_refusal(),
         E::Backend(Error::StepUpRequired { operation, reason }) => refusal(
             StatusCode::FORBIDDEN,
             bilibi_base::step_up::refusal(operation, reason),
@@ -1529,6 +1543,7 @@ async fn bulk_upload(State(app): State<App>, request: Request) -> Response {
                 Error::NotFound => error(StatusCode::NOT_FOUND, "not_found"),
                 Error::Forbidden => error(StatusCode::FORBIDDEN, "forbidden"),
                 Error::Unauthorized => error(StatusCode::UNAUTHORIZED, "invalid_token"),
+                Error::Refused(why) if why == "ai_tenant_off" => tenant_off_refusal(),
                 other => unavailable(&other),
             })?;
         match uploaded {

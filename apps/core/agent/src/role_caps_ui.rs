@@ -50,28 +50,14 @@ pub(crate) fn columns() -> Result<ListColumns> {
     .map_err(|_| Error::Internal)
 }
 
-pub(crate) fn render_section(
-    columns: &ListColumns,
-    entries: &[RoleCapEntry],
-    tenant: &str,
-) -> Result<Html> {
-    let administration = format!("Tenant administration · {tenant}");
+pub(crate) fn render_section(columns: &ListColumns, entries: &[RoleCapEntry]) -> Result<Html> {
     let mut section = Html::render(&SectionHeading {
-        id: "ai-tenant-administration-heading",
-        title: &administration,
-        class: "ui-before",
+        id: "ai-role-caps-heading",
+        title: "AI permission limits by role",
+        description: "Set the maximum permission an AI connection can use for each role in this tenant. If a user has multiple roles, the highest limit applies.",
         ..SectionHeading::default()
     })
     .map_err(|_| Error::Internal)?;
-    section.push(
-        &Html::render(&SectionHeading {
-            id: "ai-role-caps-heading",
-            title: "AI permission limits by role",
-            description: "Set the maximum permission an AI connection can use for each role in this tenant. If a user has multiple roles, the highest limit applies.",
-            ..SectionHeading::default()
-        })
-        .map_err(|_| Error::Internal)?,
-    );
 
     let rows = entries
         .iter()

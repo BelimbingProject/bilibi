@@ -28,6 +28,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/agent", provenance!(), 
     capabilities: &[
         CapabilityDefinition::platform(MANAGE),
         CapabilityDefinition::tenant(crate::MANAGE_PERMISSION_CAPS),
+        CapabilityDefinition::tenant(crate::MANAGE_TENANT_SWITCH),
     ],
     domains: &[], verbs: &[],
     roles: &[RoleDefinition {
@@ -35,10 +36,22 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/agent", provenance!(), 
         name: "Tenant Owner",
         description: "Contributed system role; reconciled explicitly",
         grant_all: false,
-        capabilities: &[crate::MANAGE_PERMISSION_CAPS],
+        capabilities: &[crate::MANAGE_PERMISSION_CAPS, crate::MANAGE_TENANT_SWITCH],
     }],
     system_principals: &[],
 }) }
+
+inventory::submit! { Contribution::new(DEFINITIONS, crate::TENANT_AI_ENABLED, provenance!(), &Setting::Definition(Definition {
+    value_type: ValueType::Boolean,
+    scopes: TENANT,
+    default: || json!(true),
+    nullable: false,
+    encrypted: false,
+    minimum: None,
+    maximum: None,
+    validator: None,
+    editor: None,
+})) }
 
 inventory::submit! { Contribution::new(DEFINITIONS, crate::ROLE_PERMISSION_CAPS, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Mixed,

@@ -548,6 +548,14 @@ fn failure(error: Error) -> Value {
             "message": format!("This AI Connect app uses Ask before saving. Show the review to the person, or point them to {settings_url} to choose Save without asking."),
             "settings_url": settings_url,
         }),
+        Error::TenantOff => json!({
+            "error": "ai_tenant_off",
+            "error_description": crate::TENANT_OFF_MESSAGE,
+        }),
+        Error::Backend(Backend::Refused(why)) if why == "ai_tenant_off" => json!({
+            "error": "ai_tenant_off",
+            "error_description": crate::TENANT_OFF_MESSAGE,
+        }),
         Error::Backend(Backend::StepUpRequired { operation, reason }) => {
             bilibi_step_up::refusal(operation, reason)
         }

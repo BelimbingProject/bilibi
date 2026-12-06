@@ -63,6 +63,22 @@ pub(crate) fn utc_rfc3339(ts: SystemTime) -> Option<String> {
     Some(whole.to_string())
 }
 
+/// Cancels all pending confirmations whose working or target tenant is `tenant`
+/// inside the caller's open transaction, returning the cancelled confirmation
+/// IDs to broadcast after commit.
+pub(crate) async fn cancel_pending_for_tenant_in(
+    sql: &(impl tokio_postgres::GenericClient + Sync),
+    tenant: i64,
+) -> bilibi_database::Result<Vec<String>> {
+    let rows = sql
+        .query(
+            "UPDATE core_agent_confirmations SET status='cancelled',ended_at=now() WHERE (tenant_id=$1 OR step_up_tenant_id=$1) AND status='pending' RETURNING id",
+            &[&tenant],
+        )
+        .await?;
+    Ok(rows.into_iter().map(|row| row.get(0)).collect())
+}
+
 /// Cancels all pending confirmations and clears any unused single-use
 /// confirmation proofs on `connection_ids` inside the caller's open
 /// transaction, returning the cancelled confirmation IDs to broadcast after
@@ -611,6 +627,30 @@ impl AgentAccess {
             .map(crate::permission_from_code)
             .transpose()?;
 
+        if matches!(status.as_str(), "pending" | "cancelled") {
+            let tenant_enabled =
+                crate::tenant_switch::is_enabled(&**client, &self.settings, conf_tenant).await?
+                    && (step_up_tenant == conf_tenant
+                        || crate::tenant_switch::is_enabled(
+                            &**client,
+                            &self.settings,
+                            step_up_tenant,
+                        )
+                        .await?);
+            if !tenant_enabled {
+                if status == "pending" {
+                    let _ = client
+                        .execute(
+                            "UPDATE core_agent_confirmations SET status='cancelled',ended_at=now() WHERE id=$1 AND status='pending'",
+                            &[&id],
+                        )
+                        .await;
+                    let _ = self.confirmations.send(id.to_owned());
+                }
+                return Err(OAuthError::TenantOff);
+            }
+        }
+
         if status == "pending" {
             if expired {
                 let _ = client
@@ -795,6 +835,14 @@ impl AgentAccess {
         let status: String = row.get(6);
         let expired: bool = row.get(7);
         if status != "pending" || expired {
+            tx.rollback().await?;
+            return self.load_confirmation(db, scope, id).await;
+        }
+        if !crate::tenant_switch::is_enabled(tx.sql(), &self.settings, conf_tenant).await?
+            || (step_up_tenant != conf_tenant
+                && !crate::tenant_switch::is_enabled(tx.sql(), &self.settings, step_up_tenant)
+                    .await?)
+        {
             tx.rollback().await?;
             return self.load_confirmation(db, scope, id).await;
         }

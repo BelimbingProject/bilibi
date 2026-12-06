@@ -454,6 +454,7 @@ impl Plans {
                 {
                     return Err(Error::Backend(error))
                 }
+                Err(Error::TenantOff) => return Err(Error::TenantOff),
                 Err(error) => {
                     valid = false;
                     let reason = match &error {
