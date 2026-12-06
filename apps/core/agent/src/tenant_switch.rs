@@ -35,6 +35,11 @@ pub const SWITCH_OFF_TENANT_AI: &str = "core.agent.tenant_ai.switch_off";
 pub(crate) const CONFIRM_TENANT_OFF_EVENT: &str = "confirm_tenant_ai_off";
 pub(crate) const TENANT_OFF_REVIEW_REASON: &str =
     "An administrator turned AI Connect off in this tenant.";
+/// Shown on `/ai/reviews/{id}` while AI Connect is off in that tenant: avoids
+/// claiming "Nothing was done." because an earlier batch of a grouped review
+/// may already have saved.
+pub(crate) const TENANT_OFF_REVIEW_PAGE_MESSAGE: &str =
+    "An administrator turned AI Connect off in this tenant. Ask a tenant administrator to turn AI Connect back on.";
 
 struct Ready {
     access: Arc<AgentAccess>,

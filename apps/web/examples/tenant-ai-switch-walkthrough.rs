@@ -816,15 +816,18 @@ async fn main() -> Result<()> {
         &[],
     )
     .await?;
+    let review_off_msg = "An administrator turned AI Connect off in this tenant. Ask a tenant administrator to turn AI Connect back on.";
     run.check(
-        "door 4 (/ai/reviews browser bridge) shows administrator-turned-off message",
+        "door 4 (/ai/reviews browser bridge) shows administrator-turned-off message without claiming nothing was done",
         r.status == 200
-            && r.body.contains(bilibi_base::agent_api::TENANT_OFF_MESSAGE)
+            && r.body.contains("AI Connect is off")
+            && r.body.contains(review_off_msg)
+            && !r.body.contains("Nothing was done.")
             && !r.body.contains("review-card"),
         format!(
             "status={} has_msg={}",
             r.status,
-            r.body.contains(bilibi_base::agent_api::TENANT_OFF_MESSAGE)
+            r.body.contains(review_off_msg)
         ),
     );
 

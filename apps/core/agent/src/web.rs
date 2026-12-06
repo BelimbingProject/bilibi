@@ -225,7 +225,10 @@ impl BrowserReviewPage {
             .map_err(|_| Error::Internal)?
         } else {
             let (title, reason) = if tenant_off {
-                ("AI Connect is off", bilibi_agent_api::TENANT_OFF_MESSAGE)
+                (
+                    "AI Connect is off",
+                    crate::tenant_switch::TENANT_OFF_REVIEW_PAGE_MESSAGE,
+                )
             } else {
                 match review.status.as_str() {
                     "open" => (
