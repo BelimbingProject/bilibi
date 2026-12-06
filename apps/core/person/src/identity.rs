@@ -779,6 +779,17 @@ pub async fn check_account_binding(
     Ok(())
 }
 
+/// Locks a Person for account binding on a caller-owned transaction without
+/// requiring a `MutationTransaction` (used by plan-level lock ordering).
+pub async fn lock_for_account_binding_on(
+    tx: &tokio_postgres::Transaction<'_>,
+    scope: &Scope,
+    id: PersonId,
+) -> Result<()> {
+    binding_person(tx, scope, id, true).await?;
+    Ok(())
+}
+
 /// Proves the same binding eligibility under a lock held through the write.
 pub async fn lock_for_account_binding<'tx>(
     tx: &'tx MutationTransaction<'_>,

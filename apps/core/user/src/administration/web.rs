@@ -1194,6 +1194,22 @@ impl Index {
                     Err(ContractError::Backend(Error::Unauthorized)) => {
                         return Err(Error::Unauthorized)
                     }
+                    Err(ContractError::InvalidInput(fields)) => {
+                        let outranked = crate::AccountError::Outranked.to_string();
+                        let message = if fields
+                            .values()
+                            .flatten()
+                            .any(|message| message == &outranked)
+                        {
+                            outranked
+                        } else {
+                            format!(
+                                "{} was not removed. Reload the page and try again.",
+                                entry.name
+                            )
+                        };
+                        self.flash.error(message);
+                    }
                     Err(ContractError::Backend(Error::Refused(reason))) => self.flash.error(reason),
                     Err(_) => self.flash.error(format!(
                         "{} was not removed. Reload the page and try again.",

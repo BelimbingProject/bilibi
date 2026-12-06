@@ -320,10 +320,21 @@ impl RevocationAccount {
 }
 
 pub type RevocationFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<Change>>> + Send + 'a>>;
+pub type LockFuture<'a> = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
 
 /// A delegated-credential owner joins account-wide credential revocation here.
 /// Hooks use the supplied transaction and return every affected row for audit.
 pub trait CredentialRevoker: Send + Sync {
+    /// Lock delegated credentials for `(tenant, user)` before an owner locks
+    /// the account row, preserving the global credential -> account lock order.
+    fn lock_before_account<'a>(
+        &'a self,
+        _sql: &'a tokio_postgres::Transaction<'_>,
+        _tenant: i64,
+        _user: i64,
+    ) -> LockFuture<'a> {
+        Box::pin(async move { Ok(()) })
+    }
     fn revoke<'a>(
         &'a self,
         sql: &'a tokio_postgres::Transaction<'_>,
@@ -387,6 +398,28 @@ impl Sessions {
             .values()
             .cloned()
             .collect())
+    }
+    /// Locks an account's delegated credentials and live sessions in ID order
+    /// before an owner locks the account row, matching `AgentAccess::prove`
+    /// and `Sessions::hold` lock ordering (`credentials -> sessions -> user`).
+    pub async fn lock_account_credentials(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
+        tenant: i64,
+        user: i64,
+    ) -> Result<()> {
+        if tenant <= 0 || user <= 0 {
+            return Err(Error::Invalid);
+        }
+        for revoker in self.credential_revokers()? {
+            revoker.lock_before_account(sql, tenant, user).await?;
+        }
+        sql.query(
+            "SELECT id FROM sessions WHERE tenant_id=$1 AND (user_id=$2 OR impersonator_id=$2) ORDER BY id FOR UPDATE",
+            &[&tenant, &user],
+        )
+        .await?;
+        Ok(())
     }
     /// Revoke pending challenges, delegated credentials and all holder
     /// sessions in the owner's audited transaction, except the session the

@@ -23,6 +23,7 @@ pub(crate) const UPDATE_ACCOUNT: &str = "core.user.account.update";
 pub(crate) const REMOVE_MEMBERSHIP: &str = "core.user.membership.remove";
 pub(crate) const LINK_SELF: &str = "link_self";
 pub(crate) const UNLINK_SELF: &str = "unlink_self";
+const ACCOUNT_TARGET_RESERVED: &str = "core/user.account_target";
 
 static USERS: OnceLock<Arc<UserService>> = OnceLock::new();
 
@@ -97,9 +98,8 @@ fn account_error(error: AccountError) -> bilibi_agent_api::Error {
         AccountError::OwnAccount => {
             bilibi_agent_api::invalid("user_id", "cannot be your own account")
         }
-        AccountError::Outranked | AccountError::Impersonating => {
-            Error::Refused(error.to_string()).into()
-        }
+        AccountError::Outranked => bilibi_agent_api::invalid("user_id", error.to_string()),
+        AccountError::Impersonating => Error::Refused(error.to_string()).into(),
         AccountError::Access(error) => error.into(),
         other => Error::Refused(other.to_string()).into(),
     }
@@ -162,9 +162,87 @@ fn reject_self_binding(scope: &Scope, user: i64) -> bilibi_agent_api::Result<()>
     Ok(())
 }
 
+fn repeated_member() -> bilibi_agent_api::Error {
+    bilibi_agent_api::invalid(
+        "user_id",
+        "is already changed by an earlier step of this plan",
+    )
+}
+
+fn check_member_unreserved(
+    client: &dyn OperationClient,
+    user: i64,
+) -> bilibi_agent_api::Result<()> {
+    if client.preview_value_reserved(ACCOUNT_TARGET_RESERVED, &user.to_string()) {
+        return Err(repeated_member());
+    }
+    Ok(())
+}
+
+fn reserve_member_locks(
+    client: &dyn OperationClient,
+    user: i64,
+    lock_credentials: bool,
+    person: Option<PersonId>,
+) -> bilibi_agent_api::Result<()> {
+    if !client.reserve_preview_value(ACCOUNT_TARGET_RESERVED, &user.to_string()) {
+        return Err(repeated_member());
+    }
+    if lock_credentials {
+        client.reserve_plan_lock(
+            "core/user",
+            "1_credentials".into(),
+            user,
+            Box::new(|tx, scope, user| {
+                Box::pin(async move {
+                    Ok(users()?
+                        .sessions
+                        .lock_account_credentials(tx, scope.tenant(), user)
+                        .await?)
+                })
+            }),
+        );
+    }
+    if let Some(person) = person {
+        client.reserve_plan_lock(
+            "core/user",
+            "2_person".into(),
+            person.get(),
+            Box::new(|tx, scope, id| {
+                Box::pin(async move {
+                    let person = PersonId::new(id).map_err(|_| Error::Invalid)?;
+                    bilibi_person::lock_for_account_binding_on(tx, scope, person)
+                        .await
+                        .map_err(|error| match error {
+                            Error::NotFound => {
+                                bilibi_agent_api::invalid("person_id", "is not available to link")
+                            }
+                            other => other.into(),
+                        })
+                })
+            }),
+        );
+    }
+    client.reserve_plan_lock(
+        "core/user",
+        "3_user".into(),
+        user,
+        Box::new(|tx, scope, user| {
+            Box::pin(async move {
+                read_account(tx, scope, user, true).await?.ok_or_else(|| {
+                    bilibi_agent_api::invalid("user_id", "is not an active member")
+                })?;
+                Ok(())
+            })
+        }),
+    );
+    Ok(())
+}
+
 struct Update;
 
 async fn preview_update_on(
+    client: &dyn OperationClient,
     sql: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
     input: &Value,
@@ -178,6 +256,7 @@ async fn preview_update_on(
     if matches!(&change, Change::Person(_)) {
         reject_self_binding(&scope, user)?;
     }
+    check_member_unreserved(client, user)?;
     let account = read_account(sql, &scope, user, false)
         .await?
         .ok_or_else(|| bilibi_agent_api::invalid("user_id", "is not an active member"))?;
@@ -185,7 +264,7 @@ async fn preview_update_on(
         return Err(Error::Conflict.into());
     }
     if let Change::Person(Some(person)) = &change {
-        bilibi_authz::authorize_key(sql, &scope, bilibi_person::LIST).await?;
+        crate::identity::authorize_person_link(sql, &scope).await?;
         bilibi_person::check_account_binding(sql, &scope, *person)
             .await
             .map_err(|error| match error {
@@ -195,6 +274,11 @@ async fn preview_update_on(
                 other => other.into(),
             })?;
     }
+    let (lock_credentials, reserved_person) = match &change {
+        Change::Name(_) => (false, None),
+        Change::Person(person) => (true, *person),
+    };
+    reserve_member_locks(client, user, lock_credentials, reserved_person)?;
     let label = visible_name(sql, &scope, account.name)
         .await?
         .unwrap_or_else(|| format!("member {user}"));
@@ -255,8 +339,8 @@ impl WriteHandler for Update {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             match client.transaction() {
-                Some(tx) => preview_update_on(tx, scope, input).await,
-                None => preview_update_on(client.sql_client().await?, scope, input).await,
+                Some(tx) => preview_update_on(client, tx, scope, input).await,
+                None => preview_update_on(client, client.sql_client().await?, scope, input).await,
             }
         })
     }
@@ -301,6 +385,7 @@ impl WriteHandler for Update {
 struct Remove;
 
 async fn preview_remove_on(
+    client: &dyn OperationClient,
     sql: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
     input: &Value,
@@ -315,12 +400,17 @@ async fn preview_remove_on(
             "cannot be your own account",
         ));
     }
+    check_member_unreserved(client, user)?;
     let account = read_account(sql, &scope, user, false)
         .await?
         .ok_or_else(|| bilibi_agent_api::invalid("user_id", "is not an active member"))?;
     if !bilibi_authz::holds_everything_of(sql, &scope, user).await? {
-        return Err(Error::Refused("This account has permissions you do not have".into()).into());
+        return Err(bilibi_agent_api::invalid(
+            "user_id",
+            AccountError::Outranked.to_string(),
+        ));
     }
+    reserve_member_locks(client, user, true, None)?;
     let name = visible_name(sql, &scope, account.name).await?;
     let label = name.clone().unwrap_or_else(|| format!("member {user}"));
     let mut preview = json!({"summary":format!("Remove {label} from this workspace"),"user_id":user,"keeps_portable_identity":true});
@@ -359,8 +449,8 @@ impl WriteHandler for Remove {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             match client.transaction() {
-                Some(tx) => preview_remove_on(tx, scope, input).await,
-                None => preview_remove_on(client.sql_client().await?, scope, input).await,
+                Some(tx) => preview_remove_on(client, tx, scope, input).await,
+                None => preview_remove_on(client, client.sql_client().await?, scope, input).await,
             }
         })
     }

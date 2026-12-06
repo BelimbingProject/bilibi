@@ -1,8 +1,8 @@
 //! Account administration: the tenant-owned writes behind `/users/{id}` and
 //! the signed-in person's own profile. Every command takes
 //! the sealed scope, re-proves the actor, authorizes its capability inside one
-//! `MutationTransaction`, and honours the Company → Person → User lock order
-//! for tenant membership changes. Shared identity credentials are never an
+//! `MutationTransaction`, and honours the Credentials → Company → Person → User
+//! lock order for tenant membership changes. Shared identity credentials are never an
 //! administrator input.
 use crate::{
     contributions::{DELETE, UPDATE},
@@ -362,6 +362,10 @@ impl UserService {
             return Err(AccountError::OwnAccount);
         }
         let scope = self.fresh(tx.sql(), scope).await?;
+        bilibi_authz::authorize_key(tx.sql(), &scope, DELETE).await?;
+        self.sessions
+            .lock_account_credentials(tx.sql(), scope.tenant(), user)
+            .await?;
         let account = self
             .open_account_write(tx, &scope, user, None, DELETE)
             .await?;

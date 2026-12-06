@@ -3,7 +3,7 @@
 //! account. The panel shows the outcome in its own notice because it cannot
 //! reach the host page's flash.
 use super::{
-    event, person_accounts, render, unlinked_accounts, verified_badge, Listed, Muted, Strong,
+    event, person_accounts, render, unlinked_accounts, verified_badge, Muted, PersonAccount, Strong,
 };
 use crate::{
     account_agent::{LINK_SELF, UNLINK_SELF, UPDATE_ACCOUNT},
@@ -57,9 +57,9 @@ pub(crate) struct PersonAccounts {
     rows_changed: bool,
     notice: Option<(NoticeKind, String)>,
     /// The listed account an unlink dialog is open for.
-    pending_unlink: Option<Listed>,
-    listed: Vec<Listed>,
-    available: Vec<Listed>,
+    pending_unlink: Option<PersonAccount>,
+    listed: Vec<PersonAccount>,
+    available: Vec<PersonAccount>,
 }
 impl PersonAccounts {
     pub fn new(pages: Pages, request: &PageRequest<'_, Scope>) -> Result<Self> {
@@ -113,17 +113,23 @@ impl PersonAccounts {
             self.sort = (key.into(), SortDir::Asc);
         }
     }
-    fn arrange(&self, mut users: Vec<Listed>) -> Vec<Listed> {
+    fn arrange(&self, mut users: Vec<PersonAccount>) -> Vec<PersonAccount> {
         match self.sort.0.as_str() {
-            "email" => users.sort_by_key(|u| (u.email.to_lowercase(), u.id)),
+            "email" => users.sort_by_key(|u| (u.account.email.to_lowercase(), u.account.id)),
             "company" => users.sort_by_key(|u| {
                 (
-                    u.company_name.clone().unwrap_or_default().to_lowercase(),
-                    u.id,
+                    u.account
+                        .company_name
+                        .clone()
+                        .unwrap_or_default()
+                        .to_lowercase(),
+                    u.account.id,
                 )
             }),
-            "email_verified" => users.sort_by_key(|u| (u.email_verified_at.is_none(), u.id)),
-            _ => users.sort_by_key(|u| (u.name.to_lowercase(), u.id)),
+            "email_verified" => {
+                users.sort_by_key(|u| (u.account.email_verified_at.is_none(), u.account.id))
+            }
+            _ => users.sort_by_key(|u| (u.account.name.to_lowercase(), u.account.id)),
         }
         if self.sort.1 == SortDir::Desc {
             users.reverse();
@@ -144,12 +150,11 @@ impl PersonAccounts {
         let can_manage = person.retired_at.is_none()
             && scope.impersonator().is_none()
             && self.pages.allowed(db, scope, UPDATE).await?;
-        let can_link = can_manage && self.pages.allowed(db, scope, bilibi_person::LIST).await?;
         let can_view_company = self.pages.allowed(db, scope, bilibi_company::VIEW).await?;
         let (accounts, available) = {
             let client = db.get().await?;
             let accounts = person_accounts(&**client, scope, self.person.get()).await?;
-            let available = if can_link {
+            let available = if can_manage {
                 unlinked_accounts(&**client, scope).await?
             } else {
                 Vec::new()
@@ -161,11 +166,12 @@ impl PersonAccounts {
         }
         let arranged = self.arrange(accounts);
         if self.rows_changed {
-            self.columns.load(&arranged, Listed::key);
+            self.columns.load(&arranged, PersonAccount::key);
         }
         self.rows_changed = true;
         let mut rows = Vec::with_capacity(arranged.len());
-        for user in &arranged {
+        for entry in &arranged {
+            let user = &entry.account;
             let name = render(&RecordLink {
                 workspace: self.framed,
                 kind: "core/user",
@@ -222,8 +228,10 @@ impl PersonAccounts {
                 "No account signs in as this person.",
             )));
         }
-        let link_form = if can_link {
-            let has_other_accounts = available.iter().any(|account| account.id != scope.user());
+        let link_form = if can_manage {
+            let has_other_accounts = available
+                .iter()
+                .any(|entry| entry.account.id != scope.user());
             let select_id = self.dom("link-account");
             let select = Field::in_form("link", "user_id")
                 .id(&select_id)
@@ -243,8 +251,13 @@ impl PersonAccounts {
                     .chain(
                         available
                             .iter()
-                            .filter(|u| u.id != scope.user())
-                            .map(|u| Choice::new(format!("{} ({})", u.name, u.email), u.key())),
+                            .filter(|u| u.account.id != scope.user())
+                            .map(|u| {
+                                Choice::new(
+                                    format!("{} ({})", u.account.name, u.account.email),
+                                    u.key(),
+                                )
+                            }),
                     )
                     .collect(),
                 );
@@ -260,7 +273,10 @@ impl PersonAccounts {
                     body: Html::text("Link account"),
                     ..Button::default()
                 })?,
-                link_self: if available.iter().any(|account| account.id == scope.user()) {
+                link_self: if available
+                    .iter()
+                    .any(|entry| entry.account.id == scope.user())
+                {
                     render(&Button {
                         variant: ButtonVariant::Secondary,
                         id: &self.dom("link-self"),
@@ -309,11 +325,14 @@ impl PersonAccounts {
         let dialog = match &self.pending_unlink {
             Some(user) => render(&ConfirmDialog {
                 id: &self.dom("unlink-confirm"),
-                consequence: &format!("{} will be unlinked from {}.", user.name, person.name),
+                consequence: &format!(
+                    "{} will be unlinked from {}.",
+                    user.account.name, person.name
+                ),
                 detail: "The account is kept and can be linked again. Unlinking removes access to this person's desks and ends open sessions.",
                 confirm: "Unlink",
                 working: "Unlinking…",
-                confirm_event: if user.id == scope.user() { UNLINK_SELF } else { "unlink" },
+                confirm_event: if user.account.id == scope.user() { UNLINK_SELF } else { "unlink" },
                 cancel_event: "cancel_unlink",
             })?,
             None => Html::EMPTY,
@@ -333,9 +352,9 @@ impl PersonAccounts {
             ..LiveBody::default()
         })
     }
-    fn listed(&self, value: &serde_json::Value) -> Option<Listed> {
+    fn listed(&self, value: &serde_json::Value) -> Option<PersonAccount> {
         let id = params::positive_id(value.get("id").and_then(serde_json::Value::as_str))?;
-        self.listed.iter().find(|u| u.id == id).cloned()
+        self.listed.iter().find(|u| u.account.id == id).cloned()
     }
     async fn set_link(
         &self,
@@ -343,7 +362,7 @@ impl PersonAccounts {
         scope: &Scope,
         credential: &str,
         event: &str,
-        user: &Listed,
+        user: &PersonAccount,
         person: Option<PersonId>,
     ) -> bilibi_agent_api::Result<serde_json::Value> {
         let call = Call {
@@ -354,7 +373,7 @@ impl PersonAccounts {
             contract: UPDATE_ACCOUNT,
         };
         self.pages
-            .submit_person_link(db, &call, user.id, user.version, person)
+            .submit_person_link(db, &call, user.account.id, user.version, person)
             .await
     }
 
@@ -408,7 +427,7 @@ impl PersonAccounts {
                         .filter(|user| *user != scope.user())
                 };
                 let Some(user) =
-                    user.and_then(|id| self.available.iter().find(|entry| entry.id == id))
+                    user.and_then(|id| self.available.iter().find(|entry| entry.account.id == id))
                 else {
                     self.notice(
                         NoticeKind::Error,
@@ -442,7 +461,7 @@ impl PersonAccounts {
                 {
                     Ok(_) => self.notice(
                         NoticeKind::Success,
-                        format!("{} no longer signs in as this person.", user.name),
+                        format!("{} no longer signs in as this person.", user.account.name),
                     ),
                     Err(error) => self.refusal(error)?,
                 }

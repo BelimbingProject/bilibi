@@ -317,11 +317,16 @@ impl InlineField {
                 }
                 read.version = Some(self.version.clone());
                 let current = self.comparison_value.as_deref().unwrap_or(&self.value);
-                if !self.editable || current == read.original {
+                if current == read.original {
                     return self.status.clone();
                 }
                 read.conflict = true;
                 let label = self.label.strip_prefix("Edit ").unwrap_or(&self.label);
+                if !self.editable {
+                    return CommitStatus::Error(format!(
+                        "Someone else just changed {label} while you were editing, so your change was not saved."
+                    ));
+                }
                 CommitStatus::Conflict {
                     label: label.into(),
                     value: display

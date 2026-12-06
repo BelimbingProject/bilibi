@@ -11,15 +11,18 @@ use bilibi_agent_api::{
 use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
 use bilibi_database::{Db, Error as DbError};
 use bilibi_tenancy::{ProofFuture, Scope};
-use bilibi_ui::page::{LiveInput, LiveRequest, LiveState, PageRequest, PageService};
+use bilibi_ui::{
+    inline::InlineRead,
+    page::{LiveInput, LiveRequest, LiveState, PageRequest, PageService},
+};
 use serde_json::{json, Value};
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio_postgres::Transaction;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
-type Error = Box<dyn std::error::Error>;
+type Error = Box<dyn std::error::Error + Send + Sync>;
 type Pages = PageService<Scope, bilibi_database::Error>;
 type State = Box<dyn LiveState<Scope, bilibi_database::Error>>;
 const READ: &str = "core.user.account.read";
@@ -87,6 +90,52 @@ impl PlanAuthority for AgentRequest<'_> {
             })
         })
     }
+}
+
+#[derive(Clone)]
+struct OwnedAuthority {
+    access: Arc<AgentAccess>,
+    claims: AgentClaims,
+    trace: String,
+}
+
+impl PlanAuthority for OwnedAuthority {
+    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        Box::pin(async move {
+            let scope = self
+                .access
+                .prove(tx, &self.claims, true, &self.trace, None)
+                .await
+                .map_err(|error| match error {
+                    OAuthError::Other(error) => error,
+                    _ => bilibi_database::Error::Unauthorized,
+                })?;
+            Ok(PlanIdentity {
+                scope,
+                credential_binding: format!("agent-connection:{}", self.claims.connection),
+            })
+        })
+    }
+}
+
+async fn lock_waits(db: &Db, blocker: i32, count: i64) -> Result<(), Error> {
+    for _ in 0..200 {
+        let waiting: i64 = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname=current_database() AND wait_event_type='Lock' AND pid<>$1",
+                &[&blocker],
+            )
+            .await?
+            .get(0);
+        if waiting >= count {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    Err(format!("expected {count} lock waiters behind backend {blocker}").into())
 }
 
 #[derive(Default)]
@@ -268,6 +317,9 @@ async fn main() -> Result<(), Error> {
         .reconcile(db)
         .await?;
     let pages = app.services.get::<Pages>("core/user.pages")?;
+    let admin_pages = app
+        .services
+        .get::<Pages>("core/user.administration-pages")?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
     let access = app.services.get::<AgentAccess>("core/agent.grants")?;
@@ -479,6 +531,141 @@ async fn main() -> Result<(), Error> {
             (&preview, &saved),
         );
     }
+
+    // Repeated operations on the same member must be refused at preview and commit.
+    for repeated in [
+        [
+            PlannedOperation {
+                key: UPDATE.into(),
+                input: json!({"user_id":2,"version":member_version,"name":"First edit"}),
+            },
+            PlannedOperation {
+                key: UPDATE.into(),
+                input: json!({"user_id":2,"version":member_version,"person_id":201}),
+            },
+        ],
+        [
+            PlannedOperation {
+                key: UPDATE.into(),
+                input: json!({"user_id":2,"version":member_version,"name":"First edit"}),
+            },
+            PlannedOperation {
+                key: REMOVE.into(),
+                input: json!({"user_id":2}),
+            },
+        ],
+        [
+            PlannedOperation {
+                key: REMOVE.into(),
+                input: json!({"user_id":2}),
+            },
+            PlannedOperation {
+                key: UPDATE.into(),
+                input: json!({"user_id":2,"version":member_version,"name":"After remove"}),
+            },
+        ],
+    ] {
+        let preview = plans.preview(db, &agent.request(), &repeated).await?;
+        let request = agent.request();
+        let scope = request.scope(db).await?;
+        let saved = plans.commit(db, &scope, &request, &repeated).await;
+        checks.check(
+            "repeated member targets in one plan are refused at preview and commit",
+            preview["valid"] == false
+                && preview["results"][0]["valid"] == true
+                && preview["results"][1]["error"]["code"] == "invalid_input"
+                && preview["results"][1]["error"]["fields"]["user_id"].is_array()
+                && matches!(&saved, Err(ContractError::PlanRejected(results))
+                    if results[1]["error"]["code"] == "invalid_input"
+                        && results[1]["error"]["fields"]["user_id"].is_array()),
+            (&preview, &saved),
+        );
+    }
+
+    // Outranked removal is refused as a field error on user_id inside a multi-entry review,
+    // while keeping the browser refusal wording on both /users/{id} and /users.
+    let outranked_plan = [
+        PlannedOperation {
+            key: UPDATE.into(),
+            input: json!({"user_id":2,"version":member_version,"name":"Allowed entry"}),
+        },
+        PlannedOperation {
+            key: REMOVE.into(),
+            input: json!({"user_id":4}),
+        },
+    ];
+    let preview = plans.preview(db, &agent.request(), &outranked_plan).await?;
+    checks.check(
+        "outranked removal refuses only its user_id entry without aborting the review",
+        preview["valid"] == false
+            && preview["results"][0]["valid"] == true
+            && preview["results"][1]["valid"] == false
+            && preview["results"][1]["error"]["code"] == "invalid_input"
+            && preview["results"][1]["error"]["fields"]["user_id"][0]
+                == "This account has permissions you do not have",
+        &preview,
+    );
+    let mut outranked_detail = mount(db, &pages, &browser, "detail", 4).await?;
+    send(
+        db,
+        &mut outranked_detail,
+        &browser,
+        &login.token,
+        json!({"type":"request_delete"}),
+    )
+    .await?;
+    let detail_outcome = send(
+        db,
+        &mut outranked_detail,
+        &browser,
+        &login.token,
+        json!({"type":"delete"}),
+    )
+    .await?;
+    let mut users_index = mount(db, &admin_pages, &browser, "index", 1).await?;
+    users_index
+        .update(LiveRequest {
+            db,
+            scope: &browser,
+            credential: &login.token,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    send(
+        db,
+        &mut users_index,
+        &browser,
+        &login.token,
+        json!({"type":"request_delete","id":"4"}),
+    )
+    .await?;
+    let index_outcome = send(
+        db,
+        &mut users_index,
+        &browser,
+        &login.token,
+        json!({"type":"delete"}),
+    )
+    .await?;
+    let admin_status: String = client
+        .query_one(
+            "SELECT status FROM users WHERE tenant_id=$1 AND id=4",
+            &[&tenant],
+        )
+        .await?
+        .get(0);
+    let reason = "This account has permissions you do not have";
+    checks.check(
+        "browser outranked removal keeps the member active and shows the owner reason",
+        admin_status == "active"
+            && detail_outcome.html.contains(reason)
+            && index_outcome.html.contains(reason),
+        (
+            admin_status,
+            detail_outcome.html.contains(reason),
+            index_outcome.html.contains(reason),
+        ),
+    );
 
     println!("== browser path");
     send(
@@ -708,6 +895,340 @@ async fn main() -> Result<(), Error> {
         (&browser_history, &agent_history),
     );
 
+    // Provision four disposable staff accounts and two extra contacts for Contact link,
+    // readonly inline clear, batch commit and concurrent race proofs.
+    client
+        .batch_execute(
+            "INSERT INTO persons(id,tenant_id,code,name,kind) VALUES
+             (202,1,'batch_first_p','Batch First Contact','human'),
+             (203,1,'batch_second_p','Batch Second Contact','human') ON CONFLICT DO NOTHING;
+             INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE VALUES
+             (101,'staff','batch1@example.test','$argon2id$v=19$m=19456,t=2,p=1$IzxDGAZriFfri+utaEOyhg$doAWJE1WIWBZMcskenqPXFdkVlPTz06pEmmjX51GKV0',1),
+             (102,'staff','batch2@example.test','$argon2id$v=19$m=19456,t=2,p=1$IzxDGAZriFfri+utaEOyhg$doAWJE1WIWBZMcskenqPXFdkVlPTz06pEmmjX51GKV0',1),
+             (103,'staff','race1@example.test','$argon2id$v=19$m=19456,t=2,p=1$IzxDGAZriFfri+utaEOyhg$doAWJE1WIWBZMcskenqPXFdkVlPTz06pEmmjX51GKV0',1),
+             (104,'staff','race2@example.test','$argon2id$v=19$m=19456,t=2,p=1$IzxDGAZriFfri+utaEOyhg$doAWJE1WIWBZMcskenqPXFdkVlPTz06pEmmjX51GKV0',1)
+             ON CONFLICT DO NOTHING;
+             INSERT INTO users(id,tenant_id,identity_id,name,person_id) OVERRIDING SYSTEM VALUE VALUES
+             (101,1,101,'Batch First',200),
+             (102,1,102,'Batch Second',NULL),
+             (103,1,103,'Race First',202),
+             (104,1,104,'Race Second',203)
+             ON CONFLICT DO NOTHING;",
+        )
+        .await?;
+
+    // Linking from an already-viewable Contact does not require admin.person.list,
+    // while AI Connect still requires admin.person.list.
+    deny(&client, tenant, browser.user(), "admin.person.list").await?;
+    let mut contact_panel = mount(db, &pages, &browser, "person_accounts", 200).await?;
+    let contact_view = contact_panel
+        .update(LiveRequest {
+            db,
+            scope: &browser,
+            credential: &login.token,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    send(
+        db,
+        &mut contact_panel,
+        &browser,
+        &login.token,
+        json!({"type":"link_account","link[user_id]":"102"}),
+    )
+    .await?;
+    let linked_member: Option<i64> = client
+        .query_one(
+            "SELECT person_id FROM users WHERE tenant_id=$1 AND id=102",
+            &[&tenant],
+        )
+        .await?
+        .get(0);
+    send(
+        db,
+        &mut contact_panel,
+        &browser,
+        &login.token,
+        json!({"type":"request_unlink","id":"102"}),
+    )
+    .await?;
+    send(
+        db,
+        &mut contact_panel,
+        &browser,
+        &login.token,
+        json!({"type":"unlink"}),
+    )
+    .await?;
+    let unlinked_member: Option<i64> = client
+        .query_one(
+            "SELECT person_id FROM users WHERE tenant_id=$1 AND id=102",
+            &[&tenant],
+        )
+        .await?
+        .get(0);
+    checks.check(
+        "linking from a viewable Contact works without admin.person.list",
+        contact_view.html.contains("Link account")
+            && linked_member == Some(200)
+            && unlinked_member.is_none(),
+        (linked_member, unlinked_member),
+    );
+    allow_again(&client, tenant, browser.user(), "admin.person.list").await?;
+
+    // Dashboard panels render the read-only company projection without account versions.
+    let mut stats_panel = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "dashboard_users",
+            scope: Some(&browser),
+            path: &HashMap::from([("entry".into(), "users".into())]),
+            query: &HashMap::from([
+                ("editing".into(), "false".into()),
+                ("refresh".into(), "0".into()),
+            ]),
+            body: &[],
+            framed: true,
+        })
+        .await?
+        .ok_or(bilibi_database::Error::Internal)?;
+    let mut people_panel = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "dashboard_people",
+            scope: Some(&browser),
+            path: &HashMap::from([("entry".into(), "people".into())]),
+            query: &HashMap::from([
+                ("editing".into(), "false".into()),
+                ("refresh".into(), "0".into()),
+            ]),
+            body: &[],
+            framed: true,
+        })
+        .await?
+        .ok_or(bilibi_database::Error::Internal)?;
+    let stats_body = stats_panel
+        .update(LiveRequest {
+            db,
+            scope: &browser,
+            credential: &login.token,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    let people_body = people_panel
+        .update(LiveRequest {
+            db,
+            scope: &browser,
+            credential: &login.token,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    checks.check(
+        "dashboard summary and people panels render without account version",
+        stats_body.html.contains("Users") && people_body.html.contains("People in this workspace"),
+        (),
+    );
+
+    println!("== multi-member batch commit, concurrent races, and readonly inline clear");
+
+    // Readonly inline clear must not unlink a replacement Person after permission refresh.
+    let mut page_101 = mount(db, &pages, &browser, "detail", 101).await?;
+    let v101_before = version(&client, tenant, 101).await?;
+    commit(
+        db,
+        &plans,
+        &agent,
+        UPDATE,
+        json!({"user_id":101,"version":v101_before,"person_id":201}),
+    )
+    .await?;
+    let v101_after = version(&client, tenant, 101).await?;
+    deny(&client, tenant, browser.user(), "admin.person.list").await?;
+    let (readonly_body, readonly_read) = InlineRead {
+        fact: "user-person".into(),
+        id: "101".into(),
+        field: "person".into(),
+        event: "save_field".into(),
+        original: "200".into(),
+        ..InlineRead::default()
+    }
+    .during(page_101.update(LiveRequest {
+        db,
+        scope: &browser,
+        credential: &login.token,
+        input: LiveInput::Refresh,
+    }))
+    .await;
+    let readonly_body = readonly_body?;
+    send(
+        db,
+        &mut page_101,
+        &browser,
+        &login.token,
+        json!({"type":"save_field","field":"person","id":"101","value":"","original":"200","version":v101_after.to_string()}),
+    )
+    .await?;
+    let kept_replacement: Option<i64> = client
+        .query_one(
+            "SELECT person_id FROM users WHERE tenant_id=$1 AND id=101",
+            &[&tenant],
+        )
+        .await?
+        .get(0);
+    checks.check(
+        "readonly inline clear refuses stale draft and leaves replacement Person intact",
+        readonly_read.conflict
+            && readonly_body.html.contains("Someone else just changed")
+            && kept_replacement == Some(201)
+            && version(&client, tenant, 101).await? == v101_after,
+        (readonly_read.conflict, kept_replacement),
+    );
+    allow_again(&client, tenant, browser.user(), "admin.person.list").await?;
+
+    // Commit a combined multi-member batch and verify both state changes and both action keys.
+    let combined = [
+        PlannedOperation {
+            key: UPDATE.into(),
+            input: json!({"user_id":101,"version":v101_after,"name":"Combined Batch Member"}),
+        },
+        PlannedOperation {
+            key: REMOVE.into(),
+            input: json!({"user_id":102}),
+        },
+    ];
+    let preview = plans.preview(db, &agent.request(), &combined).await?;
+    assert_eq!(preview["valid"], true);
+    let request = agent.request();
+    let scope = request.scope(db).await?;
+    plans.commit(db, &scope, &request, &combined).await?;
+    let combined_101: (String, i64) = {
+        let row = client
+            .query_one(
+                "SELECT name, version FROM users WHERE tenant_id=$1 AND id=101",
+                &[&tenant],
+            )
+            .await?;
+        (row.get(0), row.get(1))
+    };
+    let combined_102: String = client
+        .query_one(
+            "SELECT status FROM users WHERE tenant_id=$1 AND id=102",
+            &[&tenant],
+        )
+        .await?
+        .get(0);
+    let m101 = client
+        .query_one(
+            "SELECT trace_id, old_values, new_values FROM base_audit_mutations
+             WHERE tenant_id=$1 AND auditable_type='user' AND auditable_id='101'
+             ORDER BY id DESC LIMIT 1",
+            &[&tenant],
+        )
+        .await?;
+    let m102 = client
+        .query_one(
+            "SELECT trace_id, old_values, new_values FROM base_audit_mutations
+             WHERE tenant_id=$1 AND auditable_type='user' AND auditable_id='102'
+             ORDER BY id DESC LIMIT 1",
+            &[&tenant],
+        )
+        .await?;
+    let batch_trace: String = m101.get(0);
+    let batch_actions: Vec<String> = client
+        .query(
+            "SELECT event FROM base_audit_actions WHERE tenant_id=$1 AND trace_id=$2 ORDER BY id",
+            &[&tenant, &batch_trace],
+        )
+        .await?
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    checks.check(
+        "combined multi-member batch records both state changes and both action keys",
+        combined_101 == ("Combined Batch Member".into(), v101_after + 1)
+            && combined_102 == "deleted"
+            && m102.get::<_, String>(0) == batch_trace
+            && m101.get::<_, Value>(1) == json!({"name":"Batch First"})
+            && m101.get::<_, Value>(2) == json!({"name":"Combined Batch Member"})
+            && m102.get::<_, Value>(1) == json!({"email":"batch2@example.test","deleted_at":null})
+            && m102.get::<_, Value>(2) == json!({"email":"batch2@example.test","deleted_at":"now"})
+            && batch_actions == vec![UPDATE.to_owned(), REMOVE.to_owned()],
+        (combined_101, combined_102, batch_actions),
+    );
+
+    // Concurrent opposite-order multi-member batches must serialize without deadlocking.
+    let v103 = version(&client, tenant, 103).await?;
+    let v104 = version(&client, tenant, 104).await?;
+    let (locked_tx, pid_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let mut blocker_unit = pool.open();
+    let blocker = tokio::spawn(async move {
+        let sql_client = blocker_unit.get_mut().await?;
+        let pid: i32 = sql_client
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await?
+            .get(0);
+        let hold = sql_client.transaction().await?;
+        hold.query(
+            "SELECT 1 FROM persons WHERE tenant_id=$1 AND id=200 FOR UPDATE",
+            &[&tenant],
+        )
+        .await?;
+        let _ = locked_tx.send(pid);
+        let _ = release_rx.await;
+        hold.commit().await?;
+        Ok::<_, Error>(())
+    });
+    let pid = pid_rx.await?;
+    let agent_scope = agent.request().scope(db).await?;
+    let spawn_batch = |ops: Vec<PlannedOperation>| {
+        let (mut unit, plans, scope) = (pool.open(), plans.clone(), agent_scope.clone());
+        let auth = OwnedAuthority {
+            access: access.clone(),
+            claims: agent.claims.clone(),
+            trace: uuid::Uuid::new_v4().to_string(),
+        };
+        tokio::spawn(async move { plans.commit(&mut unit, &scope, &auth, &ops).await })
+    };
+    let batch_a = spawn_batch(vec![
+        PlannedOperation {
+            key: UPDATE.into(),
+            input: json!({"user_id":103,"version":v103,"person_id":201}),
+        },
+        PlannedOperation {
+            key: UPDATE.into(),
+            input: json!({"user_id":104,"version":v104,"person_id":200}),
+        },
+    ]);
+    let batch_b = spawn_batch(vec![
+        PlannedOperation {
+            key: UPDATE.into(),
+            input: json!({"user_id":104,"version":v104,"person_id":200}),
+        },
+        PlannedOperation {
+            key: UPDATE.into(),
+            input: json!({"user_id":103,"version":v103,"person_id":201}),
+        },
+    ]);
+    lock_waits(db, pid, 2).await?;
+    let _ = release_tx.send(());
+    blocker.await??;
+    let (res_a, res_b) = (batch_a.await?, batch_b.await?);
+    let is_conflict = |res: &Result<Value, ContractError>| {
+        matches!(res, Err(ContractError::Backend(DbError::Conflict)))
+            || matches!(res, Err(ContractError::PlanRejected(r)) if r[0]["error"]["reason"] == "record_changed")
+    };
+    let one_won = (res_a.is_ok() && is_conflict(&res_b)) || (res_b.is_ok() && is_conflict(&res_a));
+    checks.check(
+        "opposite-order member batches lock consistently without deadlocking",
+        one_won
+            && version(&client, tenant, 103).await? == v103 + 1
+            && version(&client, tenant, 104).await? == v104 + 1,
+        (&res_a, &res_b),
+    );
+
     println!("== self-change and tenant-wide access");
     let user = browser.user();
     let own_version = version(&client, tenant, user).await?;
@@ -735,6 +1256,91 @@ async fn main() -> Result<(), Error> {
     }
 
     let mut own_page = mount(db, &pages, &browser, "detail", user).await?;
+    // Concurrent AI write on the acting member (holding core_agent_connections FOR SHARE)
+    // and browser self-unlink (locking credentials before user) must not deadlock.
+    let (u_locked_tx, u_pid_rx) = tokio::sync::oneshot::channel();
+    let (u_release_tx, u_release_rx) = tokio::sync::oneshot::channel::<()>();
+    let mut u_blocker_unit = pool.open();
+    let u_blocker = tokio::spawn(async move {
+        let sql_client = u_blocker_unit.get_mut().await?;
+        let pid: i32 = sql_client
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await?
+            .get(0);
+        let hold = sql_client.transaction().await?;
+        hold.query(
+            "SELECT 1 FROM users WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+            &[&tenant, &user],
+        )
+        .await?;
+        let _ = u_locked_tx.send(pid);
+        let _ = u_release_rx.await;
+        hold.commit().await?;
+        Ok::<_, Error>(())
+    });
+    let u_pid = u_pid_rx.await?;
+    let ai_write_task = {
+        let (mut unit, plans) = (pool.open(), plans.clone());
+        let auth = OwnedAuthority {
+            access: access.clone(),
+            claims: agent.claims.clone(),
+            trace: uuid::Uuid::new_v4().to_string(),
+        };
+        let scope = agent.request().scope(db).await?;
+        tokio::spawn(async move {
+            plans
+                .commit(
+                    &mut unit,
+                    &scope,
+                    &auth,
+                    &[PlannedOperation {
+                        key: UPDATE.into(),
+                        input: json!({"user_id":user,"version":own_version,"name":"Concurrent AI Manager"}),
+                    }],
+                )
+                .await
+        })
+    };
+    lock_waits(db, u_pid, 1).await?;
+    let browser_unlink_task = {
+        let mut unit = pool.open();
+        let browser_clone = browser.clone();
+        let token = login.token.clone();
+        tokio::spawn(async move {
+            send(
+                &mut unit,
+                &mut own_page,
+                &browser_clone,
+                &token,
+                json!({"type":"request_unlink"}),
+            )
+            .await?;
+            let outcome = send(
+                &mut unit,
+                &mut own_page,
+                &browser_clone,
+                &token,
+                json!({"type":"unlink_self"}),
+            )
+            .await?;
+            Ok::<_, Error>((own_page, outcome))
+        })
+    };
+    lock_waits(db, u_pid, 2).await?;
+    let _ = u_release_tx.send(());
+    u_blocker.await??;
+    let ai_write_res = ai_write_task.await?;
+    let (mut own_page, browser_race_outcome) = browser_unlink_task.await??;
+    checks.check(
+        "concurrent AI credential hold and browser self-unlink serialize without deadlocking",
+        ai_write_res.is_ok()
+            && browser_race_outcome
+                .html
+                .contains("was not unlinked. Reload the page and try again.")
+            && version(&client, tenant, user).await? == own_version + 1,
+        (&ai_write_res, version(&client, tenant, user).await?),
+    );
+    let own_version = version(&client, tenant, user).await?;
     send(
         db,
         &mut own_page,

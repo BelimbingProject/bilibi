@@ -31,7 +31,6 @@ pub(crate) struct Listed {
     pub email_verified_at: Option<SystemTime>,
     pub company_id: Option<i64>,
     pub company_name: Option<String>,
-    pub version: i64,
 }
 impl Listed {
     fn from_row(row: &tokio_postgres::Row) -> Self {
@@ -42,11 +41,28 @@ impl Listed {
             email_verified_at: row.get(3),
             company_id: row.get(4),
             company_name: row.get(5),
-            version: row.get(6),
         }
     }
     pub fn key(&self) -> String {
         self.id.to_string()
+    }
+}
+
+/// One listed account on a Contact panel, carrying the version for link writes.
+#[derive(Clone, Debug)]
+pub(crate) struct PersonAccount {
+    pub account: Listed,
+    pub version: i64,
+}
+impl PersonAccount {
+    fn from_row(row: &tokio_postgres::Row) -> Self {
+        Self {
+            account: Listed::from_row(row),
+            version: row.get(6),
+        }
+    }
+    pub fn key(&self) -> String {
+        self.account.key()
     }
 }
 
@@ -58,14 +74,14 @@ pub(crate) async fn person_accounts(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     person: i64,
-) -> Result<Vec<Listed>> {
+) -> Result<Vec<PersonAccount>> {
     let rows = client
         .query(
             &format!("SELECT {COLUMNS} {FROM} WHERE u.tenant_id = $1 AND u.person_id = $2 AND u.kind = 'staff' AND u.deleted_at IS NULL ORDER BY u.id"),
             &[&scope.tenant(), &person],
         )
         .await?;
-    Ok(rows.iter().map(Listed::from_row).collect())
+    Ok(rows.iter().map(PersonAccount::from_row).collect())
 }
 
 /// The live accounts of the tenant that name no Person yet, by name: what a
@@ -73,14 +89,14 @@ pub(crate) async fn person_accounts(
 pub(crate) async fn unlinked_accounts(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
-) -> Result<Vec<Listed>> {
+) -> Result<Vec<PersonAccount>> {
     let rows = client
         .query(
             &format!("SELECT {COLUMNS} {FROM} WHERE u.tenant_id = $1 AND u.person_id IS NULL AND u.kind = 'staff' AND u.deleted_at IS NULL ORDER BY lower(u.name), u.id LIMIT 200"),
             &[&scope.tenant()],
         )
         .await?;
-    Ok(rows.iter().map(Listed::from_row).collect())
+    Ok(rows.iter().map(PersonAccount::from_row).collect())
 }
 
 /// One workplace's account counts
@@ -97,13 +113,13 @@ pub(crate) async fn summary(
 ) -> Result<Summary> {
     let rows = client
         .query(
-            "SELECT u.id,u.name,i.email,i.email_verified_at,c.id,c.name,u.version,count(*) OVER () AS total,count(i.email_verified_at) OVER () AS verified FROM users u JOIN user_identities i ON i.id=u.identity_id JOIN user_desks d ON d.tenant_id=u.tenant_id AND d.person_id=u.person_id AND d.company_id=$2 JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id AND c.deleted_at IS NULL WHERE u.tenant_id=$1 AND u.kind='staff' AND u.deleted_at IS NULL ORDER BY u.id LIMIT 5",
+            "SELECT u.id,u.name,i.email,i.email_verified_at,c.id,c.name,count(*) OVER () AS total,count(i.email_verified_at) OVER () AS verified FROM users u JOIN user_identities i ON i.id=u.identity_id JOIN user_desks d ON d.tenant_id=u.tenant_id AND d.person_id=u.person_id AND d.company_id=$2 JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id AND c.deleted_at IS NULL WHERE u.tenant_id=$1 AND u.kind='staff' AND u.deleted_at IS NULL ORDER BY u.id LIMIT 5",
             &[&scope.tenant(), &company],
         )
         .await?;
     let (total, verified) = rows
         .first()
-        .map(|row| (row.get::<_, i64>(7), row.get::<_, i64>(8)))
+        .map(|row| (row.get::<_, i64>(6), row.get::<_, i64>(7)))
         .unwrap_or_default();
     Ok(Summary {
         total,
