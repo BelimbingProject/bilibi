@@ -187,12 +187,8 @@ impl BrowserReviewPage {
     }
 
     async fn html(&self, db: &Db, scope: &Scope, review: &BrowserReview) -> Result<String> {
-        let mut tenant_off = !self
-            .pages
-            .access
-            .tenant_ai_enabled(db, review.tenant)
-            .await?;
-        let mut open = !tenant_off && review.pending();
+        let mut open = review.pending();
+        let mut tenant_off = false;
         if open {
             match self
                 .pages
@@ -208,6 +204,12 @@ impl BrowserReviewPage {
                 Err(OAuthError::InvalidGrant) => open = false,
                 Err(error) => return Err(oauth_error(error)),
             }
+        } else if review.status == "cancelled" && review.cancelled_by_tenant_switch {
+            tenant_off = !self
+                .pages
+                .access
+                .tenant_ai_enabled(db, review.tenant)
+                .await?;
         }
         self.render(review, open, tenant_off)
     }
@@ -236,9 +238,11 @@ impl BrowserReviewPage {
                     ),
                     "cancelled" => (
                         "Review cancelled",
-                        review.cancel_reason.as_deref().unwrap_or(
-                            "This review ended when its AI connection or browser session ended. Start a new review from the AI app if the changes are still needed.",
-                        ),
+                        if review.cancelled_by_tenant_switch {
+                            crate::tenant_switch::TENANT_OFF_REVIEW_REASON
+                        } else {
+                            "This review ended when its AI connection or browser session ended. Start a new review from the AI app if the changes are still needed."
+                        },
                     ),
                     "replaced" => (
                         "Review replaced",

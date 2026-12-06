@@ -300,11 +300,16 @@ async fn main() -> Result<()> {
             .await?;
     }
 
-    // Create a pending review and pending 2FA confirmation in Tenant 1 AND in Tenant 2.
+    // Create a pending review and pending 2FA confirmation in Tenant 1 AND in Tenant 2,
+    // plus a finished (saved) review, a finished (confirmed) confirmation, and an agent-cancelled
+    // review with a custom reason in Tenant 1 to prove F7 and F8.
     let review_t1 = "11111111111111111111111111111111";
     let review_t2 = "22222222222222222222222222222222";
+    let review_t1_saved = "33333333333333333333333333333333";
+    let review_t1_agent_cancelled = "44444444444444444444444444444444";
     let confirm_t1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let confirm_t2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let confirm_t1_done = "cccccccccccccccccccccccccccccccc";
     {
         let client = db.get().await?;
         client
@@ -321,6 +326,18 @@ async fn main() -> Result<()> {
             .await?;
         client
             .execute(
+                "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,status,outcome,ended_at,card,original_operations,committed_batches) VALUES($1,1,1,$2,sha256(convert_to($3,'UTF8')),'saved','{}'::jsonb,now(),'{}'::jsonb,'[]'::jsonb,'[]'::jsonb)",
+                &[&review_t1_saved, &api_conn, &session_t1_id],
+            )
+            .await?;
+        client
+            .execute(
+                "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,status,outcome,ended_at,card,original_operations,committed_batches) VALUES($1,1,1,$2,sha256(convert_to($3,'UTF8')),'cancelled',jsonb_build_object('reason','Agent supplied spoofed reason'),now(),'{}'::jsonb,'[]'::jsonb,'[]'::jsonb)",
+                &[&review_t1_agent_cancelled, &api_conn, &session_t1_id],
+            )
+            .await?;
+        client
+            .execute(
                 "INSERT INTO core_agent_confirmations(id,tenant_id,user_id,step_up_tenant_id,step_up_user_id,connection_id,connection_tenant_id,connection_user_id,browser_session_hash,kind,operation,reason,requested_permission,status,expires_at) VALUES($1,1,1,1,1,$2,1,1,sha256(convert_to($3,'UTF8')),'permission','core.agent.connection.permission','code_required','full','pending',now()+interval '10 minutes')",
                 &[&confirm_t1, &api_conn, &session_t1_id],
             )
@@ -329,6 +346,12 @@ async fn main() -> Result<()> {
             .execute(
                 "INSERT INTO core_agent_confirmations(id,tenant_id,user_id,step_up_tenant_id,step_up_user_id,connection_id,connection_tenant_id,connection_user_id,browser_session_hash,kind,operation,reason,requested_permission,status,expires_at) VALUES($1,2,2,2,2,$2,1,1,sha256(convert_to($3,'UTF8')),'permission','core.agent.connection.permission','code_required','full','pending',now()+interval '10 minutes')",
                 &[&confirm_t2, &portable_conn, &session_t1_id],
+            )
+            .await?;
+        client
+            .execute(
+                "INSERT INTO core_agent_confirmations(id,tenant_id,user_id,step_up_tenant_id,step_up_user_id,connection_id,connection_tenant_id,connection_user_id,browser_session_hash,kind,operation,reason,requested_permission,status,expires_at,ended_at) VALUES($1,1,1,1,1,$2,1,1,sha256(convert_to($3,'UTF8')),'permission','core.agent.connection.permission','code_required','skip_review','confirmed',now()+interval '10 minutes',now())",
+                &[&confirm_t1_done, &api_conn, &session_t1_id],
             )
             .await?;
     }
@@ -825,6 +848,54 @@ async fn main() -> Result<()> {
         ),
     );
 
+    let r = send_http(
+        &addr,
+        "GET",
+        &format!("/ai/reviews/{review_t1_saved}"),
+        &[("Cookie", &cookie_t1)],
+        &[],
+    )
+    .await?;
+    run.check(
+        "finished (saved) review keeps Review complete state while Tenant 1 is off",
+        r.status == 200
+            && r.body.contains("Review complete")
+            && !r.body.contains("Nothing was done.")
+            && !r.body.contains("AI Connect is off"),
+        format!("status={}", r.status),
+    );
+    let r = send_http(
+        &addr,
+        "GET",
+        &format!("/ai/confirm/{confirm_t1_done}"),
+        &[("Cookie", &cookie_t1)],
+        &[],
+    )
+    .await?;
+    run.check(
+        "finished (confirmed) confirmation keeps Permission raised state while Tenant 1 is off",
+        r.status == 200
+            && r.body.contains("Permission raised")
+            && !r.body.contains("Nothing was done.")
+            && !r.body.contains("AI Connect is off"),
+        format!("status={}", r.status),
+    );
+    let r = send_http(
+        &addr,
+        "GET",
+        &format!("/ai/reviews/{review_t1_agent_cancelled}"),
+        &[("Cookie", &cookie_t1)],
+        &[],
+    )
+    .await?;
+    run.check(
+        "agent-supplied cancellation reason is not shown on /ai/reviews",
+        r.status == 200
+            && r.body.contains("Review cancelled")
+            && !r.body.contains("Agent supplied spoofed reason"),
+        format!("status={}", r.status),
+    );
+
     let switch_into_t1 = serde_json::to_vec(&json!({
         "operations": [{"key": "core.agent.tenant.switch", "input": {"tenant_id": 1}}]
     }))
@@ -1006,10 +1077,13 @@ async fn main() -> Result<()> {
     )
     .await?;
     run.check(
-        "after restore, /ai/reviews shows stored tenant-switch cancellation reason",
+        "after restore, /ai/reviews shows stored tenant-switch cancellation reason without off banner",
         r.status == 200
+            && r.body.contains("Review cancelled")
             && r.body
-                .contains("An administrator turned AI Connect off in this tenant."),
+                .contains("An administrator turned AI Connect off in this tenant.")
+            && !r.body.contains("Nothing was done.")
+            && !r.body.contains("AI Connect is off"),
         format!("status={}", r.status),
     );
 

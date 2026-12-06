@@ -627,22 +627,28 @@ impl AgentAccess {
             .map(crate::permission_from_code)
             .transpose()?;
 
-        let tenant_enabled =
-            crate::tenant_switch::is_enabled(&**client, &self.settings, conf_tenant).await?
-                && (step_up_tenant == conf_tenant
-                    || crate::tenant_switch::is_enabled(&**client, &self.settings, step_up_tenant)
+        if matches!(status.as_str(), "pending" | "cancelled") {
+            let tenant_enabled =
+                crate::tenant_switch::is_enabled(&**client, &self.settings, conf_tenant).await?
+                    && (step_up_tenant == conf_tenant
+                        || crate::tenant_switch::is_enabled(
+                            &**client,
+                            &self.settings,
+                            step_up_tenant,
+                        )
                         .await?);
-        if !tenant_enabled {
-            if status == "pending" {
-                let _ = client
-                    .execute(
-                        "UPDATE core_agent_confirmations SET status='cancelled',ended_at=now() WHERE id=$1 AND status='pending'",
-                        &[&id],
-                    )
-                    .await;
-                let _ = self.confirmations.send(id.to_owned());
+            if !tenant_enabled {
+                if status == "pending" {
+                    let _ = client
+                        .execute(
+                            "UPDATE core_agent_confirmations SET status='cancelled',ended_at=now() WHERE id=$1 AND status='pending'",
+                            &[&id],
+                        )
+                        .await;
+                    let _ = self.confirmations.send(id.to_owned());
+                }
+                return Err(OAuthError::TenantOff);
             }
-            return Err(OAuthError::TenantOff);
         }
 
         if status == "pending" {
