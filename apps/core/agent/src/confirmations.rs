@@ -414,7 +414,7 @@ impl AgentAccess {
             let client = db.get().await?;
             let row = client
                 .query_opt(
-                    "SELECT c.kind,c.operation,c.status,c.expires_at<=now() AS expired,c.browser_session_hash=$5 AS same_session,c.requested_permission,c.expires_at,conn.permission_level,conn.revoked_at IS NULL AS live,conn.enabled_session_id,conn.tenant_id,conn.user_id,conn.identity_id,conn.acting_tenant_id,conn.acting_user_id,conn.acting_company_id FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id WHERE c.id=$1 AND ((c.tenant_id=$2 AND c.user_id=$3) OR c.kind='permission') AND c.connection_id=$4",
+                    "SELECT c.kind,c.operation,c.status,c.expires_at<=now() AS expired,c.browser_session_hash=$5 AS same_session,c.requested_permission,c.expires_at,conn.permission_level,conn.revoked_at IS NULL AS live,conn.enabled_session_id,conn.tenant_id,conn.user_id,conn.identity_id,conn.acting_tenant_id,conn.acting_user_id,conn.acting_company_id,c.target_id FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id WHERE c.id=$1 AND ((c.tenant_id=$2 AND c.user_id=$3) OR c.kind='permission') AND c.connection_id=$4",
                     &[&id, &scope.tenant(), &scope.user(), &agent.connection(), &session],
                 )
                 .await?
@@ -431,6 +431,7 @@ impl AgentAccess {
             let conn_tenant: i64 = row.get(10);
             let conn_user: i64 = row.get(11);
             let conn_identity: Option<i64> = row.get(12);
+            let target_id: Option<i64> = row.get(16);
             let working_target = working::WorkingTarget {
                 connection_id: agent.connection(),
                 tenant: conn_tenant,
@@ -528,7 +529,7 @@ impl AgentAccess {
                     Err(error) => return Err(error),
                 };
                 let effective = stored.min(cap);
-                body["step_up_window_opened"] = json!(true);
+                body["step_up_window_opened"] = json!(target_id.is_none());
                 body["permission"] = json!(effective.code());
                 body["permission_cap"] = json!(cap.code());
             } else if kind == "permission" {

@@ -309,6 +309,18 @@ impl Plans {
         })
     }
     pub(crate) fn check_operation_mix(&self, operations: &[PlannedOperation]) -> Result<()> {
+        if operations.len() > 1 {
+            if let Some(single) = operations.iter().find(|op| {
+                self.registry.operations.get(op.key.as_str()).is_some_and(|registered| {
+                    matches!(registered.definition.handler, Handler::SafeWrite(owner) if owner.requires_single_step_plan())
+                })
+            }) {
+                return Err(crate::invalid(
+                    "operations",
+                    format!("Submit {} in a separate single-step plan.", single.key),
+                ));
+            }
+        }
         for op in operations {
             let Some(Handler::SafeWrite(owner)) = self
                 .registry
@@ -374,18 +386,6 @@ impl Plans {
                 "operations".into(),
                 vec!["must be a bounded non-empty list of key/input objects".into()],
             )])));
-        }
-        if operations.len() > 1 {
-            if let Some(single) = operations.iter().find(|op| {
-                self.registry.operations.get(op.key.as_str()).is_some_and(|registered| {
-                    matches!(registered.definition.handler, Handler::SafeWrite(owner) if owner.requires_single_step_plan())
-                })
-            }) {
-                return Err(crate::invalid(
-                    "operations",
-                    format!("Submit {} in a separate single-step plan.", single.key),
-                ));
-            }
         }
         if operations.len() > 1
             && operations.iter().any(|op| {
