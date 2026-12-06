@@ -63,8 +63,10 @@ pub(crate) fn utc_rfc3339(ts: SystemTime) -> Option<String> {
     Some(whole.to_string())
 }
 
-/// Cancels all pending confirmations on `connection_ids` inside the caller's
-/// open transaction and returns the cancelled IDs to broadcast after commit.
+/// Cancels all pending confirmations and clears any unused single-use
+/// confirmation proofs on `connection_ids` inside the caller's open
+/// transaction, returning the cancelled confirmation IDs to broadcast after
+/// commit.
 pub(crate) async fn cancel_pending_in(
     sql: &Transaction<'_>,
     connection_ids: &[i64],
@@ -99,8 +101,9 @@ pub(crate) async fn cancel_pending_kind_in(
     Ok(rows.into_iter().map(|row| row.get(0)).collect())
 }
 
-/// Cancels all pending confirmations tied to a terminated browser session and
-/// wakes waiting AI polls.
+/// Cancels all pending confirmations and clears any unused single-use
+/// confirmation proofs tied to a terminated browser session, waking waiting
+/// AI polls.
 pub(crate) async fn cancel_pending_for_session(
     db: &Db,
     sender: &tokio::sync::broadcast::Sender<String>,

@@ -837,9 +837,10 @@ impl StepUp {
 
     /// Confirms a step-up operation for an AI connection from a browser
     /// confirmation page (`/ai/confirm/{id}`): requires and spends a fresh 2FA
-    /// code, opens the connection's sliding step-up window, and records a
-    /// single-use 5-minute fresh check for `key` so an every-time operation can
-    /// also proceed once without pasting a code into chat.
+    /// code, records a single-use 5-minute fresh check for `key` (and `target`
+    /// when `confirm_target` is declared), opens the connection's sliding
+    /// step-up window when the operation is not `confirm_target`, and commits
+    /// the step-up success audit row on `tx`.
     pub async fn confirm_for_connection(
         &self,
         tx: &tokio_postgres::Transaction<'_>,
