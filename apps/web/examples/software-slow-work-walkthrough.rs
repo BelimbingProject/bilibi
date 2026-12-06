@@ -23,7 +23,7 @@ fn cache() -> Vec<u8> {
         "aarch64" => "aarch64-unknown-linux-gnu",
         _ => panic!("unsupported architecture"),
     };
-    serde_json::to_vec(&json!({"repository":"example/app","repository_id":4242,"fetched_at":jiff::Timestamp::now().to_string(),"limited_until":"2099-01-01T00:00:00Z","available":true,"complete":true,"latest":"setup-v1.1.0","latest_notes":{"stable":"Release 1.1.0"},"releases":[{"release_id":5001,"asset_id":9001,"tag":"setup-v1.1.0","version":"1.1.0","target":target,"digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","name":"setup.tar.gz","bytes":100,"prerelease":false}]})).unwrap()
+    serde_json::to_vec(&json!({"repository":"example/app","repository_id":4242,"fetched_at":jiff::Timestamp::now().to_string(),"limited_until":"2099-01-01T00:00:00Z","available":true,"complete":true,"latest":"app-v1.1.0","latest_notes":{"stable":"Release 1.1.0"},"releases":[{"release_id":5001,"asset_id":9001,"tag":"app-v1.1.0","version":"v1.1.0","target":target,"digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","name":"setup.tar.gz","bytes":100,"prerelease":false}]})).unwrap()
 }
 
 fn install_op() -> PlannedOperation {
@@ -34,7 +34,7 @@ fn install_op() -> PlannedOperation {
     };
     PlannedOperation {
         key: "base.software.install".into(),
-        input: json!({"asset":9001,"repository_id":4242,"release_id":5001,"tag":"setup-v1.1.0","target":target,"digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}),
+        input: json!({"asset":9001,"repository_id":4242,"release_id":5001,"tag":"app-v1.1.0","target":target,"digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}),
     }
 }
 
@@ -410,7 +410,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             db.release();
         }
         if case == 2 {
-            std::fs::write(&trust, POLICY.replace("setup-v1.0.0", "setup-v2.0.0"))?;
+            std::fs::write(&trust, POLICY.replace("setup-v1.0.0", "app-v2.0.0"))?;
         }
         gate.release.notify_one();
         let result = tokio::time::timeout(Duration::from_secs(10), pending).await??;
@@ -435,7 +435,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut preview = tokio::spawn(async move {
         let operations = [PlannedOperation {
             key: "base.software.install".into(),
-            input: json!({"asset": 1, "repository_id": 42, "release_id": 1, "tag": "setup-v2.0.0", "target": "x86_64-unknown-linux-gnu", "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}),
+            input: json!({"asset": 1, "repository_id": 42, "release_id": 1, "tag": "app-v2.0.0", "target": "x86_64-unknown-linux-gnu", "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}),
         }];
         preview_plans
             .preview(&mut preview_db, &*preview_browser, &operations)
@@ -537,7 +537,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         db.release();
         if case == 1 {
-            std::fs::write(&trust, POLICY.replace("setup-v1.0.0", "setup-v1.0.1"))?;
+            std::fs::write(&trust, POLICY.replace("setup-v1.0.0", "app-v1.0.1"))?;
         }
         let _ = resume.send(());
         writer.join().map_err(|_| "FIFO writer panicked")??;
@@ -634,7 +634,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokio::time::timeout(Duration::from_secs(5), opened).await??;
         slot(&pool).await?;
         if changed {
-            std::fs::write(&trust, POLICY.replace("setup-v1.0.0", "setup-v1.0.1"))?;
+            std::fs::write(&trust, POLICY.replace("setup-v1.0.0", "app-v1.0.1"))?;
         }
         let _ = resume.send(());
         writer.join().map_err(|_| "FIFO writer panicked")??;

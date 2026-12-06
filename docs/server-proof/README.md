@@ -23,12 +23,12 @@ openssl rand -base64 30 > "$BILIBI_PROOF_DATA/private/password"
 chmod 600 "$BILIBI_PROOF_DATA/private/password"
 ```
 
-Publish a disposable application release through its protected `setup-vX.Y.Z` tag. Keep the setup archive and matching installer asset outside this checkout:
+Publish a disposable application release through its protected `app-vX.Y.Z` tag. Keep the setup archive and matching installer asset outside this checkout:
 
 ```sh
 export PROOF_REPOSITORY=your-company/bilibi-proof
 export PROOF_REPOSITORY_ID=123456789
-export PROOF_TAG=setup-v1.0.0
+export PROOF_TAG=app-v1.0.0
 mkdir -p "$BILIBI_PROOF_DATA/assets"
 gh-axi release download "$PROOF_TAG" --repo "$PROOF_REPOSITORY" --dir "$BILIBI_PROOF_DATA/assets"
 docs/server-proof/lab.sh prepare
@@ -113,7 +113,7 @@ docs/server-proof/lab.sh run '/src/docs/server-proof/rows.sh'
 
 `refuse-install` checks that a write without the required 2FA is refused. `confirm` submits the browser's reviewed operations with a fresh code from the enrolled lab authenticator. Observe the backup before migrations, the switch and verification, then use Finance's menu in Production.
 
-The upload is kept only when GitHub verifies its repository number, setup tag and release workflow. The install result must identify Finance and its pinned commit.
+The upload is kept only when GitHub verifies its repository number, application tag and release workflow. The install result must identify Finance and its pinned commit.
 
 The driver works around an AXI limit: it fills the real file input through browser scripting because the native upload command's argument shape differs from the installed DevTools tool. Bilibi still streams, receives and validates the file through its ordinary page.
 
@@ -139,7 +139,7 @@ To make the download last long enough to cancel or interrupt, slow the lab's vet
 Download a second, newer protected release into the same task assets, then prove the installer is normally absent and the path unit is waiting:
 
 ```sh
-export PROOF_UPDATE_TAG=setup-v1.0.1
+export PROOF_UPDATE_TAG=app-v1.0.1
 gh-axi release download "$PROOF_UPDATE_TAG" --repo "$PROOF_REPOSITORY" --dir "$BILIBI_PROOF_DATA/assets"
 docs/server-proof/lab.sh run 'systemctl is-active --quiet bilibi-installer@production.path; [[ $(systemctl is-active bilibi-installer@production.service) == inactive ]]; ! compgen -G "/opt/bilibi/production/incoming/installer-jobs/job-*.ready"'
 ```
@@ -154,7 +154,7 @@ The driver writes one fresh code to the private proof folder. The PTY helper wai
 
 ```sh
 docs/server-proof/drive.py terminal-code production-terminal-code
-docs/server-proof/lab.sh run "since=\$(date --iso-8601=seconds); python3 /src/docs/server-proof/terminal.py /data/private/production-terminal-code bilibi update production --to ${PROOF_UPDATE_TAG#setup-v} | tee /data/proof/terminal-update.log; timeout 30 bash -c 'until [[ \$(systemctl is-active bilibi-installer@production.service) == inactive ]]; do sleep 1; done'; journalctl -u bilibi-installer@production.service --since \"\$since\" --grep='checking production' --quiet; journalctl -u bilibi-installer@production.service --since \"\$since\" --grep='no work ready; exiting' --quiet; systemctl is-active --quiet bilibi-installer@production.path; test -z \"\$(find /opt/bilibi/production/incoming/installer-jobs -name 'job-*.ready' -print -quit)\""
+docs/server-proof/lab.sh run "since=\$(date --iso-8601=seconds); python3 /src/docs/server-proof/terminal.py /data/private/production-terminal-code bilibi update production --to ${PROOF_UPDATE_TAG#app-v} | tee /data/proof/terminal-update.log; timeout 30 bash -c 'until [[ \$(systemctl is-active bilibi-installer@production.service) == inactive ]]; do sleep 1; done'; journalctl -u bilibi-installer@production.service --since \"\$since\" --grep='checking production' --quiet; journalctl -u bilibi-installer@production.service --since \"\$since\" --grep='no work ready; exiting' --quiet; systemctl is-active --quiet bilibi-installer@production.path; test -z \"\$(find /opt/bilibi/production/incoming/installer-jobs -name 'job-*.ready' -print -quit)\""
 ```
 
 The transcript must show the pinned available releases, From, To, composition, migrations, backup, every installer step and `Done`, without the authenticator code. The service journal must contain both its start scan and idle exit after the job. Queue a reviewed `switch: ask` install through `drive.py plan`, confirm the job is running before its pause, run `docs/server-proof/lab.sh reboot`, then confirm the enabled boot service marks that job interrupted and returns to inactive while its path unit remains waiting; this is the boot-recovery case in [Installer recovery](../../apps/installer/README.md#if-the-server-restarts-mid-way).

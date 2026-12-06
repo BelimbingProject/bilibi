@@ -45,9 +45,13 @@ pub(super) fn application_version(
             .and_then(|at| at.parse::<jiff::Timestamp>().ok());
         return nightly_badge(nightly, built, display);
     }
+    let text = tag
+        .strip_prefix("app-")
+        .or_else(|| tag.strip_prefix("setup-"))?
+        .to_owned();
     Some(VersionBadge {
-        text: tag.strip_prefix("setup-")?.to_owned(),
-        title: format!("{tag} · {}", display.render_date(date)),
+        text,
+        title: format!("Application release {tag} · {}", display.render_date(date)),
         built: None,
     })
 }

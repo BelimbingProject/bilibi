@@ -696,7 +696,7 @@ async fn fetch_listing(
         last = Some(page);
     }
     let rated = last.as_ref().unwrap_or(&first);
-    let latest = super::update::latest(releases, "setup-v0.0.0");
+    let latest = super::update::latest(releases, "app-v0.0.0");
     let latest_nightly = super::update::latest(releases, "nightly-0001-01-01");
     let selected = if notes_channel == "nightly" {
         latest_nightly
@@ -756,7 +756,7 @@ fn release_rows(release: &Value, target: &str) -> Option<Vec<Value>> {
                 &published_at,
                 target,
             )?;
-            row["version"] = json!(tag.strip_prefix("setup-").unwrap_or(&tag));
+            row["version"] = json!(super::update::display_version(&tag));
             Some(row)
         })
         .collect::<Vec<_>>();
