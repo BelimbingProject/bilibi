@@ -170,7 +170,7 @@ later slice.
 
 Customer accounts retain their separate portal identity ([ADR 16](../../../docs/architecture/decisions/16-customer-accounts-and-portal.md)). A business customer's affiliation and company are still re-proved through their owners, including archival and effective dates. This identity never supplies staff work access. Staff email remains unique platform-wide; customer email is unique within its tenant.
 
-The account binder locks any Person being assigned before it locks the account. A change to the linked Person records an audited mutation and ends the member's sessions and AI connections because their workplace identity has changed. See [Account administration](#account-administration-k16-srcaccountsrs-srcaccount_ui) for the permissions and [Desks](#desks) for managing company access.
+The account binder locks any delegated credentials and browser sessions (`Credentials -> Sessions -> Company -> Person -> User`) and any Person being assigned before it locks the account. A change to the linked Person records an audited mutation and ends the member's sessions and AI connections because their workplace identity has changed. See [Account administration](#account-administration-k16-srcaccountsrs-srcaccount_ui) for the permissions and [Desks](#desks) for managing company access.
 
 ## Company accounts
 
@@ -227,7 +227,7 @@ AI Connect and the browser share these account-administration contracts. The ope
 | `core.user.membership.remove` | `remove_membership_in` | `admin.user.delete` |
 | `core.user.recovery.send` | `send_password_recovery_in` and `ResetMail::prepare_admin_recovery_in` | `admin.user.update` |
 
-For an update, supply the member ID, the current version and either a name or a Person ID. Use `null` as the Person ID to unlink. Assigning a Person also requires permission to list Contacts (`admin.person.list`), including when starting from a Contact record. To remove a member, supply the member ID. You can combine edits and removals for different members in one AI plan. Use a separate plan for other work, such as creating a Contact or sending recovery email.
+For an update, supply the member ID, the current version and either a name or a Person ID. Use `null` as the Person ID to unlink. Assigning a Person through AI Connect or the `/users/{id}` picker requires permission to list Contacts (`admin.person.list`); linking from an already-viewable Contact on `/contacts/{id}` requires `admin.person.view` and `admin.user.update`. To remove a member, supply the member ID. Each reviewed plan accepts at most one change or removal per member, reserves target locks in a fixed `credentials -> sessions -> person -> user` order before committing batches, and reports an outranked `user_id` as a field error so a batch review can drop the refused entry. You can combine edits and removals for different members in one AI plan. Use a separate plan for other work, such as creating a Contact or sending recovery email.
 
 **Send recovery email** takes the member ID. The membership and sign-in must both be active, and the email address must be verified. Bilibi rechecks those conditions when saving and sends the message after commit. The member completes the password reset through their mailbox. If Bilibi issued a reset link in the past minute, the message directs the member to **Forgot your password?** on the sign-in page.
 

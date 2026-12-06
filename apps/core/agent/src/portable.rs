@@ -639,6 +639,21 @@ impl TenantSessionSwitch for AgentAccess {
 }
 
 impl CredentialRevoker for AgentAccess {
+    fn lock_before_account<'a>(
+        &'a self,
+        sql: &'a Transaction<'_>,
+        tenant: i64,
+        user: i64,
+    ) -> bilibi_session::LockFuture<'a> {
+        Box::pin(async move {
+            sql.query(
+                "SELECT id FROM core_agent_connections WHERE tenant_id=$1 AND user_id=$2 AND revoked_at IS NULL ORDER BY id FOR UPDATE",
+                &[&tenant, &user],
+            )
+            .await?;
+            Ok(())
+        })
+    }
     fn revoke<'a>(
         &'a self,
         sql: &'a Transaction<'_>,

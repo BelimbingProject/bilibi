@@ -1174,6 +1174,26 @@ impl Detail {
                     let id = submitted.trim().parse().map_err(|_| Error::Invalid)?;
                     Some(bilibi_party_ids::PersonId::new(id).map_err(|_| Error::Invalid)?)
                 };
+                if let Some(original) = value.get("original").and_then(Value::as_str) {
+                    let current = self
+                        .pages
+                        .users
+                        .account(db, scope, self.id)
+                        .await?
+                        .links
+                        .person
+                        .map(|id| id.get().to_string())
+                        .unwrap_or_default();
+                    if current != original {
+                        let label = self.choice_label(db, scope, "person", &submitted).await;
+                        return self.fact_outcome(
+                            "person",
+                            "Person",
+                            &label,
+                            Err(ContractError::Backend(Error::Conflict)),
+                        );
+                    }
+                }
                 let result = self
                     .pages
                     .submit_person_link(db, &call, self.id, version, person)
@@ -1450,6 +1470,19 @@ impl Detail {
                         ) => self
                             .flash
                             .error("You do not have permission to remove users."),
+                        Err(ContractError::InvalidInput(fields)) => {
+                            let outranked = crate::AccountError::Outranked.to_string();
+                            let message = if fields
+                                .values()
+                                .flatten()
+                                .any(|message| message == &outranked)
+                            {
+                                outranked
+                            } else {
+                                format!("{name} was not removed. Reload the page and try again.")
+                            };
+                            self.flash.error(message);
+                        }
                         Err(ContractError::Backend(Error::Refused(reason))) => {
                             self.flash.error(reason)
                         }

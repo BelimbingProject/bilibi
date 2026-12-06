@@ -501,6 +501,24 @@ async fn save_links(
     Ok(links)
 }
 
+/// Authorizes linking a Person to an account: AI Connect and non-Web callers
+/// require `admin.person.list`, while a browser caller on an already-viewable
+/// Contact (`admin.person.view`) or the Users picker (`admin.person.list`)
+/// succeeds with either.
+pub(crate) async fn authorize_person_link(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+) -> Result<()> {
+    if scope.channel() == bilibi_tenancy::Channel::Web {
+        match bilibi_authz::authorize_key(client, scope, bilibi_person::VIEW).await {
+            Ok(()) => return Ok(()),
+            Err(Error::Forbidden) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    bilibi_authz::authorize_key(client, scope, bilibi_person::LIST).await
+}
+
 impl UserService {
     /// One account of the actor's tenant with its party links; `admin.user.view`.
     pub async fn account(&self, db: &Db, scope: &Scope, user: i64) -> Result<Account> {
@@ -636,9 +654,16 @@ impl UserService {
         crate::accounts::reject_impersonation(&scope)
             .map_err(|error| Error::Refused(error.to_string()))?;
         bilibi_authz::authorize_key(tx.sql(), &scope, UPDATE).await?;
-
+        if person.is_some() {
+            authorize_person_link(tx.sql(), &scope).await?;
+        }
+        self.sessions
+            .lock_account_credentials(tx.sql(), scope.tenant(), user)
+            .await?;
+        if user == scope.user() {
+            self.sessions.hold_current(tx.sql(), &scope).await?;
+        }
         if let Some(person) = person {
-            bilibi_authz::authorize_key(tx.sql(), &scope, bilibi_person::LIST).await?;
             bilibi_person::lock_for_account_binding(tx, &scope, person)
                 .await
                 .map_err(|error| match error {
@@ -654,9 +679,6 @@ impl UserService {
         }
         if account.links.person == person {
             return Ok((account.links, account.version));
-        }
-        if user == scope.user() {
-            self.sessions.hold_current(tx.sql(), &scope).await?;
         }
         let links =
             save_links(self, tx, account.id, account.links, AccountLinks { person }).await?;
