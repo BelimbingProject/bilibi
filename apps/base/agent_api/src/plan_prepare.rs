@@ -243,6 +243,7 @@ impl Plans {
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
         review: CommitReview,
+        review_commit: Option<&crate::review_batches::ReviewCommit<'_>>,
         preview_prepared: &[Option<Value>],
     ) -> Result<Vec<Option<Value>>> {
         let stagers = self.stagers(operations);
@@ -279,6 +280,17 @@ impl Plans {
                 return Err(Error::ReviewRequired {
                     settings_url: crate::settings_url(&instance),
                 });
+            }
+            if let Some(claim) = review_commit {
+                crate::review_batches::verify_and_claim(
+                    &tx,
+                    &self.registry,
+                    &work_scope,
+                    operations,
+                    claim,
+                    false,
+                )
+                .await?;
             }
             let (results, valid, _) = self
                 .previews(

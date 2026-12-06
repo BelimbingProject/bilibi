@@ -931,7 +931,10 @@ inventory::submit! {
                 proofs.bind_company_identities(Arc::new(identity_directory::Provider))?;
                 let directory = services.get::<bilibi_principal_directory::PrincipalDirectory>("base/principal_directory.directory")?;
                 let settings: Arc<bilibi_settings::Settings> = services.get("base/settings.store")?;
-                privacy::bind(services.get(bilibi_bulk_data::SERVICE)?)?;
+                privacy::bind(
+                    services.get(bilibi_bulk_data::SERVICE)?,
+                    services.get("base/agent_api.reviews")?,
+                )?;
                 policy::bind(settings.clone())?;
                 time_zone::bind(settings.clone())?;
                 agent_operations::bind_import_undo(services.get(bilibi_bulk_data::SERVICE)?, services.get(bilibi_records::SERVICE)?)?;

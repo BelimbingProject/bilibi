@@ -313,6 +313,215 @@ async fn main() -> Result<()> {
             && holding(&client, &[a], "TX-ADA-1815").await? > 0,
         "A's values and their audit copies hold Ada's details before any request",
     )?;
+    let review_hash = vec![0xabu8; 32];
+    let instance_meta =
+        json!({"label":"Dev","origin":"http://localhost:35578","role":"development"});
+    let review_a_saved = "0000000000000000000000000000000a";
+    let review_b_saved = "0000000000000000000000000000000b";
+    let review_a_pending = "0000000000000000000000000000000c";
+    let review_a_uncertain_excluded = "0000000000000000000000000000000d";
+    let review_b_refused_excluded = "0000000000000000000000000000000e";
+    let review_a_uncertain_server_committed = "0000000000000000000000000000000f";
+    let review_a_saved_no_results = "00000000000000000000000000000010";
+    let a_input = json!({
+        "name": "Ada Lovelace Consulting",
+        "legal_name": "Ada Lovelace",
+        "email": EMAIL,
+        "tax_id": "TX-ADA-1815",
+        "metadata": {"owner": "Ada Lovelace"},
+        "scope_activities": {"primary": "Ada Lovelace"}
+    });
+    let a_outcome = json!({
+        "summary": "Saved Ada Lovelace Consulting",
+        "final_operations": [{"key": "core.company.create", "input": a_input}],
+        "results": [{"record": {"id": a, "name": "Ada Lovelace Consulting", "legal_name": "Ada Lovelace", "email": EMAIL, "metadata": {"owner": "Ada Lovelace"}}}]
+    });
+    client.execute(
+        "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,status,outcome,ended_at,committed_batches,record_refs)
+         VALUES($1,1,$4,1,$2,'{}'::jsonb,'[]'::jsonb,'saved',$3,now(),'[]'::jsonb,$5)",
+        &[&review_a_saved, &review_hash, &a_outcome, &admin.user(), &json!([{"step":0,"kind":"company","id":a}])],
+    ).await?;
+    let b_input = json!({
+        "name": "Analytical Engines Sdn Bhd",
+        "email": "accounts@engines.test",
+        "phone": PHONE,
+        "metadata": {"desk": "Accounts desk"}
+    });
+    let b_outcome = json!({
+        "final_operations": [{"key": "core.company.create", "input": b_input}],
+        "results": [{"record": {"id": b, "name": "Analytical Engines Sdn Bhd", "email": "accounts@engines.test", "phone": PHONE, "metadata": {"desk": "Accounts desk"}}}]
+    });
+    client.execute(
+        "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,status,outcome,ended_at,committed_batches,record_refs)
+         VALUES($1,1,$4,1,$2,'{}'::jsonb,'[]'::jsonb,'saved',$3,now(),'[]'::jsonb,$5)",
+        &[&review_b_saved, &review_hash, &b_outcome, &admin.user(), &json!([{"step":0,"kind":"company","id":b}])],
+    ).await?;
+    let a_card = json!({
+        "key": "core.company.create",
+        "instance": instance_meta,
+        "entries": [a_input],
+        "operations": [{"key": "core.company.create", "input": a_input}]
+    });
+    let a_orig = json!([{"key": "core.company.create", "input": a_input}]);
+    let a_batches = json!([{"rows": [0], "operations": [{"key": "core.company.create", "input": a_input}], "results": [{"record": {"id": a}}]}]);
+    client.execute(
+        "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,status,outcome,ended_at,committed_batches,record_refs)
+         VALUES($1,1,$4,1,$2,$3,$5,'open',NULL,NULL,$6,$7)",
+        &[&review_a_pending, &review_hash, &a_card, &admin.user(), &a_orig, &a_batches, &json!([{"step":0,"kind":"company","id":a}])],
+    ).await?;
+    let a_uncertain_outcome = json!({
+        "summary": "1 of 2 entries saved",
+        "final_operations": [
+            {"key": "core.company.create", "input": a_input},
+            {"key": "core.company.create", "input": {"name": "Uncertain Co"}}
+        ],
+        "results": [
+            {"record": {"id": a, "name": "Ada Lovelace Consulting", "legal_name": "Ada Lovelace", "email": EMAIL, "metadata": {"owner": "Ada Lovelace"}}},
+            null
+        ],
+        "reason": "The host did not confirm the commit outcome."
+    });
+    client.execute(
+        "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,status,outcome,ended_at,committed_batches,record_refs)
+         VALUES($1,1,$4,1,$2,'{}'::jsonb,'[]'::jsonb,'uncertain',$3,now(),'[]'::jsonb,$5)",
+        &[&review_a_uncertain_excluded, &review_hash, &a_uncertain_outcome, &admin.user(), &json!([{"step":1,"kind":"company","id":a}])],
+    ).await?;
+    let b_update_input = json!({
+        "company_id": b,
+        "version": 1,
+        "fields": {
+            "email": "accounts@engines.test",
+            "phone": PHONE
+        }
+    });
+    let e_update_input = json!({
+        "company_id": e,
+        "version": 1,
+        "fields": {
+            "email": "ada@lovelace.test.my"
+        }
+    });
+    let b_refused_card = json!({
+        "key": "core.company.update",
+        "instance": instance_meta,
+        "entries": [{"company_id": e, "fields": {"email": "excluded@engines.test"}}, b_update_input, e_update_input]
+    });
+    let b_refused_orig = json!([
+        {"key": "core.company.update", "input": {"company_id": e, "fields": {"email": "excluded@engines.test"}}},
+        {"key": "core.company.update", "input": b_update_input},
+        {"key": "core.company.update", "input": e_update_input}
+    ]);
+    let b_refused_batches = json!([{
+        "rows": [1],
+        "operations": [{"key": "core.company.update", "input": b_update_input}],
+        "results": [{"record": {"id": b, "name": "Analytical Engines Sdn Bhd", "email": "accounts@engines.test", "phone": PHONE}}]
+    }]);
+    let b_refused_outcome = json!({
+        "final_operations": [
+            {"key": "core.company.update", "input": b_update_input},
+            {"key": "core.company.update", "input": e_update_input}
+        ],
+        "results": [
+            {"record": {"id": b, "name": "Analytical Engines Sdn Bhd", "email": "accounts@engines.test", "phone": PHONE}},
+            null
+        ],
+        "reason": "Validation failed",
+        "refusal": {"error": "invalid_input"}
+    });
+    client.execute(
+        "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,status,outcome,ended_at,committed_batches,record_refs)
+         VALUES($1,1,$4,1,$2,$3,$5,'refused',$6,NULL,$7,$8)",
+        &[&review_b_refused_excluded, &review_hash, &b_refused_card, &admin.user(), &b_refused_orig, &b_refused_outcome, &b_refused_batches, &json!([{"step":1,"kind":"company","id":b}])],
+    ).await?;
+    let agent_access = app
+        .services
+        .get::<bilibi_core::agent::AgentAccess>("core/agent.grants")?;
+    let device = agent_access
+        .start_device(
+            db,
+            bilibi_core::agent::CLIENT_ID,
+            "Company privacy walkthrough",
+        )
+        .await?;
+    agent_access
+        .decide(
+            db,
+            &admin,
+            &device.user_code,
+            bilibi_core::agent::Decision::Approve,
+        )
+        .await?;
+    let connection = agent_access
+        .list_connections(db, &admin)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or("device approval created no agent connection")?;
+    let claims = agent_access
+        .review_claims(db, &admin, connection.id, admin.tenant(), admin.user())
+        .await?;
+    let agent_scope = agent_access
+        .seal(db, &claims, "Company privacy walkthrough", None)
+        .await?;
+    let agent_session = agent_scope
+        .agent()
+        .and_then(|agent| agent.browser_session_fingerprint())
+        .ok_or("missing agent browser session fingerprint")?
+        .to_vec();
+    let reviews = app
+        .services
+        .get::<bilibi_agent_api::Reviews>("base/agent_api.reviews")?;
+    let a_op = json!({"key": "core.company.create", "input": a_input});
+    let excluded_op = json!({"key": "core.company.create", "input": {"name": "Excluded Co"}});
+    let a_excluded_card = json!({
+        "key": "core.company.create",
+        "instance": instance_meta,
+        "entries": [excluded_op["input"], a_input]
+    });
+    let a_excluded_orig = json!([excluded_op, a_op]);
+    let a_step1_batches = json!([{
+        "rows": [1],
+        "operations": [a_op],
+        "results": [{"record": {"id": a, "name": "Ada Lovelace Consulting", "legal_name": "Ada Lovelace", "email": EMAIL, "metadata": {"owner": "Ada Lovelace"}}}]
+    }]);
+    let a_step1_refs = json!([{"step": 1, "kind": "company", "id": a}]);
+    for id in [
+        review_a_uncertain_server_committed,
+        review_a_saved_no_results,
+    ] {
+        client.execute(
+            "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,status,outcome,ended_at,committed_batches,record_refs)
+             VALUES($1,1,$4,$8,$2,$3,$5,'open',NULL,NULL,$6,$7)",
+            &[&id, &agent_session, &a_excluded_card, &admin.user(), &a_excluded_orig, &a_step1_batches, &a_step1_refs, &connection.id],
+        ).await?;
+    }
+    reviews
+        .finish_agent(
+            db,
+            &agent_scope,
+            review_a_uncertain_server_committed,
+            "uncertain",
+            json!({
+                "summary": {"total": 2, "states": {"excluded": 1, "uncertain": 1}},
+                "final_operations": [a_op],
+                "final_rows": [1],
+                "results": [null],
+                "reason": "The host did not confirm the commit outcome."
+            }),
+        )
+        .await?;
+    reviews
+        .finish_agent(
+            db,
+            &agent_scope,
+            review_a_saved_no_results,
+            "saved",
+            json!({
+                "summary": {"total": 2, "states": {"excluded": 1, "saved": 1}},
+                "final_operations": [a_op]
+            }),
+        )
+        .await?;
 
     println!("== access request: person 1, {EMAIL}, {PHONE}");
     let access = privacy
@@ -515,6 +724,150 @@ async fn main() -> Result<()> {
         row(e).await?.2 == "ada@lovelace.test.my"
             && holding(&client, &[e], "Someone else").await? > 0,
         "the unconfirmed E and its history are untouched",
+    )?;
+    for id in [
+        review_a_saved,
+        review_a_pending,
+        review_a_uncertain_server_committed,
+        review_a_saved_no_results,
+    ] {
+        let rev = client
+            .query_one(
+                "SELECT status,ended_at IS NOT NULL,erased_at IS NOT NULL,card,original_operations,committed_batches,coalesce(outcome::text,'') FROM base_agent_api_reviews WHERE tenant_id=1 AND id=$1",
+                &[&id],
+            )
+            .await?;
+        let (status, ended, erased, card, orig, batches, out_text): (
+            String,
+            bool,
+            bool,
+            Value,
+            Value,
+            Value,
+            String,
+        ) = (
+            rev.get(0),
+            rev.get(1),
+            rev.get(2),
+            rev.get(3),
+            rev.get(4),
+            rev.get(5),
+            rev.get(6),
+        );
+        ensure(
+            ended
+                && erased
+                && status != "open"
+                && card == json!({})
+                && orig == json!([])
+                && batches == json!([]),
+            &format!("sole proprietorship review {id} is finished, cleared and marked erased"),
+        )?;
+        let blob = format!("{card}{orig}{batches}{out_text}");
+        for needle in [EMAIL, "Ada Lovelace", "TX-ADA-1815"] {
+            ensure(
+                !blob.contains(needle),
+                &format!("sole proprietorship review {id} no longer holds {needle:?}"),
+            )?;
+        }
+    }
+    let rev_uncertain_row = client
+        .query_one(
+            "SELECT status,ended_at IS NOT NULL,erased_at IS NULL,card,original_operations,committed_batches,outcome FROM base_agent_api_reviews WHERE tenant_id=1 AND id=$1",
+            &[&review_a_uncertain_excluded],
+        )
+        .await?;
+    let (u_status, u_ended, u_not_erased, u_card, u_orig, u_batches, rev_uncertain): (
+        String,
+        bool,
+        bool,
+        Value,
+        Value,
+        Value,
+        Value,
+    ) = (
+        rev_uncertain_row.get(0),
+        rev_uncertain_row.get(1),
+        rev_uncertain_row.get(2),
+        rev_uncertain_row.get(3),
+        rev_uncertain_row.get(4),
+        rev_uncertain_row.get(5),
+        rev_uncertain_row.get(6),
+    );
+    let u_blob = format!("{u_card}{u_orig}{u_batches}{rev_uncertain}");
+    ensure(
+        u_status == "uncertain"
+            && u_ended
+            && u_not_erased
+            && u_card == json!({})
+            && u_orig == json!([])
+            && u_batches == json!([])
+            && rev_uncertain["summary"] == "[erased]"
+            && rev_uncertain["final_operations"][0]["input"]["name"] == "[erased]"
+            && rev_uncertain["results"][0]["record"]["name"] == "[erased]"
+            && rev_uncertain["final_operations"][1]["input"]["name"] == "Uncertain Co"
+            && [EMAIL, "Ada Lovelace", "TX-ADA-1815"]
+                .iter()
+                .all(|needle| !u_blob.contains(needle)),
+        "uncertain sole-proprietorship review with un-erased entry scrubs A while keeping erased_at NULL and later uncertain entry intact",
+    )?;
+    for id in [
+        review_a_uncertain_server_committed,
+        review_a_saved_no_results,
+    ] {
+        let finished_outcome = client
+            .query_one(
+                "SELECT outcome FROM base_agent_api_reviews WHERE tenant_id=1 AND id=$1",
+                &[&id],
+            )
+            .await?
+            .get::<_, Value>(0);
+        ensure(
+            finished_outcome["final_operations"][0]["input"]["name"] == "[erased]"
+                && finished_outcome["final_operations"][0]["input"]["metadata"] == "[erased]"
+                && finished_outcome["final_operations"][0]["input"]["scope_activities"]
+                    == "[erased]",
+            &format!("sole-proprietorship review {id} scrubs final_operations even when outcome results are null or omitted"),
+        )?;
+    }
+    let rev_b = client
+        .query_one(
+            "SELECT outcome::text FROM base_agent_api_reviews WHERE tenant_id=1 AND id=$1",
+            &[&review_b_saved],
+        )
+        .await?;
+    let out_b: String = rev_b.get(0);
+    ensure(
+        out_b.contains("Analytical Engines Sdn Bhd")
+            && out_b.contains("accounts@engines.test")
+            && out_b.contains("Accounts desk")
+            && !out_b.contains("6789"),
+        "business review receipt B keeps non-personal metadata and business email while erasing her phone",
+    )?;
+    let rev_b_refused = client
+        .query_one(
+            "SELECT card,original_operations,committed_batches,outcome FROM base_agent_api_reviews WHERE tenant_id=1 AND id=$1",
+            &[&review_b_refused_excluded],
+        )
+        .await?;
+    let (ref_card, ref_orig, ref_batches, ref_outcome): (Value, Value, Value, Value) = (
+        rev_b_refused.get(0),
+        rev_b_refused.get(1),
+        rev_b_refused.get(2),
+        rev_b_refused.get(3),
+    );
+    ensure(
+        ref_card["entries"][1]["fields"]["phone"] == "[erased]"
+            && ref_orig[1]["input"]["fields"]["phone"] == "[erased]"
+            && ref_batches[0]["operations"][0]["input"]["fields"]["phone"] == "[erased]"
+            && ref_batches[0]["results"][0]["record"]["phone"] == "[erased]"
+            && ref_outcome["final_operations"][0]["input"]["fields"]["phone"] == "[erased]"
+            && ref_outcome["results"][0]["record"]["phone"] == "[erased]"
+            && ref_outcome["final_operations"][0]["input"]["fields"]["email"]
+                == "accounts@engines.test"
+            && ref_outcome["final_operations"][1]["input"]["fields"]["email"]
+                == "ada@lovelace.test.my",
+        "refused business review with excluded leading row scrubs B's phone across draft, batch and dense outcome without touching email or other companies",
     )?;
 
     stop.send(true)?;

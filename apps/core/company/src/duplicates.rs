@@ -353,13 +353,7 @@ pub async fn check_create(
     preview_matches: Option<&CreateMatches>,
 ) -> Result<Vec<FieldError>> {
     if let Some(anyway) = &new.create_anyway {
-        if let Some(error) = reason_storage_error(&anyway.reason) {
-            return Ok(vec![error]);
-        }
-        if !(1..=500).contains(&anyway.reason.trim().chars().count())
-            || anyway.candidate_ids.len() > 100
-            || anyway.candidate_ids.iter().any(|id| *id <= 0)
-        {
+        if anyway.candidate_ids.len() > 100 || anyway.candidate_ids.iter().any(|id| *id <= 0) {
             return Ok(vec![FieldError::new(
                 "create_anyway",
                 "Give a reason of 1–500 characters and review the matching companies.",
@@ -409,12 +403,20 @@ pub async fn check_create(
         },
         None => anyway.candidate_ids.is_empty(),
     };
-    Ok(if allowed {
-        Vec::new()
-    } else {
-        vec![FieldError::new(
+    if !allowed {
+        return Ok(vec![FieldError::new(
             "create_anyway",
             "The matching companies changed. Check them again before creating.",
-        )]
-    })
+        )]);
+    }
+    if let Some(error) = reason_storage_error(&anyway.reason) {
+        return Ok(vec![error]);
+    }
+    if !(1..=500).contains(&anyway.reason.trim().chars().count()) {
+        return Ok(vec![FieldError::new(
+            "create_anyway",
+            "The reason must be 1–500 characters.",
+        )]);
+    }
+    Ok(Vec::new())
 }

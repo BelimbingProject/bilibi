@@ -692,6 +692,36 @@ impl Plans {
         operations: &[PlannedOperation],
         review: CommitReview,
     ) -> Result<Value> {
+        self.commit_inner(db, scope, authority, operations, review, None)
+            .await
+    }
+    pub(crate) async fn commit_reviewed(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        authority: &dyn PlanAuthority,
+        operations: &[PlannedOperation],
+        review_commit: crate::review_batches::ReviewCommit<'_>,
+    ) -> Result<Value> {
+        self.commit_inner(
+            db,
+            scope,
+            authority,
+            operations,
+            CommitReview::Standard,
+            Some(review_commit),
+        )
+        .await
+    }
+    async fn commit_inner(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        authority: &dyn PlanAuthority,
+        operations: &[PlannedOperation],
+        review: CommitReview,
+        review_commit: Option<crate::review_batches::ReviewCommit<'_>>,
+    ) -> Result<Value> {
         if review == CommitReview::WithoutReview && scope.agent().is_none() {
             let instance = self.instance(db).await?;
             return Err(Error::ReviewRequired {
@@ -702,7 +732,15 @@ impl Plans {
             .prepare_previews(db, Some(scope), authority, operations, Some(review))
             .await?;
         let prepared = self
-            .prepared(db, scope, authority, operations, review, &preview_prepared)
+            .prepared(
+                db,
+                scope,
+                authority,
+                operations,
+                review,
+                review_commit.as_ref(),
+                &preview_prepared,
+            )
             .await?;
         self.on_connection(db, async |client| {
             self.commit_on(
@@ -712,6 +750,7 @@ impl Plans {
                 operations,
                 (&preview_prepared, &prepared),
                 review,
+                review_commit.as_ref(),
             )
             .await
         })
@@ -725,6 +764,7 @@ impl Plans {
         operations: &[PlannedOperation],
         prepared: (&[Option<Value>], &[Option<Value>]),
         review: CommitReview,
+        review_commit: Option<&crate::review_batches::ReviewCommit<'_>>,
     ) -> Result<Value> {
         let (preview_prepared, prepared) = prepared;
         let tx = client
@@ -752,6 +792,21 @@ impl Plans {
                 self.plan_scope(&tx, scope, &identity.scope, operations),
             )
             .await?;
+        let claimed = match review_commit {
+            Some(claim) => Some(
+                crate::review_batches::verify_and_claim(
+                    &tx,
+                    &self.registry,
+                    &work_scope,
+                    operations,
+                    claim,
+                    true,
+                )
+                .await?,
+            ),
+            None => None,
+        };
+        let review = claimed.as_ref().map_or(review, |c| c.review);
         let live_auto_save = work_scope
             .agent()
             .is_some_and(|agent| agent.permission().skips_review());
@@ -883,6 +938,17 @@ impl Plans {
             return Err(bilibi_database::Error::Unauthorized.into());
         }
         let instance = Instance::resolve(&self.settings, tx.sql()).await?;
+        if let (Some(claim), Some(claimed)) = (review_commit, claimed.as_ref()) {
+            crate::review_batches::record_batch(
+                tx.sql(),
+                &self.registry,
+                claim.id,
+                operations,
+                &committed,
+                &claimed.row_indices,
+            )
+            .await?;
+        }
         if audit_events.is_empty() {
             tx.commit().await?;
         } else {

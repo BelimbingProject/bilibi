@@ -1307,8 +1307,8 @@ fn create_schema() -> Value {
         "status":crate::web::fields::STATUS.input(json!({"enum":INITIAL_STATUSES})),
         "parent_id":crate::web::fields::PARENT_ID.input(json!({"minimum":1,"x-bilibi-reference":"company"})),
         "legal_entity_type_id":crate::web::fields::LEGAL_ENTITY_TYPE_ID.input(json!({"minimum":1})),
-        "scope_activities":{"type":"object","additionalProperties":true,"x-bilibi-literal-json":true,"description":"Structured business-activity data."},
-        "metadata":{"type":"object","additionalProperties":true,"x-bilibi-literal-json":true,"description":"Structured Company metadata."},
+        "scope_activities":{"type":"object","additionalProperties":true,"x-bilibi-literal-json":true,"description":"Structured business-activity data. Integers in reviews must fit within -9007199254740991..9007199254740991; use strings for larger IDs."},
+        "metadata":{"type":"object","additionalProperties":true,"x-bilibi-literal-json":true,"description":"Structured Company metadata. Integers in reviews must fit within -9007199254740991..9007199254740991; use strings for larger IDs."},
         "create_anyway":{"type":"object","required":["candidate_ids","reason"],"properties":{
             "candidate_ids":{"type":"array","items":{"type":"integer","minimum":1}},
             "reason":{"type":"string","maxLength":500}
