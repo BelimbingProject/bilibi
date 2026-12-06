@@ -367,6 +367,10 @@ pub enum Sort {
     Name,
     PublishDate,
     Created,
+    /// When the document was shared with a customer. In `shared_with_me` it
+    /// is the signed-in customer's own share time (`SharedDocument::shared_at`);
+    /// the staff list orders it as `LastRevision`.
+    SharedAt,
 }
 
 /// A page of the documents the reader may see. `page` counts from 1.
@@ -1403,7 +1407,7 @@ impl Documents {
 
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Core,
-    dependencies: &["base/agent_api", "base/artifacts", "base/audit", "base/authz", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/grid", "base/locale", "base/mail", "base/templates", "base/media", "base/menu", "base/notifications", "base/party_ids", "base/personal_data", "base/picklists", "base/principal_directory", "base/queue", "base/records", "base/schedule", "base/search", "base/settings", "base/step_up", "base/tenancy", "base/ui", "core/activity", "core/company", "core/portal", "core/user"],
+    dependencies: &["base/agent_api", "base/artifacts", "base/audit", "base/authz", "base/bulk_data", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/grid", "base/locale", "base/mail", "base/templates", "base/media", "base/menu", "base/notifications", "base/party_ids", "base/personal_data", "base/picklists", "base/principal_directory", "base/queue", "base/records", "base/schedule", "base/search", "base/settings", "base/step_up", "base/tenancy", "base/ui", "core/activity", "core/company", "core/portal", "core/user"],
     migrations: &[
         ("core-document-001-documents", include_str!("../migrations/001-documents.sql")),
         ("core-document-002-marks", include_str!("../migrations/002-marks.sql")),

@@ -600,19 +600,18 @@ impl Work<'_> {
     fn json_source_key(&self, row: &Map<String, Value>) -> Option<String> {
         let column = self.mapping.source_key.as_deref()?;
         let value = row.get(column)?;
-        if self
-            .registered
-            .value_restricted(column, value, &self.restricted)
-        {
-            return None;
-        }
         let raw = match value {
             Value::String(text) => text.trim().to_owned(),
             Value::Number(number) => number.to_string(),
             _ => return None,
         };
         let key: String = raw.chars().take(255).collect();
-        (!key.is_empty() && !key.contains('\0')).then_some(key)
+        (!key.is_empty()
+            && !key.contains('\0')
+            && !self
+                .registered
+                .source_key_restricted(&self.mapping, &key, &self.restricted))
+        .then_some(key)
     }
 
     fn maybe_wake(&mut self, tenant: i64, user: i64, force: bool) {

@@ -93,6 +93,8 @@ fn builtins() -> Vec<BuiltinColumn> {
 pub(crate) struct Pages {
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
+    pub directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
+    pub records: Arc<bilibi_records::Records>,
 }
 impl Pages {
     /// The reader's clock and date format.
@@ -339,12 +341,51 @@ impl Mutations {
         );
         toolbar.class = "mb-0 min-w-0 flex-1";
         let toolbar = render(toolbar)?;
+        let refs: Vec<bilibi_records::Reference> = entries
+            .iter()
+            .map(|mutation| {
+                bilibi_records::Reference::new(&mutation.auditable_type, &mutation.auditable_id)
+            })
+            .collect();
+        let resolved = self
+            .pages
+            .records
+            .resolve(db, scope, &refs)
+            .await
+            .unwrap_or_default();
+        let mut paths = std::collections::HashMap::<(&str, &str), String>::new();
+        for (reference, row) in refs.iter().zip(resolved) {
+            if let Some(path) = row.path {
+                paths.insert((reference.kind.as_str(), reference.id.as_str()), path);
+            }
+        }
+        let names = {
+            let client = db.get().await?;
+            let mut ids = Vec::new();
+            for mutation in &entries {
+                if mutation.actor_id > 0 {
+                    ids.push(mutation.actor_id);
+                }
+                if let Some(id) = mutation.impersonator_id.filter(|id| *id > 0) {
+                    ids.push(id);
+                }
+            }
+            crate::names::Names::read(&self.pages.directory, &**client, scope, ids).await
+        };
         let mut rows = Vec::new();
         for mutation in &entries {
+            let href = paths
+                .get(&(
+                    mutation.auditable_type.as_str(),
+                    mutation.auditable_id.as_str(),
+                ))
+                .cloned();
             rows.push(row(
                 &shown.display,
                 self.open.contains(&mutation.id),
                 mutation,
+                &names,
+                href,
             )?);
         }
         let mut table = FlexTable::new("mutations-table", self.columns.flex_columns(), rows)
@@ -460,6 +501,7 @@ enum Cell {
         label: String,
         sub: String,
         permission: Option<&'static str>,
+        ai: bool,
     },
     Event {
         kind: BadgeKind,
@@ -468,6 +510,7 @@ enum Cell {
     Subject {
         label: String,
         sub: String,
+        href: Option<String>,
     },
     Details {
         id: String,
@@ -534,7 +577,13 @@ fn subject_sub(mutation: &MutationEntry) -> String {
     )
 }
 
-fn row(display: &DisplayContext, open: bool, mutation: &MutationEntry) -> Result<FlexRow> {
+fn row(
+    display: &DisplayContext,
+    open: bool,
+    mutation: &MutationEntry,
+    names: &crate::names::Names,
+    href: Option<String>,
+) -> Result<FlexRow> {
     let cell = |cell: Cell| render(CellView { cell });
     let mut flex = FlexRow::new(mutation.id.to_string());
     flex.dom_id = Some(format!("mutations-{}", mutation.id));
@@ -567,9 +616,17 @@ fn row(display: &DisplayContext, open: bool, mutation: &MutationEntry) -> Result
         (
             "actor_type",
             cell(Cell::Actor {
-                label: present::actor_label(&mutation.into()),
-                sub: present::actor_sub(&mutation.into()),
+                label: present::actor_label(&mutation.into(), names.get(mutation.actor_id)),
+                sub: present::actor_sub(
+                    &mutation.into(),
+                    mutation.impersonator_id.and_then(|id| names.get(id)),
+                ),
                 permission: crate::permission_label(mutation.agent_permission.as_deref()),
+                ai: present::acted_through_ai(
+                    mutation.agent_permission.as_deref(),
+                    mutation.client_identity.as_deref(),
+                    mutation.agent_self_report.as_deref(),
+                ),
             })?,
         ),
         ("event", cell(Cell::Event { kind, label })?),
@@ -578,6 +635,7 @@ fn row(display: &DisplayContext, open: bool, mutation: &MutationEntry) -> Result
             cell(Cell::Subject {
                 label: subject_label(mutation),
                 sub: subject_sub(mutation),
+                href,
             })?,
         ),
         (

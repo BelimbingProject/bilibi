@@ -96,24 +96,33 @@ impl<'a> From<&'a MutationEntry> for Actor<'a> {
     }
 }
 
-/// The actor label, shared by every Audit surface: the account acted
-/// as (`User #7`, `Customer #9` for a portal account, `Employee #3`), a principal word, or `System · name`.
-/// An account of another tenant (the platform operator on this tenant's setup,
-/// ADR 36, or a parent under oversight) reads `User #7 of tenant #1`.
-pub fn actor_label(actor: &Actor<'_>) -> String {
+/// The actor label, shared by every Audit surface.
+/// `name` is the principal directory's name for the account. Without one, the
+/// label is the directory's durable form (`User 7`, `Customer 9`, `Employee 3`),
+/// a principal word, or `System · name`. An account of another tenant (the
+/// platform operator on this tenant's setup, ADR 36, or a parent under
+/// oversight) keeps the existing `of tenant #1` suffix.
+pub fn actor_label(actor: &Actor<'_>, name: Option<&str>) -> String {
     let id = actor.id;
+    let named = name.filter(|text| !text.is_empty());
     if let Some(tenant) = actor.from_tenant.filter(|_| id > 0) {
-        let word = if actor.kind == "agent" {
-            "Employee"
-        } else {
-            "User"
-        };
-        return format!("{word} #{id} of tenant #{tenant}");
+        let word = named.map(str::to_owned).unwrap_or_else(|| {
+            let title = if actor.kind == "agent" {
+                "Employee"
+            } else {
+                "User"
+            };
+            format!("{title} {id}")
+        });
+        return format!("{word} of tenant #{tenant}");
+    }
+    if let Some(name) = named {
+        return name.to_owned();
     }
     match actor.kind {
-        "user" if id > 0 && actor.role == Some("customer") => format!("Customer #{id}"),
-        "user" if id > 0 => format!("User #{id}"),
-        "agent" if id > 0 => format!("Employee #{id}"),
+        "user" if id > 0 && actor.role == Some("customer") => format!("Customer {id}"),
+        "user" if id > 0 => format!("User {id}"),
+        "agent" if id > 0 => format!("Employee {id}"),
         "guest" => "Guest".into(),
         "console" => "Console".into(),
         "scheduler" => "Scheduler".into(),
@@ -133,7 +142,7 @@ pub fn actor_label(actor: &Actor<'_>) -> String {
                 })
                 .unwrap_or_default();
             if id > 0 {
-                format!("{word} #{id}")
+                format!("{word} {id}")
             } else {
                 word
             }
@@ -143,22 +152,71 @@ pub fn actor_label(actor: &Actor<'_>) -> String {
 }
 
 /// The operator behind an impersonated session, as the suffix both lists
-/// append: ` · impersonated by User #N`, or nothing.
-pub fn impersonated_suffix(actor: &Actor<'_>) -> String {
+/// append: ` · impersonated by {name}`, or nothing. `name` is that operator's
+/// directory name; without one the suffix uses the durable `User {id}` label.
+pub fn impersonated_suffix(actor: &Actor<'_>, name: Option<&str>) -> String {
     match actor.impersonator {
-        Some(id) if id > 0 => format!(" · impersonated by User #{id}"),
+        Some(id) if id > 0 => {
+            let who = name
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("User {id}"));
+            format!(" · impersonated by {who}")
+        }
         _ => String::new(),
     }
 }
 
 /// The line under the actor label on the lists: the recorded role, else the
 /// principal kind, then the impersonation suffix.
-pub fn actor_sub(actor: &Actor<'_>) -> String {
+pub fn actor_sub(actor: &Actor<'_>, impersonator: Option<&str>) -> String {
     let base = actor
         .role
         .filter(|role| !role.is_empty())
         .unwrap_or(actor.kind);
-    format!("{base}{}", impersonated_suffix(actor))
+    format!("{base}{}", impersonated_suffix(actor, impersonator))
+}
+
+/// A direct write that carries an AI Connect permission, a client identity or
+/// a self-report. The actor type `agent` is an employee, not this.
+pub fn acted_through_ai(
+    permission: Option<&str>,
+    client: Option<&str>,
+    report: Option<&str>,
+) -> bool {
+    permission.is_some() || client.is_some() || report.is_some()
+}
+
+/// TODO(copy): this line is the recorded event word (`Created`,
+/// `Updated`, `Deleted`, or the event key passed through `humanize`), the
+/// record kind's last segment, and the recorded name when one was stored.
+/// It is not a written sentence.
+pub fn activity_line(event: &str, kind: &str, name: Option<&str>) -> String {
+    let noun = humanize(kind.rsplit(['\\', '.']).next().unwrap_or(kind));
+    let verb = match event {
+        "created" => "Created",
+        "updated" => "Updated",
+        "deleted" => "Deleted",
+        other => return humanize(other),
+    };
+    match name.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(name) => format!("{verb} {noun} {name}"),
+        None => format!("{verb} {noun}"),
+    }
+}
+
+/// A same-origin staff path recorded on an action, or nothing.
+pub fn internal_path(url: Option<&str>) -> Option<String> {
+    let path = path_from_url(url)?;
+    if path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.contains("..")
+        && !path.contains('\\')
+    {
+        Some(path)
+    } else {
+        None
+    }
 }
 
 pub struct Presentation {

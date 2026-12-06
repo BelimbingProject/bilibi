@@ -312,6 +312,9 @@ impl Channel {
 pub struct PresentedCode {
     value: String,
     accepted: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Set only by an inline browser form. A code an agent presents does not
+    /// open the session window.
+    window: bool,
 }
 impl PresentedCode {
     pub fn expose(&self) -> &str {
@@ -325,6 +328,10 @@ impl PresentedCode {
     pub fn mark_accepted(&self) {
         self.accepted
             .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    /// Whether accepting this code should open the browser session's window.
+    pub fn opens_window(&self) -> bool {
+        self.window
     }
 }
 impl std::fmt::Debug for PresentedCode {
@@ -689,12 +696,26 @@ impl Scope {
             Box::new(PresentedCode {
                 value: code.to_owned(),
                 accepted: std::sync::Arc::default(),
+                window: false,
             })
         });
         // A tenant-setup scope's code is the operator's, checked on the
         // operator's own scope (Base Step-up); both carry the same proof.
         if let Some(operator) = &mut self.setup {
             operator.step_up.clone_from(&self.step_up);
+        }
+        self
+    }
+    /// The presented code, when accepted, also opens this browser session's
+    /// step-up window. An empty presentation does nothing.
+    pub fn opening_step_up_window(mut self) -> Self {
+        if let Some(code) = &mut self.step_up {
+            code.window = true;
+        }
+        if let Some(operator) = &mut self.setup {
+            if let Some(code) = &mut operator.step_up {
+                code.window = true;
+            }
         }
         self
     }

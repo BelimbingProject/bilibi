@@ -8,7 +8,7 @@ use bilibi_datetime::{Format, Precision};
 use bilibi_ui::{
     Attrs, Choice, CodeInput, Combobox, CommitOutcome, CommitStatus, Field, Html, InlineChoice,
     InlineEdit, InlineField, InlineLongText, InputKind, MultiSelect, RadioGroup, Restricted,
-    RestrictedField, SecretInput, StatItem, StatKind, StatStrip, Tab, Tabs,
+    RestrictedField, SecretInput, StatItem, StatKind, StatStrip, StepUpCode, Tab, Tabs,
 };
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::LazyLock};
@@ -168,6 +168,16 @@ fn field(c: &Value, state: &State) -> Field {
 impl View<'_> {
     pub(crate) fn authenticator_sample(&self) -> askama::Result<Html> {
         render(CodeInput::new("library-step-up", "specimen[step_up]", "2FA code", 6).numeric())
+    }
+
+    pub(crate) fn step_up_code_normal(&self) -> askama::Result<Html> {
+        render(StepUpCode::digits("library-step-up-code"))
+    }
+
+    pub(crate) fn step_up_code_error(&self) -> askama::Result<Html> {
+        render(StepUpCode::digits("library-step-up-code-error").error(
+            "That code was not accepted. Enter the current code from your authenticator app.",
+        ))
     }
 
     pub(crate) fn control(&self, id: &str) -> askama::Result<Html> {

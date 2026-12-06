@@ -275,6 +275,9 @@ inventory::submit! { Contribution::new(DEFINITIONS, RETENTION_FROM_EXPIRY, prove
 })) }
 // Tenants add fields to documents without a release (ADR 21).
 inventory::submit! { Contribution::new(bilibi_custom_fields::RECORD_TYPES, crate::custom::RECORD_TYPE, provenance!(), &bilibi_custom_fields::RecordType { id: crate::custom::RECORD_TYPE, label: "Documents" }) }
+inventory::submit! { Contribution::new(bilibi_bulk_data::CUSTOM_IMPORTS, "core.document.create", provenance!(), &bilibi_bulk_data::CustomImport {
+    record_type: crate::custom::RECORD_TYPE, create_field: "custom", update_field: "custom",
+}) }
 inventory::submit! { Contribution::new(DEFINITIONS, ALLOWED_TYPES, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Array, scopes: &[ScopeKind::Global, ScopeKind::Tenant], default: allowed_types,
     nullable: false, encrypted: false, minimum: None, maximum: None,

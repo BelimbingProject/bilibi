@@ -86,7 +86,7 @@ Every record carries these header lines: Document Type, Status, Agents, Scope, L
 | Record | Status |
 | --- | --- |
 | [04 Provider-neutral single sign-on](./04-provider-neutral-single-sign-on.md) | Accepted; implemented |
-| [19 Company work access, page scope and background work](./19-company-work-access-and-page-scope.md) | Accepted; implemented |
+| [19 Company work access, page scope and background work](./19-company-work-access-and-page-scope.md) | Accepted; implemented. Revision proposed |
 | [20 Company and date bounds belong to role assignments](./20-company-role-assignments.md) | Accepted; implemented |
 | [21 One portable identity, tenant-bound memberships and SSO](./21-one-sign-in-several-tenant-memberships.md) | Accepted; implemented |
 | [09 The current company is a session choice, never a grant](./09-current-company-is-a-session-choice.md) | Superseded by ADR 19 |

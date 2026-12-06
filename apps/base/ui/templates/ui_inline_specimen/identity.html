@@ -1,0 +1,5 @@
+{%- import "components.html" as ui -%}
+{%- import "inline.html" as inline -%}
+{% call ui::fact(title="Name") %}{% call inline::inline_edit(field=name.field) %}{% endcall %}{% endcall %}
+{% call ui::fact(title="Renewal date") %}{% call inline::inline_edit(field=renewal_date.field) %}{% endcall %}{% endcall %}
+{% call ui::fact(title="Reference (optional)") %}{% call inline::inline_edit(field=optional.field) %}{% endcall %}{% endcall %}

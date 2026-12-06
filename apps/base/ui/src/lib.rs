@@ -30,6 +30,7 @@ pub mod flex_table;
 pub mod forms;
 mod html;
 mod icons;
+mod phone_list;
 pub use icons::{Icons, SvgIcon};
 pub mod inline;
 mod inline_specimen;
@@ -68,6 +69,7 @@ mod shell;
 mod softphone;
 mod specimen;
 mod statusbar;
+mod step_up_code;
 mod step_up_gate;
 mod wordmark;
 pub use accent::AccentPicker;
@@ -104,13 +106,13 @@ pub use components::{
     StatItem, StatKind, StatStrip, Toggle, DEMOTED_ACTION_CLASS, NO_COUNT, WEEKDAYS,
 };
 pub use error_page::{
-    copy_for, debug_document, error_document, portal_copy_for, portal_error_document, DebugFrame,
-    DebugReport, ErrorCopy,
+    copy_for, debug_document, error_card, error_document, portal_copy_for, portal_error_document,
+    DebugFrame, DebugReport, ErrorCopy,
 };
 pub use feedback::{
-    Alert, ConfirmDialog, ConnectionBanners, ErrorSummary, Flash, FlashGroup, FlashMap,
-    FloatingFlashGroup, Modal, ModalWidth, NoticeKind, PanelNotice, StatusKind, SummaryItem, Tab,
-    Tabs, AUTO_DISMISS_MS, NO_FLASH,
+    Alert, ConfirmDialog, ConnectionBanners, CreateDialog, ErrorSummary, Flash, FlashGroup,
+    FlashMap, FloatingFlashGroup, Modal, ModalWidth, NoticeKind, PanelNotice, StatusKind,
+    SummaryItem, Tab, Tabs, AUTO_DISMISS_MS, NO_FLASH,
 };
 pub use feedback_specimen::FeedbackSpecimen;
 pub use flex_table::{
@@ -141,6 +143,10 @@ pub use page_search::{page_search, RecordGroup, RecordHit, SearchPage, SearchRec
 pub use settings::{SettingsTab, SETTINGS_LOCATION};
 pub use specimen::ComponentsSpecimen;
 pub use statusbar::{StatusbarPanel, StatusbarTag};
+pub use step_up_code::{
+    proof_methods, StepUpCode, StepUpKind, StepUpPost, StepUpSlot, STEP_UP_CODE_FIELD,
+    STEP_UP_METHOD_FIELD,
+};
 pub use step_up_gate::StepUpGate;
 pub use upload::{
     ChunkOutcome, ClientEntry, FileInput, Registration, UploadBudget, UploadEntry, UploadError,

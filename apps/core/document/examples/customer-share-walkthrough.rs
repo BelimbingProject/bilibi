@@ -14,6 +14,10 @@
 //!   shared, another customer's, a revoked share, an ended share and a
 //!   document past its expiry date, and every refusal is audited as the
 //!   customer with its reason;
+//! - each listed document carries when it was shared with that customer, not
+//!   with another one; `Sort::SharedAt` puts a document shared again today
+//!   ahead of newer revisions, breaks ties by id and pages the same way, and
+//!   `Sort::LastRevision` still ranks by the latest revision;
 //! - a customer of another tenant and a customer without the portal role see
 //!   nothing and are refused;
 //! - a link cannot be shared with a customer, and staff without document
@@ -31,8 +35,8 @@
 use bilibi_authz::grants::Grants;
 use bilibi_database::Db;
 use bilibi_document::{
-    CustomerShareInput, Documents, Draft, PortalFilter, Recipient, Source, Upload, WriteError,
-    SERVICE,
+    CustomerShareInput, Documents, Draft, Filter, PortalFilter, Recipient, SharedPage, Sort,
+    Source, Upload, WriteError, SERVICE,
 };
 use bilibi_media::{Media, ScanFacts, ScanFuture, Scanner, Verdict};
 use bilibi_party_ids::{AffiliationId, PersonId};
@@ -270,6 +274,47 @@ async fn listed(db: &mut Db, documents: &Documents, portal: &PortalScope) -> Res
         .into());
     }
     Ok(page.entries.iter().map(|d| d.id).collect())
+}
+
+/// One page of what a customer lists, in `sort` order, newest first.
+async fn sorted(
+    db: &mut Db,
+    documents: &Documents,
+    portal: &PortalScope,
+    sort: Sort,
+    page: i64,
+    page_size: i64,
+) -> Result<SharedPage> {
+    Ok(documents
+        .shared_with_me(
+            db,
+            portal,
+            &PortalFilter {
+                sort,
+                descending: true,
+                page,
+                page_size,
+                ..PortalFilter::default()
+            },
+        )
+        .await?)
+}
+
+/// When `recipient`'s share of document `id` was made, as staff see it.
+async fn share_time(
+    db: &mut Db,
+    documents: &Documents,
+    admin: &Scope,
+    id: i64,
+    recipient: Recipient,
+) -> Result<jiff::Timestamp> {
+    documents
+        .customer_shares(db, admin, id)
+        .await?
+        .into_iter()
+        .find(|share| share.recipient == recipient)
+        .map(|share| share.shared_at)
+        .ok_or_else(|| format!("no share of {id} with {recipient:?}").into())
 }
 
 /// The refusal actions audited as `user` for `document`, newest first.
@@ -603,6 +648,171 @@ async fn main() -> Result<()> {
     check(
         listed(db, &documents, &cai).await? == set(&["company"]),
         "Cai lists the company share but not Ben's",
+    )?;
+
+    // Share time and its order. The "ann" document is Ann's oldest revision;
+    // sharing it with her again makes it her most recent share.
+    let by_revision = sorted(db, &documents, &ann, Sort::LastRevision, 1, 25).await?;
+    let revision_order = by_revision
+        .entries
+        .iter()
+        .map(|d| (d.last_revision_at, d.id))
+        .collect::<Vec<_>>();
+    let mut expected = revision_order.clone();
+    expected.sort_by(|a, b| b.cmp(a));
+    check(
+        revision_order == expected && by_revision.entries.last().map(|d| d.id) == Some(ids["ann"]),
+        "Sort::LastRevision still ranks Ann's list by latest revision, the oldest last",
+    )?;
+    share(
+        db,
+        &app,
+        &documents,
+        &admin,
+        ids["ann"],
+        Recipient::Person(ann_person),
+    )
+    .await?;
+    let by_share = sorted(db, &documents, &ann, Sort::SharedAt, 1, 25).await?;
+    let first = by_share.entries.first().ok_or("Ann lists nothing")?;
+    let ann_shared = share_time(
+        db,
+        &documents,
+        &admin,
+        ids["ann"],
+        Recipient::Person(ann_person),
+    )
+    .await?;
+    check(
+        first.id == ids["ann"]
+            && first.shared_at == ann_shared
+            && by_share
+                .entries
+                .iter()
+                .skip(1)
+                .all(|d| d.last_revision_at > first.last_revision_at),
+        "Sort::SharedAt puts the document shared with Ann again first, with her share time, ahead of newer revisions",
+    )?;
+    let mut ann_times = Vec::new();
+    for d in &by_share.entries {
+        ann_times.push(
+            d.shared_at
+                == share_time(db, &documents, &admin, d.id, Recipient::Person(ann_person)).await?,
+        );
+    }
+    check(
+        ann_times.iter().all(|same| *same)
+            && by_share
+                .entries
+                .windows(2)
+                .all(|w| (w[0].shared_at, w[0].id) > (w[1].shared_at, w[1].id)),
+        "every entry carries Ann's own share time, newest first",
+    )?;
+    let same_shares = by_revision
+        .entries
+        .iter()
+        .map(|d| d.id)
+        .collect::<BTreeSet<_>>()
+        == by_share
+            .entries
+            .iter()
+            .map(|d| d.id)
+            .collect::<BTreeSet<_>>();
+    check(
+        same_shares && by_share.total == by_revision.total,
+        "the share-time order lists and counts the same documents",
+    )?;
+    // Two shares made at the same moment rank by id, and pages of one agree
+    // with the whole list.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_document_customer_shares SET shared_at = now() - interval '1 day' WHERE tenant_id=1 AND person_id=$1 AND document_id = ANY($2)",
+            &[&ann_person, &vec![ids["pending"], ids["infected"]]],
+        )
+        .await?;
+    let whole = sorted(db, &documents, &ann, Sort::SharedAt, 1, 25).await?;
+    let tied = whole
+        .entries
+        .iter()
+        .filter(|d| d.id == ids["pending"] || d.id == ids["infected"])
+        .collect::<Vec<_>>();
+    let (mut paged, mut counted) = (Vec::new(), true);
+    for page in 1..=whole.total {
+        let one = sorted(db, &documents, &ann, Sort::SharedAt, page, 1).await?;
+        counted &= one.total == whole.total;
+        paged.extend(one.entries.iter().map(|d| d.id));
+    }
+    check(
+        counted
+            && tied.len() == 2
+            && tied[0].shared_at == tied[1].shared_at
+            && tied[0].id > tied[1].id
+            && paged == whole.entries.iter().map(|d| d.id).collect::<Vec<_>>(),
+        "a share-time tie ranks by id, and one-row pages give the same order",
+    )?;
+    // Another customer's share is never this customer's share time: Ben gets
+    // a newer Person share of the company document; Cai keeps the company's.
+    let company_shared = share_time(
+        db,
+        &documents,
+        &admin,
+        ids["company"],
+        Recipient::Company(2),
+    )
+    .await?;
+    share(
+        db,
+        &app,
+        &documents,
+        &admin,
+        ids["company"],
+        Recipient::Person(ben_person),
+    )
+    .await?;
+    let ben_shared = share_time(
+        db,
+        &documents,
+        &admin,
+        ids["company"],
+        Recipient::Person(ben_person),
+    )
+    .await?;
+    let at = |page: &SharedPage, id: i64| {
+        page.entries
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| d.shared_at)
+    };
+    let ben_page = sorted(db, &documents, &ben, Sort::SharedAt, 1, 25).await?;
+    let cai_page = sorted(db, &documents, &cai, Sort::SharedAt, 1, 25).await?;
+    check(
+        ben_shared > company_shared
+            && at(&ben_page, ids["company"]) == Some(ben_shared)
+            && at(&cai_page, ids["company"]) == Some(company_shared),
+        "Ben sees his own newer share time; Cai sees the company's, never Ben's",
+    )?;
+    // Staff: Sort::SharedAt reveals nothing about customer shares; it orders
+    // the staff list exactly as Sort::LastRevision.
+    let mut staff_orders = Vec::new();
+    for sort in [Sort::SharedAt, Sort::LastRevision] {
+        let staff_page = documents
+            .list(
+                db,
+                &admin,
+                &Filter {
+                    sort,
+                    descending: true,
+                    page_size: 100,
+                    ..Filter::default()
+                },
+            )
+            .await?;
+        staff_orders.push(staff_page.entries.iter().map(|d| d.id).collect::<Vec<_>>());
+    }
+    check(
+        !staff_orders[0].is_empty() && staff_orders[0] == staff_orders[1],
+        "in the staff list Sort::SharedAt orders exactly as Sort::LastRevision",
     )?;
     check(
         listed(db, &documents, &dee).await?.is_empty(),

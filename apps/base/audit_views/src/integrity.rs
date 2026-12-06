@@ -188,15 +188,28 @@ impl Integrity {
                 StatusKind::Success,
                 "Verification started. The result appears here when it finishes.",
             ),
+            // Only a running verification is reported as one; any other
+            // conflict (a change that raced this press) asks for another try.
             Err(bilibi_agent_api::Error::Backend(Error::Conflict)) => {
-                (StatusKind::Error, "A verification is already running.")
+                if bilibi_audit::verification_running(&**db.get().await?).await? {
+                    (StatusKind::Error, "A verification is already running.")
+                } else {
+                    (
+                        StatusKind::Error,
+                        "The verification could not start because something changed. Try again.",
+                    )
+                }
             }
             Err(
                 bilibi_agent_api::Error::Forbidden
                 | bilibi_agent_api::Error::Backend(Error::Forbidden),
             ) => (
                 StatusKind::Error,
-                "A verification cannot be started while acting as someone else.",
+                if scope.impersonator().is_some() {
+                    "A verification cannot be started while acting as someone else."
+                } else {
+                    "You do not have permission to verify the audit log."
+                },
             ),
             Err(bilibi_agent_api::Error::Backend(error)) => return Err(error),
             Err(_) => return Err(Error::Internal),

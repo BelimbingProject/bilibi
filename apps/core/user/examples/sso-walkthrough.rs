@@ -122,6 +122,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 operation: "base.system.instance.role.change",
                 target,
                 channel: bilibi_tenancy::Channel::Api,
+                opens_window: false,
             };
             if mode == "factor-start" {
                 let challenge = factors

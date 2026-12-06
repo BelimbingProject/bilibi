@@ -50,10 +50,12 @@ Use semantic roles. Never use arbitrary colors. Values live in `apps/base/ui/ass
 | Role | Meaning |
 | --- | --- |
 | `canvas`, `surface`, `surface-sidebar`, `surface-sunken` | Warm stone base. Sunken is for table headers and code |
-| `ink`, `ink-muted`, `ink-subtle`, `ink-faint`, `link`, `muted` | Text hierarchy. Links stay stronger than muted text |
-| `line`, `high-contrast-line`, `low-contrast-line` | Structural lines, ordered by contrast |
+| `ink`, `ink-muted`, `ink-subtle`, `ink-faint`, `link`, `muted` | Text hierarchy. Links stay stronger than muted text. `ink-faint` is the quietest text and still 4.5:1 on white, the sidebar and a sunken row |
+| `line`, `high-contrast-line`, `low-contrast-line` | Structural lines, ordered by contrast. They separate regions; they do not identify a control |
+| `control-line` | The edge of a text field or a secondary button. 3:1 against the surface |
+| `focus` | The keyboard outline: `brand-strong` mixed with `brand-ink` until it is 3:1 on the sidebar and on a sunken row |
 | `action`, `action-hover`, `action-ink` | Primary buttons and page headings |
-| `brand`, `brand-strong`, `brand-surface`, `brand-ink` | Orientation accent |
+| `brand`, `brand-strong`, `brand-surface`, `brand-ink` | Orientation accent. `brand-strong` is the marker (caret, active bar). Small text on the accent, including a section name, uses `brand-ink` |
 | `success`, `info`, `warning`, `danger` | Honest status, each with `-surface`, `-line`, `-ink` |
 | `scale-1..5`, `cat-1..8` | Data colour for ordered and categorical values. Never read as status. Charts take `cat-1..8` in series order |
 | `day-rest`, `day-off`, `day-holiday`, each with `-ink` | A work calendar's non-working days, as quiet tints. A working day stays on `surface`. Never read as status |
@@ -158,7 +160,7 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 
 *One field, one box.* The label sits inside the field, so each field is one element and the value is what the eye lands on. *built* (`apps/base/ui/src/forms.rs`, `LabelPlacement`)
 
-- **Required fields:** Keep the star on the label line, immediately after its text with a small gap and the same colour.
+- **Required fields:** Keep the star on the label line, immediately after its text with a small gap and the same colour. `Field::required()`, `RadioGroup::required()` and `FileInput::required()` draw that star and set `required` (a switch sets `aria-required`).
 - **Text fields float the label.** Empty, it rests where the value goes. On focus, once filled, or when the browser autofills, it moves up small in muted ink. It never leaves the box.
 - **Selects, textareas, date-like inputs and the combobox pin it small at the top.** They always show something (a prompt, a mask, a selection) that a resting label would cover.
 - **Multi-selects:** one box holds the inset label and `(N selected)` count, with removable selected chips beneath. The default keeps complete chips on one line and shows “…” for overflow; `wrap_chips` expands the box onto multiple lines. The chevron stays beside the label. Empty fields show the label, `(0 selected)` and a selection prompt. For a small fixed set, `MultiSelect` exposes every option. For records, `SearchMultiSelect` sends a debounced query to the owner and shows bounded server results, disabled notes and an optional trailing create action.
@@ -167,8 +169,8 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 - **Compact.** A single-value inset box is 40 px with a 14 px value (`text-base`); the floated or pinned label is 11 px. A multi-select starts at 48 px to hold its label and chip row, and grows when wrapping is enabled. Inset fields sit 12 px apart.
 - **2FA status:** Before setup say “Not set up”; after setup say “On”. For a lost phone, staff can ask their company administrator or the server owner; customers contact the portal company.
 - **2FA method choice:** Settings and Security check show each installed method’s own setup or prompt destination. A single authenticator retains its existing flow. Reading a choice never starts or sends a challenge.
-- **2FA before saving:** use `StepUp` (`base/ui`) for the protected submit actions, with `ProofInput` for a live method choice and code. Without 2FA, show a prominent setup notice and button that opens 2FA setup in place; while viewing as someone else, say 2FA is unavailable. Keep unrelated changes available.
-- **2FA step-up:** keep the requested shell, menu, title and layout in place and float the shared prompt over the main panel. Draw only skeleton placeholders behind it; never render or send the protected content until the code is accepted, then load it in place without losing the page address or filters. An account without 2FA sets up in the same cover through a compact card and returns with any preserved form draft intact. The same prompt covers a protected page and a protected action.
+- **2FA before saving:** a protected form uses `StepUpCode` (`base/ui`): the label "2FA required" and six digit boxes, or a setup button when no method is enrolled, or one line when viewing as someone else. Show it only when `StepUp::inline_prompt` is not hidden, which is `StepUp::holds` for the operations that submit will require. The form's own submit button sends `step_up_code`. A refused code clears the boxes and shows one line under them. Keep the rest of the form and its values.
+- **2FA step-up for a page:** a protected GET keeps the requested shell, menu, title and layout and floats the shared prompt over the main panel. Draw only skeleton placeholders behind it; never render or send the protected content until the code is accepted, then load it in place without losing the page address or filters. An account without 2FA sets up in the same cover through a compact card. A protected action does not use this cover: the code stays on the form.
 - **Sections:** draw a bordered part of a form with `forms::section` (one shared 12 px box and heading), not page-owned box classes. Create Address uses it.
 - **Classic label above** stays for a field with no visible label (toolbars, `sr-only`), a field with its own `class` or `label_class`, checkboxes and radio groups. Multi-selects keep their canonical inset label.
 - Placeholder text shows only once the person is in the field, as an example, never as the label.
@@ -190,7 +192,8 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 - **State:** `ListState` keeps page, search, filters, sort and page size in the URL. Reload and shared links reopen the same view.
 - **Filter boxes:** empty filters read “All <things>” consistently, including multi-selects; selected multi-selects show a short summary.
 - **Toolbar:** search sits first, with filter boxes to its right, above the table in the open. A list a person reads whole (exchange rates) has no search box. Leave 12 px between the page header and the toolbar. On a phone (below `sm`) only search stays in the row, beside one "Filters" button that says how many filters are set ("Filters (2)"); it opens the filters as a sheet along the bottom, and each set filter shows under search as a chip whose × clears it (as Gmail, Linear and Shopify Admin do). Filters apply as they change, so the sheet stays open until Done, Close, Escape or a tap outside. Desktop is unchanged. No second card.
-- **Phone column order:** A list may name its most useful columns to show first on phones; the API and ordering contract are in [Shared UI](apps/base/ui/README.md#phone-lists-and-header-actions).
+- **Phone cards:** Below 640 px a list is one card per row: the primary name, the status when the list has one, and one or two key fields. The list names those columns; otherwise the card uses the record link (or the first column), a status column, and the next two. Tapping the card opens the record. The table, its columns and saved views are unchanged on a wide screen. Contract: [Shared UI](apps/base/ui/README.md#phone-lists-and-header-actions).
+- **Create:** "+ Noun" in the header (`CreateButton`) opens the form in a `CreateDialog`. The dialog is rendered only while it is open. A form does not stay on the page above the list. On a phone the dialog fills the screen and scrolls.
 - **Row links:** Below `sm` (640 px) or on a coarse pointer, every row link has a real tap target at least 44 × 44 px; targets never overlap.
 - **Rows:** `py-0.5`, `px-2`. Headers `py-1`, sunken background, `text-xs font-semibold`.
 - **Wide grids:** Scroll horizontally within their container, keeping headers aligned with their columns; never widen the page.
@@ -271,7 +274,7 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 | Info | Informs without confirming a write |
 | Panel notice | Where a panel cannot reach the page flash |
 | Connection | One "Connection interrupted" banner announces a dropped socket that stays down longer than two seconds; a shorter drop resumes quietly. The page reconnects with backoff and remounts in place |
-| Error pages | One shell from `apps/web/src/errors.rs`. Debug detail only in debug builds |
+| Error pages | A signed-in staff page shows the error card inside the workspace shell (`apps/web/src/page_outcome.rs`). Signed-out visitors and requests that are not pages keep the standalone card from `apps/web/src/errors.rs`. Debug detail only in debug builds, and a debug server error stays that standalone page |
 | Which Bilibi | The status bar shows the configured server role and label. Staging also shows the top-bar badge. Sign-in shows the role. Reviews and confirmations on Staging and Production show the server label and canonical address, with the stored role when it differs from the label. Production uses plain text. See [Server Instance](apps/base/system/README.md#instance-identity-srcinstancers) for role settings and access |
 
 - A failure says what happened, what it cost, and what to do next.
@@ -288,9 +291,9 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
   - A signed-in OAuth review shows the wordmark and server identity, then the guarded live review card. Connecting an app with a code (`/oauth/device`) is the same card in three steps: one field for the code, then "Approve this app?" naming the app with the code to compare, then the outcome; a complete code in the app's link opens the second step. When the sign-in policy requires 2FA, a second card shows enrolled methods, explicit start/resend, code entry and Cancel before opening the workspace. Reading it sends no challenge.
 - **Portal layout** (ADR 16, `templates/portal.html`): what a tenant's customers see on `/portal`. A top bar, at least 28 px high and taller on touch screens, with the tenant's portal title and logo, the customer's name, My account and Sign out; the portal menu as one row of links below it, in its owners' `order` (not alphabetical), the longest route that is the page or its ancestor marked current; pages take their width from `PageVariant` like staff pages. The tab reads "page · portal title" with the tenant's logo as its icon. No sidebar, pins, tiles, search, bell, company switcher or status bar. Its anonymous pages use `PortalCard` for the portal site's title and logo and `PortalForm` for the form and links. *built*
 - **Workspace shell:** compact top bar, sidebar menu, status bar. Below `sm`, when an instance badge, tenant switcher or company label is shown, pins and secondary controls sit on a separate row so they leave room for it.
-  - Top bar: sidebar toggle, the current company (when selected or selectable; nothing is shown when no desk is active and no switcher is offered), pinned pages, search, notification bell, timezone and clock selector, theme selector. A saved time-display choice updates the selector and timestamps that follow it even while a page is loading. Earlier live replies leave the choice in effect. The same protection applies to a saved theme.
+  - Top bar: sidebar toggle, the current company (when selected or selectable; nothing is shown when no desk is active and no switcher is offered). That label is a default, not a requirement for opening the page. Then pinned pages, search, notification bell, timezone and clock selector, theme selector. A saved time-display choice updates the selector and timestamps that follow it even while a page is loading. Earlier live replies leave the choice in effect. The same protection applies to a saved theme.
   - The operator hosts tenants, each a separate customer with its own users, data, trading contacts and portal. A tenant may run one company or a group of legal entities. Desks switch between that group’s own companies; customers and suppliers are never switch targets. Accountants serving separate clients will switch tenants when that feature is built.
-  - **Contacts you trade with, workplaces you work in.** A company becomes a workplace when people have desks there; the switcher lists your desks only; the top bar always means “I am working in X”. While a desk is selected, its label stays visible on every staff page; when no desk is selected and no switcher is offered, the top bar omits it. **Switch desk** opens **Your desks**, listing the person's explicit desks, marking the current one, with a type-to-find box past eight. A desk in an archived company stays listed with an Archived badge, also shown beside the top bar label while it is the current one: its records read, and nothing in it can be changed. On company-scoped pages the choice filters the work. Office-wide pages keep the label as plain text, without the switcher. Choosing a desk reloads the page; other tabs reload at their next action. A person with one desk sees a plain label. People who may manage desks and the company grant and remove access on the company's **Company access** section (`People and access` tab) or the person's **Company access** section, through the same operation; they may grant themselves access, with the same audit.
+  - **Contacts you trade with, workplaces you work in.** A company becomes a workplace when people have desks there; the switcher lists your desks only; the top bar always means “I am working in X”. While a desk is selected, its label stays visible on every staff page; when no desk is selected and no switcher is offered, the top bar omits it. **Switch desk** opens **Your desks**, listing the person's explicit desks, marking the current one, with a type-to-find box past eight. A desk in an archived company stays listed with an Archived badge, also shown beside the top bar label while it is the current one: its records read, and nothing in it can be changed. A missing desk or current company never blocks a page. Company is a field on the record, not a session gate: authorization is the tenant and the role. A list shows every company the actor can see, with company as a column and a filter. A create form carries an explicit company field, defaulting to the current desk's company when there is one. A write does not need a current desk. The current desk stays a default and a convenience. Restricting a role to one company is possible later, and is not part of this. Office-wide pages keep the label as plain text, without the switcher. Choosing a desk reloads the page; other tabs reload at their next action. A person with one desk sees a plain label. People who may manage desks and the company grant and remove access on the company's **Company access** section (`People and access` tab) or the person's **Company access** section, through the same operation; they may grant themselves access, with the same audit.
   - Sidebar: the wordmark at the top (it opens the dashboard; when hidden on desktop, no brand or mark icon appears in the top bar), the menu, and the account entry at the bottom.
   - Status bar: the instance tag sits on the left when present. Staging and Production show the [packaged application version](apps/web/README.md#versions-bilibi-web-status). Dev shows the working version, a marker for uncommitted changes, and the listen address. The version label links to Software for viewers with access to the page, which shows installed Domain and Extension versions. See `docs/versions.md`.
   - [Server diagnostics](apps/base/perf/README.md#server-diagnostics) uses the shared status-bar tag and clipboard button. From `sm` up, the disclosure aligns with the left edge of the tag. The tag uses the severity’s semantic colours and names the severity in words.
@@ -332,8 +335,15 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 
 ## Writing and tone
 
-- Keep titles and section headings short noun phrases, never sentences. Write each help line as a clear instruction starting with a verb.
+Interface copy follows [ASD-STE100](https://www.asd-ste100.org/) Simplified Technical English, adapted for screens. Bilibi does not use the aerospace word list. Use the words in [docs/GLOSSARY.md](docs/GLOSSARY.md).
 
+- **One sentence, one instruction.** A sentence gives one instruction or one fact. Write an instruction in the imperative and in the active voice.
+- **Short.** A procedure stays within 20 words. A description stays within 25. A title, label, badge or hint is usually much shorter. Titles and section headings are short noun phrases, never sentences. A help line is an instruction and starts with a verb.
+- **One topic.** A paragraph, a hint and a dialog have one topic.
+- **One word, one meaning.** Use the glossary word for that thing on every screen. A word does not take a second meaning. Technical names and technical verbs are allowed: tenant, posting, journal, principal, SST, e-invoice. Do not replace an existing term with a longer description of it. A roundabout description makes the reader guess which term is meant. Name the thing.
+- **No doubtful pronoun.** Do not write it, they or this when the reader could point at two nouns. Repeat the noun.
+- **No stacks.** Do not use a verb's -ing form as a noun. Do not put more than three nouns in a row.
+- **Literal sentences.** This is part of the same standard. Write short, plain, literal sentences. Avoid a long abstract rule, clauses chained with semicolons, a riddle for a closing line, and a clever cadence. "One choice covers every schedule below; withdrawing it stops work before it starts." names nothing. "This consent covers every schedule below. Withdraw the consent and those schedules do not start."
 - **Scan before reading.** Headings, labels, badges, counts and table structure carry the workflow. Do not explain what a visible label already says.
 - **Put information where it acts.** A page title stays true across tabs. Tab guidance lives in the tab.
 - **Consistency.** Same thing, same look, same place.
@@ -349,13 +359,14 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 - **True words.** Fact-check every word against what this page does for this reader: "Manage" on a read-only page is false; "Add the first rate" is false once a rate exists.
 - **No product notes.** Notes for builders ("Draft, awaiting accountant review" on a template) never show to users.
 - **No internals in hints.** Do not explain how the system works behind the page (how filters relate to the top bar, how reports roll up, which rows are hidden). Say what the person can do.
-- **Help text** (subtitles, section descriptions, field hints, empty states) uses plain sentences a business user would say. A page hint explains the concept the page manages as well as what the person can do. Leave help text out when the title already says it or no short plain sentence helps; no text beats text that leaves the reader wondering. No internal terms (actor, tenant, scope, principal, capability, operation, contributed, registered). Keep a rule the reader needs, such as "This cannot be undone." Say "2FA", not "two-factor" or "MFA".
+- **Help text** (subtitles, section descriptions, field hints, empty states) uses short, plain sentences. A page hint explains the concept the page manages as well as what the person can do. Leave help text out when the title already says it or no short plain sentence helps. No text beats text that leaves the reader wondering. Keep a rule the reader needs, such as "This cannot be undone." Say "2FA", not "two-factor" or "MFA".
 
 | Before | After |
 | --- | --- |
 | Which operations ask for the account holder's 2FA code before they go ahead | Set the actions that require 2FA. |
 | Every live company in this tenant | *(removed: the title says it)* |
-| Lowercase letters, digits and underscores. Unique within this tenant. | Lowercase letters, digits and underscores; must be unique. |
+| Lowercase letters, digits and underscores. Unique within this tenant. | Lowercase letters, digits and underscores. Must be unique. |
+| One choice covers every schedule below; withdrawing it stops work before it starts. | This consent covers every schedule below. Withdraw the consent and those schedules do not start. |
 | This filter does not change the current company in the top bar. Each account opens in its named company. | *(removed: explains internals)* |
 | Reports roll amounts up in the base currency. A company can use its own. | *(removed: explains internals)* |
 | Companies you cannot work in are not listed. A row shows one company in its own currency; figures are never added across companies… | *(removed: explains internals)* |
@@ -378,8 +389,8 @@ Run this on every page you changed, in the browser at `APP_ORIGIN`, once with a 
 
 1. Does every subtitle, hint and empty state say something the title and labels do not?
 2. Is every word true for this page and this reader (no "manage" on read-only, no "first" once done)?
-3. Is every hint free of internals and product notes, and short enough to read at a glance?
-4. Is each thing named for what it is, in the words a business user would say, with no "your developer" and no advice paragraph where one fact does?
+3. Is every hint free of how the system works behind the page, and of product notes, and short enough to read at a glance?
+4. Does the copy use the glossary word, one instruction or one fact per sentence, in the active voice, with no roundabout description, no doubtful pronoun, no "your developer" and no advice paragraph where one fact does?
 5. Does every page lead forward, with no loop between two pages and no dead end?
 6. Does every "Go to X" land on the exact place to act, and does a finished step land on the next one?
 7. Does every empty state and every list row offer its next step?
@@ -396,7 +407,14 @@ How to build each part with the shared components: `apps/base/ui/AGENTS.md`.
 
 ## Accessibility and resilience
 
-- Keyboard use, visible focus, readable contrast, semantic structure.
+Shared shell and controls meet WCAG 2.2 AA. `scripts/contrast.py` checks the text and focus tokens after `npm ci`; CI runs it. A page-level scan is not in that job: the unmounted platform has no database, session or mounted domain.
+
+- Text, including `ink-faint`, is at least 4.5:1 on `surface`, `canvas`, the sidebar and a sunken row, in light and dark.
+- A section name and the current choice use `brand-ink`. The caret and the inset bar stay the lime marker.
+- Focus is a 2px `focus` outline, 2px outside the control, at least 3:1 on white, the sidebar and a sunken row. A field's focus border stays `brand-strong`.
+- The shell and the portal open with "Skip to content", which moves focus to the main panel.
+- A sidebar row, the account control, a pin or tile button and a status-bar tag are at least 24px. The row's type stays 12px.
+- Dialogs trap focus and return it when they close.
 - Loading, empty, error, disabled and permission-denied states are part of the design.
 - `prefers-reduced-motion: reduce` collapses CSS motion at the platform level. Components add no motion variants.
 - Pages stay understandable when a connection drops. Server-rendered content stays, and a drop that lasts longer than two seconds is announced; a shorter one resumes quietly.

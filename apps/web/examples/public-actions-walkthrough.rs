@@ -192,7 +192,7 @@ inventory::submit! { Contribution::new(PUBLIC_PAGES, "actions_reference.contact_
 inventory::submit! { Contribution::new(PUBLIC_ACTIONS, ACTION, provenance!(), &PublicAction {
     path: PATH, service: OWNER, operation: "contact",
     budget: SenderBudget { per_minute: 100, per_hour: 1000 },
-    checks: Checks { trap_field: true, min_fill_seconds: 2, places_per_hour: Some(PLACES) },
+    checks: Checks { trap_field: true, min_fill_seconds: 2, places_per_hour: Some(PLACES), challenge: false },
     carry: &["utm_source"],
 }) }
 

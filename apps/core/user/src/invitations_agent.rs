@@ -122,11 +122,31 @@ async fn invitation(
             roles.push(role.clone());
         }
     }
+    let company = if input
+        .as_object()
+        .is_some_and(|object| object.contains_key("company_id"))
+    {
+        if input["company_id"].is_null() {
+            None
+        } else {
+            Some(
+                input["company_id"]
+                    .as_i64()
+                    .filter(|id| *id > 0)
+                    .ok_or_else(|| {
+                        bilibi_agent_api::invalid("company_id", "must be a positive id")
+                    })?,
+            )
+        }
+    } else {
+        crate::invitation_company::default_company(client, scope).await?
+    };
     Ok((
         InvitationInput {
             name: bilibi_agent_api::text_field(input, "name"),
             email: bilibi_agent_api::text_field(input, "email"),
             roles: roles.iter().map(|role| role.id).collect(),
+            company,
         },
         roles,
     ))
@@ -198,6 +218,13 @@ async fn review(
             }
             if replaces {
                 facts["replaces_open_invitation"] = json!(true);
+            }
+            if let Some(company) = invitation.company {
+                if let Some(name) =
+                    crate::invitation_company::company_name(client, scope.tenant(), company).await?
+                {
+                    facts["company"] = json!(name);
+                }
             }
             Ok(facts)
         }
@@ -297,7 +324,7 @@ impl ReadHandler for List {
                 "invitations": open.iter().map(|open| json!({
                     "invitation_id": open.id, "user_id": open.user, "name": open.name,
                     "email": open.email, "sent_at": open.sent_at, "expires_at": open.expires_at,
-                    "expired": open.expired,
+                    "expired": open.expired, "company_id": open.company,
                 })).collect::<Vec<_>>(),
             }))))
         })
@@ -309,7 +336,8 @@ fn create_schema() -> Value {
         "name":{"type":"string","maxLength":255,"description":"The person's display name."},
         "email":{"type":"string","format":"email","maxLength":254,"description":"Where the invitation goes. An open invitation to the same address is replaced."},
         "roles":{"type":"array","items":{"type":"string","maxLength":255},"description":"Codes of the roles to give, such as sales_staff; the access starts when the invitation is accepted. Find them with base.authz_agent.role.list. You can only give a role whose every capability you hold. Leave both roles and role_ids out to give Staff (every Domain, no Administration) when you may give it, as Invite User starts with; pass an empty list to send without a role."},
-        "role_ids":{"type":"array","items":{"type":"integer","minimum":1},"description":"IDs of roles to give, including custom roles without codes. Find them with base.authz_agent.role.list. Select each role once across roles and role_ids."}
+        "role_ids":{"type":"array","items":{"type":"integer","minimum":1},"description":"IDs of roles to give, including custom roles without codes. Find them with base.authz_agent.role.list. Select each role once across roles and role_ids."},
+        "company_id":{"type":"integer","minimum":1,"nullable":true,"description":"The company the new member works in. Omit it to use your current company when that company can take a desk; null leaves them with no desk. The desk is created when they accept."}
     }})
 }
 fn revoke_schema() -> Value {
@@ -322,7 +350,7 @@ fn write_output() -> Value {
     json!({"type":"object","description":"The invitation, its roles and the step-up keys it asks for; after commit also invitation_id, user_id and path."})
 }
 fn list_output() -> Value {
-    json!({"type":"object","description":"invitations: each open invitation, newest first, with invitation_id, user_id, name, email, sent_at, expires_at (UTC) and expired."})
+    json!({"type":"object","description":"invitations: each open invitation, newest first, with invitation_id, user_id, name, email, sent_at, expires_at (UTC), expired and company_id (the company they will work in, or null)."})
 }
 
 inventory::submit! { Contribution::new(DEFINITIONS, "core/user.invitations", Provenance { module: "core/user", source: file!(), line: line!() }, &Definitions {
@@ -332,5 +360,5 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/user.invitations", Pro
         Operation { key: REVOKE, title: "Withdraw an invitation", summary: "Withdraw an open invitation so its link stops working, and remove the account it was holding.", keywords: &["invitation", "revoke", "withdraw", "cancel", "member"], capability: INVITE, input: revoke_schema, output: write_output, handler: Handler::SafeWrite(&Write::Revoke), channels: Channels::Every, step_up: &[] },
     ],
     guides: &[Guide { key: "core.user.invitation", title: "Inviting members", summary: "How to invite people to this workspace and give them roles.", keywords: &["invite", "invitation", "member", "user", "role", "onboard"], capability: INVITE,
-        body: "Invite each person with one core.user.invitation.create step (name, email and optional roles); put several steps in one plan or one review_entries call so the person approves them together. Use roles for codes or role_ids for IDs (base.authz_agent.role.list lists them); to make a new role first, use base.authz_agent.role.create in an earlier plan. You can only preassign a role whose every capability you hold, and a full-access role only with full access yourself. Preassigning roles is a two-factor (step-up) operation: a commit may answer step_up_required; ask the person for the current code from their authenticator app and commit the same plan again with step_up_code, which covers every invitation in that plan. Each person gets an email with a link that expires after the workspace's invitation period; inviting the same address again replaces the open invitation. Keep one step per address in a plan: the review refuses a step whose address an earlier step of the same plan already invites (field email), so remove the repeat before asking the person to approve. core.user.invitation.list shows open invitations and core.user.invitation.revoke withdraws one. Invitations are never sent while viewing as someone else." }],
+        body: "Invite each person with one core.user.invitation.create step (name, email and optional roles); put several steps in one plan or one review_entries call so the person approves them together. Use roles for codes or role_ids for IDs (base.authz_agent.role.list lists them); to make a new role first, use base.authz_agent.role.create in an earlier plan. You can only preassign a role whose every capability you hold, and a full-access role only with full access yourself. Preassigning roles is a two-factor (step-up) operation: a commit may answer step_up_required; ask the person for the current code from their authenticator app and commit the same plan again with step_up_code, which covers every invitation in that plan. Each person gets an email with a link that expires after the workspace's invitation period; inviting the same address again replaces the open invitation. Keep one step per address in a plan: the review refuses a step whose address an earlier step of the same plan already invites (field email), so remove the repeat before asking the person to approve. core.user.invitation.list shows open invitations and core.user.invitation.revoke withdraws one. Invitations are never sent while viewing as someone else. Pass company_id to seat them at that company when they accept, or null to leave them with no desk; omit company_id to use your current company when it can take a desk." }],
 }) }

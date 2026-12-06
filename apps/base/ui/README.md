@@ -26,7 +26,7 @@ Opening a record from a `FlexTable` carries the grid path and query into the rec
 
 Header action labels and row-link touch targets follow [DESIGN.md’s record-page](../../../DESIGN.md#record-pages) and [list rules](../../../DESIGN.md#lists).
 
-Declare a list’s phone order with `.phone_columns(&["number", "status", "date"])` on `FlexTable::new(...)`, using the visible columns’ exact `spec` values. Below 640 px, matching columns move first in that order; missing specs are ignored and unlisted columns retain their current order. The browser moves headings and cells together, including after live patches, and restores the server’s arrangement at desktop width. The default is empty, preserving every existing list’s column order and saved settings.
+Declare a list’s phone card with `.phone_columns(&["name", "status", "code"])` on `FlexTable::new(...)`, using the visible columns’ `spec` or `id`. Below 640 px of the list’s own width, each row is a card: the first declared column is the primary name, a later status, result or badge column is the status chip, and up to two further columns are key fields with their headings. Missing specs are ignored. An empty declaration picks the column that links to the record (or the first column), a status column, and the next two columns. Tapping the card follows that record link. The desktop table, its column arrangement and saved views stay as they are. A list adds a record from a `CreateButton` ("+ Noun") in the header; the form is a `CreateDialog` rendered only while it is open.
 
 ## Record facts
 
@@ -203,11 +203,17 @@ Use `InlineForm` when a read-first table cell needs a complete form, including s
 
 Source: [`src/inline.rs`](src/inline.rs), [`templates/inline.html`](templates/inline.html), and the hooks in [`assets/inline.js`](assets/inline.js). `InlineField` supports native text and date inputs; use `.input_type("date")` with `.display_value(...)` to keep the canonical editor value separate from read text. Date facts commit when the date changes. Use `InlinePicker` for a read-first record fact whose choices are searched on the server (such as a company's time zone or parent company): it opens the shared `Combobox` inside the fact box with no second label or Change button, clears via the combobox's clear icon, and cancels on Escape or focus leaving (`InlinePicker` in [`assets/hooks.js`](assets/hooks.js)). The Design Library includes reading and refused-editor states; `/system/settings` exercises the live lifecycle.
 
+## Inline 2FA code
+
+A protected form uses `StepUpCode` (`templates/forms.html` `step_up_code`, `src/step_up_code.rs`). The label is "2FA required". Six boxes follow it. The `StepUpCode` hook advances on a digit, moves with the arrows and Backspace, fills every box from a pasted code, and accepts the browser's one-time-code autofill. The boxes write one value into `step_up_code`. Without JavaScript that input is the visible field. Each box is "Digit N of 6". A refused code sets `data-invalid`, clears the boxes, focuses the first, and shows one line under them. More than one enrolled method adds a method select named `step_up_method`. No method enrolled shows "Set up 2FA". Viewing as someone else shows one line and no boxes.
+
+Render it from `StepUp::inline_prompt`: hidden while `holds` is true for every operation the submit will `require`, otherwise the code, setup, or unavailable slot (`StepUpSlot::render`). Present the posted value with `present_inline` and map a refusal with `inline_refusal`. The Design Library shows the normal and error states at `/system/design-library` (anchor `component-step-up-code`). The specimen is `/assets/ui-components.html#specimen-step-up-code`.
+
+`ProofInput` inside `StepUp` remains for a factor-method specimen. New protected forms use `StepUpCode`. Neither component starts a challenge. The owner still calls `require`.
+
 ## 2FA proof input
 
-Use `ProofInput` inside a protected form's `StepUp` component. Without an enrolled method, `StepUp` disables its `body`, hides protected `actions`, and renders a prominent `Set up 2FA` button (`data-step-up-setup`) that opens the provider's setup card in place over the current page while keeping `setup_href` as the no-JavaScript fallback; `.impersonating(true)` changes only the unenrolled case: it hides the setup trigger and explains that 2FA is unavailable while viewing as someone else. Build `ProofMethod` values from `StepUp::enrolled_methods`, including each method's code length and numeric flag. It keeps the plain `CodeInput` id for one method (the wrapper is `{id}-proof`), suffixes the ids with the method's position when there are several, takes `.optional()` for a form that asks for a code only on some changes, and adds a shared selector when there are several. The `FactorProof` hook posts the chosen method and code as `method_id:code` in the existing code field, so the owner's event schema stays unchanged. Neither selecting nor rendering a method sends a challenge. The owner still calls `require` or `require_code`.
-
-The specimen at `/assets/ui-components.html#specimen-factor-proof` shows six-digit and eight-character methods. The [Step-up provider contract](../step_up/README.md#provider) owns registration, challenge starts and verification.
+`ProofInput` is the method specimen: one `CodeInput` per enrolled method, or a selector when several are enrolled. The [Step-up provider contract](../step_up/README.md#provider) owns registration, challenge starts and verification. The specimen at `/assets/ui-components.html#specimen-factor-proof` shows six-digit and eight-character methods.
 
 ## Browser location
 

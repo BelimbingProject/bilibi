@@ -49,6 +49,13 @@ card!(
     "sample-flex-plain-card",
     "Flexible table in a card"
 );
+card!(
+    COMPONENT_PHONE_LIST,
+    "component-phone-list",
+    "TODO(copy)",
+    "list",
+    "table"
+);
 card!(COMPONENT_CARD, "component-card", "Card");
 card!(
     COMPONENT_LIST,
@@ -93,6 +100,14 @@ card!(
     "Not permitted"
 );
 card!(COMPONENT_CODE_INPUT, "component-code_input", "Code input");
+card!(
+    COMPONENT_STEP_UP_CODE,
+    "component-step-up-code",
+    "2FA code",
+    "2FA",
+    "step-up",
+    "one-time code"
+);
 card!(
     COMPONENT_PERIOD_FILTER,
     "component-period_filter",
@@ -201,6 +216,13 @@ card!(
     "Modal dialog",
     "popup",
     "overlay"
+);
+card!(
+    COMPONENT_CREATE_DIALOG,
+    "component-create-dialog",
+    "TODO(copy)",
+    "dialog",
+    "form"
 );
 card!(
     COMPONENT_CONFIRM_DIALOG,

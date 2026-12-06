@@ -431,7 +431,7 @@ pub fn install_staff(
         router = router.route(
             bound.route.path,
             on(
-                method_filter(bound.route.method),
+                browser_methods(bound.route.method),
                 move |State(app): State<App>,
                       method: axum::http::Method,
                       uri: Uri,
@@ -448,6 +448,7 @@ pub fn install_staff(
                         query,
                         body,
                         method == axum::http::Method::HEAD,
+                        method == axum::http::Method::POST,
                     )
                 },
             ),
@@ -462,6 +463,15 @@ pub(crate) fn method_filter(method: Method) -> MethodFilter {
         Method::Put => MethodFilter::PUT,
         Method::Patch => MethodFilter::PATCH,
         Method::Delete => MethodFilter::DELETE,
+    }
+}
+
+/// A browser page also accepts the form post its own markup sends when
+/// JavaScript is off. The portal router stays on [`method_filter`].
+fn browser_methods(method: Method) -> MethodFilter {
+    match method {
+        Method::Get => MethodFilter::GET.or(MethodFilter::POST),
+        other => method_filter(other),
     }
 }
 
@@ -671,6 +681,7 @@ async fn dispatch(
     query: HashMap<String, String>,
     body: Bytes,
     head: bool,
+    posted: bool,
 ) -> std::result::Result<Response, HttpError> {
     // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
@@ -702,20 +713,105 @@ async fn dispatch(
         Ok(Admission::StepUp(scope)) if bound.route.method == Method::Get => {
             return Ok(step_up_page(db, &app, &bound, &path, &scope, &uri, framed).await?);
         }
-        Ok(Admission::StepUp(_)) => return Err(Error::Forbidden.into()),
+        Ok(Admission::StepUp(scope)) => {
+            return crate::page_outcome::recover(
+                db,
+                &app,
+                Some(&scope),
+                credential.as_deref(),
+                &headers,
+                uri.path(),
+                framed,
+                Error::Forbidden,
+            )
+            .await
+            .map_err(Into::into);
+        }
         Ok(Admission::Admitted(scope)) => scope,
-        Err(error) => return Err(error.into()),
+        Err(error) => {
+            // The refusal dropped the scope. A still-valid session draws the
+            // same card inside the shell; a signed-out visitor stays bare.
+            let signed_in = match credential.as_deref() {
+                Some(credential) => app.security.guard(db, credential).await.ok(),
+                None => None,
+            };
+            return crate::page_outcome::recover(
+                db,
+                &app,
+                signed_in.as_ref(),
+                credential.as_deref(),
+                &headers,
+                uri.path(),
+                framed,
+                error,
+            )
+            .await
+            .map_err(Into::into);
+        }
     };
     if bound.route.method != Method::Get {
-        origin(&app, &headers)?;
+        if let Err(error) = origin(&app, &headers) {
+            return crate::page_outcome::recover(
+                db,
+                &app,
+                scope.as_ref(),
+                credential.as_deref(),
+                &headers,
+                uri.path(),
+                framed,
+                error,
+            )
+            .await
+            .map_err(Into::into);
+        }
         if let Some(scope) = &scope {
             if headers.get("x-csrf-token").and_then(|h| h.to_str().ok())
                 != Some(scope.csrf.as_str())
             {
-                return Err(Error::Forbidden.into());
+                return crate::page_outcome::recover(
+                    db,
+                    &app,
+                    Some(scope),
+                    credential.as_deref(),
+                    &headers,
+                    uri.path(),
+                    framed,
+                    Error::Forbidden,
+                )
+                .await
+                .map_err(Into::into);
             }
         }
+    } else if posted {
+        origin(&app, &headers)?;
+        let Some(scope) = scope.as_ref() else {
+            return Err(Error::Forbidden.into());
+        };
+        let Some(credential) = credential.as_deref() else {
+            return Err(Error::Forbidden.into());
+        };
+        if let crate::form_post::Posted::Acted(response) = crate::form_post::accept(
+            db,
+            &app,
+            crate::form_post::Post {
+                bound: &bound,
+                uri: &uri,
+                path: &path,
+                query: &query,
+                headers: &headers,
+                body: &body,
+                framed,
+                scope,
+                credential,
+            },
+        )
+        .await?
+        {
+            return Ok(response);
+        }
     }
+    // A missing desk does not stop the page (proposed revision of ADR 19).
+    // The page runs; a desk is only a default the page may read.
     let signed_in = scope.is_some();
     let (rendered, early) = if bound.route.method == Method::Get {
         crate::render_fields(db, scope.as_ref(), async |db| {
@@ -747,10 +843,35 @@ async fn dispatch(
                 Err(Error::NotFound) => {
                     return match crate::auth::missing_record_redirect(&app, bound.route.path) {
                         Some(response) => Ok((None, Some(response))),
-                        None => Err(Error::NotFound),
+                        None => crate::page_outcome::recover(
+                            db,
+                            &app,
+                            scope.as_ref(),
+                            credential.as_deref(),
+                            &headers,
+                            uri.path(),
+                            framed,
+                            Error::NotFound,
+                        )
+                        .await
+                        .map(|response| (None, Some(response))),
                     }
                 }
-                page => page?,
+                Ok(page) => page,
+                Err(error) => {
+                    return crate::page_outcome::recover(
+                        db,
+                        &app,
+                        scope.as_ref(),
+                        credential.as_deref(),
+                        &headers,
+                        uri.path(),
+                        framed,
+                        error,
+                    )
+                    .await
+                    .map(|response| (None, Some(response)));
+                }
             };
             if let Some(destination) = bound.page.0.redirect(bound.route.operation) {
                 let mut response = axum::response::Redirect::to(destination).into_response();
@@ -785,7 +906,7 @@ async fn dispatch(
         })
         .await?
     } else {
-        let page = crate::render_fields(db, scope.as_ref(), async |db| {
+        let page = match crate::render_fields(db, scope.as_ref(), async |db| {
             bound
                 .page
                 .0
@@ -800,7 +921,24 @@ async fn dispatch(
                 })
                 .await
         })
-        .await?;
+        .await
+        {
+            Ok(page) => page,
+            Err(error) => {
+                return crate::page_outcome::recover(
+                    db,
+                    &app,
+                    scope.as_ref(),
+                    credential.as_deref(),
+                    &headers,
+                    uri.path(),
+                    framed,
+                    error,
+                )
+                .await
+                .map_err(Into::into);
+            }
+        };
         if let Some(destination) = bound.page.0.redirect(bound.route.operation) {
             let mut response = axum::response::Redirect::to(destination).into_response();
             if signed_in {

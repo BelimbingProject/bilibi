@@ -222,14 +222,18 @@ pub(super) async fn departments_card(
                 .cell("head", Cell::text(head))
                 .slot(
                     "status",
-                    render(&Badge::status(
-                        if department.status == "active" {
-                            BadgeKind::Success
-                        } else {
-                            BadgeKind::Warning
-                        },
-                        &department.status,
-                    ))?,
+                    if department.is_restricted("status") {
+                        render(&Restricted::new(format!("department-{key}-status")))?
+                    } else {
+                        render(&Badge::status(
+                            if department.status == "active" {
+                                BadgeKind::Success
+                            } else {
+                                BadgeKind::Warning
+                            },
+                            &department.status,
+                        ))?
+                    },
                 ),
         );
     }

@@ -45,7 +45,7 @@ use std::{
 /// The line under the page title, shared with `Page::description` so page search matches it.
 const DESCRIPTION: &str = "See what people and systems did in a period, newest first.";
 const PAGE_SIZES: [u64; 4] = [25, 50, 100, 300];
-const ACTOR_TYPES: [&str; 8] = [
+const ACTOR_TYPES: [&str; 9] = [
     "user",
     "agent",
     "guest",
@@ -54,6 +54,7 @@ const ACTOR_TYPES: [&str; 8] = [
     "queue",
     "system",
     "unknown",
+    "ai",
 ];
 const FORBIDDEN: &str = "You do not have permission to manage audit logs.";
 const NOT_UPDATED: &str = "Could not update retention status.";
@@ -121,6 +122,7 @@ pub(crate) struct Pages {
     pub contracts: Arc<PageContracts>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
+    pub directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
 }
 impl Pages {
     /// The reader's clock and date format.
@@ -329,18 +331,33 @@ impl Actions {
                         ("Queue", "queue"),
                         ("System", "system"),
                         ("Unknown", "unknown"),
+                        ("AI Connect", "ai"),
                     ]),
                 ),
             ],
         );
         toolbar.class = "mb-0 min-w-0 flex-1";
         let toolbar = render(toolbar)?;
+        let names = {
+            let client = db.get().await?;
+            let mut ids = Vec::new();
+            for action in &shown.page.entries {
+                if action.actor_id > 0 {
+                    ids.push(action.actor_id);
+                }
+                if let Some(id) = action.impersonator_id.filter(|id| *id > 0) {
+                    ids.push(id);
+                }
+            }
+            crate::names::Names::read(&self.pages.directory, &**client, scope, ids).await
+        };
         let mut rows = Vec::new();
         for action in &shown.page.entries {
-            rows.push(row(&shown.display, shown.can_manage, action)?);
+            rows.push(row(&shown.display, shown.can_manage, action, &names)?);
         }
         let mut table = FlexTable::new("actions-table", self.columns.flex_columns(), rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+            .phone_columns(&["event", "result", "actor_type", "occurred_at"]);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
@@ -404,9 +421,12 @@ enum Cell {
         label: String,
         sub: String,
         permission: Option<&'static str>,
+        /// AI Connect with no permission level to put after the existing label.
+        ai: bool,
     },
     Event {
         summary: String,
+        href: Option<String>,
         source: &'static str,
         diagnostic: bool,
         event: String,
@@ -430,7 +450,12 @@ struct CellView {
     cell: Cell,
 }
 
-fn row(display: &DisplayContext, can_manage: bool, action: &ActionEntry) -> Result<FlexRow> {
+fn row(
+    display: &DisplayContext,
+    can_manage: bool,
+    action: &ActionEntry,
+    names: &crate::names::Names,
+) -> Result<FlexRow> {
     let Presentation {
         source,
         summary,
@@ -455,15 +480,24 @@ fn row(display: &DisplayContext, can_manage: bool, action: &ActionEntry) -> Resu
         (
             "actor_type",
             cell(Cell::Actor {
-                label: present::actor_label(&action.into()),
-                sub: present::actor_sub(&action.into()),
+                label: present::actor_label(&action.into(), names.get(action.actor_id)),
+                sub: present::actor_sub(
+                    &action.into(),
+                    action.impersonator_id.and_then(|id| names.get(id)),
+                ),
                 permission: crate::permission_label(action.agent_permission.as_deref()),
+                ai: present::acted_through_ai(
+                    action.agent_permission.as_deref(),
+                    action.client_identity.as_deref(),
+                    action.agent_self_report.as_deref(),
+                ),
             })?,
         ),
         (
             "event",
             cell(Cell::Event {
                 summary,
+                href: present::internal_path(action.url.as_deref()),
                 source,
                 diagnostic,
                 event: action.event.clone(),

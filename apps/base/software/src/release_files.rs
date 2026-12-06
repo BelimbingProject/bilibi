@@ -60,7 +60,7 @@ pub(super) struct ReleaseFiles {
     /// The next render asks GitHub now, unless GitHub is limiting this server.
     github_refresh: bool,
     github_error: Option<String>,
-    pending_github: Option<(&'static str, Value)>,
+    step_up_error: String,
     pub(super) flash: Option<(StatusKind, String)>,
 }
 fn github_columns() -> Vec<BuiltinColumn> {
@@ -104,100 +104,20 @@ impl ReleaseFiles {
             github_prerelease: false,
             github_refresh: false,
             github_error: None,
-            pending_github: None,
+            step_up_error: String::new(),
             flash: None,
         })
     }
     fn say(&mut self, kind: StatusKind, message: impl Into<String>) {
         self.flash = Some((kind, message.into()));
     }
-    fn stage_github(&mut self, event: &'static str, input: Value) {
-        self.github_error = None;
-        self.pending_github = Some((event, input));
-    }
-
-    pub(super) fn cancel_github(&mut self) {
-        self.pending_github = None;
-        self.github_error = None;
-    }
-
-    pub(super) async fn github_gate(&self, scope: &Scope) -> Result<Option<Html>> {
-        let Some((event, _)) = &self.pending_github else {
-            return Ok(None);
-        };
-        let methods = self
-            .pages
-            .software
-            .step_up
-            .enrolled_methods(scope)
-            .await?
-            .into_iter()
-            .map(|method| {
-                bilibi_ui::ProofMethod::new(
-                    method.id,
-                    method.label,
-                    method.code_length,
-                    method.numeric,
-                )
-            })
-            .collect::<Vec<_>>();
-        let enrolled = !methods.is_empty();
-        let impersonating = scope.impersonator().is_some();
-        let setup_href = if enrolled || impersonating {
-            String::new()
-        } else {
-            self.pages
-                .software
-                .step_up
-                .prompt(scope, "/system/software?tab=releases")
-                .await
-                .unwrap_or_default()
-        };
-        let mut step = bilibi_ui::StepUp::new(enrolled, setup_href).impersonating(impersonating);
-        step.code = render(bilibi_ui::ProofInput::new(
-            "github-action-code",
-            "code",
-            methods,
-        ))?;
-        step.actions = render(Button {
-            button_type: "submit",
-            variant: ButtonVariant::Primary,
-            body: Html::text("Confirm"),
-            ..Button::default()
-        })?;
-        step.secondary_actions = render(Button {
-            button_type: "button",
-            event: "cancel_github",
-            body: Html::text("Cancel"),
-            ..Button::default()
-        })?;
-        let mut body = Html::EMPTY;
-        if let Some(message) = &self.github_error {
-            body.push(&render(bilibi_ui::Alert {
-                kind: StatusKind::Error,
-                body: Html::text(message),
-                ..Default::default()
-            })?);
-        }
-        body.push(&render(step)?);
-        let form = render(Form {
-            id: "github-action-proof",
-            event,
-            body,
-            ..Default::default()
-        })?;
-        let heading = "Save GitHub settings";
-        let gate = bilibi_ui::StepUpGate::action("Software", heading, form)
-            .map_err(|_| Error::Internal)?;
-        Ok(Some(render(gate)?))
-    }
-
     async fn github_save(
         &mut self,
         request: &mut LiveRequest<'_, Scope>,
         event: &'static str,
         input: Value,
         scope: &Scope,
+        field_posted: bool,
     ) -> Result<()> {
         let call = bilibi_agent_api::page::Call {
             scope,
@@ -228,24 +148,9 @@ impl ReleaseFiles {
                 self.github_error = Some(message.clone());
                 self.say(StatusKind::Error, message);
             }
-            Err(AgentError::Backend(
-                error @ Error::StepUpRequired {
-                    reason: "not_enrolled",
-                    ..
-                },
-            )) => return Err(error),
             Err(AgentError::Backend(Error::StepUpRequired { reason, .. })) => {
-                self.pending_github = Some((event, input));
-                self.github_error = Some(
-                    match reason {
-                        "locked" => "Too many wrong codes. Wait a while, then try again.",
-                        "impersonating" => {
-                            "GitHub settings cannot be changed while viewing as someone else."
-                        }
-                        _ => "The 2FA code was refused.",
-                    }
-                    .into(),
-                );
+                self.step_up_error =
+                    bilibi_step_up::inline_refusal(reason, field_posted).to_owned();
             }
             Err(AgentError::Backend(Error::Unauthorized)) => return Err(Error::Unauthorized),
             Err(AgentError::Forbidden) => {
@@ -331,7 +236,36 @@ impl ReleaseFiles {
             .software
             .releases_with(db, scope, refresh, self.github_prerelease)
             .await?;
-        let enrolled = self.pages.software.step_up.enrolled(scope).await?;
+        let code = {
+            let prompt = self
+                .pages
+                .software
+                .step_up
+                .inline_prompt(scope, &[crate::STEP_UP], "/system/software?tab=releases")
+                .await?;
+            let slot = match prompt {
+                bilibi_step_up::InlinePrompt::Hidden => bilibi_ui::StepUpSlot::Hidden,
+                bilibi_step_up::InlinePrompt::Unavailable => bilibi_ui::StepUpSlot::Unavailable,
+                bilibi_step_up::InlinePrompt::Setup { href } => {
+                    bilibi_ui::StepUpSlot::Setup { href }
+                }
+                bilibi_step_up::InlinePrompt::Code { methods } => bilibi_ui::StepUpSlot::Code {
+                    methods: methods
+                        .iter()
+                        .map(|method| {
+                            bilibi_ui::ProofMethod::new(
+                                method.id,
+                                method.label,
+                                method.code_length,
+                                method.numeric,
+                            )
+                        })
+                        .collect(),
+                },
+            };
+            slot.render("github-step-up", &self.step_up_error)
+                .map_err(|_| Error::Internal)?
+        };
         let client = db.get().await?;
         let manages = authorize_operator(&**client, scope, MANAGE).await.is_ok();
         let instance = Instance::resolve(&self.pages.settings, &**client).await?;
@@ -398,19 +332,7 @@ impl ReleaseFiles {
             })?);
         }
         body.push(&job);
-        let impersonating = scope.impersonator().is_some();
-        let setup_href = if enrolled || impersonating {
-            String::new()
-        } else {
-            self.pages
-                .software
-                .step_up
-                .prompt(scope, "/system/software?tab=releases")
-                .await
-                .unwrap_or_default()
-        };
-        let mut source =
-            self.source_section(&facts, manages, enrolled, impersonating, &setup_href)?;
+        let mut source = self.source_section(&facts, manages, code, scope.csrf.as_str())?;
         source.push(&render(Fold {
             id: "software-security-details",
             title: "Security details",
@@ -420,7 +342,7 @@ impl ReleaseFiles {
         body.push(&render(Fold {
             id: "software-update-source",
             title: "Update source",
-            open: self.github_error.is_some(),
+            open: self.github_error.is_some() || !self.step_up_error.is_empty(),
             body: source,
             ..Fold::default()
         })?);
@@ -655,14 +577,7 @@ impl ReleaseFiles {
             render(table)?,
         )
     }
-    fn source_section(
-        &self,
-        facts: &Value,
-        manages: bool,
-        enrolled: bool,
-        impersonating: bool,
-        setup_href: &str,
-    ) -> Result<Html> {
+    fn source_section(&self, facts: &Value, manages: bool, code: Html, csrf: &str) -> Result<Html> {
         let github = &facts["github"];
         let repository = github["repository"].as_str().unwrap_or("Not set");
         let minutes = github["refresh_minutes"].as_i64().unwrap_or(15);
@@ -706,7 +621,10 @@ impl ReleaseFiles {
                 .wrapper_class("mb-0 w-full sm:w-72")
                 .attr("min", "1")
                 .attr("max", "1440");
-            let fields = render(minutes_field)?;
+            let mut fields = render(minutes_field)?;
+            if !code.is_empty() {
+                fields.push(&code);
+            }
             let actions = render(Button {
                 id: "release-files-github-save",
                 button_type: "submit",
@@ -715,17 +633,18 @@ impl ReleaseFiles {
                 body: Html::text("Save"),
                 ..Button::default()
             })?;
-            let mut step =
-                bilibi_ui::StepUp::new(enrolled, setup_href).impersonating(impersonating);
-            step.body = fields;
-            step.actions = actions;
-            body.push(&render(Form {
-                id: "release-files-github-form",
-                event: "github_source",
-                class: "mt-2",
-                body: render(step)?,
-                ..Form::default()
-            })?);
+            body.push(
+                &Form {
+                    id: "release-files-github-form",
+                    event: "github_source",
+                    class: "mt-2",
+                    body: fields,
+                    actions,
+                    ..Form::default()
+                }
+                .posting(csrf)
+                .map_err(|_| Error::Internal)?,
+            );
         }
         Ok(body)
     }
@@ -955,28 +874,6 @@ impl ReleaseFiles {
             authorize_operator(&**client, request.scope, VIEW).await?;
         }
         if let LiveInput::Event(value) = request.input {
-            let event = value["type"].as_str().unwrap_or("");
-            if let Some((expected, _)) = &self.pending_github {
-                if event == "cancel_github" {
-                    self.cancel_github();
-                    return Ok(true);
-                }
-                if event != *expected {
-                    return Err(Error::Invalid);
-                }
-                let code = value["code"].as_str().ok_or(Error::Invalid)?;
-                let scope = request.scope.clone().presenting_step_up(code);
-                if scope.step_up_code().is_none() {
-                    self.github_error = Some("Enter a current 2FA code.".into());
-                    return Ok(true);
-                }
-                let (event, input) = self.pending_github.take().ok_or(Error::Internal)?;
-                self.github_save(request, event, input, &scope).await?;
-                return Ok(true);
-            }
-            if value.get("code").is_some() && event == "github_source" {
-                return Err(Error::Invalid);
-            }
             let values =
                 bilibi_ui::params::string_values_checked(value, bilibi_ui::params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
@@ -997,7 +894,12 @@ impl ReleaseFiles {
                         );
                         return Ok(true);
                     }
-                    self.stage_github("github_source", input);
+                    let post = bilibi_ui::StepUpCode::posted(value);
+                    let scope =
+                        bilibi_step_up::present_inline(request.scope, post.code, post.method);
+                    self.step_up_error.clear();
+                    self.github_save(request, "github_source", input, &scope, post.field_posted)
+                        .await?;
                 }
                 "refresh_github" => self.github_refresh = true,
                 "github_prerelease" => self.github_prerelease = !self.github_prerelease,

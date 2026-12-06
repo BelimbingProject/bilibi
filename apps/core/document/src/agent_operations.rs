@@ -676,6 +676,13 @@ impl WriteHandler for Unshare {
 
 struct Create;
 impl WriteHandler for Create {
+    fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
+        // Several document kinds are mounted, so the create verb does not select this one.
+        Some(bilibi_agent_api::CreatedRecord {
+            kind: crate::RECORD,
+            id_pointer: "/id",
+        })
+    }
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
@@ -1094,10 +1101,10 @@ fn create_schema() -> Value {
         "source":{"type":"string","enum":["internal","external"],"description":"internal (a stored file, the default) or external (an https link)."},
         "artifact_id":{"type":"string","maxLength":64,"description":"An internal document's file, stored by you through the documents pages."},
         "external_url":{"type":"string","maxLength":2000,"description":"An external document's https link."},
-        "category":{"type":"string","maxLength":64,"description":"A code of the core.document.category pick-list."},
-        "sub_category":{"type":"string","maxLength":64,"description":"A code of core.document.sub_category under the category."},
-        "document_type":{"type":"string","maxLength":64,"description":"A code of core.document.type."},
-        "status":{"type":"string","maxLength":64,"description":"A code of core.document.status; the list's default when omitted."},
+        "category":{"type":"string","maxLength":64,"x-bilibi-picklist":crate::LIST_CATEGORY,"description":"A code of the core.document.category pick-list."},
+        "sub_category":{"type":"string","maxLength":64,"x-bilibi-picklist":crate::LIST_SUB_CATEGORY,"description":"A code of core.document.sub_category under the category."},
+        "document_type":{"type":"string","maxLength":64,"x-bilibi-picklist":crate::LIST_TYPE,"description":"A code of core.document.type."},
+        "status":{"type":"string","maxLength":64,"x-bilibi-picklist":crate::LIST_STATUS,"description":"A code of core.document.status; the list's default when omitted."},
         "expires_on":{"type":"string","format":"date","description":"When the document expires. A reminder task is created for you, due the tenant's lead time before."},
         "custom":custom_schema(),
         "sync_id":{"type":"string","maxLength":255,"description":"Optional external integration identifier, unique within this tenant."},

@@ -10,7 +10,7 @@
 {% call ui::header(subtitle="Try a sample review: act on it and watch its status and history change.") %}Workflow reference{% endcall %}
 <section id="workflow-reference-actions" class="ui-before">
 {% call ui::section_heading(id="workflow-reference-actions-heading", title="Available actions") %}{% endcall %}
-{% if let Some(failure) = failure %}{% call feedback::panel_notice(id="workflow-reference-failure", kind=bilibi_ui::NoticeKind::Error, dismiss_event="clear_failure") %}{{ failure }}{% endcall %}{% endif %}
+{% if let Some(failure) = failure %}{% call feedback::panel_notice(id="workflow-reference-failure", kind=bilibi_ui::NoticeKind::Error, dismiss_event="clear_failure", class="mb-2") %}{{ failure }}{% endcall %}{% endif %}
 {% if actions.is_empty() && failure.is_none() %}{% call lists::empty_state(e=no_actions) %}{% endcall %}{% endif %}
 {% for action in actions %}
 <div id="workflow-action-{{ loop.index0 }}" class="gap-2 ui-inset flex items-center justify-between border-b border-line">

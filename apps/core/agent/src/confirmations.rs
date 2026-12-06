@@ -9,9 +9,11 @@ use crate::{
     change, self_service, working, AgentAccess, Connection, OAuthError, STEP_UP_PERMISSION,
 };
 use bilibi_agent_api::plans::PlannedOperation;
+use bilibi_authz::roles::active_role_codes;
 use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_tenancy::{AgentPermission, Scope};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 use tokio::sync::broadcast::error::RecvError;
 use tokio_postgres::Transaction;
@@ -127,26 +129,39 @@ impl AgentAccess {
         }
     }
 
-    pub(crate) async fn cancel_capped_raises_in(
+    /// Locks, in connection order, the connections with an unexpired pending
+    /// permission raise in `tenant` and returns those raises with the
+    /// connection state they were locked at (its resulting workplace).
+    pub(crate) async fn pending_raises_in(
         &self,
         sql: &Transaction<'_>,
-        scope: &Scope,
-        lowered_cap: AgentPermission,
+        tenant: i64,
+    ) -> bilibi_database::Result<Vec<tokio_postgres::Row>> {
+        sql.query(
+            "SELECT c.id,c.requested_permission,conn.id,conn.tenant_id,conn.user_id,conn.enabled_session_id,conn.acting_tenant_id,conn.acting_user_id,conn.acting_company_id,conn.identity_id,c.step_up_user_id FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id WHERE c.step_up_tenant_id=$1 AND c.kind='permission' AND c.status='pending' AND c.expires_at>now() ORDER BY conn.id FOR UPDATE OF conn",
+            &[&tenant],
+        )
+        .await
+        .map_err(Into::into)
+    }
+
+    /// Cancels, inside a role-cap write, each unexpired pending permission
+    /// raise in `tenant` that the edit itself makes ineligible: its requested
+    /// level fits the working membership's effective cap under `before` and
+    /// exceeds it under `after`. A raise whose working membership is
+    /// unavailable, or whose connection no longer works in `tenant`, is left
+    /// for its own status check. Each affected connection is audited.
+    pub(crate) async fn cancel_capped_raises_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        tenant: i64,
+        before: &BTreeMap<String, AgentPermission>,
+        after: &BTreeMap<String, AgentPermission>,
     ) -> bilibi_database::Result<Vec<String>> {
-        let tenant = scope.tenant();
-        let pending = sql
-            .query(
-                "SELECT c.id,c.requested_permission,conn.id,conn.tenant_id,conn.user_id,conn.enabled_session_id,conn.acting_tenant_id,conn.acting_user_id,conn.acting_company_id,conn.identity_id FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id WHERE c.step_up_tenant_id=$1 AND c.kind='permission' AND c.status='pending'",
-                &[&tenant],
-            )
-            .await?;
         let mut ids = Vec::<String>::new();
-        for row in pending {
+        for row in self.pending_raises_in(tx.sql(), tenant).await? {
             let requested =
                 crate::permission_from_code(row.get::<_, &str>(1)).map_err(|_| Error::Internal)?;
-            if requested <= lowered_cap {
-                continue;
-            }
             let target = working::WorkingTarget {
                 connection_id: row.get(2),
                 tenant: row.get(3),
@@ -156,26 +171,49 @@ impl AgentAccess {
                 acting_company: row.get(8),
                 identity: row.get(9),
             };
-            let allowed = match self.working_scope_for(sql, &target).await {
-                Ok(working) => {
-                    requested
-                        <= crate::role_caps::effective_cap(sql, &self.settings, &working).await?
-                }
-                Err(OAuthError::TenantUnavailable | OAuthError::InvalidGrant) => false,
+            let working = match self.working_scope_for(tx.sql(), &target).await {
+                Ok(working) => working,
+                Err(OAuthError::TenantUnavailable | OAuthError::InvalidGrant) => continue,
                 Err(OAuthError::Other(error)) => return Err(error),
                 Err(_) => return Err(Error::Internal),
             };
-            if !allowed {
+            if (working.tenant(), working.user()) != (tenant, row.get::<_, i64>(10)) {
+                continue;
+            }
+            let active = active_role_codes(tx.sql(), &working).await?;
+            if requested <= crate::role_caps::cap_for(before, &active)
+                && requested > crate::role_caps::cap_for(after, &active)
+            {
                 ids.push(row.get(0));
             }
         }
-        let cancelled = sql
-            .query(
-                "UPDATE core_agent_confirmations SET status='cancelled',ended_at=now() WHERE step_up_tenant_id=$1 AND id=ANY($2) AND status='pending' RETURNING id",
-                &[&tenant, &ids],
-            )
-            .await?;
-        Ok(cancelled.into_iter().map(|row| row.get(0)).collect())
+        if ids.is_empty() {
+            return Ok(ids);
+        }
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                let rows = sql
+                    .query(
+                        "UPDATE core_agent_confirmations SET status='cancelled',ended_at=now() WHERE step_up_tenant_id=$1 AND id=ANY($2) AND kind='permission' AND status='pending' AND expires_at>now() RETURNING id,connection_id,requested_permission",
+                        &[&tenant, &ids],
+                    )
+                    .await?;
+                let mut cancelled = Vec::with_capacity(rows.len());
+                let mut changes = Vec::with_capacity(rows.len());
+                for row in rows {
+                    cancelled.push(row.get(0));
+                    let requested: String = row.get(2);
+                    changes.push(change(
+                        "agent_connection",
+                        row.get(1),
+                        json!({"permission_request": "pending", "requested_permission": requested}),
+                        json!({"permission_request": "cancelled", "requested_permission": requested, "reason": "role_cap_lowered"}),
+                    ));
+                }
+                Ok((cancelled, changes))
+            })
+        })
+        .await
     }
 
     /// Records a pending permission raise inside an open write transaction,

@@ -43,7 +43,7 @@ Settings appear in the shared `FlexTable`, with Setting, Value, Applies to and A
 - Area and Module filters follow search, then Settings for, in the shared toolbar, wrapping below it on narrow screens. Options come only from settings the person may see in the selected scope; search and both filters combine before sorting and pagination.
 - Click a heading to sort; click again to reverse. `ListState` keeps search, area, module, sort, company and pagination in the URL.
 - Click a Value cell to open only its editor. Save or Enter saves; Cancel or Escape discards the draft. A successful save returns to reading. Validation and 2FA refusals stay beside the value.
-- Protected values use the shared `StepUp` form, with setup guidance before enrollment and an inline `ProofInput` method choice and code afterwards.
+- A protected save, reveal or restore shows `StepUpCode` on that form when the operation's window does not hold. The same submit sends `step_up_code`. A refusal stays on the row or dialog with one line under the boxes.
 
 ## Fields
 
@@ -113,6 +113,8 @@ A module can also delegate one exact, company-scoped editable setting to company
 - Every read, scope switch, preview, and mutation transaction re-verifies `work_target` and live Authz grants; revoking the capability or desk blocks further reads and writes immediately.
 - Stored secrets remain masked (`null` in agent responses, keep-current mask on the page) and strictly write-only for delegated administrators ("Show stored value" is never offered and forged reveal requests are refused and audited). Agent Set refuses encrypted settings so secrets are never echoed in plans; Agent Restore of an encrypted company setting requires `base.settings_editor.company.secret.change` step-up. Delegated Restore on `/system/settings` clears overrides atomically in one `PageContracts::submit_many` transaction and requires 2FA enrollment before clearing an overridden encrypted setting.
 - Archived companies remain readable through `base.settings_editor.company.list` and existing sessions, while every write and switch refuses with "This company is archived and read-only, so its settings were not changed."
+
+`keys` on the same address limits which settings are listed. A token that ends with `.` keeps keys with that prefix. Any other token keeps that exact key. Several tokens are comma-separated. An empty `keys` does not filter.
 
 Run the `company-settings` walkthrough (`scripts/run-walkthroughs.sh company-settings`) to exercise delegated company-admin reads, secret writes, cross-module/global/sibling refusals, archived-company write refusals, and live capability/desk revocation across `/system/settings` and `base.settings_editor.company.*`.
 

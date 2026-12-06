@@ -6,20 +6,58 @@ use super::*;
 use crate::{contributions::INVITE, FieldError, InvitationInput};
 use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_database::Db;
+use bilibi_step_up::InlinePrompt;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    BackLink, Button, ButtonVariant, Choice, Field, Header, InputKind, MultiSelect, PageVariant,
+    Attrs, BackLink, Button, ButtonVariant, Choice, Combobox, Field, Header, InputKind,
+    MultiSelect, PageVariant, StepUpCode, StepUpSlot,
 };
 
 #[derive(Template)]
 #[template(path = "invitation_form.html")]
-struct Form {
+struct Form<'a> {
     invited: bool,
     name: Html,
     email: Html,
+    company: Html,
     roles: Html,
+    step_up: Html,
     submit: Html,
     cancel: Html,
+    csrf: &'a str,
+}
+
+const ROLE_STEP_UP: &str = "base.authz.principal_role.set";
+const GRANT_ALL_STEP_UP: &str = "base.authz.grant_all_role.assign";
+
+fn step_up_keys(roles: &[bilibi_authz::roles::RoleSummary], selected: &[i64]) -> Vec<&'static str> {
+    if selected.is_empty() {
+        return Vec::new();
+    }
+    let mut keys = vec![ROLE_STEP_UP];
+    if selected
+        .iter()
+        .any(|id| roles.iter().any(|role| role.id == *id && role.grant_all))
+    {
+        keys.push(GRANT_ALL_STEP_UP);
+    }
+    keys
+}
+
+fn render_step_up(prompt: &InlinePrompt, error: &str) -> Result<Html> {
+    let slot = match prompt {
+        InlinePrompt::Hidden => StepUpSlot::Hidden,
+        InlinePrompt::Setup { href } => StepUpSlot::Setup { href: href.clone() },
+        InlinePrompt::Unavailable => StepUpSlot::Unavailable,
+        InlinePrompt::Code { methods } => StepUpSlot::Code {
+            methods: methods
+                .iter()
+                .map(|method| bilibi_ui::ProofMethod::new(method.id, method.label, 6, true))
+                .collect(),
+        },
+    };
+    slot.render("invitation-step-up", error)
+        .map_err(|_| Error::Internal)
 }
 
 pub(crate) struct Invite {
@@ -27,6 +65,8 @@ pub(crate) struct Invite {
     input: InvitationInput,
     errors: Vec<FieldError>,
     notice: String,
+    /// The line under the 2FA boxes after a refused send. Empty when there is none.
+    step_up_error: String,
     invited: bool,
     /// The invited account `?user=` names, until its invitation is read.
     again: Option<i64>,
@@ -52,6 +92,7 @@ impl Invite {
             input: InvitationInput::default(),
             errors: Vec::new(),
             notice: String::new(),
+            step_up_error: String::new(),
             invited: false,
             untouched: true,
             again,
@@ -174,27 +215,76 @@ impl Invite {
             email_field = email_field.readonly();
         }
         let email = render(&email_field)?;
-        let roles = render(
-            &MultiSelect::in_form("invitation", "roles")
-                .id("invitation-roles")
-                .label("Roles")
-                .placeholder("No roles preassigned")
-                .selection_label(":count role selected|:count roles selected")
-                .hint(if staff.is_some() && self.replacing.is_none() {
-                    "Staff opens every Domain and no Administration; it is selected to start with. Clear the roles to send without one. Giving a role may ask for your second factor."
-                } else if roles.is_empty() {
-                    "Optional. The selected access starts when the invitation is accepted."
-                } else {
-                    "Optional. The selected access starts when the invitation is accepted. Giving a role may ask for your second factor."
-                })
-                .options(
-                    roles
-                        .iter()
-                        .map(|role| Choice::new(&role.name, role.id.to_string()))
-                        .collect(),
-                )
-                .values(selected.iter().map(ToString::to_string).collect()),
-        )?;
+        let company_label = self
+            .pages
+            .labels
+            .labels(&**client, scope)
+            .await?
+            .record("companies", "Company");
+        let companies = crate::invitation_company::companies(&**client, scope.tenant()).await?;
+        let chosen = if self.untouched && self.replacing.is_none() {
+            crate::invitation_company::default_company(&**client, scope).await?
+        } else {
+            self.input.company
+        };
+        let chosen = chosen.filter(|id| companies.iter().any(|company| company.id == *id));
+        let company_errors = self
+            .errors
+            .iter()
+            .filter(|error| error.field == "company")
+            .map(|error| bilibi_ui::error_sentence(&company_label, &error.message))
+            .collect();
+        let mut company = Combobox::new("invitation-company", "invitation[company]")
+            .label(company_label)
+            .options(
+                companies
+                    .iter()
+                    .map(|company| {
+                        Choice::new(&company.name, company.id.to_string()).detail(&company.code)
+                    })
+                    .collect(),
+            )
+            .errors(company_errors);
+        if let Some(id) = chosen {
+            company = company.value(id.to_string());
+        }
+        if !can_invite {
+            company = company.attrs(Attrs {
+                disabled: true,
+                ..Attrs::default()
+            });
+        }
+        let company = render(&company)?;
+        let mut roles_field = MultiSelect::in_form("invitation", "roles")
+            .id("invitation-roles")
+            .label("Roles")
+            .placeholder("No roles preassigned")
+            .selection_label(":count role selected|:count roles selected")
+            .hint(if staff.is_some() && self.replacing.is_none() {
+                "Staff opens every Domain and no Administration; it is selected to start with. Clear the roles to send without one. Giving a role may ask for your second factor."
+            } else {
+                "Optional. The selected access starts when the invitation is accepted. Giving a role may ask for your second factor."
+            })
+            .options(
+                roles
+                    .iter()
+                    .map(|role| Choice::new(&role.name, role.id.to_string()))
+                    .collect(),
+            )
+            .values(selected.iter().map(ToString::to_string).collect());
+        roles_field.name = "invitation[roles][]".into();
+        let step_up_keys = step_up_keys(&roles, &selected);
+        let roles = render(&roles_field)?;
+        let prompt = self
+            .pages
+            .users
+            .step_up
+            .inline_prompt(scope, &step_up_keys, "/users/invite")
+            .await?;
+        if matches!(prompt, InlinePrompt::Hidden) {
+            self.step_up_error.clear();
+        }
+        let step_up = render_step_up(&prompt, &self.step_up_error)?;
         let replacing = self.replacing.as_ref().map(|(_, name, _)| {
             format!("{name} has not accepted yet. Change the roles and send again: the new invitation replaces the open one, and its earlier link stops working.")
         });
@@ -213,7 +303,9 @@ impl Invite {
             invited: self.invited,
             name,
             email,
+            company,
             roles,
+            step_up,
             submit: render(&Button {
                 id: "invitation-send",
                 button_type: "submit",
@@ -223,9 +315,11 @@ impl Invite {
                 body: Html::text("Send Invitation"),
                 ..Button::default()
             })?,
+            csrf: scope.csrf.as_str(),
             cancel: render(&Button {
                 id: "invitation-cancel",
-                href: "/users",
+                button_type: "button",
+                event: "cancel",
                 variant: ButtonVariant::Secondary,
                 body: Html::text("Cancel"),
                 ..Button::default()
@@ -266,6 +360,16 @@ impl LiveState<Scope, Error> for Invite {
                 .await?;
             if let LiveInput::Event(value) = request.input {
                 let action = event(value)?;
+                if action == "cancel" {
+                    return Ok(LiveBody {
+                        redirect: Some("/users".into()),
+                        flash: Some((
+                            StatusKind::Info,
+                            "The invitation was not sent. Try again.".into(),
+                        )),
+                        ..LiveBody::default()
+                    });
+                }
                 if !["validate", "invite"].contains(&action) {
                     return Err(Error::Invalid);
                 }
@@ -293,6 +397,14 @@ impl LiveState<Scope, Error> for Invite {
                         None => fields.get("email").cloned().unwrap_or_default(),
                     },
                     roles,
+                    company: fields.get("company").and_then(|value| {
+                        let value = value.trim();
+                        if value.is_empty() {
+                            None
+                        } else {
+                            value.parse::<i64>().ok().filter(|id| *id > 0)
+                        }
+                    }),
                 };
                 self.notice.clear();
                 if action == "invite" {
@@ -313,8 +425,11 @@ impl LiveState<Scope, Error> for Invite {
                     if !self.errors.is_empty() {
                         return self.view(request.db, request.scope).await;
                     }
+                    let post = StepUpCode::posted(value);
+                    let presented =
+                        bilibi_step_up::present_inline(request.scope, post.code, post.method);
                     let call = Call {
-                        scope: request.scope,
+                        scope: &presented,
                         credential: request.credential,
                         service: "core/user.pages",
                         event: "invite",
@@ -324,6 +439,7 @@ impl LiveState<Scope, Error> for Invite {
                         "name": self.input.name.trim(),
                         "email": self.input.email.trim(),
                         "role_ids": self.input.roles,
+                        "company_id": self.input.company,
                     });
                     match self.pages.contracts.submit(request.db, &call, input).await {
                         Ok(_) => self.invited = true,
@@ -332,6 +448,7 @@ impl LiveState<Scope, Error> for Invite {
                                 let label = match field.as_str() {
                                     "name" => "name",
                                     "email" => "email",
+                                    "company_id" => "company",
                                     _ => "roles",
                                 };
                                 self.errors.extend(messages.into_iter().map(|message| {
@@ -342,9 +459,12 @@ impl LiveState<Scope, Error> for Invite {
                                 }));
                             }
                         }
-                        Err(ContractError::Backend(
-                            error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
-                        )) => {
+                        Err(ContractError::Backend(Error::StepUpRequired { reason, .. })) => {
+                            self.step_up_error =
+                                bilibi_step_up::inline_refusal(reason, post.field_posted)
+                                    .to_owned();
+                        }
+                        Err(ContractError::Backend(error @ Error::Unauthorized)) => {
                             return Err(error);
                         }
                         Err(
@@ -357,7 +477,17 @@ impl LiveState<Scope, Error> for Invite {
                         Err(_) => self.notice = "The invitation was not sent. Try again.".into(),
                     }
                 } else {
-                    self.errors = crate::memberships::validate_invitation_input(&self.input);
+                    // A company change posts the whole form. Do not mark an
+                    // untouched name or email as blank until the invitation
+                    // is sent; a value that is present is still checked.
+                    self.errors = crate::memberships::validate_invitation_input(&self.input)
+                        .into_iter()
+                        .filter(|error| match error.field {
+                            "name" => !self.input.name.trim().is_empty(),
+                            "email" => !self.input.email.trim().is_empty(),
+                            _ => true,
+                        })
+                        .collect();
                 }
             }
             self.view(request.db, request.scope).await

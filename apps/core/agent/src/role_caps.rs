@@ -15,7 +15,7 @@ use bilibi_agent_api::{
     Channels, Definitions, Error as AgentError, Handler, Operation, OperationClient,
     OperationFuture, ReadHandler, WriteHandler, DEFINITIONS, SIGNED_IN,
 };
-use bilibi_authz::roles::{active_role_codes, coded_roles, CodedRole};
+use bilibi_authz::roles::{active_role_codes, coded_roles, ActiveRoleCodes, CodedRole};
 use bilibi_database::{Db, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use bilibi_settings::{Settings, Target};
@@ -117,18 +117,27 @@ pub(crate) async fn effective_cap(
 ) -> Result<AgentPermission> {
     let caps = read_caps(client, settings, scope.tenant()).await?;
     let active = active_role_codes(client, scope).await?;
+    Ok(cap_for(&caps, &active))
+}
+
+/// The cap `caps` gives an account holding `active` roles, by the rules of
+/// [`effective_cap`].
+pub(crate) fn cap_for(
+    caps: &BTreeMap<String, AgentPermission>,
+    active: &ActiveRoleCodes,
+) -> AgentPermission {
     if !active.any {
-        return Ok(AgentPermission::Review);
+        return AgentPermission::Review;
     }
     if active.has_uncoded {
-        return Ok(AgentPermission::Full);
+        return AgentPermission::Full;
     }
-    Ok(active
+    active
         .codes
         .iter()
         .map(|code| caps.get(code).copied().unwrap_or(AgentPermission::Full))
         .max()
-        .unwrap_or(AgentPermission::Review))
+        .unwrap_or(AgentPermission::Review)
 }
 
 /// One tenant role and its effective AI Connect permission cap.
@@ -226,14 +235,22 @@ pub(crate) async fn set_role_cap_in(
         .await
         .map_err(map_authz_error)?;
     let role = find_role(tx.sql(), scope, role_code).await?;
+    // Connection rows first, then the setting, as a permission raise locks
+    // them: a working-company change in flight finishes before the caps are
+    // compared, and one that starts now waits for this write.
+    access
+        .pending_raises_in(tx.sql(), scope.tenant())
+        .await
+        .map_err(AgentError::Backend)?;
     access
         .settings
         .lock_tenant_override(tx, scope, ROLE_PERMISSION_CAPS)
         .await
         .map_err(AgentError::Backend)?;
-    let mut caps = read_caps(tx.sql(), &access.settings, scope.tenant())
+    let before = read_caps(tx.sql(), &access.settings, scope.tenant())
         .await
         .map_err(AgentError::Backend)?;
+    let mut caps = before.clone();
     let previous = caps
         .get(&role.code)
         .copied()
@@ -268,7 +285,7 @@ pub(crate) async fn set_role_cap_in(
     }
     let cancelled = if level < previous {
         access
-            .cancel_capped_raises_in(tx.sql(), scope, level)
+            .cancel_capped_raises_in(tx, scope.tenant(), &before, &caps)
             .await
             .map_err(AgentError::Backend)?
     } else {
@@ -483,6 +500,7 @@ impl WriteHandler for SetRoleCap {
                 "cap_label": level.label(),
                 "effects": [
                     "Lowering a role cap takes effect immediately for all active AI connections under that role and requires no 2FA.",
+                    "Lowering a role cap permanently cancels pending permission raises that it puts above the new cap. Restoring the cap does not reopen them; the person requests a new confirmation.",
                     "When a person holds several active roles, the highest cap among those roles applies."
                 ]
             })))

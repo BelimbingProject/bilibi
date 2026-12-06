@@ -275,6 +275,7 @@ async fn main() -> Result<(), Error> {
                     name: name.into(),
                     email: email.into(),
                     roles: vec![role],
+                    company: None,
                 },
             )
             .await;
@@ -294,6 +295,7 @@ async fn main() -> Result<(), Error> {
                 name: "Alex Admin".into(),
                 email: "admin@example.test".into(),
                 roles: Vec::new(),
+                company: None,
             },
         )
         .await;

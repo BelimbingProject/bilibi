@@ -77,7 +77,7 @@ pub fn field_class(class: &str, errors: &[String], extra: &str, readonly: bool) 
     } else {
         parts.push(class.to_owned());
     }
-    parts.push(field_state_class(errors, "border-high-contrast-line").to_owned());
+    parts.push(field_state_class(errors, "border-control-line").to_owned());
     parts.join(" ")
 }
 
@@ -805,7 +805,7 @@ impl Field {
             let class = format!(
                 "{} {}",
                 field_inset_class(readonly, self.kind.is_textarea(), false),
-                field_state_class(&self.errors, "border-high-contrast-line")
+                field_state_class(&self.errors, "border-control-line")
             );
             // The shared select removes native appearance. Its 11px padding
             // plus the 1px border aligns text with the label's 12px inset.
@@ -823,7 +823,7 @@ impl Field {
                     "size-4 shrink-0 rounded accent-action focus:outline-none focus:ring-2 {}",
                     field_state_class(
                         &self.errors,
-                        "border-high-contrast-line focus:ring-brand-strong/30"
+                        "border-control-line focus:ring-brand-strong/30"
                     )
                 )
             } else {
@@ -1450,7 +1450,7 @@ impl Combobox {
             format!(
                 "{} {} pr-9",
                 field_inset_class(false, false, true),
-                field_state_class(&self.errors, "border-high-contrast-line")
+                field_state_class(&self.errors, "border-control-line")
             )
         } else {
             format!("{} pr-9", field_class("", &self.errors, "", false))
@@ -1724,7 +1724,7 @@ impl MultiSelect {
             "ui-multi-field floating-anchor rounded-md border bg-surface text-ink shadow-xs {}",
             field_state_class(
                 &self.errors,
-                "border-line focus:border-brand-strong focus:ring-brand-strong/30"
+                "border-control-line focus:border-brand-strong focus:ring-brand-strong/30"
             )
         )
     }
@@ -1752,6 +1752,10 @@ pub struct RadioGroup {
     pub options: Vec<Choice>,
     pub hint: String,
     pub disabled: bool,
+    /// The group must have a choice. The legend shows the star and each
+    /// radio carries `required`. The attribute stays off the fieldset:
+    /// `required` is not a fieldset attribute.
+    pub required: bool,
     pub wrapper_class: String,
     pub attrs: Attrs,
 }
@@ -1797,6 +1801,11 @@ impl RadioGroup {
 
     pub fn disabled(mut self) -> Self {
         self.disabled = true;
+        self
+    }
+
+    pub fn required(mut self) -> Self {
+        self.required = true;
         self
     }
 
@@ -1975,6 +1984,7 @@ impl AddMore {
 /// A live form: raises `event` on submit, or on change when `change` is set.
 /// Fields sit 12 px apart and `actions` follow 16 px later, on one row.
 /// [`Form::submit_event`] renders a validating form with a different submission event.
+/// [`Form::posting`] adds the session token so the same submit runs when JavaScript is off.
 #[derive(Template, Debug, Default)]
 #[template(
     source = r#"{% import "forms.html" as forms %}{% call forms::form(id=id, event=event, change=change, class=class, actions=actions) %}{{ body|safe }}{% endcall %}"#,
@@ -1992,19 +2002,34 @@ pub struct Form<'a> {
 impl Form<'_> {
     /// Renders this form with `submit_event` as the event raised by submission.
     pub fn submit_event(&self, submit_event: &str) -> askama::Result<Html> {
-        self.with_attributes(submit_event, false)
+        self.with_attributes(submit_event, false, "")
     }
 
     /// Like [`Form::submit_event`], and marks the form
     /// `data-preserve-newer-draft`: its typed values survive a socket remount
     /// and a step-up return (`docs/live-pages.md`).
     pub fn submit_event_keeping_draft(&self, submit_event: &str) -> askama::Result<Html> {
-        self.with_attributes(submit_event, true)
+        self.with_attributes(submit_event, true, "")
     }
 
-    fn with_attributes(&self, submit_event: &str, keep_draft: bool) -> askama::Result<Html> {
+    /// Posts this form with the session token, so it runs when JavaScript is off.
+    pub fn posting(&self, csrf: &str) -> askama::Result<Html> {
+        self.with_attributes("", false, csrf)
+    }
+
+    /// [`Form::submit_event`] that also posts with the session token.
+    pub fn submit_event_posting(&self, submit_event: &str, csrf: &str) -> askama::Result<Html> {
+        self.with_attributes(submit_event, false, csrf)
+    }
+
+    fn with_attributes(
+        &self,
+        submit_event: &str,
+        keep_draft: bool,
+        csrf: &str,
+    ) -> askama::Result<Html> {
         let form = Html::render(self)?;
-        if submit_event.is_empty() && !keep_draft {
+        if submit_event.is_empty() && !keep_draft && csrf.is_empty() {
             return Ok(form);
         }
         let mut markup = form.as_str().to_owned();
@@ -2012,6 +2037,9 @@ impl Form<'_> {
             .find('>')
             .expect("the shared Form template renders an opening form tag");
         let mut attributes = String::new();
+        if !csrf.is_empty() {
+            attributes.push_str(" method=\"post\"");
+        }
         if !submit_event.is_empty() {
             attributes.push_str(&format!(
                 " data-submit-event=\"{}\"",
@@ -2022,6 +2050,19 @@ impl Form<'_> {
             attributes.push_str(" data-preserve-newer-draft");
         }
         markup.insert_str(opening_end, &attributes);
+        if !csrf.is_empty() {
+            let event = if submit_event.is_empty() {
+                self.event
+            } else {
+                submit_event
+            };
+            let hidden = format!(
+                "<input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"_event\" value=\"{}\">",
+                Html::text(csrf).as_str(),
+                Html::text(event).as_str()
+            );
+            markup.insert_str(opening_end + attributes.len() + 1, &hidden);
+        }
         Ok(Html::raw(markup))
     }
 }

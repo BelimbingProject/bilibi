@@ -1239,7 +1239,7 @@
 
         const link = document.createElement('a');
         link.href = url;
-        link.className = 'app-pinned-link flex min-w-0 flex-1 items-center rounded-sm px-1 py-0 text-sm font-normal text-link transition hover:bg-surface-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong';
+        link.className = 'app-pinned-link flex min-h-6 min-w-0 flex-1 items-center rounded-sm px-1 py-1.5 text-sm font-normal text-link transition hover:bg-surface-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong';
         if (icon) link.append(icon);
         const label = document.createElement('span');
         // One spacing step tighter than ml-1.5: the bar's icons

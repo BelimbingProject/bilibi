@@ -212,6 +212,14 @@ pub(crate) async fn home(
     })
 }
 
+/// One active code, with the parent codes a dependent value belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveChoice {
+    pub code: String,
+    pub label: String,
+    pub parents: Vec<String>,
+}
+
 impl PickLists {
     /// The mounted lists, by key.
     pub fn lists(&self) -> impl Iterator<Item = &'static PickList> + '_ {
@@ -291,6 +299,48 @@ impl PickLists {
             .filter(|value| !value.retired())
             .filter(|value| parent.is_none_or(|parent| value.parents.iter().any(|p| p == parent)))
             .map(|value| Choice::new(value.label_in(language).to_owned(), value.code))
+            .collect())
+    }
+
+    /// Every active code, including a dependent value and the parent codes it
+    /// belongs to. Retired codes are left out. Unlike [`Self::choices`], a
+    /// dependent list is not empty when no parent is chosen.
+    pub async fn active_choices(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        list: &str,
+    ) -> Result<Vec<ActiveChoice>> {
+        let list = self.list(list)?;
+        let language = self.locales.resolve(client, scope, None).await?.language;
+        Ok(self
+            .rows(client, scope, list, "")
+            .await?
+            .into_iter()
+            .filter(|value| !value.retired())
+            .map(|value| ActiveChoice {
+                label: value.label_in(language).to_owned(),
+                code: value.code,
+                parents: value.parents,
+            })
+            .collect())
+    }
+
+    /// The codes [`Self::active_choices`] offers, in the same order, without
+    /// resolving labels.
+    pub async fn active_codes(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        list: &str,
+    ) -> Result<Vec<String>> {
+        let list = self.list(list)?;
+        Ok(self
+            .rows(client, scope, list, "")
+            .await?
+            .into_iter()
+            .filter(|value| !value.retired())
+            .map(|value| value.code)
             .collect())
     }
     /// Whether `choices` would offer this code, without resolving labels or

@@ -6,6 +6,7 @@ use bilibi_tenancy::Scope;
 use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use tokio_postgres::{GenericClient, Row};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -184,6 +185,9 @@ pub struct Run {
     pub header: Vec<String>,
     pub row_count: i32,
     pub mapping: Option<Mapping>,
+    /// The mapping that produced each pass. A pass with no entry cannot prove
+    /// which field restrictions its source keys were written under.
+    pub(crate) pass_mappings: BTreeMap<String, Mapping>,
     pub state: RunState,
     pub pass: Option<Pass>,
     pub job_id: Option<i64>,
@@ -212,13 +216,32 @@ pub struct Run {
 /// The only file name an erased import run exposes.
 pub(crate) const ERASED_FILE_NAME: &str = "[erased]";
 
-pub(crate) const COLUMNS: &str = "id,record_type,company_id,file_name,format,source_artifact,header,row_count,mapping,state,pass,next_row,undo_next_row,job_id,trace_id,version,floor(extract(epoch FROM created_at))::bigint AS created,floor(extract(epoch FROM updated_at))::bigint AS updated,floor(extract(epoch FROM finished_at))::bigint AS finished,floor(extract(epoch FROM undo_started_at))::bigint AS undo_started,floor(extract(epoch FROM undo_finished_at))::bigint AS undo_finished,cardinality(erased_for)>0 AS erased";
+pub(crate) const COLUMNS: &str = "id,record_type,company_id,file_name,format,source_artifact,header,row_count,mapping,pass_mappings,state,pass,next_row,undo_next_row,job_id,trace_id,version,floor(extract(epoch FROM created_at))::bigint AS created,floor(extract(epoch FROM updated_at))::bigint AS updated,floor(extract(epoch FROM finished_at))::bigint AS finished,floor(extract(epoch FROM undo_started_at))::bigint AS undo_started,floor(extract(epoch FROM undo_finished_at))::bigint AS undo_finished,cardinality(erased_for)>0 AS erased";
 
 pub(crate) fn instant(seconds: i64) -> Timestamp {
     Timestamp::from_second(seconds).unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
+fn pass_mappings(value: Value) -> BTreeMap<String, Mapping> {
+    let Value::Object(entries) = value else {
+        return BTreeMap::new();
+    };
+    entries
+        .into_iter()
+        .filter_map(|(pass, value)| {
+            serde_json::from_value(value)
+                .ok()
+                .map(|mapping| (pass, mapping))
+        })
+        .collect()
+}
+
 impl Run {
+    /// The mapping recorded when `pass` started, when that record is intact.
+    pub(crate) fn produced_mapping(&self, pass: Pass) -> Option<&Mapping> {
+        self.pass_mappings.get(pass.as_str())
+    }
+
     pub(crate) fn from_row(row: &Row) -> Result<Self> {
         let erased: bool = row.get("erased");
         let header = if erased {
@@ -247,6 +270,11 @@ impl Run {
             header,
             row_count: row.get("row_count"),
             mapping,
+            pass_mappings: if erased {
+                BTreeMap::new()
+            } else {
+                pass_mappings(row.get("pass_mappings"))
+            },
             state: RunState::parse(row.get("state"))?,
             pass: row
                 .get::<_, Option<&str>>("pass")

@@ -429,6 +429,56 @@ impl FieldRestrictions {
         Ok(json!(result))
     }
 
+    /// Whether storing `roles` in `mode` would leave every selected field as it is.
+    /// The caller has already authorized the read.
+    pub async fn set_is_unchanged(
+        &self,
+        sql: &(impl GenericClient + Sync),
+        actor: &Scope,
+        fields: &[(String, String)],
+        roles: &[i64],
+        mode: Mode,
+    ) -> Result<bool> {
+        let wanted: BTreeSet<i64> = roles.iter().copied().collect();
+        let mut fields = fields.to_vec();
+        fields.sort();
+        fields.dedup();
+        for (table, field) in fields {
+            let rows = sql
+                .query(
+                    "SELECT role_id,mode FROM field_restrictions WHERE tenant_id=$1 AND table_id=$2 AND field_id=$3",
+                    &[&actor.tenant(), &table, &field],
+                )
+                .await?;
+            if rows.len() != wanted.len() {
+                return Ok(false);
+            }
+            for row in rows {
+                let role: i64 = row.get(0);
+                let held: String = row.get(1);
+                if !wanted.contains(&role) || held != mode.as_str() {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// The one preview and commit answer when a restriction set changes nothing.
+    pub fn unchanged_set(
+        fields: &[(String, String)],
+        roles: &[i64],
+        mode: Mode,
+    ) -> serde_json::Value {
+        json!({
+            "unchanged": true,
+            "summary": "No change to field restrictions",
+            "fields": fields,
+            "roles": roles,
+            "mode": mode.as_str(),
+        })
+    }
+
     /// Fence the reviewed snapshot under the same lock that serializes writes.
     pub async fn check_snapshot_in(
         &self,

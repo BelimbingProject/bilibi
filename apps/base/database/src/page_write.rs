@@ -45,6 +45,16 @@ pub fn contract<F: Future>(key: &'static str, future: F) -> impl Future<Output =
     CONTRACT.scope(key, future)
 }
 
+/// The event, the page service and the action, each kept only as an identifier.
+fn contract_gap(event: &Event, action: &str) -> String {
+    format!(
+        "event {} on {} began {}",
+        bilibi_module_registry::log_identifier(&event.name),
+        bilibi_module_registry::log_identifier(event.service),
+        bilibi_module_registry::log_identifier(action)
+    )
+}
+
 /// Refuses a business transaction a page event opens without its contract.
 pub(crate) fn check(action: &str) -> Result<()> {
     EVENT
@@ -54,9 +64,13 @@ pub(crate) fn check(action: &str) -> Result<()> {
                 if CONTRACT.try_with(|key| keys.contains(key)).unwrap_or(false) {
                     return Ok(());
                 }
-                bilibi_module_registry::server_log!(Error,
-                    "error: page write without a contract: event {} on {} began {action}; call its operation contract, or list the event as pending",
-                    event.name, event.service
+                let detail = contract_gap(event, action);
+                bilibi_module_registry::server_log!(
+                    Error,
+                    "page write without a contract: call its operation contract, or list the event as pending"
+                        => "error: page write without a contract: {detail}; call its operation contract, or list the event as pending",
+                    detail: detail.clone(),
+                    detail = detail.as_str()
                 );
                 Err(Error::Internal)
             }

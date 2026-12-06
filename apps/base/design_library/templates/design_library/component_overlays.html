@@ -8,5 +8,11 @@
               <p class="text-sm text-ink-muted">The modal dialog and its confirmation. Not shown yet: inspector drawer, tooltip and popover.</p>
             </div>
             {% call ui::card(id=crate::sections::COMPONENT_MODAL.anchor, title=crate::sections::COMPONENT_MODAL.title, inner_class="space-y-2") %}{{ self.card_component_modal()? }}{% endcall %}
+            {% call ui::card(id=crate::sections::COMPONENT_CREATE_DIALOG.anchor, title=crate::sections::COMPONENT_CREATE_DIALOG.title, inner_class="space-y-2") %}
+              <p class="text-xs text-ink-muted">TODO(copy)</p>
+              {{ self.create_opener()? }}
+              {% if !self.state.create_note.is_empty() %}<p id="design-library-create-note" class="text-xs text-ink-muted">{{ self.state.create_note }}</p>{% endif %}
+              {{ self.create_dialog()? }}
+            {% endcall %}
             {% call ui::card(id=crate::sections::COMPONENT_CONFIRM_DIALOG.anchor, title=crate::sections::COMPONENT_CONFIRM_DIALOG.title, inner_class="space-y-2") %}{{ self.card_component_confirm_dialog()? }}{% endcall %}
           </section>

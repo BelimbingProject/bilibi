@@ -26,6 +26,8 @@ pub struct Purpose<'a> {
     pub operation: &'a str,
     pub target: &'a str,
     pub channel: Channel,
+    /// An inline browser form. Accepting the code opens the session window.
+    pub opens_window: bool,
 }
 
 /// What a provider says about a presented code.
@@ -587,6 +589,7 @@ impl StepUp {
                         operation: purpose.operation,
                         target: purpose.target,
                         channel: purpose.channel,
+                        opens_window: false,
                     },
                 )
                 .await?
@@ -707,7 +710,56 @@ impl StepUp {
             }
             mode
         };
-        let outcome = self.check(scope, declared, target, mode, true).await?;
+        // Each of those reads returned its connection. The window read does
+        // the same, before proof consumption opens one of its own.
+        let window = self.window(scope).await?;
+        self.conclude(scope, declared, target, mode, window).await
+    }
+
+    /// [`Self::require`] reading the live mode and window on `client`. A plan
+    /// step uses the caller's locked transaction, so it sees an earlier step's
+    /// uncommitted policy. The caller must not already hold Step-up's own
+    /// connection: proof consumption and the audited outcome each take that
+    /// connection in turn and remain when the caller's write rolls back.
+    pub async fn require_on(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+        key: &str,
+        target: &str,
+    ) -> Result<()> {
+        let scope = acting(scope);
+        let declared = self.declared(key).ok_or(Error::Internal)?;
+        let mode = if declared.operation.always {
+            Mode::EveryTime
+        } else {
+            // Enforcement reads on its own connection and returns it before
+            // the mode and window reads below, and before proof consumption.
+            if !self.enforced().await? {
+                return Ok(());
+            }
+            let (choices, floors) = self.stored_on(client, scope).await?;
+            let mode = effective(declared, &choices, &floors).1;
+            if mode == Mode::Off {
+                return Ok(());
+            }
+            mode
+        };
+        let window = self.window_on(client, scope).await?;
+        self.conclude(scope, declared, target, mode, window).await
+    }
+
+    async fn conclude(
+        &self,
+        scope: &Scope,
+        declared: &Declared,
+        target: &str,
+        mode: Mode,
+        window: Window,
+    ) -> Result<()> {
+        let outcome = self
+            .check(scope, declared, target, mode, true, Some(window))
+            .await?;
         self.audit(scope, declared, target, mode, &outcome).await?;
         match outcome {
             Outcome::Passed(_) => Ok(()),
@@ -827,7 +879,7 @@ impl StepUp {
             };
             Outcome::Refused(reason)
         } else {
-            self.check(scope, declared, target, Mode::EveryTime, true)
+            self.check(scope, declared, target, Mode::EveryTime, true, None)
                 .await?
         };
         if matches!(outcome, Outcome::Passed(_)) {
@@ -871,7 +923,7 @@ impl StepUp {
             Mode::On
         };
         Ok(matches!(
-            self.check(scope, declared, "", mode, false).await?,
+            self.check(scope, declared, "", mode, false, None).await?,
             Outcome::Passed(_)
         ))
     }
@@ -904,6 +956,7 @@ impl StepUp {
         target: &str,
         mode: Mode,
         extend: bool,
+        window: Option<Window>,
     ) -> Result<Outcome> {
         if scope.impersonator().is_some() {
             return Ok(Outcome::Refused("impersonating"));
@@ -965,6 +1018,7 @@ impl StepUp {
                 operation: declared.operation.key,
                 target,
                 channel: scope.channel(),
+                opens_window: scope.step_up_code().is_some_and(|code| code.opens_window()),
             };
             let spent = provider.spend(scope, presented, purpose).await?;
             if spent == Spent::Accepted {
@@ -986,7 +1040,10 @@ impl StepUp {
         let Some(provider) = self.session_provider.get() else {
             return Ok(Outcome::Refused("unavailable"));
         };
-        let window = self.window(scope).await?;
+        let window = match window {
+            Some(window) => window,
+            None => self.window(scope).await?,
+        };
         let (window_seconds, cap_seconds) = (window.window_minutes * 60, window.cap_hours * 3600);
         let state = match (scope.agent(), mode) {
             (Some(agent), mode) if agent.permission().skips_extra_two_factor() => {
@@ -1296,11 +1353,18 @@ impl StepUp {
     /// Every declared operation under this tenant's policy.
     pub async fn rules(&self, scope: &Scope) -> Result<Vec<Rule<'_>>> {
         let (choices, floors) = self.stored(scope).await?;
-        Ok(self
-            .catalog()
+        Ok(self.rules_from(&choices, &floors))
+    }
+
+    fn rules_from<'a>(
+        &'a self,
+        choices: &Map<String, Value>,
+        floors: &Map<String, Value>,
+    ) -> Vec<Rule<'a>> {
+        self.catalog()
             .into_iter()
             .map(|declared| {
-                let (floor, effective) = effective(declared, &choices, &floors);
+                let (floor, effective) = effective(declared, choices, floors);
                 Rule {
                     declared,
                     choice: choices
@@ -1311,7 +1375,19 @@ impl StepUp {
                     effective,
                 }
             })
-            .collect())
+            .collect()
+    }
+
+    fn snapshots_from(&self, choices: &Map<String, Value>, floors: &Map<String, Value>) -> Value {
+        let mut snapshots = Map::new();
+        for declared in self.catalog() {
+            let key = declared.operation.key;
+            snapshots.insert(
+                key.to_owned(),
+                json!({"choice": choices.get(key), "floor": floors.get(key)}),
+            );
+        }
+        Value::Object(snapshots)
     }
 
     /// The tenant's web window after the installation limits.
@@ -1381,15 +1457,20 @@ impl StepUp {
         scope: &Scope,
     ) -> Result<Value> {
         let (choices, floors) = self.stored_on(client, scope).await?;
-        let mut snapshots = Map::new();
-        for declared in self.catalog() {
-            let key = declared.operation.key;
-            snapshots.insert(
-                key.to_owned(),
-                json!({"choice": choices.get(key), "floor": floors.get(key)}),
-            );
-        }
-        Ok(Value::Object(snapshots))
+        Ok(self.snapshots_from(&choices, &floors))
+    }
+
+    /// Snapshots and effective rules from one stored-policy read.
+    pub async fn policy_view_on(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+    ) -> Result<(Value, Vec<Rule<'_>>)> {
+        let (choices, floors) = self.stored_on(client, scope).await?;
+        Ok((
+            self.snapshots_from(&choices, &floors),
+            self.rules_from(&choices, &floors),
+        ))
     }
 
     /// Validate an operation choice using the same floor rules as the setter.

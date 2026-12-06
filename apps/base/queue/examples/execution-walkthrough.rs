@@ -330,6 +330,47 @@ impl Specimen {
 inventory::submit! { Contribution::new(WORKERS,"queue/execution-walkthrough",Provenance {module:"base/queue",source:file!(),line:line!()},&Worker {max_attempts:3,validate:allowlist}) }
 inventory::submit! { Contribution::new(HANDLERS,"queue/execution-walkthrough",Provenance {module:"base/queue",source:file!(),line:line!()},&HandlerBinding {service:"base/queue.specimen",capability:"companies.update"}) }
 
+async fn shutdown_log(services: &Services, pool: &bilibi_database_pool::Pool) -> Result<()> {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let capture = seen.clone();
+    bilibi_module_registry::install_log_sink(move |event| {
+        if matches!(event.level, bilibi_module_registry::LogLevel::Error) {
+            capture
+                .lock()
+                .expect("log sink")
+                .push(event.template.to_owned());
+        }
+    });
+    let executor = Executor::from_services(
+        services,
+        pool,
+        Config {
+            concurrency: 1,
+            poll_interval: Duration::from_millis(50),
+            lease_seconds: 3,
+            max_runtime: Duration::from_secs(5),
+        },
+    )?;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let running = tokio::spawn(executor.run(stopped));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let _ = stop.send(true);
+    tokio::time::timeout(Duration::from_secs(5), running)
+        .await
+        .map_err(|_| Error::Internal)?
+        .map_err(|_| Error::Internal)??;
+    let templates = seen.lock().expect("log sink");
+    if templates
+        .iter()
+        .any(|template| template.contains("loop ended"))
+    {
+        eprintln!("shutdown logged a loop failure: {templates:?}");
+        return Err(Error::Internal);
+    }
+    println!("queue shutdown left the loop log quiet");
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     if std::env::var("BILIBI_DISPOSABLE_QUEUE_DEMO").as_deref() != Ok("yes") {
@@ -417,6 +458,10 @@ async fn main() -> Result<()> {
         }
         let _ = stop.send(true);
         return running.await.map_err(|_| Error::Internal)?;
+    }
+    if command == "shutdown-log" {
+        db.release();
+        return shutdown_log(&services, &pool).await;
     }
     if command == "inspect" {
         let rows = client.query("SELECT j.id,j.tenant_id,j.state,j.attempt,j.failure_code,j.actor_kind,j.system_principal,count(e.job_id)::bigint AS effects,(SELECT count(*) FROM queue_company_effects c WHERE c.job_id=j.id)::bigint AS company_effects FROM base_queue_jobs j LEFT JOIN queue_execution_effects e ON e.job_id=j.id WHERE j.worker_id='queue/execution-walkthrough' GROUP BY j.id ORDER BY j.id",&[]).await?;

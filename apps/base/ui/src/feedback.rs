@@ -334,6 +334,44 @@ pub struct Modal<'a> {
     pub body: Html,
 }
 
+/// A list page's create form: [`opener`](Self::opener) is the header's
+/// "+ Noun" button, and this renders the dialog while `open` is set.
+/// Stop rendering it when the person cancels or the record is saved.
+/// The body is the form, unchanged.
+#[derive(Template, Debug)]
+#[template(
+    source = r#"{% import "dialog.html" as ui %}{% call ui::create_dialog(id=id, title=title, cancel_event=cancel_event, body=body, width=width, description=description, open=open) %}{% endcall %}"#,
+    ext = "html"
+)]
+pub struct CreateDialog<'a> {
+    pub id: &'a str,
+    /// The noun on the "+ Noun" button ("Supplier").
+    pub noun: &'a str,
+    pub title: &'a str,
+    pub description: &'a str,
+    pub open: bool,
+    /// Event the header button raises.
+    pub open_event: &'a str,
+    pub cancel_event: &'a str,
+    pub button_id: &'a str,
+    pub width: ModalWidth,
+    pub body: Html,
+}
+
+impl<'a> CreateDialog<'a> {
+    /// The header button that opens the dialog.
+    pub fn opener(&self) -> crate::components::CreateButton<'a> {
+        crate::components::CreateButton {
+            noun: self.noun,
+            href: "",
+            id: self.button_id,
+            class: "",
+            event: self.open_event,
+            button_type: "button",
+        }
+    }
+}
+
 /// A confirmation for an action that cannot be undone. `consequence` is the
 /// title and accessible name, `detail` the description; Cancel comes first and
 /// takes focus, and `confirm` is the verb alone. `working` replaces the

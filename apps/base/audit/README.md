@@ -110,7 +110,7 @@ bounded page), `toggle_retained` (the mutable bookmark; the recorded bit never
 changes), `recent_mutations`, `list_mutations` (period, search, event, bounded
 page), `subject_history` (one record's latest mutations under any of its
 kinds) and `kinds_history` (the latest mutations of every record under a set
-of kinds, for a page that lists a whole set such as Company customisations; a kind given filters counts only the mutations whose values before or after contain one of them). `MutationEntry::withhold` takes a reader's withheld fields out of an
+of kinds, for a page that lists a whole set such as Company customisations; a kind given filters counts only the mutations whose values before or after contain one of them). `lock_action` locks one action as `toggle_retained` does, so a caller changing several in one transaction takes them in ID order. `MutationEntry::withhold` takes a reader's withheld fields out of an
 entry and names them instead. They never ask who may read: this crate sits
 below Authz, so the screens in `base/audit_views` own the capability vocabulary,
 the checks and which fields are withheld.
@@ -219,6 +219,7 @@ the checks and which fields are withheld.
 | Snapshot | One range is one statement, so the head it compares is the head of the rows it read. Rows committed while a verification walks are checked when it reaches them |
 
 - The stored row tracks progress. The request records the start in the same audited transaction that creates the row. The final step records the result.
+- `verification_running` tells whether a request would be refused as already running; `hold_verification_start` locks out other starts until the caller's transaction ends, and a step queues behind it before locking its row. Both are platform-wide: callers restrict them to platform operators.
 - See [Verify audit log](../audit_views/README.md#verify-audit-log) for the browser and AI Connect entry points.
 
 ## Runtime evidence
