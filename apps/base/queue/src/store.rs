@@ -133,48 +133,57 @@ pub async fn hold_ai_for_tenant(
         return Err(Error::Forbidden);
     }
     let tenant = scope.tenant();
+    let targets: Vec<(i64, String, String, i64)> = tx
+        .sql()
+        .query(
+            "SELECT id, state, worker_id, ai_connection_id
+             FROM base_queue_jobs
+             WHERE tenant_id = $1
+               AND ai_connection_id IS NOT NULL
+               AND state IN ('available', 'scheduled')
+               AND attempt = 0
+               AND attempted_at IS NULL
+             ORDER BY id
+             FOR UPDATE",
+            &[&tenant],
+        )
+        .await?
+        .into_iter()
+        .map(|row| {
+            (
+                row.get("id"),
+                row.get("state"),
+                row.get("worker_id"),
+                row.get("ai_connection_id"),
+            )
+        })
+        .collect();
+    if targets.is_empty() {
+        return Ok(Vec::new());
+    }
     let reason = reason.to_owned();
     tx.mutate(move |sql| {
         Box::pin(async move {
-            let rows = sql
-                .query(
-                    "WITH targets AS (
-                        SELECT id, state, worker_id, ai_connection_id
-                        FROM base_queue_jobs
-                        WHERE tenant_id = $1
-                          AND ai_connection_id IS NOT NULL
-                          AND state IN ('available', 'scheduled')
-                          AND attempt = 0
-                          AND attempted_at IS NULL
-                        ORDER BY id
-                        FOR UPDATE
-                    )
-                    UPDATE base_queue_jobs j
-                    SET state = 'held',
-                        held_at = clock_timestamp(),
-                        hold_reason = $2,
-                        updated_at = clock_timestamp()
-                    FROM targets t
-                    WHERE j.id = t.id
-                    RETURNING j.id, t.state AS old_state, j.worker_id, j.ai_connection_id",
-                    &[&tenant, &reason],
-                )
-                .await?;
-            let mut ids = Vec::with_capacity(rows.len());
-            let mut changes = Vec::with_capacity(rows.len());
-            for row in rows {
-                let id: i64 = row.get("id");
-                let old_state: String = row.get("old_state");
-                let worker: String = row.get("worker_id");
-                let ai_connection: i64 = row.get("ai_connection_id");
-                ids.push(id);
-                changes.push(Change {
+            let ids: Vec<i64> = targets.iter().map(|(id, _, _, _)| *id).collect();
+            sql.execute(
+                "UPDATE base_queue_jobs
+                 SET state = 'held',
+                     held_at = clock_timestamp(),
+                     hold_reason = $2,
+                     updated_at = clock_timestamp()
+                 WHERE tenant_id = $1 AND id = ANY($3)",
+                &[&tenant, &reason, &ids],
+            )
+            .await?;
+            let changes = targets
+                .into_iter()
+                .map(|(id, old_state, worker, ai_connection)| Change {
                     kind: "base/queue.job".into(),
                     id,
                     old: json!({"state": old_state}),
                     new: json!({"state": "held", "hold_reason": reason, "worker": worker, "ai_connection_id": ai_connection}),
-                });
-            }
+                })
+                .collect();
             Ok((ids, changes))
         })
     })
