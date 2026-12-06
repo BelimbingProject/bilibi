@@ -3,8 +3,8 @@
 {% import "dialog.html" as d %}
 {% import "tiling.html" as tile %}
 
-                <form id="design-library-wide-modal-form" data-event="close-modal" class="mt-4 space-y-4">
-                  <div class="grid gap-4 sm:grid-cols-2">
+                <form id="design-library-wide-modal-form" data-event="close-modal" class="ui-before ui-form">
+                  <div class="ui-group-gap grid sm:grid-cols-2">
                     {{ self.control("design-library-wide-modal-name")? }}
                     {{ self.control("design-library-wide-modal-code")? }}
                   </div>

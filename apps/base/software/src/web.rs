@@ -760,7 +760,7 @@ impl View {
         let tabs = render(Tabs {
             id: "software-tabs",
             label: "Software",
-            class: "mb-4",
+            class: "ui-after",
             tabs: vec![
                 Tab {
                     id: "software-tab-domains",
@@ -1565,7 +1565,7 @@ impl View {
             Some(message) => render(Alert {
                 kind: StatusKind::Error,
                 id: "software-review-error",
-                class: "mb-3",
+                class: "mb-2",
                 body: Html::text(message),
             })?,
             None => Html::EMPTY,

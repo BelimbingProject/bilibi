@@ -936,49 +936,185 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
 .flex-table [data-viewport]::-webkit-scrollbar-track:horizontal { background: var(--color-surface-sunken); }
 .flex-table [data-viewport]::-webkit-scrollbar-thumb:horizontal { background: var(--color-ink-subtle); border: 3px solid var(--color-surface-sunken); border-radius: 6px; }
 
-/* The notch of an unframed `flex_table/1` is placed its own height (`h-3.5`)
- * above the table, out of flow, so that it stands on the page body rather
- * than on a strip of a card. The table reserves that height plus a 12 px gap
- * above the notch, whatever precedes it (the toolbar's `mb-2` collapses into
- * this margin). A card carries the margin; a titled card also reserves the
- * same space inside its body, so the notch cannot cover its heading.
- * Screen-reader-only headings take no room. The component marks its frame
- * `data-unframed`; no page carries the notch's height. */
-[data-card]:has(> * > [data-table-frame][data-unframed]:nth-child(1 of :not(.sr-only))),
-[data-table-frame][data-unframed]:nth-child(n + 2 of :not(.sr-only)) {
-  margin-top: calc(--spacing(3.5) + --spacing(3));
-}
-
-[data-card-body]:not(:first-child):has(> [data-table-frame][data-unframed]:nth-child(1 of :not(.sr-only))) {
-  padding-top: calc(--spacing(3.5) + --spacing(3));
+/* The notch of an unframed table sits its own height (`h-3.5`, 14 px) above
+ * the table, out of flow. The frame reserves 16 px for it, inside the card,
+ * so the card's top edge and a heading's 8 px / 12 px padding stay level with
+ * a card that has no table. The gap between cards is the page rhythm below,
+ * never this margin. Screen-reader-only headings take no room. The component
+ * marks its frame `data-unframed`; no page carries the notch's height. */
+[data-table-frame][data-unframed] {
+  margin-top: --spacing(4);
 }
 
 [data-live-panel-slot]:has(> :empty) {
   display: none;
 }
 
-@layer utilities {
-  :where(.ui-wide-stack > :nth-last-child(n + 2 of :not([hidden], [data-live-panel-slot]:has(> :empty)))) {
-    margin-block-start: 0;
-    margin-block-end: --spacing(4);
+/* 16 px between groups in a wide stack. Unlayered and important so a card's
+ * own margin cannot widen one gap. Empty panel slots take no space. */
+.ui-wide-stack > :not([hidden], [data-live-panel-slot]:has(> :empty)) {
+  margin-top: 0 !important;
+}
+
+.ui-wide-stack > :nth-last-child(n + 2 of :not([hidden], [data-live-panel-slot]:has(> :empty))) {
+  margin-bottom: --spacing(4) !important;
+}
+
+/* Page rhythm (DESIGN.md, Compact scale). One scale for every page:
+ * 12 px under the title (the header's own padding, and under a section
+ * heading), 16 px between the groups that follow. `!important` because a
+ * page-owned `mt-*` or `space-y-*` is a utility and would otherwise win;
+ * the macros also discard those classes. A dialog keeps its own placement.
+ * A table frame keeps the notch margin above, which is inside the card. */
+[data-page] > :not(dialog) {
+  margin-bottom: 0 !important;
+}
+
+[data-page] > :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot]:has(> :empty))) ~ :where(:not([data-page-header], dialog, [hidden], #flash-group, [data-live-panel-slot]:has(> :empty))) {
+  margin-top: --spacing(4) !important;
+}
+
+[data-page] > [data-page-header] + :where(:not(dialog, [hidden], [data-live-panel-slot]:has(> :empty))) {
+  margin-top: 0 !important;
+}
+
+[data-page] > [data-section-heading] + :where(:not(dialog, [hidden], [data-live-panel-slot]:has(> :empty))) {
+  margin-top: --spacing(3) !important;
+}
+
+[data-page] > [data-table-frame][data-unframed] {
+  margin-top: --spacing(4) !important;
+}
+
+/* The same 16 px between cards one wrapper under the page (a page-owned
+ * stack div). Named stacks and forms already own their gap, so a second
+ * margin here would add to it. */
+[data-page] > :not([data-page-header], [data-card], form, dialog, .ui-stack, .ui-wide-stack, .ui-form, .ui-surface, .ui-dashboard) > [data-card] {
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+}
+
+[data-page] > :not([data-page-header], [data-card], form, dialog, .ui-stack, .ui-wide-stack, .ui-form, .ui-surface, .ui-dashboard) > [data-card] + [data-card] {
+  margin-top: --spacing(4) !important;
+}
+
+/* A form's fields are 12 px apart; its action row is 16 px below them
+ * (the 12 px gap plus 4 px). A form inside a card does not add its own
+ * padding: the card's 12 px is the inset, and a second padding pushed the
+ * fields off the heading. */
+.ui-form {
+  display: flex;
+  flex-direction: column;
+  gap: --spacing(3);
+}
+
+.ui-form > [data-form-actions],
+.ui-form > :last-child:is(div):has(> button, > a) {
+  margin-top: --spacing(1) !important;
+}
+
+[data-card-body] form {
+  padding: 0 !important;
+}
+
+/* 12 px between the pieces of one surface. 16 px between groups when a
+ * page stacks them by class instead of the page rhythm. */
+.ui-surface {
+  display: flex;
+  flex-direction: column;
+  gap: --spacing(3);
+}
+
+.ui-stack {
+  display: flex;
+  flex-direction: column;
+  gap: --spacing(4);
+}
+
+/* A replaced `mt-6` / `p-5` on one element. The stack above owns the gap
+ * between its children, so a child's own margin must not add to it. */
+.ui-before { margin-top: --spacing(4); }
+.ui-after { margin-bottom: --spacing(4); }
+.ui-inset { padding: --spacing(3); }
+
+.ui-stack > *,
+.ui-surface > *,
+.ui-form > * {
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+}
+
+.ui-group-gap {
+  gap: --spacing(4);
+}
+
+/* Dashboard widgets. One column in reading order below xl; from xl, two
+ * columns of the same flat order (even indexes left, odd right) so a short
+ * card does not leave an empty row beside a tall one. The order attributes
+ * put the flat order back when the columns are `display: contents`. While
+ * someone is dragging, order follows the DOM so the card tracks the pointer. */
+.ui-dashboard {
+  display: flex;
+  flex-direction: column;
+  gap: --spacing(4);
+}
+
+.ui-dashboard [data-dashboard-column] {
+  display: contents;
+}
+
+@media (min-width: 80rem) {
+  .ui-dashboard {
+    flex-direction: row;
+    align-items: flex-start;
+  }
+
+  .ui-dashboard [data-dashboard-column] {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    gap: --spacing(4);
+    min-width: 0;
+  }
+
+  .ui-dashboard [data-dashboard-column]:empty {
+    display: none;
   }
 }
 
-/* The shared header leaves 12 px below its action row. A list page's own
- * stack spacing (`space-y-*`) must not add a second gap before the toolbar. */
-[data-page="list"] > [data-page-header] {
-  margin-bottom: 0;
-}
-
-/* A list page's sections stand 12 px apart: a card (a summary above the
- * list, or the table's own card) and whatever follows it, such as the
- * toolbar or a second card. A table card keeps its larger notch margin, and
- * a dialog keeps its own placement. In the components layer so a utility
- * margin a component sets still wins. */
-@layer components {
-  [data-page="list"] > [data-card] + :not(dialog) {
-    margin-top: --spacing(3);
-  }
+@media (max-width: 79.999rem) {
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="0"] { order: 0; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="1"] { order: 1; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="2"] { order: 2; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="3"] { order: 3; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="4"] { order: 4; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="5"] { order: 5; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="6"] { order: 6; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="7"] { order: 7; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="8"] { order: 8; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="9"] { order: 9; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="10"] { order: 10; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="11"] { order: 11; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="12"] { order: 12; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="13"] { order: 13; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="14"] { order: 14; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="15"] { order: 15; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="16"] { order: 16; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="17"] { order: 17; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="18"] { order: 18; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="19"] { order: 19; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="20"] { order: 20; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="21"] { order: 21; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="22"] { order: 22; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="23"] { order: 23; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="24"] { order: 24; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="25"] { order: 25; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="26"] { order: 26; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="27"] { order: 27; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="28"] { order: 28; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="29"] { order: 29; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="30"] { order: 30; }
+  .ui-dashboard:not([data-sort-enabled="true"]) [data-dashboard-order="31"] { order: 31; }
 }
 
 /* A compact row of `flex_table/1` is as short as eighteen pixels, so a badge

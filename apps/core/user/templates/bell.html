@@ -22,7 +22,7 @@
 {% if list.count > list.items.len() %}{% if let Some(url) = list.see_all %}<li><a href="{{ url }}" class="block px-3 py-2 text-sm text-link">All {{ list.count }}{% if list.more %}+{% endif %} {{ list.label|lower }}</a></li>{% endif %}{% endif %}
 {% endif %}
 {% endfor %}
-{% if todo_count == 0 %}<li class="px-3 py-6 text-center text-xs text-ink-subtle">Nothing to do right now.</li>{% endif %}
+{% if todo_count == 0 %}<li class="ui-inset px-3 text-center text-xs text-ink-subtle">Nothing to do right now.</li>{% endif %}
 </ul>
 {% else %}
 <div class="flex items-center justify-between border-b border-line px-3 py-2 bg-surface-muted/50">
@@ -35,7 +35,7 @@
 <ul class="max-h-80 overflow-y-auto divide-y divide-line py-0.5" aria-label="Recent notifications">
 {%- for item in items %}
 <li id="bell-item-{{ item.id }}" class="group">
-<button type="button" data-event="visit" data-target="app-notifications" name="id" value="{{ item.id }}" class="w-full flex items-start gap-2.5 px-3 py-2 text-left transition hover:bg-surface-sunken cursor-pointer {% if item.read %}bg-surface-muted/30{% else %}bg-surface{% endif %}">
+<button type="button" data-event="visit" data-target="app-notifications" name="id" value="{{ item.id }}" class="gap-2 w-full flex items-start px-3 py-2 text-left transition hover:bg-surface-sunken cursor-pointer {% if item.read %}bg-surface-muted/30{% else %}bg-surface{% endif %}">
 <span class="mt-1.5 size-1.5 shrink-0 rounded-full {% if item.read %}bg-transparent{% else %}bg-brand{% endif %}" aria-hidden="true"></span>
 <div class="min-w-0 flex-1">
 <span class="block text-xs truncate {% if item.read %}font-normal text-ink-muted{% else %}font-semibold text-ink{% endif %}">{{ item.title }}</span>
@@ -44,7 +44,7 @@
 </button>
 </li>
 {%- endfor %}
-{% if items.is_empty() %}<li class="px-3 py-6 text-center text-xs text-ink-subtle">You're all caught up.</li>{% endif %}
+{% if items.is_empty() %}<li class="ui-inset px-3 text-center text-xs text-ink-subtle">You're all caught up.</li>{% endif %}
 </ul>
 {% if !items.is_empty() %}<div class="border-t border-line bg-surface-muted/30 px-3 py-1.5 text-center">
 <a href="/notifications" class="text-xs font-medium text-brand hover:underline">All notifications</a>

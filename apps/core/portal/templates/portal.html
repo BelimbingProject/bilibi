@@ -11,12 +11,12 @@
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="customer-portal-page", variant=bilibi_ui::PageVariant::List) %}
 {% call ui::header(subtitle=crate::web::DESCRIPTION, actions=actions) %}Customer portal{% endcall %}
-{% call ui::card(id="customer-portal-site", title="Portal", class="mb-4") %}
+{% call ui::card(id="customer-portal-site", title="Portal") %}
 {% if let Some(edit) = options_form %}
-<form id="customer-options-form" data-event="refresh_options" data-change data-submit-event="save_options" class="space-y-4">
+<form id="customer-options-form" data-event="refresh_options" data-change data-submit-event="save_options" class="ui-form">
 {% call feedback::error_summary(summary=edit.summary) %}{% endcall %}
 {% call form::input(field=edit.registration) %}{% endcall %}
-<div class="flex items-center gap-4">
+<div class="gap-2 flex items-center">
 {% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, button_type="submit", id="customer-options-save", working="Saving…") %}Save{% endcall %}
 {% call ui::button(button_type="button", event="cancel_options", id="customer-options-cancel") %}Cancel{% endcall %}
 </div>
@@ -25,20 +25,20 @@
 {{ site_facts }}
 {% endif %}
 {% endcall %}
-{% call ui::card(id="customer-invitations-card", title="Invitations", class="mb-4", inner_class="p-0") %}{{ table }}{% endcall %}
-{% call ui::card(id="customer-requests-card", title="Requests for an account", class="mb-4", inner_class="p-0") %}{{ requests }}{% endcall %}
+{% call ui::card(id="customer-invitations-card", title="Invitations", inner_class="p-0") %}{{ table }}{% endcall %}
+{% call ui::card(id="customer-requests-card", title="Requests for an account", inner_class="p-0") %}{{ requests }}{% endcall %}
 {% call ui::card(id="customer-accounts-card", title="Customer accounts", inner_class="p-0") %}{{ accounts }}{% endcall %}
 {{ roles_modal }}
 {% endcall %}
 {% if let Some(invite) = invite %}
 {% call dialog::modal(id="customer-invite-modal", title=invite_title, cancel_event="cancel_invite", owns_flash=true, messages=flash) %}
-<form id="customer-invite-form" data-event="refresh_invite" data-change data-submit-event="invite" class="mt-6 space-y-4" novalidate>
+<form id="customer-invite-form" data-event="refresh_invite" data-change data-submit-event="invite" class="ui-before ui-form" novalidate>
 {% call feedback::error_summary(summary=invite.summary) %}{% endcall %}
 {{ invite.person }}
 {% if let Some(affiliation) = invite.affiliation %}{% call form::input(field=affiliation) %}{% endcall %}{% endif %}
 {% call form::input(field=invite.name) %}{% endcall %}
 {% call form::input(field=invite.email) %}{% endcall %}
-<div class="flex items-center gap-4 pt-2">
+<div class="gap-2 flex items-center pt-2">
 {% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, button_type="submit", id="customer-invite-send", working="Sending…") %}{{ invite_submit }}{% endcall %}
 {% call ui::button(button_type="button", event="cancel_invite", id="customer-invite-cancel") %}Cancel{% endcall %}
 </div>

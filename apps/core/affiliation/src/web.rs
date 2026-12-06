@@ -592,7 +592,7 @@ impl Panel {
             body.push(&render(bilibi_ui::Alert {
                 id: &self.dom("add-notice"),
                 kind: bilibi_ui::StatusKind::Error,
-                class: "mb-3",
+                class: "mb-2",
                 body: Html::text(&self.form_notice),
             })?);
         }

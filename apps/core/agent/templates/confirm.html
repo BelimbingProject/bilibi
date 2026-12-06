@@ -2,10 +2,10 @@
     (/ai/confirm/{id}): shows only what will happen and one 2FA code input. -#}
 {%- import "components.html" as ui -%}
 {%- import "forms.html" as form -%}
-<div id="ai-confirm-page" data-shared-ui class="space-y-4">
+<div id="ai-confirm-page" data-shared-ui class="ui-stack">
 {% call ui::header(subtitle=subtitle, actions=connections, pin=false) %}{{ title }}{% endcall %}
 {% if let Some(step) = step_up %}
-<div id="ai-confirm-card" class="space-y-4">
+<div id="ai-confirm-card" class="ui-stack">
 {% call ui::facts(id="ai-confirm-details") %}
 {% call ui::fact(title="AI connection", id="ai-confirm-app") %}{{ app_name }}{% endcall %}
 {% if is_permission %}
@@ -22,7 +22,7 @@
 {% else %}
 <p class="text-sm text-ink-muted">Entering your 2FA code confirms this action and opens your 2FA window for this AI connection.</p>
 {% endif %}
-<form id="ai-confirm-form" data-event="confirm" class="space-y-3">
+<form id="ai-confirm-form" data-event="confirm" class="ui-form">
 {{ error }}
 {% call form::step_up(step=step) %}{% endcall %}
 </form>

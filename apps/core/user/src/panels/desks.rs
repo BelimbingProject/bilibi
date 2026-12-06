@@ -498,7 +498,7 @@ impl Desks {
                     id: &format!("{}-notice", self.anchor),
                     kind: *kind,
                     dismiss_event: "desk_clear_notice",
-                    class: "mb-3",
+                    class: "mb-2",
                     body: Html::text(message),
                 })
             })

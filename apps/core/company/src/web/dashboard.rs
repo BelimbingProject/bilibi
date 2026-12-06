@@ -278,7 +278,6 @@ impl LiveState<Scope, Error> for CurrentCompany {
                     body.push(&facts);
                     render(&Card {
                         id: "dashboard-current-company",
-                        inner_class: "p-5 sm:p-6",
                         role: "region",
                         labelledby: "dashboard-current-company-heading",
                         body,

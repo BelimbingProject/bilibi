@@ -5,13 +5,13 @@
 {% import "credential.html" as credential %}
 {% import "feedback.html" as fb %}
 <div id="two-factor-setup-prompt" data-shared-ui class="mx-auto w-full max-w-md">
-{% call credential::card(id="two-factor-setup-card", class="flex flex-col gap-4 p-5") %}
+{% call credential::card(id="two-factor-setup-card", class="ui-group-gap ui-inset flex flex-col") %}
 {% call credential::heading(title=heading, intro=intro) %}{% endcall %}
 {%- if !notice.is_empty() %}{% call fb::alert(kind=bilibi_ui::StatusKind::Warning, id="two-factor-notice") %}{{ notice }}{% endcall %}{% endif -%}
 {%- if stage == "off" && !impersonating %}
 <form id="two-factor-start-form" data-event="start" class="flex flex-col">{{ password }}{% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, class="w-full", id="two-factor-start", button_type="submit", working="Checking…") %}{% call ui::icon(name="shield-check", class="size-4") %}{% endcall %}Set up authenticator app{% endcall %}</form>
 {%- elif stage == "setup" %}
-<div id="two-factor-setup" class="space-y-4">{% include "two_factor_enroll.html" %}</div>
+<div id="two-factor-setup" class="ui-stack">{% include "two_factor_enroll.html" %}</div>
 {%- elif stage == "on" %}
 <div id="two-factor-already-on" class="flex flex-col gap-3">{% call fb::alert(kind=bilibi_ui::StatusKind::Info, id="two-factor-on-notice") %}2FA is already on for this account.{% endcall %}{{ continue_action }}</div>
 {%- endif %}

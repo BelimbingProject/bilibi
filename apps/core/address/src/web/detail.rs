@@ -544,7 +544,6 @@ impl Detail {
         })?);
         render(Card {
             id: "address-details-card",
-            inner_class: "p-5 sm:p-6",
             role: "region",
             labelledby: "address-details-heading",
             body,
@@ -641,7 +640,6 @@ impl Detail {
         }
         render(Card {
             id: "address-location-card",
-            inner_class: "p-5 sm:p-6",
             role: "region",
             labelledby: "address-location-heading",
             body,
@@ -712,7 +710,6 @@ impl Detail {
         })?);
         render(Card {
             id: "address-provenance-card",
-            inner_class: "p-5 sm:p-6",
             role: "region",
             labelledby: "address-provenance-heading",
             body,

@@ -786,7 +786,7 @@ impl Board {
         let tabs = render(Tabs {
             id: "schedule-tabs",
             label: "Schedule views",
-            class: "mt-5",
+            class: "ui-before",
             tabs: tab_paths
                 .iter()
                 .map(|(dom, href, id, label)| Tab {
@@ -998,7 +998,7 @@ impl Board {
             render(Alert {
                 kind: StatusKind::Error,
                 id: "schedule-tasks-unavailable",
-                class: "mt-4",
+                class: "ui-before",
                 body: Html::text("Scheduled tasks are unavailable."),
             })?
         } else {
@@ -1006,7 +1006,7 @@ impl Board {
         };
         let card = render(Card {
             id: "schedule-tasks-card",
-            class: "mt-4",
+            class: "ui-before",
             inner_class: "p-0",
             body: render(table)?,
             ..Card::default()
@@ -1172,7 +1172,7 @@ impl Board {
         }
         let toolbar = render(FilterToolbar {
             event: "filter_runs",
-            class: "mt-4",
+            class: "ui-before",
             ..FilterToolbar::new("schedule-history-filters", {
                 controls.extend(vec![
                     ToolbarControl::select(
@@ -1301,19 +1301,19 @@ impl Board {
             Loaded::InvalidFilters => render(Alert {
                 kind: StatusKind::Warning,
                 id: "schedule-history-invalid",
-                class: "mt-4",
+                class: "ui-before",
                 body: Html::text("The start date must not be after the end date."),
             })?,
             Loaded::Unavailable => render(Alert {
                 kind: StatusKind::Error,
                 id: "schedule-history-unavailable",
-                class: "mt-4",
+                class: "ui-before",
                 body: Html::text("Run history is unavailable."),
             })?,
         };
         let card = render(Card {
             id: "schedule-runs-card",
-            class: "mt-4",
+            class: "ui-before",
             inner_class: "p-0",
             body: render(table)?,
             ..Card::default()
@@ -1430,7 +1430,6 @@ fn retention_panel(days: Option<i64>, can_manage: bool) -> Result<Html> {
     render(Card {
         id: "schedule-retention",
         title: "Schedule history retention",
-        inner_class: "p-4",
         body,
         ..Card::default()
     })

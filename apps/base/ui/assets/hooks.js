@@ -1352,7 +1352,23 @@
         if (!this.dragged) return
         this.dragged.classList.remove("opacity-40")
         this.dragged = null
-        this.emit("reorder_widgets", {ids: [...this.el.querySelectorAll("[data-widget-id]")].map(item => item.dataset.widgetId)})
+        this.emit("reorder_widgets", {ids: this.widgetIds()})
+      }
+      this.widgetIds = () => {
+        const columns = [...this.el.querySelectorAll("[data-dashboard-column]")]
+        if (columns.length === 0) {
+          return [...this.el.querySelectorAll("[data-widget-id]")].map(item => item.dataset.widgetId)
+        }
+        // Row then column, so the flat order matches the two columns the page
+        // paints (even index left, odd index right) after the server renders it.
+        const placed = []
+        columns.forEach((column, x) => {
+          ;[...column.querySelectorAll(":scope > [data-widget-id]")].forEach((item, y) => {
+            placed.push({x, y, id: item.dataset.widgetId})
+          })
+        })
+        placed.sort((a, b) => a.y - b.y || a.x - b.x)
+        return placed.map(item => item.id)
       }
       this.el.addEventListener("dragstart", this.onDragStart)
       this.el.addEventListener("dragover", this.onDragOver)

@@ -15,7 +15,7 @@
 {%- if tree.is_empty() %}
 <a id="shared-workspace-start" href="/workspace" class="inline-block text-sm text-link underline">Open a workspace to share its current tiles</a>
 {%- else %}
-<form id="shared-workspace-form" data-event="publish_layout" class="mt-4 space-y-2">
+<form id="shared-workspace-form" data-event="publish_layout" class="ui-before space-y-2">
 {% call form::input(field=label) %}{% endcall %}
 <input type="hidden" name="layout[tree]" value="{{ tree }}" />
 {% call form::multi_select(control=roles) %}{% endcall %}

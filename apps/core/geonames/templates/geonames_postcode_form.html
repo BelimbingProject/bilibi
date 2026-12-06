@@ -2,7 +2,7 @@
     Enter or Save raises save-postcode with the same values (phx-submit). -#}
 {%- import "components.html" as ui -%}
 {%- import "forms.html" as form -%}
-<form id="postcode-form" data-preserve-newer-draft data-event="validate-postcode" data-change data-submit-event="save-postcode" class="mt-4 space-y-4">
+<form id="postcode-form" data-preserve-newer-draft data-event="validate-postcode" data-change data-submit-event="save-postcode" class="ui-before ui-form">
 <div class="grid gap-x-4 sm:grid-cols-2">
 {% call form::combobox(combo=country) %}{% endcall %}
 {% call form::input(field=postcode) %}{% endcall %}
@@ -13,7 +13,7 @@
 {% call form::input(field=longitude) %}{% endcall %}
 {% call form::input(field=accuracy) %}{% endcall %}
 </div>
-<div class="mt-6 flex justify-end gap-2">
+<div class="ui-before flex justify-end gap-2">
 {% call ui::button(id="postcode-cancel", button_type="button", event="close-postcode-modal") %}Cancel{% endcall %}
 {% call ui::button(id="postcode-save", button_type="submit", variant=bilibi_ui::ButtonVariant::Primary, working="Saving…") %}Save{% endcall %}
 </div>

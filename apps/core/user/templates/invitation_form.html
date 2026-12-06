@@ -1,8 +1,8 @@
 {#- The member invitation form uses only shared typed form controls. -#}
-<form id="invitation-form" method="post" data-preserve-newer-draft{% if invited %} data-draft-saved{% endif %} data-event="validate" data-change data-submit-event="invite" class="rounded-xl border border-line bg-surface px-6 py-5" novalidate>
+<form id="invitation-form" method="post" data-preserve-newer-draft{% if invited %} data-draft-saved{% endif %} data-event="validate" data-change data-submit-event="invite" class="ui-inset ui-form rounded-xl border border-line bg-surface" novalidate>
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="_event" value="invite">
 {{ name }}{{ email }}{{ company }}{{ roles }}
 {{ step_up }}
-<div class="mt-2 flex items-center gap-4">{{ submit }}{{ cancel }}</div>
+<div class="gap-2 mt-2 flex items-center">{{ submit }}{{ cancel }}</div>
 </form>

@@ -536,7 +536,7 @@ impl LiveState<Scope, Error> for Profile {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div class="flex items-center gap-3"><span class="shrink-0">{{ preview|safe }}</span>{% if !has_image %}<span class="text-xs text-ink-muted">You see your initials until you upload a picture.</span>{% endif %}</div><div class="mt-3">{{ input|safe }}</div>"#,
+    source = r#"<div class="flex items-center gap-3"><span class="shrink-0">{{ preview|safe }}</span>{% if !has_image %}<span class="text-xs text-ink-muted">You see your initials until you upload a picture.</span>{% endif %}</div><div class="mt-2">{{ input|safe }}</div>"#,
     ext = "html"
 )]
 struct ProfileImageFields {

@@ -6,7 +6,7 @@
 {% macro family(slug, href, icon, label, title="") %}
 <a id="component-menu-{{ slug }}" href="{{ href }}"{% if !title.is_empty() %} title="{{ title }}"{% endif %} class="group flex items-center gap-2 rounded-md px-2 py-1 text-sm text-link hover:bg-surface hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-strong/40">{% call ui::icon(name=icon, class="size-4 shrink-0 text-muted group-hover:text-brand-strong") %}{% endcall %}{{ label }}</a>
 {% endmacro %}
-      <section id="components" class="grid items-start gap-5 sm:grid-cols-[13rem_minmax(0,1fr)]">
+      <section id="components" class="ui-group-gap grid items-start sm:grid-cols-[13rem_minmax(0,1fr)]">
         <aside id="component-secondary-menu" class="rounded-xl border border-line bg-surface-muted p-2 shadow-xs sm:sticky sm:top-4 sm:max-h-[calc(100svh-8rem)] sm:overflow-y-auto">
           <nav aria-label="Component families" class="space-y-0.5">
             {% call family(slug="foundations", href="/system/design-library", icon="swatch", label="A. Foundations", title="Opens the Theme page") %}{% endcall %}
@@ -23,7 +23,7 @@
           </nav>
         </aside>
 
-        <div id="component-content" data-hook="BrowserTimeZone" class="min-w-0 space-y-6">
+        <div id="component-content" data-hook="BrowserTimeZone" class="ui-stack min-w-0">
           {{ self.component_page_structure()? }}
 
           {{ self.component_navigation_links()? }}

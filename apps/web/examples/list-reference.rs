@@ -291,7 +291,7 @@ fn forbidden() -> Result<String> {
     let mut html = header;
     html.push(&render(Card {
         id: "vendors-card",
-        inner_class: "px-2 py-8",
+        inner_class: "px-2",
         body: render(EmptyState::forbidden("view vendors").id("vendors-forbidden"))?,
         ..Card::default()
     })?);

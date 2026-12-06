@@ -48,7 +48,6 @@ pub(super) fn cards(
         run.push(&render(form)?);
         cards.push(&render(Card {
             id: &format!("{form_id}-card"),
-            inner_class: "p-4",
             role: "region",
             labelledby: &format!("{form_id}-heading"),
             body: run,

@@ -1981,10 +1981,10 @@ impl AddMore {
     }
 }
 
-/// A live form: raises `event` on submit, or on change when `change` is set. It
-/// spaces `body` and puts the `actions` buttons on one row after it. [`Form::submit_event`] renders a validating form with a
-/// different submission event. [`Form::posting`] adds the session token so the
-/// same submit runs when JavaScript is off.
+/// A live form: raises `event` on submit, or on change when `change` is set.
+/// Fields sit 12 px apart and `actions` follow 16 px later, on one row.
+/// [`Form::submit_event`] renders a validating form with a different submission event.
+/// [`Form::posting`] adds the session token so the same submit runs when JavaScript is off.
 #[derive(Template, Debug, Default)]
 #[template(
     source = r#"{% import "forms.html" as forms %}{% call forms::form(id=id, event=event, change=change, class=class, actions=actions) %}{{ body|safe }}{% endcall %}"#,

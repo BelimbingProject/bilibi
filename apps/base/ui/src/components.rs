@@ -233,6 +233,68 @@ fn class_tokens(class: &str) -> impl Iterator<Item = &str> {
     class.split_whitespace()
 }
 
+/// The utility after its variant prefixes (`sm:`, `hover:`), without a leading
+/// `!` or `-`, so `sm:! -mt-4` and `-mt-4` are judged like `mt-4`.
+fn bare_utility(token: &str) -> &str {
+    let utility = token.rsplit(':').next().unwrap_or(token);
+    let utility = utility.strip_prefix('!').unwrap_or(utility);
+    utility.strip_prefix('-').unwrap_or(utility)
+}
+
+fn starts_with_any(utility: &str, prefixes: &[&str]) -> bool {
+    prefixes.iter().any(|prefix| utility.starts_with(prefix))
+}
+
+/// Vertical margin and `space-y` choose a gap between blocks. The page rhythm,
+/// `stack` and `form` own those gaps (`DESIGN.md`, Compact scale).
+fn is_vertical_margin(token: &str) -> bool {
+    starts_with_any(bare_utility(token), &["mt-", "mb-", "my-", "space-y-"])
+}
+
+fn is_padding(token: &str) -> bool {
+    starts_with_any(
+        bare_utility(token),
+        &["p-", "px-", "py-", "pt-", "pr-", "pb-", "pl-", "ps-", "pe-"],
+    )
+}
+
+fn keep_classes(class: &str, drop: impl Fn(&str) -> bool) -> String {
+    class_tokens(class)
+        .filter(|token| !drop(token))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Classes on `ui::page`. A caller's `space-y-*` or vertical margin would stack
+/// a second gap on the page rhythm, so it is discarded. Padding stays: the
+/// component specimens frame a page in a dashed box.
+pub fn page_class(class: &str) -> String {
+    keep_classes(class, is_vertical_margin)
+}
+
+/// Classes on the card's outer element. The gap between cards is the page
+/// rhythm, never a caller's `mt-*`.
+pub fn card_outer_class(class: &str) -> String {
+    keep_classes(class, is_vertical_margin)
+}
+
+/// Classes on `section_heading`. Padding (`p-5 pb-0`) and vertical margin
+/// would move the heading off the 8 px / 12 px rhythm the page draws for it.
+pub fn section_heading_class(class: &str) -> String {
+    keep_classes(class, |token| {
+        is_vertical_margin(token) || is_padding(token)
+    })
+}
+
+/// Classes on `form`. The form owns the 12 px field gap and the 16 px before
+/// its actions; a caller's `space-y-*`, vertical margin or padding (`p-4`
+/// inside a card) would add a second one.
+pub fn form_class(class: &str) -> String {
+    keep_classes(class, |token| {
+        is_vertical_margin(token) || is_padding(token)
+    })
+}
+
 /// `inner_class` carrying `p-0` is the flat-corner signal: a card framing a
 /// table and its pager drops its radius so the table picks up no corner.
 pub fn card_flat(inner_class: &str) -> bool {

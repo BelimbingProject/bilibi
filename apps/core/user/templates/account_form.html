@@ -2,7 +2,7 @@
     controls. The form is `data-change`, so each change raises `validate`
     (refreshing the affiliation choices of the chosen person) and the submit
     raises `create`. -#}
-<form id="user-form" data-event="validate" data-change data-submit-event="create" class="rounded-xl border border-line bg-surface px-6 py-5" novalidate>
+<form id="user-form" data-event="validate" data-change data-submit-event="create" class="ui-inset ui-form rounded-xl border border-line bg-surface px-6" novalidate>
 {{ person }}{{ desk }}{{ name }}{{ email }}{{ password }}
-<div class="mt-2 flex items-center gap-4">{{ submit }}{{ cancel }}</div>
+<div class="gap-2 mt-2 flex items-center">{{ submit }}{{ cancel }}</div>
 </form>

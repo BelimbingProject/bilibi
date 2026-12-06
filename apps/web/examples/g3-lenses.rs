@@ -195,7 +195,7 @@ impl LensState {
             )
         };
         Html::raw(format!(
-            r#"<div id="clock-switch" role="group" aria-label="Timestamp clock" class="mb-6 flex items-center gap-1 text-xs text-ink-muted"><span class="mr-1">Timestamps in</span>{}{}{}</div>"#,
+            r#"<div id="clock-switch" role="group" aria-label="Timestamp clock" class="ui-after flex items-center gap-1 text-xs text-ink-muted"><span class="mr-1">Timestamps in</span>{}{}{}</div>"#,
             button(Mode::Company, "Company (Kuala Lumpur)"),
             button(Mode::Utc, "UTC"),
             button(Mode::Local, "Local"),

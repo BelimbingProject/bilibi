@@ -1317,7 +1317,7 @@ impl Detail {
         }
         render(Card {
             id: "activity-related-card",
-            class: "mt-6",
+            class: "ui-before",
             role: "region",
             labelledby: "activity-related-heading",
             body,
@@ -1544,7 +1544,7 @@ impl Detail {
                     id: "activity-guest-form",
                     event: "guest_change",
                     change: true,
-                    class: "mt-4",
+                    class: "ui-before",
                     body: fields,
                     actions: add,
                 }
@@ -1554,7 +1554,7 @@ impl Detail {
         }
         render(Card {
             id: "activity-guests",
-            class: "mt-6",
+            class: "ui-before",
             role: "region",
             labelledby: "activity-guests-heading",
             body,
@@ -1656,7 +1656,7 @@ impl Detail {
         render(Alert {
             kind: StatusKind::Warning,
             id: "activity-conflicts",
-            class: "mt-6",
+            class: "ui-before",
             body,
         })
     }
@@ -1816,7 +1816,7 @@ impl Detail {
         })?);
         body.push(&render(Card {
             id: "activity-text",
-            class: "mt-6",
+            class: "ui-before",
             role: "region",
             labelledby: "activity-text-heading",
             body: text,
@@ -1976,7 +1976,7 @@ pub(super) fn dialog_errors(id: &str, errors: &[String]) -> Result<Html> {
     render(Alert {
         kind: StatusKind::Error,
         id,
-        class: "mb-3",
+        class: "mb-2",
         body: Html::text(&errors.join(" ")),
     })
 }

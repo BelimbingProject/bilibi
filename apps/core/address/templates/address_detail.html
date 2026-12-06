@@ -8,6 +8,6 @@
 {% call ui::page(id="address-show-page", variant=bilibi_ui::PageVariant::Detail) %}
 {% call workspace::announce(kind="core/address", record_id=address_id) %}{% endcall %}
 {{ header|safe }}
-<div class="space-y-6">{{ details|safe }}{{ location|safe }}{{ provenance|safe }}{{ linked|safe }}</div>
+<div class="ui-stack">{{ details|safe }}{{ location|safe }}{{ provenance|safe }}{{ linked|safe }}</div>
 {% endcall %}
 </div>

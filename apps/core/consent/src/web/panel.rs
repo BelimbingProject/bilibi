@@ -593,7 +593,6 @@ impl Panel {
         })?;
         let card = render(Card {
             id: &format!("{}-card", self.anchor),
-            inner_class: "p-5 sm:p-6",
             role: "region",
             labelledby: &heading_id,
             body: content,
@@ -665,7 +664,6 @@ impl Panel {
         let content = render(Stack { parts })?;
         let card = render(Card {
             id: &format!("{}-card", self.anchor),
-            inner_class: "p-5 sm:p-6",
             role: "region",
             labelledby: &heading_id,
             body: content,

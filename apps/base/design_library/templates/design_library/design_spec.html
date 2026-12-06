@@ -2,14 +2,14 @@
 {% import "feedback.html" as fb %}
 {% import "dialog.html" as d %}
 {% import "tiling.html" as tile %}
-      <section id="specifications" class="space-y-8">
-        <section id="accepted-design" class="space-y-6">
+      <section id="specifications" class="ui-stack">
+        <section id="accepted-design" class="ui-stack">
           <div>
             <h2 class="text-base font-semibold text-ink-strong">Accepted choices</h2><p class="text-sm text-ink-muted">
               These are the current rules for Bilibi.
             </p>
           </div>
-          <section id="spec-shell" class="space-y-3">
+          <section id="spec-shell" class="ui-surface">
             <h2 class="text-base font-semibold text-ink">
               Application shell
             </h2>
@@ -23,40 +23,40 @@
               Menus close on Escape or outside click and return keyboard focus to their trigger on Escape. The narrow drawer contains keyboard focus and returns it to the sidebar toggle when closed.
             </p>
           </section>
-          <section id="spec-theme" class="space-y-3">
+          <section id="spec-theme" class="ui-surface">
             <h3 class="text-sm font-semibold text-ink">Theme</h3>
             <div class="grid gap-3 lg:grid-cols-2">
-              {% call ui::card(id="spec-t01", inner_class="p-4") %}{{ self.card_spec_t01()? }}{% endcall %}
-              {% call ui::card(id="spec-d01", inner_class="p-4") %}{{ self.card_spec_d01()? }}{% endcall %}
-              {% call ui::card(id="spec-d02", inner_class="p-4") %}{{ self.card_spec_d02()? }}{% endcall %}
+              {% call ui::card(id="spec-t01") %}{{ self.card_spec_t01()? }}{% endcall %}
+              {% call ui::card(id="spec-d01") %}{{ self.card_spec_d01()? }}{% endcall %}
+              {% call ui::card(id="spec-d02") %}{{ self.card_spec_d02()? }}{% endcall %}
             </div>
           </section>
 
-          <section id="spec-components" class="space-y-3">
+          <section id="spec-components" class="ui-surface">
             <h3 class="text-sm font-semibold text-ink">Components</h3>
             <div class="grid gap-3 lg:grid-cols-2">
-              {% call ui::card(id="spec-c01", inner_class="p-4") %}{{ self.card_spec_c01()? }}{% endcall %}
-              {% call ui::card(id="spec-c02", inner_class="p-4") %}{{ self.card_spec_c02()? }}{% endcall %}
-              {% call ui::card(id="spec-c03", inner_class="p-4") %}{{ self.card_spec_c03()? }}{% endcall %}
-              {% call ui::card(id="spec-c04", inner_class="p-4") %}{{ self.card_spec_c04()? }}{% endcall %}
-              {% call ui::card(id="spec-c05", inner_class="p-4") %}{{ self.card_spec_c05()? }}{% endcall %}
-              {% call ui::card(id="spec-c06", inner_class="p-4") %}{{ self.card_spec_c06()? }}{% endcall %}
+              {% call ui::card(id="spec-c01") %}{{ self.card_spec_c01()? }}{% endcall %}
+              {% call ui::card(id="spec-c02") %}{{ self.card_spec_c02()? }}{% endcall %}
+              {% call ui::card(id="spec-c03") %}{{ self.card_spec_c03()? }}{% endcall %}
+              {% call ui::card(id="spec-c04") %}{{ self.card_spec_c04()? }}{% endcall %}
+              {% call ui::card(id="spec-c05") %}{{ self.card_spec_c05()? }}{% endcall %}
+              {% call ui::card(id="spec-c06") %}{{ self.card_spec_c06()? }}{% endcall %}
             </div>
           </section>
 
-          <section id="spec-structure-data" class="space-y-3">
+          <section id="spec-structure-data" class="ui-surface">
             <h3 class="text-sm font-semibold text-ink">Structure and data</h3>
             <div class="grid gap-3 lg:grid-cols-2">
-              {% call ui::card(id="spec-d03", inner_class="p-4") %}{{ self.card_spec_d03()? }}{% endcall %}
-              {% call ui::card(id="spec-d04", inner_class="p-4") %}{{ self.card_spec_d04()? }}{% endcall %}
+              {% call ui::card(id="spec-d03") %}{{ self.card_spec_d03()? }}{% endcall %}
+              {% call ui::card(id="spec-d04") %}{{ self.card_spec_d04()? }}{% endcall %}
             </div>
           </section>
 
-          <section id="spec-experience" class="space-y-3">
+          <section id="spec-experience" class="ui-surface">
             <h3 class="text-sm font-semibold text-ink">Experience</h3>
             <div class="grid gap-3 lg:grid-cols-2">
-              {% call ui::card(id="spec-d05", inner_class="p-4") %}{{ self.card_spec_d05()? }}{% endcall %}
-              {% call ui::card(id="spec-d06", inner_class="p-4") %}{{ self.card_spec_d06()? }}{% endcall %}
+              {% call ui::card(id="spec-d05") %}{{ self.card_spec_d05()? }}{% endcall %}
+              {% call ui::card(id="spec-d06") %}{{ self.card_spec_d06()? }}{% endcall %}
             </div>
           </section>
         </section>

@@ -851,7 +851,7 @@ impl Detail {
         })?);
         render(Card {
             id: "document-duplicates",
-            class: "mt-6",
+            class: "ui-before",
             role: "region",
             labelledby: "document-duplicates-heading",
             body,
@@ -1550,7 +1550,7 @@ impl Detail {
         body.push(&render(table)?);
         render(Card {
             id: "document-revisions",
-            class: "mt-6",
+            class: "ui-before",
             role: "region",
             labelledby: "document-revisions-heading",
             body,
@@ -1645,7 +1645,7 @@ impl Detail {
         }
         render(Card {
             id: "document-related",
-            class: "mt-6",
+            class: "ui-before",
             role: "region",
             labelledby: "document-related-heading",
             body,
@@ -1766,7 +1766,7 @@ impl Detail {
         })?);
         render(Card {
             id: "document-sharing",
-            class: "mt-6",
+            class: "ui-before",
             role: "region",
             labelledby: "document-sharing-heading",
             body,

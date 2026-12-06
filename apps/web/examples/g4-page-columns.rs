@@ -374,7 +374,7 @@ impl State {
             )
         };
         Ok(Html::raw(format!(
-            r#"<div id="g4-controls" class="mb-4 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-ink-muted"><div id="clock-switch" role="group" aria-label="Timestamp clock" class="flex items-center gap-1"><span class="mr-1">Timestamps in</span>{}{}{}</div><div id="restriction-switch" role="group" aria-label="Unit cost restriction" class="flex items-center gap-1"><span class="mr-1">Unit cost for my roles</span>{}{}</div></div>"#,
+            r#"<div id="g4-controls" class="ui-after flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-ink-muted"><div id="clock-switch" role="group" aria-label="Timestamp clock" class="flex items-center gap-1"><span class="mr-1">Timestamps in</span>{}{}{}</div><div id="restriction-switch" role="group" aria-label="Unit cost restriction" class="flex items-center gap-1"><span class="mr-1">Unit cost for my roles</span>{}{}</div></div>"#,
             clock(Mode::Company, "Company (Kuala Lumpur)"),
             clock(Mode::Utc, "UTC"),
             clock(Mode::Local, "Local"),

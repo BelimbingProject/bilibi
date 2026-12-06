@@ -420,7 +420,7 @@ impl Panel {
         table.target = anchor;
         table.caption = "Documents shared with you";
         table.framed = false;
-        table.class = "mt-4";
+        table.class = "ui-before";
         table.empty = Some(TableEmpty::Content(Html::text(
             "Nothing has been shared with you here yet.",
         )));
@@ -445,7 +445,6 @@ impl Panel {
         }
         let card = render(Card {
             id: &format!("{anchor}-card"),
-            inner_class: "p-5 sm:p-6",
             role: "region",
             labelledby: &heading_id,
             body,

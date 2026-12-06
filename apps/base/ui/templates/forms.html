@@ -254,15 +254,16 @@
 {% endmacro %}
 
 {#- A live form (its pages write the tag by hand): it
-    raises event on submit, spaces its fields one compact step apart and puts
-    its actions (an Html fragment of buttons) on one wrapping row after them.
+    raises event on submit. Fields sit 12 px apart and the actions (an Html
+    fragment of buttons) follow 16 px later, on one wrapping row. A caller's
+    spacing or padding classes are discarded.
     The body is the fields. A form that must also react as values change adds
     change=true (data-change); then submit_event names the event Enter and a
     submit button raise instead of one more change (data-submit-event).
     csrf is the session token: the form then posts, so the same submit runs
     when JavaScript is off. Without it the tag has no method. -#}
 {% macro form(id, event, change=false, class="", actions=bilibi_ui::Html::EMPTY, submit_event="", csrf="", keep_draft=false) %}
-<form id="{{ id }}"{% if !csrf.is_empty() %} method="post"{% endif %} data-event="{{ event }}"{% if change %} data-change{% endif %}{% if !submit_event.is_empty() %} data-submit-event="{{ submit_event }}"{% endif %}{% if keep_draft %} data-preserve-newer-draft{% endif %} class="space-y-3{% if !class.is_empty() %} {{ class }}{% endif %}">{% if !csrf.is_empty() %}<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="_event" value="{% if !submit_event.is_empty() %}{{ submit_event }}{% else %}{{ event }}{% endif %}">{% endif %}{{ caller() }}{% if !actions.is_empty() %}<div class="flex flex-wrap items-center gap-2">{{ actions|safe }}</div>{% endif %}</form>
+<form id="{{ id }}"{% if !csrf.is_empty() %} method="post"{% endif %} data-event="{{ event }}"{% if change %} data-change{% endif %}{% if !submit_event.is_empty() %} data-submit-event="{{ submit_event }}"{% endif %}{% if keep_draft %} data-preserve-newer-draft{% endif %} class="ui-form{% if !bilibi_ui::form_class(class).is_empty() %} {{ bilibi_ui::form_class(class) }}{% endif %}">{% if !csrf.is_empty() %}<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="_event" value="{% if !submit_event.is_empty() %}{{ submit_event }}{% else %}{{ event }}{% endif %}">{% endif %}{{ caller() }}{% if !actions.is_empty() %}<div data-form-actions class="flex flex-wrap items-center gap-2">{{ actions|safe }}</div>{% endif %}</form>
 {% endmacro %}
 
 {#- Inline 2FA: the label and six digit boxes, or setup / unavailable.

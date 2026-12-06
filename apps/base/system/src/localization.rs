@@ -139,7 +139,7 @@ impl LiveState<Scope, Error> for Editor {
 }
 #[derive(Template)]
 #[template(
-    source = r#"{% import "forms.html" as form %}<form id="localization-form" data-event="save_locale" class="space-y-4 p-4">{% call form::input(field=field) %}{% endcall %}<div class="flex justify-end">{{ save|safe }}</div></form>"#,
+    source = r#"{% import "forms.html" as form %}<form id="localization-form" data-event="save_locale" class="ui-form ui-inset">{% call form::input(field=field) %}{% endcall %}<div class="flex justify-end">{{ save|safe }}</div></form>"#,
     ext = "html"
 )]
 // `save` is the legacy Company edit envelope in live.js; locale uses the
@@ -150,7 +150,7 @@ struct LocaleForm {
 }
 #[derive(Template)]
 #[template(
-    source = r#"{% import "components.html" as ui %}{% import "feedback.html" as feedback %}{% call feedback::flash_group(messages=flash) %}{% endcall %}{% call ui::page(variant=variant) %}{{ header|safe }}<div class="mt-5 space-y-4">{{ cards|safe }}</div>{% endcall %}"#,
+    source = r#"{% import "components.html" as ui %}{% import "feedback.html" as feedback %}{% call feedback::flash_group(messages=flash) %}{% endcall %}{% call ui::page(variant=variant) %}{{ header|safe }}<div class="ui-before ui-stack">{{ cards|safe }}</div>{% endcall %}"#,
     ext = "html"
 )]
 struct LocalePage<'a> {

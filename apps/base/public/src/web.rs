@@ -267,7 +267,7 @@ impl SitePage {
                 id: "public-site-edit",
                 event: "edit_site",
                 button_type: "button",
-                class: "mt-3",
+                class: "mt-2",
                 body: Html::text("Set up"),
                 ..Button::default()
             })?);
@@ -320,7 +320,7 @@ impl SitePage {
                 id: "public-site-edit",
                 event: "edit_site",
                 button_type: "button",
-                class: "mt-3",
+                class: "mt-2",
                 body: Html::text("Change"),
                 ..Button::default()
             })?);

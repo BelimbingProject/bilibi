@@ -480,7 +480,7 @@ impl View<'_> {
                 TableEmpty::State(empty)
             } else {
                 TableEmpty::Content(Html::raw(
-                    r#"<p id="design-library-pattern-empty" class="p-4 text-sm text-ink-muted">No example companies match. Clear the search to see all examples.</p>"#,
+                    r#"<p id="design-library-pattern-empty" class="ui-inset text-sm text-ink-muted">No example companies match. Clear the search to see all examples.</p>"#,
                 ))
             });
         }
@@ -661,7 +661,7 @@ impl View<'_> {
         );
         toolbar.event = "icon-filter";
         let mut html = Html::raw(
-            r#"<div><h2 class="text-base font-semibold text-ink-strong">Icon catalogue</h2><p class="text-sm text-ink-muted">Every name the icon registry resolves. Select a tile to copy the name a screen passes to the icon component. Heroicons use bare names, with solid, mini or micro suffixes for their variants.</p></div><div class="space-y-3 rounded-xl border border-line bg-surface p-4 shadow-xs">"#,
+            r#"<div><h2 class="text-base font-semibold text-ink-strong">Icon catalogue</h2><p class="text-sm text-ink-muted">Every name the icon registry resolves. Select a tile to copy the name a screen passes to the icon component. Heroicons use bare names, with solid, mini or micro suffixes for their variants.</p></div><div class="ui-surface ui-inset rounded-xl border border-line bg-surface shadow-xs">"#,
         );
         html.push(&render(toolbar)?);
         html.push(&Html::raw(format!(r#"<div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-xs"><p id="icon-catalog-count" class="text-ink-muted">{}</p><p id="icon-catalog-status" role="status" class="text-success-ink">{}</p></div>"#,
@@ -670,7 +670,7 @@ impl View<'_> {
         if let Some((name, false)) = &self.state.icon_copy {
             html.push(&Html::raw(format!(r#"<p id="icon-catalog-copy-failed" role="alert" class="rounded-lg border border-danger-line bg-danger-surface px-3 py-2 text-sm text-danger-ink">The browser did not allow copying “{}”. Select the name on the tile and copy it by hand.</p>"#,Html::text(name))));
         }
-        html.push(&Html::raw(r#"<div id="icon-catalog" data-hook="ClipboardCopy" data-copy-event="icon-copied" class="space-y-5">"#));
+        html.push(&Html::raw(r#"<div id="icon-catalog" data-hook="ClipboardCopy" data-copy-event="icon-copied" class="ui-stack">"#));
         for (id, label, names) in [
             (
                 "glyphs",
@@ -725,7 +725,7 @@ impl View<'_> {
                 } else {
                     String::new()
                 };
-                html.push(&Html::raw(format!(r#"<button type="button" id="icon-tile-{name}" data-copy-text="{name}" title="Copy “{name}”" class="group relative flex min-w-0 flex-col items-center gap-1 rounded-lg border bg-canvas px-2 pb-2 pt-3 text-center hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong/40 {}">{glyph}<span class="w-full truncate font-mono text-xs text-ink"><span class="sr-only">Copy </span>{name}</span>{hero}{status}</button>"#,if copied{"border-success-line"}else{"border-line hover:border-high-contrast-line"})));
+                html.push(&Html::raw(format!(r#"<button type="button" id="icon-tile-{name}" data-copy-text="{name}" title="Copy “{name}”" class="ui-inset group relative flex min-w-0 flex-col items-center gap-1 rounded-lg border bg-canvas px-2 pb-2 text-center hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong/40 {}">{glyph}<span class="w-full truncate font-mono text-xs text-ink"><span class="sr-only">Copy </span>{name}</span>{hero}{status}</button>"#,if copied{"border-success-line"}else{"border-line hover:border-high-contrast-line"})));
             }
             html.push(&Html::raw("</div></div>"));
         }
@@ -735,7 +735,7 @@ impl View<'_> {
                 "Clear the filter to see every icon.",
             )
             .id("icon-catalog-empty");
-            empty.class = "py-6".into();
+            empty.class = "ui-inset".into();
             empty.action = render(bilibi_ui::Button {
                 id: "icon-catalog-clear",
                 event: "icon-clear-filter",

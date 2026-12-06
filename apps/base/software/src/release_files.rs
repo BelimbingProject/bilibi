@@ -637,7 +637,7 @@ impl ReleaseFiles {
                 &Form {
                     id: "release-files-github-form",
                     event: "github_source",
-                    class: "mt-3",
+                    class: "mt-2",
                     body: fields,
                     actions,
                     ..Form::default()

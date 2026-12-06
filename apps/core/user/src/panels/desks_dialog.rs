@@ -75,7 +75,7 @@ pub(super) async fn add_dialog(
             id: &format!("{anchor}-add-notice"),
             kind: NoticeKind::Error,
             dismiss_event: "desk_clear_modal_error",
-            class: "mb-3",
+            class: "mb-2",
             body: Html::text(message),
         })?);
     }

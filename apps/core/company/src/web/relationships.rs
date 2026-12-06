@@ -568,7 +568,7 @@ struct TextAction<'a> {
 }
 #[derive(Template)]
 #[template(
-    source = r#"<form id="{{ id }}" data-event="{{ event }}"{% if !submit_event.is_empty() %} data-change data-submit-event="{{ submit_event }}"{% endif %} class="mt-4 space-y-4">{% for field in fields %}{{ field }}{% endfor %}<div class="mt-6 flex justify-end gap-2">{{ cancel }}{{ save }}</div></form>"#,
+    source = r#"<form id="{{ id }}" data-event="{{ event }}"{% if !submit_event.is_empty() %} data-change data-submit-event="{{ submit_event }}"{% endif %} class="ui-before ui-form">{% for field in fields %}{{ field }}{% endfor %}<div class="ui-before flex justify-end gap-2">{{ cancel }}{{ save }}</div></form>"#,
     ext = "html"
 )]
 /// `submit_event` names a validating form's submission (`phx-submit` beside `phx-change`). Neither event is `save`, which the
@@ -736,7 +736,7 @@ impl RolesPage {
             ..Header::default()
         })?);
         html.push(&render(&Wrap {
-            class: "mb-4 flex flex-wrap items-center gap-2",
+            class: "ui-after flex flex-wrap items-center gap-2",
             body: render(&Button {
                 id: "relationship-types-retired",
                 event: "toggle_retired",
@@ -1378,7 +1378,7 @@ impl LinksPage {
             html.push(&render(&Alert {
                 kind: StatusKind::Warning,
                 id: "company-archived",
-                class: "mt-4",
+                class: "ui-before",
                 body: Html::text("This company is archived and read-only."),
             })?);
         }
@@ -1405,7 +1405,7 @@ impl LinksPage {
             })?);
         }
         let mut body = render(&Wrap {
-            class: "p-5 pb-2 sm:p-6 sm:pb-2",
+            class: "ui-inset pb-2 sm:pb-2",
             body: render(&SectionHeading {
                 id: "company-relationships-heading",
                 title: "Relationships",
@@ -1431,7 +1431,7 @@ impl LinksPage {
             body.push(&render(&Alert {
                 kind: StatusKind::Warning,
                 id: "company-relationships-search-refused",
-                class: "mx-5 mb-4 sm:mx-6",
+                class: "ui-after mx-5 sm:mx-6",
                 body: Html::text(message),
             })?);
         }
@@ -1459,7 +1459,7 @@ impl LinksPage {
         ))?);
         html.push(&render(&Card {
             id: "company-relationships-card",
-            class: "mt-6",
+            class: "ui-before",
             inner_class: "p-0",
             role: "region",
             labelledby: "company-relationships-heading",

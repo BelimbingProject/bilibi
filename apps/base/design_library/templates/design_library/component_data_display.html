@@ -2,7 +2,7 @@
 {% import "feedback.html" as fb %}
 {% import "dialog.html" as d %}
 {% import "tiling.html" as tile %}
-<section id="component-data-display" class="scroll-mt-4 space-y-3">
+<section id="component-data-display" class="ui-surface scroll-mt-4">
             <div>
               <h2 class="text-base font-semibold text-ink-strong">I. Data display</h2>
               <p class="text-sm text-ink-muted">Tables, cards, facts, badges, dates and statistics. Not shown yet: record history.</p>
@@ -25,20 +25,20 @@
                 <p class="text-xs text-ink-muted">Inside a padless card, which is its only frame, as the companies and users lists have it.</p>
                 {% call ui::card(id=crate::sections::SAMPLE_FLEX_PLAIN_CARD.anchor, inner_class="p-0") %}{{ self.card_sample_flex_plain_card()? }}{% endcall %}
               </div>
-              {% call ui::card(id=crate::sections::COMPONENT_PHONE_LIST.anchor, title=crate::sections::COMPONENT_PHONE_LIST.title, inner_class="space-y-2 p-3") %}
+              {% call ui::card(id=crate::sections::COMPONENT_PHONE_LIST.anchor, title=crate::sections::COMPONENT_PHONE_LIST.title, inner_class="space-y-2") %}
                 <p class="text-xs text-ink-muted">TODO(copy)</p>
                 <div class="max-w-sm">{{ self.phone_list()? }}</div>
               {% endcall %}
             </div>
             <div class="grid gap-3 lg:grid-cols-2">
-              {% call ui::card(id=crate::sections::COMPONENT_CARD.anchor, title=crate::sections::COMPONENT_CARD.title, inner_class="space-y-3 p-3") %}{{ self.card_component_card()? }}{% endcall %}
-              {% call ui::card(id=crate::sections::COMPONENT_LIST.anchor, title=crate::sections::COMPONENT_LIST.title, inner_class="space-y-3 px-3") %}{{ self.card_component_list()? }}{% endcall %}
+              {% call ui::card(id=crate::sections::COMPONENT_CARD.anchor, title=crate::sections::COMPONENT_CARD.title, inner_class="ui-surface") %}{{ self.card_component_card()? }}{% endcall %}
+              {% call ui::card(id=crate::sections::COMPONENT_LIST.anchor, title=crate::sections::COMPONENT_LIST.title, inner_class="ui-surface px-3") %}{{ self.card_component_list()? }}{% endcall %}
             </div>
-            {% call ui::card(id=crate::sections::COMPONENT_MARKDOWN.anchor, title=crate::sections::COMPONENT_MARKDOWN.title, inner_class="space-y-3") %}{{ self.markdown()? }}{% endcall %}
-            {% call ui::card(id=crate::sections::COMPONENT_STAT_STRIP.anchor, title=crate::sections::COMPONENT_STAT_STRIP.title, inner_class="space-y-3 p-3") %}{{ self.card_component_stat_strip()? }}{% endcall %}
+            {% call ui::card(id=crate::sections::COMPONENT_MARKDOWN.anchor, title=crate::sections::COMPONENT_MARKDOWN.title, inner_class="ui-surface") %}{{ self.markdown()? }}{% endcall %}
+            {% call ui::card(id=crate::sections::COMPONENT_STAT_STRIP.anchor, title=crate::sections::COMPONENT_STAT_STRIP.title, inner_class="ui-surface") %}{{ self.card_component_stat_strip()? }}{% endcall %}
             <div class="grid items-start gap-3 lg:grid-cols-2">
-              {% call ui::card(id=crate::sections::COMPONENT_DATETIME.anchor, title=crate::sections::COMPONENT_DATETIME.title, inner_class="space-y-2 p-3") %}{{ self.card_component_datetime()? }}{% endcall %}
-              {% call ui::card(id=crate::sections::COMPONENT_BADGES_AND_CREATE_BUTTON.anchor, title=crate::sections::COMPONENT_BADGES_AND_CREATE_BUTTON.title, inner_class="space-y-3 p-3") %}
+              {% call ui::card(id=crate::sections::COMPONENT_DATETIME.anchor, title=crate::sections::COMPONENT_DATETIME.title, inner_class="space-y-2") %}{{ self.card_component_datetime()? }}{% endcall %}
+              {% call ui::card(id=crate::sections::COMPONENT_BADGES_AND_CREATE_BUTTON.anchor, title=crate::sections::COMPONENT_BADGES_AND_CREATE_BUTTON.title, inner_class="ui-surface") %}
                 <div id="component-badge" class="flex flex-wrap gap-2">
                   {% call ui::badge() %}Archived{% endcall %}{% call ui::badge(kind=bilibi_ui::BadgeKind::Success) %}Active{% endcall %}{% call ui::badge(kind=bilibi_ui::BadgeKind::Warning) %}
                     Pending
@@ -46,12 +46,12 @@
                     Manager
                   {% endcall %}
                 </div>
-                <div id="component-create-button" class="flex flex-wrap gap-2 border-t border-line pt-3">
+                <div id="component-create-button" class="ui-inset flex flex-wrap gap-2 border-t border-line">
                   {% call ui::create_button(noun="Company", href="/companies/create") %}{% endcall %}
                 </div>
               {% endcall %}
             </div>
-            {% call ui::card(id=crate::sections::COMPONENT_RESTRICTED_FIELDS.anchor, title=crate::sections::COMPONENT_RESTRICTED_FIELDS.title, inner_class="space-y-3 p-3") %}
+            {% call ui::card(id=crate::sections::COMPONENT_RESTRICTED_FIELDS.anchor, title=crate::sections::COMPONENT_RESTRICTED_FIELDS.title, inner_class="ui-surface") %}
               <p class="text-xs text-ink-muted">A field the viewer may not see shows a lock, not a blank. The tooltip says they have no access and names no role.</p>
               <div class="grid gap-3 lg:grid-cols-2">
                 <div id="component-restricted" class="space-y-2">

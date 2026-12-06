@@ -4,24 +4,24 @@
 {% import "tiling.html" as tile %}
 
                 <p class="text-sm text-ink-muted">Files stream to the page as you choose them; one over the limit or of the wrong kind is refused before sending. The page gets the bytes when you press Keep files.</p>
-                <form id="design-library-file-form" data-event="keep-files" class="mt-4 space-y-3">
+                <form id="design-library-file-form" data-event="keep-files" class="ui-before ui-form">
                   {{ self.file_input()? }}
                   <div class="flex flex-wrap items-center gap-2">
                     {% call ui::button(id="design-library-file-keep", button_type="submit", variant=bilibi_ui::ButtonVariant::Primary, working="Keeping…") %}Keep files{% endcall %}
                     {% if !self.state.kept.is_empty() %}{% call ui::button(id="design-library-file-forget", button_type="button", event="forget-files") %}Forget kept files{% endcall %}{% endif %}
                   </div>
                 </form>
-                <p class="mt-4 text-sm text-ink-muted">A resumable input carries on from the bytes already sent after a dropped connection or restart.</p>
-                <form id="design-library-large-file-form" data-event="keep-large-file" class="mt-4 space-y-3">
+                <p class="ui-before text-sm text-ink-muted">A resumable input carries on from the bytes already sent after a dropped connection or restart.</p>
+                <form id="design-library-large-file-form" data-event="keep-large-file" class="ui-before ui-form">
                   {{ self.large_file_input()? }}
                   <div class="flex flex-wrap items-center gap-2">
                     {% call ui::button(id="design-library-large-file-keep", button_type="submit", variant=bilibi_ui::ButtonVariant::Primary, working="Keeping…") %}Keep file{% endcall %}
                   </div>
                 </form>
                 {% if self.state.kept.is_empty() %}
-                <p id="design-library-file-kept-empty" class="mt-4 text-sm text-ink-muted">No files kept yet.</p>
+                <p id="design-library-file-kept-empty" class="ui-before text-sm text-ink-muted">No files kept yet.</p>
                 {% else %}
-                <ul id="design-library-file-kept" class="mt-4 divide-y divide-line text-sm">
+                <ul id="design-library-file-kept" class="ui-before divide-y divide-line text-sm">
                   {% for file in self.state.kept %}
                   <li id="design-library-file-kept-{{ loop.index }}" class="py-2">
                     <span class="font-medium text-ink">{{ file.name }}</span>

@@ -343,7 +343,7 @@ impl State {
             id: &format!("{prefix}-upload"),
             event: "upload",
             change: false,
-            class: "mb-4",
+            class: "ui-after",
             body,
             actions: render(Button {
                 id: &format!("{prefix}-upload-button"),

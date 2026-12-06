@@ -86,7 +86,7 @@ fn table_path(name: &str) -> String {
 
 #[derive(Template)]
 #[template(
-    source = r#"{% import "components.html" as ui %}{% call ui::page(id=id) %}{{ header|safe }}<div class="mt-5 space-y-4">{{ body|safe }}</div>{% endcall %}"#,
+    source = r#"{% import "components.html" as ui %}{% call ui::page(id=id) %}{{ header|safe }}<div class="ui-before ui-stack">{{ body|safe }}</div>{% endcall %}"#,
     ext = "html"
 )]
 struct Layout<'a> {

@@ -293,7 +293,7 @@ impl Index {
         body.push(&render(Button {
             id: "documents-preview-download",
             href: &preview.download,
-            class: "mt-3",
+            class: "mt-2",
             body: Html::text("Download"),
             ..Button::default()
         })?);
