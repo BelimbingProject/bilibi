@@ -28,8 +28,7 @@ struct CommittedBatch {
     operations: Vec<PlannedOperation>,
     #[serde(default)]
     results: Vec<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    rows: Option<Vec<usize>>,
+    rows: Vec<usize>,
 }
 
 pub(crate) fn check_literal_json_safe_integers(
@@ -145,7 +144,7 @@ pub(crate) async fn verify_and_claim(
     if linked && !committed_batches.is_empty() {
         return Err(Error::Forbidden);
     }
-    let committed_rows = committed_indices(&committed_batches, original_operations.len());
+    let committed_rows = committed_indices(&committed_batches);
     if let Some(rows) = commit.rows {
         let unique: BTreeSet<usize> = rows.iter().copied().collect();
         if rows.len() != operations.len()
@@ -173,6 +172,14 @@ pub(crate) async fn verify_and_claim(
         .iter()
         .any(|op| op.key == "core.company.create")
         || operations.iter().any(|op| op.key == "core.company.create");
+
+    if let Some(rows) = commit.rows {
+        if (linked && !rows.iter().copied().eq(0..operations.len()))
+            || (has_company_create && !rows.windows(2).all(|pair| pair[0] < pair[1]))
+        {
+            return Err(Error::Forbidden);
+        }
+    }
 
     if linked
         && original_operations
@@ -315,23 +322,11 @@ pub(crate) async fn record_batch(
     Ok(())
 }
 
-fn committed_indices(batches: &[CommittedBatch], total_original: usize) -> BTreeSet<usize> {
-    let mut committed = BTreeSet::new();
-    let mut cursor = 0;
-    for batch in batches {
-        if let Some(rows) = &batch.rows {
-            committed.extend(rows.iter().copied());
-        } else {
-            for _ in 0..batch.operations.len() {
-                while committed.contains(&cursor) && cursor < total_original {
-                    cursor += 1;
-                }
-                committed.insert(cursor);
-                cursor += 1;
-            }
-        }
-    }
-    committed
+fn committed_indices(batches: &[CommittedBatch]) -> BTreeSet<usize> {
+    batches
+        .iter()
+        .flat_map(|batch| batch.rows.iter().copied())
+        .collect()
 }
 
 fn fallback_indices(committed: &BTreeSet<usize>, count: usize) -> Vec<usize> {

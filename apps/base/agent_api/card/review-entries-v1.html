@@ -444,12 +444,10 @@ async function opened(answer) {
   const committedBatches=Array.isArray(data.committed_batches)?data.committed_batches:[];
   delete data.committed_batches;
   state.data=data;state.rows=rows;
-  let fallbackCursor=0;
   for(const batch of committedBatches) {
     const ops=Array.isArray(batch.operations)?batch.operations:[];
     const results=Array.isArray(batch.results)?batch.results:[];
-    const indices=Array.isArray(batch.rows)?batch.rows:ops.map((_,i)=>fallbackCursor+i);
-    if(!Array.isArray(batch.rows))fallbackCursor+=ops.length;
+    const indices=Array.isArray(batch.rows)?batch.rows:[];
     indices.forEach((rowIdx,i)=>{
       const row=state.rows[rowIdx];if(!row)return;
       row.state='done';
@@ -1091,9 +1089,10 @@ function renderReviews() {
       detail.append(el('p',{class:'error',text:errorText(row.error)}));
       if(browserReview&&companyCreate(row)&&row.input.create_anyway&&row.state==='draft'&&!terminal()&&
         Object.keys(row.fields).some(field=>field==='create_anyway'||field.startsWith('create_anyway.'))) {
+        const reasonFields=Object.keys(row.fields).filter(field=>field==='create_anyway'||field.startsWith('create_anyway.'));
         const messages=[].concat(row.fields.create_anyway||[],row.fields['create_anyway.reason']||[]);
-        const reasonOnly=!row.fields['create_anyway.candidate_ids']&&messages.length&&
-          messages.every(m=>/reason|1–500|NUL/i.test(m)&&!/matching companies changed/i.test(m));
+        const reasonOnly=reasonFields.every(field=>field==='create_anyway'||field==='create_anyway.reason')&&messages.length&&
+          messages.every(m=>/reason|1–500|500 characters|NUL/i.test(m)&&!/matching companies/i.test(m));
         if(reasonOnly) {
           detail.append(duplicateReasonForm(row,index,row.input.create_anyway.reason,row.input.create_anyway.candidate_ids||[]));
         } else {
@@ -1261,13 +1260,12 @@ async function approve(stepUpCode) {
   const pending=state.plans.slice(state.next),total=pending.reduce((n,p)=>n+p.rows.length,0),positions=new Map(state.rows.map((row,index)=>[row,index+1]));let savedThisRun=0;
   const plannedByRow=new Map();
   for(const batch of pending)batch.rows.forEach((row,i)=>plannedByRow.set(row,batch.operations[i]));
-  const allOperations=()=>state.rows.flatMap(row=>{
-    if(row.state==='done'&&row.committedOp)return [clone(row.committedOp)];
-    const op=plannedByRow.get(row);
-    if(!op)return [];
-    const copy=clone(op);scrubWriteOnly(schemaFor(row),copy.input);return [copy];
+  const includedRows=state.rows.filter(row=>(row.state==='done'&&row.committedOp)||plannedByRow.has(row));
+  const finalOperations=includedRows.map(row=>{
+    if(row.state==='done'&&row.committedOp)return clone(row.committedOp);
+    const copy=clone(plannedByRow.get(row));scrubWriteOnly(schemaFor(row),copy.input);return copy;
   });
-  const finalOperations=allOperations();
+  const doneResults=()=>includedRows.map(row=>row.state==='done'?(row.result??null):null);
   state.saving=true;busy(true);$('progress').hidden=false;$('progress').max=total;$('progress').value=0;
   for(const batch of pending)for(const row of batch.rows) {
     row.saveError=null;row.approved=new Map();
@@ -1289,7 +1287,7 @@ async function approve(stepUpCode) {
         state.uncertain=true;for(const row of batch.rows)row.state='uncertain';scrubRows(state.rows);discardPlans();
         status('The host did not confirm whether this batch was saved. Ask your assistant to read the records before trying again.','warning');
         context('Commit outcome uncertain on '+state.data.instance.label+'. Read records before proposing another write.',{rows:contextRows(batch.rows,positions),summary:reviewSummary()});
-        await outcome('uncertain',{final_operations:finalOperations,reason:'The host did not confirm the commit outcome.'});
+        await outcome('uncertain',{final_operations:finalOperations,results:doneResults(),reason:'The host did not confirm the commit outcome.'});
         $('status').append(el('button',{text:'Ask assistant to verify',onclick:()=>request('ui/message',{role:'user',content:[{type:'text',text:'Verify the uncertain '+state.data.key+' review on '+state.data.instance.label+' through reads before proposing another write.'}]}).catch(()=>status('The host could not send the message. Ask your assistant to verify through reads.','warning'))}));return;
       }finally{delete args.step_up_code;}
       if(answer.failed) {
@@ -1300,7 +1298,7 @@ async function approve(stepUpCode) {
         scrubRows(state.rows);discardPlans();
         status('Not saved: '+errorText(answer.body)+'. Nothing in this '+(state.plans.length>1?'batch':'review')+' was saved'+(state.next>0?'; earlier batches stay saved':'')+'. Your edits are kept: fix the marked fields and try again.','danger');
         context('Review stopped on '+state.data.instance.label+'. Earlier saved batches remain saved.',{rows:contextRows(batch.rows,positions),summary:reviewSummary()});
-        await outcome('refused',{final_operations:finalOperations,reason:errorText(answer.body),refusal:answer.body});
+        await outcome('refused',{final_operations:finalOperations,results:doneResults(),reason:errorText(answer.body),refusal:answer.body});
         // Check the unchanged draft again, so Approve says exactly what is still needed.
         state.revision++;scheduleCheck(0);return;
       }
@@ -1315,7 +1313,7 @@ async function approve(stepUpCode) {
     discardPlans();const saved=state.rows.filter(row=>row.state==='done').length;
     status(saved+' '+(saved===1?'entry':'entries')+' saved on '+state.data.instance.label+'. The receipt below links to each saved record.','success');
     context('Review complete on '+state.data.instance.label+'.',{summary:reviewSummary()});
-    await outcome('saved',{final_operations:finalOperations,results:state.rows.filter(row=>row.state==='done').map(row=>row.result)});
+    await outcome('saved',{final_operations:finalOperations,results:doneResults()});
   }finally{state.saving=false;busy(false);renderEditor();renderReviews();}
 }
 async function cancel() {

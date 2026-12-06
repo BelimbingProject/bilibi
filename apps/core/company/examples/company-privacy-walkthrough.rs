@@ -319,6 +319,8 @@ async fn main() -> Result<()> {
     let review_a_saved = "0000000000000000000000000000000a";
     let review_b_saved = "0000000000000000000000000000000b";
     let review_a_pending = "0000000000000000000000000000000c";
+    let review_a_uncertain_excluded = "0000000000000000000000000000000d";
+    let review_b_refused_excluded = "0000000000000000000000000000000e";
     let a_input = json!({
         "name": "Ada Lovelace Consulting",
         "legal_name": "Ada Lovelace",
@@ -364,6 +366,70 @@ async fn main() -> Result<()> {
         "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,status,outcome,ended_at,committed_batches,record_refs)
          VALUES($1,1,$4,1,$2,$3,$5,'open',NULL,NULL,$6,$7)",
         &[&review_a_pending, &review_hash, &a_card, &admin.user(), &a_orig, &a_batches, &json!([{"step":0,"kind":"company","id":a}])],
+    ).await?;
+    let a_uncertain_outcome = json!({
+        "summary": "1 of 2 entries saved",
+        "final_operations": [
+            {"key": "core.company.create", "input": a_input},
+            {"key": "core.company.create", "input": {"name": "Uncertain Co"}}
+        ],
+        "results": [
+            {"record": {"id": a, "name": "Ada Lovelace Consulting", "legal_name": "Ada Lovelace", "email": EMAIL, "metadata": {"owner": "Ada Lovelace"}}},
+            null
+        ],
+        "reason": "The host did not confirm the commit outcome."
+    });
+    client.execute(
+        "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,status,outcome,ended_at,committed_batches,record_refs)
+         VALUES($1,1,$4,1,$2,'{}'::jsonb,'[]'::jsonb,'uncertain',$3,now(),'[]'::jsonb,$5)",
+        &[&review_a_uncertain_excluded, &review_hash, &a_uncertain_outcome, &admin.user(), &json!([{"step":1,"kind":"company","id":a}])],
+    ).await?;
+    let b_update_input = json!({
+        "company_id": b,
+        "version": 1,
+        "fields": {
+            "email": "accounts@engines.test",
+            "phone": PHONE
+        }
+    });
+    let e_update_input = json!({
+        "company_id": e,
+        "version": 1,
+        "fields": {
+            "email": "ada@lovelace.test.my"
+        }
+    });
+    let b_refused_card = json!({
+        "key": "core.company.update",
+        "instance": instance_meta,
+        "entries": [{"company_id": e, "fields": {"email": "excluded@engines.test"}}, b_update_input, e_update_input]
+    });
+    let b_refused_orig = json!([
+        {"key": "core.company.update", "input": {"company_id": e, "fields": {"email": "excluded@engines.test"}}},
+        {"key": "core.company.update", "input": b_update_input},
+        {"key": "core.company.update", "input": e_update_input}
+    ]);
+    let b_refused_batches = json!([{
+        "rows": [1],
+        "operations": [{"key": "core.company.update", "input": b_update_input}],
+        "results": [{"record": {"id": b, "name": "Analytical Engines Sdn Bhd", "email": "accounts@engines.test", "phone": PHONE}}]
+    }]);
+    let b_refused_outcome = json!({
+        "final_operations": [
+            {"key": "core.company.update", "input": b_update_input},
+            {"key": "core.company.update", "input": e_update_input}
+        ],
+        "results": [
+            {"record": {"id": b, "name": "Analytical Engines Sdn Bhd", "email": "accounts@engines.test", "phone": PHONE}},
+            null
+        ],
+        "reason": "Validation failed",
+        "refusal": {"error": "invalid_input"}
+    });
+    client.execute(
+        "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,status,outcome,ended_at,committed_batches,record_refs)
+         VALUES($1,1,$4,1,$2,$3,$5,'refused',$6,NULL,$7,$8)",
+        &[&review_b_refused_excluded, &review_hash, &b_refused_card, &admin.user(), &b_refused_orig, &b_refused_outcome, &b_refused_batches, &json!([{"step":1,"kind":"company","id":b}])],
     ).await?;
 
     println!("== access request: person 1, {EMAIL}, {PHONE}");
@@ -568,7 +634,11 @@ async fn main() -> Result<()> {
             && holding(&client, &[e], "Someone else").await? > 0,
         "the unconfirmed E and its history are untouched",
     )?;
-    for id in [review_a_saved, review_a_pending] {
+    for id in [
+        review_a_saved,
+        review_a_pending,
+        review_a_uncertain_excluded,
+    ] {
         let rev = client
             .query_one(
                 "SELECT status,ended_at IS NOT NULL,erased_at IS NOT NULL,card,original_operations,committed_batches,coalesce(outcome::text,'') FROM base_agent_api_reviews WHERE tenant_id=1 AND id=$1",
@@ -609,6 +679,17 @@ async fn main() -> Result<()> {
             )?;
         }
     }
+    let rev_uncertain = client
+        .query_one(
+            "SELECT outcome FROM base_agent_api_reviews WHERE tenant_id=1 AND id=$1",
+            &[&review_a_uncertain_excluded],
+        )
+        .await?
+        .get::<_, Value>(0);
+    ensure(
+        rev_uncertain["final_operations"][1]["input"]["name"] == "Uncertain Co",
+        "uncertain sole-proprietorship review with excluded leading entry keeps later uncertain entry intact",
+    )?;
     let rev_b = client
         .query_one(
             "SELECT outcome::text FROM base_agent_api_reviews WHERE tenant_id=1 AND id=$1",
@@ -622,6 +703,31 @@ async fn main() -> Result<()> {
             && out_b.contains("Accounts desk")
             && !out_b.contains("6789"),
         "business review receipt B keeps non-personal metadata and business email while erasing her phone",
+    )?;
+    let rev_b_refused = client
+        .query_one(
+            "SELECT card,original_operations,committed_batches,outcome FROM base_agent_api_reviews WHERE tenant_id=1 AND id=$1",
+            &[&review_b_refused_excluded],
+        )
+        .await?;
+    let (ref_card, ref_orig, ref_batches, ref_outcome): (Value, Value, Value, Value) = (
+        rev_b_refused.get(0),
+        rev_b_refused.get(1),
+        rev_b_refused.get(2),
+        rev_b_refused.get(3),
+    );
+    ensure(
+        ref_card["entries"][1]["fields"]["phone"] == "[erased]"
+            && ref_orig[1]["input"]["fields"]["phone"] == "[erased]"
+            && ref_batches[0]["operations"][0]["input"]["fields"]["phone"] == "[erased]"
+            && ref_batches[0]["results"][0]["record"]["phone"] == "[erased]"
+            && ref_outcome["final_operations"][0]["input"]["fields"]["phone"] == "[erased]"
+            && ref_outcome["results"][0]["record"]["phone"] == "[erased]"
+            && ref_outcome["final_operations"][0]["input"]["fields"]["email"]
+                == "accounts@engines.test"
+            && ref_outcome["final_operations"][1]["input"]["fields"]["email"]
+                == "ada@lovelace.test.my",
+        "refused business review with excluded leading row scrubs B's phone across draft, batch and dense outcome without touching email or other companies",
     )?;
 
     stop.send(true)?;
