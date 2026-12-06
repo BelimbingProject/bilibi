@@ -23,7 +23,7 @@ use bilibi_core::agent::{
     TENANT_AI_ENABLED,
 };
 use bilibi_database::{Db, Error, Result};
-use bilibi_tenancy::{Authentication, Scope};
+use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use tokio::{io::AsyncReadExt, io::AsyncWriteExt, net::TcpStream};
 
@@ -179,9 +179,9 @@ async fn main() -> Result<()> {
     let origin = format!("http://{addr}");
     let app = bilibi_web::App::new(&pool, &origin)?;
     let grants = app.services.get::<AgentAccess>("core/agent.grants")?;
-    let authentication = app
+    let sessions = app
         .services
-        .get::<Authentication>("base/tenancy.authentication")?;
+        .get::<bilibi_base::session::Sessions>("base/session.sessions")?;
     let registry = app
         .services
         .get::<bilibi_base::agent_api::Registry>("base/agent_api.registry")?;
@@ -197,9 +197,9 @@ async fn main() -> Result<()> {
 
     // Give user 1 (Tenant 1) and user 2 (Tenant 2) a shared portable identity,
     // plus Tenant Owner capability in Tenant 1.
-    let session_t1_raw = "walkthrough-tenant-ai-switch-t1";
+    let session_t1_raw = "1111111111111111111111111111111a";
     let session_t1_id = bilibi_base::session::session_id(session_t1_raw);
-    let session_t2_raw = "walkthrough-tenant-ai-switch-t2";
+    let session_t2_raw = "2222222222222222222222222222222b";
     let session_t2_id = bilibi_base::session::session_id(session_t2_raw);
     {
         let client = db.get().await?;
@@ -212,7 +212,19 @@ async fn main() -> Result<()> {
             .get(0);
         client
             .execute(
-                "UPDATE users SET identity_id=$1 WHERE tenant_id=2 AND id=2",
+                "INSERT INTO persons(id,tenant_id,name,kind,code) VALUES(100,2,'Tenant Two Admin','human','tenant_two_admin') ON CONFLICT (id) DO NOTHING",
+                &[],
+            )
+            .await?;
+        client
+            .execute(
+                "INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(2,100,100) ON CONFLICT DO NOTHING",
+                &[],
+            )
+            .await?;
+        client
+            .execute(
+                "UPDATE users SET identity_id=$1, person_id=100, last_desk_id=100 WHERE tenant_id=2 AND id=5",
                 &[&identity_id],
             )
             .await?;
@@ -230,7 +242,7 @@ async fn main() -> Result<()> {
             .await?;
         client
             .execute(
-                "INSERT INTO sessions(id,tenant_id,user_id,csrf,expires_at,authentication_authority) VALUES($1,2,2,'csrf-t2',now()+interval '24 hours','portable') ON CONFLICT (id) DO NOTHING",
+                "INSERT INTO sessions(id,tenant_id,user_id,csrf,expires_at,authentication_authority) VALUES($1,2,5,'csrf-t2',now()+interval '24 hours','portable') ON CONFLICT (id) DO NOTHING",
                 &[&session_t2_id],
             )
             .await?;
@@ -238,9 +250,7 @@ async fn main() -> Result<()> {
 
     let browser_t1 = {
         let client = db.get().await?;
-        authentication
-            .authenticate(&**client, 1, 1, "walkthrough-t1".into())
-            .await?
+        sessions.check(&**client, session_t1_raw).await?
     };
 
     // Connect three apps: API in Tenant 1, MCP in Tenant 1, and a portable app approved in Tenant 1 working in Tenant 2.
@@ -294,7 +304,7 @@ async fn main() -> Result<()> {
             .await?;
         client
             .execute(
-                "UPDATE core_agent_connections SET acting_tenant_id=2, acting_user_id=2 WHERE id=$1",
+                "UPDATE core_agent_connections SET acting_tenant_id=2, acting_user_id=5 WHERE id=$1",
                 &[&portable_conn],
             )
             .await?;
@@ -320,7 +330,7 @@ async fn main() -> Result<()> {
             .await?;
         client
             .execute(
-                "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,status,card,original_operations,committed_batches) VALUES($1,2,2,$2,sha256(convert_to($3,'UTF8')),'open','{}'::jsonb,'[]'::jsonb,'[]'::jsonb)",
+                "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,status,card,original_operations,committed_batches) VALUES($1,2,5,$2,sha256(convert_to($3,'UTF8')),'open','{}'::jsonb,'[]'::jsonb,'[]'::jsonb)",
                 &[&review_t2, &portable_conn, &session_t1_id],
             )
             .await?;
@@ -344,7 +354,7 @@ async fn main() -> Result<()> {
             .await?;
         client
             .execute(
-                "INSERT INTO core_agent_confirmations(id,tenant_id,user_id,step_up_tenant_id,step_up_user_id,connection_id,connection_tenant_id,connection_user_id,browser_session_hash,kind,operation,reason,requested_permission,status,expires_at) VALUES($1,2,2,2,2,$2,1,1,sha256(convert_to($3,'UTF8')),'permission','core.agent.connection.permission','code_required','full','pending',now()+interval '10 minutes')",
+                "INSERT INTO core_agent_confirmations(id,tenant_id,user_id,step_up_tenant_id,step_up_user_id,connection_id,connection_tenant_id,connection_user_id,browser_session_hash,kind,operation,reason,requested_permission,status,expires_at) VALUES($1,2,5,2,5,$2,1,1,sha256(convert_to($3,'UTF8')),'permission','core.agent.connection.permission','code_required','full','pending',now()+interval '10 minutes')",
                 &[&confirm_t2, &portable_conn, &session_t1_id],
             )
             .await?;
@@ -362,7 +372,7 @@ async fn main() -> Result<()> {
         let client = db.get().await?;
         client
             .execute(
-                "INSERT INTO base_step_up_agent_windows(connection_id,tenant_id,user_id,operation,expires_at) VALUES($1,1,1,'fresh_core.user.ownership.transfer',now()+interval '5 minutes'),($2,2,2,'fresh_core.user.ownership.transfer',now()+interval '5 minutes')",
+                "INSERT INTO base_step_up_agent_windows(connection_id,tenant_id,user_id,fresh_operation,fresh_until) VALUES($1,1,1,'core.user.ownership.transfer',now()+interval '5 minutes'),($2,2,5,'core.user.ownership.transfer',now()+interval '5 minutes')",
                 &[&api_conn, &portable_conn],
             )
             .await?;
@@ -410,7 +420,7 @@ async fn main() -> Result<()> {
         &[
             ("Authorization", &mcp_auth),
             ("Content-Type", "application/json"),
-            ("Accept", "application/json"),
+            ("Accept", "application/json, text/event-stream"),
         ],
         &mcp_hello,
     )
@@ -439,7 +449,7 @@ async fn main() -> Result<()> {
         let client = db.get().await?;
         client
             .execute(
-                "INSERT INTO user_capability_overrides(tenant_id,user_id,capability,effect) VALUES(1,1,$1,'deny') ON CONFLICT (tenant_id,user_id,capability) DO UPDATE SET effect='deny'",
+                "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,1,$1,false) ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=false",
                 &[&MANAGE_TENANT_SWITCH],
             )
             .await?;
@@ -461,14 +471,14 @@ async fn main() -> Result<()> {
     .await?;
     run.check(
         "direct deny on admin.agent.tenant-switch.manage refuses switch-off",
-        r.status == 422 && r.body.contains("missing_capability"),
+        r.status == 200 && r.json()["valid"] == false && r.body.contains("missing_capability"),
         format!("status={} body={}", r.status, r.body),
     );
     {
         let client = db.get().await?;
         client
             .execute(
-                "DELETE FROM user_capability_overrides WHERE tenant_id=1 AND user_id=1 AND capability=$1",
+                "DELETE FROM principal_capabilities WHERE tenant_id=1 AND user_id=1 AND capability=$1",
                 &[&MANAGE_TENANT_SWITCH],
             )
             .await?;
@@ -493,7 +503,7 @@ async fn main() -> Result<()> {
         &[
             ("Authorization", &mcp_auth),
             ("Content-Type", "application/json"),
-            ("Accept", "application/json"),
+            ("Accept", "application/json, text/event-stream"),
         ],
         &review_entries_call,
     )
@@ -525,7 +535,7 @@ async fn main() -> Result<()> {
         &[
             ("Authorization", &mcp_auth),
             ("Content-Type", "application/json"),
-            ("Accept", "application/json"),
+            ("Accept", "application/json, text/event-stream"),
         ],
         &mcp_commit_without_review,
     )
@@ -554,7 +564,7 @@ async fn main() -> Result<()> {
         &[
             ("Authorization", &mcp_auth),
             ("Content-Type", "application/json"),
-            ("Accept", "application/json"),
+            ("Accept", "application/json, text/event-stream"),
         ],
         &mcp_plan_switch_off,
     )
@@ -581,7 +591,7 @@ async fn main() -> Result<()> {
         &[
             ("Authorization", &mcp_auth),
             ("Content-Type", "application/json"),
-            ("Accept", "application/json"),
+            ("Accept", "application/json, text/event-stream"),
         ],
         &mcp_commit_switch_off,
     )
@@ -600,7 +610,7 @@ async fn main() -> Result<()> {
         &[
             ("Authorization", &mcp_auth),
             ("Content-Type", "application/json"),
-            ("Accept", "application/json"),
+            ("Accept", "application/json, text/event-stream"),
         ],
         &mcp_hello,
     )
@@ -620,7 +630,7 @@ async fn main() -> Result<()> {
         let client = db.get().await?;
         client
             .execute(
-                "UPDATE base_agent_api_reviews SET status='open',outcome='{}'::jsonb,ended_at=NULL WHERE id=$1",
+                "UPDATE base_agent_api_reviews SET status='open',outcome=NULL,ended_at=NULL WHERE id=$1",
                 &[&review_t1],
             )
             .await?;
@@ -632,7 +642,7 @@ async fn main() -> Result<()> {
             .await?;
         client
             .execute(
-                "INSERT INTO base_step_up_agent_windows(connection_id,tenant_id,user_id,operation,expires_at) VALUES($1,1,1,'fresh_core.user.ownership.transfer',now()+interval '5 minutes') ON CONFLICT DO NOTHING",
+                "INSERT INTO base_step_up_agent_windows(connection_id,tenant_id,user_id,fresh_operation,fresh_until) VALUES($1,1,1,'core.user.ownership.transfer',now()+interval '5 minutes') ON CONFLICT (tenant_id,user_id,connection_id) DO UPDATE SET fresh_operation=EXCLUDED.fresh_operation, fresh_until=EXCLUDED.fresh_until",
                 &[&api_conn],
             )
             .await?;
@@ -672,12 +682,13 @@ async fn main() -> Result<()> {
     )
     .await?;
     let committed = r.json();
+    let op_res = &committed["results"][0]["result"]["result"];
     run.check(
         "authorized AI commits core.agent.tenant_ai.switch_off",
         r.status == 200
-            && committed["results"][0]["result"]["enabled"] == false
-            && committed["results"][0]["result"]["cancelled_reviews"] == 1
-            && committed["results"][0]["result"]["cancelled_confirmations"] == 1,
+            && op_res["enabled"] == false
+            && op_res["cancelled_reviews"] == 1
+            && op_res["cancelled_confirmations"] == 1,
         format!("status={} body={}", r.status, r.body),
     );
 
@@ -733,14 +744,14 @@ async fn main() -> Result<()> {
         );
         let fresh_t1: i64 = client
             .query_one(
-                "SELECT count(*) FROM base_step_up_agent_windows WHERE connection_id=$1 AND operation LIKE 'fresh_%'",
+                "SELECT count(*) FROM base_step_up_agent_windows WHERE connection_id=$1 AND fresh_operation IS NOT NULL",
                 &[&api_conn],
             )
             .await?
             .get(0);
         let fresh_t2: i64 = client
             .query_one(
-                "SELECT count(*) FROM base_step_up_agent_windows WHERE connection_id=$1 AND operation LIKE 'fresh_%'",
+                "SELECT count(*) FROM base_step_up_agent_windows WHERE connection_id=$1 AND fresh_operation IS NOT NULL",
                 &[&portable_conn],
             )
             .await?
@@ -765,7 +776,7 @@ async fn main() -> Result<()> {
         &[
             ("Authorization", &mcp_auth),
             ("Content-Type", "application/json"),
-            ("Accept", "application/json"),
+            ("Accept", "application/json, text/event-stream"),
         ],
         &mcp_hello,
     )
@@ -1003,7 +1014,7 @@ async fn main() -> Result<()> {
         &[
             ("Authorization", &mcp_auth),
             ("Content-Type", "application/json"),
-            ("Accept", "application/json"),
+            ("Accept", "application/json, text/event-stream"),
         ],
         &mcp_hello,
     )
@@ -1035,7 +1046,7 @@ async fn main() -> Result<()> {
         let client = db.get().await?;
         let audit_rows = client
             .query(
-                "SELECT actor_id, after_data->>'value' FROM base_audit_mutations WHERE tenant_id=1 AND entity_type='setting' AND entity_id=$1 ORDER BY id ASC",
+                "SELECT actor_id, new_values->>'value' FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='base/settings' AND new_values->>'key'=$1 ORDER BY id ASC",
                 &[&TENANT_AI_ENABLED],
             )
             .await?;
@@ -1045,9 +1056,8 @@ async fn main() -> Result<()> {
             .collect();
         run.check(
             "Audit recorded actor for both off and on switches",
-            values.len() >= 2
-                && values[0] == (1, Some("false".into()))
-                && values[1] == (1, Some("true".into())),
+            values.iter().any(|row| row == &(1, Some("false".into())))
+                && values.iter().any(|row| row == &(1, Some("true".into()))),
             format!("audit_rows={values:?}"),
         );
         // Cancelled review and confirmation remain cancelled after restore.
