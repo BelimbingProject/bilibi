@@ -10,6 +10,7 @@ pub enum State {
     Scheduled,
     Executing,
     Retryable,
+    Held,
     Completed,
     Cancelled,
     Discarded,
@@ -24,6 +25,7 @@ impl State {
             "scheduled" => Self::Scheduled,
             "executing" => Self::Executing,
             "retryable" => Self::Retryable,
+            "held" => Self::Held,
             "completed" => Self::Completed,
             "cancelled" => Self::Cancelled,
             "discarded" => Self::Discarded,
@@ -39,6 +41,7 @@ pub struct JobStatus {
     pub attempt: i32,
     pub max_attempts: i32,
     pub failure_code: Option<String>,
+    pub hold_reason: Option<String>,
 }
 impl JobStatus {
     fn row(row: Row) -> Result<Self> {
@@ -48,6 +51,7 @@ impl JobStatus {
             attempt: row.get("attempt"),
             max_attempts: row.get("max_attempts"),
             failure_code: row.get("failure_code"),
+            hold_reason: row.get("hold_reason"),
         })
     }
 }
@@ -57,7 +61,7 @@ pub async fn lookup(client: &impl GenericClient, tenant: i64, id: i64) -> Result
     if tenant <= 0 || id <= 0 {
         return Err(Error::Invalid);
     }
-    JobStatus::row(client.query_opt("SELECT id,state,attempt,max_attempts,failure_code FROM base_queue_jobs WHERE tenant_id=$1 AND id=$2", &[&tenant,&id]).await?.ok_or(Error::NotFound)?)
+    JobStatus::row(client.query_opt("SELECT id,state,attempt,max_attempts,failure_code,hold_reason FROM base_queue_jobs WHERE tenant_id=$1 AND id=$2", &[&tenant,&id]).await?.ok_or(Error::NotFound)?)
 }
 /// Bounded bulk terminal lookup for owner reconciliation; missing IDs are absent.
 pub async fn states(
@@ -68,7 +72,7 @@ pub async fn states(
     if tenant <= 0 || ids.len() > 1000 || ids.iter().any(|id| *id <= 0) {
         return Err(Error::Invalid);
     }
-    client.query("SELECT id,state,attempt,max_attempts,failure_code FROM base_queue_jobs WHERE tenant_id=$1 AND id=ANY($2) ORDER BY id", &[&tenant,&ids]).await?.into_iter().map(JobStatus::row).collect()
+    client.query("SELECT id,state,attempt,max_attempts,failure_code,hold_reason FROM base_queue_jobs WHERE tenant_id=$1 AND id=ANY($2) ORDER BY id", &[&tenant,&ids]).await?.into_iter().map(JobStatus::row).collect()
 }
 /// The one-line queue status System Info shows: platform-wide backlog and
 /// recovery counts only, no job, tenant or actor detail. It
@@ -103,6 +107,126 @@ fn actor_matches(tx: &MutationTransaction<'_>, scope: &Scope) -> bool {
         && tx.context().actor.id == scope.user().to_string()
         && tx.context().impersonator.is_none()
 }
+fn valid_reason(reason: &str) -> bool {
+    let bytes = reason.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && bytes[0].is_ascii_lowercase()
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'_')
+}
+
+/// Moves every not-yet-started job queued through an AI connection in
+/// `scope.tenant()` to `held` inside the caller's audited transaction.
+/// Running jobs (`executing`), retried/deferred jobs (`attempt > 0` or
+/// `attempted_at IS NOT NULL`) and non-AI jobs are untouched.
+pub async fn hold_ai_for_tenant(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    reason: &str,
+) -> Result<Vec<i64>> {
+    if !valid_reason(reason) {
+        return Err(Error::Invalid);
+    }
+    if !actor_matches(tx, scope) {
+        return Err(Error::Forbidden);
+    }
+    let tenant = scope.tenant();
+    let reason = reason.to_owned();
+    tx.mutate(move |sql| {
+        Box::pin(async move {
+            let rows = sql
+                .query(
+                    "WITH targets AS (
+                        SELECT id, state, worker_id, ai_connection_id
+                        FROM base_queue_jobs
+                        WHERE tenant_id = $1
+                          AND ai_connection_id IS NOT NULL
+                          AND state IN ('available', 'scheduled')
+                          AND attempt = 0
+                          AND attempted_at IS NULL
+                        ORDER BY id
+                        FOR UPDATE
+                    )
+                    UPDATE base_queue_jobs j
+                    SET state = 'held',
+                        held_at = clock_timestamp(),
+                        hold_reason = $2,
+                        updated_at = clock_timestamp()
+                    FROM targets t
+                    WHERE j.id = t.id
+                    RETURNING j.id, t.state AS old_state, j.worker_id, j.ai_connection_id",
+                    &[&tenant, &reason],
+                )
+                .await?;
+            let mut ids = Vec::with_capacity(rows.len());
+            let mut changes = Vec::with_capacity(rows.len());
+            for row in rows {
+                let id: i64 = row.get("id");
+                let old_state: String = row.get("old_state");
+                let worker: String = row.get("worker_id");
+                let ai_connection: i64 = row.get("ai_connection_id");
+                ids.push(id);
+                changes.push(Change {
+                    kind: "base/queue.job".into(),
+                    id,
+                    old: json!({"state": old_state}),
+                    new: json!({"state": "held", "hold_reason": reason, "worker": worker, "ai_connection_id": ai_connection}),
+                });
+            }
+            Ok((ids, changes))
+        })
+    })
+    .await
+}
+
+/// Resumes a `held` job in the browser so the executor can claim it.
+/// Refuses AI agent scopes so turning AI Connect back on cannot auto-resume
+/// held jobs without the person who started them acting in the browser.
+pub async fn resume_for(tx: &mut MutationTransaction<'_>, scope: &Scope, id: i64) -> Result<State> {
+    if id <= 0 {
+        return Err(Error::Invalid);
+    }
+    if !actor_matches(tx, scope) || scope.agent().is_some() {
+        return Err(Error::Forbidden);
+    }
+    let tenant = scope.tenant();
+    tx.mutate(move |sql| {
+        Box::pin(async move {
+            let row = sql
+                .query_opt(
+                    "SELECT state, hold_reason, worker_id, ai_connection_id FROM base_queue_jobs WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+                    &[&tenant, &id],
+                )
+                .await?
+                .ok_or(Error::NotFound)?;
+            let old: String = row.get("state");
+            if State::parse(&old)? != State::Held {
+                return Err(Error::Conflict);
+            }
+            let hold_reason: Option<String> = row.get("hold_reason");
+            let worker: String = row.get("worker_id");
+            let ai_connection: Option<i64> = row.get("ai_connection_id");
+            sql.execute(
+                "UPDATE base_queue_jobs SET state='available',held_at=NULL,hold_reason=NULL,available_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1",
+                &[&id],
+            )
+            .await?;
+            Ok((
+                State::Available,
+                vec![Change {
+                    kind: "base/queue.job".into(),
+                    id,
+                    old: json!({"state": old, "hold_reason": hold_reason}),
+                    new: json!({"state": "available", "worker": worker, "ai_connection_id": ai_connection}),
+                }],
+            ))
+        })
+    })
+    .await
+}
+
 /// Owner must authorize cancel/retry before calling. The row lock serializes
 /// cancellation with completion and with Execution::begin business commits.
 pub async fn cancel_for(tx: &mut MutationTransaction<'_>, scope: &Scope, id: i64) -> Result<State> {
@@ -128,8 +252,9 @@ async fn control(
     }
     let tenant = scope.tenant();
     tx.mutate(move |sql| Box::pin(async move {
-        let row = sql.query_opt("SELECT state FROM base_queue_jobs WHERE tenant_id=$1 AND id=$2 FOR UPDATE", &[&tenant,&id]).await?.ok_or(Error::NotFound)?;
+        let row = sql.query_opt("SELECT state, hold_reason FROM base_queue_jobs WHERE tenant_id=$1 AND id=$2 FOR UPDATE", &[&tenant,&id]).await?.ok_or(Error::NotFound)?;
         let old: String = row.get(0);
+        let hold_reason: Option<String> = row.get(1);
         let old_state = State::parse(&old)?;
         let state = if retry {
             if !matches!(old_state, State::Cancelled | State::Discarded | State::Retryable | State::Scheduled) { return Err(Error::Conflict); }
@@ -138,10 +263,15 @@ async fn control(
         } else if old_state.terminal() {
             old_state
         } else {
-            sql.execute("UPDATE base_queue_jobs SET state='cancelled',cancelled_at=clock_timestamp(),updated_at=clock_timestamp(),lease_token=NULL,lease_expires_at=NULL,failure_code='owner_cancelled' WHERE id=$1", &[&id]).await?;
+            sql.execute("UPDATE base_queue_jobs SET state='cancelled',cancelled_at=clock_timestamp(),updated_at=clock_timestamp(),held_at=NULL,hold_reason=NULL,lease_token=NULL,lease_expires_at=NULL,failure_code='owner_cancelled' WHERE id=$1", &[&id]).await?;
             State::Cancelled
         };
-        Ok((state,vec![Change {kind:"base/queue.job".into(),id,old:json!({"state":old}),new:json!({"state":format!("{state:?}").to_lowercase()})}]))
+        let old_evidence = if let Some(reason) = hold_reason {
+            json!({"state": old, "hold_reason": reason})
+        } else {
+            json!({"state": old})
+        };
+        Ok((state,vec![Change {kind:"base/queue.job".into(),id,old:old_evidence,new:json!({"state":format!("{state:?}").to_lowercase()})}]))
     })).await
 }
 

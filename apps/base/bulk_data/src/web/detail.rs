@@ -552,7 +552,7 @@ impl Detail {
             "request_undo"
                 if self.run.as_ref().is_some_and(|run| {
                     matches!(run.state, RunState::Completed | RunState::Cancelled)
-                        || (run.state == RunState::Undoing && run.stopped)
+                        || (run.state == RunState::Undoing && (run.stopped || run.held))
                 }) =>
             {
                 self.flash = None;
@@ -1541,7 +1541,9 @@ impl Detail {
     fn working(&self, run: &Run, may_create: bool) -> Result<Html> {
         let is_run = run.pass == Some(Pass::Run) || run.state == RunState::Running;
         let counts = if is_run { run.run } else { run.preview };
-        let progress_label = if run.stopped {
+        let progress_label = if run.held {
+            format!("Held at {} of {} rows", run.progress(), run.row_count)
+        } else if run.stopped {
             format!("Stopped at {} of {} rows", run.progress(), run.row_count)
         } else if run.state == RunState::Paused {
             format!("Paused at {} of {} rows", run.progress(), run.row_count)
@@ -1554,7 +1556,7 @@ impl Detail {
             "{} created · {} updated · {} skipped · {} errors",
             counts.create, counts.update, counts.skip, counts.error
         );
-        let bar_kind = if run.stopped || run.state == RunState::Paused {
+        let bar_kind = if run.held || run.stopped || run.state == RunState::Paused {
             StatusKind::Warning
         } else {
             StatusKind::Info
@@ -1567,8 +1569,13 @@ impl Detail {
             caption: &caption,
             kind: bar_kind,
         })?;
-        let text = if run.source.is_none() && (run.state == RunState::Paused || run.stopped) {
+        let text = if run.source.is_none()
+            && (run.state == RunState::Paused || run.stopped || run.held)
+        {
             "The uploaded file is unavailable. Upload it again to import the remaining rows."
+                .to_owned()
+        } else if run.held {
+            "This run is waiting because AI Connect was turned off. Resume it to continue, or cancel it."
                 .to_owned()
         } else if run.stopped {
             format!(
@@ -1592,17 +1599,21 @@ impl Detail {
         })?);
         if may_create {
             let mut buttons = Vec::new();
-            if (run.state == RunState::Paused || run.stopped) && run.source.is_some() {
+            if (run.state == RunState::Paused || run.stopped || run.held) && run.source.is_some() {
                 buttons.push(render(Button {
                     variant: ButtonVariant::Primary,
                     id: "import-resume",
                     button_type: "button",
                     event: "resume",
-                    working: "Continuing…",
-                    body: Html::text("Continue"),
+                    working: if run.held {
+                        "Resuming…"
+                    } else {
+                        "Continuing…"
+                    },
+                    body: Html::text(if run.held { "Resume" } else { "Continue" }),
                     ..Button::default()
                 })?);
-            } else if run.state.pausable() && !run.stopped {
+            } else if run.state.pausable() && !run.stopped && !run.held {
                 buttons.push(render(Button {
                     id: "import-pause",
                     button_type: "button",
@@ -1655,21 +1666,23 @@ impl Detail {
                         "{} removed · {} changed · {} errors",
                         run.undo.removed, run.undo.edited, run.undo.error
                     ),
-                    kind: if run.stopped {
+                    kind: if run.stopped || run.held {
                         StatusKind::Warning
                     } else {
                         StatusKind::Info
                     },
                 })?;
                 html.push(&render(Alert {
-                    kind: if run.stopped {
+                    kind: if run.stopped || run.held {
                         StatusKind::Warning
                     } else {
                         StatusKind::Info
                     },
                     id: "import-undo-progress",
                     class: "",
-                    body: Html::text(if run.stopped {
+                    body: Html::text(if run.held {
+                        "This undo is waiting because AI Connect was turned off. Resume undo to continue."
+                    } else if run.stopped {
                         "Undo stopped before it finished. Records already removed stay removed."
                     } else {
                         "Untouched records created by this import are being removed. Changed records stay."
@@ -1732,7 +1745,7 @@ impl Detail {
             _ => Html::EMPTY,
         };
         if (matches!(run.state, RunState::Completed | RunState::Cancelled)
-            || (run.state == RunState::Undoing && run.stopped))
+            || (run.state == RunState::Undoing && (run.stopped || run.held)))
             && availability.available
             && may_create
         {

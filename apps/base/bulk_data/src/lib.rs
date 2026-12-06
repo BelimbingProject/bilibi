@@ -257,6 +257,11 @@ pub enum Action {
         update: i64,
         version: i64,
     },
+    /// Resume a held bulk update in the browser.
+    ResumeUpdate {
+        update: i64,
+        version: i64,
+    },
 }
 
 impl Action {
@@ -1059,6 +1064,14 @@ impl BulkData {
                     json!({"summary": format!("Stop the bulk update of {}; records already updated stay", self.label(&run.record_type).to_lowercase()), "update_id": update}),
                 );
             }
+            Action::ResumeUpdate { update, version } => {
+                let run = self
+                    .resumable_update(client, scope, *update, *version, false)
+                    .await?;
+                return Ok(
+                    json!({"summary": format!("Resume the held bulk update of {}", self.label(&run.record_type).to_lowercase()), "update_id": update}),
+                );
+            }
             _ => {}
         }
         bilibi_authz::authorize_key(client, scope, CREATE).await?;
@@ -1166,9 +1179,10 @@ impl BulkData {
                 )
             }
             // Answered before the import capability is asked.
-            Action::Export { .. } | Action::Update { .. } | Action::CancelUpdate { .. } => {
-                Err(WriteError::Backend(Error::Internal))
-            }
+            Action::Export { .. }
+            | Action::Update { .. }
+            | Action::CancelUpdate { .. }
+            | Action::ResumeUpdate { .. } => Err(WriteError::Backend(Error::Internal)),
             Action::DeleteMapping { mapping, version } => {
                 let saved = self.deletable(client, scope, *mapping, *version).await?;
                 Ok(
@@ -1226,6 +1240,9 @@ impl BulkData {
             )),
             Action::CancelUpdate { update, version } => Some(json!(
                 self.cancel_update(tx, scope, *update, *version).await?
+            )),
+            Action::ResumeUpdate { update, version } => Some(json!(
+                self.resume_update(tx, scope, *update, *version).await?
             )),
             _ => None,
         };
@@ -1321,22 +1338,56 @@ impl BulkData {
             Action::Resume { run, version } => {
                 let old = store::load(tx.sql(), scope, *run, true).await?;
                 let pass = self.resumable(tx.sql(), scope, &old, *version).await?;
-                let job = self
-                    .queue
-                    .enqueue_for(
-                        tx,
-                        scope,
-                        WORKER,
-                        json!({"run": old.id, "pass": pass.as_str()}),
-                    )
-                    .await?;
-                let state = match pass {
-                    Pass::Preview => "previewing",
-                    Pass::Run => "running",
-                };
                 let id = old.id;
-                let run = tx
-                    .mutate(move |sql| {
+                let run = if old.held {
+                    let job_id = old.job_id.ok_or(WriteError::Backend(Error::Conflict))?;
+                    bilibi_queue::resume_for(tx, scope, job_id).await?;
+                    let old_ev = {
+                        let mut ev = evidence(&old);
+                        ev["held"] = json!(true);
+                        ev
+                    };
+                    tx.mutate(move |sql| {
+                        Box::pin(async move {
+                            let row = sql
+                                .query_one(
+                                    &format!(
+                                        "UPDATE base_bulk_data_runs SET version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING {}",
+                                        store::COLUMNS
+                                    ),
+                                    &[&tenant, &id],
+                                )
+                                .await?;
+                            let run = Run::from_row(&row)?;
+                            let mut new_ev = evidence(&run);
+                            new_ev["held"] = json!(false);
+                            Ok((
+                                run.clone(),
+                                vec![Change {
+                                    kind: "base/bulk_data.run".into(),
+                                    id,
+                                    old: old_ev,
+                                    new: new_ev,
+                                }],
+                            ))
+                        })
+                    })
+                    .await?
+                } else {
+                    let job = self
+                        .queue
+                        .enqueue_for(
+                            tx,
+                            scope,
+                            WORKER,
+                            json!({"run": old.id, "pass": pass.as_str()}),
+                        )
+                        .await?;
+                    let state = match pass {
+                        Pass::Preview => "previewing",
+                        Pass::Run => "running",
+                    };
+                    tx.mutate(move |sql| {
                         Box::pin(async move {
                             let row = sql
                                 .query_one(
@@ -1359,13 +1410,19 @@ impl BulkData {
                             ))
                         })
                     })
-                    .await?;
+                    .await?
+                };
                 self.run_reply(tx.sql(), scope, run).await?
             }
             Action::Cancel { run, version } => {
                 bilibi_authz::authorize_key(tx.sql(), scope, VIEW).await?;
                 let old = store::load(tx.sql(), scope, *run, true).await?;
                 Self::cancellable(&old, *version)?;
+                if old.held {
+                    if let Some(job_id) = old.job_id {
+                        bilibi_queue::cancel_for(tx, scope, job_id).await?;
+                    }
+                }
                 // A cancelled check returns to mapping; a cancelled import ends.
                 let state = if old.pass == Some(Pass::Preview) {
                     "draft"
@@ -1384,16 +1441,52 @@ impl BulkData {
                 bilibi_authz::authorize_key(tx.sql(), scope, VIEW).await?;
                 let old = self.ready_undo(tx.sql(), scope, *run, *version).await?;
                 let resuming = old.state == RunState::Undoing;
-                let job = self
-                    .queue
-                    .enqueue_for(tx, scope, undo::WORKER, json!({"run": old.id}))
-                    .await?;
                 let id = old.id;
-                let run = tx.mutate(move |sql| Box::pin(async move {
-                    let row = sql.query_one(&format!("UPDATE base_bulk_data_runs SET state='undoing',undo_next_row=CASE WHEN $4 THEN undo_next_row ELSE 0 END,job_id=$3,undo_started_at=CASE WHEN $4 THEN undo_started_at ELSE clock_timestamp() END,undo_finished_at=NULL,version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING {}", store::COLUMNS), &[&tenant, &id, &job.id(), &resuming]).await?;
-                    let run = Run::from_row(&row)?;
-                    Ok((run.clone(), vec![Change { kind: "base/bulk_data.run".into(), id, old: evidence(&old), new: evidence(&run) }]))
-                })).await?;
+                let run = if resuming && old.held {
+                    let job_id = old.job_id.ok_or(WriteError::Backend(Error::Conflict))?;
+                    bilibi_queue::resume_for(tx, scope, job_id).await?;
+                    let old_ev = {
+                        let mut ev = evidence(&old);
+                        ev["held"] = json!(true);
+                        ev
+                    };
+                    tx.mutate(move |sql| {
+                        Box::pin(async move {
+                            let row = sql
+                                .query_one(
+                                    &format!(
+                                        "UPDATE base_bulk_data_runs SET version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING {}",
+                                        store::COLUMNS
+                                    ),
+                                    &[&tenant, &id],
+                                )
+                                .await?;
+                            let run = Run::from_row(&row)?;
+                            let mut new_ev = evidence(&run);
+                            new_ev["held"] = json!(false);
+                            Ok((
+                                run.clone(),
+                                vec![Change {
+                                    kind: "base/bulk_data.run".into(),
+                                    id,
+                                    old: old_ev,
+                                    new: new_ev,
+                                }],
+                            ))
+                        })
+                    })
+                    .await?
+                } else {
+                    let job = self
+                        .queue
+                        .enqueue_for(tx, scope, undo::WORKER, json!({"run": old.id}))
+                        .await?;
+                    tx.mutate(move |sql| Box::pin(async move {
+                        let row = sql.query_one(&format!("UPDATE base_bulk_data_runs SET state='undoing',undo_next_row=CASE WHEN $4 THEN undo_next_row ELSE 0 END,job_id=$3,undo_started_at=CASE WHEN $4 THEN undo_started_at ELSE clock_timestamp() END,undo_finished_at=NULL,version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING {}", store::COLUMNS), &[&tenant, &id, &job.id(), &resuming]).await?;
+                        let run = Run::from_row(&row)?;
+                        Ok((run.clone(), vec![Change { kind: "base/bulk_data.run".into(), id, old: evidence(&old), new: evidence(&run) }]))
+                    })).await?
+                };
                 self.run_reply(tx.sql(), scope, run).await?
             }
             Action::SaveMapping {
@@ -1428,9 +1521,10 @@ impl BulkData {
                 json!(saved)
             }
             // Applied before the import capability is asked.
-            Action::Export { .. } | Action::Update { .. } | Action::CancelUpdate { .. } => {
-                return Err(WriteError::Backend(Error::Internal))
-            }
+            Action::Export { .. }
+            | Action::Update { .. }
+            | Action::CancelUpdate { .. }
+            | Action::ResumeUpdate { .. } => return Err(WriteError::Backend(Error::Internal)),
             Action::DeleteMapping { mapping, version } => {
                 let saved = self.deletable(tx.sql(), scope, *mapping, *version).await?;
                 let id = saved.id;
@@ -1527,7 +1621,7 @@ impl BulkData {
         if run.version != version {
             return Err(WriteError::Stale);
         }
-        if !run.state.pausable() || run.stopped {
+        if !run.state.pausable() || run.stopped || run.held {
             return Err(refused("run_id", "is not running or checking"));
         }
         Ok(())
@@ -1546,9 +1640,13 @@ impl BulkData {
         if run.erased || !self.source_available(client, scope, run).await? {
             return Err(refused("run_id", "has no stored file; upload it again"));
         }
-        let can_resume = run.state == RunState::Paused || (run.stopped && run.state.pausable());
+        let can_resume =
+            run.state == RunState::Paused || ((run.stopped || run.held) && run.state.pausable());
         if !can_resume {
-            return Err(refused("run_id", "is not paused or stopped"));
+            return Err(refused("run_id", "is not paused, held or stopped"));
+        }
+        if run.held && scope.agent().is_some() {
+            return Err(WriteError::Access);
         }
         let pass = run
             .pass

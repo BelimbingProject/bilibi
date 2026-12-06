@@ -107,6 +107,7 @@ pub(crate) struct SwitchOffOutcome {
     pub changed: bool,
     pub cancelled_reviews: usize,
     pub cancelled_confirmations: usize,
+    pub held_jobs: usize,
 }
 
 pub(crate) async fn switch_off_in(
@@ -162,8 +163,12 @@ pub(crate) async fn switch_off_in(
             .await
             .map_err(AgentError::Backend)?;
     }
+    let held_jobs = bilibi_queue::hold_ai_for_tenant(tx, scope, "ai_tenant_off")
+        .await
+        .map_err(AgentError::Backend)?;
     let review_count = cancelled_reviews.len();
     let confirmation_count = cancelled_confirmations.len();
+    let held_job_count = held_jobs.len();
     let tenant = scope.tenant();
     let reviews = access.reviews.clone();
     let confirmations = access.confirmations.clone();
@@ -179,6 +184,7 @@ pub(crate) async fn switch_off_in(
         changed: was_enabled,
         cancelled_reviews: review_count,
         cancelled_confirmations: confirmation_count,
+        held_jobs: held_job_count,
     })
 }
 
@@ -263,14 +269,15 @@ fn switch_off_output_schema() -> Value {
     json!({
         "type": "object",
         "x-plan-only": true,
-        "description": "Review: summary and effects. Commit: enabled=false and cancellation counts. Never opened in a review card: use plan and commit.",
+        "description": "Review: summary and effects. Commit: enabled=false, cancellation counts, and held AI-queued job count. Never opened in a review card: use plan and commit.",
         "additionalProperties": false,
-        "required": ["enabled", "changed", "cancelled_reviews", "cancelled_confirmations"],
+        "required": ["enabled", "changed", "cancelled_reviews", "cancelled_confirmations", "held_jobs"],
         "properties": {
             "enabled": { "type": "boolean" },
             "changed": { "type": "boolean" },
             "cancelled_reviews": { "type": "integer" },
-            "cancelled_confirmations": { "type": "integer" }
+            "cancelled_confirmations": { "type": "integer" },
+            "held_jobs": { "type": "integer" }
         }
     })
 }
@@ -309,8 +316,9 @@ impl WriteHandler for SwitchOffTenantAi {
                 "effects": [
                     "Every AI request whose working tenant is this tenant will be refused with 403 ai_tenant_off.",
                     "Open reviews and pending 2FA confirmations in this tenant will be cancelled.",
+                    "Not-yet-started background jobs queued through an AI connection in this tenant will be held until the person who started them resumes or cancels them in the browser; running jobs finish normally.",
                     "No AI connection is revoked and each connection keeps its switch and permission level.",
-                    "Turning AI Connect back on requires an administrator in the browser on AI Connect settings."
+                    "Turning AI Connect back on requires an administrator in the browser on AI Connect settings and does not resume held jobs by itself."
                 ]
             })))
         })
@@ -329,6 +337,7 @@ impl WriteHandler for SwitchOffTenantAi {
                 "changed": outcome.changed,
                 "cancelled_reviews": outcome.cancelled_reviews,
                 "cancelled_confirmations": outcome.cancelled_confirmations,
+                "held_jobs": outcome.held_jobs,
             })))
         })
     }
@@ -343,7 +352,7 @@ inventory::submit! {
             operations: &[Operation {
                 key: SWITCH_OFF_TENANT_AI,
                 title: "Turn AI Connect off in this tenant",
-                summary: "Turn AI Connect off for this tenant, cancelling pending reviews and 2FA confirmations while keeping connections and permissions intact. Turning AI Connect back on is browser-only.",
+                summary: "Turn AI Connect off for this tenant, cancelling pending reviews and 2FA confirmations and holding not-yet-started AI-queued background jobs while keeping connections and permissions intact. Turning AI Connect back on is browser-only.",
                 keywords: &["ai", "tenant", "switch", "off", "disable", "stop", "kill"],
                 capability: MANAGE_TENANT_SWITCH,
                 input: switch_off_input_schema,
