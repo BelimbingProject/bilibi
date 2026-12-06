@@ -28,13 +28,13 @@ let answer = ai.generate(&scope, Request {
 
 - **Never call `generate` while holding a pooled connection or a transaction.** It reads settings on a short connection, releases it before the HTTP call, and writes its row on another.
 - **Invalid (`Err(Invalid)`):** an unregistered module, empty instructions, instructions over 20,000 or text over 200,000 characters, a malformed provider name, a zero deadline. No row.
-- **Output is untrusted.** Render it escaped; never act on it without a person's reviewed write through your operation contract. The one exception is an approved watcher's AI observation, whose answer can only pick a label that decides whether actions a person approved run ([Watchers](../watchers/README.md#ai-observations)).
+- **Output is untrusted.** Render it escaped; never act on it without a person's reviewed write through your operation contract. Two bounded exceptions apply (ADR 34): an approved watcher's AI observation, whose answer can only pick a label that decides whether actions a person approved run ([Watchers](../watchers/README.md#ai-observations)); and an approved Domain system principal replying to the same party in the same conversation from tenant-public knowledge with citations and an AI label, never applying a write or naming an action, record or input.
 
 ## Reasons for "unavailable"
 
 | Reason | When | Model called |
 |---|---|---|
-| `disabled` | `ai.enabled` off; for a person, their company has `ai.company_enabled` off or the scope has no company; for Watchers, the tenant has `ai.automation_enabled` off. System calls require the `watchers` principal and `base/watchers` module | no |
+| `disabled` | `ai.enabled` off; for a person, their company has `ai.company_enabled` off or the scope has no company; for Watchers, the tenant has `ai.automation_enabled` off; for a Domain system principal, the principal is not registered in `base/ai.system_callers` for `request.module` or the tenant has `ai.domain_enabled` off | no |
 | `not_configured` | no provider listed, or none by the requested name | no |
 | `timeout` | no reply within the deadline: the smaller of the request's and `ai.timeout_seconds`; the call is cut off 2 s after it in any case | yes |
 | `provider_error` | HTTP error, a redirect, an unreachable server, a reply that is not chat-completions JSON, or an empty or over-long (200,000 characters) answer | yes |
@@ -56,12 +56,14 @@ All on System Settings, group **AI**.
 | `ai.enabled` | installation | `false` | The installation switch |
 | `ai.company_enabled` | company | `false` | The company switch, edited under a picked company (`admin.company.update`) |
 | `ai.automation_enabled` | tenant | `false` | Enables Watchers observations when `ai.enabled` is also on |
+| `ai.domain_enabled` | tenant | `false` | Enables approved Domain system principals registered in `base/ai.system_callers` when `ai.enabled` is also on |
 | `ai.providers` | installation | `[]` | Up to 20 `{"name", "base_url", "model"}` with an optional `"local": true`; the first is the default. Names are lower-case letters, digits, `-`, `_`, `.`; the URL has no credentials, query or fragment, and is https unless the provider is local |
 | `ai.provider_keys` | installation | none | Encrypted `{"<provider name>": "<key>"}`; a save replaces every key. Never shown back: the editor is `NEVER_REVEALED`, so System Settings offers no "Show stored value", even to a holder of `base.settings.secret.view` |
 | `ai.timeout_seconds` | installation | `20` | 5 to 60; the longest any call waits |
 | `ai.interaction_retention_days` | installation | `180` | 1 to 3650 |
 
 - The company is the scope's own (`Scope::current_company`). The `watchers` principal uses the tenant's `ai.automation_enabled` switch for calls from `base/watchers`.
+- **Approved Domain system principals (`SYSTEM_CALLERS`, `base/ai.system_callers`):** a Domain module that needs its system principal to call `generate` contributes `SystemCaller { principal }` explicitly. No wildcard is accepted. Boot refuses non-Domain modules, empty or wildcard principal names, reserved Base principals, principals not declared in `base/authz`'s vocabulary by the contributing module, and duplicate registrations. At runtime, calls are admitted only when `request.module` matches the declaring module and both `ai.enabled` and the tenant's `ai.domain_enabled` switch (off by default) are on. Under the owner's bounded exception (ADR 34, owner decision 2026-12-01, #1155), an approved Domain principal's output may be sent directly to the same party in the same conversation whose text was sent, only from tenant-public knowledge with citations and an AI label; it is never applied as a write and never names an action, record or input. Every call—generated or refused—is recorded in `base_ai_interactions` with the principal name. When a provider has a stored API key, `base/ai` reads `ai.provider_keys` internally as its own `ai-gateway` principal so caller principals never gain access to stored keys; if a tenant denies `ai-gateway`'s grant, `generate` returns `Unavailable(Disabled)` and still records the interaction row.
 - Settings refuse a malformed provider list or key map on every write.
 
 ## Interaction log
