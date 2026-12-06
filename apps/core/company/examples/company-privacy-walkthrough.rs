@@ -313,6 +313,58 @@ async fn main() -> Result<()> {
             && holding(&client, &[a], "TX-ADA-1815").await? > 0,
         "A's values and their audit copies hold Ada's details before any request",
     )?;
+    let review_hash = vec![0xabu8; 32];
+    let instance_meta =
+        json!({"label":"Dev","origin":"http://localhost:35578","role":"development"});
+    let review_a_saved = "0000000000000000000000000000000a";
+    let review_b_saved = "0000000000000000000000000000000b";
+    let review_a_pending = "0000000000000000000000000000000c";
+    let a_input = json!({
+        "name": "Ada Lovelace Consulting",
+        "legal_name": "Ada Lovelace",
+        "email": EMAIL,
+        "tax_id": "TX-ADA-1815",
+        "metadata": {"owner": "Ada Lovelace"},
+        "scope_activities": {"primary": "Ada Lovelace"}
+    });
+    let a_outcome = json!({
+        "summary": "Saved Ada Lovelace Consulting",
+        "final_operations": [{"key": "core.company.create", "input": a_input}],
+        "results": [{"record": {"id": a, "name": "Ada Lovelace Consulting", "legal_name": "Ada Lovelace", "email": EMAIL, "metadata": {"owner": "Ada Lovelace"}}}]
+    });
+    client.execute(
+        "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,status,outcome,ended_at,committed_batches,record_refs)
+         VALUES($1,1,$4,1,$2,'{}'::jsonb,'[]'::jsonb,'saved',$3,now(),'[]'::jsonb,$5)",
+        &[&review_a_saved, &review_hash, &a_outcome, &admin.user(), &json!([{"step":0,"kind":"company","id":a}])],
+    ).await?;
+    let b_input = json!({
+        "name": "Analytical Engines Sdn Bhd",
+        "email": "accounts@engines.test",
+        "phone": PHONE,
+        "metadata": {"desk": "Accounts desk"}
+    });
+    let b_outcome = json!({
+        "final_operations": [{"key": "core.company.create", "input": b_input}],
+        "results": [{"record": {"id": b, "name": "Analytical Engines Sdn Bhd", "email": "accounts@engines.test", "phone": PHONE, "metadata": {"desk": "Accounts desk"}}}]
+    });
+    client.execute(
+        "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,status,outcome,ended_at,committed_batches,record_refs)
+         VALUES($1,1,$4,1,$2,'{}'::jsonb,'[]'::jsonb,'saved',$3,now(),'[]'::jsonb,$5)",
+        &[&review_b_saved, &review_hash, &b_outcome, &admin.user(), &json!([{"step":0,"kind":"company","id":b}])],
+    ).await?;
+    let a_card = json!({
+        "key": "core.company.create",
+        "instance": instance_meta,
+        "entries": [a_input],
+        "operations": [{"key": "core.company.create", "input": a_input}]
+    });
+    let a_orig = json!([{"key": "core.company.create", "input": a_input}]);
+    let a_batches = json!([{"rows": [0], "operations": [{"key": "core.company.create", "input": a_input}], "results": [{"record": {"id": a}}]}]);
+    client.execute(
+        "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,status,outcome,ended_at,committed_batches,record_refs)
+         VALUES($1,1,$4,1,$2,$3,$5,'open',NULL,NULL,$6,$7)",
+        &[&review_a_pending, &review_hash, &a_card, &admin.user(), &a_orig, &a_batches, &json!([{"step":0,"kind":"company","id":a}])],
+    ).await?;
 
     println!("== access request: person 1, {EMAIL}, {PHONE}");
     let access = privacy
@@ -515,6 +567,61 @@ async fn main() -> Result<()> {
         row(e).await?.2 == "ada@lovelace.test.my"
             && holding(&client, &[e], "Someone else").await? > 0,
         "the unconfirmed E and its history are untouched",
+    )?;
+    for id in [review_a_saved, review_a_pending] {
+        let rev = client
+            .query_one(
+                "SELECT status,ended_at IS NOT NULL,erased_at IS NOT NULL,card,original_operations,committed_batches,coalesce(outcome::text,'') FROM base_agent_api_reviews WHERE tenant_id=1 AND id=$1",
+                &[&id],
+            )
+            .await?;
+        let (status, ended, erased, card, orig, batches, out_text): (
+            String,
+            bool,
+            bool,
+            Value,
+            Value,
+            Value,
+            String,
+        ) = (
+            rev.get(0),
+            rev.get(1),
+            rev.get(2),
+            rev.get(3),
+            rev.get(4),
+            rev.get(5),
+            rev.get(6),
+        );
+        ensure(
+            ended
+                && erased
+                && status != "open"
+                && card == json!({})
+                && orig == json!([])
+                && batches == json!([]),
+            &format!("sole proprietorship review {id} is finished, cleared and marked erased"),
+        )?;
+        let blob = format!("{card}{orig}{batches}{out_text}");
+        for needle in [EMAIL, "Ada Lovelace", "TX-ADA-1815"] {
+            ensure(
+                !blob.contains(needle),
+                &format!("sole proprietorship review {id} no longer holds {needle:?}"),
+            )?;
+        }
+    }
+    let rev_b = client
+        .query_one(
+            "SELECT outcome::text FROM base_agent_api_reviews WHERE tenant_id=1 AND id=$1",
+            &[&review_b_saved],
+        )
+        .await?;
+    let out_b: String = rev_b.get(0);
+    ensure(
+        out_b.contains("Analytical Engines Sdn Bhd")
+            && out_b.contains("accounts@engines.test")
+            && out_b.contains("Accounts desk")
+            && !out_b.contains("6789"),
+        "business review receipt B keeps non-personal metadata and business email while erasing her phone",
     )?;
 
     stop.send(true)?;

@@ -1,0 +1,648 @@
+//! Personal-data retention and erasure for `base_agent_api_reviews`.
+//!
+//! Receipt-retention contract:
+//! - While pending (`open`, `refused`), a review keeps `card`,
+//!   `original_operations`, and any partial `committed_batches`.
+//! - When terminal (`saved`, `edited_and_saved`, `cancelled`, `uncertain`,
+//!   `replaced`), `card`, `original_operations`, and `committed_batches` are
+//!   cleared; `outcome` keeps `summary`, `final_operations`, and `results` (with
+//!   `writeOnly` fields already scrubbed) so `review_status` can report it.
+//! - On privacy erasure, confirmed reviews matching the subject's identifiers
+//!   are cancelled (if pending) and redacted through the `base/agent_api.reviews`
+//!   store; unheld erased Companies also scrub their copied fields (including
+//!   `metadata`) from `card`, `original_operations`, `committed_batches`, and
+//!   `outcome` via [`crate::Reviews::erase_company_reviews_in`].
+use crate::Reviews;
+use bilibi_database::{Change, Error, MutationTransaction, Result};
+use bilibi_module_registry::{Contribution, Provenance};
+use bilibi_personal_data::{
+    Action, Candidate, Disclosure, Erased, Erasure, Exported, Handler, HandlerFuture, Holds, Kept,
+    KindCount, Located, PersonalData, RecordKind, Subject, ERASED, MAX_CANDIDATES, PERSONAL_DATA,
+    RECORD_KINDS,
+};
+use bilibi_tenancy::Scope;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use tokio_postgres::Client;
+
+pub(crate) const KIND: &str = "base/agent_api.review";
+
+const COMPANY_ERASED_FIELDS: [&str; 12] = [
+    "email",
+    "phone",
+    "tax_id",
+    "legal_name",
+    "registration_number",
+    "website",
+    "metadata",
+    "scope_activities",
+    "custom_fields",
+    "custom",
+    "name",
+    "code",
+];
+
+const TEXT: &str = "concat_ws(' ',card::text,original_operations::text,committed_batches::text,coalesce(outcome::text,''))";
+
+fn matching() -> String {
+    format!(
+        "tenant_id=$1 AND erased_at IS NULL AND ({TEXT} ILIKE ANY($2) OR regexp_replace({TEXT},'[^0-9]','','g') LIKE ANY($3))"
+    )
+}
+
+pub struct ErasedCompany {
+    pub id: i64,
+    pub sole_proprietorship: bool,
+    pub clear_email: bool,
+    pub clear_phone: bool,
+}
+
+#[derive(Deserialize)]
+struct RecordRef {
+    step: usize,
+    kind: String,
+    id: i64,
+}
+
+impl Reviews {
+    /// Scrubs or cancels reviews holding copies of confirmed, unheld Companies
+    /// inside the caller's erasure transaction. Returns `Conflict` on lock
+    /// contention so the erasure job retries.
+    pub async fn erase_company_reviews_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        grant: &Erasure,
+        companies: &[ErasedCompany],
+    ) -> Result<()> {
+        grant.check(scope)?;
+        if companies.is_empty() {
+            return Ok(());
+        }
+        let tenant = scope.tenant();
+        if tx.context().tenant != tenant {
+            return Err(Error::Forbidden);
+        }
+        let mut by_id: BTreeMap<i64, &ErasedCompany> = BTreeMap::new();
+        let mut ref_probes = Vec::with_capacity(companies.len());
+        let mut op_probes = Vec::with_capacity(companies.len() * 2);
+        for company in companies {
+            by_id.insert(company.id, company);
+            ref_probes.push(json!([{"kind": "company", "id": company.id}]));
+            op_probes.push(json!([{"input": {"company_id": company.id}}]));
+            op_probes.push(json!([{"input": {"id": company.id}}]));
+        }
+        let rows = tx
+            .sql()
+            .query(
+                "SELECT seq,id,status,card,original_operations,committed_batches,outcome,record_refs \
+                 FROM base_agent_api_reviews \
+                 WHERE tenant_id=$1 AND erased_at IS NULL \
+                   AND (record_refs @> ANY($2::jsonb[]) OR original_operations @> ANY($3::jsonb[]) OR coalesce(outcome->'final_operations','[]'::jsonb) @> ANY($3::jsonb[])) \
+                 ORDER BY seq FOR UPDATE NOWAIT",
+                &[&tenant, &ref_probes, &op_probes],
+            )
+            .await
+            .map_err(|error| {
+                let error = Error::from(error);
+                if error.is_retryable_lock_contention() {
+                    Error::Conflict
+                } else {
+                    error
+                }
+            })?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut updates = Vec::new();
+        let mut cancelled_ids = Vec::new();
+        for row in rows {
+            let seq: i64 = row.get(0);
+            let review_id: String = row.get(1);
+            let status: String = row.get(2);
+            let mut card: Value = row.get(3);
+            let mut original: Value = row.get(4);
+            let mut batches: Value = row.get(5);
+            let mut outcome: Option<Value> = row.get(6);
+            let refs_val: Value = row.get(7);
+            let refs: Vec<RecordRef> = serde_json::from_value(refs_val).unwrap_or_default();
+            let pending = matches!(status.as_str(), "open" | "refused");
+
+            let matched = matched_company_steps(&refs, &original, outcome.as_ref(), &by_id);
+            if matched.companies.is_empty() {
+                continue;
+            }
+            let any_sole = matched
+                .companies
+                .iter()
+                .any(|id| by_id.get(id).is_some_and(|c| c.sole_proprietorship));
+            if pending && any_sole {
+                cancelled_ids.push(review_id.clone());
+                updates.push((
+                    seq,
+                    review_id,
+                    true,
+                    json!({}),
+                    json!([]),
+                    json!([]),
+                    Some(json!({"reason": ERASED})),
+                    true,
+                ));
+                continue;
+            }
+            let mut changed = false;
+            changed |= scrub_operations_array(&mut original, &matched, &by_id);
+            changed |= scrub_card(&mut card, &matched, &by_id);
+            changed |= scrub_batches(&mut batches, &matched, &by_id);
+            if let Some(outcome_obj) = outcome.as_mut() {
+                changed |= scrub_outcome(outcome_obj, &matched, &by_id);
+            }
+            if !changed {
+                continue;
+            }
+            let fully_erased = any_sole
+                && refs
+                    .iter()
+                    .filter(|r| r.kind == "company")
+                    .all(|r| by_id.contains_key(&r.id));
+            updates.push((
+                seq,
+                review_id,
+                false,
+                card,
+                original,
+                batches,
+                outcome,
+                fully_erased,
+            ));
+        }
+        if updates.is_empty() {
+            return Ok(());
+        }
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                let mut changes = Vec::with_capacity(updates.len());
+                for (seq, review_id, cancel, card, original, batches, outcome, mark_erased) in
+                    updates
+                {
+                    sql.execute(
+                        "UPDATE base_agent_api_reviews \
+                         SET status=CASE WHEN $3 THEN 'cancelled' ELSE status END, \
+                             ended_at=CASE WHEN $3 THEN coalesce(ended_at,clock_timestamp()) ELSE ended_at END, \
+                             card=$4,original_operations=$5,committed_batches=$6,outcome=$7, \
+                             erased_at=CASE WHEN $8 THEN coalesce(erased_at,clock_timestamp()) ELSE erased_at END \
+                         WHERE tenant_id=$1 AND id=$2",
+                        &[
+                            &tenant,
+                            &review_id,
+                            &cancel,
+                            &card,
+                            &original,
+                            &batches,
+                            &outcome,
+                            &mark_erased,
+                        ],
+                    )
+                    .await?;
+                    changes.push(Change {
+                        kind: KIND.into(),
+                        id: seq,
+                        old: json!({"review": "kept"}),
+                        new: json!({"erased": true}),
+                    });
+                }
+                Ok(((), changes))
+            })
+        })
+        .await?;
+        for review_id in cancelled_ids {
+            let _ = self.changed.send(review_id);
+        }
+        Ok(())
+    }
+}
+
+struct MatchedSteps {
+    steps: BTreeMap<usize, i64>,
+    companies: BTreeSet<i64>,
+}
+
+fn matched_company_steps(
+    refs: &[RecordRef],
+    original: &Value,
+    outcome: Option<&Value>,
+    by_id: &BTreeMap<i64, &ErasedCompany>,
+) -> MatchedSteps {
+    let mut steps = BTreeMap::new();
+    let mut companies = BTreeSet::new();
+    for r in refs {
+        if r.kind == "company" && by_id.contains_key(&r.id) {
+            steps.insert(r.step, r.id);
+            companies.insert(r.id);
+        }
+    }
+    for array in [
+        original.as_array(),
+        outcome.and_then(|o| o.get("final_operations").and_then(Value::as_array)),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for (index, op) in array.iter().enumerate() {
+            if !op["key"]
+                .as_str()
+                .is_some_and(|key| key.starts_with("core.company."))
+            {
+                continue;
+            }
+            if let Some(id) = op["input"]
+                .get("company_id")
+                .or_else(|| op["input"].get("id"))
+                .and_then(Value::as_i64)
+                .filter(|id| by_id.contains_key(id))
+            {
+                steps.entry(index).or_insert(id);
+                companies.insert(id);
+            }
+        }
+    }
+    if let Some(results) = outcome.and_then(|o| o.get("results").and_then(Value::as_array)) {
+        for (index, result) in results.iter().enumerate() {
+            if let Some(id) = result
+                .pointer("/record/id")
+                .or_else(|| result.get("company_id"))
+                .and_then(Value::as_i64)
+                .filter(|id| by_id.contains_key(id))
+            {
+                steps.entry(index).or_insert(id);
+                companies.insert(id);
+            }
+        }
+    }
+    MatchedSteps { steps, companies }
+}
+
+fn scrub_company_object(
+    object: &mut serde_json::Map<String, Value>,
+    company: &ErasedCompany,
+) -> bool {
+    let mut changed = false;
+    let mut clear_key = |key: &str| {
+        if let Some(slot) = object.get_mut(key) {
+            if *slot != json!(ERASED) && !slot.is_null() {
+                *slot = json!(ERASED);
+                changed = true;
+            }
+        }
+    };
+    if company.sole_proprietorship {
+        for key in COMPANY_ERASED_FIELDS {
+            clear_key(key);
+        }
+        if let Some(Value::Object(fields)) = object.get_mut("fields") {
+            changed |= scrub_company_object(fields, company);
+        }
+    } else {
+        if company.clear_email {
+            clear_key("email");
+        }
+        if company.clear_phone {
+            clear_key("phone");
+        }
+        if let Some(Value::Object(fields)) = object.get_mut("fields") {
+            changed |= scrub_company_object(fields, company);
+        }
+    }
+    changed
+}
+
+fn scrub_operations_array(
+    value: &mut Value,
+    matched: &MatchedSteps,
+    by_id: &BTreeMap<i64, &ErasedCompany>,
+) -> bool {
+    let Some(items) = value.as_array_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    for (index, item) in items.iter_mut().enumerate() {
+        let Some(company) = matched.steps.get(&index).and_then(|id| by_id.get(id)) else {
+            continue;
+        };
+        if let Some(Value::Object(input)) = item.get_mut("input") {
+            changed |= scrub_company_object(input, company);
+        }
+    }
+    changed
+}
+
+fn scrub_card(
+    card: &mut Value,
+    matched: &MatchedSteps,
+    by_id: &BTreeMap<i64, &ErasedCompany>,
+) -> bool {
+    let mut changed = false;
+    if let Some(entries) = card.get_mut("entries").and_then(Value::as_array_mut) {
+        for (index, entry) in entries.iter_mut().enumerate() {
+            let Some(company) = matched.steps.get(&index).and_then(|id| by_id.get(id)) else {
+                continue;
+            };
+            if let Some(obj) = entry.as_object_mut() {
+                changed |= scrub_company_object(obj, company);
+            }
+        }
+    }
+    if let Some(ops) = card.get_mut("operations") {
+        changed |= scrub_operations_array(ops, matched, by_id);
+    }
+    changed
+}
+
+fn scrub_batches(
+    batches: &mut Value,
+    matched: &MatchedSteps,
+    by_id: &BTreeMap<i64, &ErasedCompany>,
+) -> bool {
+    let Some(list) = batches.as_array_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    let mut fallback = 0usize;
+    for batch in list {
+        let rows: Vec<usize> = batch
+            .get("rows")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| v.as_u64().and_then(|n| usize::try_from(n).ok()))
+                    .collect()
+            })
+            .unwrap_or_else(|| {
+                let len = batch
+                    .get("operations")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                let range: Vec<usize> = (fallback..fallback + len).collect();
+                fallback += len;
+                range
+            });
+        if let Some(ops) = batch.get_mut("operations").and_then(Value::as_array_mut) {
+            for (pos, op) in ops.iter_mut().enumerate() {
+                let step = rows.get(pos).copied().unwrap_or(pos);
+                if let Some(company) = matched.steps.get(&step).and_then(|id| by_id.get(id)) {
+                    if let Some(Value::Object(input)) = op.get_mut("input") {
+                        changed |= scrub_company_object(input, company);
+                    }
+                }
+            }
+        }
+        if let Some(results) = batch.get_mut("results").and_then(Value::as_array_mut) {
+            for (pos, result) in results.iter_mut().enumerate() {
+                let step = rows.get(pos).copied().unwrap_or(pos);
+                if let Some(company) = matched.steps.get(&step).and_then(|id| by_id.get(id)) {
+                    changed |= scrub_result_value(result, company);
+                }
+            }
+        }
+    }
+    changed
+}
+
+fn scrub_result_value(result: &mut Value, company: &ErasedCompany) -> bool {
+    let mut changed = false;
+    if let Some(inner) = result.get_mut("result") {
+        changed |= scrub_result_value(inner, company);
+    } else if let Some(Value::Object(record)) = result.get_mut("record") {
+        changed |= scrub_company_object(record, company);
+    } else if let Some(obj) = result.as_object_mut() {
+        changed |= scrub_company_object(obj, company);
+    }
+    changed
+}
+
+fn scrub_outcome(
+    outcome: &mut Value,
+    matched: &MatchedSteps,
+    by_id: &BTreeMap<i64, &ErasedCompany>,
+) -> bool {
+    let mut changed = false;
+    let any_sole = matched
+        .companies
+        .iter()
+        .any(|id| by_id.get(id).is_some_and(|c| c.sole_proprietorship));
+    if any_sole {
+        if let Some(slot) = outcome.get_mut("summary") {
+            if *slot != json!(ERASED) && !slot.is_null() {
+                *slot = json!(ERASED);
+                changed = true;
+            }
+        }
+    }
+    if let Some(final_ops) = outcome.get_mut("final_operations") {
+        changed |= scrub_operations_array(final_ops, matched, by_id);
+    }
+    if let Some(results) = outcome.get_mut("results").and_then(Value::as_array_mut) {
+        for (index, result) in results.iter_mut().enumerate() {
+            let company = result
+                .pointer("/record/id")
+                .or_else(|| result.get("company_id"))
+                .and_then(Value::as_i64)
+                .and_then(|id| by_id.get(&id))
+                .or_else(|| matched.steps.get(&index).and_then(|id| by_id.get(id)));
+            if let Some(company) = company {
+                changed |= scrub_result_value(result, company);
+            }
+        }
+    }
+    if outcome.get("refusal").is_some_and(|v| *v != json!(ERASED)) {
+        outcome["refusal"] = json!(ERASED);
+        changed = true;
+    }
+    changed
+}
+
+struct ReviewsStore;
+static REVIEWS_STORE: ReviewsStore = ReviewsStore;
+
+impl Handler for ReviewsStore {
+    fn locate<'a>(
+        &'a self,
+        client: &'a tokio_postgres::Transaction<'_>,
+        scope: &'a Scope,
+        subject: &'a Subject,
+    ) -> HandlerFuture<'a, Located> {
+        Box::pin(async move {
+            let client = client.client();
+            let (emails, phones) = subject.patterns();
+            if emails.is_empty() && phones.is_empty() {
+                return Ok(Located::default());
+            }
+            let count: i64 = client
+                .query_one(
+                    &format!(
+                        "SELECT count(*) FROM base_agent_api_reviews WHERE {}",
+                        matching()
+                    ),
+                    &[&scope.tenant(), &emails, &phones],
+                )
+                .await?
+                .get(0);
+            let rows = client
+                .query(
+                    &format!(
+                        "SELECT seq,status,coalesce(card#>>'{{operation,title}}','AI review'),to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') \
+                         FROM base_agent_api_reviews WHERE {} ORDER BY seq LIMIT $4",
+                        matching()
+                    ),
+                    &[&scope.tenant(), &emails, &phones, &(MAX_CANDIDATES as i64 + 1)],
+                )
+                .await?;
+            let candidates = rows
+                .iter()
+                .take(MAX_CANDIDATES)
+                .map(|row| Candidate {
+                    kind: KIND.into(),
+                    id: row.get::<_, i64>(0).to_string(),
+                    summary: format!(
+                        "AI review {} ({}): {}, {} UTC",
+                        row.get::<_, i64>(0),
+                        row.get::<_, String>(1),
+                        row.get::<_, String>(2),
+                        row.get::<_, String>(3)
+                    ),
+                })
+                .collect();
+            Ok(Located {
+                kinds: vec![KindCount {
+                    kind: KIND.into(),
+                    by_person: 0,
+                    by_identifier: count,
+                }],
+                candidates,
+                truncated: rows.len() > MAX_CANDIDATES,
+            })
+        })
+    }
+
+    fn export<'a>(
+        &'a self,
+        client: &'a Client,
+        scope: &'a Scope,
+        subject: &'a Subject,
+        grant: &'a Disclosure,
+    ) -> HandlerFuture<'a, Exported> {
+        Box::pin(async move {
+            grant.check_subject(scope, subject)?;
+            let ids = subject.confirmed_ids(KIND);
+            if ids.is_empty() {
+                return Ok(Exported::default());
+            }
+            let rows = client
+                .query(
+                    "SELECT seq,status,created_at::text,ended_at::text,card,original_operations,committed_batches,outcome \
+                     FROM base_agent_api_reviews WHERE tenant_id=$1 AND seq=ANY($2) ORDER BY seq",
+                    &[&scope.tenant(), &ids],
+                )
+                .await?;
+            let reviews: Vec<Value> = rows
+                .iter()
+                .map(|row| {
+                    json!({
+                        "review_number": row.get::<_, i64>(0),
+                        "status": row.get::<_, String>(1),
+                        "created_at": row.get::<_, String>(2),
+                        "ended_at": row.get::<_, Option<String>>(3),
+                        "card": row.get::<_, Value>(4),
+                        "original_operations": row.get::<_, Value>(5),
+                        "committed_batches": row.get::<_, Value>(6),
+                        "outcome": row.get::<_, Option<Value>>(7),
+                    })
+                })
+                .collect();
+            Ok(Exported {
+                records: json!({"ai_reviews": reviews}),
+                files: Vec::new(),
+            })
+        })
+    }
+
+    fn erase<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        subject: &'a Subject,
+        grant: &'a Erasure,
+        holds: &'a Holds,
+    ) -> HandlerFuture<'a, Erased> {
+        Box::pin(async move {
+            grant.check_subject(scope, subject)?;
+            let mut erased = Erased::default();
+            let ids = subject.confirmed_ids(KIND);
+            if ids.is_empty() {
+                return Ok(erased);
+            }
+            let tenant = scope.tenant();
+            let rows: Vec<i64> = tx
+                .sql()
+                .query(
+                    "SELECT seq FROM base_agent_api_reviews WHERE tenant_id=$1 AND seq=ANY($2) AND erased_at IS NULL ORDER BY seq FOR UPDATE",
+                    &[&tenant, &ids],
+                )
+                .await?
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
+            let held = holds.records(tx.sql(), grant, KIND, &rows).await?;
+            let mut erase = Vec::new();
+            for seq in rows {
+                match held.get(&seq) {
+                    Some(hold) => erased.kept.push(Kept::held(KIND, seq, *hold)),
+                    None => erase.push(seq),
+                }
+            }
+            if erase.is_empty() {
+                return Ok(erased);
+            }
+            let count = erase.len() as i64;
+            tx.mutate(move |sql| {
+                Box::pin(async move {
+                    let rows = sql
+                        .query(
+                            "UPDATE base_agent_api_reviews \
+                             SET status=CASE WHEN status IN ('open','refused') THEN 'cancelled' ELSE status END, \
+                                 ended_at=CASE WHEN status IN ('open','refused') THEN clock_timestamp() ELSE ended_at END, \
+                                 card='{}'::jsonb,original_operations='[]'::jsonb,committed_batches='[]'::jsonb, \
+                                 outcome=CASE WHEN outcome IS NULL AND status NOT IN ('open','refused') THEN NULL \
+                                              ELSE jsonb_build_object('reason',$3::text,'summary',coalesce(outcome->'summary',jsonb_build_object('erased',true))) END, \
+                                 erased_at=clock_timestamp() \
+                             WHERE tenant_id=$1 AND seq=ANY($2) RETURNING seq",
+                            &[&tenant, &erase, &ERASED],
+                        )
+                        .await?;
+                    let changes = rows
+                        .iter()
+                        .map(|row| Change {
+                            kind: KIND.into(),
+                            id: row.get(0),
+                            old: json!({"review": "kept"}),
+                            new: json!({"erased": true}),
+                        })
+                        .collect();
+                    Ok(((), changes))
+                })
+            })
+            .await?;
+            erased.count(KIND, Action::Anonymised, count);
+            Ok(erased)
+        })
+    }
+}
+
+inventory::submit! { Contribution::new(PERSONAL_DATA, "base/agent_api.reviews",
+Provenance { module: "base/agent_api", source: file!(), line: line!() },
+&PersonalData { label: "AI review drafts and receipts", kinds: &[KIND], person_subjects: &[], handler: &REVIEWS_STORE }) }
+inventory::submit! { Contribution::new(RECORD_KINDS, "base/agent_api.review",
+Provenance { module: "base/agent_api", source: file!(), line: line!() },
+&RecordKind { kind: KIND, fields: &[], subject_identifier: false, person: false }) }

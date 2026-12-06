@@ -40,9 +40,16 @@ const importRows = Array.from({length:426},(_,i)=>({
 let importCommits = 0;
 const companyDraft = () => {
   if(stage===10) return objectsEntered ? companyInput : {name:companyInput.name};
+  if(stage===18) return objectsEntered ? {name:companyInput.name,metadata:{id:9007199254740991}} : {name:companyInput.name};
   if(stage===13) return {...companyInput,create_anyway:{reason:duplicateReason,candidate_ids:[]}};
   if(stage===15) return {...companyInput,name:reasonStage===0?'':companyInput.name,
     create_anyway:{reason:duplicateReason,candidate_ids:[7]}};
+  if(stage===17) {
+    if(reasonStage===0) return {...companyInput};
+    return {...companyInput,create_anyway:{
+      reason:reasonStage===2?correctedReason:duplicateReason,candidate_ids:[7,9],
+    }};
+  }
   const draft = {...(stage === 4 ? emptyCompanyInput : companyInput)};
   if (stage === 3 || stage === 4 || (stage===6 || (stage===7 && reasonStage>=2))) draft.create_anyway = {
     reason:stage===6&&reasonStage===3?correctedReason:duplicateReason,candidate_ids:stage===4?[]:stage===7?[7,9]:[7],
@@ -58,7 +65,7 @@ function send(message) {
 }
 function next() {
   frame?.remove();
-  stage++;reasonStage=stage===6?2:0;
+  stage++;reasonStage=stage===6?2:0;objectsEntered=false;
   frame = document.createElement('iframe');
   frame.src = '/card';
   frame.width = stage===16 ? '1260' : '600';
@@ -85,7 +92,7 @@ addEventListener('message', event => {
   const reply = value => send({id,result:value});
   try {
     if (method === 'ui/initialize') {
-      reply({hostContext:stage===16?{theme:'dark'}:{},...([6,7,10,11,12,13,14,15,16].includes(stage) ? {hostInfo:{name:'bilibi-browser'}} : {})});
+      reply({hostContext:stage===16?{theme:'dark'}:{},...([6,7,10,11,12,13,14,15,16].includes(stage)||stage>=17 ? {hostInfo:{name:'bilibi-browser'}} : {})});
     } else if (method === 'ui/notifications/initialized') {
       if (stage >= 3) {
         const company={title:'Create company',input:{type:'object',
@@ -107,8 +114,10 @@ addEventListener('message', event => {
               name:'New trading name',legal_name:stage===8?'':'Old Legal Name',registration_number:''
             }}}]:[])
           ]} : {}),
-          entries:stage===16?importRows:[companyDraft()],review_id:'company-review',review_url:location.origin+'/ai/reviews/company-review',
-          instance:stage===16?importInstance:instance,plan_max_operations:stage===16?100:10,
+          entries:stage===16?importRows:stage===19?[{name:'Batch Zero'},{name:'Batch One'}]:[companyDraft()],
+          ...(stage===19?{committed_batches:[{rows:[0],operations:[{key:'core.company.create',input:{name:'Batch Zero'}}],results:[{id:101}]}]}:{}),
+          review_id:'company-review',review_url:location.origin+'/ai/reviews/company-review',
+          instance:stage===16?importInstance:instance,plan_max_operations:stage===16?100:stage===19?1:10,
           mcp_requests_per_minute:stage===16?60000:600,review_max_entries:1000
         }}});
         return;
@@ -178,11 +187,11 @@ addEventListener('message', event => {
           expect(stage===8 || !Object.hasOwn(fields,'registration_number'),
             'The signed-in card must prune an untouched blank.');
           results.push({index:2,valid:true,preview:{}});
-          checkedOperations=JSON.stringify(operations);
         }
+        checkedOperations=JSON.stringify(operations);
         reply({structuredContent:{valid:true,instance,results}});
         const changed=companion.title==='Director';
-        when(changed?'#approve-reason[data-tone="problem"]':'#approve[aria-disabled="false"]', control => {
+        when('#approve[aria-disabled="false"]', control => {
           const doc=frame.contentDocument;
           if(stage===11) {
             if(clearing) {control.click();return;}
@@ -201,14 +210,93 @@ addEventListener('message', event => {
           const title=doc.querySelector('#field-1-title');
           expect(title?.tagName==='INPUT' && !title.disabled,'The linked affiliation title must remain editable.');
           if(changed) {
-            expect(title.value==='Director' && control.textContent.includes('Open this review in Bilibi'),
-              'A genuine edit must survive preview and require approval in Bilibi.');
-            next();
+            expect(title.value==='Director' && control.getAttribute('aria-disabled')==='false',
+              'Editing a companion step while keeping Company unchanged must stay approvable inline.');
+            control.click();
           } else {
             title.value='Director';
             title.dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
           }
         });
+        return;
+      }
+      if(stage===19) {
+        const operations=params.arguments.operations;
+        expect(operations.length===1 && operations[0].input.name==='Batch One',
+          'Committed batches must not be re-planned.');
+        reply({structuredContent:{valid:true,instance,results:[{index:0,valid:true,preview:{}}]}});
+        when('#approve[aria-disabled="false"]', approve => {
+          const doc=frame.contentDocument;
+          expect(doc.querySelector('#field-0-name')?.disabled &&
+            doc.querySelector('#include-entry-0')?.disabled &&
+            !doc.querySelector('#field-1-name')?.disabled &&
+            doc.querySelector('#field-1-name')?.value==='Batch One',
+            'Saved batch rows must be read-only while pending rows remain editable.');
+          approve.click();
+        });
+        return;
+      }
+      if(stage===18) {
+        expect(JSON.stringify(input)===JSON.stringify(companyDraft()),
+          'An unsafe JSON integer must not reach planning.');
+        reply({structuredContent:{valid:true,instance,results:[{index:0,valid:true,preview:{}}]}});
+        when('#approve[aria-disabled="false"]', approve => {
+          if(objectsEntered) {approve.click();return;}
+          const doc=frame.contentDocument;
+          const area=doc.querySelector('#field-0-metadata');
+          area.closest('details').querySelector('summary').click();
+          area.value='{"id":9007199254740992}';
+          area.dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
+          when('#approve-reason[data-tone="problem"]', () => {
+            expect(area.getAttribute('aria-invalid')==='true' &&
+              doc.querySelector('#field-0-metadata-error').textContent.includes('9007199254740991'),
+              'Unsafe JSON integer must fail inline validation.');
+            objectsEntered=true;
+            area.value='{"id":9007199254740991}';
+            area.dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
+          });
+        });
+        return;
+      }
+      if(stage===17) {
+        if(reasonStage===0) {
+          expect(JSON.stringify(input)===JSON.stringify(companyDraft()),'Initial check must keep Company draft.');
+          reply({structuredContent:{valid:true,instance,results:[{index:0,valid:true,preview:{
+            duplicates_likely:true,duplicate_confirmation_required:true,
+            duplicate_candidates:[{id:7,name:'Same Name'},{id:9,name:'Other Match'}]
+          }}]}});
+          when('#reviews form', form => {
+            const area=form.querySelector('textarea');
+            area.value=duplicateReason;
+            area.dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
+            reasonStage=1;
+            form.requestSubmit();
+          });
+        } else if(reasonStage===1) {
+          expect(input.create_anyway?.reason===duplicateReason &&
+            JSON.stringify(input.create_anyway?.candidate_ids)==='[7,9]',
+            'Submitting reason must keep candidate_ids.');
+          reply({structuredContent:{valid:false,instance,results:[{index:0,valid:false,
+            error:{code:'invalid_input',fields:{create_anyway:['Provide a reason of up to 500 characters.']}}}]}});
+          when('#reviews:not(.stale) article form', form => {
+            const doc=frame.contentDocument;
+            expect(!doc.querySelector('#reviews article button[type="button"]'),
+              'A reason-only error must not reset matches with Review matches again.');
+            const area=form.querySelector('textarea');
+            area.value=correctedReason;
+            area.dispatchEvent(new frame.contentWindow.InputEvent('input',{bubbles:true}));
+            reasonStage=2;
+            form.requestSubmit();
+          });
+        } else {
+          expect(JSON.stringify(input)===JSON.stringify(companyDraft()),
+            'Fixing a reason error must preserve the audited candidate_ids.');
+          reply({structuredContent:{valid:true,instance,results:[{index:0,valid:true,preview:{
+            duplicates_likely:true,duplicate_confirmation_required:false,
+            duplicate_candidates:[{id:7,name:'Same Name'},{id:9,name:'Other Match'}],create_anyway:input.create_anyway
+          }}]}});
+          when('#approve[aria-disabled="false"]', approve => approve.click());
+        }
         return;
       }
       if(stage===10) {
@@ -461,13 +549,21 @@ addEventListener('message', event => {
         reply({structuredContent:{instance:importInstance,results:params.arguments.operations.map((_,i)=>({result:{id:i+1}}))}});
         return;
       }
-      if([8,11].includes(stage)) {
-        expect(JSON.stringify(params.arguments.operations)===checkedOperations &&
-          params.arguments.review_id==='company-review', 'Commit must use the checked linked payload.');
-        reply({structuredContent:{instance,results:[{result:{id:1}},{result:{id:2}},{result:{id:12}}]}});
+      if(stage===19) {
+        expect(params.arguments.operations.length===1 && params.arguments.operations[0].input.name==='Batch One' &&
+          JSON.stringify(params.arguments.review_rows)==='[1]',
+          'Hydrated partial review must commit only the remaining batch.');
+        reply({structuredContent:{instance,results:[{result:{id:102}}]}});
         return;
       }
-      if(stage===9) throw new Error('An edited linked review cannot be committed inline.');
+      if([8,9,11].includes(stage)) {
+        expect(JSON.stringify(params.arguments.operations)===checkedOperations &&
+          params.arguments.review_id==='company-review' &&
+          JSON.stringify(params.arguments.review_rows)===JSON.stringify(stage===9?[0,1]:[0,1,2]),
+          'Commit must use the checked linked payload.');
+        reply({structuredContent:{instance,results:params.arguments.operations.map((_,i)=>({result:{id:i===2?12:i+1}}))}});
+        return;
+      }
       if(stage===10) {
         expect(JSON.stringify(input)===JSON.stringify(companyInput) && params.arguments.review_id==='company-review',
           'Objects entered in Bilibi must go through the existing reviewed commit.');
@@ -500,7 +596,7 @@ addEventListener('message', event => {
         'Approval changed the reviewed SQL or metadata.');
       reply({structuredContent:{instance,results:[{result:{id:1}}]}});
       next();
-    } else if (method === 'tools/call' && params.name === 'review_outcome' && [8,11].includes(stage)) {
+    } else if (method === 'tools/call' && params.name === 'review_outcome' && [8,9,11].includes(stage)) {
       expect(params.arguments.status==='saved' &&
         JSON.stringify(params.arguments.outcome.final_operations)===checkedOperations,
         'The saved outcome must use the checked linked payload.');
@@ -508,6 +604,12 @@ addEventListener('message', event => {
       next();
     } else if(method==='tools/call' && params.name==='review_outcome' && stage===16) {
       expect(importCommits===425&&params.arguments.status==='saved','The import must save exactly the included entries.');
+      reply({structuredContent:{status:'saved'}});
+      next();
+    } else if(method==='tools/call' && params.name==='review_outcome' && stage===19) {
+      expect(params.arguments.status==='saved' &&
+        JSON.stringify(params.arguments.outcome.final_operations.map(o=>o.input.name))==='["Batch Zero","Batch One"]',
+        'Final outcome must include previously saved and newly saved batches.');
       reply({structuredContent:{status:'saved'}});
       result.textContent='PASS: saved-query, Company JSON and responsive import review';
     } else if(method==='tools/call' && params.name==='review_outcome' && stage>=12) {
@@ -562,7 +664,7 @@ if __name__ == "__main__":
     with serve() as origin, tempfile.TemporaryDirectory(dir=".") as profile:
         run = subprocess.run(
             ["chromium", "--headless", "--no-sandbox", "--disable-dev-shm-usage",
-             f"--user-data-dir={profile}", "--dump-dom", "--virtual-time-budget=12000", origin],
+             f"--user-data-dir={profile}", "--dump-dom", "--virtual-time-budget=20000", origin],
             text=True, capture_output=True, timeout=40, check=True,
         )
     expected = '<output id="result">PASS: saved-query, Company JSON and responsive import review</output>'

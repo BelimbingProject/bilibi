@@ -56,11 +56,18 @@ const PHONE_MATCH: &str = "coalesce(c.phone_digits LIKE ANY($3),false)";
 struct Companies;
 static COMPANIES: Companies = Companies;
 static BULK: OnceLock<Arc<bilibi_bulk_data::BulkData>> = OnceLock::new();
+static REVIEWS: OnceLock<Arc<bilibi_agent_api::Reviews>> = OnceLock::new();
 const COMPANY_IMPORT: &str = "core.company.create";
 
-pub(crate) fn bind(bulk: Arc<bilibi_bulk_data::BulkData>) -> bilibi_module_registry::Result<()> {
+pub(crate) fn bind(
+    bulk: Arc<bilibi_bulk_data::BulkData>,
+    reviews: Arc<bilibi_agent_api::Reviews>,
+) -> bilibi_module_registry::Result<()> {
     BULK.set(bulk).map_err(|_| {
         bilibi_module_registry::RegistryError::Service("duplicate company privacy binding".into())
+    })?;
+    REVIEWS.set(reviews).map_err(|_| {
+        bilibi_module_registry::RegistryError::Service("duplicate company review binding".into())
     })
 }
 impl Handler for Companies {
@@ -238,10 +245,17 @@ impl Handler for Companies {
                     }
                 })?;
             let mut count = 0;
+            let mut erased_companies = Vec::with_capacity(rows.len());
             for row in rows {
                 let (id, sole, version): (i64, bool, i64) = (row.get(0), row.get(1), row.get(2));
                 let stored: Value = row.get(3);
                 let (email, phone): (bool, bool) = (row.get(4), row.get(5));
+                erased_companies.push(bilibi_agent_api::ErasedCompany {
+                    id,
+                    sole_proprietorship: sole,
+                    clear_email: sole || email,
+                    clear_phone: sole || phone,
+                });
                 let erased_code = format!("erased_{id}");
                 // A business keeps all but the matching contact value.
                 let clears = |field: &str| match field {
@@ -301,6 +315,11 @@ impl Handler for Companies {
                 });
                 count += 1;
             }
+            REVIEWS
+                .get()
+                .ok_or(Error::Internal)?
+                .erase_company_reviews_in(tx, scope, grant, &erased_companies)
+                .await?;
             erased.count(KIND, Action::Anonymised, count);
             Ok(erased)
         })

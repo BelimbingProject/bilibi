@@ -13,7 +13,7 @@ pub struct CreatedRecord {
     pub id_pointer: &'static str,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 struct Link {
     step: usize,
     kind: &'static str,
@@ -23,7 +23,7 @@ struct Link {
 /// Owner preview context. Fields remain explicit $ref objects in the input.
 /// Owners must accept only the endpoints they can preview without the record,
 /// validate all other facts, and leave record proofs to their ordinary commit.
-#[derive(Default, Serialize)]
+#[derive(Default, PartialEq, Eq, Serialize)]
 pub struct PlanReferences(BTreeMap<String, Link>);
 impl PlanReferences {
     pub fn contains(&self, field: &str) -> bool {

@@ -1490,6 +1490,337 @@ async fn main() -> Result<(), Error> {
         }) && status["result"]["structuredContent"]["status"] == "edited_and_saved",
         status,
     );
+    let unsafe_int = tool(
+        "review_entries",
+        json!({"key":CREATE,"entries":[{
+            "name":format!("Unsafe Int {stamp}"),
+            "metadata":{"big":9007199254740992_i64}
+        }]}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(unsafe_int_reply) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &unsafe_int).await
+    else {
+        return Err("missing unsafe integer review response".into());
+    };
+    checks.check(
+        "opening a Company review rejects integers outside the IEEE 754 safe range",
+        unsafe_int_reply["result"]["structuredContent"]["error"] == "invalid_input"
+            && unsafe_int_reply["result"]["structuredContent"]["fields"]["metadata"]
+                .as_array()
+                .is_some_and(|msgs| {
+                    msgs.iter()
+                        .any(|m| m.as_str().is_some_and(|s| s.contains("9007199254740991")))
+                }),
+        &unsafe_int_reply,
+    );
+    let max_safe_plan = tool(
+        "plan",
+        json!({"operations":[{"key":CREATE,"input":{
+            "name":format!("Safe Int {stamp}"),
+            "metadata":{"big":9007199254740991_i64}
+        }}]}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(max_safe_reply) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &max_safe_plan)
+            .await
+    else {
+        return Err("missing max safe integer plan response".into());
+    };
+    checks.check(
+        "planning accepts Company metadata integers within the IEEE 754 safe range",
+        max_safe_reply["result"]["structuredContent"]["valid"] == true,
+        &max_safe_reply,
+    );
+    let linked_company = json!({
+        "name":format!("Linked Scoped {stamp}"),
+        "code":format!("linked_scoped_{stamp}"),
+        "metadata":{"n":1.0}
+    });
+    let linked_contact = json!({
+        "name":format!("Scoped Contact {stamp}"),
+        "organisation_id":{"$ref":"1.id"},
+        "title":"Associate",
+        "effective_from":"",
+        "effective_to":" "
+    });
+    let scoped_review = tool(
+        "review_entries",
+        json!({"operations":[
+            {"key":CREATE,"input":linked_company},
+            {"key":"core.affiliation.contact.create","input":linked_contact}
+        ]}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(scoped_opened) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &scoped_review)
+            .await
+    else {
+        return Err("missing scoped linked review response".into());
+    };
+    let scoped_id = scoped_opened["result"]["structuredContent"]["review_id"]
+        .as_str()
+        .ok_or("missing scoped linked review ID")?;
+    let mut approved_company = linked_company.clone();
+    approved_company["metadata"] = json!({"n": 1});
+    let edited_companion_commit = tool(
+        "commit",
+        json!({"review_id":scoped_id,"operations":[
+            {"key":CREATE,"input":approved_company},
+            {"key":"core.affiliation.contact.create","input":{
+                "name":format!("Scoped Contact {stamp}"),
+                "organisation_id":{"$ref":"1.id"},
+                "title":"Partner"
+            }}
+        ]}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(scoped_commit) = bilibi_agent_api::mcp::dispatch(
+        db,
+        &registry,
+        &plans,
+        Some(session()),
+        &edited_companion_commit,
+    )
+    .await
+    else {
+        return Err("missing scoped companion commit response".into());
+    };
+    let scoped_results = &scoped_commit["result"]["structuredContent"]["results"];
+    checks.check(
+        "a linked review allows editing a companion step and pruning blank companion dates when Company is numerically unchanged",
+        scoped_results[0]["result"]["result"]["record"]["id"].is_i64()
+            && scoped_results[1]["result"]["result"]["affiliation"]["title"] == "Partner",
+        &scoped_commit,
+    );
+    let batch_c0 =
+        json!({"name":format!("Batch Zero {stamp}"),"code":format!("batch_zero_{stamp}")});
+    let batch_c1 = json!({"name":format!("Batch One {stamp}"),"code":format!("batch_one_{stamp}")});
+    let batch_review = tool(
+        "review_entries",
+        json!({"key":CREATE,"entries":[batch_c0.clone(),batch_c1.clone()]}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(batch_opened) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &batch_review)
+            .await
+    else {
+        return Err("missing multi-batch review response".into());
+    };
+    let batch_review_id = batch_opened["result"]["structuredContent"]["review_id"]
+        .as_str()
+        .ok_or("missing multi-batch review ID")?;
+    let mut batch_page = browser_pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "review",
+            scope: Some(&manager),
+            path: &HashMap::from([("review".into(), batch_review_id.to_owned())]),
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("could not mount multi-batch browser review")?;
+    let batch_0_commit = tool(
+        "commit",
+        json!({"review_id":batch_review_id,"review_rows":[0],"operations":[{"key":CREATE,"input":batch_c0}]}),
+    );
+    let batch_0_saved = send(
+        db,
+        &mut batch_page,
+        &manager,
+        &login.token,
+        &json!({"type":"app-frame","bridge":batch_0_commit.to_string()}),
+    )
+    .await?;
+    let batch_0_receipt = batch_0_saved
+        .events
+        .iter()
+        .find(|(name, _)| *name == "app-frame")
+        .map(|(_, event)| &event["message"]["result"]["structuredContent"])
+        .ok_or("missing batch 0 browser receipt")?;
+    let batch_0_id = batch_0_receipt["results"][0]["result"]["result"]["record"]["id"]
+        .as_i64()
+        .ok_or_else(|| format!("batch 0 did not commit: {batch_0_receipt}"))?;
+    let replace_in_flight = tool(
+        "review_entries",
+        json!({"key":CREATE,"replaces":batch_review_id,"entries":[{"name":format!("Replacement {stamp}")}]}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(replace_refused) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &replace_in_flight)
+            .await
+    else {
+        return Err("missing replace-in-flight response".into());
+    };
+    let review_row = client
+        .query_one(
+            "SELECT status,committed_batches,record_refs FROM base_agent_api_reviews WHERE tenant_id=$1 AND id=$2",
+            &[&tenant, &batch_review_id],
+        )
+        .await?;
+    let (batch_status, committed_batches, record_refs): (String, Value, Value) =
+        (review_row.get(0), review_row.get(1), review_row.get(2));
+    checks.check(
+        "replacing a partially saved review refuses the race and keeps committed batch progress intact",
+        replace_refused["result"]["structuredContent"]["error"] == "invalid_input"
+            && replace_refused["result"]["structuredContent"]["fields"]["replaces"].is_array()
+            && batch_status == "open"
+            && committed_batches.as_array().is_some_and(|b| b.len() == 1 && b[0]["rows"] == json!([0]))
+            && record_refs == json!([{"step":0,"kind":"company","id":batch_0_id}]),
+        (replace_refused, batch_status, committed_batches, record_refs),
+    );
+    let replay_batch_0 = tool(
+        "commit",
+        json!({"review_id":batch_review_id,"review_rows":[0],"operations":[{"key":CREATE,"input":batch_c0}]}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(replay_refused) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &replay_batch_0)
+            .await
+    else {
+        return Err("missing replay refusal response".into());
+    };
+    checks.check(
+        "replaying an already committed batch row is refused",
+        replay_refused["result"]["structuredContent"]["error"].is_string(),
+        &replay_refused,
+    );
+    let mut reloaded_page = browser_pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "review",
+            scope: Some(&manager),
+            path: &HashMap::from([("review".into(), batch_review_id.to_owned())]),
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("could not reload partially saved review")?;
+    let init_reply = send(
+        db,
+        &mut reloaded_page,
+        &manager,
+        &login.token,
+        &json!({"type":"app-frame","bridge":json!({"jsonrpc":"2.0","method":"open","params":{}}).to_string()}),
+    )
+    .await?;
+    let card_batches = init_reply
+        .events
+        .iter()
+        .find(|(name, _)| *name == "app-frame")
+        .map(|(_, event)| &event["message"]["params"]["structuredContent"]["committed_batches"]);
+    checks.check(
+        "reloading a partially saved review hydrates its committed_batches into the browser card",
+        card_batches.is_some_and(|b| {
+            b.as_array()
+                .is_some_and(|arr| arr.len() == 1 && arr[0]["rows"] == json!([0]))
+        }),
+        &init_reply.events,
+    );
+    let batch_1_commit = tool(
+        "commit",
+        json!({"review_id":batch_review_id,"review_rows":[1],"operations":[{"key":CREATE,"input":batch_c1}]}),
+    );
+    let batch_1_saved = send(
+        db,
+        &mut reloaded_page,
+        &manager,
+        &login.token,
+        &json!({"type":"app-frame","bridge":batch_1_commit.to_string()}),
+    )
+    .await?;
+    let batch_1_receipt = batch_1_saved
+        .events
+        .iter()
+        .find(|(name, _)| *name == "app-frame")
+        .map(|(_, event)| &event["message"]["result"]["structuredContent"])
+        .ok_or("missing batch 1 browser receipt")?;
+    checks.check(
+        "the remaining batch saves cleanly after partial reload",
+        batch_1_receipt["results"][0]["result"]["result"]["record"]["id"].is_i64(),
+        batch_1_receipt,
+    );
+    let batch_done = tool(
+        "review_outcome",
+        json!({"review_id":batch_review_id,"status":"saved","outcome":{"final_operations":[
+            {"key":CREATE,"input":batch_c0},
+            {"key":CREATE,"input":batch_c1}
+        ]}}),
+    );
+    send(
+        db,
+        &mut reloaded_page,
+        &manager,
+        &login.token,
+        &json!({"type":"app-frame","bridge":batch_done.to_string()}),
+    )
+    .await?;
+    let cleared_batches: Value = client
+        .query_one(
+            "SELECT committed_batches FROM base_agent_api_reviews WHERE tenant_id=$1 AND id=$2",
+            &[&tenant, &batch_review_id],
+        )
+        .await?
+        .get(0);
+    checks.check(
+        "completing a multi-batch review clears temporary committed_batches storage",
+        cleared_batches == json!([]),
+        cleared_batches,
+    );
+    let bad_candidates_plan = tool(
+        "plan",
+        json!({"operations":[{"key":CREATE,"input":{
+            "name":format!("Agent baseline {stamp}"),
+            "registration_number":agent_registration,
+            "create_anyway":{"reason":"   ","candidate_ids":[999_999_999_i64]}
+        }}]}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(bad_candidates_reply) =
+        bilibi_agent_api::mcp::dispatch(
+            db,
+            &registry,
+            &plans,
+            Some(session()),
+            &bad_candidates_plan,
+        )
+        .await
+    else {
+        return Err("missing bad-candidates plan response".into());
+    };
+    let bad_fields =
+        &bad_candidates_reply["result"]["structuredContent"]["results"][0]["error"]["fields"];
+    checks.check(
+        "candidate validation runs before reason validation when both candidates and reason are invalid",
+        bad_fields["create_anyway.candidate_ids"].is_array()
+            || bad_fields["create_anyway"]
+                .as_array()
+                .is_some_and(|msgs| {
+                    msgs.iter()
+                        .any(|m| m.as_str().is_some_and(|s| s.contains("matching companies")))
+                }),
+        &bad_candidates_reply,
+    );
+    let bad_reason_plan = tool(
+        "plan",
+        json!({"operations":[{"key":CREATE,"input":{
+            "name":format!("Agent baseline {stamp}"),
+            "registration_number":agent_registration,
+            "create_anyway":{"reason":"x".repeat(501),"candidate_ids":[agent_baseline]}
+        }}]}),
+    );
+    let bilibi_agent_api::mcp::Outcome::Reply(bad_reason_reply) =
+        bilibi_agent_api::mcp::dispatch(db, &registry, &plans, Some(session()), &bad_reason_plan)
+            .await
+    else {
+        return Err("missing bad-reason plan response".into());
+    };
+    let reason_fields =
+        &bad_reason_reply["result"]["structuredContent"]["results"][0]["error"]["fields"];
+    checks.check(
+        "a reason-only error with valid live candidates leaves candidate_ids clean",
+        reason_fields["create_anyway.reason"].is_array()
+            && reason_fields["create_anyway.candidate_ids"].is_null(),
+        &bad_reason_reply,
+    );
     if checks.0 > 0 {
         return Err(format!("{} checks failed", checks.0).into());
     }

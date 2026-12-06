@@ -388,7 +388,7 @@ async fn invoke(
                 None => plans.preview(db, session.authority, &operations).await?,
             })
         }
-        "commit" if (1..=4).contains(&args.len()) => {
+        "commit" if (1..=5).contains(&args.len()) => {
             let operations = operations(args.remove("operations").ok_or_else(mismatch)?)?;
             // The account holder's step-up code, when an operation asked for it.
             let scope = match args.remove("step_up_code") {
@@ -406,30 +406,41 @@ async fn invoke(
                 Some(Value::String(id)) => Some(id),
                 Some(_) => return Err(mismatch()),
             };
-            if !args.is_empty() || (review_id.is_some() && (without_review || tenant.is_some())) {
+            let review_rows = match args.remove("review_rows") {
+                None => None,
+                Some(Value::Array(items)) => {
+                    let mut rows = Vec::with_capacity(items.len());
+                    for item in items {
+                        let idx = item
+                            .as_u64()
+                            .and_then(|v| usize::try_from(v).ok())
+                            .ok_or_else(mismatch)?;
+                        rows.push(idx);
+                    }
+                    Some(rows)
+                }
+                Some(_) => return Err(mismatch()),
+            };
+            if !args.is_empty()
+                || (review_id.is_some() && (without_review || tenant.is_some()))
+                || (review_rows.is_some() && review_id.is_none())
+            {
                 return Err(mismatch());
             }
-            let review = match (without_review, review_id) {
-                (true, _) => crate::plans::CommitReview::WithoutReview,
-                (false, Some(id)) => {
-                    if trusted_card {
-                        if !session.reviews.is_pending(db, session.scope, &id).await? {
-                            return Err(Invoke::Failed(Error::Forbidden));
-                        }
-                        crate::plans::CommitReview::ReviewedCard
-                    } else if session
-                        .reviews
-                        .matches_pending(db, session.scope, &id, &operations)
-                        .await?
-                    {
-                        crate::plans::CommitReview::ReviewedCard
-                    } else if operations.iter().any(|op| op.key == "core.company.create") {
-                        return Err(Invoke::Failed(Error::Forbidden));
-                    } else {
-                        crate::plans::CommitReview::Standard
-                    }
-                }
-                (false, None) => crate::plans::CommitReview::Standard,
+            if let Some(id) = review_id {
+                let claim = crate::review_batches::ReviewCommit {
+                    id: &id,
+                    trusted_card,
+                    rows: review_rows.as_deref(),
+                };
+                return Ok(plans
+                    .commit_reviewed(db, &scope, session.authority, &operations, claim)
+                    .await?);
+            }
+            let review = if without_review {
+                crate::plans::CommitReview::WithoutReview
+            } else {
+                crate::plans::CommitReview::Standard
             };
             Ok(match tenant {
                 Some(tenant) => {
@@ -713,6 +724,7 @@ pub fn tools() -> Vec<Value> {
                 "step_up_code": {"type": "string", "description": "Optional current authenticator code passed by the inline review card or direct API clients when a commit answered step_up_required. Never ask the person to type a 2FA code into chat; use confirm_url instead."},
                 "without_review": {"type": "boolean", "description": "Set true to commit directly when hello or plan reports Save without asking or Full access. Refused with review_required for Ask before saving."},
                 "review_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Passed by the review_entries card when the person approves in the card."},
+                "review_rows": {"type": "array", "items": {"type": "integer", "minimum": 0}, "description": "Passed by the review_entries card to record which rows a batch saves."},
                 "tenant_id": tenant_argument()
             }),
             false,
@@ -742,6 +754,7 @@ fn tool(name: &str, description: &str, mut properties: Value, read: bool) -> Val
                         "step_up_code"
                             | "without_review"
                             | "review_id"
+                            | "review_rows"
                             | "wait_seconds"
                             | "message"
                             | crate::TENANT_ARGUMENT
