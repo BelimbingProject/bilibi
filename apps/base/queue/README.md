@@ -96,12 +96,13 @@ At-least-once delivery requires an owner idempotency key, including for external
 IO and when a business commit succeeds before queue completion is recorded.
 When an owner opens its own transaction, call `Execution::fence` inside that transaction before its effect. A job cannot archive the company its own fence covers: archiving waits for fenced jobs by design.
 
-`Queue::enqueue_system_within` is the same system job enqueued from inside
+`Queue::enqueue_system_within` (and `enqueue_system_at_within`) is the same system job enqueued from inside
 another actor's transaction, for a Platform delivery edge whose work is not
 that actor's command (Base Events delivers a recorded event as
-`domain-events`). The job and its audit row commit with the owner's writes and
-are attributed to the transaction's actor; it executes only as the principal,
-under the same per-attempt declaration and grant checks below.
+`domain-events`). It also works when an administrator impersonates an account:
+the job and its audit row commit with the owner's writes and stay attributed to
+the transaction's actor and any impersonator, while the job executes only as
+the principal under the same per-attempt declaration and grant checks below.
 
 `Queue::enqueue_system` enqueues as a named system principal (`SystemScope`,
 for example Schedule's `scheduler`) instead of a user. The audit context must
@@ -128,7 +129,7 @@ scope/context. Cancel is idempotent for terminal jobs. Explicit retry resets the
 attempt budget of cancelled/discarded/retryable/scheduled jobs; completed and
 executing jobs refuse replay. User-delegated and named system-principal jobs are supported; anonymous work
 and uniqueness policy remain separate extensions.
-Impersonation is refused until Tenancy supplies a sealed impersonator facet;
+User-delegated impersonation (`enqueue_for`, `cancel_for`, `retry_for`) is refused until Tenancy supplies a sealed impersonator facet;
 caller-supplied audit attribution cannot create execution authority.
 
 ## When a job ends without finishing
