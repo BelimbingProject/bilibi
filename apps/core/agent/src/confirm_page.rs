@@ -47,6 +47,7 @@ struct ConfirmView<'a> {
     connections: Html,
     app_name: &'a str,
     is_permission: bool,
+    is_targeted: bool,
     permission_label: &'a str,
     permission_consequence: &'static str,
     operation_label: String,
@@ -201,6 +202,13 @@ impl ConfirmPage {
                         "{} now uses {permission_label}. Return to {} to continue.", conf.app_name, conf.app_name
                     ),
                 ),
+                "confirmed" if conf.target_id.is_some() => (
+                    "2FA confirmed",
+                    format!(
+                        "This action is confirmed once for {}. Return to {} to continue.",
+                        conf.app_name, conf.app_name
+                    ),
+                ),
                 "confirmed" => (
                     "2FA confirmed",
                     format!(
@@ -227,6 +235,7 @@ impl ConfirmPage {
             connections,
             app_name: &conf.app_name,
             is_permission,
+            is_targeted: conf.target_id.is_some(),
             permission_label,
             permission_consequence,
             operation_label,

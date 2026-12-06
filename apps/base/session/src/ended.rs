@@ -494,6 +494,35 @@ impl Sessions {
         self.announce_after(tx, ids.clone());
         Ok(ids)
     }
+    /// Locks delegated credentials and browser sessions for `accounts` in one
+    /// deterministic order before an identity lock, preventing lock cycles with
+    /// reviewed account writes.
+    pub async fn hold_accounts(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
+        accounts: &[(i64, i64)],
+        except: Option<&str>,
+    ) -> Result<()> {
+        if except.is_some_and(str::is_empty) {
+            return Err(Error::Invalid);
+        }
+        let except = except.map(crate::session_id);
+        let mut ordered: Vec<(i64, i64)> = accounts.to_vec();
+        ordered.sort_unstable();
+        ordered.dedup();
+        for &(tenant, user) in &ordered {
+            self.lock_account_delegated_credentials(sql, tenant, user)
+                .await?;
+        }
+        for &(tenant, user) in &ordered {
+            sql.query(
+                "SELECT id FROM sessions WHERE tenant_id=$1 AND (user_id=$2 OR impersonator_id=$2) AND ($3::text IS NULL OR id<>$3) ORDER BY id FOR UPDATE",
+                &[&tenant, &user, &except],
+            )
+            .await?;
+        }
+        Ok(())
+    }
     /// [`Sessions::revoke`] for a credential every account of one sign-in
     /// shares (a password change, reset or administrator set). `elsewhere` is
     /// the sign-in's accounts in other tenants as `(tenant, user)`, read by

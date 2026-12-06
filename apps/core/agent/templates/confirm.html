@@ -19,6 +19,8 @@
 {% endcall %}
 {% if is_permission %}
 <p class="text-sm text-ink-muted">{{ permission_consequence }}</p>
+{% else if is_targeted %}
+<p class="text-sm text-ink-muted">Entering your 2FA code confirms this action once for {{ app_name }} without opening a 2FA window.</p>
 {% else %}
 <p class="text-sm text-ink-muted">Entering your 2FA code confirms this action and opens your 2FA window for this AI connection.</p>
 {% endif %}

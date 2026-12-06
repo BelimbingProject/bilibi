@@ -93,7 +93,7 @@ impl ReadHandler for Read {
 
 struct Update;
 async fn preview_update_on(
-    sql: &(impl tokio_postgres::GenericClient + Sync),
+    sql: &tokio_postgres::Transaction<'_>,
     scope: &Scope,
     input: &Value,
 ) -> bilibi_agent_api::Result<bilibi_agent_api::json::Output> {
@@ -135,11 +135,8 @@ impl WriteHandler for Update {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            if let Some(tx) = client.transaction() {
-                preview_update_on(tx, scope, input).await
-            } else {
-                preview_update_on(client.sql_client().await?, scope, input).await
-            }
+            let tx = client.transaction().ok_or(Error::Internal)?;
+            preview_update_on(tx, scope, input).await
         })
     }
     fn commit<'a>(

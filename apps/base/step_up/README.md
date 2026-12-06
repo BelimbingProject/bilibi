@@ -90,7 +90,7 @@ A tenant-setup scope (the platform operator on another tenant's setup, `Scope::s
    ```
 
 2. The agent shows `confirm_url` to its human and waits on `core.agent.confirm.status`. The person opens the link in Bilibi and enters their current 2FA code.
-3. A successful confirmation saves the connection's sliding window and a single-use 5-minute proof for the exact operation key. Both take effect when the confirmation commits. An accepted 2FA code stays spent if saving the confirmation fails. For a `confirm_target` operation, the proof must also match the exact record ID at every AI Connect permission level. The agent repeats the same commit, and the owner reruns every check before writing.
+3. A successful confirmation saves a single-use 5-minute proof for the exact operation key, and opens or refreshes the connection's sliding window only when the operation is not `confirm_target`. Both the proof (and window, when opened) and the successful step-up audit row commit in the confirmation transaction, so rolling back the confirmation leaves neither behind while failed or refused checks remain independently audited. An accepted 2FA code stays spent if saving the confirmation fails. For a `confirm_target` operation, the proof must also match the exact record ID at every AI Connect permission level, and switching off, rebinding or revoking the connection clears any unused proof. The agent repeats the same commit, and the owner reruns every check before writing.
 4. Ordinary operations also accept `step_up_code` on the repeated commit from the inline review card or CLI and open the same connection window.
 
 `reason` is one of:
@@ -123,7 +123,7 @@ Every check that applies writes one action:
 | Event | When |
 |---|---|
 | `step_up.window_opened` | A code was accepted and opened a window |
-| `step_up.passed` | A check passed; `proof` is `window` or `fresh_check` |
+| `step_up.passed` | A check passed; `proof` is `window`, `fresh_check`, or `code` (target-bound confirmation) |
 | `step_up.refused` | A check was refused; `reason` as above |
 | `step_up.failed` | A code was refused; `reason` is `invalid_code` or `locked` |
 

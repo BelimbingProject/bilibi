@@ -210,6 +210,16 @@ impl<'a> Agent<'a> {
             .await?;
         let confirmation = if operations[0].input["user_id"].is_i64() {
             let checker = bilibi_walkthrough_fixture::checking().await?;
+            let success_sql = "SELECT count(*) FROM base_audit_actions WHERE tenant_id=1 AND event IN ('step_up.passed','step_up.window_opened') AND payload->>'operation'=$1";
+            let refused_sql = "SELECT count(*) FROM base_audit_actions WHERE tenant_id=1 AND event='step_up.refused' AND payload->>'operation'=$1";
+            let success_before: i64 = checker
+                .query_one(success_sql, &[&operations[0].key])
+                .await?
+                .get(0);
+            let refused_before: i64 = checker
+                .query_one(refused_sql, &[&operations[0].key])
+                .await?
+                .get(0);
             checker.batch_execute(
                 "CREATE FUNCTION walkthrough_refuse_confirmation() RETURNS trigger LANGUAGE plpgsql AS $$
                  BEGIN RAISE EXCEPTION 'fixture refuses confirmation audit'; END $$;
@@ -229,8 +239,20 @@ impl<'a> Agent<'a> {
                 )
                 .await?;
             ensure(
-                refused.is_err(),
-                "a refused audit rolls back ownership confirmation",
+                matches!(
+                    refused,
+                    Err(OAuthError::Other(ref error @ Error::Database(_)))
+                        if format!("{error:?}").contains("fixture refuses confirmation audit")
+                ),
+                "a valid-code confirmation reaches and rolls back on the injected audit refusal",
+            )?;
+            let success_after: i64 = checker
+                .query_one(success_sql, &[&operations[0].key])
+                .await?
+                .get(0);
+            ensure(
+                success_after == success_before,
+                "a rolled-back confirmation rolls back its step-up success audit row too",
             )?;
             let cancelled = self
                 .access
@@ -248,6 +270,14 @@ impl<'a> Agent<'a> {
                     ))
                 ),
                 "a rolled-back confirmation leaves no usable ownership proof",
+            )?;
+            let refused_after: i64 = checker
+                .query_one(refused_sql, &[&operations[0].key])
+                .await?
+                .get(0);
+            ensure(
+                refused_after > refused_before,
+                "independent step-up refusal evidence still records on retry",
             )?;
             self.access
                 .create_step_up_confirmation(db, &scope, operation, reason, &operations)
@@ -542,6 +572,29 @@ async fn main() -> Result<()> {
         "AI Connect cannot replace the portable email without browser credential ownership",
     )?;
 
+    let mixed_recovery = plans
+        .preview(
+            db,
+            &owner_agent.request(None),
+            &[
+                PlannedOperation {
+                    key: "core.user.recovery.send".into(),
+                    input: json!({"user_id": 2}),
+                },
+                PlannedOperation {
+                    key: "core.user.profile.update".into(),
+                    input: json!({"version": profile["result"]["version"], "name": "Agent Profile", "email": "manager@intranet"}),
+                },
+            ],
+        )
+        .await;
+    ensure(
+        matches!(
+            mixed_recovery,
+            Err(bilibi_agent_api::Error::InvalidInput(_))
+        ),
+        "mixed recovery and profile plans are refused as non-homogeneous",
+    )?;
     let mailbox = bilibi_mail::Mailbox::new(std::env::var("BILIBI_MAIL_DIR")?.into(), 100);
     let mut original_link = None;
     for by_agent in [false, true] {
@@ -607,15 +660,81 @@ async fn main() -> Result<()> {
         )?;
     }
 
-    let token = original_link.as_deref().ok_or("original reset link")?;
-    app.user
-        .reset_password(
+    let viewer_login = app
+        .user
+        .login(
             db,
             "viewer@example.test",
-            token,
-            "Recovery: new password 28!",
+            bilibi_walkthrough_fixture::PASSWORD,
         )
         .await?;
+    let viewer_scope = app.security.guard(db, &viewer_login.token).await?;
+    let viewer_profile = contracts
+        .read(db, &viewer_scope, "core.user.profile.read", &json!({}))
+        .await?;
+    let token = original_link.as_deref().ok_or("original reset link")?;
+    let mut reset_db = pool.open();
+    let reset_user = app.user.clone();
+    let reset_token = token.to_owned();
+    let reset_task = tokio::spawn(async move {
+        reset_user
+            .reset_password(
+                &mut reset_db,
+                "viewer@example.test",
+                &reset_token,
+                "Recovery: new password 28!",
+            )
+            .await
+    });
+    let write_result = contracts
+        .submit(
+            db,
+            &Call {
+                scope: &viewer_scope,
+                credential: &viewer_login.token,
+                service: "core/user.profile",
+                event: "save_profile",
+                contract: "core.user.profile.update",
+            },
+            json!({
+                "version": viewer_profile["result"]["version"],
+                "name": "Concurrent Viewer",
+                "email": viewer_profile["result"]["email"],
+            }),
+        )
+        .await;
+    let reset_result = reset_task.await?;
+    ensure(
+        matches!(
+            reset_result,
+            Ok(()) | Err(bilibi_user::CredentialError::Other(Error::Conflict))
+        ),
+        &format!(
+            "concurrent password reset completes or returns a retryable conflict without deadlocking (got {reset_result:?})"
+        ),
+    )?;
+    ensure(
+        matches!(
+            write_result,
+            Ok(_)
+                | Err(bilibi_agent_api::Error::Backend(
+                    Error::Unauthorized | Error::Conflict
+                ))
+        ),
+        &format!(
+            "concurrent reviewed profile save completes or refuses cleanly without deadlocking (got {write_result:?})"
+        ),
+    )?;
+    if reset_result.is_err() {
+        app.user
+            .reset_password(
+                db,
+                "viewer@example.test",
+                token,
+                "Recovery: new password 28!",
+            )
+            .await?;
+    }
     ensure(
         !app.user
             .reset_link_valid(db, "viewer@example.test", token)
@@ -784,10 +903,32 @@ async fn main() -> Result<()> {
     let refreshed = contracts
         .read(db, &agent_scope, "core.user.notification.list", &json!({}))
         .await?;
-    for id in ids {
-        let item = find_notice(&refreshed, id)?;
+    for id in &ids {
+        let item = find_notice(&refreshed, *id)?;
         ensure(item["read"] == true, "each named notice was marked read")?;
     }
+    let mixed_notifications = [
+        PlannedOperation {
+            key: "core.user.notification.mark_read".into(),
+            input: json!({"notification_id": ids[0]}),
+        },
+        PlannedOperation {
+            key: "core.user.notification.mark_all_read".into(),
+            input: json!({}),
+        },
+    ];
+    let mixed_preview = plans
+        .preview(db, &owner_agent.request(None), &mixed_notifications)
+        .await?;
+    ensure(
+        mixed_preview["valid"] == true,
+        "mixed mark-one and mark-all notification plans preview cleanly",
+    )?;
+    let mixed_request = owner_agent.request(None);
+    let mixed_scope = mixed_request.scope(db).await?;
+    plans
+        .commit(db, &mixed_scope, &mixed_request, &mixed_notifications)
+        .await?;
 
     let client = db.get().await?;
     client.execute("INSERT INTO user_bootstrap(id,tenant_name,company_name,company_code,admin_email,tenant_id,user_id,company_id,affiliation_settled_at) SELECT 1,t.name,c.name,c.code,i.email,t.id,u.id,c.id,now() FROM tenants t JOIN platform_operator o ON o.tenant_id=t.id AND o.singleton JOIN tenant_primary_companies pc ON pc.tenant_id=t.id JOIN companies c ON c.tenant_id=t.id AND c.id=pc.company_id JOIN users u ON u.tenant_id=t.id AND u.id=1 JOIN user_identities i ON i.id=u.identity_id ON CONFLICT(id) DO NOTHING", &[]).await?;
@@ -816,6 +957,23 @@ async fn main() -> Result<()> {
         key: "core.user.ownership_transfer.start".into(),
         input: json!({"user_id":7}),
     };
+    let multi_step = plans
+        .preview(
+            db,
+            &owner_agent.request(None),
+            &[
+                start.clone(),
+                PlannedOperation {
+                    key: "core.user.notification.mark_all_read".into(),
+                    input: json!({}),
+                },
+            ],
+        )
+        .await;
+    ensure(
+        matches!(multi_step, Err(bilibi_agent_api::Error::InvalidInput(_))),
+        "multi-step plans containing ownership transfer are refused",
+    )?;
     let preview = plans
         .preview(db, &owner_agent.request(None), std::slice::from_ref(&start))
         .await?;
@@ -827,12 +985,95 @@ async fn main() -> Result<()> {
             && recipient["email"] == "contractor@example.test",
         "the ownership offer names the fixture recipient and sign-in address",
     )?;
+    // Confirming ownership must not open the connection's general 2FA window,
+    // and switching the connection off clears any unused ownership proof.
+    let reset_check_req = owner_agent.request(None);
+    let reset_check_scope = reset_check_req.scope(db).await?;
+    let Err(bilibi_agent_api::Error::Backend(Error::StepUpRequired {
+        operation: switch_op,
+        reason: switch_reason,
+    })) = plans
+        .commit(
+            db,
+            &reset_check_scope,
+            &reset_check_req,
+            std::slice::from_ref(&start),
+        )
+        .await
+    else {
+        return Err("ownership requires confirmation before switch-off test".into());
+    };
+    let switch_conf = access
+        .create_step_up_confirmation(
+            db,
+            &reset_check_scope,
+            switch_op,
+            switch_reason,
+            std::slice::from_ref(&start),
+        )
+        .await?;
+    let code = owner.proof().await;
+    access
+        .submit_confirmation(db, &owner.scope, &switch_conf.id, &code)
+        .await?;
+    let checker = bilibi_walkthrough_fixture::checking().await?;
+    let has_window: Option<Option<std::time::SystemTime>> = checker
+        .query_opt(
+            "SELECT checked_at FROM base_step_up_agent_windows WHERE tenant_id=1 AND user_id=1 AND connection_id=$1",
+            &[&owner_agent.claims.connection],
+        )
+        .await?
+        .map(|row| row.get(0));
+    ensure(
+        matches!(has_window, Some(None)),
+        "target-bound ownership confirmation does not open a general 2FA window",
+    )?;
+    access
+        .set_enabled(db, &owner.scope, owner_agent.claims.connection, false)
+        .await?;
+    access
+        .set_enabled(db, &owner.scope, owner_agent.claims.connection, true)
+        .await?;
+    let reenabled_scope = owner_agent.request(None).scope(db).await?;
+    ensure(
+        matches!(
+            plans
+                .commit(
+                    db,
+                    &reenabled_scope,
+                    &owner_agent.request(None),
+                    std::slice::from_ref(&start),
+                )
+                .await,
+            Err(bilibi_agent_api::Error::Backend(
+                Error::StepUpRequired { .. }
+            ))
+        ),
+        "switching the connection off invalidates an unused ownership proof",
+    )?;
     let offer = owner_agent
         .confirm_and_commit(db, &plans, &app.user, &mut owner, start)
         .await?;
     let offer_id = offer["results"][0]["result"]["result"]["offer_id"]
         .as_i64()
         .ok_or("offer id")?;
+    let pending_refusal = plans
+        .preview(
+            db,
+            &owner_agent.request(None),
+            &[PlannedOperation {
+                key: "core.user.ownership_transfer.start".into(),
+                input: json!({"user_id": 4}),
+            }],
+        )
+        .await?;
+    ensure(
+        pending_refusal["valid"] == false
+            && pending_refusal["results"][0]["error"]["code"] == "rejected"
+            && pending_refusal["results"][0]["error"]["reason"]
+                == "another ownership offer is still waiting",
+        "AI preview preserves ownership refusals without aborting",
+    )?;
     let accept = PlannedOperation {
         key: "core.user.ownership_transfer.accept".into(),
         input: json!({"offer_id":offer_id}),

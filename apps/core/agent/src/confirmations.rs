@@ -72,6 +72,7 @@ pub(crate) async fn cancel_pending_in(
     if connection_ids.is_empty() {
         return Ok(Vec::new());
     }
+    bilibi_step_up::clear_agent_fresh(sql, connection_ids).await?;
     let rows = sql
         .query(
             "UPDATE core_agent_confirmations SET status='cancelled',ended_at=now() WHERE connection_id=ANY($1) AND status='pending' RETURNING id",
@@ -117,6 +118,16 @@ pub(crate) async fn cancel_pending_for_session(
     else {
         return;
     };
+    if let Ok(connections) = client
+        .query(
+            "SELECT id FROM core_agent_connections WHERE enabled_session_id=$1 AND revoked_at IS NULL",
+            &[&session],
+        )
+        .await
+    {
+        let ids: Vec<i64> = connections.into_iter().map(|row| row.get(0)).collect();
+        let _ = bilibi_step_up::clear_agent_fresh(&**client, &ids).await;
+    }
     for row in rows {
         let _ = sender.send(row.get(0));
     }

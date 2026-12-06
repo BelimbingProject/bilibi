@@ -89,6 +89,9 @@ impl WriteHandler for Write {
     fn requires_work_company(&self) -> bool {
         false
     }
+    fn requires_single_step_plan(&self) -> bool {
+        true
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -96,6 +99,7 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
+            ownership::not_impersonated(scope).map_err(ownership_error)?;
             let sql = client.transaction().ok_or(Error::Internal)?;
             match self {
                 Self::Start => {

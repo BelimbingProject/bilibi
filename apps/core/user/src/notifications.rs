@@ -119,6 +119,62 @@ pub async fn count(client: &impl GenericClient, scope: &Scope, status: Status) -
         .get(0))
 }
 
+/// Newest first, `limit` rows from `offset`, and the matching total from one snapshot.
+pub(crate) async fn page(
+    client: &impl GenericClient,
+    scope: &Scope,
+    status: Status,
+    limit: i64,
+    offset: i64,
+) -> DbResult<(Vec<Item>, i64)> {
+    if !(1..=300).contains(&limit) || offset < 0 {
+        return Err(Error::Invalid);
+    }
+    let sql = format!(
+        "WITH matched AS (
+            SELECT {COLUMNS} FROM notifications WHERE tenant_id=$1 AND user_id=$2{clause}
+        ),
+        counted AS (
+            SELECT count(*)::bigint AS total FROM matched
+        ),
+        page AS (
+            SELECT id,type,title,body,url,icon,read_at IS NOT NULL AS read,created_at
+            FROM matched
+            ORDER BY created_at DESC,id DESC
+            LIMIT $3 OFFSET $4
+        )
+        SELECT c.total,p.id,p.type,p.title,p.body,p.url,p.icon,p.read,p.created_at
+        FROM counted c
+        LEFT JOIN page p ON true
+        ORDER BY p.created_at DESC NULLS LAST,p.id DESC NULLS LAST",
+        COLUMNS = "id,type,title,body,url,icon,read_at,created_at",
+        clause = status.clause(),
+    );
+    let rows = client
+        .query(&sql, &[&scope.tenant(), &scope.user(), &limit, &offset])
+        .await?;
+    let total = rows.first().map_or(0, |row| row.get(0));
+    let items = rows
+        .iter()
+        .filter_map(|row| {
+            let id: Option<i64> = row.get(1);
+            id.map(|id| Item {
+                id,
+                kind: row.get(2),
+                title: row.get(3),
+                body: row.get(4),
+                url: row
+                    .get::<_, Option<String>>(5)
+                    .filter(|url| bilibi_notifications::local_path(url)),
+                icon: row.get(6),
+                read: row.get(7),
+                created_at: row.get(8),
+            })
+        })
+        .collect();
+    Ok((items, total))
+}
+
 /// Newest first, `limit` rows from `offset`.
 pub async fn list(
     client: &impl GenericClient,
@@ -246,6 +302,15 @@ async fn record_rows(
     .await
 }
 
+async fn lock_read_state(sql: &tokio_postgres::Transaction<'_>, scope: &Scope) -> DbResult<()> {
+    sql.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended('core.user.notifications:' || $1::bigint::text || ':' || $2::bigint::text, 0))",
+        &[&scope.tenant(), &scope.user()],
+    )
+    .await?;
+    Ok(())
+}
+
 /// Marks one of the actor's own notifications read and returns it; one
 /// already read is returned unchanged with no write. Another account's
 /// notification is `NotFound`, never a hint that it exists.
@@ -255,6 +320,7 @@ pub(crate) async fn mark_read_in(
     id: i64,
     notifications: &Notifications,
 ) -> DbResult<Item> {
+    lock_read_state(tx.sql(), scope).await?;
     let (tenant, user) = (scope.tenant(), scope.user());
     let row = tx
         .sql()
@@ -302,12 +368,13 @@ pub(crate) async fn mark_all_read_in(
     scope: &Scope,
     notifications: &Notifications,
 ) -> DbResult<u64> {
+    lock_read_state(tx.sql(), scope).await?;
     let (tenant, user) = (scope.tenant(), scope.user());
     // Lock the rows first so the bulk write changes exactly what was seen.
     let ids: Vec<i64> = tx
         .sql()
         .query(
-            "SELECT id FROM notifications WHERE tenant_id=$1 AND user_id=$2 AND read_at IS NULL FOR UPDATE",
+            "SELECT id FROM notifications WHERE tenant_id=$1 AND user_id=$2 AND read_at IS NULL ORDER BY id FOR UPDATE",
             &[&tenant, &user],
         )
         .await?

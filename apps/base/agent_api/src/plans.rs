@@ -375,6 +375,18 @@ impl Plans {
                 vec!["must be a bounded non-empty list of key/input objects".into()],
             )])));
         }
+        if operations.len() > 1 {
+            if let Some(single) = operations.iter().find(|op| {
+                self.registry.operations.get(op.key.as_str()).is_some_and(|registered| {
+                    matches!(registered.definition.handler, Handler::SafeWrite(owner) if owner.requires_single_step_plan())
+                })
+            }) {
+                return Err(crate::invalid(
+                    "operations",
+                    format!("Submit {} in a separate single-step plan.", single.key),
+                ));
+            }
+        }
         if operations.len() > 1
             && operations.iter().any(|op| {
                 self.registry.operations.get(op.key.as_str()).is_some_and(|registered| {
@@ -437,6 +449,7 @@ impl Plans {
                             | bilibi_database::Error::Conflict
                             | bilibi_database::Error::Invalid
                             | bilibi_database::Error::NotFound
+                            | bilibi_database::Error::Refused(_)
                     ) =>
                 {
                     return Err(Error::Backend(error))
@@ -452,6 +465,9 @@ impl Plans {
                         }
                         Error::Backend(bilibi_database::Error::Forbidden) => {
                             json!({"code":"missing_capability"})
+                        }
+                        Error::Backend(bilibi_database::Error::Refused(why)) => {
+                            json!({"code":"rejected","reason":why})
                         }
                         Error::Backend(_) => json!({"code":"rejected"}),
                         _ => json!({"code":error.to_string()}),

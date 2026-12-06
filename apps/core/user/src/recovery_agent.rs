@@ -52,7 +52,7 @@ impl WriteHandler for Send {
     fn requires_work_company(&self) -> bool {
         false
     }
-    fn requires_single_owner_plan(&self) -> bool {
+    fn requires_homogeneous_plan(&self) -> bool {
         true
     }
     fn preview<'a>(

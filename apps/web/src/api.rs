@@ -1056,6 +1056,10 @@ fn api_error(error: bilibi_base::agent_api::Error) -> Refusal {
             StatusCode::UNPROCESSABLE_ENTITY,
             json!({"error":"rejected","reason":"record_changed"}),
         ),
+        E::Backend(Error::Refused(why)) => refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({"error":"rejected","reason":why}),
+        ),
         E::Backend(Error::Invalid) => self::error(StatusCode::UNPROCESSABLE_ENTITY, "rejected"),
         E::Backend(Error::UnrecoveredTransaction(message)) => refusal(
             StatusCode::SERVICE_UNAVAILABLE,
