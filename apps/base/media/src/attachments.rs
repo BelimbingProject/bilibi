@@ -11,8 +11,8 @@
 //! transactions and release idle connections across I/O; `submit_attachments`,
 //! `retain_drafts` and `release_drafts` compose into `MutationTransaction`.
 use crate::{
-    audit, release_if_idle, storage, upload, Error, FileStream, Media, NewAsset, Placement, Result,
-    Rules, ScanState, Stored, StreamFile, SubjectAction, Upload,
+    audit, release_if_idle, storage, Error, Media, Result, ScanState, Stored, StreamFile,
+    SubjectAction,
 };
 use bilibi_database::{Change, Db, MutationTransaction};
 use bilibi_personal_data::RecordHolds;
@@ -26,10 +26,13 @@ const CLEANUP_BATCH: i64 = 500;
 
 mod drafts;
 mod personal_data;
+mod playback;
+mod store;
 pub(crate) use drafts::{CleanupJob, DRAFT_HANDLER};
 pub use personal_data::{
     AttachmentErasure, ErasedAttachment, Removal, ASSET_KIND, ATTACHMENT_KIND,
 };
+pub(crate) use playback::Playbacks;
 
 /// The record a file belongs to, named as the owner registered it
 /// (`orders.order`, the order's id). Callers' ids are requests, never proof.
@@ -235,166 +238,6 @@ impl Media {
             return Err(bilibi_database::Error::Forbidden.into());
         }
         Self::acting(tx, scope)
-    }
-
-    /// Validate, authorize `Upload`, store the bytes privately and create a
-    /// draft naming the sealed user or declared system principal. `rules` may
-    /// narrow the operator's size and type limits for this subject, never widen
-    /// them. Releases the pooled checkout around upload inspection and storage
-    /// writes; the owner is asked again inside the registering transaction.
-    pub async fn upload_attachment(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        subject: AttachmentSubject<'_>,
-        file: Upload,
-        rules: Rules,
-    ) -> Result<Attachment> {
-        let AttachmentSubject { kind, id } = subject;
-        // An undeclared principal stores no bytes at all; registration asks again.
-        let uploader = Self::uploader(&scope.mutation_context("media.attachment.upload"), scope)?;
-        let (max_bytes, types) = {
-            let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            self.subjects
-                .authorize(&**client, scope, kind, SubjectAction::Upload, id)
-                .await?;
-            self.limits(&**client).await?
-        };
-        release_if_idle(db);
-        let inspected = upload::inspect(
-            &file,
-            true,
-            &rules,
-            upload::Limits {
-                max_bytes,
-                attachment_types: &types,
-            },
-        )
-        .await?;
-        let disk = {
-            let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            let disk = self
-                .setting(&**client, "media.attachment_disk")
-                .await?
-                .as_str()
-                .map(str::to_owned)
-                .ok_or(Error::StorageNotConfigured)?;
-            // Refused before any bytes are written; registration decides again.
-            self.initial_state(&**client, &disk).await?;
-            disk
-        };
-        self.room_for_draft(db, scope.tenant(), &uploader).await?;
-        let roots = {
-            let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            self.disks(&**client).await?
-        };
-        release_if_idle(db);
-        let key = format!(
-            "tenants/{}/attachments/{}",
-            scope.tenant(),
-            uuid::Uuid::new_v4()
-        );
-        storage::write(&roots, &disk, &key, &file.bytes).await?;
-        let mut committing = false;
-        let mut tx_clean = true;
-        let result = async {
-            let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
-            let mut tx = self
-                .boundary
-                .begin(client, scope.mutation_context("media.attachment.upload"))
-                .await?;
-            tx_clean = false;
-            let step = async {
-                self.subjects
-                    .authorize(tx.sql(), scope, kind, SubjectAction::Upload, id)
-                    .await?;
-                let asset = self
-                    .register_original(
-                        &mut tx,
-                        scope,
-                        Placement {
-                            disk: &disk,
-                            key: &key,
-                        },
-                        NewAsset {
-                            original_filename: Some(inspected.filename),
-                            mime_type: Some(inspected.mime_type),
-                            file_size: Some(inspected.size),
-                            metadata: None,
-                            private: true,
-                        },
-                    )
-                    .await?;
-                let (tenant, subject_type, subject_id, public_id) = (
-                    scope.tenant(),
-                    kind.to_owned(),
-                    id.to_owned(),
-                    ulid::Ulid::generate().to_string(),
-                );
-                let summary = tx
-                    .mutate(move |sql| {
-                        Box::pin(async move {
-                            let row = sql
-                                .query_one(
-                                    "INSERT INTO base_media_attachments(public_id,tenant_id,media_asset_id,subject_type,subject_id,state,uploaded_by_type,uploaded_by_id,uploaded_by_principal) VALUES($1,$2,$3,$4,$5,'draft',$6,$7,$8) RETURNING id",
-                                    &[&public_id, &tenant, &asset.id, &subject_type, &subject_id, &uploader.kind(), &uploader.user(), &uploader.principal()],
-                                )
-                                .await?;
-                            let row_id: i64 = row.get("id");
-                            let summary = Attachment {
-                                public_id,
-                                subject_type,
-                                subject_id,
-                                state: AttachmentState::Draft,
-                                uploaded_by: uploader,
-                                original_filename: asset.original_filename,
-                                mime_type: asset.mime_type,
-                                file_size: asset.file_size,
-                                scan_state: asset.scan_state,
-                                submitted_at: None,
-                                retained_at: None,
-                                created_at: asset.created_at,
-                            };
-                            let change = Change {
-                                kind: "base/media/attachment".into(),
-                                id: row_id,
-                                old: json!({}),
-                                new: facts(&summary),
-                            };
-                            Ok((summary, vec![change]))
-                        })
-                    })
-                    .await?;
-                Ok::<_, Error>(summary)
-            }
-            .await;
-            match step {
-                Ok(summary) => {
-                    committing = true;
-                    tx.commit().await?;
-                    tx_clean = true;
-                    Ok(summary)
-                }
-                Err(error) => {
-                    if tx.rollback().await.is_ok() {
-                        tx_clean = true;
-                    }
-                    Err(error)
-                }
-            }
-        }
-        .await;
-        if tx_clean {
-            release_if_idle(db);
-        } else {
-            db.discard();
-        }
-        // A failed commit may still have committed: keep the bytes rather
-        // than leave a draft naming a missing file.
-        if result.is_err() && !committing {
-            let _ = storage::delete(&roots, &disk, &key).await;
-        }
-        result
     }
 
     /// Bind drafts to the subject as submitted evidence. Repeating it for an
@@ -660,40 +503,6 @@ impl Media {
                 .unwrap_or_else(|| asset.key.rsplit('/').next().unwrap_or("download").into()),
             mime_type: asset.asset.mime_type,
         })
-    }
-    /// [`Media::download_attachment`] opened for the Web host to send as it
-    /// reads: releases the pooled checkout before opening storage, then
-    /// rechecks live owner permission and scan state and records the audit
-    /// action before returning the stream (`Busy` when no stream slot is free).
-    pub async fn open_attachment(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        public_id: &str,
-    ) -> Result<FileStream> {
-        let (asset, roots) = {
-            let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            let (asset, _) = self.downloadable(&**client, scope, public_id).await?;
-            let roots = self.disks(&**client).await?;
-            (asset, roots)
-        };
-        release_if_idle(db);
-        let file = self.stream(&roots, &asset).await?;
-        {
-            let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            let (current, trail) = self.downloadable(&**client, scope, public_id).await?;
-            if current.asset.id != asset.asset.id
-                || current.disk != asset.disk
-                || current.key != asset.key
-            {
-                return Err(Error::NotFound);
-            }
-            if file.is_some() {
-                audit_download(&**client, scope, DOWNLOADED, trail).await?;
-            }
-        }
-        release_if_idle(db);
-        file.ok_or(Error::StorageUnavailable)
     }
     /// The one check of both downloads: the tenant's row, the owner's
     /// `Download` (a refusal is audited), a private asset, then the scan rule.

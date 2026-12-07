@@ -510,17 +510,98 @@ impl Sessions {
         let mut ordered: Vec<(i64, i64)> = accounts.to_vec();
         ordered.sort_unstable();
         ordered.dedup();
-        for &(tenant, user) in &ordered {
-            self.lock_account_delegated_credentials(sql, tenant, user)
-                .await?;
-        }
-        for &(tenant, user) in &ordered {
+        self.lock_delegated_credentials(sql, &ordered, None).await?;
+        if !ordered.is_empty() {
+            let (tenants, users): (Vec<i64>, Vec<i64>) = ordered.iter().copied().unzip();
             sql.query(
-                "SELECT id FROM sessions WHERE tenant_id=$1 AND (user_id=$2 OR impersonator_id=$2) AND ($3::text IS NULL OR id<>$3) ORDER BY id FOR UPDATE",
-                &[&tenant, &user, &except],
+                "SELECT s.id FROM sessions s
+                 JOIN unnest($1::bigint[], $2::bigint[]) AS t(tenant_id, user_id)
+                   ON s.tenant_id = t.tenant_id AND (s.user_id = t.user_id OR s.impersonator_id = t.user_id)
+                 WHERE ($3::text IS NULL OR s.id <> $3)
+                 ORDER BY s.id COLLATE \"C\"
+                 FOR UPDATE OF s",
+                &[&tenants, &users, &except],
             )
             .await?;
         }
+        Ok(())
+    }
+    pub(crate) async fn lock_plan_sessions(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
+        accounts: &[(i64, i64)],
+        hold: Option<(&str, i64, i64)>,
+    ) -> Result<()> {
+        if accounts.is_empty() {
+            if let Some((sid, tenant, user)) = hold {
+                sql.query_opt(
+                    "SELECT id FROM sessions WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND expires_at>clock_timestamp() FOR KEY SHARE",
+                    &[&sid, &tenant, &user],
+                )
+                .await?
+                .ok_or(Error::Unauthorized)?;
+            }
+            return Ok(());
+        }
+        let (tenants, users): (Vec<i64>, Vec<i64>) = accounts.iter().copied().unzip();
+        let Some((sid, hold_tenant, hold_user)) = hold else {
+            sql.query(
+                "SELECT s.id FROM sessions s
+                 JOIN unnest($1::bigint[], $2::bigint[]) AS t(tenant_id, user_id)
+                   ON s.tenant_id = t.tenant_id AND (s.user_id = t.user_id OR s.impersonator_id = t.user_id)
+                 ORDER BY s.id COLLATE \"C\"
+                 FOR UPDATE OF s",
+                &[&tenants, &users],
+            )
+            .await?;
+            return Ok(());
+        };
+        let target_ids: Vec<String> = sql
+            .query(
+                "SELECT s.id FROM sessions s
+                 JOIN unnest($1::bigint[], $2::bigint[]) AS t(tenant_id, user_id)
+                   ON s.tenant_id = t.tenant_id AND (s.user_id = t.user_id OR s.impersonator_id = t.user_id)
+                 ORDER BY s.id COLLATE \"C\"",
+                &[&tenants, &users],
+            )
+            .await?
+            .into_iter()
+            .map(|row| row.get(0))
+            .collect();
+        let mut all_ids = target_ids.clone();
+        if let Err(pos) = all_ids.binary_search_by(|existing| existing.as_str().cmp(sid)) {
+            all_ids.insert(pos, sid.to_owned());
+        }
+        for id in &all_ids {
+            if target_ids
+                .binary_search_by(|target| target.as_str().cmp(id.as_str()))
+                .is_ok()
+            {
+                let row = sql
+                    .query_opt("SELECT id FROM sessions WHERE id=$1 FOR UPDATE", &[id])
+                    .await?;
+                if id == sid && row.is_none() {
+                    return Err(Error::Unauthorized);
+                }
+            } else {
+                sql.query_opt(
+                    "SELECT id FROM sessions WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND expires_at>clock_timestamp() FOR KEY SHARE",
+                    &[id, &hold_tenant, &hold_user],
+                )
+                .await?
+                .ok_or(Error::Unauthorized)?;
+            }
+        }
+        sql.query(
+            "SELECT s.id FROM sessions s
+             JOIN unnest($1::bigint[], $2::bigint[]) AS t(tenant_id, user_id)
+               ON s.tenant_id = t.tenant_id AND (s.user_id = t.user_id OR s.impersonator_id = t.user_id)
+             WHERE NOT (s.id = ANY($3::text[]))
+             ORDER BY s.id COLLATE \"C\"
+             FOR UPDATE OF s",
+            &[&tenants, &users, &all_ids],
+        )
+        .await?;
         Ok(())
     }
     /// [`Sessions::revoke`] for a credential every account of one sign-in

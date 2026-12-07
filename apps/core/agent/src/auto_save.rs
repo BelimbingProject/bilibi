@@ -199,8 +199,7 @@ impl WriteHandler for SetPermission {
                 "requires_2fa": requested > connection.permission,
                 "effects": [
                     "Raising the level returns a Bilibi link where the person enters 2FA; wait on core.agent.confirm.status.",
-                    "Lowering the level takes effect immediately and needs no 2FA.",
-                    "Switching tenants returns the connection to Ask before saving."
+                    "Lowering the level takes effect immediately and needs no 2FA."
                 ]
             })))
         })

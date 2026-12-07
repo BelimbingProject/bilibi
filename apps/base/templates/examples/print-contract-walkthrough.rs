@@ -269,6 +269,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &EN.replace("\"Work sheet\"", "\"Work sheet\",\"html\":\"<script>\"")
         )
         .is_err());
+    let custom_layout = format!(
+        r#"{{"paper":{{"custom":{{"width_mm":100,"height_mm":150}}}},"blocks":[{reference},{table}]}}"#
+    );
+    let custom = contract.compile("en", &custom_layout)?;
+    assert!(custom
+        .preview_document(bilibi_ui::Accent::default())?
+        .html()
+        .contains("data-paper=\"custom\""));
+    for bad in [19, 1001] {
+        let bad_layout = format!(
+            r#"{{"paper":{{"custom":{{"width_mm":{bad},"height_mm":150}}}},"blocks":[{reference},{table}]}}"#
+        );
+        assert_eq!(
+            contract.compile("en", &bad_layout).err().unwrap().field,
+            "paper"
+        );
+    }
+    let unknown_paper_field = format!(
+        r#"{{"paper":{{"custom":{{"width_mm":100,"height_mm":150,"margin_mm":5}}}},"blocks":[{reference},{table}]}}"#
+    );
+    assert_eq!(
+        contract
+            .compile("en", &unknown_paper_field)
+            .err()
+            .unwrap()
+            .field,
+        "layout"
+    );
     println!("Print registry, locale resolution, conditional facts, escaped output and repeated rows passed.");
     Ok(())
 }

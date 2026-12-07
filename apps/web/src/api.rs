@@ -26,7 +26,7 @@ use bilibi_agent::{
 };
 use bilibi_base::{
     agent_api::{
-        plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
+        plans::{CredentialHold, PlanAuthority, PlanIdentity, PlannedOperation, Plans},
         Kind, Registry, SearchOptions,
     },
     integration::{Incoming, Integration, Target},
@@ -962,15 +962,19 @@ pub(crate) struct Grant<'a> {
     pub(crate) claims: &'a AgentClaims,
     pub(crate) trace: &'a Trace,
 }
-impl PlanAuthority for Grant<'_> {
-    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+impl Grant<'_> {
+    fn verify_with<'a>(
+        &'a self,
+        tx: &'a Transaction<'_>,
+        lock: bool,
+    ) -> ProofFuture<'a, PlanIdentity> {
         Box::pin(async move {
             let scope = self
                 .access
                 .prove(
                     tx,
                     self.claims,
-                    true,
+                    lock,
                     &self.trace.id,
                     self.trace.reported.report(),
                 )
@@ -984,6 +988,21 @@ impl PlanAuthority for Grant<'_> {
                 credential_binding: format!("agent-connection:{}", self.claims.connection),
                 scope: scope.with_client_identity(self.trace.client_identity.clone()),
             })
+        })
+    }
+}
+impl PlanAuthority for Grant<'_> {
+    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        self.verify_with(tx, true)
+    }
+    fn verify_unheld<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        self.verify_with(tx, false)
+    }
+    fn credential_hold(&self, _identity: &PlanIdentity) -> Option<CredentialHold> {
+        Some(CredentialHold::Delegated {
+            id: self.claims.connection,
+            tenant: self.claims.tenant,
+            user: self.claims.user,
         })
     }
 }

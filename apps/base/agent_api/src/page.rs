@@ -220,11 +220,7 @@ pub fn inventory(catalog: &Catalog) -> bilibi_module_registry::Result<Vec<String
                         .iter()
                         .map(|event| format!("{service}\t{event}\thuman-only\t{reason}")),
                 ),
-                Pending::Events { events, reason } => rows.extend(events.iter().map(|event| {
-                    format!("{service}\t{event}\ttemporary\t{reason}\thttps://github.com/BelimbingProject/bilibi/issues/1011")
-                })),
-                Pending::Every { reason } => rows.push(format!("{service}\t*\ttemporary\t{reason}\thttps://github.com/BelimbingProject/bilibi/issues/1011")),
-                _ => {
+                Pending::None | Pending::Multiple(_) => {
                     return Err(RegistryError::Contribution(format!(
                         "page writes {service} has an unclassified allowance"
                     )))
@@ -291,31 +287,22 @@ impl PageContracts {
             .entries()
             .iter()
             .any(|allowance| match allowance {
-                Pending::Temporary { events, .. }
-                | Pending::HumanOnly { events, .. }
-                | Pending::Events { events, .. } => events.contains(&event),
-                _ => false,
+                Pending::Temporary { events, .. } | Pending::HumanOnly { events, .. } => {
+                    events.contains(&event)
+                }
+                Pending::None | Pending::Multiple(_) => false,
             })
         {
             return Permit::Pending;
         }
-        let contracts: Vec<_> = writes
-            .contracts
-            .iter()
-            .filter(|(name, _)| *name == event)
-            .map(|(_, key)| *key)
-            .collect();
-        if contracts.is_empty()
-            && writes
-                .pending
-                .entries()
+        Permit::Contracts(
+            writes
+                .contracts
                 .iter()
-                .any(|p| matches!(p, Pending::Every { .. }))
-        {
-            Permit::Pending
-        } else {
-            Permit::Contracts(contracts)
-        }
+                .filter(|(name, _)| *name == event)
+                .map(|(_, key)| *key)
+                .collect(),
+        )
     }
 
     /// A read contract, called directly: the same validation and logged
@@ -465,14 +452,38 @@ struct Session<'a> {
     sessions: &'a Sessions,
     token: &'a str,
 }
-impl PlanAuthority for Session<'_> {
-    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+impl Session<'_> {
+    fn verify_with<'a>(
+        &'a self,
+        tx: &'a Transaction<'_>,
+        hold: bool,
+    ) -> ProofFuture<'a, PlanIdentity> {
         Box::pin(async move {
-            let scope = self.sessions.hold(tx, self.token).await?;
+            let scope = if hold {
+                self.sessions.hold(tx, self.token).await?
+            } else {
+                self.sessions.check(tx, self.token).await?
+            };
             Ok(PlanIdentity {
                 scope,
                 credential_binding: format!("browser-session:{}", self.token),
             })
+        })
+    }
+}
+impl PlanAuthority for Session<'_> {
+    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        self.verify_with(tx, true)
+    }
+    fn verify_unheld<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        self.verify_with(tx, false)
+    }
+    fn credential_hold(&self, identity: &PlanIdentity) -> Option<crate::plans::CredentialHold> {
+        let holder = identity.scope.setup_operator().unwrap_or(&identity.scope);
+        Some(crate::plans::CredentialHold::Session {
+            id: bilibi_session::session_id(self.token),
+            tenant: holder.tenant(),
+            user: holder.user(),
         })
     }
 }

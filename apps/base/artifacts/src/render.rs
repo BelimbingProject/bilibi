@@ -48,19 +48,58 @@ pub const RENDER_HEADERS: [(&str, &str); 6] = [
 
 /// Physical sizes available to a business print layout.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum PdfPaper {
     #[default]
     A4,
     Letter,
+    /// Custom page dimensions in millimetres (for labels or tickets).
+    Custom {
+        width_mm: u16,
+        height_mm: u16,
+    },
 }
 
 impl PdfPaper {
-    fn format(self) -> &'static str {
+    pub const MIN_CUSTOM_MM: u16 = 20;
+    pub const MAX_CUSTOM_MM: u16 = 1000;
+
+    /// Checks whether custom dimensions fall within the supported millimetre bounds.
+    pub fn is_valid(self) -> bool {
         match self {
-            Self::A4 => "A4",
-            Self::Letter => "Letter",
+            Self::A4 | Self::Letter => true,
+            Self::Custom {
+                width_mm,
+                height_mm,
+            } => {
+                (Self::MIN_CUSTOM_MM..=Self::MAX_CUSTOM_MM).contains(&width_mm)
+                    && (Self::MIN_CUSTOM_MM..=Self::MAX_CUSTOM_MM).contains(&height_mm)
+            }
         }
+    }
+
+    /// Validates this paper choice before handing it to Chromium.
+    pub fn validate(self) -> Result<()> {
+        if self.is_valid() {
+            Ok(())
+        } else {
+            Err(Error::Invalid)
+        }
+    }
+
+    fn paper_size(self) -> Result<engine::PaperSize> {
+        self.validate()?;
+        Ok(match self {
+            Self::A4 => engine::PaperSize::Named("A4".to_owned()),
+            Self::Letter => engine::PaperSize::Named("Letter".to_owned()),
+            Self::Custom {
+                width_mm,
+                height_mm,
+            } => engine::PaperSize::Custom {
+                width_mm,
+                height_mm,
+            },
+        })
     }
 }
 
@@ -240,13 +279,15 @@ impl Artifacts {
                 .await
                 .map_err(Error::from)
         };
-        let format = match paper {
-            Some(paper) => paper.format().to_owned(),
-            None => get("pdf.paper.format")
-                .await?
-                .as_str()
-                .ok_or(Error::Policy)?
-                .to_owned(),
+        let paper = match paper {
+            Some(paper) => paper.paper_size()?,
+            None => engine::PaperSize::Named(
+                get("pdf.paper.format")
+                    .await?
+                    .as_str()
+                    .ok_or(Error::Policy)?
+                    .to_owned(),
+            ),
         };
         let seconds = get("pdf.render_timeout_seconds").await?.as_u64();
         let launch = get("pdf.launch_timeout_seconds").await?.as_u64();
@@ -257,7 +298,7 @@ impl Artifacts {
                 .as_str()
                 .ok_or(Error::PdfEngineUnavailable)?
                 .to_owned(),
-            format,
+            paper,
             background: get("pdf.paper.print_background")
                 .await?
                 .as_bool()

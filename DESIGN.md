@@ -408,7 +408,7 @@ How to build each part with the shared components: `apps/base/ui/AGENTS.md`.
 
 ## Accessibility and resilience
 
-Shared shell and controls meet WCAG 2.2 AA. `scripts/contrast.py` checks the text and focus tokens after `npm ci`; CI runs it. A page-level scan is not in that job: the unmounted platform has no database, session or mounted domain.
+Shared shell and controls meet WCAG 2.2 AA. `scripts/contrast.py` checks the text and focus tokens after `./scripts/build-assets.sh --check` ensures asset dependencies are installed; CI runs it. A page-level scan is not in that job: the unmounted platform has no database, session or mounted domain.
 
 - Text, including `ink-faint`, is at least 4.5:1 on `surface`, `canvas`, the sidebar and a sunken row, in light and dark.
 - A section name and the current choice use `brand-ink`. The caret and the inset bar stay the lime marker.

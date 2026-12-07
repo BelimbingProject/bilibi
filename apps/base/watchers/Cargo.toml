@@ -23,6 +23,7 @@ bilibi-labels.workspace = true
 bilibi-locale.workspace = true
 bilibi-menu.workspace = true
 bilibi-module-registry.workspace = true
+bilibi-party-ids.workspace = true
 bilibi-principal-directory.workspace = true
 bilibi-queue.workspace = true
 bilibi-settings.workspace = true

@@ -396,7 +396,7 @@ impl AgentAccess {
     /// Turn one owned connection on for this exact browser session, or off
     /// regardless of which session currently holds it. Enabling a portable
     /// connection in another tenant sets its working membership there and
-    /// resets permissions to Ask before saving when the working tenant changed.
+    /// keeps the stored permission when the working tenant changes.
     pub async fn set_enabled(
         &self,
         db: &mut Db,
@@ -437,16 +437,11 @@ impl AgentAccess {
                     let conn_user: i64 = row.get(1);
                     let conn_identity: Option<i64> = row.get(2);
                     let previous: Option<String> = row.get(3);
-                    let old_permission: String = row.get(4);
+                    let permission: String = row.get(4);
                     let acting_tenant: Option<i64> = row.get(5);
                     let old_working = acting_tenant.unwrap_or(conn_tenant);
                     let move_working = enabled && conn_identity.is_some();
                     let tenant_changed = move_working && old_working != scope_tenant;
-                    let new_permission = if tenant_changed {
-                        "review".to_owned()
-                    } else {
-                        old_permission.clone()
-                    };
                     if tenant_changed {
                         let (next_acting_t, next_acting_u) = if conn_tenant == scope_tenant {
                             (None, None)
@@ -454,7 +449,7 @@ impl AgentAccess {
                             (Some(scope_tenant), Some(scope_user))
                         };
                         sql.execute(
-                            "UPDATE core_agent_connections SET enabled_session_id=$2,previous_tenant_id=acting_tenant_id,previous_user_id=acting_user_id,previous_company_id=acting_company_id,acting_tenant_id=$3,acting_user_id=$4,acting_company_id=NULL,permission_level='review',switched_at=clock_timestamp(),updated_at=now() WHERE id=$1",
+                            "UPDATE core_agent_connections SET enabled_session_id=$2,previous_tenant_id=acting_tenant_id,previous_user_id=acting_user_id,previous_company_id=acting_company_id,acting_tenant_id=$3,acting_user_id=$4,acting_company_id=NULL,switched_at=clock_timestamp(),updated_at=now() WHERE id=$1",
                             &[&id, &updated_session, &next_acting_t, &next_acting_u],
                         )
                         .await?;
@@ -486,8 +481,8 @@ impl AgentAccess {
                     let mut changes = vec![change(
                         "agent_connection",
                         id,
-                        json!({"enabled":was_enabled,"permission":old_permission}),
-                        json!({"enabled":is_enabled,"session_bound":is_enabled,"permission":new_permission}),
+                        json!({"enabled":was_enabled,"permission":permission}),
+                        json!({"enabled":is_enabled,"session_bound":is_enabled,"permission":permission}),
                     )];
                     if !is_enabled {
                         let (_, chat_changes) = crate::chat::fail_queued_for_connections_in(
@@ -591,7 +586,7 @@ impl TenantSessionSwitch for AgentAccess {
                         let mut moved_ids = Vec::new();
                         let portable_rows = sql
                             .query(
-                                "SELECT id,tenant_id,acting_tenant_id,permission_level FROM core_agent_connections WHERE identity_id=$1 AND enabled_session_id=$2 AND revoked_at IS NULL ORDER BY id FOR UPDATE",
+                                "SELECT id,tenant_id,acting_tenant_id FROM core_agent_connections WHERE identity_id=$1 AND enabled_session_id=$2 AND revoked_at IS NULL ORDER BY id FOR UPDATE",
                                 &[&identity, &old_session],
                             )
                             .await?;
@@ -599,21 +594,15 @@ impl TenantSessionSwitch for AgentAccess {
                             let id: i64 = row.get(0);
                             let conn_tenant: i64 = row.get(1);
                             let acting_tenant: Option<i64> = row.get(2);
-                            let old_permission: String = row.get(3);
                             let old_working = acting_tenant.unwrap_or(conn_tenant);
                             let (next_acting_t, next_acting_u) = if conn_tenant == target_tenant {
                                 (None, None)
                             } else {
                                 (Some(target_tenant), Some(target_user))
                             };
-                            let new_permission = if old_working == target_tenant {
-                                old_permission.clone()
-                            } else {
-                                "review".to_owned()
-                            };
                             if old_working != target_tenant {
                                 sql.execute(
-                                    "UPDATE core_agent_connections SET enabled_session_id=$2,previous_tenant_id=acting_tenant_id,previous_user_id=acting_user_id,previous_company_id=acting_company_id,acting_tenant_id=$3,acting_user_id=$4,acting_company_id=NULL,permission_level='review',switched_at=clock_timestamp(),updated_at=now() WHERE id=$1",
+                                    "UPDATE core_agent_connections SET enabled_session_id=$2,previous_tenant_id=acting_tenant_id,previous_user_id=acting_user_id,previous_company_id=acting_company_id,acting_tenant_id=$3,acting_user_id=$4,acting_company_id=NULL,switched_at=clock_timestamp(),updated_at=now() WHERE id=$1",
                                     &[&id, &new_session, &next_acting_t, &next_acting_u],
                                 )
                                 .await?;
@@ -626,12 +615,8 @@ impl TenantSessionSwitch for AgentAccess {
                                 .await?;
                             }
                             affected_ids.push(id);
-                            let mut old = json!({"working_tenant_id": old_working});
-                            let mut new = json!({"working_tenant_id": target_tenant, "session_rotated": true});
-                            if old_permission != new_permission {
-                                old["permission"] = json!(old_permission);
-                                new["permission"] = json!(new_permission);
-                            }
+                            let old = json!({"working_tenant_id": old_working});
+                            let new = json!({"working_tenant_id": target_tenant, "session_rotated": true});
                             changes.push(change("agent_connection", id, old, new));
                         }
                         let cancelled =
@@ -683,16 +668,83 @@ impl TenantSessionSwitch for AgentAccess {
 }
 
 impl CredentialRevoker for AgentAccess {
-    fn lock_before_account<'a>(
+    fn lock_before_accounts<'a>(
         &'a self,
         sql: &'a Transaction<'_>,
-        tenant: i64,
-        user: i64,
+        accounts: &'a [(i64, i64)],
+        hold: Option<(i64, i64, i64)>,
     ) -> bilibi_session::LockFuture<'a> {
         Box::pin(async move {
+            if accounts.is_empty() {
+                if let Some((id, tenant, user)) = hold {
+                    sql.query_opt(
+                        "SELECT id FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL FOR SHARE",
+                        &[&id, &tenant, &user],
+                    )
+                    .await?
+                    .ok_or(bilibi_database::Error::Unauthorized)?;
+                }
+                return Ok(());
+            }
+            let (tenants, users): (Vec<i64>, Vec<i64>) = accounts.iter().copied().unzip();
+            let Some((hold_id, hold_tenant, hold_user)) = hold else {
+                sql.query(
+                    "SELECT c.id FROM core_agent_connections c
+                     JOIN unnest($1::bigint[], $2::bigint[]) AS t(tenant_id, user_id)
+                       ON c.tenant_id = t.tenant_id AND c.user_id = t.user_id
+                     WHERE c.revoked_at IS NULL
+                     ORDER BY c.id
+                     FOR UPDATE OF c",
+                    &[&tenants, &users],
+                )
+                .await?;
+                return Ok(());
+            };
+            let target_ids: Vec<i64> = sql
+                .query(
+                    "SELECT c.id FROM core_agent_connections c
+                     JOIN unnest($1::bigint[], $2::bigint[]) AS t(tenant_id, user_id)
+                       ON c.tenant_id = t.tenant_id AND c.user_id = t.user_id
+                     WHERE c.revoked_at IS NULL
+                     ORDER BY c.id",
+                    &[&tenants, &users],
+                )
+                .await?
+                .into_iter()
+                .map(|row| row.get(0))
+                .collect();
+            let mut all_ids = target_ids.clone();
+            if let Err(pos) = all_ids.binary_search(&hold_id) {
+                all_ids.insert(pos, hold_id);
+            }
+            for id in &all_ids {
+                if target_ids.binary_search(id).is_ok() {
+                    let row = sql
+                        .query_opt(
+                            "SELECT id FROM core_agent_connections WHERE id=$1 AND revoked_at IS NULL FOR UPDATE",
+                            &[id],
+                        )
+                        .await?;
+                    if *id == hold_id && row.is_none() {
+                        return Err(bilibi_database::Error::Unauthorized);
+                    }
+                } else {
+                    sql.query_opt(
+                        "SELECT id FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL FOR SHARE",
+                        &[id, &hold_tenant, &hold_user],
+                    )
+                    .await?
+                    .ok_or(bilibi_database::Error::Unauthorized)?;
+                }
+            }
             sql.query(
-                "SELECT id FROM core_agent_connections WHERE tenant_id=$1 AND user_id=$2 AND revoked_at IS NULL ORDER BY id FOR UPDATE",
-                &[&tenant, &user],
+                "SELECT c.id FROM core_agent_connections c
+                 JOIN unnest($1::bigint[], $2::bigint[]) AS t(tenant_id, user_id)
+                   ON c.tenant_id = t.tenant_id AND c.user_id = t.user_id
+                 WHERE c.revoked_at IS NULL AND NOT (c.id = ANY($3::bigint[]))
+                 ORDER BY c.id
+                 FOR UPDATE OF c",
+                &[&tenants, &users, &all_ids],
             )
             .await?;
             Ok(())

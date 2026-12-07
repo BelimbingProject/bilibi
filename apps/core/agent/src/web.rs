@@ -405,15 +405,16 @@ struct BrowserReviewAuthority {
     report: Option<SelfReport>,
     client: Option<ClientIdentity>,
 }
-impl PlanAuthority for BrowserReviewAuthority {
-    fn verify<'a>(
+impl BrowserReviewAuthority {
+    fn verify_with<'a>(
         &'a self,
         tx: &'a tokio_postgres::Transaction<'_>,
+        lock: bool,
     ) -> ProofFuture<'a, PlanIdentity> {
         Box::pin(async move {
             let scope = self
                 .access
-                .prove(tx, &self.claims, true, &self.trace, self.report.as_ref())
+                .prove(tx, &self.claims, lock, &self.trace, self.report.as_ref())
                 .await
                 .map_err(|error| match error {
                     OAuthError::TenantOff => Error::Refused("ai_tenant_off".into()),
@@ -427,6 +428,30 @@ impl PlanAuthority for BrowserReviewAuthority {
                 credential_binding: format!("agent-connection:{}", self.claims.connection),
                 scope,
             })
+        })
+    }
+}
+impl PlanAuthority for BrowserReviewAuthority {
+    fn verify<'a>(
+        &'a self,
+        tx: &'a tokio_postgres::Transaction<'_>,
+    ) -> ProofFuture<'a, PlanIdentity> {
+        self.verify_with(tx, true)
+    }
+    fn verify_unheld<'a>(
+        &'a self,
+        tx: &'a tokio_postgres::Transaction<'_>,
+    ) -> ProofFuture<'a, PlanIdentity> {
+        self.verify_with(tx, false)
+    }
+    fn credential_hold(
+        &self,
+        _identity: &PlanIdentity,
+    ) -> Option<bilibi_agent_api::plans::CredentialHold> {
+        Some(bilibi_agent_api::plans::CredentialHold::Delegated {
+            id: self.claims.connection,
+            tenant: self.claims.tenant,
+            user: self.claims.user,
         })
     }
 }
@@ -1272,13 +1297,13 @@ impl ConnectionsPage {
                         Html::EMPTY
                     } else {
                         let id_text = row.id.to_string();
-                        let control = Html::render(&Button {
+                        let control = Html::render(&IconButton {
                             id: &format!("connection-permission-{}", row.id),
+                            title: "Change permissions",
                             event: "permission",
                             name: "id",
                             value: &id_text,
-                            body: Html::text("Change"),
-                            ..Button::default()
+                            ..IconButton::new("pencil", "Change permissions")
                         })
                         .map_err(|_| Error::Internal)?;
                         Html::render(&AutoSaveCell {

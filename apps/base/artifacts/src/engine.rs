@@ -36,13 +36,19 @@ const PAPER: [(&str, f64, f64); 6] = [
     ("Tabloid", 11.0, 17.0),
 ];
 const MARGIN: f64 = 0.3937;
+const CUSTOM_MARGIN: f64 = 3.0 / 25.4;
 pub(crate) fn valid_format(name: &str) -> bool {
     PAPER.iter().any(|(known, ..)| *known == name)
 }
 
+pub(crate) enum PaperSize {
+    Named(String),
+    Custom { width_mm: u16, height_mm: u16 },
+}
+
 pub(crate) struct Config {
     pub binary: String,
-    pub format: String,
+    pub paper: PaperSize,
     pub background: bool,
     /// The render, from the browser's first answer to the printed PDF.
     pub timeout: Duration,
@@ -358,10 +364,30 @@ async fn run(binary: &Path, config: &Config, source: Source) -> Result<Vec<u8>> 
         },
         deadline: start,
     };
-    let (_, width, height) = *PAPER
-        .iter()
-        .find(|(name, ..)| *name == config.format)
-        .ok_or(Error::PdfFailed)?;
+    let (width, height, margin) = match &config.paper {
+        PaperSize::Named(name) => {
+            let (_, width, height) = *PAPER
+                .iter()
+                .find(|(known, ..)| *known == name)
+                .ok_or(Error::PdfFailed)?;
+            (width, height, MARGIN)
+        }
+        PaperSize::Custom {
+            width_mm,
+            height_mm,
+        } => {
+            crate::PdfPaper::Custom {
+                width_mm: *width_mm,
+                height_mm: *height_mm,
+            }
+            .validate()?;
+            (
+                f64::from(*width_mm) / 25.4,
+                f64::from(*height_mm) / 25.4,
+                CUSTOM_MARGIN,
+            )
+        }
+    };
     let target = cdp
         .call("Target.createTarget", json!({"url":"about:blank"}), None)
         .await?;
@@ -437,8 +463,8 @@ async fn run(binary: &Path, config: &Config, source: Source) -> Result<Vec<u8>> 
         .call(
             "Page.printToPDF",
             json!({"printBackground":config.background,"paperWidth":width,"paperHeight":height,
-                "preferCSSPageSize":false,"marginTop":MARGIN,"marginBottom":MARGIN,
-                "marginLeft":MARGIN,"marginRight":MARGIN}),
+                "preferCSSPageSize":false,"marginTop":margin,"marginBottom":margin,
+                "marginLeft":margin,"marginRight":margin}),
             Some(session),
         )
         .await?;

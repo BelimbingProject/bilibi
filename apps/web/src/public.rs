@@ -298,12 +298,16 @@ fn framed(headers: &HeaderMap) -> bool {
 }
 
 /// The listener budget, after the door and before any route: one count per
-/// sender for the whole public site. A delivery to a registered signed
-/// webhook, on a site's own hostname, is a machine with its own limits
-/// (`base/integration`), not a visitor, so it is not counted here; any
-/// other path under `/webhooks/` is.
+/// sender for the whole public site. A delivery (`POST`) or challenge (`GET`)
+/// to a registered webhook, on a site's own hostname, is a machine with its
+/// own limits (`base/integration`), not a visitor, so it is not counted here;
+/// any other path under `/webhooks/` is.
 pub(crate) async fn listener(State(app): State<App>, request: Request, next: Next) -> Response {
-    if request.method() == axum::http::Method::POST && app.webhooks.serves(request.uri().path()) {
+    if matches!(
+        request.method(),
+        &axum::http::Method::POST | &axum::http::Method::GET
+    ) && app.webhooks.serves(request.uri().path())
+    {
         return next.run(request).await;
     }
     let peer = request

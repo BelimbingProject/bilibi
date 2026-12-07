@@ -9,7 +9,7 @@ rule becomes a blocking lint or type (see clippy.toml).
 
 - `Html::raw(` outside apps/base/ui.
 - `|safe` outside apps/base/ui.
-- Temporary page-write allowances (`Pending::Temporary`, and their earlier forms).
+- Temporary page-write allowances (`Pending::Temporary`).
 
 Usage: ratchets.py [--base REF]
 Compares HEAD with the merge base of REF (default: origin/main, else main).
@@ -39,7 +39,7 @@ RATCHETS = [
     },
     {
         "name": "Temporary page-write allowances",
-        "pattern": re.compile(r"\bPending::(?:Every|Events|Temporary)\b"),
+        "pattern": re.compile(r"\bPending::Temporary\b"),
         "suffixes": (".rs",),
         # These files define and consume the variants. Count the page
         # contributors that grant exceptions, including mounted owners.

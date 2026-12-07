@@ -20,7 +20,7 @@ mod web;
 pub use callers::{SystemCaller, SYSTEM_CALLERS};
 pub use contributions::{
     AUTOMATION_ENABLED, COMPANY_ENABLED, DOMAIN_ENABLED, ENABLED, LIST, PROVIDERS, PROVIDER_KEYS,
-    RETENTION_DAYS, TIMEOUT_SECONDS,
+    RETENTION_DAYS, SYSTEM_CALLS_PER_DAY, TIMEOUT_SECONDS,
 };
 pub use gateway::{
     ANSWER_CHARACTERS_MAX, CUT_OFF_GRACE, INSTRUCTIONS_CHARACTERS_MAX, TEXT_CHARACTERS_MAX,
@@ -36,6 +36,7 @@ use bilibi_module_registry::{
     },
     Catalog, Contribution, Module, Provenance, Service,
 };
+use bilibi_party_ids::OrganisationId;
 use bilibi_settings::Settings;
 use bilibi_tenancy::{Authentication, Scope};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
@@ -47,27 +48,35 @@ const PAGES: &str = "base/ai.pages";
 
 /// One call. `module` is the calling module's registered id, kept on the
 /// row; `provider` names a configured provider, or `None` for the default
-/// (the first listed). The text travels as the user message and the
-/// instructions as the system message; neither is stored.
+/// (the first listed); `company` identifies the company whose record a
+/// system principal is handling (so that company's `ai.company_enabled`
+/// opt-out stops the call and the log records the company), or `None` for
+/// tenant-wide calls and person requests (which use `scope.current_company()`).
+/// The text travels as the user message and the instructions as the system
+/// message; neither is stored.
 #[derive(Clone, Copy, Debug)]
 pub struct Request<'a> {
     pub module: &'a str,
     pub provider: Option<&'a str>,
+    pub company: Option<OrganisationId>,
     pub instructions: &'a str,
     pub text: &'a str,
     pub deadline: Duration,
 }
 
-/// Why no text came back. `Disabled` and `NotConfigured` are known before
-/// any call; `Timeout` and `ProviderError` only after one.
+/// Why no text came back. `Disabled`, `NotConfigured` and `BudgetExhausted`
+/// are known before any call; `Timeout` and `ProviderError` only after one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Reason {
-    /// AI is off for the installation or the scope's company, the scope has
-    /// no company, or (for a system principal) the principal is not approved
-    /// for the calling module or its tenant switch is off.
+    /// AI is off for the installation or the relevant company, a person's
+    /// scope has no company, or (for a system principal) the principal is not
+    /// approved for the calling module or its tenant switch is off.
     Disabled,
     /// No provider is configured, or none by the requested name.
     NotConfigured,
+    /// The tenant's daily (UTC) system-principal call budget
+    /// (`ai.system_calls_per_day`) is `0` or used up for today.
+    BudgetExhausted,
     Timeout,
     /// The provider answered with an HTTP error, a malformed or empty reply,
     /// or could not be reached.
@@ -78,6 +87,7 @@ impl Reason {
         match self {
             Self::Disabled => "disabled",
             Self::NotConfigured => "not_configured",
+            Self::BudgetExhausted => "budget_exhausted",
             Self::Timeout => "timeout",
             Self::ProviderError => "provider_error",
         }
@@ -141,8 +151,11 @@ impl Ai {
 
 inventory::submit! {
     Module { id: MODULE, layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/settings", "base/integration", "base/queue", "base/schedule", "base/ui", "base/datetime", "base/locale", "base/menu", "base/grid", "base/agent_api"],
-        migrations: &[("base-ai-001-interactions", include_str!("../migrations/001-interactions.sql"))],
+        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/party_ids", "base/authz", "base/settings", "base/integration", "base/queue", "base/schedule", "base/ui", "base/datetime", "base/locale", "base/menu", "base/grid", "base/agent_api"],
+        migrations: &[
+            ("base-ai-001-interactions", include_str!("../migrations/001-interactions.sql")),
+            ("base-ai-002-system-budget", include_str!("../migrations/002-system-budget.sql")),
+        ],
         services: &[Service { id: SERVICE, factory: |services| {
             let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;
             Ok(Arc::new(Ai {

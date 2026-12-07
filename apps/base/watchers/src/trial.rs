@@ -241,6 +241,10 @@ impl Watchers {
         let trigger = self.trigger(&draft.trigger).ok_or(Error::Invalid)?;
         let version = trigger.definition.version;
         let table = trigger.definition.table;
+        let company_field = bilibi_grid::installed()
+            .map_err(|_| Error::Internal)?
+            .table(table)
+            .and_then(crate::observe::company_field);
         let reader_fields = definition.fact_fields(version, true);
         // Automation must read every field the trial evaluates, not only
         // the ones sent; only the declared fields go into the question.
@@ -299,27 +303,42 @@ impl Watchers {
                     }
                     Err(error) => return Err(error.into()),
                 };
-                let (facts, _) = match self.read_facts(tx.sql(), &principal, table, &subject, &observation_fields).await? {
+                let (facts, _, company) = match self
+                    .read_record(
+                        tx.sql(),
+                        &principal,
+                        table,
+                        &subject,
+                        &observation_fields,
+                        company_field,
+                    )
+                    .await?
+                {
                     Ok(read) => read,
                     Err(code) => return Ok(Some((revision, Err(code)))),
                 };
                 if record_revision(facts.get(version))? != revision {
                     return Ok(Some((revision, Err("record_changed"))));
                 }
-                if let Some(reason) = self.observation_available(tx.sql(), &principal).await? {
+                if let Some(reason) = self
+                    .observation_available(tx.sql(), &principal, company)
+                    .await?
+                {
                     return Ok(Some((revision, Err(reason))));
                 }
-                Ok(Some((revision, Ok((principal, facts)))))
+                Ok(Some((revision, Ok((principal, company, facts)))))
             }.await;
             let Some((revision, prepared)) = prepared? else {
                 tx.rollback().await?;
                 continue;
             };
             let observation = match prepared {
-                Ok((principal, facts)) if self.spend_observation(&mut tx, scope).await? => {
+                Ok((principal, company, facts))
+                    if self.spend_observation(&mut tx, scope).await? =>
+                {
                     tx.commit().await?;
                     db.release();
-                    self.ask(db, &principal, observe, &facts).await?
+                    self.ask(db, &principal, company, observe, &facts).await?
                 }
                 other => {
                     tx.rollback().await?;

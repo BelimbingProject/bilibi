@@ -36,13 +36,13 @@ pub use quarantine::{
     MANAGE as QUARANTINE_MANAGE, PATH as QUARANTINE_PATH, VIEW as QUARANTINE_VIEW,
 };
 pub use reconcile::{MissingFile, Reconciliation};
-pub use response::{Delivery, FileStream, StreamFile};
+pub use response::{ByteRange, Delivery, FileStream, Part, StreamFile};
 pub use scan::{ScanFacts, ScanFuture, ScanState, Scanner, Verdict, PRINCIPAL, SCAN};
 pub use signing::Signer;
 pub use staging::{StagedUpload, Staging, StagingRequest};
 pub use storage::EXTERNAL;
 pub use streams::PublicAssetSource;
-pub use upload::{Rules, Upload};
+pub use upload::{Rules, StreamUpload, Upload};
 
 use bilibi_database::{Change, Context, Db, MutationBoundary, MutationTransaction};
 use bilibi_module_registry::{Catalog, Service};
@@ -261,6 +261,7 @@ pub struct Media {
     /// Stream slots and whole-file load slots (`streams.rs`).
     streams: Arc<Semaphore>,
     loads: Semaphore,
+    playbacks: attachments::Playbacks,
 }
 impl Media {
     async fn setting(&self, client: &(impl GenericClient + Sync), key: &str) -> Result<Value> {
@@ -1001,6 +1002,7 @@ inventory::submit! {
                     scanner: OnceLock::new(),
                     streams: Arc::new(Semaphore::new(streams::MAX_STREAMS)),
                     loads: Semaphore::new(streams::MAX_LOADS),
+                    playbacks: attachments::Playbacks::default(),
                 }))
             }},
             Service { id: scan::HANDLER, factory: |services| {

@@ -181,6 +181,7 @@ fn check_member_unreserved(
 
 fn reserve_member_locks(
     client: &dyn OperationClient,
+    tenant: i64,
     user: i64,
     lock_credentials: bool,
     person: Option<PersonId>,
@@ -189,32 +190,7 @@ fn reserve_member_locks(
         return Err(repeated_member());
     }
     if lock_credentials {
-        client.reserve_plan_lock(
-            "core/user",
-            "1_credentials".into(),
-            user,
-            Box::new(|tx, scope, user| {
-                Box::pin(async move {
-                    Ok(users()?
-                        .sessions
-                        .lock_account_delegated_credentials(tx, scope.tenant(), user)
-                        .await?)
-                })
-            }),
-        );
-        client.reserve_plan_lock(
-            "core/user",
-            "2_sessions".into(),
-            user,
-            Box::new(|tx, scope, user| {
-                Box::pin(async move {
-                    Ok(users()?
-                        .sessions
-                        .lock_account_sessions(tx, scope.tenant(), user)
-                        .await?)
-                })
-            }),
-        );
+        client.reserve_account_credentials(tenant, user);
     }
     if let Some(person) = person {
         client.reserve_plan_lock(
@@ -291,7 +267,13 @@ async fn preview_update_on(
         Change::Name(_) => (false, None),
         Change::Person(person) => (true, *person),
     };
-    reserve_member_locks(client, user, lock_credentials, reserved_person)?;
+    reserve_member_locks(
+        client,
+        scope.tenant(),
+        user,
+        lock_credentials,
+        reserved_person,
+    )?;
     let label = visible_name(sql, &scope, account.name)
         .await?
         .unwrap_or_else(|| format!("member {user}"));
@@ -423,7 +405,7 @@ async fn preview_remove_on(
             AccountError::Outranked.to_string(),
         ));
     }
-    reserve_member_locks(client, user, true, None)?;
+    reserve_member_locks(client, scope.tenant(), user, true, None)?;
     let name = visible_name(sql, &scope, account.name).await?;
     let label = name.clone().unwrap_or_else(|| format!("member {user}"));
     let mut preview = json!({"summary":format!("Remove {label} from this workspace"),"user_id":user,"keeps_portable_identity":true});
