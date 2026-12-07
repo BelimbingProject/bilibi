@@ -212,6 +212,7 @@ impl AiStatus {
                     last_refusal: row
                         .last_refusal
                         .as_ref()
+                        .filter(|refusal| used(row.id).is_none_or(|at| at <= refusal.occurred_at))
                         .map(|refusal| {
                             Ok::<_, Error>(RefusalView {
                                 label: crate::refusal_words(&refusal.code),

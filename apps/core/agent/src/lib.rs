@@ -280,11 +280,37 @@ pub(crate) fn end_reason_status(reason: Option<&str>) -> String {
     }
 }
 
-/// Plain-English label for a connection's latest refusal, shared by the AI
-/// Connect page, the status-bar AI panel and `core.agent.connection.list`.
+/// Plain-English refusal reason without a prefix, for the AI Connect
+/// "Latest refusal" column.
+pub(crate) fn refusal_reason(code: &str) -> &'static str {
+    match code {
+        "ai_switched_off" => "App is switched off",
+        "ai_tenant_off" => "AI Connect is turned off for this tenant",
+        "tenant_unavailable" => "Working tenant is unavailable",
+        "forbidden" => "Permission denied",
+        "channel_not_allowed" => "This action is not available to this AI app",
+        "review_required" => "Requires review before saving",
+        "step_up_required" => "2FA confirmation required",
+        "connection_ended:password_reset" => "Connection ended (you reset your password)",
+        "connection_ended:password_changed" => "Connection ended (you changed your password)",
+        "connection_ended:signed_out" => "Connection ended (you signed out)",
+        "connection_ended:revoked" => "Connection ended (revoked)",
+        "connection_ended:replaced" => "Connection ended (replaced by a newer connection)",
+        "connection_ended:admin_action" => "Connection ended (an administrator revoked it)",
+        "connection_ended:account_change" => "Connection ended (your account was changed)",
+        "connection_ended:refresh_token_reused" => {
+            "Connection ended (someone reused the connection credentials)"
+        }
+        _ => "Refused",
+    }
+}
+
+/// Plain-English label for a connection's latest refusal, shared by the
+/// status-bar AI panel and `core.agent.connection.list`.
 pub(crate) fn refusal_words(code: &str) -> &'static str {
     match code {
         "ai_switched_off" => "Refused: app is switched off",
+        "ai_tenant_off" => "Refused: AI Connect is turned off for this tenant",
         "tenant_unavailable" => "Refused: working tenant is unavailable",
         "forbidden" => "Refused: permission denied",
         "channel_not_allowed" => "Refused: this action is not available to this AI app",
@@ -2195,7 +2221,7 @@ pub(crate) async fn revoke_rows(
 /// holder get the recorded end reason, then delete every live token row.
 async fn delete_connection_tokens(sql: &Transaction<'_>, ids: &[i64]) -> Result<Vec<Change>> {
     sql.execute(
-        "INSERT INTO core_agent_ended_tokens(token_hash,connection_id) SELECT token_hash,connection_id FROM core_agent_tokens WHERE connection_id=ANY($1) AND kind='access' ON CONFLICT (token_hash) DO NOTHING",
+        "INSERT INTO core_agent_ended_tokens(token_hash,connection_id) SELECT token_hash,connection_id FROM core_agent_tokens WHERE connection_id=ANY($1) AND kind='access' AND expires_at>now() ON CONFLICT (token_hash) DO NOTHING",
         &[&ids],
     )
     .await?;

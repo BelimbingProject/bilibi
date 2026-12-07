@@ -1065,11 +1065,11 @@ struct ConnectionInstant {
 }
 #[derive(Template)]
 #[template(
-    source = r#"{% import "datetime.html" as time %}<span class="text-danger">{{ label }}</span> <span class="text-ink-subtle">· {% call time::datetime(instant=instant) %}{% endcall %}</span>"#,
+    source = r#"{% import "datetime.html" as time %}{{ badge }} <span class="text-ink-subtle">· {% call time::datetime(instant=instant) %}{% endcall %}</span>"#,
     ext = "html"
 )]
 struct ConnectionRefusalCell {
-    label: &'static str,
+    badge: Html,
     instant: Instant,
 }
 
@@ -1253,17 +1253,25 @@ impl ConnectionsPage {
                     latest_refusal: row
                         .last_refusal
                         .as_ref()
+                        .filter(|refusal| {
+                            row.revoked_at.is_some()
+                                || last_use
+                                    .get(&row.id.to_string())
+                                    .is_none_or(|at| *at <= refusal.occurred_at)
+                        })
                         .map(|refusal| {
+                            let badge = Html::render(&Badge::status(
+                                BadgeKind::Danger,
+                                crate::refusal_reason(&refusal.code),
+                            ))
+                            .map_err(|_| Error::Internal)?;
                             let instant = instant(
                                 &display,
                                 format!("connection-{}-refusal", row.id),
                                 refusal.occurred_at,
                             )?;
-                            Html::render(&ConnectionRefusalCell {
-                                label: crate::refusal_words(&refusal.code),
-                                instant,
-                            })
-                            .map_err(|_| Error::Internal)
+                            Html::render(&ConnectionRefusalCell { badge, instant })
+                                .map_err(|_| Error::Internal)
                         })
                         .transpose()?
                         .unwrap_or_else(|| Html::text("None")),
@@ -1429,7 +1437,12 @@ impl ConnectionsPage {
             }));
         }
         let columns = self.columns.flex_columns();
-        let mut table = FlexTable::new("agent-connections", columns, rows);
+        let mut table = FlexTable::new("agent-connections", columns, rows).phone_columns(&[
+            "agent",
+            "status",
+            "latest_refusal",
+            "permission",
+        ]);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;

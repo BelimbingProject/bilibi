@@ -3552,7 +3552,20 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         }
         Ok(_) => return Err(Error::Internal.into()),
     }
-    // 4. Unknown token returns generic InvalidToken without leaking a reason.
+    // 4. Ended token at the wrong resource and unknown tokens (including valid-shape
+    //    43-char base64url tokens) return generic InvalidToken without leaking a reason.
+    if !matches!(
+        grants
+            .authenticate(
+                db,
+                &reuse_rotated.access_token,
+                Some("https://wrong.example/mcp")
+            )
+            .await,
+        Err(OAuthError::InvalidToken)
+    ) {
+        return Err(Error::Internal.into());
+    }
     if !matches!(
         grants
             .authenticate(
@@ -3560,6 +3573,14 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 "unknown-token-value-that-has-enough-length-0123456789",
                 None
             )
+            .await,
+        Err(OAuthError::InvalidToken)
+    ) {
+        return Err(Error::Internal.into());
+    }
+    if !matches!(
+        grants
+            .authenticate(db, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", None)
             .await,
         Err(OAuthError::InvalidToken)
     ) {

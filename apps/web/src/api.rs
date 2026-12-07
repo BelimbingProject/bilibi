@@ -233,7 +233,11 @@ pub(crate) fn policy_refusal_code(body: &Value) -> Option<String> {
     let code = body.get("error").and_then(Value::as_str)?;
     matches!(
         code,
-        "forbidden" | "channel_not_allowed" | "review_required" | "step_up_required"
+        "ai_tenant_off"
+            | "forbidden"
+            | "channel_not_allowed"
+            | "review_required"
+            | "step_up_required"
     )
     .then(|| code.to_owned())
 }
@@ -949,6 +953,10 @@ pub(crate) async fn authenticate(
         Err(OAuthError::TenantUnavailable) => {
             note_refusal(access, db, claims.connection, "tenant_unavailable").await;
             return Err(fail(OAuthError::TenantUnavailable));
+        }
+        Err(OAuthError::TenantOff) => {
+            note_refusal(access, db, claims.connection, "ai_tenant_off").await;
+            return Err(fail(OAuthError::TenantOff));
         }
         Err(error) => return Err(fail(error)),
     };
