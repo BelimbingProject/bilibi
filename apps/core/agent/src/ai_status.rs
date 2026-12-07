@@ -31,7 +31,8 @@ use std::{
 
 /// The panel lists this many of the newest requests.
 const RECENT: usize = 10;
-/// Fetched before the protocol handshake rows are left out.
+/// Maximum rows fetched after SQL drops excluded protocol/chat operations,
+/// before `listed()` applies its remaining prefix rules.
 const FETCH: i64 = 60;
 const MANAGE: &str = "/settings/ai-connections";
 /// The one page that lists every recorded request, for a reader who holds its
@@ -644,7 +645,9 @@ const EXCLUDED_ACTIVITY_OPERATIONS: &[&str] = &[
     "mcp.chat_reply",
     "mcp.review_status",
     "mcp.search",
+    "mcp.describe",
     "mcp.guide",
+    "mcp.hello",
     "mcp.initialize",
     "mcp.ping",
     "mcp.tools/list",

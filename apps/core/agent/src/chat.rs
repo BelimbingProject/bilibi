@@ -32,7 +32,7 @@ pub const CHAT_MAX_QUEUED: &str = "agent_chat.max_queued_per_connection";
 pub const MAX_MESSAGE_CHARS: usize = 4_000;
 /// Maximum conversation title length in Unicode scalar values.
 pub const MAX_TITLE_CHARS: usize = 200;
-/// Default number of messages loaded per page in a conversation thread.
+/// Number of messages loaded per page in a conversation thread.
 const THREAD_PAGE_SIZE: i64 = 50;
 /// Maximum replies an AI app may send to one staff message.
 pub const MAX_REPLIES_PER_MESSAGE: i64 = 5;
@@ -1606,7 +1606,7 @@ impl ChatTransport for AgentAccess {
             let row = tx
                 .sql()
                 .query_opt(
-                    "SELECT seq, conversation_id, tenant_id, user_id, direction, connection_id, status \
+                    "SELECT seq, conversation_id, tenant_id, user_id, direction, status \
                      FROM core_agent_chat_messages WHERE id=$1 AND connection_id=$2 FOR UPDATE",
                     &[&input.message_id, &conn_id],
                 )
@@ -1636,11 +1636,7 @@ impl ChatTransport for AgentAccess {
             let msg_tenant: i64 = row.get(2);
             let msg_user: i64 = row.get(3);
             let direction: String = row.get(4);
-            let msg_conn: i64 = row.get(5);
-            let status: String = row.get(6);
-            if msg_conn != conn_id {
-                return Err(ChatError::Forbidden);
-            }
+            let status: String = row.get(5);
             if msg_tenant != scope.tenant() {
                 return Err(ChatError::Refusal(ChatRefusal::new(
                     409,

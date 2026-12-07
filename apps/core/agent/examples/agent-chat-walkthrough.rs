@@ -1379,6 +1379,16 @@ async fn main() {
             "mcp.chat_next",
             "mcp.chat_reply",
         ];
+        let unfiltered_rows = integration
+            .own_agent_activity(&**c, &scope_a, 60, &[])
+            .await
+            .expect("own_agent_activity unfiltered");
+        ensure(
+            unfiltered_rows
+                .iter()
+                .any(|r| excluded.contains(&r.operation.as_str())),
+            "unfiltered own_agent_activity must contain chat_next or chat_reply rows for scope_a",
+        );
         let panel_rows = integration
             .own_agent_activity(&**c, &scope_a, 60, &excluded)
             .await
