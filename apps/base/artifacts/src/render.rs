@@ -48,7 +48,7 @@ pub const RENDER_HEADERS: [(&str, &str); 6] = [
 
 /// Physical sizes available to a business print layout.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum PdfPaper {
     #[default]
     A4,

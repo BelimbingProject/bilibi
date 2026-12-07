@@ -56,9 +56,10 @@ th {
 :root[data-paper="custom"] h2 { margin: 6pt 0 3pt; font-size: 10pt; }
 :root[data-paper="custom"] dl {
   display: grid;
-  grid-template-columns: minmax(22mm, max-content) 1fr;
+  grid-template-columns: minmax(22mm, max-content) minmax(0, 1fr);
   column-gap: 6pt;
   align-items: baseline;
   margin: 0 0 2.5pt;
 }
-:root[data-paper="custom"] .print-raster { max-width: 70mm; max-height: 22mm; }
+:root[data-paper="custom"] dd { min-width: 0; }
+:root[data-paper="custom"] .print-raster { max-width: min(70mm, 100%); max-height: 22mm; }

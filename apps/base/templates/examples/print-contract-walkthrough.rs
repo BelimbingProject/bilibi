@@ -286,6 +286,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "paper"
         );
     }
+    let unknown_paper_field = format!(
+        r#"{{"paper":{{"custom":{{"width_mm":100,"height_mm":150,"margin_mm":5}}}},"blocks":[{reference},{table}]}}"#
+    );
+    assert_eq!(
+        contract
+            .compile("en", &unknown_paper_field)
+            .err()
+            .unwrap()
+            .field,
+        "layout"
+    );
     println!("Print registry, locale resolution, conditional facts, escaped output and repeated rows passed.");
     Ok(())
 }
