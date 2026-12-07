@@ -1285,13 +1285,13 @@ impl ConnectionsPage {
                         Html::EMPTY
                     } else {
                         let id_text = row.id.to_string();
-                        let control = Html::render(&Button {
+                        let control = Html::render(&IconButton {
                             id: &format!("connection-permission-{}", row.id),
+                            title: "Change permissions",
                             event: "permission",
                             name: "id",
                             value: &id_text,
-                            body: Html::text("Change"),
-                            ..Button::default()
+                            ..IconButton::new("pencil", "Change permissions")
                         })
                         .map_err(|_| Error::Internal)?;
                         Html::render(&AutoSaveCell {

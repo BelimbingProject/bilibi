@@ -164,10 +164,35 @@ async fn check_deskless_contact_review(
     });
     if !matches!(
         plans.preview(db, &authority, &mixed).await,
-        Err(bilibi_agent_api::Error::Backend(Error::Forbidden))
+        Err(bilibi_agent_api::Error::InvalidInput(fields)) if fields.contains_key("work_company")
     ) {
         return Err("a mixed plan must still require the company step's desk".into());
     }
+    let load_plan = mcp::card_call(
+        db,
+        registry,
+        plans,
+        session(),
+        "plan",
+        json!({"operations":[{"key":"base.bulk_data.import.load","input":{
+            "record_type":"core/person.contacts",
+            "columns":["name"], "rows":[["Deskless bulk fixture"]],
+            "dry_run":true
+        }}]}),
+    )
+    .await?;
+    let refusal = &load_plan["structuredContent"];
+    if load_plan["isError"] != true
+        || refusal["error"] != "invalid_input"
+        || !refusal["fields"]["work_company"][0]
+            .as_str()
+            .is_some_and(|hint| hint.contains("base.bulk_data.types"))
+    {
+        return Err(
+            "deskless bulk plan must report the required desk and owner-operation fallback".into(),
+        );
+    }
+    println!("MCP deskless fast load reports work_company and owner-operation fallback");
 
     let Outcome::Reply(open) = mcp::dispatch(
         db,
@@ -1693,40 +1718,70 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             &[],
         )
         .await?;
-    plans.commit(db, &full_scope, &authority, &switch).await?;
+    let changed = plans.commit(db, &full_scope, &authority, &switch).await?;
     let switched = grants.seal(db, &full_claims, "switched", None).await?;
     if switched.tenant() != 2
         || switched.agent().map(|agent| agent.permission())
-            != Some(bilibi_tenancy::AgentPermission::Review)
+            != Some(bilibi_tenancy::AgentPermission::Full)
+        || changed["results"][0]["result"]["result"]["permission"] != "full"
     {
         return Err(Error::Internal.into());
     }
-    if plans
-        .preview(
-            db,
-            &authority,
-            &[PlannedOperation {
-                key: "core.agent.permission.set".into(),
-                input: json!({"level": "review"}),
-            }],
+    let back = [PlannedOperation {
+        key: "core.agent.tenant.switch".into(),
+        input: json!({"tenant_id": 1}),
+    }];
+    plans.preview(db, &authority, &back).await?;
+    plans.commit(db, &switched, &authority, &back).await?;
+    let home = grants.seal(db, &full_claims, "back-home", None).await?;
+    if home.tenant() != 1
+        || home.agent().map(|agent| agent.permission())
+            != Some(bilibi_tenancy::AgentPermission::Full)
+    {
+        return Err(Error::Internal.into());
+    }
+    // No role in the destination: clamp the reply and subsequent requests
+    // but keep the stored level so it is usable again on returning home.
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM principal_roles WHERE tenant_id=2 AND user_id=9001 AND role_id=5",
+            &[],
         )
-        .await?["permission"]
-        != "review"
+        .await?;
+    plans.preview(db, &authority, &switch).await?;
+    let changed = plans.commit(db, &home, &authority, &switch).await?;
+    let capped = grants
+        .seal(db, &full_claims, "capped-destination", None)
+        .await?;
+    if capped.tenant() != 2
+        || capped.agent().map(|agent| agent.permission())
+            != Some(bilibi_tenancy::AgentPermission::Review)
+        || changed["results"][0]["result"]["result"]["permission"] != "review"
     {
         return Err(Error::Internal.into());
     }
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(2,9001,5)",
+            &[],
+        )
+        .await?;
+    let restored = grants
+        .seal(db, &full_claims, "restored-destination-role", None)
+        .await?;
+    if restored.agent().map(|agent| agent.permission())
+        != Some(bilibi_tenancy::AgentPermission::Full)
+    {
+        return Err(Error::Internal.into());
+    }
+    println!("MCP tenant switch preserves Full access; destination caps still apply: true");
     db.get()
         .await?
         .execute(
             "UPDATE users SET status='deleted',deleted_at=now() WHERE tenant_id=2 AND id=9001",
             &[],
-        )
-        .await?;
-    db.get()
-        .await?
-        .execute(
-            "UPDATE core_agent_connections SET permission_level='full' WHERE id=$1",
-            &[&connection_id],
         )
         .await?;
     let unavailable = grants
@@ -3314,6 +3369,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .ok_or(Error::Internal)?;
     if !xt_in_tenant2.enabled
         || xt_in_tenant2.permission != bilibi_tenancy::AgentPermission::Review
+        || xt_in_tenant2.stored_permission != bilibi_tenancy::AgentPermission::SkipReview
         || xt_in_tenant2.working_in.is_some()
         || !xt_in_tenant2.working_available
     {
@@ -3361,7 +3417,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         return Err(Error::Internal.into());
     }
     println!(
-        "portable choose_tenant preserves enabled connection, moves working tenant, and resets permission to review: true"
+        "portable choose_tenant preserves enabled connection, moves working tenant, and preserves stored permission under the target cap: true"
     );
 
     let (t2_origin_id, t2_origin_tokens) =

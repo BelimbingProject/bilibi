@@ -287,6 +287,7 @@ impl Plans {
         }
         let mut workplace = None;
         let mut needs_company = false;
+        let mut missing_company_help = None;
         for op in operations {
             let owner =
                 self.registry.operations.get(op.key.as_str()).and_then(
@@ -295,7 +296,11 @@ impl Plans {
                         _ => None,
                     },
                 );
-            needs_company |= owner.is_none_or(|owner| owner.requires_work_company());
+            if owner.is_none_or(|owner| owner.requires_work_company()) {
+                needs_company = true;
+                missing_company_help = missing_company_help
+                    .or_else(|| owner.and_then(|owner| owner.missing_work_company_help()));
+            }
             let requested = if owner.is_some_and(|owner| owner.uses_selected_work_company()) {
                 if scope.current_company() != credential_scope.current_company() {
                     return Err(bilibi_database::Error::Conflict.into());
@@ -328,7 +333,12 @@ impl Plans {
         }
         let Some(company) = workplace.unwrap_or_else(|| scope.current_company()) else {
             return if needs_company {
-                Err(bilibi_database::Error::Forbidden.into())
+                Err(crate::invalid(
+                    "work_company",
+                    missing_company_help.unwrap_or(
+                        "This plan requires a company desk. Choose a desk you have access to, then plan again.",
+                    ),
+                ))
             } else {
                 Ok(scope.clone())
             };
