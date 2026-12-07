@@ -8,11 +8,11 @@
 //! 2. Turning AI Connect off (`core.agent.tenant_ai.switch_off`) waits for
 //!    in-flight AI write transactions (`AgentAccess::prove(lock = true)`),
 //!    holds Hold-policy AI-started jobs (`available`, `scheduled`, `retryable`,
-//!    and later continuation slices queued via `Queue::enqueue_next`) with
-//!    `hold_reason = 'ai_tenant_off'`, and cancels default Cancel-policy
-//!    workers with `failure_code = 'ai_tenant_off'` in the same transaction,
-//!    while running attempts finish their current slice and browser-queued and
-//!    other-tenant AI jobs stay untouched.
+//!    later continuation slices queued via `Queue::enqueue_next`, and expired
+//!    leases caught at claim time) with `hold_reason = 'ai_tenant_off'`, and
+//!    cancels default Cancel-policy workers with `failure_code = 'ai_tenant_off'`
+//!    in the same transaction, while running attempts finish their current slice
+//!    and browser-queued and other-tenant AI jobs stay untouched.
 //! 3. Turning AI Connect back on in the browser resumes nothing by itself, and
 //!    an AI app cannot resume a held job.
 //! 4. Bulk Data import (`/imports/{id}`) and update (`/updates/{id}`) pages
@@ -22,7 +22,8 @@
 //! 5. A browser resume takes the work over: a held multi-slice job resumed
 //!    while AI Connect is still off loses `ai_connection_id`, so its next
 //!    slice is available, not held.
-//! 6. Audit (`base_audit_mutations`) records each hold and each resume.
+//! 6. Audit (`base_audit_mutations`) records switch-off holds and cancels,
+//!    continuation slices queued while AI Connect is off, and browser resumes.
 //!
 //! Pass `--serve` with `APP_ORIGIN` and `BIND_ADDR` to serve a disposable
 //! instance with held AI-queued import and bulk-update runs for browser proof.
@@ -1457,7 +1458,7 @@ async fn main() -> Result<()> {
             .await?
             .get(0);
         checks.check(
-            "Audit records every hold (7), AI-off cancel (1) and resume (3)",
+            "Audit records switch-off and off-slice holds (7), AI-off cancel (1) and resumes (3)",
             held_audit_count == 7 && cancelled_audit_count == 1 && resumed_audit_count == 3,
             format!("held_mutations={held_audit_count} cancelled_mutations={cancelled_audit_count} resumed_mutations={resumed_audit_count}"),
         );
