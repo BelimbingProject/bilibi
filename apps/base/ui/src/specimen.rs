@@ -71,6 +71,10 @@ pub struct ComponentsSpecimen {
     boards: Vec<Html>,
     /// Shared call states and unavailable controls.
     softphones: Vec<Html>,
+    /// Shared message thread specimen.
+    chat_thread: Html,
+    /// Shared @handle mention composer specimen.
+    mention_input: Html,
     /// The browser location action in both button variants and disabled.
     location_secondary: LocationAction,
     location_primary: LocationAction,
@@ -99,6 +103,7 @@ sections! {
         calendars: "ui_components_specimen/calendars.html",
         boards: "ui_components_specimen/boards.html",
         softphones: "ui_components_specimen/softphones.html",
+        chat_components: "ui_components_specimen/chat.html",
         code_input: "ui_components_specimen/code_input.html",
         text_inputs: "ui_components_specimen/text_inputs.html",
         text_inputs_basic: "ui_components_specimen/text_inputs_basic.html",
@@ -728,6 +733,59 @@ impl ComponentsSpecimen {
                     screen_pop: Html::text("Example customer"),
                 })
             }).collect::<askama::Result<Vec<_>>>()?,
+            chat_thread: Html::render(&crate::MessageThread {
+                id: "specimen-thread".into(),
+                messages: vec![
+                    crate::ThreadMessage {
+                        id: "1".into(),
+                        author: "You".into(),
+                        author_meta: "to @assistant".into(),
+                        status_badge: Html::render(&crate::Badge::status(
+                            crate::BadgeKind::Success,
+                            "Replied",
+                        ))?,
+                        when: Html::text("7 Dec 2026, 03:07 UTC"),
+                        body: "@assistant Summarise open invoices for Q4.".into(),
+                        failure_reason: None,
+                    },
+                    crate::ThreadMessage {
+                        id: "2".into(),
+                        author: "@assistant".into(),
+                        author_meta: "· Example AI".into(),
+                        status_badge: Html::EMPTY,
+                        when: Html::text("7 Dec 2026, 03:08 UTC"),
+                        body: "Three Q4 invoices are still open.".into(),
+                        failure_reason: None,
+                    },
+                ],
+                empty: Html::EMPTY,
+                pager: Html::EMPTY,
+            })?,
+            mention_input: Html::render(&crate::MentionInput {
+                id: "specimen-mention".into(),
+                form_id: "specimen-mention-form".into(),
+                event: "specimen_send".into(),
+                handles_json: r#"[{"handle":"assistant","label":"Example AI"}]"#.into(),
+                chips_label: "Switched on:".into(),
+                choices: vec![crate::MentionChoice {
+                    handle: "assistant".into(),
+                    label: "Example AI".into(),
+                }],
+                empty_choices: Html::EMPTY,
+                menu_label: "Switched-on AI apps".into(),
+                field: Field::named("specimen_message")
+                    .kind(InputKind::Textarea)
+                    .label("Message")
+                    .hint("Type @ to pick one of your switched-on AI apps.")
+                    .placeholder("@assistant Summarise open invoices"),
+                actions: Html::render(&Button {
+                    id: "specimen-mention-send",
+                    button_type: "submit",
+                    variant: ButtonVariant::Primary,
+                    body: Html::text("Send"),
+                    ..Button::default()
+                })?,
+            })?,
             uploads: specimen_uploads(),
             location_secondary: LocationAction::new(
                 "specimen-location",

@@ -32,6 +32,12 @@ pub const CHAT_MAX_QUEUED: &str = "agent_chat.max_queued_per_connection";
 pub const MAX_MESSAGE_CHARS: usize = 4_000;
 /// Maximum conversation title length in Unicode scalar values.
 pub const MAX_TITLE_CHARS: usize = 200;
+/// Default number of messages loaded per page in a conversation thread.
+pub const THREAD_PAGE_SIZE: i64 = 50;
+/// Maximum replies an AI app may send to one staff message.
+pub const MAX_REPLIES_PER_MESSAGE: i64 = 5;
+/// Maximum message IDs accepted in one `chat_next` `ack` list.
+const MAX_ACK_IDS: usize = 100;
 
 pub(crate) const REASON_TENANT_OFF: &str = "An administrator turned AI Connect off in this tenant.";
 pub(crate) const REASON_SWITCHED_OFF: &str = "The AI app was switched off.";
@@ -661,6 +667,7 @@ impl AgentAccess {
         limit: i64,
         offset: i64,
     ) -> std::result::Result<(Vec<ConversationSummary>, i64), OAuthError> {
+        self_service(scope)?;
         let client = db.get().await?;
         let pattern = format!(
             "%{}%",
@@ -678,8 +685,8 @@ impl AgentAccess {
             .query(
                 "SELECT c.id, c.title, \
                         conn.handle, COALESCE(conn.display_label, conn.agent_id), \
-                        (SELECT count(*) FROM core_agent_chat_messages m WHERE m.conversation_id=c.id AND m.erased_at IS NULL), \
-                        (SELECT m.status FROM core_agent_chat_messages m WHERE m.conversation_id=c.id AND m.direction='staff' AND m.erased_at IS NULL ORDER BY m.seq DESC LIMIT 1), \
+                        (SELECT count(*) FROM core_agent_chat_messages m WHERE m.tenant_id=c.tenant_id AND m.conversation_id=c.id AND m.erased_at IS NULL), \
+                        (SELECT m.status FROM core_agent_chat_messages m WHERE m.tenant_id=c.tenant_id AND m.conversation_id=c.id AND m.direction='staff' AND m.erased_at IS NULL ORDER BY m.seq DESC LIMIT 1), \
                         c.created_at, c.updated_at \
                  FROM core_agent_chat_conversations c \
                  LEFT JOIN core_agent_connections conn ON conn.id = c.last_replied_connection_id \
@@ -772,13 +779,18 @@ impl AgentAccess {
         Ok(id)
     }
 
-    /// Loads one conversation and its messages for the owning staff person.
+    /// Loads one conversation and a bounded page of its messages for the owning
+    /// staff person (refusing impersonation, delegation, and setup operators).
+    /// Returns `(detail, messages_in_chronological_order, has_older)`.
     pub async fn get_conversation(
         &self,
         db: &mut Db,
         scope: &Scope,
         conversation_id: &str,
-    ) -> std::result::Result<(ConversationDetail, Vec<ChatMessage>), OAuthError> {
+        before_seq: Option<i64>,
+        limit: i64,
+    ) -> std::result::Result<(ConversationDetail, Vec<ChatMessage>, bool), OAuthError> {
+        self_service(scope)?;
         if !valid_chat_id(conversation_id) {
             return Err(OAuthError::NotFound);
         }
@@ -795,14 +807,10 @@ impl AgentAccess {
             .ok_or(OAuthError::NotFound)?;
         let last_replied: Option<i64> = row.get(2);
         let default_app = if let Some(conn_id) = last_replied {
-            if scope.impersonator().is_none() {
-                self.addressable_chat_apps(db, scope)
-                    .await
-                    .ok()
-                    .and_then(|apps| apps.into_iter().find(|app| app.connection_id == conn_id))
-            } else {
-                None
-            }
+            self.addressable_chat_apps(db, scope)
+                .await
+                .ok()
+                .and_then(|apps| apps.into_iter().find(|app| app.connection_id == conn_id))
         } else {
             None
         };
@@ -813,6 +821,8 @@ impl AgentAccess {
             created_at: row.get(3),
             updated_at: row.get(4),
         };
+        let page_limit = limit.clamp(1, 100);
+        let fetch_limit = page_limit + 1;
         let msg_rows = client
             .query(
                 "SELECT m.seq, m.id, m.conversation_id, m.direction, m.connection_id, \
@@ -822,12 +832,22 @@ impl AgentAccess {
                  FROM core_agent_chat_messages m \
                  JOIN core_agent_connections c ON c.id = m.connection_id \
                  WHERE m.conversation_id=$1 AND m.tenant_id=$2 AND m.user_id=$3 \
-                 ORDER BY m.seq ASC",
-                &[&conversation_id, &scope.tenant(), &scope.user()],
+                   AND ($4::bigint IS NULL OR m.seq < $4) \
+                 ORDER BY m.seq DESC \
+                 LIMIT $5",
+                &[
+                    &conversation_id,
+                    &scope.tenant(),
+                    &scope.user(),
+                    &before_seq,
+                    &fetch_limit,
+                ],
             )
             .await?;
-        let messages = msg_rows
+        let has_older = msg_rows.len() as i64 > page_limit;
+        let mut messages: Vec<ChatMessage> = msg_rows
             .into_iter()
+            .take(page_limit as usize)
             .map(|r| ChatMessage {
                 seq: r.get(0),
                 id: r.get(1),
@@ -844,7 +864,8 @@ impl AgentAccess {
                 created_at: r.get(12),
             })
             .collect();
-        Ok((detail, messages))
+        messages.reverse();
+        Ok((detail, messages, has_older))
     }
 
     /// Sends a staff chat message in `conversation_id`, routing to the single
@@ -1285,6 +1306,12 @@ impl AgentAccess {
         if ack_ids.is_empty() {
             return Ok(Vec::new());
         }
+        if ack_ids.len() > MAX_ACK_IDS {
+            return Err(ChatError::Invalid {
+                field: "ack".into(),
+                message: format!("At most {MAX_ACK_IDS} message IDs may be acknowledged at once."),
+            });
+        }
         let mut unique = Vec::new();
         let mut seen = BTreeSet::new();
         for id in ack_ids {
@@ -1313,12 +1340,30 @@ impl AgentAccess {
                 .sql()
                 .query_opt(
                     "SELECT seq, tenant_id, connection_id, status FROM core_agent_chat_messages \
-                     WHERE id=$1 AND direction='staff' FOR UPDATE",
-                    &[id],
+                     WHERE id=$1 AND connection_id=$2 AND direction='staff' FOR UPDATE",
+                    &[id, &conn_id],
                 )
                 .await
-                .map_err(pg_err)?
-                .ok_or(ChatError::NotFound)?;
+                .map_err(pg_err)?;
+            let row = match row {
+                Some(row) => row,
+                None => {
+                    let exists = tx
+                        .sql()
+                        .query_opt(
+                            "SELECT 1 FROM core_agent_chat_messages WHERE id=$1 AND tenant_id=$2 AND direction='staff'",
+                            &[id, &tenant],
+                        )
+                        .await
+                        .map_err(pg_err)?
+                        .is_some();
+                    return Err(if exists {
+                        ChatError::Forbidden
+                    } else {
+                        ChatError::NotFound
+                    });
+                }
+            };
             let seq: i64 = row.get(0);
             let msg_tenant: i64 = row.get(1);
             let msg_conn: i64 = row.get(2);
@@ -1625,6 +1670,23 @@ impl ChatTransport for AgentAccess {
                     409,
                     "undelivered_message",
                     "You can only reply to a message that has been delivered to this connection.",
+                )));
+            }
+            let reply_count: i64 = tx
+                .sql()
+                .query_one(
+                    "SELECT count(*) FROM core_agent_chat_messages \
+                     WHERE tenant_id=$1 AND in_reply_to_id=$2 AND direction='app'",
+                    &[&msg_tenant, &input.message_id],
+                )
+                .await
+                .map_err(pg_err)?
+                .get(0);
+            if reply_count >= MAX_REPLIES_PER_MESSAGE {
+                return Err(ChatError::Refusal(ChatRefusal::new(
+                    409,
+                    "reply_limit",
+                    "This message already has the maximum number of replies.",
                 )));
             }
             let reply_id = random_hex_id();

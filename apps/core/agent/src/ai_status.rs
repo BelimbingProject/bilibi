@@ -644,6 +644,8 @@ fn listed(row: &Summary) -> bool {
     let operation = row.operation.as_str();
     !(operation.starts_with("mcp.") && !matches!(operation, "mcp.read" | "mcp.plan" | "mcp.commit")
         || operation == "agent_api.hello"
+        || operation == "agent_api.chat_next"
+        || operation == "agent_api.chat_reply"
         || operation == "/api/v1/search"
         || operation.starts_with("/api/v1/guides/")
         || operation.starts_with("/api/v1/operations/") && !operation.ends_with("/call"))

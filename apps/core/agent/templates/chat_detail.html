@@ -1,60 +1,22 @@
 {%- import "components.html" as ui -%}
 {%- import "feedback.html" as feedback -%}
-{%- import "forms.html" as form -%}
-{%- import "datetime.html" as time -%}
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="ai-chat-detail-page", variant=bilibi_ui::PageVariant::Detail) %}
 {{ back }}
 {% call ui::header(actions=header_actions) %}{{ title }}{% endcall %}
+{% if unavailable %}
+{% call feedback::alert(kind=bilibi_ui::StatusKind::Info, id="ai-chat-detail-impersonating") %}AI Chat is not available while viewing as someone else.{% endcall %}
+{% else %}
 {% if !tenant_ai_enabled %}
 {% call feedback::alert(kind=bilibi_ui::StatusKind::Info, id="ai-chat-detail-tenant-off") %}An administrator turned AI Connect off in this tenant. Sending is disabled until AI Connect is turned back on.{% endcall %}
 {% endif %}
-{% if impersonating %}
-{% call feedback::alert(kind=bilibi_ui::StatusKind::Info, id="ai-chat-detail-impersonating") %}You cannot send AI chat messages while viewing as someone else.{% endcall %}
-{% endif %}
 {% call ui::card(id="chat-thread-card", title="Messages") %}
-{% if messages.is_empty() %}
-{{ thread_empty }}
-{% else %}
-<ol id="chat-messages" class="divide-y divide-line">
-{% for msg in messages %}
-<li id="chat-msg-{{ msg.id }}" class="py-2">
-<div class="flex flex-wrap items-center justify-between gap-2">
-<span class="font-medium text-ink">{% if msg.from_staff %}You <span class="font-normal text-ink-muted">to @{{ msg.app_handle }}</span>{% else %}@{{ msg.app_handle }} <span class="font-normal text-ink-muted">· {{ msg.app_label }}</span>{% endif %}</span>
-<span class="flex items-center gap-2 text-xs text-ink-subtle">{{ msg.status_badge }}{% call time::datetime(instant=msg.when) %}{% endcall %}</span>
-</div>
-<p class="whitespace-pre-wrap break-words text-sm text-ink">{{ msg.body }}</p>
-{% if let Some(reason) = msg.failure_reason %}
-<p class="text-xs text-danger-ink">{{ reason }}</p>
-{% endif %}
-</li>
-{% endfor %}
-</ol>
-{% endif %}
+{{ thread }}
 {% endcall %}
 {% if can_send %}
 {% call ui::card(id="chat-composer-card", title="Send a message") %}
-<div id="chat-composer" data-hook="ChatMention" data-handles="{{ handles_json }}" class="relative ui-stack">
-{% if let Some(default_handle) = default_app_handle %}
-<p id="chat-default-recipient" class="text-xs text-ink-muted">Messages with no <code>@</code> go to <span class="font-medium text-ink">@{{ default_handle }}</span> (last replied).</p>
-{% else %}
-<p id="chat-default-recipient" class="text-xs text-ink-muted">Type <code>@</code> to pick one of your switched-on AI apps.</p>
-{% endif %}
-{% if !apps.is_empty() %}
-<div id="chat-handle-chips" data-mention-chips class="flex flex-wrap items-center gap-2">
-<span class="text-xs text-ink-subtle">Switched on:</span>
-{% for app in apps %}
-{% call ui::button(id="chat-chip-{}"|format(app.handle), button_type="button", variant=bilibi_ui::ButtonVariant::Secondary, data_key=app.handle) %}@{{ app.handle }}{% endcall %}
-{% endfor %}
-</div>
-{% else %}
-{{ no_apps_empty }}
-{% endif %}
-<div id="chat-mention-menu" data-mention-menu data-live-ignore role="listbox" aria-label="Switched-on AI apps" class="hidden absolute z-20 left-0 right-0 max-h-48 overflow-y-auto rounded-md border border-line bg-surface shadow-sm"></div>
-{% call form::form(id="chat-send-form", event="send_chat_message", actions=send_actions) %}
-{% call form::input(field=message_field) %}{% endcall %}
+{{ composer }}
 {% endcall %}
-</div>
-{% endcall %}
+{% endif %}
 {% endif %}
 {% endcall %}

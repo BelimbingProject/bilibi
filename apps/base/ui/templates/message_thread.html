@@ -1,0 +1,19 @@
+{% if !pager.is_empty() %}<div class="mb-2">{{ pager|safe }}</div>{% endif %}
+{% if messages.is_empty() %}
+{{ empty|safe }}
+{% else %}
+<ol id="{{ id }}" class="divide-y divide-line">
+{% for msg in messages %}
+<li id="{{ id }}-{{ msg.id }}" class="py-2">
+<div class="flex flex-wrap items-center justify-between gap-2">
+<span class="font-medium text-ink">{{ msg.author }}{% if !msg.author_meta.is_empty() %} <span class="font-normal text-ink-muted">{{ msg.author_meta }}</span>{% endif %}</span>
+<span class="flex items-center gap-2 text-xs text-ink-subtle">{{ msg.status_badge|safe }}{{ msg.when|safe }}</span>
+</div>
+<p class="whitespace-pre-wrap break-words text-sm text-ink">{{ msg.body }}</p>
+{% if let Some(reason) = msg.failure_reason %}
+<p class="text-xs text-danger-ink">{{ reason }}</p>
+{% endif %}
+</li>
+{% endfor %}
+</ol>
+{% endif %}

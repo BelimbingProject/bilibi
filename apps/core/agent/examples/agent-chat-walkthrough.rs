@@ -509,6 +509,20 @@ async fn main() {
         .await
         .expect("create_conversation 2");
 
+    let imp_list = access
+        .list_conversations(&db, &impersonated_a, "", 25, 0)
+        .await;
+    ensure(
+        imp_list.is_err(),
+        "impersonating session must not list chats",
+    );
+    let imp_get = access
+        .get_conversation(&mut db, &impersonated_a, &conv_id, None, 50)
+        .await;
+    ensure(
+        imp_get.is_err(),
+        "impersonating session must not read chats",
+    );
     let imp_res = access
         .send_chat_message(&mut db, &impersonated_a, &conv_id, "@claude-1 hi")
         .await;
@@ -516,7 +530,7 @@ async fn main() {
         matches!(imp_res, Err(ChatError::Forbidden)),
         "impersonating session must be refused",
     );
-    println!("OK 2: impersonating session refused");
+    println!("OK 2: impersonating session refused on list, read, and send");
 
     // 3. Addressing, redelivery, ack (Read), refusals, and reply (Replied).
     let secret_phrase = "TOP-SECRET-CHAT-BODY-9911";
@@ -589,8 +603,8 @@ async fn main() {
         st == 200 && acked["messages"].as_array().is_some_and(Vec::is_empty),
         "acked",
     );
-    let (_, thread) = access
-        .get_conversation(&mut db, &scope_a, &conv_id)
+    let (_, thread, _) = access
+        .get_conversation(&mut db, &scope_a, &conv_id, None, 50)
         .await
         .expect("get_conversation");
     ensure(thread[0].status == "read", "msg1 status should be read");
@@ -631,7 +645,32 @@ async fn main() {
     )
     .await;
     ensure(st == 200 && rep["status"] == "replied", "reply succeeded");
-    println!("OK 3: addressing, redelivery, ack (Read), refusals, and reply (Replied)");
+    // Per-message reply cap (max 5 replies per staff message -> 6th refused with 409 reply_limit).
+    for extra in 2..=5 {
+        let (st, _) = post_json(
+            &format!("{origin}/api/v1/chat/reply"),
+            &token1,
+            &json!({"message_id": msg1.id, "conversation_id": conv_id, "text": format!("reply {extra}")}),
+            &[],
+        )
+        .await;
+        ensure(
+            st == 200,
+            &format!("reply {extra} within per-message limit"),
+        );
+    }
+    let (st, capped) = post_json(
+        &format!("{origin}/api/v1/chat/reply"),
+        &token1,
+        &json!({"message_id": msg1.id, "conversation_id": conv_id, "text": "reply 6 over limit"}),
+        &[],
+    )
+    .await;
+    ensure(
+        st == 409 && capped["error"] == "reply_limit",
+        "6th reply to one message must be refused with 409 reply_limit",
+    );
+    println!("OK 3: addressing, redelivery, ack (Read), refusals, reply (Replied), and per-message reply limit");
 
     // 4. Follow-up with no '@' routes to @claude-1 (last replied).
     let followup = access
@@ -783,8 +822,8 @@ async fn main() {
         st == 200 && commit_b.get("error").is_none(),
         &format!("commit switch conn1 to tenant B: status={st} body={commit_b}"),
     );
-    let (_, thread_moved) = access
-        .get_conversation(&mut db, &scope_a, &conv_id)
+    let (_, thread_moved, _) = access
+        .get_conversation(&mut db, &scope_a, &conv_id, None, 50)
         .await
         .expect("thread after tenant move");
     let moved_msg = thread_moved
@@ -871,8 +910,8 @@ async fn main() {
         .set_enabled(&mut db, &scope_a, conn2, false)
         .await
         .expect("switch off conn2");
-    let (_, thread) = access
-        .get_conversation(&mut db, &scope_a, &conv_id)
+    let (_, thread, _) = access
+        .get_conversation(&mut db, &scope_a, &conv_id, None, 50)
         .await
         .expect("thread after switch off");
     let failed_msg = thread
@@ -963,8 +1002,8 @@ async fn main() {
         t_rev.elapsed() < Duration::from_secs(5) && st_rev == 401,
         "revoking connection must end waiting chat_next immediately with 401",
     );
-    let (_, thread_rev) = access
-        .get_conversation(&mut db, &scope_a, &conv_id)
+    let (_, thread_rev, _) = access
+        .get_conversation(&mut db, &scope_a, &conv_id, None, 50)
         .await
         .expect("thread after revoke");
     let rev_msg = thread_rev
@@ -1086,8 +1125,8 @@ async fn main() {
             && toff_res.pointer("/result/structuredContent/error") == Some(&json!("ai_tenant_off")),
         "tenant AI Connect off must end waiting chat_next immediately",
     );
-    let (_, thread_toff) = access
-        .get_conversation(&mut db, &scope_a, &conv_id)
+    let (_, thread_toff, _) = access
+        .get_conversation(&mut db, &scope_a, &conv_id, None, 50)
         .await
         .expect("thread after tenant off");
     let toff_msg = thread_toff
@@ -1286,8 +1325,8 @@ async fn main() {
         ),
     );
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let (_, thread_sess) = access
-        .get_conversation(&mut db, &scope_a, &conv_id)
+    let (_, thread_sess, _) = access
+        .get_conversation(&mut db, &scope_a, &conv_id, None, 50)
         .await
         .expect("thread after session end");
     let q1_after = thread_sess.iter().find(|m| m.id == q1.id).expect("q1");

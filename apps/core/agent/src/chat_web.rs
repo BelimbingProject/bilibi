@@ -2,7 +2,7 @@
 //! `ListState`) and `/ai/chat/{id}` (live conversation thread + `@handle`
 //! composer).
 use crate::{
-    chat::AddressableApp,
+    chat::THREAD_PAGE_SIZE,
     tenant_switch,
     web::{instant, Instant, Pages},
     OAuthError,
@@ -16,8 +16,8 @@ use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Subscription},
     params, ActionLink, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant,
     CreateButton, EmptyState, Field, FilterToolbar, FlashMap, FlexRow, FlexTable, Html, InputKind,
-    ListColumns, ListSpec, ListState, PageCounts, Pagination, StatusKind, TableEmpty,
-    ToolbarControl, NO_FLASH,
+    ListColumns, ListSpec, ListState, MentionChoice, MentionInput, MessageThread, PageCounts,
+    Pagination, StatusKind, TableEmpty, ThreadMessage, ToolbarControl, NO_FLASH,
 };
 use serde_json::json;
 use std::{
@@ -108,13 +108,22 @@ struct CreateActions;
 struct SendActions;
 
 #[derive(Template)]
+#[template(
+    source = r#"{% import "components.html" as ui %}{% call ui::cluster(parts=parts) %}{% endcall %}"#,
+    ext = "html"
+)]
+struct ThreadPager {
+    parts: Vec<Html>,
+}
+
+#[derive(Template)]
 #[template(path = "chat_list.html")]
 struct ChatListView {
     flash: FlashMap<'static>,
     subtitle: String,
     header_actions: Html,
     tenant_ai_enabled: bool,
-    impersonating: bool,
+    unavailable: bool,
     toolbar: Html,
     table: Html,
     pagination: Html,
@@ -164,21 +173,39 @@ impl ChatListPage {
                 tenant_switch::is_enabled(&**client, &self.pages.settings, scope.tenant()).await?;
             (display, tenant_ai_enabled)
         };
-        let impersonating = scope.impersonator().is_some();
         let page = self.state.page;
         let page_size = self.state.page_size;
         let offset =
             i64::try_from(page.saturating_sub(1).saturating_mul(page_size)).unwrap_or(i64::MAX);
         let limit = i64::try_from(page_size).unwrap_or(25);
-        let (items, total) = self
+        let (items, total) = match self
             .pages
             .access
             .list_conversations(db, scope, &self.state.search, limit, offset)
             .await
-            .map_err(|err| match err {
-                OAuthError::Other(e) => e,
-                _ => Error::Forbidden,
-            })?;
+        {
+            Ok(pair) => pair,
+            Err(OAuthError::AccessDenied) => {
+                let title_field = Field::named("title").id("new-chat-title").label("Title");
+                return ChatListView {
+                    flash: flash_map(self.flash),
+                    subtitle: CHAT_DESCRIPTION.into(),
+                    header_actions: Html::EMPTY,
+                    tenant_ai_enabled,
+                    unavailable: true,
+                    toolbar: Html::EMPTY,
+                    table: Html::EMPTY,
+                    pagination: Html::EMPTY,
+                    creating: false,
+                    title_field,
+                    create_actions: Html::EMPTY,
+                }
+                .render()
+                .map_err(|_| Error::Internal);
+            }
+            Err(OAuthError::Other(e)) => return Err(e),
+            Err(_) => return Err(Error::Forbidden),
+        };
         let rows = items
             .into_iter()
             .map(|item| {
@@ -251,17 +278,13 @@ impl ChatListPage {
         let counts = PageCounts::new(page, page_size, u64::try_from(total).unwrap_or(0));
         let pagination = Html::render(&Pagination::new("ai-chat-pagination", counts, &PAGE_SIZES))
             .map_err(|_| Error::Internal)?;
-        let header_actions = if !impersonating {
-            Html::render(&CreateButton {
-                id: "new-chat-button",
-                noun: "Conversation",
-                event: "open_create",
-                ..CreateButton::default()
-            })
-            .map_err(|_| Error::Internal)?
-        } else {
-            Html::EMPTY
-        };
+        let header_actions = Html::render(&CreateButton {
+            id: "new-chat-button",
+            noun: "Conversation",
+            event: "open_create",
+            ..CreateButton::default()
+        })
+        .map_err(|_| Error::Internal)?;
         let mut title_field = Field::named("title")
             .id("new-chat-title")
             .label("Title")
@@ -277,7 +300,7 @@ impl ChatListPage {
             subtitle: CHAT_DESCRIPTION.into(),
             header_actions,
             tenant_ai_enabled,
-            impersonating,
+            unavailable: false,
             toolbar,
             table,
             pagination,
@@ -388,17 +411,6 @@ impl LiveState<Scope, Error> for ChatListPage {
     }
 }
 
-struct MessageView {
-    id: String,
-    from_staff: bool,
-    app_handle: String,
-    app_label: String,
-    body: String,
-    status_badge: Html,
-    failure_reason: Option<String>,
-    when: Instant,
-}
-
 #[derive(Template)]
 #[template(path = "chat_detail.html")]
 struct ChatDetailView {
@@ -407,22 +419,17 @@ struct ChatDetailView {
     back: Html,
     header_actions: Html,
     tenant_ai_enabled: bool,
-    impersonating: bool,
+    unavailable: bool,
     can_send: bool,
-    messages: Vec<MessageView>,
-    thread_empty: Html,
-    default_app_handle: Option<String>,
-    apps: Vec<AddressableApp>,
-    no_apps_empty: Html,
-    handles_json: String,
-    message_field: Field,
-    send_actions: Html,
+    thread: Html,
+    composer: Html,
 }
 
 pub(crate) struct ChatDetailPage {
     pages: Pages,
     viewer: Option<Scope>,
     conversation_id: String,
+    before_seq: Option<i64>,
     draft_message: String,
     message_error: Option<String>,
     flash: Option<LocalFlash>,
@@ -442,6 +449,7 @@ impl ChatDetailPage {
             pages,
             viewer,
             conversation_id: id,
+            before_seq: None,
             draft_message: String::new(),
             message_error: None,
             flash: None,
@@ -449,6 +457,12 @@ impl ChatDetailPage {
     }
 
     pub(crate) async fn view(&self, db: &mut Db, scope: &Scope) -> Result<String> {
+        let back = Html::render(&BackLink {
+            href: CHAT_LIST_PATH,
+            title: "AI Chat",
+            ..BackLink::default()
+        })
+        .map_err(|_| Error::Internal)?;
         let (display, tenant_ai_enabled) = {
             let client = db.get().await?;
             let display = self.pages.display(&**client, scope).await?;
@@ -456,18 +470,39 @@ impl ChatDetailPage {
                 tenant_switch::is_enabled(&**client, &self.pages.settings, scope.tenant()).await?;
             (display, tenant_ai_enabled)
         };
-        let (detail, raw_messages) = self
+        let (detail, raw_messages, has_older) = match self
             .pages
             .access
-            .get_conversation(db, scope, &self.conversation_id)
+            .get_conversation(
+                db,
+                scope,
+                &self.conversation_id,
+                self.before_seq,
+                THREAD_PAGE_SIZE,
+            )
             .await
-            .map_err(|err| match err {
-                OAuthError::NotFound => Error::NotFound,
-                OAuthError::Other(e) => e,
-                _ => Error::Forbidden,
-            })?;
-        let impersonating = scope.impersonator().is_some();
-        let can_send = !impersonating && tenant_ai_enabled;
+        {
+            Ok(tuple) => tuple,
+            Err(OAuthError::AccessDenied) => {
+                return ChatDetailView {
+                    flash: flash_map(self.flash),
+                    title: "AI Chat".into(),
+                    back,
+                    header_actions: Html::EMPTY,
+                    tenant_ai_enabled,
+                    unavailable: true,
+                    can_send: false,
+                    thread: Html::EMPTY,
+                    composer: Html::EMPTY,
+                }
+                .render()
+                .map_err(|_| Error::Internal);
+            }
+            Err(OAuthError::NotFound) => return Err(Error::NotFound),
+            Err(OAuthError::Other(e)) => return Err(e),
+            Err(_) => return Err(Error::Forbidden),
+        };
+        let can_send = tenant_ai_enabled;
         let apps = if can_send {
             self.pages
                 .access
@@ -484,6 +519,7 @@ impl ChatDetailPage {
                 .collect::<Vec<_>>(),
         )
         .unwrap_or_else(|_| "[]".into());
+        let oldest_seq = raw_messages.first().map(|m| m.seq);
         let messages = raw_messages
             .into_iter()
             .map(|msg| {
@@ -493,25 +529,63 @@ impl ChatDetailPage {
                 } else {
                     Html::EMPTY
                 };
-                let when = instant(&display, format!("chat-msg-{}-at", msg.id), msg.created_at)?;
-                Ok(MessageView {
+                let when = Html::render(&ChatInstant {
+                    instant: instant(&display, format!("chat-msg-{}-at", msg.id), msg.created_at)?,
+                })
+                .map_err(|_| Error::Internal)?;
+                let (author, author_meta) = if from_staff {
+                    ("You".into(), format!("to @{}", msg.app_handle))
+                } else {
+                    (
+                        format!("@{}", msg.app_handle),
+                        format!("· {}", msg.app_label),
+                    )
+                };
+                Ok(ThreadMessage {
                     id: msg.id,
-                    from_staff,
-                    app_handle: msg.app_handle,
-                    app_label: msg.app_label,
-                    body: msg.body,
+                    author,
+                    author_meta,
                     status_badge: badge,
-                    failure_reason: msg.failure_reason,
                     when,
+                    body: msg.body,
+                    failure_reason: msg.failure_reason,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let back = Html::render(&BackLink {
-            href: CHAT_LIST_PATH,
-            title: "AI Chat",
-            ..BackLink::default()
-        })
-        .map_err(|_| Error::Internal)?;
+        let mut pager_parts = Vec::new();
+        if let Some(seq) = has_older.then_some(oldest_seq).flatten() {
+            let seq_str = seq.to_string();
+            pager_parts.push(
+                Html::render(&Button {
+                    id: "chat-load-earlier",
+                    button_type: "button",
+                    event: "load_earlier",
+                    data_key: &seq_str,
+                    variant: ButtonVariant::Secondary,
+                    body: Html::text("Earlier messages"),
+                    ..Button::default()
+                })
+                .map_err(|_| Error::Internal)?,
+            );
+        }
+        if self.before_seq.is_some() {
+            pager_parts.push(
+                Html::render(&Button {
+                    id: "chat-load-latest",
+                    button_type: "button",
+                    event: "load_latest",
+                    variant: ButtonVariant::Secondary,
+                    body: Html::text("Latest messages"),
+                    ..Button::default()
+                })
+                .map_err(|_| Error::Internal)?,
+            );
+        }
+        let pager = if !pager_parts.is_empty() {
+            Html::render(&ThreadPager { parts: pager_parts }).map_err(|_| Error::Internal)?
+        } else {
+            Html::EMPTY
+        };
         let header_actions = Html::render(&Button {
             id: "chat-ai-connect-link",
             href: "/settings/ai-connections",
@@ -520,10 +594,15 @@ impl ChatDetailPage {
             ..Button::default()
         })
         .map_err(|_| Error::Internal)?;
+        let help_text = match detail.default_app {
+            Some(app) => format!("Messages with no @ go to @{} (last replied).", app.handle),
+            None => "Type @ to pick one of your switched-on AI apps.".into(),
+        };
         let mut message_field = Field::named("message")
             .id("chat-message-input")
             .kind(InputKind::Textarea)
             .label("Message")
+            .hint(&help_text)
             .value(&self.draft_message)
             .placeholder("@app-handle What do you need?");
         if let Some(err) = &self.message_error {
@@ -538,40 +617,65 @@ impl ChatDetailPage {
             .id("chat-thread-empty"),
         )
         .map_err(|_| Error::Internal)?;
-        let no_apps_link = Html::render(&ActionLink {
-            id: "chat-no-apps-link",
-            icon: "",
-            title: "Open AI Connect",
-            href: "/settings/ai-connections",
-            method: "",
-            body: Html::text("AI Connect"),
+        let thread = Html::render(&MessageThread {
+            id: "chat-messages".into(),
+            messages,
+            empty: thread_empty,
+            pager,
         })
         .map_err(|_| Error::Internal)?;
-        let no_apps_empty = Html::render(
-            &EmptyState::missing(
-                "No AI apps switched on",
-                "Switch one on in AI Connect before sending a message.",
+        let composer = if can_send {
+            let no_apps_link = Html::render(&ActionLink {
+                id: "chat-no-apps-link",
+                icon: "",
+                title: "Open AI Connect",
+                href: "/settings/ai-connections",
+                method: "",
+                body: Html::text("AI Connect"),
+            })
+            .map_err(|_| Error::Internal)?;
+            let no_apps_empty = Html::render(
+                &EmptyState::missing(
+                    "No AI apps switched on",
+                    "Switch one on in AI Connect before sending a message.",
+                )
+                .id("chat-no-apps")
+                .action(no_apps_link),
             )
-            .id("chat-no-apps")
-            .action(no_apps_link),
-        )
-        .map_err(|_| Error::Internal)?;
+            .map_err(|_| Error::Internal)?;
+            let choices = apps
+                .into_iter()
+                .map(|app| MentionChoice {
+                    handle: app.handle,
+                    label: app.label,
+                })
+                .collect();
+            Html::render(&MentionInput {
+                id: "chat-composer".into(),
+                form_id: "chat-send-form".into(),
+                event: "send_chat_message".into(),
+                handles_json,
+                chips_label: "Switched on:".into(),
+                choices,
+                empty_choices: no_apps_empty,
+                menu_label: "Switched-on AI apps".into(),
+                field: message_field,
+                actions: send_actions,
+            })
+            .map_err(|_| Error::Internal)?
+        } else {
+            Html::EMPTY
+        };
         ChatDetailView {
             flash: flash_map(self.flash),
             title: detail.title,
             back,
             header_actions,
             tenant_ai_enabled,
-            impersonating,
+            unavailable: false,
             can_send,
-            messages,
-            thread_empty,
-            default_app_handle: detail.default_app.map(|app| app.handle),
-            apps,
-            no_apps_empty,
-            handles_json,
-            message_field,
-            send_actions,
+            thread,
+            composer,
         }
         .render()
         .map_err(|_| Error::Internal)
@@ -601,6 +705,18 @@ impl LiveState<Scope, Error> for ChatDetailPage {
                     "clear-flash" | "dismiss_flash" => {
                         self.flash = None;
                     }
+                    "load_earlier" => {
+                        let key = payload
+                            .get("key")
+                            .and_then(serde_json::Value::as_str)
+                            .and_then(|s| s.parse::<i64>().ok());
+                        if let Some(seq) = key.filter(|&s| s > 0) {
+                            self.before_seq = Some(seq);
+                        }
+                    }
+                    "load_latest" => {
+                        self.before_seq = None;
+                    }
                     "send_chat_message" => {
                         let values = params::string_values_checked(payload, 4_200)
                             .map_err(Error::refused)?;
@@ -619,6 +735,7 @@ impl LiveState<Scope, Error> for ChatDetailPage {
                             .await
                         {
                             Ok(_) => {
+                                self.before_seq = None;
                                 self.draft_message.clear();
                                 self.message_error = None;
                             }

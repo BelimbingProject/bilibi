@@ -1,0 +1,18 @@
+{%- import "components.html" as ui -%}
+{%- import "forms.html" as form -%}
+<div id="{{ id }}" data-hook="ChatMention" data-handles="{{ handles_json }}" class="relative ui-stack">
+{% if !choices.is_empty() %}
+<div id="{{ id }}-chips" data-mention-chips class="flex flex-wrap items-center gap-2">
+<span class="text-xs text-ink-subtle">{{ chips_label }}</span>
+{% for choice in choices %}
+{% call ui::button(id="{}-chip-{}"|format(id, choice.handle), button_type="button", variant=crate::ButtonVariant::Secondary, data_key=choice.handle) %}@{{ choice.handle }}{% endcall %}
+{% endfor %}
+</div>
+{% else %}
+{{ empty_choices|safe }}
+{% endif %}
+<div id="{{ id }}-menu" data-mention-menu data-live-ignore role="listbox" aria-label="{{ menu_label }}" class="hidden absolute z-20 left-0 right-0 max-h-48 overflow-y-auto rounded-md border border-line bg-surface shadow-sm"></div>
+{% call form::form(id=form_id, event=event, actions=actions) %}
+{% call form::input(field=field) %}{% endcall %}
+{% endcall %}
+</div>
