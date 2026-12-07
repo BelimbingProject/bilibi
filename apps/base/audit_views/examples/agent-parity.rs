@@ -436,7 +436,7 @@ async fn main() -> Outcome {
         "standalone partition removal requires a company desk",
         matches!(
             plans.preview(&mut db, &authority, &[partition]).await,
-            Err(bilibi_agent_api::Error::Backend(Error::Forbidden))
+            Err(bilibi_agent_api::Error::InvalidInput(fields)) if fields.contains_key("work_company")
         ),
     )?;
 
