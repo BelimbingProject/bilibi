@@ -223,6 +223,19 @@ pub(crate) struct Exchange {
     pub(crate) client_identity: Option<ClientIdentity>,
     /// What the request operated on (`agent_targets.rs`).
     pub(crate) targets: Vec<Target>,
+    /// Exact policy refusal code recorded on the connection (`forbidden`,
+    /// `channel_not_allowed`, `review_required`, `step_up_required`).
+    pub(crate) refusal: Option<String>,
+}
+
+/// Extract a recordable policy refusal code from a `/api/v1` or `/mcp` error body.
+pub(crate) fn policy_refusal_code(body: &Value) -> Option<String> {
+    let code = body.get("error").and_then(Value::as_str)?;
+    matches!(
+        code,
+        "forbidden" | "channel_not_allowed" | "review_required" | "step_up_required"
+    )
+    .then(|| code.to_owned())
 }
 
 async fn record(State(app): State<App>, mut request: Request, next: Next) -> Response {
@@ -303,16 +316,9 @@ async fn record(State(app): State<App>, mut request: Request, next: Next) -> Res
     let integration = &app.api.integration;
     let recorded = match &exchange.scope {
         Some(scope) => {
-            if let Some(agent) = scope.agent() {
-                let refusal_code = match status {
-                    StatusCode::FORBIDDEN => Some("forbidden"),
-                    StatusCode::TOO_MANY_REQUESTS => Some("rate_limited"),
-                    _ => None,
-                };
-                if let Some(code) = refusal_code {
-                    let db = app.pool.open();
-                    note_refusal(&app.api.access, &db, agent.connection(), code).await;
-                }
+            if let (Some(agent), Some(code)) = (scope.agent(), exchange.refusal.as_deref()) {
+                let db = app.pool.open();
+                note_refusal(&app.api.access, &db, agent.connection(), code).await;
             }
             integration.record_incoming(scope, &incoming).await
         }
@@ -960,6 +966,11 @@ impl Agent {
         targets: Vec<Target>,
         result: Result<Value, Refusal>,
     ) -> Response {
+        let refusal = result
+            .as_ref()
+            .err()
+            .filter(|err| err.status == StatusCode::FORBIDDEN)
+            .and_then(|err| policy_refusal_code(&err.body));
         let mut response = match result {
             Ok(body) => reply(StatusCode::OK, body),
             Err(refusal) => refusal.into_response(),
@@ -970,6 +981,7 @@ impl Agent {
             reported: None,
             client_identity: None,
             targets,
+            refusal,
         });
         response
     }
