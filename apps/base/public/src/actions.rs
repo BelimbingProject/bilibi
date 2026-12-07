@@ -195,17 +195,19 @@ fn read_ticket(key: &[u8], action: &str, ticket: &str) -> Option<(String, i64)> 
         || !subject_shaped(subject)
         || nonce.len() != 32
         || signed.len() != 64
+        || !signed
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     {
         return None;
     }
-    let issued: i64 = issued.parse().ok()?;
     let mut check = Mac256::new_from_slice(key).ok()?;
     check.update(format!("{action}~{subject}~{issued}~{nonce}").as_bytes());
     let given: Vec<u8> = (0..32)
         .map(|i| u8::from_str_radix(signed.get(i * 2..i * 2 + 2)?, 16).ok())
         .collect::<Option<_>>()?;
     check.verify_slice(&given).ok()?;
-    Some((subject.to_owned(), issued))
+    Some((subject.to_owned(), issued.parse().ok()?))
 }
 
 /// The action's own path with a query: where the visitor is sent back.
@@ -440,6 +442,28 @@ impl Public {
                 Context::system(tenant, PRINCIPAL, "base.public.receipt"),
             )
             .await?;
+        // One copy of a ticket at a time: a later one finds the first's
+        // receipt here, before it counts a place or writes nothing.
+        tx.sql()
+            .execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+                &[&format!(
+                    "base/public.ticket:{tenant}:{action}:{}",
+                    hex(ticket_hash)
+                )],
+            )
+            .await?;
+        let used = tx
+            .sql()
+            .query_opt(
+                "SELECT 1 FROM public_receipts WHERE tenant_id=$1 AND action=$2 AND ticket_hash=$3",
+                &[&tenant, &action, &ticket_hash],
+            )
+            .await?;
+        if used.is_some() {
+            tx.rollback().await?;
+            return Ok(None);
+        }
         if let Some(limit) = places {
             // Every server counts the subject's hour under one lock.
             tx.sql()
@@ -485,24 +509,24 @@ impl Public {
                         })
                         .collect();
                     let row = sql
-                        .query_opt(
-                            "INSERT INTO public_receipts(tenant_id,action,subject,ticket_hash,receipt_hash,outcome,reason,settled_at) VALUES($1,$2,$3,$4,$5,$6,$7,CASE WHEN $6='pending' THEN NULL ELSE now() END) ON CONFLICT (tenant_id,action,ticket_hash) DO NOTHING RETURNING id",
+                        .query_one(
+                            "INSERT INTO public_receipts(tenant_id,action,subject,ticket_hash,receipt_hash,outcome,reason,settled_at) VALUES($1,$2,$3,$4,$5,$6,$7,CASE WHEN $6='pending' THEN NULL ELSE now() END) RETURNING id",
                             &[&tenant, &action, &subject, &ticket_hash, &receipt_hash, &outcome, &reason],
                         )
                         .await?;
-                    let id: Option<i64> = row.map(|row| row.get(0));
-                    changes.extend(id.map(|id| Change {
+                    let id: i64 = row.get(0);
+                    changes.push(Change {
                         kind: RECEIPT_KIND.into(),
                         id,
                         old: json!({}),
                         new: json!({"action": action, "subject": subject, "outcome": outcome, "reason": reason}),
-                    }));
+                    });
                     Ok((id, changes))
                 })
             })
             .await?;
         tx.commit().await?;
-        Ok(id)
+        Ok(Some(id))
     }
 
     async fn settle(&self, db: &mut Db, tenant: i64, id: i64, acted: &Acted) -> Result<()> {
