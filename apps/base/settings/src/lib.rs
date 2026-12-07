@@ -615,15 +615,7 @@ impl Settings {
             id: tenant,
         };
         let constraints: Vec<_> = self.definitions.constraints_for(key).collect();
-        let mut locked: Vec<&str> = constraints
-            .iter()
-            .flat_map(|constraint| constraint.keys.iter().copied())
-            .collect();
-        locked.push(key);
-        locked.sort_unstable();
-        locked.dedup();
-        for name in locked {
-            let lock = String::from_utf8(scope.identity(name)).map_err(|_| Error::Internal)?;
+        for lock in Self::lock_identities(scope, key, &constraints)? {
             client
                 .query_opt(
                     "SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))",
@@ -634,12 +626,11 @@ impl Settings {
         Ok(())
     }
 
-    async fn lock_keys(
-        sql: &tokio_postgres::Transaction<'_>,
+    fn lock_identities(
         scope: StorageScope,
         key: &str,
         constraints: &[&'static Constraint],
-    ) -> Result<()> {
+    ) -> Result<Vec<String>> {
         let mut locked: Vec<&str> = constraints
             .iter()
             .flat_map(|constraint| constraint.keys.iter().copied())
@@ -647,8 +638,19 @@ impl Settings {
         locked.push(key);
         locked.sort_unstable();
         locked.dedup();
-        for name in locked {
-            let lock = String::from_utf8(scope.identity(name)).map_err(|_| Error::Internal)?;
+        locked
+            .into_iter()
+            .map(|name| String::from_utf8(scope.identity(name)).map_err(|_| Error::Internal))
+            .collect()
+    }
+
+    async fn lock_keys(
+        sql: &tokio_postgres::Transaction<'_>,
+        scope: StorageScope,
+        key: &str,
+        constraints: &[&'static Constraint],
+    ) -> Result<()> {
+        for lock in Self::lock_identities(scope, key, constraints)? {
             sql.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
                 &[&lock],

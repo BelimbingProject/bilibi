@@ -955,6 +955,76 @@ async fn main() -> Result<(), Failure> {
 
     let _ = stop.send(true);
     worker.await?;
+    println!("\n== 9. My import summaries do not need a company desk");
+    let owner = admin.scope.user();
+    sql.execute(
+        "DELETE FROM user_desks WHERE tenant_id=1 AND person_id=(SELECT person_id FROM users WHERE tenant_id=1 AND id=$1)",
+        &[&owner],
+    ).await?;
+    let no_desk = app.security.guard(db, &login.token).await?;
+    if no_desk.current_company().is_some() {
+        return Err("fixture unexpectedly has a current company".into());
+    }
+    let wrong_tenant: i64 = sql.query_one(
+        "INSERT INTO base_bulk_data_runs(tenant_id,company_id,record_type,started_by,file_name,format,header,row_count)
+         VALUES(2,100,'core.product.create',$1,'other-tenant.csv','csv','[]',123) RETURNING id",
+        &[&owner],
+    ).await?.get(0);
+    let wrong_owner: i64 = sql.query_one(
+        "INSERT INTO base_bulk_data_runs(tenant_id,company_id,record_type,started_by,file_name,format,header,row_count)
+         VALUES(1,1,'core.product.create',$1,'other-person.csv','csv','[]',124) RETURNING id",
+        &[&(owner + 1000)],
+    ).await?.get(0);
+    let overview = registry
+        .read(db, &no_desk, "base.bulk_data.import.list", &json!({}))
+        .await?;
+    let runs = overview["result"]
+        .as_array()
+        .ok_or("summary history is not a list")?;
+    if !runs.iter().any(|row| row["id"] == run_id)
+        || runs.iter().any(|row| {
+            row["id"] == wrong_tenant
+                || row["id"] == wrong_owner
+                || row["summary_only"] != true
+                || ["file_name", "mapping", "columns", "path"]
+                    .iter()
+                    .any(|key| row.get(key).is_some())
+        })
+        || registry
+            .read(
+                db,
+                &no_desk,
+                "base.bulk_data.import.get",
+                &json!({"run_id":run_id}),
+            )
+            .await
+            .is_ok()
+        || registry
+            .read(
+                db,
+                &no_desk,
+                "base.bulk_data.import.rows",
+                &json!({"run_id":run_id}),
+            )
+            .await
+            .is_ok()
+    {
+        return Err(
+            "deskless history exposed another owner, another tenant, or private import details"
+                .into(),
+        );
+    }
+    sql.execute(
+        "DELETE FROM role_capabilities WHERE tenant_id=1 AND role_id=1 AND capability='admin.import.view'",
+        &[],
+    ).await?;
+    if registry
+        .read(db, &no_desk, "base.bulk_data.import.list", &json!({}))
+        .await
+        .is_ok()
+    {
+        return Err("deskless history did not enforce import view permission".into());
+    }
     println!("\nAll universal AI bulk import checks passed.");
     Ok(())
 }

@@ -18,6 +18,9 @@
 {% if let Some(error) = error %}
 {% call feedback::panel_notice(id="device-error", kind=bilibi_ui::NoticeKind::Error, dismiss_event="dismiss") %}{{ error }}{% endcall %}
 {% endif %}
+{% if !tenant_ai_enabled && completed.is_none() %}
+{% call feedback::alert(kind=bilibi_ui::StatusKind::Info, id="device-tenant-off-notice") %}An administrator turned AI Connect off in this tenant. You can approve this connection now, but it will not be able to act until AI Connect is turned back on.{% endcall %}
+{% endif %}
 {% if let Some(device) = device %}
 <div id="device-consent" class="wrap-anywhere">
 {% call forms::form(id="device-approval-form", event="approve", actions=approval_actions) %}

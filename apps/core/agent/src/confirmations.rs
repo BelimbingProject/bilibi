@@ -72,7 +72,7 @@ pub(crate) async fn cancel_pending_for_tenant_in(
 ) -> bilibi_database::Result<Vec<String>> {
     let rows = sql
         .query(
-            "UPDATE core_agent_confirmations SET status='cancelled',ended_at=now() WHERE (tenant_id=$1 OR step_up_tenant_id=$1) AND status='pending' RETURNING id",
+            "UPDATE core_agent_confirmations SET status='cancelled',cancelled_by='tenant_ai_switch',ended_at=now() WHERE (tenant_id=$1 OR step_up_tenant_id=$1) AND status='pending' RETURNING id",
             &[&tenant],
         )
         .await?;
@@ -278,11 +278,17 @@ impl AgentAccess {
         if requested > cap {
             return Err(OAuthError::PermissionCapped(cap));
         }
-        let cancelled = cancel_pending_kind_in(sql, connection.id, "permission", None).await?;
-        let id = uuid::Uuid::new_v4().simple().to_string();
         let (working_tenant, working_user) = connection
             .acting
             .unwrap_or((connection.tenant, connection.user));
+        self.settings
+            .lock_tenant_override_shared(sql, working_tenant, crate::TENANT_AI_ENABLED)
+            .await?;
+        if !crate::tenant_switch::is_enabled(sql, &self.settings, working_tenant).await? {
+            return Err(OAuthError::TenantOff);
+        }
+        let cancelled = cancel_pending_kind_in(sql, connection.id, "permission", None).await?;
+        let id = uuid::Uuid::new_v4().simple().to_string();
         let row = sql
             .query_one(
                 "INSERT INTO core_agent_confirmations(id,tenant_id,user_id,step_up_tenant_id,step_up_user_id,connection_id,connection_tenant_id,connection_user_id,browser_session_hash,kind,operation,reason,requested_permission,expires_at) VALUES($1,$4,$5,$4,$5,$6,$2,$3,$7,'permission',$8,'code_required',$9,now()+make_interval(secs => $10::double precision)) RETURNING expires_at",
@@ -594,7 +600,7 @@ impl AgentAccess {
         let owner = self.viewer_connections_owner(&**client, scope).await?;
         let row = client
             .query_opt(
-                "SELECT c.connection_id,conn.tenant_id,conn.user_id,c.browser_session_hash,c.kind,c.operation,c.reason,c.requested_permission,c.status,c.expires_at,c.expires_at<=now() AS expired,COALESCE(conn.display_label,conn.agent_id),conn.revoked_at IS NULL AS live,conn.enabled_session_id,c.step_up_tenant_id,c.step_up_user_id,t.name,c.tenant_id,c.user_id,conn.identity_id,c.target_id FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id LEFT JOIN tenants t ON t.id=c.step_up_tenant_id AND c.step_up_tenant_id<>$2 WHERE c.id=$1",
+                "SELECT c.connection_id,conn.tenant_id,conn.user_id,c.browser_session_hash,c.kind,c.operation,c.reason,c.requested_permission,c.status,c.expires_at,c.expires_at<=now() AS expired,COALESCE(conn.display_label,conn.agent_id),conn.revoked_at IS NULL AS live,conn.enabled_session_id,c.step_up_tenant_id,c.step_up_user_id,t.name,c.tenant_id,c.user_id,conn.identity_id,c.target_id,c.cancelled_by FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id LEFT JOIN tenants t ON t.id=c.step_up_tenant_id AND c.step_up_tenant_id<>$2 WHERE c.id=$1",
                 &[&id, &scope.tenant()],
             )
             .await?
@@ -602,6 +608,7 @@ impl AgentAccess {
         let conf_tenant: i64 = row.get(17);
         let conf_user: i64 = row.get(18);
         let conn_identity: Option<i64> = row.get(19);
+        let cancelled_by: Option<String> = row.get(21);
         if !owner.owns_connection(conf_tenant, conf_user, conn_identity) {
             return Err(OAuthError::NotFound);
         }
@@ -627,7 +634,9 @@ impl AgentAccess {
             .map(crate::permission_from_code)
             .transpose()?;
 
-        if matches!(status.as_str(), "pending" | "cancelled") {
+        if status == "pending"
+            || (status == "cancelled" && cancelled_by.as_deref() == Some("tenant_ai_switch"))
+        {
             let tenant_enabled =
                 crate::tenant_switch::is_enabled(&**client, &self.settings, conf_tenant).await?
                     && (step_up_tenant == conf_tenant
@@ -638,15 +647,6 @@ impl AgentAccess {
                         )
                         .await?);
             if !tenant_enabled {
-                if status == "pending" {
-                    let _ = client
-                        .execute(
-                            "UPDATE core_agent_confirmations SET status='cancelled',ended_at=now() WHERE id=$1 AND status='pending'",
-                            &[&id],
-                        )
-                        .await;
-                    let _ = self.confirmations.send(id.to_owned());
-                }
                 return Err(OAuthError::TenantOff);
             }
         }
@@ -777,7 +777,7 @@ impl AgentAccess {
         let locator = tx
             .sql()
             .query_opt(
-                "SELECT c.connection_id,c.tenant_id,c.user_id,conn.identity_id FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id WHERE c.id=$1",
+                "SELECT c.connection_id,c.tenant_id,c.user_id,conn.identity_id,c.step_up_tenant_id FROM core_agent_confirmations c JOIN core_agent_connections conn ON conn.id=c.connection_id WHERE c.id=$1",
                 &[&id],
             )
             .await?;
@@ -788,9 +788,23 @@ impl AgentAccess {
         let connection_id: i64 = locator.get(0);
         let conf_tenant: i64 = locator.get(1);
         let conf_user: i64 = locator.get(2);
+        let locator_step_up_tenant: i64 = locator.get(4);
         if !owner.owns_connection(conf_tenant, conf_user, locator.get(3)) {
             tx.rollback().await?;
             return Err(OAuthError::NotFound);
+        }
+        // Acquire shared tenant-switch lock(s) in deterministic tenant order
+        // before locking the confirmation row so a concurrent switch-off cannot
+        // deadlock or race with confirming a pending 2FA request.
+        let mut lock_tenants = vec![conf_tenant];
+        if locator_step_up_tenant != conf_tenant {
+            lock_tenants.push(locator_step_up_tenant);
+            lock_tenants.sort_unstable();
+        }
+        for lock_tenant in lock_tenants {
+            self.settings
+                .lock_tenant_override_shared(tx.sql(), lock_tenant, crate::TENANT_AI_ENABLED)
+                .await?;
         }
 
         let connection = match self.connection(tx.sql(), connection_id, true).await {

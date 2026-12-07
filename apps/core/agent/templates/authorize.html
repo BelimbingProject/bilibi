@@ -23,6 +23,9 @@
 {% endif %}
 {% endif %}
 {% if let Some(request) = request %}
+{% if !tenant_ai_enabled %}
+{% call feedback::alert(kind=bilibi_ui::StatusKind::Info, id="oauth-tenant-off-notice") %}An administrator turned AI Connect off in this tenant. You can approve this connection now, but it will not be able to act until AI Connect is turned back on.{% endcall %}
+{% endif %}
 <div id="oauth-consent" class="wrap-anywhere">
 {% call ui::section_heading(title="Review connection") %}{% endcall %}
 {% call forms::form(id="oauth-consent-form", event="approve", actions=actions) %}

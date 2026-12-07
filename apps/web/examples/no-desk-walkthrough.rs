@@ -189,11 +189,15 @@ async fn main() -> Result<()> {
         "the top bar offered a desk when there are none",
     )?;
 
-    let (status, html) = exchange(&address, Some(&manager), "/imports", true).await?;
-    require(
-        status == 200 && html.contains("Upload a file or check the results of a previous import."),
-        format!("a desk's imports page was {status}: {}", excerpt(&html)),
-    )?;
+    // Search description parity owns the copy. Here, prove the Imports card
+    // opens for authorized people with or without a desk.
+    for (token, context) in [(&manager, "with a desk"), (&nodesk, "without a desk")] {
+        let (status, html) = exchange(&address, Some(token), "/imports", true).await?;
+        require(
+            status == 200 && html.contains("id=\"imports-card\""),
+            format!("imports {context} was {status}: {}", excerpt(&html)),
+        )?;
+    }
 
     let (status, html) = exchange(&address, Some(&viewer), "/imports", true).await?;
     require(
