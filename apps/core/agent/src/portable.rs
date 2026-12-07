@@ -639,16 +639,83 @@ impl TenantSessionSwitch for AgentAccess {
 }
 
 impl CredentialRevoker for AgentAccess {
-    fn lock_before_account<'a>(
+    fn lock_before_accounts<'a>(
         &'a self,
         sql: &'a Transaction<'_>,
-        tenant: i64,
-        user: i64,
+        accounts: &'a [(i64, i64)],
+        hold: Option<(i64, i64, i64)>,
     ) -> bilibi_session::LockFuture<'a> {
         Box::pin(async move {
+            if accounts.is_empty() {
+                if let Some((id, tenant, user)) = hold {
+                    sql.query_opt(
+                        "SELECT id FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL FOR SHARE",
+                        &[&id, &tenant, &user],
+                    )
+                    .await?
+                    .ok_or(bilibi_database::Error::Unauthorized)?;
+                }
+                return Ok(());
+            }
+            let (tenants, users): (Vec<i64>, Vec<i64>) = accounts.iter().copied().unzip();
+            let Some((hold_id, hold_tenant, hold_user)) = hold else {
+                sql.query(
+                    "SELECT c.id FROM core_agent_connections c
+                     JOIN unnest($1::bigint[], $2::bigint[]) AS t(tenant_id, user_id)
+                       ON c.tenant_id = t.tenant_id AND c.user_id = t.user_id
+                     WHERE c.revoked_at IS NULL
+                     ORDER BY c.id
+                     FOR UPDATE OF c",
+                    &[&tenants, &users],
+                )
+                .await?;
+                return Ok(());
+            };
+            let target_ids: Vec<i64> = sql
+                .query(
+                    "SELECT c.id FROM core_agent_connections c
+                     JOIN unnest($1::bigint[], $2::bigint[]) AS t(tenant_id, user_id)
+                       ON c.tenant_id = t.tenant_id AND c.user_id = t.user_id
+                     WHERE c.revoked_at IS NULL
+                     ORDER BY c.id",
+                    &[&tenants, &users],
+                )
+                .await?
+                .into_iter()
+                .map(|row| row.get(0))
+                .collect();
+            let mut all_ids = target_ids.clone();
+            if let Err(pos) = all_ids.binary_search(&hold_id) {
+                all_ids.insert(pos, hold_id);
+            }
+            for id in &all_ids {
+                if target_ids.binary_search(id).is_ok() {
+                    let row = sql
+                        .query_opt(
+                            "SELECT id FROM core_agent_connections WHERE id=$1 AND revoked_at IS NULL FOR UPDATE",
+                            &[id],
+                        )
+                        .await?;
+                    if *id == hold_id && row.is_none() {
+                        return Err(bilibi_database::Error::Unauthorized);
+                    }
+                } else {
+                    sql.query_opt(
+                        "SELECT id FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 AND revoked_at IS NULL FOR SHARE",
+                        &[id, &hold_tenant, &hold_user],
+                    )
+                    .await?
+                    .ok_or(bilibi_database::Error::Unauthorized)?;
+                }
+            }
             sql.query(
-                "SELECT id FROM core_agent_connections WHERE tenant_id=$1 AND user_id=$2 AND revoked_at IS NULL ORDER BY id FOR UPDATE",
-                &[&tenant, &user],
+                "SELECT c.id FROM core_agent_connections c
+                 JOIN unnest($1::bigint[], $2::bigint[]) AS t(tenant_id, user_id)
+                   ON c.tenant_id = t.tenant_id AND c.user_id = t.user_id
+                 WHERE c.revoked_at IS NULL AND NOT (c.id = ANY($3::bigint[]))
+                 ORDER BY c.id
+                 FOR UPDATE OF c",
+                &[&tenants, &users, &all_ids],
             )
             .await?;
             Ok(())

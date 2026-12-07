@@ -465,14 +465,38 @@ struct Session<'a> {
     sessions: &'a Sessions,
     token: &'a str,
 }
-impl PlanAuthority for Session<'_> {
-    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+impl Session<'_> {
+    fn verify_with<'a>(
+        &'a self,
+        tx: &'a Transaction<'_>,
+        hold: bool,
+    ) -> ProofFuture<'a, PlanIdentity> {
         Box::pin(async move {
-            let scope = self.sessions.hold(tx, self.token).await?;
+            let scope = if hold {
+                self.sessions.hold(tx, self.token).await?
+            } else {
+                self.sessions.check(tx, self.token).await?
+            };
             Ok(PlanIdentity {
                 scope,
                 credential_binding: format!("browser-session:{}", self.token),
             })
+        })
+    }
+}
+impl PlanAuthority for Session<'_> {
+    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        self.verify_with(tx, true)
+    }
+    fn verify_unheld<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        self.verify_with(tx, false)
+    }
+    fn credential_hold(&self, identity: &PlanIdentity) -> Option<crate::plans::CredentialHold> {
+        let holder = identity.scope.setup_operator().unwrap_or(&identity.scope);
+        Some(crate::plans::CredentialHold::Session {
+            id: bilibi_session::session_id(self.token),
+            tenant: holder.tenant(),
+            user: holder.user(),
         })
     }
 }

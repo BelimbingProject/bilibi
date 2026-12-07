@@ -128,17 +128,7 @@ The optional `agent_self_report` argument is available on `hello`, `search`, `de
 
 ## Reviewed safe writes
 
-Use `base/agent_api.plans` ([src/plans.rs](src/plans.rs)) for `preview` and
-`commit`. Supply a trusted `PlanAuthority` adapter owned by the credential
-service. It must authenticate on the supplied transaction, reprove account and
-party eligibility, and lock the credential/eligibility records so revocation
-cannot race execution. `PlanIdentity.credential_binding` identifies the OAuth
-connection, or the browser session for a session adapter; include impersonation
-identity and session when supported. Never populate it from operation inputs or
-cache an authenticated Scope across requests. The host's `Grant` adapter
-(`apps/web/src/api.rs`) is the production OAuth authority; the walkthrough
-supplies a real session adapter. The credential is
-rechecked before owner execution and again before the transaction commits. A browser write uses the session's chosen desk. An agent dry run and write each resolve one workplace. An explicit `company_id` can select a desk the account holds. Otherwise the plan uses the workplace already proved on its scope. A company-provider credential supplies its exact provider workplace. An ordinary Bilibi connection resolves the account's remembered or first live desk. Commit re-proves the workplace before running owners and again before saving their writes.
+Use `base/agent_api.plans` ([src/plans.rs](src/plans.rs)) for `preview` and `commit`. Supply a trusted `PlanAuthority` adapter owned by the credential service. It must authenticate on the supplied transaction, reprove account and party eligibility, and support `verify_unheld` / `credential_hold` (or hold the relevant credential/eligibility locks in `verify`) so `commit` and `submit` acquire caller credential/session holds and owner-reserved account credential locks (`OperationClient::reserve_account_credentials`) together in canonical `delegated credentials -> sessions` ID order before owner writes run. `PlanIdentity.credential_binding` identifies the OAuth connection, or the browser session for a session adapter; include impersonation identity and session when supported. Never populate it from operation inputs or cache an authenticated Scope across requests. The host's `Grant` adapter (`apps/web/src/api.rs`) is the production OAuth authority; the walkthrough supplies a real session adapter. The credential is rechecked before owner execution and again before the transaction commits. A browser write uses the session's chosen desk. An agent dry run and write each resolve one workplace. An explicit `company_id` can select a desk the account holds. Otherwise the plan uses the workplace already proved on its scope. A company-provider credential supplies its exact provider workplace. An ordinary Bilibi connection resolves the account's remembered or first live desk. Commit re-proves the workplace before running owners and again before saving their writes.
 
 Set `WriteHandler::uses_selected_work_company` when a write must keep the connection's selected desk. The plan then refuses any step that would select a different desk. If the credential's selected desk changes after the scope was prepared, commit refuses the write. Use `id` for the target record when the operation should check its capability at the selected desk.
 

@@ -5,7 +5,7 @@
 //! BILIBI_USER_DEMO=disposable cargo run -p bilibi-user --example account-administration-parity --locked
 //! ```
 use bilibi_agent_api::{
-    plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
+    plans::{CredentialHold, PlanAuthority, PlanIdentity, PlannedOperation, Plans},
     Error as ContractError, Registry,
 };
 use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
@@ -73,12 +73,16 @@ impl Agent<'_> {
     }
 }
 
-impl PlanAuthority for AgentRequest<'_> {
-    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+impl AgentRequest<'_> {
+    fn verify_with<'a>(
+        &'a self,
+        tx: &'a Transaction<'_>,
+        lock: bool,
+    ) -> ProofFuture<'a, PlanIdentity> {
         Box::pin(async move {
             let scope = self
                 .access
-                .prove(tx, self.claims, true, &self.trace, None)
+                .prove(tx, self.claims, lock, &self.trace, None)
                 .await
                 .map_err(|error| match error {
                     OAuthError::Other(error) => error,
@@ -92,6 +96,22 @@ impl PlanAuthority for AgentRequest<'_> {
     }
 }
 
+impl PlanAuthority for AgentRequest<'_> {
+    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        self.verify_with(tx, true)
+    }
+    fn verify_unheld<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        self.verify_with(tx, false)
+    }
+    fn credential_hold(&self, _identity: &PlanIdentity) -> Option<CredentialHold> {
+        Some(CredentialHold::Delegated {
+            id: self.claims.connection,
+            tenant: self.claims.tenant,
+            user: self.claims.user,
+        })
+    }
+}
+
 #[derive(Clone)]
 struct OwnedAuthority {
     access: Arc<AgentAccess>,
@@ -99,12 +119,16 @@ struct OwnedAuthority {
     trace: String,
 }
 
-impl PlanAuthority for OwnedAuthority {
-    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+impl OwnedAuthority {
+    fn verify_with<'a>(
+        &'a self,
+        tx: &'a Transaction<'_>,
+        lock: bool,
+    ) -> ProofFuture<'a, PlanIdentity> {
         Box::pin(async move {
             let scope = self
                 .access
-                .prove(tx, &self.claims, true, &self.trace, None)
+                .prove(tx, &self.claims, lock, &self.trace, None)
                 .await
                 .map_err(|error| match error {
                     OAuthError::Other(error) => error,
@@ -114,6 +138,22 @@ impl PlanAuthority for OwnedAuthority {
                 scope,
                 credential_binding: format!("agent-connection:{}", self.claims.connection),
             })
+        })
+    }
+}
+
+impl PlanAuthority for OwnedAuthority {
+    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        self.verify_with(tx, true)
+    }
+    fn verify_unheld<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        self.verify_with(tx, false)
+    }
+    fn credential_hold(&self, _identity: &PlanIdentity) -> Option<CredentialHold> {
+        Some(CredentialHold::Delegated {
+            id: self.claims.connection,
+            tenant: self.claims.tenant,
+            user: self.claims.user,
         })
     }
 }
@@ -1389,6 +1429,317 @@ async fn main() -> Result<(), Error> {
         "AI can rename a member without a desk",
         version(&client, tenant, user).await? == own_version + 1,
         (),
+    );
+
+    println!("== concurrent mutual-admin caller hold vs target credentials");
+    let admin_role: i64 = client
+        .query_one(
+            "SELECT id FROM roles WHERE tenant_id=$1 AND grant_all ORDER BY id LIMIT 1",
+            &[&tenant],
+        )
+        .await?
+        .get(0);
+    client
+        .batch_execute(&format!(
+            "INSERT INTO persons(id,tenant_id,code,name,kind) VALUES
+             (204,1,'admin_p_105','Admin 105','human'),
+             (205,1,'admin_p_106','Admin 106','human'),
+             (206,1,'admin_p_107','Admin 107','human'),
+             (207,1,'admin_p_108','Admin 108','human'),
+             (208,1,'admin_p_109','Admin 109','human'),
+             (209,1,'admin_p_110','Admin 110','human') ON CONFLICT DO NOTHING;
+             INSERT INTO user_identities(id,kind,email,password_hash,last_tenant_id) OVERRIDING SYSTEM VALUE VALUES
+             (105,'staff','admin105@example.test','$argon2id$v=19$m=19456,t=2,p=1$IzxDGAZriFfri+utaEOyhg$doAWJE1WIWBZMcskenqPXFdkVlPTz06pEmmjX51GKV0',1),
+             (106,'staff','admin106@example.test','$argon2id$v=19$m=19456,t=2,p=1$IzxDGAZriFfri+utaEOyhg$doAWJE1WIWBZMcskenqPXFdkVlPTz06pEmmjX51GKV0',1),
+             (107,'staff','admin107@example.test','$argon2id$v=19$m=19456,t=2,p=1$IzxDGAZriFfri+utaEOyhg$doAWJE1WIWBZMcskenqPXFdkVlPTz06pEmmjX51GKV0',1),
+             (108,'staff','admin108@example.test','$argon2id$v=19$m=19456,t=2,p=1$IzxDGAZriFfri+utaEOyhg$doAWJE1WIWBZMcskenqPXFdkVlPTz06pEmmjX51GKV0',1),
+             (109,'staff','admin109@example.test','$argon2id$v=19$m=19456,t=2,p=1$IzxDGAZriFfri+utaEOyhg$doAWJE1WIWBZMcskenqPXFdkVlPTz06pEmmjX51GKV0',1),
+             (110,'staff','admin110@example.test','$argon2id$v=19$m=19456,t=2,p=1$IzxDGAZriFfri+utaEOyhg$doAWJE1WIWBZMcskenqPXFdkVlPTz06pEmmjX51GKV0',1)
+             ON CONFLICT DO NOTHING;
+             INSERT INTO users(id,tenant_id,identity_id,name,person_id) OVERRIDING SYSTEM VALUE VALUES
+             (105,1,105,'Admin 105',204),
+             (106,1,106,'Admin 106',205),
+             (107,1,107,'Admin 107',206),
+             (108,1,108,'Admin 108',207),
+             (109,1,109,'Admin 109',208),
+             (110,1,110,'Admin 110',209)
+             ON CONFLICT DO NOTHING;
+             INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES
+             (1,105,{admin_role}),(1,106,{admin_role}),(1,107,{admin_role}),
+             (1,108,{admin_role}),(1,109,{admin_role}),(1,110,{admin_role})
+             ON CONFLICT DO NOTHING;"
+        ))
+        .await?;
+
+    // 1. Two AI admins concurrently modifying each other via Plans::commit_on.
+    let login_105 = app
+        .user
+        .login(
+            db,
+            "admin105@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let scope_105 = app.security.guard(db, &login_105.token).await?;
+    let agent_105 = Agent::connect(&access, db, &scope_105).await?;
+    let login_106 = app
+        .user
+        .login(
+            db,
+            "admin106@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let scope_106 = app.security.guard(db, &login_106.token).await?;
+    let agent_106 = Agent::connect(&access, db, &scope_106).await?;
+    let v105 = version(&client, tenant, 105).await?;
+    let v106 = version(&client, tenant, 106).await?;
+    let max_conn = agent_105.claims.connection.max(agent_106.claims.connection);
+    let (ai_locked_tx, ai_pid_rx) = tokio::sync::oneshot::channel();
+    let (ai_release_tx, ai_release_rx) = tokio::sync::oneshot::channel::<()>();
+    let mut ai_blocker_unit = pool.open();
+    let ai_blocker = tokio::spawn(async move {
+        let sql_client = ai_blocker_unit.get_mut().await?;
+        let pid: i32 = sql_client
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await?
+            .get(0);
+        let hold = sql_client.transaction().await?;
+        hold.query(
+            "SELECT 1 FROM core_agent_connections WHERE id=$1 FOR UPDATE",
+            &[&max_conn],
+        )
+        .await?;
+        let _ = ai_locked_tx.send(pid);
+        let _ = ai_release_rx.await;
+        hold.commit().await?;
+        Ok::<_, Error>(())
+    });
+    let ai_pid = ai_pid_rx.await?;
+    let spawn_ai_plan = |claims: AgentClaims, ops: Vec<PlannedOperation>, scope: Scope| {
+        let (mut unit, plans) = (pool.open(), plans.clone());
+        let auth = OwnedAuthority {
+            access: access.clone(),
+            claims,
+            trace: uuid::Uuid::new_v4().to_string(),
+        };
+        tokio::spawn(async move { plans.commit(&mut unit, &scope, &auth, &ops).await })
+    };
+    let ai_scope_105 = agent_105.request().scope(db).await?;
+    let ai_scope_106 = agent_106.request().scope(db).await?;
+    let ai_task_a = spawn_ai_plan(
+        agent_105.claims.clone(),
+        vec![PlannedOperation {
+            key: UPDATE.into(),
+            input: json!({"user_id":106,"version":v106,"person_id":null}),
+        }],
+        ai_scope_105,
+    );
+    lock_waits(db, ai_pid, 1).await?;
+    let ai_task_b = spawn_ai_plan(
+        agent_106.claims.clone(),
+        vec![PlannedOperation {
+            key: UPDATE.into(),
+            input: json!({"user_id":105,"version":v105,"person_id":null}),
+        }],
+        ai_scope_106,
+    );
+    lock_waits(db, ai_pid, 2).await?;
+    let _ = ai_release_tx.send(());
+    ai_blocker.await??;
+    let (ai_res_a, ai_res_b) = (ai_task_a.await?, ai_task_b.await?);
+    let is_unauth_or_conflict = |res: &Result<Value, ContractError>| {
+        matches!(
+            res,
+            Err(ContractError::Backend(
+                DbError::Unauthorized | DbError::Conflict
+            ))
+        )
+    };
+    let ai_mutual_ok = (ai_res_a.is_ok() && is_unauth_or_conflict(&ai_res_b))
+        || (ai_res_b.is_ok() && is_unauth_or_conflict(&ai_res_a));
+    checks.check(
+        "two AI admins concurrently unlinking each other serialize without deadlocking",
+        ai_mutual_ok,
+        (&ai_res_a, &ai_res_b),
+    );
+
+    // 2. Two browser admins concurrently acting on each other via PageContracts::submit (Plans::submit_on).
+    let login_107 = app
+        .user
+        .login(
+            db,
+            "admin107@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let scope_107 = app.security.guard(db, &login_107.token).await?;
+    let login_108 = app
+        .user
+        .login(
+            db,
+            "admin108@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let scope_108 = app.security.guard(db, &login_108.token).await?;
+    let v107 = version(&client, tenant, 107).await?;
+    let v108 = version(&client, tenant, 108).await?;
+    let sid_107 = bilibi_session::session_id(&login_107.token);
+    let sid_108 = bilibi_session::session_id(&login_108.token);
+    let max_sid = if sid_107 >= sid_108 {
+        sid_107.clone()
+    } else {
+        sid_108.clone()
+    };
+    let mut page_107_targets_108 = mount(db, &pages, &scope_107, "detail", 108).await?;
+    let mut page_108_targets_107 = mount(db, &pages, &scope_108, "detail", 107).await?;
+    let (br_locked_tx, br_pid_rx) = tokio::sync::oneshot::channel();
+    let (br_release_tx, br_release_rx) = tokio::sync::oneshot::channel::<()>();
+    let mut br_blocker_unit = pool.open();
+    let br_blocker = tokio::spawn(async move {
+        let sql_client = br_blocker_unit.get_mut().await?;
+        let pid: i32 = sql_client
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await?
+            .get(0);
+        let hold = sql_client.transaction().await?;
+        hold.query("SELECT 1 FROM sessions WHERE id=$1 FOR UPDATE", &[&max_sid])
+            .await?;
+        let _ = br_locked_tx.send(pid);
+        let _ = br_release_rx.await;
+        hold.commit().await?;
+        Ok::<_, Error>(())
+    });
+    let br_pid = br_pid_rx.await?;
+    let br_task_a = {
+        let mut unit = pool.open();
+        let scope = scope_107.clone();
+        let token = login_107.token.clone();
+        tokio::spawn(async move {
+            page_107_targets_108
+                .update(LiveRequest {
+                    db: &mut unit,
+                    scope: &scope,
+                    credential: &token,
+                    input: LiveInput::Event(&json!({
+                        "type":"save_field","field":"person","id":"108","value":"","original":"207","version":v108.to_string()
+                    })),
+                })
+                .await
+        })
+    };
+    lock_waits(db, br_pid, 1).await?;
+    let br_task_b = {
+        let mut unit = pool.open();
+        let scope = scope_108.clone();
+        let token = login_108.token.clone();
+        tokio::spawn(async move {
+            page_108_targets_107
+                .update(LiveRequest {
+                    db: &mut unit,
+                    scope: &scope,
+                    credential: &token,
+                    input: LiveInput::Event(&json!({
+                        "type":"save_field","field":"person","id":"107","value":"","original":"206","version":v107.to_string()
+                    })),
+                })
+                .await
+        })
+    };
+    lock_waits(db, br_pid, 2).await?;
+    let _ = br_release_tx.send(());
+    br_blocker.await??;
+    let (br_res_a, br_res_b) = (br_task_a.await?, br_task_b.await?);
+    let br_mutual_ok = (br_res_a.is_ok() && matches!(br_res_b, Err(DbError::Unauthorized)))
+        || (br_res_b.is_ok() && matches!(br_res_a, Err(DbError::Unauthorized)));
+    checks.check(
+        "two browser admins concurrently unlinking each other serialize without deadlocking",
+        br_mutual_ok,
+        (br_res_a.is_ok(), br_res_b.is_ok()),
+    );
+
+    // 3. Browser admin targeting AI admin (Plans::submit_on) while AI admin targets browser admin (Plans::commit_on).
+    let login_109 = app
+        .user
+        .login(
+            db,
+            "admin109@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let scope_109 = app.security.guard(db, &login_109.token).await?;
+    let login_110 = app
+        .user
+        .login(
+            db,
+            "admin110@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let scope_110 = app.security.guard(db, &login_110.token).await?;
+    let agent_110 = Agent::connect(&access, db, &scope_110).await?;
+    let ai_scope_110 = agent_110.request().scope(db).await?;
+    let v109 = version(&client, tenant, 109).await?;
+    let v110 = version(&client, tenant, 110).await?;
+    let sid_109 = bilibi_session::session_id(&login_109.token);
+    let mut page_109_targets_110 = mount(db, &pages, &scope_109, "detail", 110).await?;
+    let (mix_locked_tx, mix_pid_rx) = tokio::sync::oneshot::channel();
+    let (mix_release_tx, mix_release_rx) = tokio::sync::oneshot::channel::<()>();
+    let mut mix_blocker_unit = pool.open();
+    let mix_blocker = tokio::spawn(async move {
+        let sql_client = mix_blocker_unit.get_mut().await?;
+        let pid: i32 = sql_client
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await?
+            .get(0);
+        let hold = sql_client.transaction().await?;
+        hold.query("SELECT 1 FROM sessions WHERE id=$1 FOR UPDATE", &[&sid_109])
+            .await?;
+        let _ = mix_locked_tx.send(pid);
+        let _ = mix_release_rx.await;
+        hold.commit().await?;
+        Ok::<_, Error>(())
+    });
+    let mix_pid = mix_pid_rx.await?;
+    let mix_ai_task = spawn_ai_plan(
+        agent_110.claims.clone(),
+        vec![PlannedOperation {
+            key: REMOVE.into(),
+            input: json!({"user_id":109}),
+        }],
+        ai_scope_110,
+    );
+    lock_waits(db, mix_pid, 1).await?;
+    let mix_browser_task = {
+        let mut unit = pool.open();
+        let scope = scope_109.clone();
+        let token = login_109.token.clone();
+        tokio::spawn(async move {
+            page_109_targets_110
+                .update(LiveRequest {
+                    db: &mut unit,
+                    scope: &scope,
+                    credential: &token,
+                    input: LiveInput::Event(&json!({
+                        "type":"save_field","field":"person","id":"110","value":"","original":"209","version":v110.to_string()
+                    })),
+                })
+                .await
+        })
+    };
+    lock_waits(db, mix_pid, 2).await?;
+    let _ = mix_release_tx.send(());
+    mix_blocker.await??;
+    let (mix_ai_res, mix_browser_res) = (mix_ai_task.await?, mix_browser_task.await?);
+    let mix_ok = mix_ai_res.is_ok()
+        && matches!(mix_browser_res, Err(DbError::Unauthorized))
+        && version(&client, tenant, 109).await? == v109 + 1
+        && version(&client, tenant, 110).await? == v110;
+    checks.check(
+        "concurrent browser admin and AI admin targeting each other serialize without deadlocking",
+        mix_ok,
+        (&mix_ai_res, mix_browser_res.is_ok()),
     );
 
     if checks.0 != 0 {

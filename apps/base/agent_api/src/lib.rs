@@ -100,6 +100,7 @@ pub trait OperationClient: bilibi_tenancy::ReadClient {
     }
     fn reserve_plan_row(&self, _kind: &'static str, _id: i64, _lock: PlanRowLock) {}
     fn reserve_plan_lock(&self, _owner: &'static str, _group: String, _id: i64, _lock: PlanLock) {}
+    fn reserve_account_credentials(&self, _tenant: i64, _user: i64) {}
     fn preview_links(&self, _kind: &'static str, _source: i64) -> BTreeMap<i64, bool> {
         BTreeMap::new()
     }
@@ -130,10 +131,18 @@ pub struct PreviewReservations<'a> {
     prior: Option<&'a ReservedValues>,
     added: Mutex<BTreeMap<(String, String), bool>>,
     rows: Mutex<PlanLocks>,
+    account_credentials: Mutex<BTreeSet<(i64, i64)>>,
     links: Mutex<PreviewLinks>,
 }
 
 impl PreviewReservations<'_> {
+    pub(crate) fn take_account_credentials(&self) -> Result<Vec<(i64, i64)>> {
+        let mut guard = self
+            .account_credentials
+            .lock()
+            .map_err(|_| bilibi_database::Error::Internal)?;
+        Ok(std::mem::take(&mut *guard).into_iter().collect())
+    }
     pub(crate) async fn lock_rows(
         self,
         tx: &tokio_postgres::Transaction<'_>,
@@ -220,6 +229,13 @@ impl OperationClient for TransactionRead<'_, '_, '_> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert((owner, group, id), lock);
+    }
+    fn reserve_account_credentials(&self, tenant: i64, user: i64) {
+        self.1
+            .account_credentials
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((tenant, user));
     }
     fn preview_links(&self, kind: &'static str, source: i64) -> BTreeMap<i64, bool> {
         self.1
@@ -1612,7 +1628,7 @@ inventory::submit! { bilibi_module_registry::Module {
         let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;
         Ok(Arc::new(Registry::from_catalog(&catalog, services.get("base/settings.store")?)?))
     }},
-    bilibi_module_registry::Service {id:"base/agent_api.plans",factory:|services|Ok(Arc::new(plans::Plans::new(services.get("base/database.mutations")?,services.get("base/agent_api.registry")?,services.get("base/settings.store")?,services.get("base/tenancy.authentication")?)))},
+    bilibi_module_registry::Service {id:"base/agent_api.plans",factory:|services|Ok(Arc::new(plans::Plans::new(services.get("base/database.mutations")?,services.get("base/agent_api.registry")?,services.get("base/settings.store")?,services.get("base/tenancy.authentication")?,services.get("base/session.sessions")?)))},
     bilibi_module_registry::Service {id:"base/agent_api.reviews",factory:|services|{
         let reviews = Arc::new(Reviews::new());
         services.get::<bilibi_notifications::NotificationBoundary>("base/notifications.sink")?.register_todos(reviews.clone())?;
