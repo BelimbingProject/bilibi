@@ -197,15 +197,15 @@ impl Ai {
     /// One call, on the caller's unit of work. Never call it inside a
     /// transaction: it releases the unit's connection while the model works.
     ///
-    /// A switch that is off or a missing provider answers `Unavailable` at
-    /// once, with no model call. Otherwise it sends one chat-completions
-    /// request through Integration with the deadline (the smaller of the
-    /// request's and `ai.timeout_seconds`) and cuts the call off two seconds
-    /// after it. Every call that passes the checks writes exactly one
-    /// metadata row. `Err` is an invalid request (an unregistered module, an
-    /// empty or oversized instruction or text, a malformed provider name, a
-    /// zero deadline) or an infrastructure failure, including a row that
-    /// could not be written.
+    /// A switch that is off, a missing provider or an exhausted system budget
+    /// answers `Unavailable` at once, with no model call. Otherwise it sends one
+    /// chat-completions request through Integration with the deadline (the
+    /// smaller of the request's and `ai.timeout_seconds`) and cuts the call off
+    /// two seconds after it. Every call that passes the checks writes exactly
+    /// one metadata row. `Err` is an invalid request (an unregistered module,
+    /// an empty or oversized instruction or text, a malformed provider name, a
+    /// zero deadline) or an infrastructure failure, including a row that could
+    /// not be written.
     pub async fn generate(
         &self,
         db: &mut Db,

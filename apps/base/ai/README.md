@@ -10,7 +10,7 @@
 
 | Call | Answers |
 |---|---|
-| `generate(scope, Request)` | `Answer::Generated { text, provider, model, interaction_id }` or `Answer::Unavailable { reason }`; `Err` only for an invalid request or an infrastructure failure |
+| `generate(db, scope, Request)` | `Answer::Generated { text, provider, model, interaction_id }` or `Answer::Unavailable { reason }`; `Err` only for an invalid request or an infrastructure failure |
 | `availability(client, scope, provider, company)` | `Available { provider, model }` or `Unavailable(Disabled \| NotConfigured \| BudgetExhausted)`, from settings and today's system-principal budget alone: no call, no key read, no row. Pass `company` when a system principal handles one company's records so its `ai.company_enabled` switch is checked. Use it to hide or skip an AI action |
 | `interactions`, `interaction` | the log, behind `admin.system.ai-interaction.list` |
 
@@ -96,7 +96,7 @@ The contributed daily schedule `base/ai-interaction-retention` (03:41 UTC) delet
 
 - providers and keys in settings, bad shapes refused, the key never shown back (no reveal offered, a forged reveal refused and recorded);
 - hosted providers at a loopback address or name refused before any connection, the same address reached when marked local;
-- both switches, `disabled` and `not_configured` with no model call;
+- the installation, company, automation and domain switches (including company `ai.company_enabled` opt-out for system principals), `disabled`, `not_configured`, and `ai.system_calls_per_day` (`budget_exhausted`, including `0` and daily cap exhaustion) with no model call;
 - invalid requests;
 - a generated answer, timeouts, HTTP error, malformed and empty replies, redirect, unreachable server;
 - no pooled connection held while the provider works;

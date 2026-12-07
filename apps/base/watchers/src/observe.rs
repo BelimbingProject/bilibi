@@ -308,9 +308,10 @@ impl Watchers {
     }
 
     /// Asks the question about `facts` as `principal` (the `watchers`
-    /// principal, so AI follows the tenant's automation switch), with the
-    /// provider chosen in `watchers.ai_provider`. Holds no connection while
-    /// the provider works. Returns the observation to keep.
+    /// principal, so AI follows the tenant's automation switch and any target
+    /// `company`'s `ai.company_enabled` switch), with the provider chosen in
+    /// `watchers.ai_provider`. Holds no connection while the provider works.
+    /// Returns the observation to keep.
     pub(crate) async fn ask(
         &self,
         db: &mut Db,
