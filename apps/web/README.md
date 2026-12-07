@@ -283,12 +283,12 @@ See `apps/core/agent/README.md`.
 
 # Webhooks (`src/webhooks.rs`)
 
-`POST /webhooks/{identifier}` is the only signed machine namespace. Register a
+`POST /webhooks/{identifier}` is the signed machine delivery boundary, and `GET /webhooks/{identifier}` handles provider subscription verification challenges (such as Meta's `hub.challenge`) when the handler implements `challenge`. Register a
 handler with `Contribution::new(WEBHOOKS, …, &Webhook { identifier, service })`
 from `bilibi_base::integration::webhooks`; the service must resolve to a
-`WebhookService` wrapping a `WebhookHandler` (`verify`, then `handle`). Boot
+`WebhookService` wrapping a `WebhookHandler` (`verify`, `handle`, and optionally `challenge`). Boot
 fails when it does not. Owners decide signatures, credentials, replay and
-idempotency; `apps/base/integration/src/reference_webhook.rs` is the complete
+idempotency (and receive the resolved public-site `tenant` when present); `apps/base/integration/src/reference_webhook.rs` is the complete
 specimen (`/webhooks/integration-reference`). Do not add a per-provider route,
 parser or verifier to the host.
 
@@ -300,7 +300,7 @@ per handler (`webhooks.rate_limit`) within a fixed `webhooks.window_ms` window
 whose settings are read once when it opens; failed verifications never consume
 verified capacity. The sender is the peer, or the forwarded client behind a
 loopback proxy, as for OAuth. A panicking callback refuses that delivery.
-Responses are fixed: `202 {"status":"accepted"}` or `403 {"error":"delivery_refused"}`.
+Responses are fixed: `202 {"status":"accepted"}` (`200` `text/plain` challenge for verified `GET`) or `403 {"error":"delivery_refused"}`.
 
 Every attempt is one audit action `webhook.delivery` as guest/0 with the
 registered identifier (or `unknown`) and a host reason (`accepted`,

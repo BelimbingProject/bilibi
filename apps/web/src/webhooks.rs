@@ -1,9 +1,11 @@
 //! Host inbound webhook boundary. Registrations are the discovered `Webhook`
 //! contributions, bound to their `WebhookService` at boot; a missing service
-//! fails startup. `POST /webhooks/{identifier}` reads bounded raw bytes for
-//! every content type before any decoding, admits the sender and the handler
-//! within a fixed window, calls the owner's `verify` then `handle`, and
-//! answers one fixed response per outcome: `202 {"status":"accepted"}` or
+//! fails startup. `/webhooks/{identifier}` serves `POST` deliveries (and `GET`
+//! verification challenges when a handler implements `challenge`), reading
+//! bounded raw bytes for every content type before any decoding, admitting the
+//! sender and the handler within a fixed window, calling the owner's `verify`
+//! then `handle` (or `challenge`), and answering one fixed response per
+//! outcome: `202 {"status":"accepted"}` (or `200 <challenge>` for `GET`) or
 //! `403 {"error":"delivery_refused"}`. No cookie, CSRF or Origin check applies:
 //! this reserved namespace carries signed machine traffic only.
 //!
@@ -23,13 +25,13 @@ use axum::{
     extract::{DefaultBodyLimit, Path, Request, State},
     http::{header, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    routing::post,
+    routing::get,
     Router,
 };
 use bilibi_base::{
     audit::{record_action, Attribution, RequestInfo},
     integration::{
-        webhooks::{Delivery, Refused, Verified, Webhook, WebhookService, WEBHOOKS},
+        webhooks::{Challenge, Delivery, Refused, Verified, Webhook, WebhookService, WEBHOOKS},
         WebhookLimits, WEBHOOK_SETTINGS,
     },
     settings::Settings,
@@ -53,10 +55,13 @@ const EVENT: &str = "webhook.delivery";
 /// Senders seen in one window are bounded; beyond this every attempt is refused
 /// as rate limited until the window closes.
 const MAX_COUNTERS: usize = 100_000;
+const MAX_CHALLENGE_QUERY_BYTES: usize = 4096;
+const MAX_CHALLENGE_PARAMS: usize = 64;
+const MAX_CHALLENGE_ANSWER_BYTES: usize = 512;
 
 pub fn router() -> Router<App> {
     Router::new()
-        .route(PATH, post(deliver))
+        .route(PATH, get(challenge).post(deliver))
         .layer(DefaultBodyLimit::disable())
 }
 
@@ -324,6 +329,7 @@ struct Owned {
     headers: Vec<(String, Vec<u8>)>,
     body: Vec<u8>,
     ip: Option<IpAddr>,
+    tenant: Option<i64>,
 }
 impl Owned {
     fn delivery(&self) -> Delivery<'_> {
@@ -332,6 +338,23 @@ impl Owned {
             headers: &self.headers,
             body: &self.body,
             remote_ip: self.ip,
+            tenant: self.tenant,
+        }
+    }
+}
+struct OwnedChallenge {
+    query: Vec<(String, String)>,
+    headers: Vec<(String, Vec<u8>)>,
+    ip: Option<IpAddr>,
+    tenant: Option<i64>,
+}
+impl OwnedChallenge {
+    fn challenge(&self) -> Challenge<'_> {
+        Challenge {
+            query: &self.query,
+            headers: &self.headers,
+            remote_ip: self.ip,
+            tenant: self.tenant,
         }
     }
 }
@@ -353,6 +376,15 @@ async fn handle(
     // On the delivery's own unit, with a handler's panic caught there: a
     // spawned task would need a second unit while this one waits (ADR 38).
     db.isolated(async |db| handler.0.handle(db, &owned.delivery(), verified).await)
+        .await
+        .unwrap_or(Err(Refused))
+}
+async fn verify_challenge(
+    db: &mut Db,
+    handler: &WebhookService,
+    owned: &OwnedChallenge,
+) -> std::result::Result<String, Refused> {
+    db.isolated(async |db| handler.0.challenge(db, &owned.challenge()).await)
         .await
         .unwrap_or(Err(Refused))
 }
@@ -379,28 +411,48 @@ async fn read_body(body: Body, limits: &Limits) -> std::result::Result<Vec<u8>, 
         .unwrap_or(Err(Outcome::BodyUnreadable))
 }
 
+async fn challenge(
+    State(app): State<App>,
+    Path(identifier): Path<String>,
+    request: Request,
+) -> Response {
+    dispatch(app, identifier, request, true).await
+}
+
 async fn deliver(
     State(app): State<App>,
     Path(identifier): Path<String>,
     request: Request,
 ) -> Response {
+    dispatch(app, identifier, request, false).await
+}
+
+async fn dispatch(app: App, identifier: String, request: Request, is_challenge: bool) -> Response {
     // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
     let boundary = app.webhooks.clone();
     let sender = api::sender(&request);
     let ip = sender.parse::<IpAddr>().ok();
+    let tenant = app.public_scope().ok().map(|scope| scope.tenant());
     let registered = boundary.handlers.get_key_value(identifier.as_str());
     let handler = registered.map_or("unknown", |(id, _)| id);
-    let (outcome, record) = match registered {
+    let (outcome, record, challenge_answer) = match registered {
         None => match boundary
             .refuse(db, "unknown", Outcome::UnknownHandler)
             .await
         {
-            Ok(()) => (Outcome::UnknownHandler, Record::Aggregated),
-            Err(_) => (Outcome::HostUnavailable, Record::Audit),
+            Ok(()) => (Outcome::UnknownHandler, Record::Aggregated, None),
+            Err(_) => (Outcome::HostUnavailable, Record::Audit, None),
         },
-        Some((id, service)) => attempt(db, &boundary, id, service.clone(), &sender, request).await,
+        Some((id, service)) if is_challenge => {
+            attempt_challenge(db, &boundary, id, service.clone(), &sender, tenant, request).await
+        }
+        Some((id, service)) => {
+            let (outcome, record) =
+                attempt(db, &boundary, id, service.clone(), &sender, tenant, request).await;
+            (outcome, record, None)
+        }
     };
     let outcome = if record == Record::Aggregated {
         outcome
@@ -415,7 +467,71 @@ async fn deliver(
             Err(_) => Outcome::AuditUnavailable,
         }
     };
-    respond(outcome)
+    respond(outcome, challenge_answer)
+}
+
+async fn attempt_challenge(
+    db: &mut Db,
+    boundary: &Arc<Boundary>,
+    id: &'static str,
+    service: Arc<WebhookService>,
+    sender: &str,
+    tenant: Option<i64>,
+    request: Request,
+) -> (Outcome, Record, Option<String>) {
+    match boundary
+        .admit(
+            db,
+            format!("sender:{id}:{sender}"),
+            |limits| limits.sender_rate_limit,
+            id,
+        )
+        .await
+    {
+        Ok(Some(_)) => {}
+        Ok(None) => return (Outcome::RateLimited, Record::Aggregated, None),
+        Err(_) => return (Outcome::HostUnavailable, Record::Audit, None),
+    }
+    let raw_query = request.uri().query().unwrap_or("");
+    if raw_query.len() > MAX_CHALLENGE_QUERY_BYTES {
+        return (Outcome::BodyTooLarge, Record::Audit, None);
+    }
+    let query: Vec<(String, String)> = url::form_urlencoded::parse(raw_query.as_bytes())
+        .into_owned()
+        .take(MAX_CHALLENGE_PARAMS + 1)
+        .collect();
+    if query.len() > MAX_CHALLENGE_PARAMS {
+        return (Outcome::BodyTooLarge, Record::Audit, None);
+    }
+    let headers: Vec<(String, Vec<u8>)> = request
+        .headers()
+        .iter()
+        .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
+        .collect();
+    db.release();
+    let owned = OwnedChallenge {
+        query,
+        headers,
+        ip: sender.parse().ok(),
+        tenant,
+    };
+    let Ok(answer) = verify_challenge(db, &service, &owned).await else {
+        return (Outcome::VerificationRefused, Record::Audit, None);
+    };
+    if answer.is_empty()
+        || answer.len() > MAX_CHALLENGE_ANSWER_BYTES
+        || !answer.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return (Outcome::VerificationRefused, Record::Audit, None);
+    }
+    match boundary
+        .admit(db, format!("verified:{id}"), |limits| limits.rate_limit, id)
+        .await
+    {
+        Ok(Some(_)) => (Outcome::Accepted, Record::Audit, Some(answer)),
+        Ok(None) => (Outcome::RateLimited, Record::Aggregated, None),
+        Err(_) => (Outcome::HostUnavailable, Record::Audit, None),
+    }
 }
 
 async fn attempt(
@@ -424,6 +540,7 @@ async fn attempt(
     id: &'static str,
     service: Arc<WebhookService>,
     sender: &str,
+    tenant: Option<i64>,
     request: Request,
 ) -> (Outcome, Record) {
     let limits = match boundary
@@ -456,6 +573,7 @@ async fn attempt(
         headers,
         body,
         ip: sender.parse().ok(),
+        tenant,
     };
     let Ok(verified) = verify(db, &service, &owned).await else {
         return (Outcome::VerificationRefused, Record::Audit);
@@ -474,19 +592,36 @@ async fn attempt(
     }
 }
 
-fn respond(outcome: Outcome) -> Response {
-    let (status, body) = if outcome == Outcome::Accepted {
-        (StatusCode::ACCEPTED, r#"{"status":"accepted"}"#)
-    } else {
-        (StatusCode::FORBIDDEN, r#"{"error":"delivery_refused"}"#)
-    };
+fn respond(outcome: Outcome, challenge_answer: Option<String>) -> Response {
+    if outcome == Outcome::Accepted {
+        if let Some(answer) = challenge_answer {
+            return (
+                StatusCode::OK,
+                [(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("text/plain; charset=utf-8"),
+                )],
+                answer,
+            )
+                .into_response();
+        }
+        return (
+            StatusCode::ACCEPTED,
+            [(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            )],
+            r#"{"status":"accepted"}"#,
+        )
+            .into_response();
+    }
     (
-        status,
+        StatusCode::FORBIDDEN,
         [(
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/json"),
         )],
-        body,
+        r#"{"error":"delivery_refused"}"#,
     )
         .into_response()
 }

@@ -31,6 +31,10 @@
 //! 404), the cross-tenant refusal and the listener budget through the real
 //! HTTP host. `--refusals` adds each wrong
 //! shape to the real catalog and prints its refusal; it needs no database.
+use bilibi_base::integration::webhooks::{
+    Challenge, Delivery, Refused, Verified, Webhook, WebhookFuture, WebhookHandler, WebhookService,
+    WEBHOOKS,
+};
 use bilibi_base::public::{
     Link, LinkFuture, LinkRequest, LinkService, Local, Public, PublicLink, PublicPage, PublicScope,
     Reply, SenderBudget, Target, LOOKUPS_PER_MINUTE, PUBLIC_LINKS, PUBLIC_PAGES, SENDER_PER_MINUTE,
@@ -55,6 +59,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const MODULE: &str = "extensions/public_reference";
 const LINKS: &str = "extensions/public_reference.links";
 const PAGES: &str = "extensions/public_reference.pages";
+const CHALLENGE_WEBHOOK: &str = "extensions/public_reference.challenge-webhook";
+const CHALLENGE_ID: &str = "reference-challenge";
+const CHALLENGE_TOKEN: &str = "verify-secret-tenant-1";
 const OPEN: &str = "/reference/mail/o/{token}";
 const CLICK: &str = "/reference/mail/c/{token}";
 const UNSUBSCRIBE: &str = "/reference/mail/u/{token}";
@@ -212,11 +219,46 @@ fn form_fields(body: &[u8]) -> impl Iterator<Item = (&str, &str)> {
         .filter_map(|pair| pair.split_once('='))
 }
 
+struct ChallengeWebhook;
+impl WebhookHandler for ChallengeWebhook {
+    fn challenge<'a>(
+        &'a self,
+        _db: &'a bilibi_database::Db,
+        challenge: &'a Challenge<'a>,
+    ) -> WebhookFuture<'a, String> {
+        Box::pin(async move {
+            if challenge.tenant != Some(1)
+                || challenge.query_param("hub.mode") != Some("subscribe")
+                || challenge.query_param("hub.verify_token") != Some(CHALLENGE_TOKEN)
+            {
+                return Err(Refused);
+            }
+            let token = challenge.query_param("hub.challenge").ok_or(Refused)?;
+            Ok(token.to_owned())
+        })
+    }
+    fn verify<'a>(
+        &'a self,
+        _db: &'a bilibi_database::Db,
+        _delivery: &'a Delivery<'a>,
+    ) -> WebhookFuture<'a, Verified> {
+        Box::pin(async { Err(Refused) })
+    }
+    fn handle<'a>(
+        &'a self,
+        _db: &'a mut bilibi_database::Db,
+        _delivery: &'a Delivery<'a>,
+        _verified: Verified,
+    ) -> WebhookFuture<'a, ()> {
+        Box::pin(async { Err(Refused) })
+    }
+}
+
 inventory::submit! {
     Module {
         id: MODULE,
         layer: Layer::Extensions,
-        dependencies: &["base/ui", "base/public"],
+        dependencies: &["base/ui", "base/public", "base/integration"],
         migrations: &[],
         services: &[
             Service {
@@ -227,9 +269,16 @@ inventory::submit! {
                 id: PAGES,
                 factory: |_| Ok(Arc::new(bilibi_ui::page::PageService::<PublicScope, Error>(Arc::new(FormPage)))),
             },
+            Service {
+                id: CHALLENGE_WEBHOOK,
+                factory: |_| Ok(Arc::new(WebhookService(Arc::new(ChallengeWebhook)))),
+            },
         ],
     }
 }
+inventory::submit! { Contribution::new(WEBHOOKS, "public_reference.challenge", provenance!(), &Webhook {
+    identifier: CHALLENGE_ID, service: CHALLENGE_WEBHOOK,
+}) }
 inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "public_reference.open", provenance!(), &CredentialPath { path: OPEN }) }
 inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "public_reference.click", provenance!(), &CredentialPath { path: CLICK }) }
 inventory::submit! { Contribution::new(CREDENTIAL_PATHS, "public_reference.unsubscribe", provenance!(), &CredentialPath { path: UNSUBSCRIBE }) }
@@ -379,15 +428,13 @@ fn refusals() -> std::process::ExitCode {
     }
 }
 
-/// One request to the public listener at `address`, for the site named by
-/// `host`, as `sender` behind the local proxy: its status.
-async fn request_to(
+async fn request_to_body(
     address: &str,
     host: &str,
     method: &str,
     path: &str,
     sender: &str,
-) -> Result<u16> {
+) -> Result<(u16, String)> {
     let mut stream = tokio::net::TcpStream::connect(address)
         .await
         .map_err(|_| Error::Internal)?;
@@ -417,10 +464,29 @@ async fn request_to(
     // The status line only: a pixel's body is not text.
     let response = String::from_utf8_lossy(&response);
     let line = response.lines().next().ok_or(Error::Internal)?;
-    line.split_whitespace()
+    let status = line
+        .split_whitespace()
         .nth(1)
         .and_then(|status| status.parse().ok())
-        .ok_or(Error::Internal)
+        .ok_or(Error::Internal)?;
+    let body = response
+        .split_once("\r\n\r\n")
+        .map_or("", |(_, b)| b)
+        .to_owned();
+    Ok((status, body))
+}
+/// One request to the public listener at `address`, for the site named by
+/// `host`, as `sender` behind the local proxy: its status.
+async fn request_to(
+    address: &str,
+    host: &str,
+    method: &str,
+    path: &str,
+    sender: &str,
+) -> Result<u16> {
+    request_to_body(address, host, method, path, sender)
+        .await
+        .map(|(status, _)| status)
 }
 
 /// Tenant 1's public site; tenant 2's is [`TWO`].
@@ -612,6 +678,67 @@ async fn sender_admission() -> Result<std::process::ExitCode> {
             429,
         )?;
     }
+
+    // Webhook GET challenge verification: tenant-scoped, exact challenge echo,
+    // duplicate/wrong parameters and POST-only handlers refused with 403.
+    let (status, body) = request_to_body(
+        &address,
+        ONE,
+        "GET",
+        &format!("/webhooks/{CHALLENGE_ID}?hub.mode=subscribe&hub.verify_token={CHALLENGE_TOKEN}&hub.challenge=987654"),
+        reader,
+    )
+    .await?;
+    if status != 200 || body != "987654" {
+        eprintln!("webhook challenge on tenant 1: expected 200 '987654', got {status} '{body}'");
+        return Err(Error::Internal);
+    }
+    println!("webhook challenge on tenant 1: 200");
+    expect(
+        "webhook challenge with wrong verify_token refused",
+        request(
+            &address,
+            "GET",
+            &format!("/webhooks/{CHALLENGE_ID}?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=987654"),
+            reader,
+        )
+        .await?,
+        403,
+    )?;
+    expect(
+        "webhook challenge with duplicate verify_token refused",
+        request(
+            &address,
+            "GET",
+            &format!("/webhooks/{CHALLENGE_ID}?hub.mode=subscribe&hub.verify_token={CHALLENGE_TOKEN}&hub.verify_token=other&hub.challenge=987654"),
+            reader,
+        )
+        .await?,
+        403,
+    )?;
+    expect(
+        "webhook challenge for tenant 1 refused on tenant 2's hostname",
+        request_to(
+            &address,
+            TWO,
+            "GET",
+            &format!("/webhooks/{CHALLENGE_ID}?hub.mode=subscribe&hub.verify_token={CHALLENGE_TOKEN}&hub.challenge=987654"),
+            reader,
+        )
+        .await?,
+        403,
+    )?;
+    expect(
+        "webhook challenge on POST-only handler refused",
+        request(
+            &address,
+            "GET",
+            "/webhooks/integration-reference?hub.mode=subscribe&hub.verify_token=x&hub.challenge=1",
+            reader,
+        )
+        .await?,
+        403,
+    )?;
 
     // A site that is off answers nothing at all, like an unknown hostname.
     {

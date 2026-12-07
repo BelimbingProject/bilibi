@@ -29,23 +29,51 @@ pub struct Webhook {
 pub struct WebhookService(pub Arc<dyn WebhookHandler>);
 
 /// One delivery, immutable: exact body bytes, every header pair in order, the
-/// sender the host attributes the attempt to and the method.
+/// sender the host attributes the attempt to, the method and the public site's
+/// tenant when resolved.
 pub struct Delivery<'a> {
     pub method: &'a str,
     pub headers: &'a [(String, Vec<u8>)],
     pub body: &'a [u8],
     pub remote_ip: Option<IpAddr>,
+    pub tenant: Option<i64>,
+}
+/// A provider's subscription verification request (`GET /webhooks/{identifier}`):
+/// parsed query pairs, every header pair in order, the sender the host
+/// attributes the attempt to and the public site's tenant when resolved.
+pub struct Challenge<'a> {
+    pub query: &'a [(String, String)],
+    pub headers: &'a [(String, Vec<u8>)],
+    pub remote_ip: Option<IpAddr>,
+    pub tenant: Option<i64>,
+}
+fn unique_header<'a>(headers: &'a [(String, Vec<u8>)], name: &str) -> Option<&'a [u8]> {
+    let mut found = headers
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case(name));
+    let value = found.next()?;
+    found.next().is_none().then_some(value.1.as_slice())
 }
 impl Delivery<'_> {
     /// The one value of a header, by case-insensitive name. A repeated header
     /// is treated as absent so a verifier never checks the wrong copy.
     pub fn header(&self, name: &str) -> Option<&[u8]> {
-        let mut found = self
-            .headers
-            .iter()
-            .filter(|(key, _)| key.eq_ignore_ascii_case(name));
+        unique_header(self.headers, name)
+    }
+    pub fn header_str(&self, name: &str) -> Option<&str> {
+        std::str::from_utf8(self.header(name)?).ok()
+    }
+}
+impl Challenge<'_> {
+    /// The one value of a query parameter, by exact name. A repeated parameter
+    /// is treated as absent so a verifier never reads the wrong copy.
+    pub fn query_param(&self, name: &str) -> Option<&str> {
+        let mut found = self.query.iter().filter(|(key, _)| key == name);
         let value = found.next()?;
-        found.next().is_none().then_some(value.1.as_slice())
+        found.next().is_none().then_some(value.1.as_str())
+    }
+    pub fn header(&self, name: &str) -> Option<&[u8]> {
+        unique_header(self.headers, name)
     }
     pub fn header_str(&self, name: &str) -> Option<&str> {
         std::str::from_utf8(self.header(name)?).ok()
@@ -59,6 +87,17 @@ pub type Verified = Box<dyn Any + Send>;
 pub struct Refused;
 pub type WebhookFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, Refused>> + Send + 'a>>;
 pub trait WebhookHandler: Send + Sync {
+    /// Answer a provider's subscription verification `GET` (such as
+    /// `hub.challenge`). The returned ASCII text is sent back as `200 OK`;
+    /// the default refuses, so handlers that only take signed `POST`s need
+    /// not implement it.
+    fn challenge<'a>(
+        &'a self,
+        _db: &'a bilibi_database::Db,
+        _challenge: &'a Challenge<'a>,
+    ) -> WebhookFuture<'a, String> {
+        Box::pin(async { Err(Refused) })
+    }
     /// Authenticate the delivery (signature, credential, freshness) without
     /// business effects. Only `Ok` reaches `handle`. Both callbacks use the
     /// same unit of work.

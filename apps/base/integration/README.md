@@ -164,10 +164,15 @@ Recording is a machine measurement on an independent connection, outside the cal
 `/webhooks/{identifier}` boundary (`apps/web/src/webhooks.rs`). Contribute
 `Webhook { identifier, service }` to `WEBHOOKS`; the service is a
 `WebhookService(Arc<dyn WebhookHandler>)`. `verify` authenticates the raw
-delivery (exact bytes, all headers, attributed sender) and returns an opaque
-proof; `handle` acts on it idempotently. Both answer `Refused` without a reason:
-the host exposes one fixed refusal and audits only its own codes. Handlers must
-not panic and never see the response.
+delivery (exact bytes, all headers, attributed sender, resolved public-site
+`tenant` when present) and returns an opaque proof; `handle` acts on it
+idempotently. Handlers that support provider subscription verification `GET`
+requests (such as Meta's `hub.challenge`) also implement `challenge`, receiving
+`Challenge` (parsed query pairs, headers, sender, resolved public-site `tenant`)
+and returning the bounded ASCII challenge text (`200 OK` plain text); the
+default refuses `GET`. Both `verify`/`handle` and `challenge` answer `Refused`
+without a reason: the host exposes one fixed refusal and audits only its own
+codes. Handlers must not panic and `verify`/`handle` never see the response.
 
 `reference_webhook.rs` is the specimen at `/webhooks/integration-reference`:
 HMAC-SHA256 over `"{timestamp}.{nonce}." + body` in `X-Bilibi-Signature`

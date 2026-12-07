@@ -303,7 +303,11 @@ fn framed(headers: &HeaderMap) -> bool {
 /// (`base/integration`), not a visitor, so it is not counted here; any
 /// other path under `/webhooks/` is.
 pub(crate) async fn listener(State(app): State<App>, request: Request, next: Next) -> Response {
-    if request.method() == axum::http::Method::POST && app.webhooks.serves(request.uri().path()) {
+    if matches!(
+        request.method(),
+        &axum::http::Method::POST | &axum::http::Method::GET
+    ) && app.webhooks.serves(request.uri().path())
+    {
         return next.run(request).await;
     }
     let peer = request
