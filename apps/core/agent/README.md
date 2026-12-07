@@ -31,14 +31,16 @@ compare a credential yourself.
 - An `/oauth/authorize` approval creates a short-lived authorization code, not a connection. The connection appears only after the app exchanges that code. A later approval of the same request expires the earlier code. The explicit approval also switches the resulting connection on for that browser session. Once connected, access has no fixed end date; each connection has its own switch. Every agent request is allowed only while the session holding that switch remains live, and the check does not renew the browser's idle timer. The device approval result names OAuth approval and AI access separately and tells the person to return to the app for verification.
 - For browser fallback access, connection checks and ended reviews, see [Agent API reviews](../../base/agent_api/README.md#editable-write-reviews).
 - Refresh tokens last until the connection ends and rotate on every use. A
-  spent refresh token presented again by the same client and resource within
-  10 seconds of its first rotation (`REFRESH_REUSE_GRACE_SECONDS`) returns a
-  fresh token pair without extending the window, so two concurrent client
-  processes racing an hourly renewal do not revoke each other. Any refresh
-  token reuse after 10 seconds, or any spent authorization code presented
-  again, revokes the whole connection, and that revocation commits before the
-  refusal is returned. Old access tokens stay valid until they expire unless
-  the connection is revoked.
+  spent refresh token presented again with the same `client_id` and `resource`
+  within 10 seconds of its first rotation (`REFRESH_REUSE_GRACE_SECONDS`)
+  returns a fresh token pair without extending the window, so two concurrent
+  client processes racing an hourly renewal do not revoke each other (for
+  public CIMD clients, `client_id` and `resource` are public values, so this
+  is a 10-second reuse window for any holder of the just-rotated token). Any
+  refresh token reuse after 10 seconds, or any spent authorization code
+  presented again, revokes the whole connection, and that revocation commits
+  before the refusal is returned. Old access tokens stay valid until they
+  expire unless the connection is revoked.
 - The parent connection row is locked before any receipt, code or token row,
   everywhere, so concurrent redemption, refresh and replay cannot invert lock
   order. A receipt is spent by a conditional update, so a racing poll loses.
