@@ -3,13 +3,13 @@
 //! authentication or mutation audit. Bodies and headers are omitted unless a
 //! caller opts into bounded, mandatory-redacted structured previews.
 //!
-//! `send`/`stream` are the only outgoing HTTP path; `ConnectorPolicy` is the
-//! operator's check on where a connector's own socket may go; `record_incoming` and
-//! `record_incoming_system` are the API adapter seam, called once after
-//! dispatch. Recording is a machine measurement on an independent connection,
-//! outside the caller's transaction and outside mutation capture; manual
-//! deletion is an audited mutation. `web` is the API Exchanges list and
-//! detail (`/system/api-exchanges`).
+//! `send`/`stream` are the only outgoing HTTP path; `ConnectorPolicy` checks
+//! where a connector's own socket, or an `Outgoing::pinned` HTTP call, may go;
+//! `record_incoming` and `record_incoming_system` are the API adapter seam,
+//! called once after dispatch. Recording is a machine measurement on an
+//! independent connection, outside the caller's transaction and mutation
+//! capture; manual deletion is an audited mutation. `web` is the API Exchanges
+//! list and detail (`/system/api-exchanges`).
 mod agent;
 mod contributions;
 mod destination;

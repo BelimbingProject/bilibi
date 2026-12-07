@@ -4,7 +4,9 @@
 //! it. The operator's policy is two global settings; a connector loads it on
 //! its own connection, resolves the configured host through it on the thread
 //! that will connect, and connects only to the addresses it checked, so a name
-//! cannot answer one address to the check and another to the connection.
+//! cannot answer one address to the check and another to the connection. An
+//! HTTP call to a configured server takes the same check and is then held to
+//! it with `Outgoing::pinned`.
 use crate::contributions::{CONNECTOR_ALLOWED_DESTINATIONS, CONNECTOR_PRIVATE_NETWORKS};
 use bilibi_database::{Error, Result};
 use bilibi_settings::Settings;

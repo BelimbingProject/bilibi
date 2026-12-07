@@ -2,12 +2,15 @@
 //! belong to the owning module. Only transport failures become `Failure`
 //! values; a 4xx/5xx is an ordinary `Reply` the caller interprets.
 use crate::{
-    redaction, redirect, valid_call, Call, Direction, Integration, Origin, Record, RedirectPolicy,
+    redaction, redirect, valid_call, Call, Destination, Direction, Integration, Origin, Record,
+    RedirectPolicy,
 };
 use bilibi_database::{Error, Result};
 use reqwest::{header::HeaderMap, Method};
 use serde_json::{Map, Value};
-use std::{future::Future, sync::Arc, sync::OnceLock, time::Duration, time::Instant};
+use std::{
+    future::Future, net::SocketAddr, sync::Arc, sync::OnceLock, time::Duration, time::Instant,
+};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 /// Default response bound for buffered calls; raise it per call when needed.
@@ -17,7 +20,7 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 fn build_client(
     system_roots: bool,
     follow_redirects: bool,
-    pinned: Option<(&str, &[std::net::SocketAddr])>,
+    pinned: Option<(&str, &[SocketAddr])>,
 ) -> Result<reqwest::Client> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -83,6 +86,9 @@ pub struct Outgoing {
     follow_redirects: bool,
     system_roots: bool,
     public_https: bool,
+    /// The addresses a `ConnectorPolicy` checked: the call connects only to
+    /// these, never to what the URL's host resolves to when it is sent.
+    pinned: Option<Vec<SocketAddr>>,
     /// When set, reqwest does not follow. `perform` follows each hop itself
     /// and drops credential headers when the host changes.
     redirects: Option<RedirectPolicy>,
@@ -100,6 +106,7 @@ impl Outgoing {
             follow_redirects: true,
             system_roots: false,
             public_https: false,
+            pinned: None,
             redirects: None,
         }
     }
@@ -140,7 +147,8 @@ impl Outgoing {
     /// Follow a bounded set of HTTPS redirects by hand. Credential headers
     /// stay on the original host. The exchange row records the original URL
     /// only, never the `Location` target. Use this instead of a private HTTP
-    /// client when a download host must not see the API token.
+    /// client when a download host must not see the API token. A `pinned` or
+    /// `public_https` call never follows a redirect, whatever this says.
     pub fn redirects(mut self, policy: RedirectPolicy) -> Self {
         self.follow_redirects = false;
         self.redirects = Some(policy);
@@ -151,12 +159,29 @@ impl Outgoing {
     /// TLS still verifies the original host against public certificate roots.
     pub fn public_https(mut self) -> Self {
         self.public_https = true;
+        self.pinned = None;
+        self
+    }
+    /// Connect only to the addresses `ConnectorPolicy::resolve` checked for
+    /// the URL's host and port, for a server a tenant configured (a phone
+    /// system, possibly on a private network the operator opened). The host is
+    /// never resolved again, so a name cannot answer the check with one address
+    /// and the connection with another. Proxies and redirects are off; TLS
+    /// still verifies the URL's host against the public roots alone, whatever
+    /// `trust_system_roots` says. A URL whose port is not the checked one, or
+    /// whose host is an address the check did not admit, is `Failure::Invalid`
+    /// and sends nothing.
+    pub fn pinned(mut self, destination: &Destination) -> Self {
+        self.pinned = Some(destination.addresses().to_vec());
+        self.public_https = false;
+        self.follow_redirects = false;
+        self.redirects = None;
         self
     }
     /// Also trust the server's own certificate store (`/etc/ssl/certs`, where
     /// `update-ca-certificates` puts a private authority). Only for a call to
     /// an address the operator chose; every other call trusts the public
-    /// roots alone.
+    /// roots alone. A `pinned` or `public_https` call ignores this.
     pub fn trust_system_roots(mut self) -> Self {
         self.system_roots = true;
         self
@@ -380,6 +405,28 @@ impl Integration {
                 return Err(Failure::Invalid);
             }
             build_client(false, false, Some((host, &addresses))).map_err(|_| Failure::Invalid)?
+        } else if let Some(addresses) = &outgoing.pinned {
+            let port = url.port_or_known_default().ok_or(Failure::Invalid)?;
+            if addresses.is_empty() || addresses.iter().any(|address| address.port() != port) {
+                return Err(Failure::Invalid);
+            }
+            // An address in the URL is dialled as written, never through the
+            // pinned list, so it must be one the check admitted.
+            let literal = match url.host().ok_or(Failure::Invalid)? {
+                url::Host::Domain(_) => None,
+                url::Host::Ipv4(ip) => Some(std::net::IpAddr::V4(ip)),
+                url::Host::Ipv6(ip) => Some(std::net::IpAddr::V6(ip)),
+            };
+            if literal.is_some_and(|ip| !addresses.iter().any(|address| address.ip() == ip)) {
+                return Err(Failure::Invalid);
+            }
+            let host = url.host_str().ok_or(Failure::Invalid)?;
+            build_client(
+                false,
+                false,
+                Some((host.trim_matches(['[', ']']), addresses)),
+            )
+            .map_err(|_| Failure::Invalid)?
         } else {
             self.clients
                 .get(outgoing.system_roots, outgoing.follow_redirects)
@@ -431,7 +478,10 @@ impl Integration {
                 Ok(response) => response,
             };
             let status = response.status().as_u16();
-            if let Some(policy) = outgoing.redirects.filter(|_| !outgoing.public_https) {
+            if let Some(policy) = outgoing
+                .redirects
+                .filter(|_| !outgoing.public_https && outgoing.pinned.is_none())
+            {
                 if matches!(status, 301 | 302 | 303 | 307 | 308) {
                     let location = response
                         .headers()
