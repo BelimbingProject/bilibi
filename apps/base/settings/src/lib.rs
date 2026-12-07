@@ -597,6 +597,9 @@ impl Settings {
     /// in the caller's transaction so an exclusive override writer waits for
     /// in-flight transactions holding this lock and later readers wait for
     /// that exclusive write to commit.
+    ///
+    /// Lock order: acquire this shared lock before locking review, job or
+    /// other tenant rows that an exclusive override writer also locks.
     pub async fn lock_tenant_override_shared(
         &self,
         client: &dyn ProofClient,
