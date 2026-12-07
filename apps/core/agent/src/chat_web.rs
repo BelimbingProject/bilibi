@@ -19,7 +19,6 @@ use bilibi_ui::{
     ListColumns, ListSpec, ListState, MentionChoice, MentionInput, MessageThread, PageCounts,
     Pagination, StatusKind, TableEmpty, ThreadMessage, ToolbarControl, NO_FLASH,
 };
-use serde_json::json;
 use std::{
     collections::HashMap,
     sync::{Arc, LazyLock},
@@ -106,15 +105,6 @@ struct CreateActions;
     ext = "html"
 )]
 struct SendActions;
-
-#[derive(Template)]
-#[template(
-    source = r#"{% import "components.html" as ui %}{% call ui::cluster(parts=parts) %}{% endcall %}"#,
-    ext = "html"
-)]
-struct ThreadPager {
-    parts: Vec<Html>,
-}
 
 #[derive(Template)]
 #[template(path = "chat_list.html")]
@@ -435,10 +425,18 @@ pub(crate) struct ChatDetailPage {
     flash: Option<LocalFlash>,
 }
 
+fn parse_before_seq(query: &HashMap<String, String>) -> Option<i64> {
+    query
+        .get("before")
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|&seq| seq > 0)
+}
+
 impl ChatDetailPage {
     pub(crate) fn new(
         pages: Pages,
         path: &HashMap<String, String>,
+        query: &HashMap<String, String>,
         viewer: Option<Scope>,
     ) -> Result<Self> {
         let id = path.get("id").cloned().unwrap_or_default();
@@ -449,7 +447,7 @@ impl ChatDetailPage {
             pages,
             viewer,
             conversation_id: id,
-            before_seq: None,
+            before_seq: parse_before_seq(query),
             draft_message: String::new(),
             message_error: None,
             flash: None,
@@ -512,13 +510,6 @@ impl ChatDetailPage {
         } else {
             Vec::new()
         };
-        let handles_json = serde_json::to_string(
-            &apps
-                .iter()
-                .map(|app| json!({"handle": app.handle, "label": app.label}))
-                .collect::<Vec<_>>(),
-        )
-        .unwrap_or_else(|_| "[]".into());
         let oldest_seq = raw_messages.first().map(|m| m.seq);
         let messages = raw_messages
             .into_iter()
@@ -552,40 +543,13 @@ impl ChatDetailPage {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut pager_parts = Vec::new();
-        if let Some(seq) = has_older.then_some(oldest_seq).flatten() {
-            let seq_str = seq.to_string();
-            pager_parts.push(
-                Html::render(&Button {
-                    id: "chat-load-earlier",
-                    button_type: "button",
-                    event: "load_earlier",
-                    data_key: &seq_str,
-                    variant: ButtonVariant::Secondary,
-                    body: Html::text("Earlier messages"),
-                    ..Button::default()
-                })
-                .map_err(|_| Error::Internal)?,
-            );
-        }
-        if self.before_seq.is_some() {
-            pager_parts.push(
-                Html::render(&Button {
-                    id: "chat-load-latest",
-                    button_type: "button",
-                    event: "load_latest",
-                    variant: ButtonVariant::Secondary,
-                    body: Html::text("Latest messages"),
-                    ..Button::default()
-                })
-                .map_err(|_| Error::Internal)?,
-            );
-        }
-        let pager = if !pager_parts.is_empty() {
-            Html::render(&ThreadPager { parts: pager_parts }).map_err(|_| Error::Internal)?
-        } else {
-            Html::EMPTY
-        };
+        let earlier_href = has_older
+            .then_some(oldest_seq)
+            .flatten()
+            .map(|seq| format!("{CHAT_LIST_PATH}/{}?before={seq}", self.conversation_id));
+        let latest_href = self
+            .before_seq
+            .map(|_| format!("{CHAT_LIST_PATH}/{}", self.conversation_id));
         let header_actions = Html::render(&Button {
             id: "chat-ai-connect-link",
             href: "/settings/ai-connections",
@@ -621,7 +585,8 @@ impl ChatDetailPage {
             id: "chat-messages".into(),
             messages,
             empty: thread_empty,
-            pager,
+            earlier_href,
+            latest_href,
         })
         .map_err(|_| Error::Internal)?;
         let composer = if can_send {
@@ -654,7 +619,6 @@ impl ChatDetailPage {
                 id: "chat-composer".into(),
                 form_id: "chat-send-form".into(),
                 event: "send_chat_message".into(),
-                handles_json,
                 chips_label: "Switched on:".into(),
                 choices,
                 empty_choices: no_apps_empty,
@@ -696,26 +660,17 @@ impl LiveState<Scope, Error> for ChatDetailPage {
 
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            if let LiveInput::Event(payload) = request.input {
-                match payload
+            match request.input {
+                LiveInput::Params(params) => {
+                    self.before_seq = parse_before_seq(params);
+                }
+                LiveInput::Event(payload) => match payload
                     .get("type")
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or_default()
                 {
                     "clear-flash" | "dismiss_flash" => {
                         self.flash = None;
-                    }
-                    "load_earlier" => {
-                        let key = payload
-                            .get("key")
-                            .and_then(serde_json::Value::as_str)
-                            .and_then(|s| s.parse::<i64>().ok());
-                        if let Some(seq) = key.filter(|&s| s > 0) {
-                            self.before_seq = Some(seq);
-                        }
-                    }
-                    "load_latest" => {
-                        self.before_seq = None;
                     }
                     "send_chat_message" => {
                         let values = params::string_values_checked(payload, 4_200)
@@ -758,7 +713,8 @@ impl LiveState<Scope, Error> for ChatDetailPage {
                         }
                     }
                     _ => {}
-                }
+                },
+                _ => {}
             }
             let html = self.view(request.db, request.scope).await?;
             Ok(LiveBody {

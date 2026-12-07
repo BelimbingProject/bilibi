@@ -2022,7 +2022,8 @@
       }
       textarea.setAttribute('aria-expanded', expanded ? 'true' : 'false');
       if (expanded && this.matches.length > 0) {
-        textarea.setAttribute('aria-activedescendant', `chat-mention-option-${this.activeIndex}`);
+        const prefix = this.el.id || 'chat-mention';
+        textarea.setAttribute('aria-activedescendant', `${prefix}-option-${this.activeIndex}`);
       } else {
         textarea.removeAttribute('aria-activedescendant');
       }
@@ -2061,10 +2062,11 @@
       const menu = this.menu();
       if (!menu) return;
       menu.replaceChildren();
+      const prefix = this.el.id || 'chat-mention';
       this.matches.forEach((item, idx) => {
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.id = `chat-mention-option-${idx}`;
+        btn.id = `${prefix}-option-${idx}`;
         btn.setAttribute('role', 'option');
         btn.setAttribute('aria-selected', idx === this.activeIndex ? 'true' : 'false');
         btn.setAttribute('data-mention-pick', item.handle);

@@ -156,7 +156,7 @@ impl AiStatus {
             let rows = if own_account && !live.is_empty() {
                 self.pages
                     .integration
-                    .own_agent_activity(client, scope, FETCH)
+                    .own_agent_activity(client, scope, FETCH, EXCLUDED_ACTIVITY_OPERATIONS)
                     .await?
             } else {
                 Vec::new()
@@ -636,6 +636,19 @@ impl AiStatus {
         }
     }
 }
+const EXCLUDED_ACTIVITY_OPERATIONS: &[&str] = &[
+    "agent_api.hello",
+    "agent_api.chat_next",
+    "agent_api.chat_reply",
+    "mcp.chat_next",
+    "mcp.chat_reply",
+    "mcp.initialize",
+    "mcp.ping",
+    "mcp.tools/list",
+    "mcp.notifications/initialized",
+    "/api/v1/search",
+];
+
 /// Whether the short list shows a request. The protocol's own rows
 /// (initialize, ping, listing the tools, the `hello` check), looking an action up, reading how
 /// it works and opening an app card say nothing about what the AI did for the

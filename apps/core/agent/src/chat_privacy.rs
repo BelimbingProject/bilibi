@@ -331,7 +331,7 @@ impl AgentAccess {
                             let changes: Vec<Change> = removed
                                 .iter()
                                 .map(|row| Change {
-                                    kind: KIND.into(),
+                                    kind: "agent_chat_message".into(),
                                     id: row.get(0),
                                     old: json!({"chat_message": "kept"}),
                                     new: json!({"expired": true}),

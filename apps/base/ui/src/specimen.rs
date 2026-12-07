@@ -759,13 +759,13 @@ impl ComponentsSpecimen {
                     },
                 ],
                 empty: Html::EMPTY,
-                pager: Html::EMPTY,
+                earlier_href: Some("#specimen-chat-earlier".into()),
+                latest_href: None,
             })?,
             mention_input: Html::render(&crate::MentionInput {
                 id: "specimen-mention".into(),
                 form_id: "specimen-mention-form".into(),
                 event: "specimen_send".into(),
-                handles_json: r#"[{"handle":"assistant","label":"Example AI"}]"#.into(),
                 chips_label: "Switched on:".into(),
                 choices: vec![crate::MentionChoice {
                     handle: "assistant".into(),

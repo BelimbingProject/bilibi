@@ -88,6 +88,7 @@ Reuse the shared macros and typed models. Do not hand-write markup or copy class
 | File preview (an image, PDF or plain text from the owner's own authorized route, in a modal) | `file_preview` in `templates/components.html`, through `FilePreview` in `src/file_preview.rs`, served with `FileBody::preview` | `apps/base/ui` |
 | Read-only contributed key facts at the top of a record | `RecordFacts`, gathered through `base/ports` | `apps/base/ui` |
 | Status board (columns by a status, cards dragged between them; Move… for keyboard and touch) | `templates/board.html` and `src/board.rs` (`Board`, `BoardState`, `BoardCard`, `BoardMove`); owner contract in `apps/base/ui/README.md` | `apps/base/ui` |
+| Message thread and `@handle` mention composer (chronological messages with status badges, failure reasons, earlier/latest history links, handle chips, and ARIA listbox autocomplete) | `templates/message_thread.html`, `templates/mention_input.html`, and `src/chat.rs` (`MessageThread`, `ThreadMessage`, `MentionInput`, `MentionChoice`); owner contract in `apps/base/ui/README.md` | `apps/base/ui` |
 
 - Name variants through the enums (`ButtonVariant`, `BadgeKind`, `PageVariant`), not class strings.
 - Icons use bare names from `base/ui` (`edit`, `pencil`, `bookmark-solid`), rendered as inline SVG. Use the Belimbing equivalent for a familiar action; see `apps/base/ui/README.md` for names and missing-icon behaviour.

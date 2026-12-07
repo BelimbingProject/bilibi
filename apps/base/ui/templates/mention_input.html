@@ -1,6 +1,6 @@
 {%- import "components.html" as ui -%}
 {%- import "forms.html" as form -%}
-<div id="{{ id }}" data-hook="ChatMention" data-handles="{{ handles_json }}" class="relative ui-stack">
+<div id="{{ id }}" data-hook="ChatMention" data-handles="{{ self.handles_json() }}" class="relative ui-stack">
 {% if !choices.is_empty() %}
 <div id="{{ id }}-chips" data-mention-chips class="flex flex-wrap items-center gap-2">
 <span class="text-xs text-ink-subtle">{{ chips_label }}</span>

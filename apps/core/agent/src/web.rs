@@ -148,9 +148,14 @@ impl Page<Scope, Error> for Pages {
                     .await?
                 }
                 "chat_detail" => {
-                    crate::chat_web::ChatDetailPage::new(self.clone(), request.path, None)?
-                        .view(request.db, scope)
-                        .await?
+                    crate::chat_web::ChatDetailPage::new(
+                        self.clone(),
+                        request.path,
+                        request.query,
+                        None,
+                    )?
+                    .view(request.db, scope)
+                    .await?
                 }
                 _ => return Err(Error::NotFound),
             };
@@ -190,6 +195,7 @@ impl Page<Scope, Error> for Pages {
                 "chat_detail" => Box::new(crate::chat_web::ChatDetailPage::new(
                     self.clone(),
                     request.path,
+                    request.query,
                     Some(scope.clone()),
                 )?),
                 _ => return Err(Error::NotFound),

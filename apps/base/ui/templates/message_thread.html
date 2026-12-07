@@ -1,4 +1,10 @@
-{% if !pager.is_empty() %}<div class="mb-2">{{ pager|safe }}</div>{% endif %}
+{%- import "components.html" as ui -%}
+{% if earlier_href.is_some() || latest_href.is_some() %}
+<nav aria-label="Message history" class="mb-2 flex flex-wrap items-center gap-3">
+{% if let Some(href) = earlier_href %}{% call ui::action_link(id="{}-earlier"|format(id), icon="", href=href, title="View earlier messages", method="") %}Earlier messages{% endcall %}{% endif %}
+{% if let Some(href) = latest_href %}{% call ui::action_link(id="{}-latest"|format(id), icon="", href=href, title="View latest messages", method="") %}Latest messages{% endcall %}{% endif %}
+</nav>
+{% endif %}
 {% if messages.is_empty() %}
 {{ empty|safe }}
 {% else %}

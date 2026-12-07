@@ -424,14 +424,22 @@ impl Integration {
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         limit: i64,
+        exclude_operations: &[&str],
     ) -> Result<Vec<Summary>> {
         if !(1..=300).contains(&limit) {
             return Err(Error::Invalid);
         }
+        let excluded: Vec<String> = exclude_operations.iter().map(|s| (*s).to_owned()).collect();
         let rows = client
             .query(
-                &format!("SELECT {SUMMARY} FROM base_integration_exchanges WHERE tenant_id=$1 AND user_id=$2 AND direction='incoming' AND connection_id IS NOT NULL ORDER BY occurred_at DESC,id DESC LIMIT $3"),
-                &[&scope.tenant(), &scope.user(), &limit],
+                &format!(
+                    "SELECT {SUMMARY} FROM base_integration_exchanges \
+                     WHERE tenant_id=$1 AND user_id=$2 AND direction='incoming' \
+                       AND connection_id IS NOT NULL \
+                       AND NOT (operation = ANY($4)) \
+                     ORDER BY occurred_at DESC,id DESC LIMIT $3"
+                ),
+                &[&scope.tenant(), &scope.user(), &limit, &excluded],
             )
             .await?;
         Ok(rows.iter().map(Summary::from_row).collect())

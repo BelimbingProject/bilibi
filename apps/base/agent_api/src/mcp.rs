@@ -860,17 +860,17 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "chat_next",
-            "Collect staff chat messages addressed to this AI connection in its current working tenant. Waits up to 25 seconds for a new message without holding a database connection; delivers at least once with stable message_ids until acknowledged in ack.",
+            "Collect staff chat messages addressed to this AI connection in its current working tenant. Waits up to 25 seconds for a new message without holding a database connection; delivers at least once with stable message_ids until acknowledged in ack (at most 100 IDs per call).",
             json!({
                 "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 25, "description": "Wait up to 25 seconds for a new message before returning."},
-                "ack": {"type": "array", "items": {"type": "string", "pattern": "^[0-9a-f]{32}$"}, "description": "Optional message_ids previously delivered to this connection to acknowledge as Read."},
+                "ack": {"type": "array", "maxItems": 100, "items": {"type": "string", "pattern": "^[0-9a-f]{32}$"}, "description": "Optional message_ids previously delivered to this connection to acknowledge as Read (at most 100 per call)."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 20, "description": "Maximum messages to return in one call (default 10)."}
             }),
             false,
         ),
         tool(
             "chat_reply",
-            "Reply to one delivered staff chat message addressed to this AI connection. Refused for undelivered messages, other conversations, or after switching tenants.",
+            "Reply to one delivered staff chat message addressed to this AI connection (at most 5 replies per staff message; further replies return 409 reply_limit). Refused for undelivered messages, other conversations, or after switching tenants.",
             json!({
                 "message_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "The 32-character hex message_id returned by chat_next."},
                 "text": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "Plain-text reply (1 to 4,000 characters)."},

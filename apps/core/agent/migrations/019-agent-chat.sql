@@ -60,3 +60,7 @@ CREATE INDEX core_agent_chat_messages_deliver_idx
 
 CREATE INDEX core_agent_chat_messages_retention_idx
     ON core_agent_chat_messages(tenant_id, created_at ASC);
+
+CREATE INDEX core_agent_chat_messages_reply_to_idx
+    ON core_agent_chat_messages(tenant_id, in_reply_to_id)
+    WHERE in_reply_to_id IS NOT NULL;

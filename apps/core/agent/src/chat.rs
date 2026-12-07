@@ -1676,8 +1676,9 @@ impl ChatTransport for AgentAccess {
                 .sql()
                 .query_one(
                     "SELECT count(*) FROM core_agent_chat_messages \
-                     WHERE tenant_id=$1 AND in_reply_to_id=$2 AND direction='app'",
-                    &[&msg_tenant, &input.message_id],
+                     WHERE tenant_id=$1 AND in_reply_to_id=$2 \
+                       AND conversation_id=$3 AND seq>$4 AND direction='app'",
+                    &[&msg_tenant, &input.message_id, &conv_id, &parent_seq],
                 )
                 .await
                 .map_err(pg_err)?
@@ -1785,17 +1786,30 @@ impl ChatTransport for AgentAccess {
             let client = db.get().await.map_err(db_err)?;
             let row = client
                 .query_opt(
-                    "SELECT tenant_id, connection_id FROM core_agent_chat_messages WHERE id=$1",
-                    &[&message_id],
+                    "SELECT tenant_id FROM core_agent_chat_messages WHERE id=$1 AND connection_id=$2",
+                    &[&message_id, &agent.connection()],
                 )
                 .await
-                .map_err(pg_err)?
-                .ok_or(ChatError::NotFound)?;
+                .map_err(pg_err)?;
+            let row = match row {
+                Some(row) => row,
+                None => {
+                    let exists = client
+                        .query_opt(
+                            "SELECT 1 FROM core_agent_chat_messages WHERE id=$1 AND tenant_id=$2",
+                            &[&message_id, &scope.tenant()],
+                        )
+                        .await
+                        .map_err(pg_err)?
+                        .is_some();
+                    return Err(if exists {
+                        ChatError::Forbidden
+                    } else {
+                        ChatError::NotFound
+                    });
+                }
+            };
             let msg_tenant: i64 = row.get(0);
-            let msg_conn: i64 = row.get(1);
-            if msg_conn != agent.connection() {
-                return Err(ChatError::Forbidden);
-            }
             if msg_tenant != scope.tenant() {
                 return Err(ChatError::Refusal(ChatRefusal::new(
                     409,
