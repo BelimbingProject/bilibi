@@ -95,6 +95,12 @@ impl Page<Scope, Error> for Pages {
             _ => None,
         }
     }
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        match operation {
+            "chat_list" => Some("Talk with your own connected AI apps."),
+            _ => None,
+        }
+    }
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;

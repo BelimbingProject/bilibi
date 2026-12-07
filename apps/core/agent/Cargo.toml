@@ -20,7 +20,6 @@ bilibi-settings = { path = "../../base/settings" }
 bilibi-session.workspace = true
 bilibi-tenancy = { path = "../../base/tenancy" }
 bilibi-ui.workspace = true
-bilibi-menu.workspace = true
 bilibi-personal-data.workspace = true
 bilibi-system.workspace = true
 bilibi-step-up.workspace = true

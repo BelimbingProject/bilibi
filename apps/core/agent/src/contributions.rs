@@ -120,13 +120,6 @@ inventory::submit! { Contribution::new(ROUTES, "core/agent.chat_list", provenanc
 inventory::submit! { Contribution::new(ROUTES, "core/agent.chat_detail", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: Method::Get, path: "/ai/chat/{id}", service: "core/agent.pages", operation: "chat_detail", access: Access::SignedIn, framed: true,
 }) }
-bilibi_menu::contribute!(
-    "core/agent",
-    bilibi_menu::MenuItem::page("core.agent.chat", "AI Chat", "/ai/chat")
-        .icon("chat-bubble-left-right")
-        .requires(bilibi_menu::Requirement::Open)
-        .order(35)
-);
 // The status bar's AI tag and its panel (`src/ai_status.rs`). Web renders
 // every `EmbedContext::Shell` embed into the shell and mounts it as the panel
 // `#app-ai`; the panel shows only the signed-in person's own connections and
