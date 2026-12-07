@@ -148,19 +148,43 @@ pub(crate) async fn switch_off_in(
             .await
             .map_err(AgentError::Backend)?;
     let tenant_for_chat = scope.tenant();
-    tx.mutate(move |sql| {
-        Box::pin(async move {
-            let (_, changes) = crate::chat::fail_queued_for_tenant_in(
-                sql,
-                tenant_for_chat,
-                crate::chat::REASON_TENANT_OFF,
-            )
-            .await?;
-            Ok(((), changes))
+    let has_queued_chat: bool = !tx
+        .sql()
+        .query(
+            "SELECT seq FROM core_agent_chat_messages \
+             WHERE tenant_id=$1 AND direction='staff' AND status='queued' \
+             FOR UPDATE",
+            &[&tenant_for_chat],
+        )
+        .await
+        .map_err(|error| AgentError::Backend(Error::from(error)))?
+        .is_empty();
+    if has_queued_chat {
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                let (_, changes) = crate::chat::fail_queued_for_tenant_in(
+                    sql,
+                    tenant_for_chat,
+                    crate::chat::REASON_TENANT_OFF,
+                )
+                .await?;
+                Ok(((), changes))
+            })
         })
-    })
-    .await
-    .map_err(AgentError::Backend)?;
+        .await
+        .map_err(AgentError::Backend)?;
+    } else {
+        tx.sql()
+            .execute(
+                "SELECT pg_notify($1, $2)",
+                &[
+                    &crate::chat::CHAT_NOTIFY_CHANNEL,
+                    &format!("tenant:{tenant_for_chat}"),
+                ],
+            )
+            .await
+            .map_err(|error| AgentError::Backend(Error::from(error)))?;
+    }
     let working_connections: Vec<i64> = tx
         .sql()
         .query(

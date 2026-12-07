@@ -181,10 +181,10 @@ async fn main() {
     // Seed two tenants, portable staff admin, second approver, company, person, and live browser session.
     let mut db = pool.open();
     let (
-        _tenant_a,
+        tenant_a,
         tenant_b,
         user_a,
-        user_b,
+        _user_b,
         company_a,
         person_id,
         session_id,
@@ -661,16 +661,51 @@ async fn main() {
         "MCP tool schema must declare chat_message_id",
     );
 
-    // Move conn1 to tenant B -> tenant_moved on /api/v1 chat_reply, chat_next ack, and /api/v1 header.
-    {
-        let c = db.get().await.expect("db");
-        c.execute(
-            "UPDATE core_agent_connections SET acting_tenant_id=$2, acting_user_id=$3 WHERE id=$1",
-            &[&conn1, &tenant_b, &user_b],
-        )
+    // Queue a message to conn1 before switching tenants via real core.agent.tenant.switch,
+    // and assert the tenant-move hook marks it Not delivered and enforces tenant_moved.
+    let msg_before_move = access
+        .send_chat_message(&mut db, &scope_a, &conv_id, "@claude-1 before tenant move")
         .await
-        .expect("move conn1 to tenant B");
-    }
+        .expect("send before tenant move");
+    let switch_to_b = json!({
+        "operations": [{"key": "core.agent.tenant.switch", "input": {"tenant_id": tenant_b}}]
+    });
+    let (st, plan_b) = post_json(
+        &http,
+        &format!("{origin}/api/v1/plans"),
+        &token1,
+        &switch_to_b,
+        &[],
+    )
+    .await;
+    ensure(
+        st == 200 && plan_b["valid"] == true,
+        "plan switch conn1 to tenant B",
+    );
+    let (st, commit_b) = post_json(
+        &http,
+        &format!("{origin}/api/v1/plans/commit"),
+        &token1,
+        &switch_to_b,
+        &[],
+    )
+    .await;
+    ensure(
+        st == 200 && commit_b.get("error").is_none(),
+        "commit switch conn1 to tenant B",
+    );
+    let (_, thread_moved) = access
+        .get_conversation(&mut db, &scope_a, &conv_id)
+        .await
+        .expect("thread after tenant move");
+    let moved_msg = thread_moved
+        .iter()
+        .find(|m| m.id == msg_before_move.id)
+        .expect("msg_before_move");
+    ensure(
+        moved_msg.status == "not_delivered" && moved_msg.failure_reason.is_some(),
+        "moving connection to another tenant must mark queued message Not delivered",
+    );
     let (st, moved_rep) = post_json(
         &http,
         &format!("{origin}/api/v1/chat/reply"),
@@ -707,16 +742,17 @@ async fn main() {
         "later /api/v1 call carrying message_id must return 409 tenant_moved",
     );
 
-    // Move conn2 temporarily to tenant B and verify MCP tool call with chat_message_id gets tenant_moved.
-    {
-        let c = db.get().await.expect("db");
-        c.execute(
-            "UPDATE core_agent_connections SET acting_tenant_id=$2, acting_user_id=$3 WHERE id=$1",
-            &[&conn2, &tenant_b, &user_b],
-        )
-        .await
-        .expect("move conn2 to tenant B");
-    }
+    // Move conn2 to tenant B via real MCP core.agent.tenant.switch and verify chat_message_id gets tenant_moved.
+    let (st, mcp_plan_b) = mcp_call(&http, &origin, &token2, "plan", switch_to_b.clone()).await;
+    ensure(
+        st == 200 && mcp_plan_b.pointer("/result/isError") != Some(&json!(true)),
+        "MCP plan switch conn2 to tenant B",
+    );
+    let (st, mcp_commit_b) = mcp_call(&http, &origin, &token2, "commit", switch_to_b).await;
+    ensure(
+        st == 200 && mcp_commit_b.pointer("/result/isError") != Some(&json!(true)),
+        "MCP commit switch conn2 to tenant B",
+    );
     let (_, moved_mcp) = mcp_call(
         &http,
         &origin,
@@ -730,16 +766,20 @@ async fn main() {
             && moved_mcp.pointer("/result/structuredContent/error") == Some(&json!("tenant_moved")),
         "MCP tool call carrying chat_message_id after tenant move must return tenant_moved",
     );
-    {
-        let c = db.get().await.expect("db");
-        c.execute(
-            "UPDATE core_agent_connections SET acting_tenant_id=NULL, acting_user_id=NULL WHERE id=$1",
-            &[&conn2],
-        )
-        .await
-        .expect("move conn2 back to tenant A");
-    }
-    println!("OK 6: undelivered reply refused and tenant_moved enforced across /api/v1 and /mcp");
+    let switch_to_a = json!({
+        "operations": [{"key": "core.agent.tenant.switch", "input": {"tenant_id": tenant_a}}]
+    });
+    let (st, mcp_plan_a) = mcp_call(&http, &origin, &token2, "plan", switch_to_a.clone()).await;
+    ensure(
+        st == 200 && mcp_plan_a.pointer("/result/isError") != Some(&json!(true)),
+        "MCP plan switch conn2 back to tenant A",
+    );
+    let (st, mcp_commit_a) = mcp_call(&http, &origin, &token2, "commit", switch_to_a).await;
+    ensure(
+        st == 200 && mcp_commit_a.pointer("/result/isError") != Some(&json!(true)),
+        "MCP commit switch conn2 back to tenant A",
+    );
+    println!("OK 6: undelivered reply refused, real tenant switch marked queued Not delivered, and tenant_moved enforced across /api/v1 and /mcp");
 
     // 7. Per-app shutoff ends waiting call and marks queued message Not delivered.
     access
@@ -856,11 +896,60 @@ async fn main() {
     );
     println!("OK 8: revoke ended waiting call and marked queued message Not delivered");
 
-    // 9. Real tenant AI Connect off contract ends waiting call and marks queued message Not delivered; queue depth cap + browser session end.
+    // 9. Real tenant AI Connect off contract works with NOTHING queued (waking waiter) AND with queued messages; queue depth cap + browser session end.
     access
         .set_enabled(&mut db, &scope_a, conn2, true)
         .await
         .expect("switch on conn2 for tenant off");
+    // 9a. Turn tenant AI Connect off while ZERO chat messages are queued (normal case): must succeed and wake waiting chat_next.
+    let http_toff_empty = http.clone();
+    let origin_toff_empty = origin.clone();
+    let token2_toff_empty = token2.clone();
+    let t_toff_empty = Instant::now();
+    let waiter_toff_empty = tokio::spawn(async move {
+        mcp_call(
+            &http_toff_empty,
+            &origin_toff_empty,
+            &token2_toff_empty,
+            "chat_next",
+            json!({"wait_seconds": 20}),
+        )
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    page_write::during(
+        PageWriteEvent {
+            service: "core/agent.pages",
+            name: "confirm_tenant_ai_off".into(),
+            permit: PageWritePermit::Contracts(vec![SWITCH_OFF_TENANT_AI]),
+        },
+        page_contracts.submit(
+            &mut db,
+            &Call {
+                scope: &scope_a,
+                credential: &session_id,
+                service: "core/agent.pages",
+                event: "confirm_tenant_ai_off",
+                contract: SWITCH_OFF_TENANT_AI,
+            },
+            json!({}),
+        ),
+    )
+    .await
+    .expect("real core.agent.tenant_ai.switch_off with empty chat queue");
+    let (_, toff_empty_res) = waiter_toff_empty.await.expect("waiter_toff_empty");
+    ensure(
+        t_toff_empty.elapsed() < Duration::from_secs(5)
+            && toff_empty_res.pointer("/result/structuredContent/error")
+                == Some(&json!("ai_tenant_off")),
+        "tenant AI Connect off with empty queue must still end waiting chat_next immediately",
+    );
+    access
+        .enable_tenant_ai(&mut db, &scope_a)
+        .await
+        .expect("re-enable tenant AI after empty-queue off");
+
+    // 9b. Turn tenant AI Connect off while a message is queued -> marks queued message Not delivered and wakes waiter.
     let (conn5, _token5) = connect_device_app(
         &access,
         &pool,

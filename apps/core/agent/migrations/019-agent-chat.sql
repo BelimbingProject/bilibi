@@ -15,6 +15,7 @@ CREATE UNIQUE INDEX core_agent_connections_live_handle_identity_idx
     WHERE revoked_at IS NULL AND identity_id IS NOT NULL AND handle IS NOT NULL;
 
 CREATE TABLE core_agent_chat_conversations (
+    seq bigint GENERATED ALWAYS AS IDENTITY NOT NULL UNIQUE,
     id text PRIMARY KEY CHECK (id ~ '^[0-9a-f]{32}$'),
     tenant_id bigint NOT NULL REFERENCES tenants(id),
     user_id bigint NOT NULL,

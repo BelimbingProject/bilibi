@@ -360,35 +360,49 @@ impl AgentAccess {
                 ),
             )
             .await?;
-        tx.mutate(move |sql| {
-            Box::pin(async move {
-                let removed = sql
-                    .query(
-                        "DELETE FROM core_agent_chat_conversations c \
-                         WHERE c.tenant_id=$1 \
-                           AND c.updated_at < now() - make_interval(days => $2) \
-                           AND NOT EXISTS ( \
-                               SELECT 1 FROM core_agent_chat_messages m \
-                               WHERE m.conversation_id=c.id AND m.tenant_id=c.tenant_id \
-                           ) \
-                         RETURNING c.id",
-                        &[&tenant, &days],
-                    )
-                    .await?;
-                let changes: Vec<Change> = removed
-                    .iter()
-                    .map(|row| Change {
-                        kind: "agent_chat_conversation".into(),
-                        id: 0,
-                        old: json!({"conversation_id": row.get::<_, String>(0)}),
-                        new: json!({"expired": true}),
-                    })
-                    .collect();
-                Ok(((), changes))
+        let empty_seqs: Vec<i64> = tx
+            .sql()
+            .query(
+                "SELECT c.seq FROM core_agent_chat_conversations c \
+                 WHERE c.tenant_id=$1 \
+                   AND c.updated_at < now() - make_interval(days => $2) \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM core_agent_chat_messages m \
+                       WHERE m.conversation_id=c.id AND m.tenant_id=c.tenant_id \
+                   ) \
+                 FOR UPDATE",
+                &[&tenant, &days],
+            )
+            .await?
+            .into_iter()
+            .map(|row| row.get(0))
+            .collect();
+        if !empty_seqs.is_empty() {
+            tx.mutate(move |sql| {
+                Box::pin(async move {
+                    let removed = sql
+                        .query(
+                            "DELETE FROM core_agent_chat_conversations \
+                             WHERE tenant_id=$1 AND seq=ANY($2) \
+                             RETURNING seq, id",
+                            &[&tenant, &empty_seqs],
+                        )
+                        .await?;
+                    let changes: Vec<Change> = removed
+                        .iter()
+                        .map(|row| Change {
+                            kind: "agent_chat_conversation".into(),
+                            id: row.get(0),
+                            old: json!({"conversation_id": row.get::<_, String>(1)}),
+                            new: json!({"expired": true}),
+                        })
+                        .collect();
+                    Ok(((), changes))
+                })
             })
-        })
-        .await?;
-        tx.commit().await?;
+            .await?;
+            tx.commit().await?;
+        }
         Ok(deleted)
     }
 }

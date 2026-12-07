@@ -422,6 +422,21 @@ impl AgentAccess {
                 ),
             )
             .await?;
+        let fail_conn_ids: Vec<i64> = to_fail.iter().map(|(id, _)| *id).collect();
+        let has_queued = !tx
+            .sql()
+            .query(
+                "SELECT seq FROM core_agent_chat_messages \
+                 WHERE tenant_id=$1 AND connection_id=ANY($2) \
+                   AND direction='staff' AND status='queued' \
+                 FOR UPDATE",
+                &[&tenant, &fail_conn_ids],
+            )
+            .await?
+            .is_empty();
+        if !has_queued {
+            return Ok(());
+        }
         tx.mutate(move |sql| {
             Box::pin(async move {
                 let mut all_changes = Vec::new();
@@ -726,17 +741,19 @@ impl AgentAccess {
         let title_owned = title.to_owned();
         tx.mutate(move |sql| {
             Box::pin(async move {
-                sql.execute(
-                    "INSERT INTO core_agent_chat_conversations(id, tenant_id, user_id, title) \
-                     VALUES($1, $2, $3, $4)",
-                    &[&conv_id, &tenant, &user, &title_owned],
-                )
-                .await?;
+                let seq: i64 = sql
+                    .query_one(
+                        "INSERT INTO core_agent_chat_conversations(id, tenant_id, user_id, title) \
+                         VALUES($1, $2, $3, $4) RETURNING seq",
+                        &[&conv_id, &tenant, &user, &title_owned],
+                    )
+                    .await?
+                    .get(0);
                 Ok((
                     (),
                     vec![Change {
                         kind: "agent_chat_conversation".into(),
-                        id: 0,
+                        id: seq,
                         old: Value::Null,
                         new: json!({"conversation_id": conv_id}),
                     }],

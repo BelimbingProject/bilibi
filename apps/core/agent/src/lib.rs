@@ -1837,6 +1837,21 @@ impl AgentAccess {
                         else {
                             continue;
                         };
+                        let has_queued = tx
+                            .sql()
+                            .query(
+                                "SELECT seq FROM core_agent_chat_messages \
+                                 WHERE tenant_id=$1 AND connection_id=ANY($2) \
+                                   AND direction='staff' AND status='queued' \
+                                 FOR UPDATE",
+                                &[&tenant_id, &conn_ids],
+                            )
+                            .await
+                            .map(|rows| !rows.is_empty())
+                            .unwrap_or(false);
+                        if !has_queued {
+                            continue;
+                        }
                         let ids_clone = conn_ids.clone();
                         let res = tx
                             .mutate(move |sql| {
