@@ -25,7 +25,6 @@ use std::{future::Future, pin::Pin, sync::Arc};
 pub static RENDER_WORKER: Worker = Worker {
     max_attempts: 3,
     validate: validate_args,
-    on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Cancel,
 };
 
 /// Exactly `company_id`, `subject`, `kind` and `request_id`; anything else

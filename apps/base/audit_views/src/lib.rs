@@ -122,7 +122,7 @@ inventory::submit! {
 // The verification the page starts is walked by a queued job, as the operator
 // who asked; each attempt asks the capability again and the job proves the
 // operator itself.
-inventory::submit! { Contribution::new(WORKERS, VERIFY_WORKER, provenance!(), &Worker { max_attempts: 5, validate: integrity::job_arguments, on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Cancel }) }
+inventory::submit! { Contribution::new(WORKERS, VERIFY_WORKER, provenance!(), &Worker { max_attempts: 5, validate: integrity::job_arguments }) }
 inventory::submit! { Contribution::new(HANDLERS, VERIFY_WORKER, provenance!(), &HandlerBinding { service: "base/audit_views.verify_job", capability: LIST }) }
 inventory::submit! {
     Contribution::new(ROUTES, "base/audit_views.mutations", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,

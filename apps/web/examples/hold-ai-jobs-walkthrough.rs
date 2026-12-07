@@ -33,7 +33,7 @@ use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::{Contribution, Layer, Module, Provenance, Service};
 use bilibi_queue::{
     Config, Execution, Executor, Handler, HandlerBinding, HandlerFuture, HandlerService,
-    OnAiTenantOff, Outcome, Queue, State, Worker, HANDLERS, WORKERS,
+    OnAiTenantOff, Outcome, Queue, State, Worker, AI_TENANT_OFF_POLICIES, HANDLERS, WORKERS,
 };
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -145,8 +145,15 @@ inventory::submit! {
         &Worker {
             max_attempts: 3,
             validate: slice_args,
-            on_ai_tenant_off: OnAiTenantOff::Hold,
         },
+    )
+}
+inventory::submit! {
+    Contribution::new(
+        AI_TENANT_OFF_POLICIES,
+        SLICE_WORKER,
+        Provenance { module: SLICE_MODULE, source: file!(), line: line!() },
+        &OnAiTenantOff::Hold,
     )
 }
 inventory::submit! {

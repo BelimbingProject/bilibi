@@ -55,7 +55,7 @@ inventory::submit! { Contribution::new(bilibi_settings::DEFINITIONS, RETENTION_D
         help: "Days to keep an event after it is recorded. An event that a subscriber has not received yet, or that is under a legal hold, is kept longer.",
         capability: Some(REPLAY), reveal_duration_ms: 5_000 }),
 })) }
-inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 5, validate: |args| worker::validate(args, no_arguments), on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Finish }) }
+inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 5, validate: |args| worker::validate(args, no_arguments) }) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &HandlerBinding { service: SERVICE, capability: EXECUTE }) }
 inventory::submit! { Contribution::new(bilibi_schedule::DEFINITIONS, "base/events-retention", provenance!(), &bilibi_schedule::Definition {
     name: "Delete old delivered events", expression: "47 3 * * *", timezone: "Etc/UTC",

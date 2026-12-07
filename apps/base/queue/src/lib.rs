@@ -4,7 +4,8 @@ mod execution;
 mod registry;
 mod store;
 pub use registry::{
-    OnAiTenantOff, RegisteredWorker, TenantFifo, Worker, Workers, TENANT_FIFO, WORKERS,
+    OnAiTenantOff, RegisteredWorker, TenantFifo, Worker, Workers, AI_TENANT_OFF_POLICIES,
+    TENANT_FIFO, WORKERS,
 };
 
 use bilibi_authz::SystemScope;
@@ -252,14 +253,13 @@ impl Queue {
             Actor::User { ai_connection, .. } => *ai_connection,
             Actor::System(_) => None,
         };
-        let ai_off_reason =
-            if ai_conn.is_some() && worker.definition.on_ai_tenant_off != OnAiTenantOff::Finish {
-                store::lock_ai_hold_shared(tx.sql(), tenant).await?;
-                store::ai_hold_reason(tx.sql(), tenant).await?
-            } else {
-                None
-            };
-        let ai_policy = worker.definition.on_ai_tenant_off;
+        let ai_policy = self.workers.ai_policy(worker.id);
+        let ai_off_reason = if ai_conn.is_some() && ai_policy != OnAiTenantOff::Finish {
+            store::lock_ai_hold_shared(tx.sql(), tenant).await?;
+            store::ai_hold_reason(tx.sql(), tenant).await?
+        } else {
+            None
+        };
         tx.mutate(move |sql|Box::pin(async move {
             let (kind, actor_id, principal, person, organisation, affiliation, company, ai_connection) = match &actor {
                 Actor::User { user, person, organisation, affiliation, company, ai_connection } => ("user", *user, None, *person, *organisation, *affiliation, *company, *ai_connection),

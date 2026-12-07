@@ -898,7 +898,7 @@ impl Executor {
                 identity,
                 scope,
                 ai_connection: row.get("ai_connection_id"),
-                ai_policy: worker.definition.on_ai_tenant_off,
+                ai_policy: self.queue.workers().ai_policy(worker.id),
                 token: claim.token.clone(),
                 trace: row.get("trace_id"),
                 capability,

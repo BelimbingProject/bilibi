@@ -61,7 +61,7 @@ macro_rules! provenance {
     };
 }
 const WORKER: &str = "schedule/walkthrough";
-inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 3, validate: |args| worker::validate(args, allowlist), on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Finish }) }
+inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 3, validate: |args| worker::validate(args, allowlist) }) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &HandlerBinding { service: "base/schedule.walkthrough", capability: EXECUTE }) }
 macro_rules! definition {
     ($key:literal, $name:literal, $expression:literal, $zone:literal, $overlap:expr, $args:expr) => {
@@ -115,7 +115,7 @@ definition!(
 // that follows the scheduled-worker contract and the tenant capability policy.
 const TENANT_WORKER: &str = "schedule/walkthrough-tenant";
 const TENANT_KEY: &str = "schedule/walkthrough.each-tenant";
-inventory::submit! { Contribution::new(WORKERS, TENANT_WORKER, provenance!(), &Worker { max_attempts: 3, validate: |args| worker::validate(args, allowlist), on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Finish }) }
+inventory::submit! { Contribution::new(WORKERS, TENANT_WORKER, provenance!(), &Worker { max_attempts: 3, validate: |args| worker::validate(args, allowlist) }) }
 inventory::submit! { Contribution::new(HANDLERS, TENANT_WORKER, provenance!(), &HandlerBinding { service: "base/schedule.walkthrough", capability: EXECUTE }) }
 inventory::submit! { Contribution::new(bilibi_queue::CAPABILITY_POLICIES, TENANT_WORKER, provenance!(), &bilibi_schedule::TENANT_POLICY) }
 inventory::submit! { Contribution::new(DEFINITIONS, TENANT_KEY, provenance!(), &Definition {

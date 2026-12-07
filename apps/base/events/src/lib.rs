@@ -298,7 +298,7 @@ fn delivery_arguments(args: Value) -> Result<Value> {
         _ => Err(Error::Invalid),
     }
 }
-inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 100, validate: delivery_arguments, on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Finish }) }
+inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 100, validate: delivery_arguments }) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &HandlerBinding { service: DELIVERY, capability: DELIVER }) }
 inventory::submit! { Contribution::new(VOCABULARY, "base/events.vocabulary", provenance!(), &VocabularyContribution {
     domains: &["events"],

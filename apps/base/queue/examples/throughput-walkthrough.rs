@@ -44,7 +44,7 @@ fn allowed(args: Value) -> Result<Value> {
         Err(Error::Invalid)
     }
 }
-inventory::submit! { Contribution::new(WORKERS, WORKER, Provenance { module: "base/queue", source: file!(), line: line!() }, &Worker { max_attempts: 3, validate: allowed, on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Cancel }) }
+inventory::submit! { Contribution::new(WORKERS, WORKER, Provenance { module: "base/queue", source: file!(), line: line!() }, &Worker { max_attempts: 3, validate: allowed }) }
 inventory::submit! { Contribution::new(VOCABULARY, "queue.throughput-walkthrough", Provenance { module: "base/queue", source: file!(), line: line!() }, &VocabularyContribution {
     domains: &[], verbs: &[], capabilities: &[], roles: &[],
     system_principals: &[SystemPrincipalDefinition { name: PRINCIPAL, capabilities: &["companies.update"] }],

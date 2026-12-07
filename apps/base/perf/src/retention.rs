@@ -35,7 +35,7 @@ fn no_arguments(args: Value) -> Result<Value> {
         _ => Err(Error::Invalid),
     }
 }
-inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 5, validate: |args| worker::validate(args, no_arguments), on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Finish }) }
+inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 5, validate: |args| worker::validate(args, no_arguments) }) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &HandlerBinding { service: "base/perf.retention", capability: EXECUTE }) }
 inventory::submit! { Contribution::new(DEFINITIONS, "base/perf.retention", provenance!(), &Definition {
     name: "Prune performance history", expression: "17 3 * * *", timezone: "Etc/UTC",
@@ -43,7 +43,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/perf.retention", prove
     overlap: Overlap::Forbid, misfire: Misfire::Coalesce, reach: Reach::Installation, owner_route: None,
 }) }
 
-inventory::submit! { Contribution::new(WORKERS, AUTHZ_WORKER, provenance!(), &Worker { max_attempts: 5, validate: |args| worker::validate(args, no_arguments), on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Finish }) }
+inventory::submit! { Contribution::new(WORKERS, AUTHZ_WORKER, provenance!(), &Worker { max_attempts: 5, validate: |args| worker::validate(args, no_arguments) }) }
 inventory::submit! { Contribution::new(HANDLERS, AUTHZ_WORKER, provenance!(), &HandlerBinding { service: "base/perf.authz_retention", capability: EXECUTE }) }
 inventory::submit! { Contribution::new(DEFINITIONS, "base/authz.decision_log_retention", provenance!(), &Definition {
     name: "Prune authorization decision logs", expression: "23 3 * * *", timezone: "Etc/UTC",

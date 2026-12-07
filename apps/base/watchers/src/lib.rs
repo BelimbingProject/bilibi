@@ -211,8 +211,8 @@ inventory::submit! { Contribution::new(DEFINITIONS, AI_PROVIDER, provenance!(), 
     }),
 })) }
 
-inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: ATTEMPT_CEILING, validate: run::arguments, on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Finish }) }
-inventory::submit! { Contribution::new(WORKERS, ADMISSION_WORKER, provenance!(), &Worker { max_attempts: ATTEMPT_CEILING, validate: run::admission_arguments, on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Finish }) }
+inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: ATTEMPT_CEILING, validate: run::arguments }) }
+inventory::submit! { Contribution::new(WORKERS, ADMISSION_WORKER, provenance!(), &Worker { max_attempts: ATTEMPT_CEILING, validate: run::admission_arguments }) }
 inventory::submit! { Contribution::new(TENANT_FIFO, ADMISSION_WORKER, provenance!(), &TenantFifo(|_| Ok(0))) }
 inventory::submit! { Contribution::new(TENANT_FIFO, WORKER, provenance!(), &TenantFifo(run::action_group)) }
 inventory::submit! { Contribution::new(HANDLERS, ADMISSION_WORKER, provenance!(), &HandlerBinding { service: ADMISSION, capability: RUN }) }

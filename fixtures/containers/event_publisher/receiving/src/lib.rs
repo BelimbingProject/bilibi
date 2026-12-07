@@ -49,7 +49,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "event_publisher/receiving.vo
 }) }
 inventory::submit! { Contribution::new(EVENTS, RECEIVED, provenance!(), &EventType { version: 1 }) }
 inventory::submit! { Contribution::new(EVENTS, RETURNED, provenance!(), &EventType { version: 1 }) }
-inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 3, validate: command, on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Cancel }) }
+inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 3, validate: command }) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &HandlerBinding { service: "event_publisher/receiving.commands", capability: RECEIVE }) }
 
 /// `{"action": "receive", "receipt": "GRN-1", "supplier": "ACME", "quantity": "12.5"}`

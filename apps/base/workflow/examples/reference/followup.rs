@@ -25,7 +25,7 @@ const AT: Provenance = Provenance {
     source: file!(),
     line: line!(),
 };
-inventory::submit! {Contribution::new(bilibi_queue::WORKERS,WORKER,AT,&bilibi_queue::Worker{max_attempts:3,validate,on_ai_tenant_off:bilibi_queue::OnAiTenantOff::Cancel})}
+inventory::submit! {Contribution::new(bilibi_queue::WORKERS,WORKER,AT,&bilibi_queue::Worker{max_attempts:3,validate})}
 inventory::submit! {Contribution::new(HANDLERS,WORKER,AT,&HandlerBinding{service:"extensions/workflow_reference.followup",capability:"companies.update"})}
 pub(super) struct Followup {
     pub parties: Arc<bilibi_tenancy::PartyProofs>,

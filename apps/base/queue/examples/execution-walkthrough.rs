@@ -327,7 +327,7 @@ impl Specimen {
         Ok(())
     }
 }
-inventory::submit! { Contribution::new(WORKERS,"queue/execution-walkthrough",Provenance {module:"base/queue",source:file!(),line:line!()},&Worker {max_attempts:3,validate:allowlist, on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Cancel }) }
+inventory::submit! { Contribution::new(WORKERS,"queue/execution-walkthrough",Provenance {module:"base/queue",source:file!(),line:line!()},&Worker {max_attempts:3,validate:allowlist}) }
 inventory::submit! { Contribution::new(HANDLERS,"queue/execution-walkthrough",Provenance {module:"base/queue",source:file!(),line:line!()},&HandlerBinding {service:"base/queue.specimen",capability:"companies.update"}) }
 
 async fn shutdown_log(services: &Services, pool: &bilibi_database_pool::Pool) -> Result<()> {
