@@ -38,7 +38,7 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: apps/base/ui/assets/package-lock.json
-      - run: npm ci --prefix apps/base/ui/assets --no-audit --no-fund
+      # Installs locked npm packages once (stamping node_modules) and checks CSS reproducibility.
       - run: ./scripts/build-assets.sh --check
       - name: Text and focus contrast meet WCAG 2.2 AA
         run: python3 scripts/contrast.py
