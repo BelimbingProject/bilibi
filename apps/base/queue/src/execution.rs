@@ -238,6 +238,7 @@ pub struct Execution {
     /// The sealed scope this attempt runs under: the user's, or the system
     /// principal's (`Authentication::for_system`, SP1), built per attempt.
     scope: Box<Scope>,
+    ai_connection: Option<i64>,
     token: String,
     trace: String,
     capability: &'static str,
@@ -247,6 +248,11 @@ pub struct Execution {
 impl Execution {
     pub fn identity(&self) -> &Identity {
         &self.identity
+    }
+    /// The originating AI connection ID when this job (or an ancestor slice)
+    /// was queued through AI Connect.
+    pub fn ai_connection(&self) -> Option<i64> {
+        self.ai_connection
     }
     /// The sealed scope to hand owner facades: the user behind a
     /// user-enqueued job, or the named system principal of a system job
@@ -325,12 +331,15 @@ impl Execution {
         if tx.context().tenant != tenant {
             return Err(Error::Forbidden);
         }
-        let updated = tx.sql().execute(
-            "UPDATE base_queue_jobs SET state='scheduled',attempt=attempt-1,available_at=$4,
-                updated_at=clock_timestamp(),lease_token=NULL,lease_expires_at=NULL
-            WHERE tenant_id=$1 AND id=$2 AND state='executing' AND lease_token=$3 AND lease_expires_at>clock_timestamp()",
-            &[&tenant, &self.job_id, &self.token, &run_at],
-        ).await?;
+        let updated = tx
+            .sql()
+            .execute(
+                "UPDATE base_queue_jobs SET state='scheduled',attempt=attempt-1,available_at=$4,
+                    updated_at=clock_timestamp(),lease_token=NULL,lease_expires_at=NULL
+                WHERE tenant_id=$1 AND id=$2 AND state='executing' AND lease_token=$3 AND lease_expires_at>clock_timestamp()",
+                &[&tenant, &self.job_id, &self.token, &run_at],
+            )
+            .await?;
         if updated == 0 {
             return Err(Error::Conflict);
         }
@@ -634,7 +643,13 @@ impl Executor {
             // Infrastructure errors do not expose SQL/args or terminate the whole
             // executor; abandoned claims are reconciled by DB lease recovery.
             // The claim's own unit, returned before the attempt opens its own.
-            let claimed = store::claim(&mut self.pool.open(), self.config.lease_seconds).await;
+            let claimed = store::claim(
+                &mut self.pool.open(),
+                self.config.lease_seconds,
+                self.queue.workers().ai_hold_workers(),
+                self.queue.workers().ai_cancel_workers(),
+            )
+            .await;
             match claimed {
                 Ok(Some(claim)) => {
                     if self.execute(claim).await.is_ok() {
@@ -849,6 +864,7 @@ impl Executor {
                 max_attempts: row.get("max_attempts"),
                 identity,
                 scope,
+                ai_connection: row.get("ai_connection_id"),
                 token: claim.token.clone(),
                 trace: row.get("trace_id"),
                 capability,

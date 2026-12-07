@@ -927,8 +927,9 @@ impl BulkData {
         }
         let job = self
             .queue
-            .enqueue_for(
+            .enqueue_next(
                 &mut tx,
+                execution,
                 scope,
                 WORKER,
                 json!({"run": id, "pass": pass.as_str()}),

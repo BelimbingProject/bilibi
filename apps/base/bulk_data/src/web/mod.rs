@@ -333,7 +333,9 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageW
         ("undo", "base.bulk_data.import.undo"),
         ("save_mapping", "base.bulk_data.mapping.save"),
         ("cancel_update", "base.bulk_data.update.cancel"),
-        ("resume_update", "base.bulk_data.update.resume"),
     ],
-    pending: Pending::Temporary { events: &["receive"], reason: "Receiving a CSV stores it as a private artifact and opens its run: Artifacts takes bytes outside a contract, whose input is bounded at 1 MiB. Agent-supplied files come later (issue 133).", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
+    pending: Pending::Multiple(&[
+        Pending::Temporary { events: &["receive"], reason: "Receiving a CSV stores it as a private artifact and opens its run: Artifacts takes bytes outside a contract, whose input is bounded at 1 MiB. Agent-supplied files come later (issue 133).", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
+        Pending::HumanOnly { events: &["resume_update"], reason: "Resuming a held AI-queued bulk update is browser-only after AI Connect was turned off." },
+    ]),
 }) }

@@ -321,6 +321,7 @@ pub struct AgentAccess {
     users: Arc<bilibi_user::UserService>,
     reviews: Arc<bilibi_agent_api::Reviews>,
     step_up: Arc<bilibi_step_up::StepUp>,
+    queue: Arc<bilibi_queue::Queue>,
     metadata_throttle: Throttle,
     /// User-code lookups per account, so a signed-in person cannot guess
     /// another person's pending code.
@@ -1307,6 +1308,11 @@ impl AgentAccess {
         }
         let scope = self.live(tx, &connection).await.map_err(unproven)?;
         let scope = self.working(tx, &connection, scope).await?;
+        if lock {
+            self.settings
+                .lock_tenant_override_shared(tx, scope.tenant(), tenant_switch::TENANT_AI_ENABLED)
+                .await?;
+        }
         if !tenant_switch::is_enabled_for_request(tx, &self.settings, scope.tenant()).await? {
             return Err(OAuthError::TenantOff);
         }
@@ -2047,6 +2053,13 @@ impl bilibi_tenancy::AgentVerifier for GrantVerifier {
                 return Err(Error::Unauthorized);
             }
             let agent = scope.agent().ok_or(Error::Unauthorized)?;
+            self.settings
+                .lock_tenant_override_shared(
+                    client,
+                    scope.tenant(),
+                    tenant_switch::TENANT_AI_ENABLED,
+                )
+                .await?;
             if !tenant_switch::is_enabled_for_request(client, &self.settings, scope.tenant())
                 .await?
             {
@@ -2124,6 +2137,7 @@ inventory::submit! {
             integration: services.get(bilibi_integration::SERVICE)?,
             sessions: services.get("base/session.sessions")?,
             step_up: services.get(bilibi_step_up::SERVICE)?,
+            queue: services.get(bilibi_queue::SERVICE)?,
             metadata_throttle: Throttle::default(),
             device_lookups: Throttle::default(),
             connections: tokio::sync::broadcast::channel(128).0,

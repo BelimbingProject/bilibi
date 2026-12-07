@@ -109,7 +109,7 @@ This seam supports [CX lead import 117](https://github.com/cx2027/bilibi-dom-cx/
 | `previewing`, `previewed` | The dry run is working or finished. The owner's preview checks each row before any import writes. |
 | `running`, `completed` | Rows are being written, or all are done; the person gets a notice |
 | `paused` | Temporarily paused by its person (`base.bulk_data.import.pause`); rows already written stay, and **Continue** (`base.bulk_data.import.resume`) picks up from `next_row` without duplicates |
-| `held` (display state) | An AI-queued run whose job had not begun when AI Connect was turned off for the tenant. Turning AI Connect back on does not resume it; the person who started it can **Resume** (`base.bulk_data.import.resume`) or cancel it in the browser |
+| `held` (display state) | An AI-started run whose current or continuation job was held when AI Connect was turned off for the tenant. Turning AI Connect back on does not resume it; the person who started it can **Resume** (`base.bulk_data.import.resume`) or cancel it in the browser |
 | `undoing`, `undone` | Created records are being checked and removed, or the undo has finished; changed and protected records stay and are listed |
 | `cancelled` | Stopped during the import; rows already written stay and can still be undone when the type supports `ImportUndo`. A cancelled check returns to `draft` |
 | `stopped` (display state) | The job ended before finishing. Use **Continue** to retry from the next unprocessed row once you have access and the source file is available, or cancel the run. |
@@ -157,7 +157,7 @@ For a company-scoped Grid table, import, export and their agent operations autho
 | `cancelled` | Stopped by its person; records already updated stay and are listed |
 | `failed` | Ended before updating anything (too many records, none matched, access lost), in words |
 | `stopped` (read only) | The job ended without finishing; records already updated stay |
-| `held` (display state) | An AI-queued update whose job had not begun when AI Connect was turned off for the tenant. The person who started it can **Resume** (`base.bulk_data.update.resume`) or cancel it in the browser; turning AI Connect back on does not resume it |
+| `held` (display state) | An AI-started update whose current or continuation job was held when AI Connect was turned off for the tenant. The person who started it can **Resume** (`Pending::HumanOnly`, browser-only) or cancel it in the browser; turning AI Connect back on does not resume it |
 
 - **Start** from the list's selection bar (Contacts: tick rows, or tick the page and **Select all N matching**, then **Set kind…**) or `base.bulk_data.update.start`: the field, the value as text (converted as an import converts a cell), and either the ticked `ids` or the list's `filter` (`{}` for every record; naming neither, or both, is refused), with `except_ids` for the rows unticked after "Select all N matching", which the bar counts as "599 of 600". Unticked rows are left out before `bulk_data.update_max_records` counts, and are bounded only by what a selection holds (`Selection::MAX_KEYS`). It needs `admin.bulk-update.view` and the type's bulk-update capability, and is filed under the company the person works in now; fields restricted for the person are not offered. More than `bulk_data.update_max_records` records are refused.
 - **Resolve once**: the job reads the list (until two full reads hold the same records, as an export does) or each ticked record, as the person, and keeps each record's id and its version in the last read; the filter's values are then dropped. A record edited after that is reported stale on its row, so a busy list still resolves. Records of another tenant or company are never found.
@@ -196,7 +196,7 @@ Capabilities `admin.import.view` (Imports and import reads), `admin.import.creat
 | `base.bulk_data.export.start` | write | Start an export of a list (filters as JSON object text, optionally `except_ids` to leave out) or of ticked ids |
 | `base.bulk_data.update.fields` | read | The fields of a record type the person may set in bulk |
 | `base.bulk_data.update.get`, `.rows`, `.list` | read | One bulk update, its records' results, the person's newest |
-| `base.bulk_data.update.start`, `.cancel`, `.resume` | write | Start a bulk update of ticked ids or a list's filters (optionally `except_ids` to leave out); stop one; resume a held one in the browser |
+| `base.bulk_data.update.start`, `.cancel` | write | Start a bulk update of ticked ids or a list's filters (optionally `except_ids` to leave out); stop one |
 
 ## Storage and audit
 
