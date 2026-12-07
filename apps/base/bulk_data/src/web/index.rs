@@ -48,7 +48,9 @@ impl History {
 
     pub(super) fn description(self) -> &'static str {
         match self {
-            Self::Imports => "Upload a file or check the results of a previous import.",
+            Self::Imports => {
+                "Review your import history. To open files, view row details or start an import, you need access to a company desk."
+            }
             Self::Exports => "Download CSV files you exported from record lists.",
             Self::Updates => "See which records changed when you updated them together.",
         }
@@ -360,11 +362,7 @@ impl Index {
         }
         let header = render(Header {
             title: Html::text("Imports"),
-            subtitle: if has_desk {
-                self.history.description()
-            } else {
-                "Your import history. To open files, view row details or start an import, you need access to a company desk."
-            },
+            subtitle: self.history.description(),
             actions: if may_create {
                 render(CreateButton {
                     noun: "Import",
