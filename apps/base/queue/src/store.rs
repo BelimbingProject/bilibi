@@ -457,6 +457,37 @@ pub(crate) async fn claim(
         &[&hold_workers, &cancel_workers],
     )
     .await?;
+    // Enforce active tenant AI-off holds before claiming any job so a lease
+    // reaped concurrently with a switch-off transaction can never be claimed
+    // while AI Connect is off.
+    tx.execute(
+        "WITH ai_off AS (
+            SELECT j.id,
+                   CASE
+                       WHEN j.worker_id = ANY($1) THEN 'held'
+                       WHEN j.worker_id = ANY($2) THEN 'cancelled'
+                   END AS next_state,
+                   h.hold_reason
+            FROM base_queue_jobs j
+            JOIN base_queue_ai_tenant_holds h ON h.tenant_id = j.tenant_id
+            WHERE j.ai_connection_id IS NOT NULL
+              AND j.state IN ('available', 'scheduled', 'retryable')
+              AND (j.worker_id = ANY($1) OR j.worker_id = ANY($2))
+            ORDER BY j.id
+            FOR UPDATE OF j SKIP LOCKED
+            LIMIT 100
+        )
+        UPDATE base_queue_jobs j
+        SET state = a.next_state,
+            held_at = CASE WHEN a.next_state = 'held' THEN clock_timestamp() ELSE NULL END,
+            hold_reason = CASE WHEN a.next_state = 'held' THEN a.hold_reason ELSE NULL END,
+            cancelled_at = CASE WHEN a.next_state = 'cancelled' THEN clock_timestamp() ELSE NULL END,
+            failure_code = CASE WHEN a.next_state = 'cancelled' THEN a.hold_reason ELSE j.failure_code END,
+            updated_at = clock_timestamp()
+        FROM ai_off a WHERE j.id = a.id",
+        &[&hold_workers, &cancel_workers],
+    )
+    .await?;
     let token = uuid::Uuid::new_v4().to_string();
     let row = tx.query_opt(
         "WITH RECURSIVE heads AS (
@@ -480,13 +511,23 @@ pub(crate) async fn claim(
                 SELECT q.id FROM base_queue_jobs q WHERE q.id=h.id
                     AND q.state IN ('available','scheduled','retryable') AND q.available_at<=now()
                     AND q.attempt<q.max_attempts
+                    AND NOT (
+                        q.ai_connection_id IS NOT NULL
+                        AND (q.worker_id = ANY($3) OR q.worker_id = ANY($4))
+                        AND EXISTS (SELECT 1 FROM base_queue_ai_tenant_holds ah WHERE ah.tenant_id = q.tenant_id)
+                    )
                 FOR UPDATE SKIP LOCKED
             ) locked ORDER BY h.available_at,h.id LIMIT 1
         ), ordinary AS (
-            SELECT id,available_at FROM base_queue_jobs
-            WHERE fifo_key IS NULL AND state IN ('available','scheduled','retryable') AND available_at<=now()
-                AND attempt<max_attempts
-            ORDER BY available_at,id FOR UPDATE SKIP LOCKED LIMIT 1
+            SELECT id,available_at FROM base_queue_jobs q
+            WHERE q.fifo_key IS NULL AND q.state IN ('available','scheduled','retryable') AND q.available_at<=now()
+                AND q.attempt<q.max_attempts
+                AND NOT (
+                    q.ai_connection_id IS NOT NULL
+                    AND (q.worker_id = ANY($3) OR q.worker_id = ANY($4))
+                    AND EXISTS (SELECT 1 FROM base_queue_ai_tenant_holds ah WHERE ah.tenant_id = q.tenant_id)
+                )
+            ORDER BY q.available_at,q.id FOR UPDATE SKIP LOCKED LIMIT 1
         ), candidate AS (
             SELECT id,available_at FROM fifo UNION ALL SELECT id,available_at FROM ordinary
             ORDER BY available_at,id LIMIT 1
@@ -494,7 +535,7 @@ pub(crate) async fn claim(
         UPDATE base_queue_jobs j SET state='executing',attempt=attempt+1,attempted_at=clock_timestamp(),
             updated_at=clock_timestamp(),lease_token=$1,lease_expires_at=clock_timestamp()+make_interval(secs=>$2::integer)
         FROM candidate c WHERE j.id=c.id RETURNING j.*",
-        &[&token, &lease_seconds],
+        &[&token, &lease_seconds, &hold_workers, &cancel_workers],
     ).await?;
     tx.commit().await?;
     Ok(row.map(|row| Claim { row, token }))

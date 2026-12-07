@@ -1,6 +1,6 @@
 //! Tokio execution edge. DB leases provide at-least-once delivery, not exactly-once
 //! effects. Handlers must use owner idempotency and reauthorize owner operations.
-use crate::{arguments, registry::OnAiTenantOff, store, Queue};
+use crate::{arguments, store, Queue};
 use bilibi_authz::{SystemAuthentication, SystemScope};
 use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_database_pool::Pool;
@@ -239,7 +239,6 @@ pub struct Execution {
     /// principal's (`Authentication::for_system`, SP1), built per attempt.
     scope: Box<Scope>,
     ai_connection: Option<i64>,
-    ai_policy: OnAiTenantOff,
     token: String,
     trace: String,
     capability: &'static str,
@@ -332,47 +331,15 @@ impl Execution {
         if tx.context().tenant != tenant {
             return Err(Error::Forbidden);
         }
-        let updated = if self.ai_connection.is_some() && self.ai_policy != OnAiTenantOff::Finish {
-            store::lock_ai_hold_shared(tx.sql(), tenant).await?;
-            match (
-                store::ai_hold_reason(tx.sql(), tenant).await?.as_deref(),
-                self.ai_policy,
-            ) {
-                (Some(reason), OnAiTenantOff::Hold) => {
-                    tx.sql().execute(
-                        "UPDATE base_queue_jobs
-                         SET state='held',held_at=clock_timestamp(),hold_reason=$4,attempt=attempt-1,
-                             updated_at=clock_timestamp(),lease_token=NULL,lease_expires_at=NULL
-                         WHERE tenant_id=$1 AND id=$2 AND state='executing' AND lease_token=$3 AND lease_expires_at>clock_timestamp()",
-                        &[&tenant, &self.job_id, &self.token, &reason],
-                    ).await?
-                }
-                (Some(reason), OnAiTenantOff::Cancel) => {
-                    tx.sql().execute(
-                        "UPDATE base_queue_jobs
-                         SET state='cancelled',cancelled_at=clock_timestamp(),failure_code=$4,attempt=attempt-1,
-                             held_at=NULL,hold_reason=NULL,updated_at=clock_timestamp(),lease_token=NULL,lease_expires_at=NULL
-                         WHERE tenant_id=$1 AND id=$2 AND state='executing' AND lease_token=$3 AND lease_expires_at>clock_timestamp()",
-                        &[&tenant, &self.job_id, &self.token, &reason],
-                    ).await?
-                }
-                _ => {
-                    tx.sql().execute(
-                        "UPDATE base_queue_jobs SET state='scheduled',attempt=attempt-1,available_at=$4,
-                            updated_at=clock_timestamp(),lease_token=NULL,lease_expires_at=NULL
-                        WHERE tenant_id=$1 AND id=$2 AND state='executing' AND lease_token=$3 AND lease_expires_at>clock_timestamp()",
-                        &[&tenant, &self.job_id, &self.token, &run_at],
-                    ).await?
-                }
-            }
-        } else {
-            tx.sql().execute(
+        let updated = tx
+            .sql()
+            .execute(
                 "UPDATE base_queue_jobs SET state='scheduled',attempt=attempt-1,available_at=$4,
                     updated_at=clock_timestamp(),lease_token=NULL,lease_expires_at=NULL
                 WHERE tenant_id=$1 AND id=$2 AND state='executing' AND lease_token=$3 AND lease_expires_at>clock_timestamp()",
                 &[&tenant, &self.job_id, &self.token, &run_at],
-            ).await?
-        };
+            )
+            .await?;
         if updated == 0 {
             return Err(Error::Conflict);
         }
@@ -898,7 +865,6 @@ impl Executor {
                 identity,
                 scope,
                 ai_connection: row.get("ai_connection_id"),
-                ai_policy: self.queue.workers().ai_policy(worker.id),
                 token: claim.token.clone(),
                 trace: row.get("trace_id"),
                 capability,

@@ -5,11 +5,14 @@
 //! Proves:
 //! 1. Queue records `ai_connection_id` on AI-queued jobs (historical reference,
 //!    no Core FK) and leaves it NULL on browser-queued jobs.
-//! 2. Turning AI Connect off (`core.agent.tenant_ai.switch_off`) moves that
-//!    tenant's not-yet-started AI-queued jobs to `held` (`hold_reason =
-//!    'ai_tenant_off'`) in the same transaction, while an already-running
-//!    (`executing`) AI job, browser-queued jobs, and other tenants' AI jobs are
-//!    untouched.
+//! 2. Turning AI Connect off (`core.agent.tenant_ai.switch_off`) waits for
+//!    in-flight AI write transactions (`AgentAccess::prove(lock = true)`),
+//!    holds Hold-policy AI-started jobs (`available`, `scheduled`, `retryable`,
+//!    and later continuation slices queued via `Queue::enqueue_next`) with
+//!    `hold_reason = 'ai_tenant_off'`, and cancels default Cancel-policy
+//!    workers with `failure_code = 'ai_tenant_off'` in the same transaction,
+//!    while running attempts finish their current slice and browser-queued and
+//!    other-tenant AI jobs stay untouched.
 //! 3. Turning AI Connect back on in the browser resumes nothing by itself, and
 //!    an AI app cannot resume a held job.
 //! 4. Bulk Data import (`/imports/{id}`) and update (`/updates/{id}`) pages
@@ -27,10 +30,8 @@
 //! Environment: BILIBI_DISPOSABLE_HOLD_AI_JOBS_DEMO=yes and DATABASE_URL.
 use bilibi_base::agent_api::page::{Call, PageContracts};
 use bilibi_base::bulk_data::{BulkData, RunState, UpdateState};
-use bilibi_base::settings::Settings;
 use bilibi_core::agent::{
     AgentAccess, Decision, OAuthError, CLIENT_ID, MANAGE_TENANT_SWITCH, SWITCH_OFF_TENANT_AI,
-    TENANT_AI_ENABLED,
 };
 use bilibi_database::{Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::{Contribution, Layer, Module, Provenance, Service};
@@ -459,7 +460,6 @@ async fn main() -> Result<()> {
         .services
         .get::<PageContracts>(bilibi_base::agent_api::page::SERVICE)?;
     let queue = app.services.get::<Queue>(bilibi_queue::SERVICE)?;
-    let settings = app.services.get::<Settings>("base/settings.store")?;
     let mutations = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
@@ -910,20 +910,27 @@ async fn main() -> Result<()> {
         .await
         .map_err(|_| internal("slice 1 did not start"))?;
 
-    // B2: Open a concurrent AI write transaction on its own task (ADR 38) holding
-    // the shared advisory lock on agent_access.enabled with a newly inserted AI job
-    // (uncommitted). Switch-off must wait for it to commit and then hold that job too.
+    // B2: Open a concurrent AI write transaction on its own task (ADR 38) through
+    // AgentAccess::prove(lock = true) with NO job inserted before switch-off starts
+    // (so Queue's own hold lock is not held yet). Switch-off must wait on the
+    // Settings shared lock acquired by prove(lock = true), then hold the job once
+    // the in-flight transaction inserts it and commits.
     let inflight_ready = Arc::new(Notify::new());
     let inflight_commit = Arc::new(Notify::new());
     let inflight_ready_bg = inflight_ready.clone();
     let inflight_commit_bg = inflight_commit.clone();
     let pool_bg = pool.clone();
     let mutations_bg = mutations.clone();
-    let settings_bg = settings.clone();
-    let queue_bg = queue.clone();
+    let grants_bg = grants.clone();
+    let token_inflight = token_t1.clone();
     let ai_scope_bg = ai_scope_t1.clone();
+    let queue_bg = queue.clone();
     let inflight_task = tokio::spawn(async move {
         let mut inflight_db = pool_bg.open();
+        let claims = grants_bg
+            .authenticate(&inflight_db, &token_inflight, None)
+            .await
+            .map_err(|e| internal(format!("inflight authenticate: {e:?}")))?;
         let inflight_client = inflight_db.get_mut().await?;
         let mut inflight_tx = mutations_bg
             .begin(
@@ -931,26 +938,33 @@ async fn main() -> Result<()> {
                 ai_scope_bg.mutation_context("walkthrough.inflight_ai"),
             )
             .await?;
-        settings_bg
-            .lock_tenant_override_shared(inflight_tx.sql(), 1, TENANT_AI_ENABLED)
-            .await?;
+        let proved_scope = grants_bg
+            .prove(
+                inflight_tx.sql(),
+                &claims,
+                true,
+                "walkthrough-inflight-b2",
+                None,
+            )
+            .await
+            .map_err(|e| internal(format!("inflight prove: {e:?}")))?;
+        inflight_ready_bg.notify_one();
+        inflight_commit_bg.notified().await;
         let job_id = queue_bg
             .enqueue_for(
                 &mut inflight_tx,
-                &ai_scope_bg,
+                &proved_scope,
                 SLICE_WORKER,
                 json!({"slice": 3}),
             )
             .await?
             .id();
-        inflight_ready_bg.notify_one();
-        inflight_commit_bg.notified().await;
         inflight_tx.commit().await?;
         Ok::<i64, Error>(job_id)
     });
     tokio::time::timeout(Duration::from_secs(10), inflight_ready.notified())
         .await
-        .map_err(|_| internal("inflight tx did not acquire shared lock"))?;
+        .map_err(|_| internal("inflight tx did not acquire shared lock via prove(lock=true)"))?;
 
     // 2. Turn Tenant 1 AI Connect off concurrently while inflight_tx holds the shared lock.
     let addr_bg = addr.clone();

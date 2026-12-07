@@ -360,7 +360,7 @@ inventory::submit! {
             operations: &[Operation {
                 key: SWITCH_OFF_TENANT_AI,
                 title: "Turn AI Connect off in this tenant",
-                summary: "Turn AI Connect off for this tenant, cancelling pending reviews and 2FA confirmations and holding not-yet-started AI-queued background jobs while keeping connections and permissions intact. Turning AI Connect back on is browser-only.",
+                summary: "Turn AI Connect off for this tenant, cancelling pending reviews and 2FA confirmations and holding or cancelling queued AI background jobs (including retries and later slices) while keeping connections and permissions intact. Turning AI Connect back on is browser-only.",
                 keywords: &["ai", "tenant", "switch", "off", "disable", "stop", "kill"],
                 capability: MANAGE_TENANT_SWITCH,
                 input: switch_off_input_schema,
