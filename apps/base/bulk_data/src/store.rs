@@ -202,6 +202,11 @@ pub struct Run {
     /// The job working on the run ended without finishing it: its person
     /// lost access, or it failed every attempt. Cancel to start again.
     pub stopped: bool,
+    /// The job was held when an administrator turned AI Connect off for the
+    /// tenant; the person who started it can resume or cancel it in the browser.
+    pub held: bool,
+    /// Reason the job is held (for example `ai_tenant_off`), when `held` is true.
+    pub hold_reason: Option<String>,
     /// An owner erased a person whose data this run's file or row details
     /// could hold: the file is gone (or about to go) and each row's source
     /// key and message are blank. Outcomes and record ids stay.
@@ -290,6 +295,8 @@ impl Run {
             run: Counts::default(),
             undo: UndoCounts::default(),
             stopped: false,
+            held: false,
+            hold_reason: None,
             erased,
             next_row: row.get("next_row"),
             undo_next_row: row.get("undo_next_row"),
@@ -319,7 +326,9 @@ impl Run {
             "format": self.format.as_str(),
             "columns": self.header,
             "rows": self.row_count,
-            "state": if self.stopped { "stopped" } else { self.state.as_str() },
+            "state": if self.held { "held" } else if self.stopped { "stopped" } else { self.state.as_str() },
+            "held": self.held,
+            "hold_reason": self.hold_reason,
             "path": format!("/imports/{}", self.id),
             "erased": self.erased,
             "pass": self.pass.map(Pass::as_str),
@@ -461,18 +470,29 @@ pub(crate) async fn count(
         .collect();
     if !jobs.is_empty() {
         let mut maybe_stopped: Vec<(i64, i64)> = Vec::new();
+        let mut maybe_held: Vec<(i64, i64, Option<String>)> = Vec::new();
         for status in bilibi_queue::states(client, tenant, &jobs).await? {
             if status.state.terminal() {
                 for run in runs.iter().filter(|run| run.job_id == Some(status.id)) {
                     maybe_stopped.push((run.id, status.id));
                 }
+            } else if status.state == bilibi_queue::State::Held {
+                for run in runs.iter().filter(|run| run.job_id == Some(status.id)) {
+                    maybe_held.push((run.id, status.id, status.hold_reason.clone()));
+                }
             }
         }
-        if !maybe_stopped.is_empty() {
-            // Re-read the run row before marking stopped: a slice handoff
-            // (`later`) or completion (`finish`) can commit between reading
+        if !maybe_stopped.is_empty() || !maybe_held.is_empty() {
+            // Re-read the run row before marking stopped or held: a slice handoff
+            // (`later`), resume, or completion (`finish`) can commit between reading
             // `runs` and reading `base_queue_jobs`, retiring the old job_id.
-            let check_ids: Vec<i64> = maybe_stopped.iter().map(|(id, _)| *id).collect();
+            let mut check_ids: Vec<i64> = maybe_stopped
+                .iter()
+                .map(|(id, _)| *id)
+                .chain(maybe_held.iter().map(|(id, _, _)| *id))
+                .collect();
+            check_ids.sort_unstable();
+            check_ids.dedup();
             for row in client
                 .query(
                     "SELECT id,state,job_id FROM base_bulk_data_runs WHERE tenant_id=$1 AND id=ANY($2)",
@@ -483,13 +503,22 @@ pub(crate) async fn count(
                 let id: i64 = row.get(0);
                 let state = RunState::parse(row.get(1));
                 let job_id: Option<i64> = row.get(2);
-                if state.is_ok_and(RunState::working)
-                    && maybe_stopped
+                if state.is_ok_and(RunState::working) {
+                    if maybe_stopped
                         .iter()
                         .any(|(rid, jid)| *rid == id && Some(*jid) == job_id)
-                {
-                    if let Some(run) = runs.iter_mut().find(|run| run.id == id) {
-                        run.stopped = true;
+                    {
+                        if let Some(run) = runs.iter_mut().find(|run| run.id == id) {
+                            run.stopped = true;
+                        }
+                    } else if let Some((_, _, reason)) = maybe_held
+                        .iter()
+                        .find(|(rid, jid, _)| *rid == id && Some(*jid) == job_id)
+                    {
+                        if let Some(run) = runs.iter_mut().find(|run| run.id == id) {
+                            run.held = true;
+                            run.hold_reason = reason.clone();
+                        }
                     }
                 }
             }

@@ -118,6 +118,11 @@ pub struct UpdateRun {
     /// Its job ended without finishing (its person lost access, or every
     /// attempt failed): cancel it and start again.
     pub stopped: bool,
+    /// Its job was held when an administrator turned AI Connect off for the
+    /// tenant; the person who started it can resume or cancel it in the browser.
+    pub held: bool,
+    /// Reason the job is held (for example `ai_tenant_off`), when `held` is true.
+    pub hold_reason: Option<String>,
     pub trace_id: Option<String>,
     pub version: i64,
     #[serde(serialize_with = "stamp")]
@@ -158,6 +163,8 @@ impl UpdateRun {
             error: row.get("error"),
             job_id: row.get("job_id"),
             stopped: false,
+            held: false,
+            hold_reason: None,
             trace_id: row.get("trace_id"),
             version: row.get("version"),
             created_at: instant(row.get("created")),
@@ -252,8 +259,8 @@ async fn count(client: &impl GenericClient, tenant: i64, runs: &mut [UpdateRun])
     Ok(())
 }
 
-/// Marks updates whose job Queue ended while they still had work as
-/// `stopped`, with one look at Queue for them all.
+/// Marks updates whose job Queue ended or held while they still had work,
+/// with one look at Queue for them all.
 async fn mark_stopped(
     client: &impl GenericClient,
     tenant: i64,
@@ -267,15 +274,23 @@ async fn mark_stopped(
     if jobs.is_empty() {
         return Ok(());
     }
-    let ended: std::collections::HashSet<i64> = bilibi_queue::states(client, tenant, &jobs)
-        .await?
-        .into_iter()
-        .filter(|status| status.state.terminal())
-        .map(|status| status.id)
-        .collect();
+    let mut ended = std::collections::HashSet::new();
+    let mut held = std::collections::HashMap::new();
+    for status in bilibi_queue::states(client, tenant, &jobs).await? {
+        if status.state.terminal() {
+            ended.insert(status.id);
+        } else if status.state == bilibi_queue::State::Held {
+            held.insert(status.id, status.hold_reason);
+        }
+    }
     let candidates: Vec<i64> = runs
         .iter()
-        .filter(|run| run.state.working() && run.job_id.is_some_and(|job| ended.contains(&job)))
+        .filter(|run| {
+            run.state.working()
+                && run
+                    .job_id
+                    .is_some_and(|job| ended.contains(&job) || held.contains_key(&job))
+        })
         .map(|run| run.id)
         .collect();
     if candidates.is_empty() {
@@ -291,7 +306,12 @@ async fn mark_stopped(
         let id: i64 = row.get(0);
         let job: Option<i64> = row.get(1);
         if let Some(run) = runs.iter_mut().find(|run| run.id == id && run.job_id == job) {
-            run.stopped = true;
+            if job.is_some_and(|jid| ended.contains(&jid)) {
+                run.stopped = true;
+            } else if let Some(reason) = job.and_then(|jid| held.get(&jid)) {
+                run.held = true;
+                run.hold_reason = reason.clone();
+            }
         }
     }
     Ok(())
@@ -615,6 +635,65 @@ impl BulkData {
         Ok(run)
     }
 
+    /// Checks that the person's held update may be resumed in the browser.
+    pub(crate) async fn resumable_update(
+        &self,
+        client: &impl GenericClient,
+        scope: &Scope,
+        id: i64,
+        version: i64,
+        lock: bool,
+    ) -> std::result::Result<UpdateRun, WriteError> {
+        if scope.agent().is_some() {
+            return Err(WriteError::Access);
+        }
+        bilibi_authz::authorize_key(client, scope, UPDATE_VIEW).await?;
+        let mut run = load(client, scope, id, lock).await?;
+        let (_, bulk) = self.updatable(&run.record_type)?;
+        bilibi_authz::authorize_key(client, scope, bulk.capability).await?;
+        if run.version != version {
+            return Err(WriteError::Stale);
+        }
+        if !run.state.working() {
+            return Err(refused("update_id", "has already ended"));
+        }
+        mark_stopped(client, scope.tenant(), std::slice::from_mut(&mut run)).await?;
+        if !run.held {
+            return Err(refused("update_id", "is not held"));
+        }
+        Ok(run)
+    }
+
+    /// Resumes the person's held bulk update in the browser.
+    pub(crate) async fn resume_update(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        id: i64,
+        version: i64,
+    ) -> std::result::Result<UpdateRun, WriteError> {
+        let old = self
+            .resumable_update(tx.sql(), scope, id, version, true)
+            .await?;
+        let job_id = old.job_id.ok_or(WriteError::Backend(Error::Conflict))?;
+        bilibi_queue::resume_for(tx, scope, job_id).await?;
+        let tenant = scope.tenant();
+        let mut old_ev = old.evidence();
+        old_ev["held"] = json!(true);
+        let run = tx
+            .mutate(move |sql| {
+                Box::pin(async move {
+                    let row = sql.query_one(&format!("UPDATE base_bulk_data_updates SET version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING {COLUMNS}"), &[&tenant, &id]).await?;
+                    let run = UpdateRun::from_row(&row)?;
+                    let mut new_ev = run.evidence();
+                    new_ev["held"] = json!(false);
+                    Ok((run.clone(), vec![Change { kind: "base/bulk_data.update".into(), id, old: old_ev, new: new_ev }]))
+                })
+            })
+            .await?;
+        Ok(run)
+    }
+
     /// Stops the person's update; records already updated stay.
     pub(crate) async fn cancel_update(
         &self,
@@ -626,6 +705,9 @@ impl BulkData {
         let old = self
             .cancellable_update(tx.sql(), scope, id, version, true)
             .await?;
+        if let Some(job_id) = old.job_id {
+            bilibi_queue::cancel_for(tx, scope, job_id).await?;
+        }
         let tenant = scope.tenant();
         let run = tx
             .mutate(move |sql| {

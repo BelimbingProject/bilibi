@@ -167,17 +167,18 @@ fn when(display: &DisplayContext, id: &str, at: Timestamp) -> Result<Html> {
 
 /// The run's state as people read it.
 fn status(run: &Run) -> Result<Html> {
-    render(match (run.state, run.stopped) {
-        (_, true) => Badge::status(BadgeKind::Danger, "Stopped"),
-        (RunState::Draft, _) => Badge::status(BadgeKind::Neutral, "To map"),
-        (RunState::Previewing, _) => Badge::status(BadgeKind::Plain, "Checking"),
-        (RunState::Previewed, _) => Badge::status(BadgeKind::Neutral, "Checked"),
-        (RunState::Running, _) => Badge::status(BadgeKind::Plain, "Importing"),
-        (RunState::Paused, _) => Badge::status(BadgeKind::Warning, "Paused"),
-        (RunState::Completed, _) => Badge::status(BadgeKind::Success, "Imported"),
-        (RunState::Undoing, _) => Badge::status(BadgeKind::Plain, "Undoing"),
-        (RunState::Undone, _) => Badge::status(BadgeKind::Neutral, "Undo finished"),
-        (RunState::Cancelled, _) => Badge::status(BadgeKind::Warning, "Cancelled"),
+    render(match (run.state, run.stopped, run.held) {
+        (_, _, true) => Badge::status(BadgeKind::Warning, "Held"),
+        (_, true, _) => Badge::status(BadgeKind::Danger, "Stopped"),
+        (RunState::Draft, _, _) => Badge::status(BadgeKind::Neutral, "To map"),
+        (RunState::Previewing, _, _) => Badge::status(BadgeKind::Plain, "Checking"),
+        (RunState::Previewed, _, _) => Badge::status(BadgeKind::Neutral, "Checked"),
+        (RunState::Running, _, _) => Badge::status(BadgeKind::Plain, "Importing"),
+        (RunState::Paused, _, _) => Badge::status(BadgeKind::Warning, "Paused"),
+        (RunState::Completed, _, _) => Badge::status(BadgeKind::Success, "Imported"),
+        (RunState::Undoing, _, _) => Badge::status(BadgeKind::Plain, "Undoing"),
+        (RunState::Undone, _, _) => Badge::status(BadgeKind::Neutral, "Undo finished"),
+        (RunState::Cancelled, _, _) => Badge::status(BadgeKind::Warning, "Cancelled"),
     })
 }
 
@@ -332,6 +333,7 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageW
         ("undo", "base.bulk_data.import.undo"),
         ("save_mapping", "base.bulk_data.mapping.save"),
         ("cancel_update", "base.bulk_data.update.cancel"),
+        ("resume_update", "base.bulk_data.update.resume"),
     ],
     pending: Pending::Temporary { events: &["receive"], reason: "Receiving a CSV stores it as a private artifact and opens its run: Artifacts takes bytes outside a contract, whose input is bounded at 1 MiB. Agent-supplied files come later (issue 133).", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
 }) }

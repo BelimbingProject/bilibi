@@ -27,9 +27,9 @@ pub(crate) fn render_control(enabled: bool) -> Result<Html> {
     })
     .map_err(|_| Error::Internal)?;
     let description = if enabled {
-        "AI apps connected by people in this tenant can read and save according to their permissions. Turning this off stops all AI requests and cancels pending reviews and 2FA confirmations in this tenant without revoking connections."
+        "AI apps connected by people in this tenant can read and save according to their permissions. Turning this off stops all AI requests, cancels pending reviews and 2FA confirmations, and holds not-yet-started AI-queued jobs without revoking connections."
     } else {
-        "AI Connect is off in this tenant. Every AI request here is refused. Connections keep their switches and permissions and resume when you turn this back on."
+        "AI Connect is off in this tenant. Every AI request here is refused, and not-yet-started AI-queued jobs are held. Connections keep their switches and permissions and resume when you turn this back on; held jobs stay waiting until their starter resumes or cancels them."
     };
     Html::render(&SectionHeading {
         id: "tenant-ai-switch-heading",

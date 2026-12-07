@@ -21,7 +21,8 @@ together. A returned `JobRef` is provisional until the outer commit. Queue audit
 rows exclude arguments; jobs should contain references, never secrets.
 
 Actor user and optional Person/Organisation/Affiliation IDs are captured in
-separate columns, together with the selected work company, worker owner and trace ID. Names, email, CSRF,
+separate columns, together with the selected work company, optional originating
+AI connection ID (`ai_connection_id`), worker owner and trace ID. Names, email, CSRF,
 sessions and passwords are never copied. These are historical references, not
 proofs of current authority. There are no foreign keys to Core identities: a job
 survives deletion so execution can record an explicit refusal.
@@ -121,12 +122,17 @@ principal's name and grants. A handler written when a system job had no scope
 may still refuse `Identity::System`. `Execution::begin` re-proves the same
 identity inside the owner's transaction.
 
-`lookup` and bounded `states` return redacted state/attempt/failure
-facts including terminal states. Trusted owner/scheduler adapters supply a
-proven tenant; UI/API adapters must authorize their own reads. `cancel_for` and
+`lookup` and bounded `states` return redacted state/attempt/failure/hold
+facts including terminal and `held` states. Trusted owner/scheduler adapters supply a
+proven tenant; UI/API adapters must authorize their own reads. `hold_ai_for_tenant`
+moves a tenant's not-yet-started (`available`/`scheduled`, `attempt = 0`, never attempted)
+jobs queued through any AI connection to `held` inside the caller's audited transaction,
+recording a `base/queue.job` audit change per held job while leaving running jobs untouched.
+`resume_for` moves a `held` job back to `available` in an audited browser-only transaction
+(refusing AI agent scopes) and records a `base/queue.job` audit change. `cancel_for` and
 `retry_for` join an owner-authorized audited transaction and require matching
-scope/context. Cancel is idempotent for terminal jobs. Explicit retry resets the
-attempt budget of cancelled/discarded/retryable/scheduled jobs; completed and
+scope/context. Cancel is idempotent for terminal jobs and also cancels `held` jobs. Explicit retry resets the
+attempt budget of cancelled/discarded/retryable/scheduled jobs; completed, held and
 executing jobs refuse replay. User-delegated and named system-principal jobs are supported; anonymous work
 and uniqueness policy remain separate extensions.
 User-delegated impersonation (`enqueue_for`, `cancel_for`, `retry_for`) is refused until Tenancy supplies a sealed impersonator facet;
@@ -253,7 +259,7 @@ disposable specimen DB.
 
 User job scopes carry `Channel::Job` through `Execution::scope`, `Execution::identity` and live reproof. Passing a job scope directly to an owner facade keeps background restrictions, including Workflow's refusal to approve.
 
-Queue's implementation modules are private. Import `Execution`, `Executor`, `Config`, handlers, observers, endings and job-state types from `bilibi_queue`; use its root `lookup`, `states`, `cancel_for`, `retry_for` and `validate_arguments` APIs. Their authorization and lease rules are unchanged.
+Queue's implementation modules are private. Import `Execution`, `Executor`, `Config`, handlers, observers, endings and job-state types from `bilibi_queue`; use its root `lookup`, `states`, `hold_ai_for_tenant`, `resume_for`, `cancel_for`, `retry_for` and `validate_arguments` APIs. Their authorization and lease rules are unchanged.
 
 ## Throughput walkthrough
 

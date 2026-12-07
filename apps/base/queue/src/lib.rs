@@ -60,6 +60,7 @@ impl Queue {
             organisation: scope.actor().organisation().map(|id| id.get()),
             affiliation: scope.actor().affiliation().map(|id| id.get()),
             company: scope.current_company().map(|id| id.get()),
+            ai_connection: scope.agent().map(|agent| agent.connection()),
         };
         self.insert(tx, scope.tenant(), actor, worker_id, args, None)
             .await
@@ -193,15 +194,15 @@ impl Queue {
                 .await?;
         }
         tx.mutate(move |sql|Box::pin(async move {
-            let (kind, actor_id, principal, person, organisation, affiliation, company) = match &actor {
-                Actor::User { user, person, organisation, affiliation, company } => ("user", *user, None, *person, *organisation, *affiliation, *company),
-                Actor::System(principal) => ("system", 0, Some(principal.as_str()), None, None, None, None),
+            let (kind, actor_id, principal, person, organisation, affiliation, company, ai_connection) = match &actor {
+                Actor::User { user, person, organisation, affiliation, company, ai_connection } => ("user", *user, None, *person, *organisation, *affiliation, *company, *ai_connection),
+                Actor::System(principal) => ("system", 0, Some(principal.as_str()), None, None, None, None, None),
             };
-            let row = sql.query_one("INSERT INTO base_queue_jobs(tenant_id,worker_id,worker_module,args,actor_kind,actor_id,system_principal,person_id,organisation_id,affiliation_id,trace_id,max_attempts,work_company_id,available_at,state,fifo_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,COALESCE($14,clock_timestamp()),CASE WHEN $14::timestamptz > clock_timestamp() THEN 'scheduled' ELSE 'available' END,$15) RETURNING id,state", &[&tenant,&worker.id,&worker.module,&args,&kind,&actor_id,&principal,&person,&organisation,&affiliation,&trace,&worker.definition.max_attempts,&company,&available_at,&fifo_key]).await?;
+            let row = sql.query_one("INSERT INTO base_queue_jobs(tenant_id,worker_id,worker_module,args,actor_kind,actor_id,system_principal,person_id,organisation_id,affiliation_id,trace_id,max_attempts,work_company_id,available_at,state,fifo_key,ai_connection_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,COALESCE($14,clock_timestamp()),CASE WHEN $14::timestamptz > clock_timestamp() THEN 'scheduled' ELSE 'available' END,$15,$16) RETURNING id,state", &[&tenant,&worker.id,&worker.module,&args,&kind,&actor_id,&principal,&person,&organisation,&affiliation,&trace,&worker.definition.max_attempts,&company,&available_at,&fifo_key,&ai_connection]).await?;
             let id = row.get("id");
             let state: &str = row.get("state");
             // No args, names, email or credential material enters audit evidence.
-            let change = Change {kind:"base/queue.job".into(),id,old:Value::Null,new:json!({"worker":worker.id,"state":state,"actor_kind":kind,"actor_id":actor_id,"system_principal":principal,"max_attempts":worker.definition.max_attempts})};
+            let change = Change {kind:"base/queue.job".into(),id,old:Value::Null,new:json!({"worker":worker.id,"state":state,"actor_kind":kind,"actor_id":actor_id,"system_principal":principal,"ai_connection_id":ai_connection,"max_attempts":worker.definition.max_attempts})};
             Ok((JobRef{id},vec![change]))
         })).await
     }
@@ -213,13 +214,14 @@ enum Actor {
         organisation: Option<i64>,
         affiliation: Option<i64>,
         company: Option<i64>,
+        ai_connection: Option<i64>,
     },
     System(String),
 }
 inventory::submit! {
     Module {id:"base/queue",layer:bilibi_module_registry::Layer::Base,
         dependencies:&["base/module_registry","base/database","base/audit","base/tenancy","base/authz"],
-        migrations:&[("base-queue-001",include_str!("../migrations/001-queue.sql")),("base-queue-002",include_str!("../migrations/002-queue-system-actor.sql")),("base-queue-003-work-company",include_str!("../migrations/003-work-company.sql")),("base-queue-004-job-endings",include_str!("../migrations/004-job-endings.sql")),("base-queue-005-status-counts",include_str!("../migrations/005-status-counts.sql")),("base-queue-006-tenant-fifo",include_str!("../migrations/006-tenant-fifo.sql"))],
+        migrations:&[("base-queue-001",include_str!("../migrations/001-queue.sql")),("base-queue-002",include_str!("../migrations/002-queue-system-actor.sql")),("base-queue-003-work-company",include_str!("../migrations/003-work-company.sql")),("base-queue-004-job-endings",include_str!("../migrations/004-job-endings.sql")),("base-queue-005-status-counts",include_str!("../migrations/005-status-counts.sql")),("base-queue-006-tenant-fifo",include_str!("../migrations/006-tenant-fifo.sql")),("base-queue-007-ai-connection-hold",include_str!("../migrations/007-ai-connection-hold.sql"))],
         services:&[Service {id:"base/queue.store",factory:|_| {
             let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;
             Ok(Arc::new(Queue::new(Workers::from_catalog(&catalog)?)))
@@ -233,5 +235,8 @@ pub use execution::{
     Executor, Handler, HandlerBinding, HandlerFuture, HandlerService, Identity, JobFacts, Observer,
     ObserverBinding, ObserverService, Outcome, CAPABILITY_POLICIES, ENDINGS, HANDLERS, OBSERVERS,
 };
-pub use store::{cancel_for, health_status, lookup, retry_for, states, JobStatus, State};
+pub use store::{
+    cancel_for, health_status, hold_ai_for_tenant, lookup, resume_for, retry_for, states,
+    JobStatus, State,
+};
 pub const SERVICE: &str = "base/queue.store";
