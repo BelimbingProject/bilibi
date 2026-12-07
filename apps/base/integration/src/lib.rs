@@ -4,7 +4,8 @@
 //! caller opts into bounded, mandatory-redacted structured previews.
 //!
 //! `send`/`stream` are the only outgoing HTTP path; `ConnectorPolicy` is the
-//! operator's check on where a connector's own socket may go; `record_incoming` and
+//! operator's check on where a connector's own socket, or an HTTP call
+//! `Outgoing::pinned` to what it checked, may go; `record_incoming` and
 //! `record_incoming_system` are the API adapter seam, called once after
 //! dispatch. Recording is a machine measurement on an independent connection,
 //! outside the caller's transaction and outside mutation capture; manual
