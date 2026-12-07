@@ -60,6 +60,10 @@ on:
       only:
         description: Walkthrough names to run, space-separated (default, all)
         required: false
+      unsharded:
+        description: Run the original five groups for a timing comparison
+        type: boolean
+        default: false
       extra:
         description: Extra WALKTHROUGHS lines for examples the script does not list yet, separated by a comma
         required: false
@@ -82,6 +86,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       affected: ${{ steps.decide.outputs.affected }}
+      matrix: ${{ steps.matrix.outputs.value }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -94,9 +99,22 @@ jobs:
         run: python3 scripts/compatibility.py affected platform
       - name: Every example is listed as run or not run
         run: scripts/run-walkthroughs.sh --check
+      - name: Check both walkthrough schedules against the runnable list
+        run: python3 scripts/check-walkthrough-matrix.py
+      - name: Plan walkthrough batches
+        id: matrix
+        if: steps.decide.outputs.affected == 'true'
+        env:
+          # Keep the main cache producer and the cross-checkout/filtered manual flow unchanged.
+          UNSHARDED: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.unsharded || inputs.ref != '' || inputs.only != '' || inputs.extra != '')) }}
+        run: |
+          args=()
+          if [[ $UNSHARDED == true ]]; then args+=(--unsharded); fi
+          matrix=$(scripts/run-walkthroughs.sh --list | python3 scripts/plan-walkthroughs.py "${args[@]}")
+          printf 'value=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
 
   walkthroughs:
-    name: Walkthroughs (${{ matrix.group }})
+    name: Walkthroughs (${{ matrix.name }})
     needs: decide
     if: needs.decide.outputs.affected == 'true'
     runs-on: ubuntu-latest
@@ -104,8 +122,7 @@ jobs:
 
     strategy:
       fail-fast: false
-      matrix:
-        group: [base, privacy, core, web, mounted]
+      matrix: ${{ fromJSON(needs.decide.outputs.matrix || '{"include":[]}') }}
 
     env:
       DATABASE_URL: postgres://bilibi:bilibi@localhost:5432/bilibi
@@ -174,13 +191,13 @@ jobs:
           echo "WALKTHROUGH_CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
 
       - name: Restore the language model
-        if: matrix.group == 'base'
+        if: matrix.model
         uses: actions/cache@v5
         with:
           path: ~/.cache/bilibi-language-model
           key: language-model-${{ hashFiles('apps/base/language_detection/model.json') }}
       - name: Provision the pinned language model
-        if: matrix.group == 'base'
+        if: matrix.model
         run: |
           # The publisher's download failing is not a fault of this change: the
           # language walkthrough is then skipped with a warning, the rest run.
@@ -194,7 +211,7 @@ jobs:
         env:
           WALKTHROUGH_GROUP: ${{ matrix.group }}
           WALKTHROUGH_LOGS: ${{ runner.temp }}/walkthrough-logs
-          ONLY: ${{ inputs.only }}
+          ONLY: ${{ matrix.tests || inputs.only }}
           EXTRA: ${{ inputs.extra }}
         run: |
           script=scripts/run-walkthroughs.sh
@@ -205,14 +222,14 @@ jobs:
           fi
           WALKTHROUGH_EXTRA=$(printf '%s' "$EXTRA" | tr ',' '\n')
           export WALKTHROUGH_EXTRA
-          # shellcheck disable=SC2086 # one walkthrough name per word
-          "$script" $ONLY
+          read -ra names <<< "$ONLY"
+          "$script" "${names[@]}"
 
       - name: Keep the walkthrough output
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: walkthrough-logs-${{ matrix.group }}
+          name: walkthrough-logs-${{ matrix.name }}
           path: ${{ runner.temp }}/walkthrough-logs
           if-no-files-found: ignore
           retention-days: 14

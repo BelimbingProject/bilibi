@@ -11,6 +11,7 @@
 #
 #   scripts/run-walkthroughs.sh               every walkthrough in WALKTHROUGHS
 #   scripts/run-walkthroughs.sh visitor p6    only the named ones
+#   scripts/run-walkthroughs.sh --list        list runnable names for the CI matrix
 #   scripts/run-walkthroughs.sh --check       only check that every example is listed
 #   scripts/run-walkthroughs.sh --unmount     remove any fixture container left mounted
 #
@@ -468,6 +469,15 @@ if [[ ${1:-} == --unmount ]]; then
   done
   unmount_fixtures "${fixture_names[@]}"
   echo 'No fixture container is left mounted'
+  exit 0
+fi
+if [[ ${1:-} == --list ]]; then
+  for entry in "${WALKTHROUGHS[@]}"; do
+    IFS='|' read -r group name _ _ _ _ steps _ <<<"$entry"
+    model=0
+    [[ $steps != *@model* ]] || model=1
+    printf '%s|%s|%s\n' "$group" "$name" "$model"
+  done
   exit 0
 fi
 if [[ ${1:-} == --check ]]; then
