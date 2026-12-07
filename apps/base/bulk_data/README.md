@@ -8,7 +8,7 @@ Bilibi uses the same operation contracts for an import as it does when you add r
 
 ## Administration › Bulk data
 
-**Imports** (`/imports`) uploads files and shows import runs. **Exports** (`/exports`) shows CSV files from record lists. **Bulk updates** (`/updates`) shows changes started on record lists. Each history has its own access grant and lists only your runs at your current desk.
+**Imports** (`/imports`) uploads files and shows import runs. **Exports** (`/exports`) shows CSV files from record lists. **Bulk updates** (`/updates`) shows changes started on record lists. Each history has its own access grant and lists only your runs at your current desk. Without a desk, Imports still shows a summary of the runs you started in the current tenant: record type, last recorded status, row count and time. Files, mappings, row details and import actions still require the run’s desk.
 
 ## Universal discovery and opting in
 
@@ -183,7 +183,7 @@ Capabilities `admin.import.view` (Imports and import reads), `admin.import.creat
 | --- | --- | --- |
 | `base.bulk_data.types` | read | Record types (explicit and auto-discovered) the person may import, with available fields, supported formats, limits and undo support |
 | `base.bulk_data.schema` | read | The current input schema and supported formats for one target. See [AI Connect fast load](#ai-connect-fast-load). |
-| `base.bulk_data.import.list`, `.get`, `.rows` | read | Their runs, one run (with fitting saved mappings and possible parents), a pass's row results |
+| `base.bulk_data.import.list`, `.get`, `.rows` | read | Their runs, one run (with fitting saved mappings and possible parents), a pass's row results. Without a current desk, only `.list` works and returns safe metadata marked `summary_only`. |
 | `base.bulk_data.mapping.list` | read | Saved mappings of a record type |
 | `base.bulk_data.import.load` | write | Stage and queue one prepared file. See [AI Connect fast load](#ai-connect-fast-load). |
 | `base.bulk_data.import.preview`, `.start` | write | Map a run and start the dry run or the real run |

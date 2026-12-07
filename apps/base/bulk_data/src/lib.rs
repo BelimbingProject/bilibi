@@ -641,6 +641,19 @@ impl BulkData {
         Ok((runs, total))
     }
 
+    /// Read an owner's own tenant history when a desk is unavailable, without
+    /// giving that account access to any company's files or private row data.
+    pub(crate) async fn run_summaries(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        offset: i64,
+        limit: i64,
+    ) -> Result<(Vec<store::RunSummary>, i64)> {
+        bilibi_authz::authorize_key(client, scope, VIEW).await?;
+        store::summaries(client, scope, offset, limit.clamp(1, 100)).await
+    }
+
     async fn redact_run_mappings(
         &self,
         client: &impl GenericClient,
