@@ -167,9 +167,10 @@ impl Outgoing {
     /// system, possibly on a private network the operator opened). The host is
     /// never resolved again, so a name cannot answer the check with one address
     /// and the connection with another. Proxies and redirects are off; TLS
-    /// still verifies the URL's host. A URL whose port is not the checked one,
-    /// or whose host is an address the check did not admit, is
-    /// `Failure::Invalid` and sends nothing.
+    /// still verifies the URL's host against the public roots alone, whatever
+    /// `trust_system_roots` says. A URL whose port is not the checked one, or
+    /// whose host is an address the check did not admit, is `Failure::Invalid`
+    /// and sends nothing.
     pub fn pinned(mut self, destination: &Destination) -> Self {
         self.pinned = Some(destination.addresses().to_vec());
         self.public_https = false;
@@ -180,7 +181,7 @@ impl Outgoing {
     /// Also trust the server's own certificate store (`/etc/ssl/certs`, where
     /// `update-ca-certificates` puts a private authority). Only for a call to
     /// an address the operator chose; every other call trusts the public
-    /// roots alone.
+    /// roots alone. A `pinned` or `public_https` call ignores this.
     pub fn trust_system_roots(mut self) -> Self {
         self.system_roots = true;
         self
@@ -421,7 +422,7 @@ impl Integration {
             }
             let host = url.host_str().ok_or(Failure::Invalid)?;
             build_client(
-                outgoing.system_roots,
+                false,
                 false,
                 Some((host.trim_matches(['[', ']']), addresses)),
             )

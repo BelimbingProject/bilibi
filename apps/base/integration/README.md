@@ -90,7 +90,7 @@ let reply = integration.send(origin, &call, Outgoing::get(url).pinned(&destinati
 
 - The call connects only to `destination.addresses()`; the URL's host is never resolved again. A name that now gives another address, or none, changes nothing.
 - Proxies and redirects are off: a 3xx is the reply. A `Location` the server returns is a new URL: check its host and pin it like the first.
-- TLS still verifies the URL's host. Add `trust_system_roots()` for a server the operator's own authority signed.
+- TLS still verifies the URL's host against the public roots only: `trust_system_roots()` has no effect on a pinned call.
 - `Failure::Invalid`, sending and recording nothing: a URL whose port is not the checked one, or whose host is an address the check did not admit.
 - `public_https()` and `pinned` replace each other: the last one set applies.
 
