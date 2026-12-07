@@ -3497,17 +3497,19 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     ) {
         return Err(Error::Internal.into());
     }
-    // 2. Owner-revoked connection returns ConnectionEnded with category revoked.
-    grants.revoke(db, &actor, exp_id).await?;
+    // 2. Owner-revoked connection returns ConnectionEnded with category revoked
+    //    for an unexpired access token (expired tokens are not copied to ended_tokens).
+    let (rev_id, rev_tokens) = connect(db, &grants, &actor, "Revoke check agent").await?;
+    grants.revoke(db, &actor, rev_id).await?;
     match grants
-        .authenticate(db, &exp_tokens.access_token, None)
+        .authenticate(db, &rev_tokens.access_token, None)
         .await
     {
         Err(error) => {
             let Some((Some((connection, code)), body)) = error.invalid_token_refusal() else {
                 return Err(Error::Internal.into());
             };
-            if connection != exp_id
+            if connection != rev_id
                 || code != "connection_ended:revoked"
                 || body["end_reason"] != "revoked"
             {
