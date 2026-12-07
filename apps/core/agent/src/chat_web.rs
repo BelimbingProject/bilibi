@@ -247,7 +247,7 @@ impl ChatListPage {
             )],
         ))
         .map_err(|_| Error::Internal)?;
-        let counts = PageCounts::new(u64::try_from(total).unwrap_or(0), page, page_size);
+        let counts = PageCounts::new(page, page_size, u64::try_from(total).unwrap_or(0));
         let pagination = Html::render(&Pagination::new("ai-chat-pagination", counts, &PAGE_SIZES))
             .map_err(|_| Error::Internal)?;
         let header_actions = if !impersonating {

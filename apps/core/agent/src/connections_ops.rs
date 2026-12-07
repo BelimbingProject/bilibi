@@ -639,7 +639,7 @@ inventory::submit! {
                     "cancel_tenant_ai_off",
                     "tenant_ai_on",
                 ],
-                reason: "The person approves connections, switches them on, turns tenant AI Connect back on, confirms 2FA, decides whether to save reviewed changes, edits connection handles, and starts or sends AI chat messages (ADR 40).",
+                reason: "The person approves connections, switches them or tenant AI Connect on, confirms 2FA, decides reviewed writes, edits connection handles, and sends AI chat (ADR 40).",
             },
         },
     )

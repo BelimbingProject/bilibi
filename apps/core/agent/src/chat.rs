@@ -1419,6 +1419,9 @@ impl ChatTransport for AgentAccess {
                     "timed_out": false,
                 }));
             }
+            // Ensure the session-end listener is running so ending a browser
+            // session immediately wakes waiting chat_next calls.
+            self.ensure_session_bridge();
             // Subscribe to PostgreSQL LISTEN/NOTIFY BEFORE re-checking DB so no
             // commit between the check and the wait is missed, then release the
             // pooled DB connection while waiting (ADR 38).

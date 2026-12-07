@@ -1822,6 +1822,21 @@ impl AgentAccess {
                         };
                         (conn_ids, recipients, chat_tenants)
                     };
+                    if !conn_ids.is_empty() && chat_tenants.is_empty() {
+                        if let Ok(client) = db.get().await {
+                            for conn_id in &conn_ids {
+                                let _ = client
+                                    .execute(
+                                        "SELECT pg_notify($1, $2)",
+                                        &[
+                                            &crate::chat::CHAT_NOTIFY_CHANNEL,
+                                            &format!("conn:{conn_id}"),
+                                        ],
+                                    )
+                                    .await;
+                            }
+                        }
+                    }
                     for tenant_id in chat_tenants {
                         let Ok(client) = db.get_mut().await else { continue };
                         let Ok(mut tx) = mutations

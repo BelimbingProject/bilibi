@@ -28,13 +28,109 @@ use bilibi_base::{
     workflow::{ActionRequest, ApprovalPolicyChange, Engine, SERVICE as WORKFLOW_SERVICE},
 };
 use bilibi_database::page_write::{self, Event as PageWriteEvent, Permit as PageWritePermit};
-use bilibi_database_pool::Pool;
 use bilibi_party_ids::{OrganisationId, PersonId};
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::{Authentication, Scope};
 use bilibi_web::App;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
+
+fn sha1_digest(data: &[u8]) -> [u8; 20] {
+    let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
+    let mut msg = data.to_vec();
+    let bit_len = (data.len() as u64) * 8;
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.as_chunks::<64>().0 {
+        let mut w = [0u32; 80];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[4 * i],
+                chunk[4 * i + 1],
+                chunk[4 * i + 2],
+                chunk[4 * i + 3],
+            ]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = h;
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A827999),
+                20..=39 => (b ^ c ^ d, 0x6ED9EBA1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
+                _ => (b ^ c ^ d, 0xCA62C1D6),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+    }
+    let mut out = [0u8; 20];
+    for (i, word) in h.iter().enumerate() {
+        out[4 * i..4 * i + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+fn totp_code(key: &str, step: u64) -> String {
+    let mut secret = Vec::new();
+    let (mut buffer, mut bits) = (0u64, 0u32);
+    for ch in key.chars().filter(|c| c.is_ascii_alphanumeric()) {
+        let val = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+            .find(ch.to_ascii_uppercase())
+            .expect("base32") as u64;
+        buffer = (buffer << 5) | val;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            secret.push((buffer >> bits) as u8);
+        }
+    }
+    let mut k = [0u8; 64];
+    if secret.len() > 64 {
+        k[..20].copy_from_slice(&sha1_digest(&secret));
+    } else {
+        k[..secret.len()].copy_from_slice(&secret);
+    }
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= k[i];
+        opad[i] ^= k[i];
+    }
+    let mut inner = Vec::with_capacity(72);
+    inner.extend_from_slice(&ipad);
+    inner.extend_from_slice(&step.to_be_bytes());
+    let inner_hash = sha1_digest(&inner);
+    let mut outer = Vec::with_capacity(84);
+    outer.extend_from_slice(&opad);
+    outer.extend_from_slice(&inner_hash);
+    let mac = sha1_digest(&outer);
+    let offset = (mac[19] & 0x0f) as usize;
+    let bin = ((u32::from(mac[offset] & 0x7f)) << 24)
+        | (u32::from(mac[offset + 1]) << 16)
+        | (u32::from(mac[offset + 2]) << 8)
+        | u32::from(mac[offset + 3]);
+    format!("{:06}", bin % 1_000_000)
+}
 
 fn ensure(cond: bool, msg: &str) {
     if !cond {
@@ -43,54 +139,96 @@ fn ensure(cond: bool, msg: &str) {
     }
 }
 
+#[derive(Clone)]
+struct HttpClient;
+
+fn decode_chunked(mut input: &str) -> String {
+    let mut out = String::new();
+    while let Some((size_hex, rest)) = input.split_once("\r\n") {
+        let size = usize::from_str_radix(size_hex.trim(), 16).unwrap_or(0);
+        if size == 0 {
+            break;
+        }
+        let take = size.min(rest.len());
+        out.push_str(&rest[..take]);
+        input = rest.get(take + 2..).unwrap_or("");
+    }
+    out
+}
+
+async fn send_http(
+    method: &str,
+    url: &str,
+    bearer: &str,
+    body: &[u8],
+    extra_headers: &[(&str, &str)],
+) -> (u16, Value) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let rest = url.strip_prefix("http://").expect("http:// url");
+    let (addr, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let path = format!("/{path}");
+    let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    let mut req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\
+         Authorization: Bearer {bearer}\r\n"
+    );
+    if !body.is_empty() {
+        req.push_str("Content-Type: application/json\r\n");
+        req.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    req.push_str("Accept: application/json, text/event-stream\r\n");
+    for &(k, v) in extra_headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).await.expect("write head");
+    if !body.is_empty() {
+        stream.write_all(body).await.expect("write body");
+    }
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.expect("read response");
+    let text = String::from_utf8_lossy(&raw);
+    let (head, body_str) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .unwrap_or(0);
+    let decoded = if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
+        decode_chunked(body_str)
+    } else {
+        body_str.to_owned()
+    };
+    let json = serde_json::from_str::<Value>(&decoded).unwrap_or(Value::Null);
+    (status, json)
+}
+
 async fn post_json(
-    client: &reqwest::Client,
+    _client: &HttpClient,
     url: &str,
     bearer: &str,
     body: &Value,
     extra_headers: &[(&str, &str)],
 ) -> (u16, Value) {
-    let mut req = client
-        .post(url)
-        .header("authorization", format!("Bearer {bearer}"))
-        .header("content-type", "application/json")
-        .header("accept", "application/json, text/event-stream");
-    for &(k, v) in extra_headers {
-        req = req.header(k, v);
-    }
-    let resp = req
-        .body(serde_json::to_vec(body).expect("encode json"))
-        .send()
-        .await
-        .expect("HTTP POST failed");
-    let status = resp.status().as_u16();
-    let bytes = resp.bytes().await.unwrap_or_default();
-    let json = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
-    (status, json)
+    let bytes = serde_json::to_vec(body).expect("encode json");
+    send_http("POST", url, bearer, &bytes, extra_headers).await
 }
 
 async fn get_json(
-    client: &reqwest::Client,
+    _client: &HttpClient,
     url: &str,
     bearer: &str,
     extra_headers: &[(&str, &str)],
 ) -> (u16, Value) {
-    let mut req = client
-        .get(url)
-        .header("authorization", format!("Bearer {bearer}"))
-        .header("accept", "application/json");
-    for &(k, v) in extra_headers {
-        req = req.header(k, v);
-    }
-    let resp = req.send().await.expect("HTTP GET failed");
-    let status = resp.status().as_u16();
-    let bytes = resp.bytes().await.unwrap_or_default();
-    let json = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
-    (status, json)
+    send_http("GET", url, bearer, &[], extra_headers).await
 }
 
 async fn mcp_call(
-    client: &reqwest::Client,
+    client: &HttpClient,
     base: &str,
     bearer: &str,
     tool: &str,
@@ -110,27 +248,26 @@ async fn mcp_call(
 
 async fn connect_device_app(
     access: &AgentAccess,
-    pool: &Pool,
+    db: &mut bilibi_database::Db,
     scope: &Scope,
     name: &str,
     resource: Option<&str>,
     mcp_resource: &str,
 ) -> (i64, String) {
-    let mut db = pool.open();
     let started = access
-        .start_device_for(&db, CLIENT_ID, Some(name), resource, mcp_resource)
+        .start_device_for(db, CLIENT_ID, Some(name), resource, mcp_resource)
         .await
         .expect("start_device");
     access
-        .decide(&mut db, scope, &started.user_code, Decision::Approve)
+        .decide(db, scope, &started.user_code, Decision::Approve)
         .await
         .expect("decide");
     let tokens = access
-        .exchange(&mut db, CLIENT_ID, &started.device_code)
+        .exchange(db, CLIENT_ID, &started.device_code)
         .await
         .expect("exchange");
     let claims = access
-        .authenticate(&db, &tokens.access_token, resource)
+        .authenticate(db, &tokens.access_token, resource)
         .await
         .expect("authenticate");
     (claims.connection, tokens.access_token)
@@ -178,8 +315,15 @@ async fn main() {
     let privacy: std::sync::Arc<Privacy> = app.services.get(PRIVACY_SERVICE).expect("privacy");
     let workflow: std::sync::Arc<Engine> = app.services.get(WORKFLOW_SERVICE).expect("workflow");
 
-    // Seed two tenants, portable staff admin, second approver, company, person, and live browser session.
+    // Install the disposable walkthrough fixture (Tenant 1 + Tenant 2, companies, persons, roles)
+    // and add a portable membership in Tenant 2 for admin (user 4, identity 4).
     let mut db = pool.open();
+    bilibi_walkthrough_fixture::install(&mut db)
+        .await
+        .expect("install walkthrough fixture");
+    bilibi_walkthrough_fixture::set_instance_role(&db, "development")
+        .await
+        .expect("set instance role");
     let (
         tenant_a,
         tenant_b,
@@ -187,104 +331,67 @@ async fn main() {
         _user_b,
         company_a,
         person_id,
+        session_token,
         session_id,
         scope_a,
         scope_a2,
         impersonated_a,
     ) = {
         let client = db.get().await.expect("db");
-        let tenant_a: i64 = client
-            .query_one(
-                "INSERT INTO tenants(slug, name, status) VALUES('chat-a', 'Chat Tenant A', 'active') RETURNING id",
-                &[],
-            )
-            .await
-            .expect("tenant A")
-            .get(0);
-        let tenant_b: i64 = client
-            .query_one(
-                "INSERT INTO tenants(slug, name, status) VALUES('chat-b', 'Chat Tenant B', 'active') RETURNING id",
-                &[],
-            )
-            .await
-            .expect("tenant B")
-            .get(0);
-        let company_a: i64 = client
-            .query_one(
-                "INSERT INTO companies(tenant_id, name, status) VALUES($1, 'Chat Co A', 'active') RETURNING id",
-                &[&tenant_a],
-            )
-            .await
-            .expect("company A")
-            .get(0);
+        let tenant_a: i64 = 1;
+        let tenant_b: i64 = 2;
+        let company_a: i64 = 1;
+        let user_a: i64 = 1; // Ada Manager (person 1, desk in company 1, identity 1)
+        let user_a2: i64 = 4; // Alex Admin (second approver in Tenant 1)
         let person_raw: i64 = client
             .query_one(
-                "INSERT INTO persons(tenant_id, given_name, family_name, display_name) \
-                 VALUES($1, 'Erase', 'Subject', 'Erase Subject') RETURNING id",
+                "SELECT id FROM persons WHERE tenant_id=$1 AND id<>1 ORDER BY id LIMIT 1",
                 &[&tenant_a],
             )
             .await
             .expect("person")
             .get(0);
-        let identity_id: i64 = client
-            .query_one(
-                "INSERT INTO user_identities(email) VALUES('chat-staff@example.test') RETURNING id",
-                &[],
+        // Link Tenant 2's manager account (user 5) to identity 1 with its desk so user_a is portable across Tenant 1 & 2.
+        client
+            .execute(
+                "INSERT INTO persons(id, tenant_id, name, kind, code) OVERRIDING SYSTEM VALUE VALUES(100, $1, 'Ada Manager', 'human', 'ADA-B') ON CONFLICT DO NOTHING",
+                &[&tenant_b],
             )
             .await
-            .expect("identity")
-            .get(0);
-        let user_a: i64 = client
-            .query_one(
-                "INSERT INTO users(tenant_id, identity_id, email, name, kind, status) \
-                 VALUES($1, $2, 'chat-staff@example.test', 'Chat Staff', 'staff', 'active') RETURNING id",
-                &[&tenant_a, &identity_id],
+            .expect("person 100 in tenant B");
+        client
+            .execute(
+                "INSERT INTO user_desks(tenant_id, person_id, company_id) VALUES($1, 100, 100) ON CONFLICT DO NOTHING",
+                &[&tenant_b],
             )
             .await
-            .expect("user A")
-            .get(0);
-        let user_a2: i64 = client
+            .expect("desk 100 in tenant B");
+        client
+            .execute(
+                "UPDATE users SET identity_id=1, person_id=100, last_desk_id=100 WHERE tenant_id=$1 AND id=5",
+                &[&tenant_b],
+            )
+            .await
+            .expect("link portable membership in tenant B");
+        let user_b: i64 = 5;
+        // Ensure both user_a and user_a2 have a desk in company 1 and grant_all role in Tenant 1.
+        let admin_role: i64 = client
             .query_one(
-                "INSERT INTO users(tenant_id, email, name, kind, status) \
-                 VALUES($1, 'chat-approver@example.test', 'Chat Approver', 'staff', 'active') RETURNING id",
+                "SELECT id FROM roles WHERE tenant_id=$1 AND grant_all=true ORDER BY id LIMIT 1",
                 &[&tenant_a],
             )
             .await
-            .expect("user A2")
-            .get(0);
-        let user_b: i64 = client
-            .query_one(
-                "INSERT INTO users(tenant_id, identity_id, email, name, kind, status) \
-                 VALUES($1, $2, 'chat-staff@example.test', 'Chat Staff', 'staff', 'active') RETURNING id",
-                &[&tenant_b, &identity_id],
-            )
-            .await
-            .expect("user B")
-            .get(0);
-        let role_a: i64 = client
-            .query_one(
-                "INSERT INTO roles(tenant_id, code, name, grant_all) \
-                 VALUES($1, 'tenant_owner', 'Tenant Owner', true) RETURNING id",
-                &[&tenant_a],
-            )
-            .await
-            .expect("role A")
+            .expect("admin role")
             .get(0);
         for uid in [user_a, user_a2] {
             client
                 .execute(
-                    "INSERT INTO user_roles(tenant_id, user_id, role_id) VALUES($1, $2, $3)",
-                    &[&tenant_a, &uid, &role_a],
+                    "INSERT INTO principal_roles(tenant_id, user_id, role_id) \
+                     VALUES($1, $2, $3) ON CONFLICT DO NOTHING",
+                    &[&tenant_a, &uid, &admin_role],
                 )
                 .await
-                .expect("user_role");
-            client
-                .execute(
-                    "INSERT INTO user_companies(tenant_id, user_id, company_id) VALUES($1, $2, $3)",
-                    &[&tenant_a, &uid, &company_a],
-                )
-                .await
-                .expect("user_company");
+                .expect("principal_role");
         }
         let session_token = "walkthrough-chat-session-token-001";
         let session_id = bilibi_session::session_id(session_token);
@@ -296,7 +403,8 @@ async fn main() {
             )
             .await
             .expect("session");
-        let session2_id = bilibi_session::session_id("walkthrough-chat-session-token-002");
+        let session2_token = "walkthrough-chat-session-token-002";
+        let session2_id = bilibi_session::session_id(session2_token);
         client
             .execute(
                 "INSERT INTO sessions(id, tenant_id, user_id, csrf, expires_at, authentication_authority) \
@@ -306,8 +414,8 @@ async fn main() {
             .await
             .expect("session2");
         use sha2::Digest as _;
-        let session_hash = sha2::Sha256::digest(session_id.as_bytes());
-        let session2_hash = sha2::Sha256::digest(session2_id.as_bytes());
+        let session_hash = sha2::Sha256::digest(session_token.as_bytes());
+        let session2_hash = sha2::Sha256::digest(session2_token.as_bytes());
         let scope_a = authentication
             .authenticate_browser_session(
                 &**client,
@@ -335,7 +443,7 @@ async fn main() {
                 &**client,
                 tenant_a,
                 user_a,
-                Some(user_a),
+                Some(user_a2),
                 None,
                 bilibi_tenancy::BrowserSessionEvidence::new("walkthrough".into(), &session_hash),
             )
@@ -348,6 +456,7 @@ async fn main() {
             user_b,
             company_a,
             PersonId::new(person_raw).expect("person id"),
+            session_token,
             session_id,
             scope_a,
             scope_a2,
@@ -359,7 +468,7 @@ async fn main() {
     let mcp_resource = format!("{origin}/mcp");
     let (conn1, token1) = connect_device_app(
         &access,
-        &pool,
+        &mut db,
         &scope_a,
         "Laptop Claude",
         None,
@@ -368,7 +477,7 @@ async fn main() {
     .await;
     let (conn2, token2) = connect_device_app(
         &access,
-        &pool,
+        &mut db,
         &scope_a,
         "Codex Cloud",
         Some(&mcp_resource),
@@ -437,7 +546,7 @@ async fn main() {
         .expect("send msg1");
     ensure(msg1.status == "queued", "msg1 should start queued");
 
-    let http = reqwest::Client::new();
+    let http = HttpClient;
     // Unaddressed app (@codex-cloud) gets nothing.
     let (st, res2) = mcp_call(
         &http,
@@ -594,10 +703,18 @@ async fn main() {
         )
         .await
     });
-    tokio::time::sleep(Duration::from_millis(350)).await;
-    let pool_status = pool.status();
+    // Wait until chat_next has entered its LISTEN/NOTIFY wait and released its pooled connection.
+    let mut idle = false;
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let st = pool.status();
+        if st.size == st.available {
+            idle = true;
+            break;
+        }
+    }
     ensure(
-        pool_status.available == 1,
+        idle,
         "waiting chat_next must not hold a pooled database connection",
     );
     let msg_notify = access
@@ -615,6 +732,16 @@ async fn main() {
                 == Some(&json!(msg_notify.id)),
         "LISTEN/NOTIFY must wake chat_next before timeout",
     );
+    // Ack msg_notify so conn2's queue is clean for later wait checks.
+    let (st, _) = mcp_call(
+        &http,
+        &origin,
+        &token2,
+        "chat_next",
+        json!({"wait_seconds": 0, "ack": [msg_notify.id]}),
+    )
+    .await;
+    ensure(st == 200, "ack msg_notify");
     println!(
         "OK 5: chat_next held no pooled DB connection and woke in {} ms via PostgreSQL NOTIFY",
         elapsed.as_millis()
@@ -680,7 +807,7 @@ async fn main() {
     .await;
     ensure(
         st == 200 && plan_b["valid"] == true,
-        "plan switch conn1 to tenant B",
+        &format!("plan switch conn1 to tenant B: status={st} body={plan_b}"),
     );
     let (st, commit_b) = post_json(
         &http,
@@ -692,7 +819,7 @@ async fn main() {
     .await;
     ensure(
         st == 200 && commit_b.get("error").is_none(),
-        "commit switch conn1 to tenant B",
+        &format!("commit switch conn1 to tenant B: status={st} body={commit_b}"),
     );
     let (_, thread_moved) = access
         .get_conversation(&mut db, &scope_a, &conv_id)
@@ -834,7 +961,7 @@ async fn main() {
     // 8. Revoke ends waiting call and marks queued message Not delivered.
     let (conn3, token3) = connect_device_app(
         &access,
-        &pool,
+        &mut db,
         &scope_a,
         "Revoke Waiter",
         Some(&mcp_resource),
@@ -843,7 +970,7 @@ async fn main() {
     .await;
     let (conn4, _token4) = connect_device_app(
         &access,
-        &pool,
+        &mut db,
         &scope_a,
         "Revoke Queued",
         Some(&mcp_resource),
@@ -927,7 +1054,7 @@ async fn main() {
             &mut db,
             &Call {
                 scope: &scope_a,
-                credential: &session_id,
+                credential: session_token,
                 service: "core/agent.pages",
                 event: "confirm_tenant_ai_off",
                 contract: SWITCH_OFF_TENANT_AI,
@@ -952,7 +1079,7 @@ async fn main() {
     // 9b. Turn tenant AI Connect off while a message is queued -> marks queued message Not delivered and wakes waiter.
     let (conn5, _token5) = connect_device_app(
         &access,
-        &pool,
+        &mut db,
         &scope_a,
         "Tenant Off Queued",
         Some(&mcp_resource),
@@ -993,7 +1120,7 @@ async fn main() {
             &mut db,
             &Call {
                 scope: &scope_a,
-                credential: &session_id,
+                credential: session_token,
                 service: "core/agent.pages",
                 event: "confirm_tenant_ai_off",
                 contract: SWITCH_OFF_TENANT_AI,
@@ -1142,9 +1269,10 @@ async fn main() {
             .begin(c, scope_a.mutation_context("walkthrough.session_end"))
             .await
             .expect("tx");
-        let _ = sessions
-            .terminate_own(&mut tx, &scope_a, &session_id, Some(&session_id))
-            .await;
+        sessions
+            .terminate_own(&mut tx, &scope_a, &session_id, None)
+            .await
+            .expect("terminate browser session");
         tx.commit().await.expect("commit");
     }
     let (_, sess_res) = waiter_sess.await.expect("waiter_sess");
@@ -1152,7 +1280,10 @@ async fn main() {
         t_sess.elapsed() < Duration::from_secs(5)
             && sess_res.pointer("/result/structuredContent/error")
                 == Some(&json!("ai_switched_off")),
-        "ending browser session must end waiting chat_next immediately",
+        &format!(
+            "ending browser session must end waiting chat_next immediately (elapsed={}ms res={sess_res})",
+            t_sess.elapsed().as_millis()
+        ),
     );
     tokio::time::sleep(Duration::from_millis(200)).await;
     let (_, thread_sess) = access
@@ -1172,8 +1303,8 @@ async fn main() {
         let audit_hits: i64 = c
             .query_one(
                 "SELECT count(*) FROM base_audit_mutations \
-                 WHERE old_value::text LIKE $1 OR new_value::text LIKE $1 \
-                    OR old_value::text LIKE $2 OR new_value::text LIKE $2",
+                 WHERE old_values::text LIKE $1 OR new_values::text LIKE $1 \
+                    OR old_values::text LIKE $2 OR new_values::text LIKE $2",
                 &[&format!("%{secret_phrase}%"), &format!("%{reply_secret}%")],
             )
             .await
@@ -1186,7 +1317,10 @@ async fn main() {
         let exchange_hits: i64 = c
             .query_one(
                 "SELECT count(*) FROM base_integration_exchanges \
-                 WHERE targets::text LIKE $1 OR targets::text LIKE $2",
+                 WHERE COALESCE(request_body::text,'') LIKE $1 \
+                    OR COALESCE(response_body::text,'') LIKE $1 \
+                    OR COALESCE(request_body::text,'') LIKE $2 \
+                    OR COALESCE(response_body::text,'') LIKE $2",
                 &[&format!("%{secret_phrase}%"), &format!("%{reply_secret}%")],
             )
             .await
@@ -1265,6 +1399,10 @@ async fn main() {
     }
 
     // Run a real personal-data erasure request: erases msg_erase, keeps legally held msg_held.
+    workflow
+        .initialize(&mut db, &scope_a)
+        .await
+        .expect("workflow initialize");
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let executor =
         Executor::from_services(&app.services, &pool, QueueConfig::default()).expect("executor");
@@ -1386,8 +1524,32 @@ async fn main() {
         "reason": "Walkthrough erasure approval",
         "input": {},
     });
+    // Enroll TOTP on approver (scope_a2) so it can present a fresh step-up code for erasure approval.
+    let now_step = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs()
+        / 30;
+    let enrollment = app
+        .user
+        .begin_two_factor(&mut db, &scope_a2, bilibi_walkthrough_fixture::PASSWORD)
+        .await
+        .expect("begin_two_factor");
+    app.user
+        .confirm_two_factor(&mut db, &scope_a2, &totp_code(&enrollment.key, now_step))
+        .await
+        .expect("confirm_two_factor");
+    let approver_step_up = scope_a2
+        .clone()
+        .presenting_step_up(&totp_code(&enrollment.key, now_step + 1));
     workflow
-        .execute_action(&mut db, &scope_a2, PRIVACY_SUBJECT, sent.id, vote_action)
+        .execute_action(
+            &mut db,
+            &approver_step_up,
+            PRIVACY_SUBJECT,
+            sent.id,
+            vote_action,
+        )
         .await
         .expect("approve erasure");
 

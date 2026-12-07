@@ -34,7 +34,7 @@
 {% endcall %}
 {% if can_send %}
 {% call ui::card(id="chat-composer-card", title="Send a message") %}
-<div id="chat-composer" data-hook="ChatMention" data-handles="{{ handles_json }}" class="relative">
+<div id="chat-composer" data-hook="ChatMention" data-handles="{{ handles_json }}" class="relative ui-stack">
 {% if let Some(default_handle) = default_app_handle %}
 <p id="chat-default-recipient" class="text-xs text-ink-muted">Messages with no <code>@</code> go to <span class="font-medium text-ink">@{{ default_handle }}</span> (last replied).</p>
 {% else %}
