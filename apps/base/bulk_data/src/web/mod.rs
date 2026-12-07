@@ -167,7 +167,11 @@ fn when(display: &DisplayContext, id: &str, at: Timestamp) -> Result<Html> {
 
 /// The run's state as people read it.
 fn status(run: &Run) -> Result<Html> {
-    render(match (run.state, run.stopped, run.held) {
+    status_parts(run.state, run.stopped, run.held)
+}
+
+fn status_parts(state: RunState, stopped: bool, held: bool) -> Result<Html> {
+    render(match (state, stopped, held) {
         (_, _, true) => Badge::status(BadgeKind::Warning, "Held"),
         (_, true, _) => Badge::status(BadgeKind::Danger, "Stopped"),
         (RunState::Draft, _, _) => Badge::status(BadgeKind::Neutral, "To map"),

@@ -159,13 +159,36 @@ impl ReadHandler for Read {
                 }
                 Self::List => {
                     let (page, size) = page(input);
-                    let (runs, total) = bulk.runs(client, scope, (page - 1) * size, size).await?;
-                    Output::Page(Page {
-                        entries: Data::Json(Value::Array(
+                    let offset = (page - 1) * size;
+                    let (entries, total) = if scope.current_company().is_some() {
+                        let (runs, total) = bulk.runs(client, scope, offset, size).await?;
+                        (
                             runs.iter()
                                 .map(|run| run.json(bulk.label(&run.record_type)))
                                 .collect(),
-                        )),
+                            total,
+                        )
+                    } else {
+                        let (runs, total) = bulk.run_summaries(client, scope, offset, size).await?;
+                        (
+                            runs.iter()
+                                .map(|run| {
+                                    json!({
+                                        "id": run.id,
+                                        "record_type": run.record_type,
+                                        "record_type_label": bulk.label(&run.record_type),
+                                        "state": run.state.as_str(),
+                                        "rows": run.row_count,
+                                        "started_at": run.created_at.to_string(),
+                                        "summary_only": true
+                                    })
+                                })
+                                .collect(),
+                            total,
+                        )
+                    };
+                    Output::Page(Page {
+                        entries: Data::Json(Value::Array(entries)),
                         page: page as u64,
                         page_size: size as u64,
                         total: total as u64,
