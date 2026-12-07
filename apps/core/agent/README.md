@@ -117,6 +117,8 @@ After connecting and signing in, **start a new conversation in your AI app** bef
 
 See the current [Claude Code instructions](https://code.claude.com/docs/en/mcp) and [Codex instructions](https://learn.chatgpt.com/docs/extend/mcp?surface=cli). Codex's `mcp add` command writes user configuration; use the project file above for an isolated setup.
 
+For which Anthropic, OpenAI and Google plans may run a personal AI app and which may serve several staff, see [AI plans for personal and shared apps](../../../docs/guides/ai-plans.md).
+
 ## Client registration
 
 Each app supplies its own name and redirect URIs; Bilibi checks safety and matching rather than prescribing a callback path.
