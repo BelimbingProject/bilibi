@@ -19,6 +19,7 @@ use crate::store::Watchers;
 use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_grid::FieldType;
+use bilibi_party_ids::OrganisationId;
 use bilibi_queue::Execution;
 use bilibi_tenancy::Scope;
 use serde::{Deserialize, Serialize};
@@ -197,6 +198,43 @@ pub(crate) fn fact(observation: &Value) -> (String, Value) {
     (LABEL.to_owned(), observation["label"].clone())
 }
 
+/// The field on `table` naming the company that owns each record, if any:
+/// `companies` itself, a `LinkKind::One` `"company"` link to `companies`, or
+/// an integer `company_id` field.
+pub(crate) fn company_field(table: &bilibi_grid::Table) -> Option<&'static str> {
+    if table.id() == "companies" {
+        return Some(table.key());
+    }
+    if let Some(bilibi_grid::Join::On { from_field, .. }) = table
+        .links()
+        .iter()
+        .find(|link| {
+            link.decl.id == "company"
+                && link.decl.kind == bilibi_grid::LinkKind::One
+                && link.decl.to == "companies"
+        })
+        .map(|link| link.decl.join)
+    {
+        return Some(from_field);
+    }
+    table
+        .field("company_id")
+        .filter(|field| field.ty == FieldType::Integer)
+        .map(|field| field.id)
+}
+
+/// Extracts the owning company ID from `facts` read for `field`.
+pub(crate) fn record_company(
+    field: Option<&str>,
+    facts: &Map<String, Value>,
+) -> Option<OrganisationId> {
+    let value = facts.get(field?)?;
+    let id = value
+        .as_i64()
+        .or_else(|| value.as_str().and_then(|text| text.parse::<i64>().ok()))?;
+    OrganisationId::new(id).ok()
+}
+
 /// A run with no observation to act on stops with the read's own code.
 pub(crate) fn refusal(observation: Option<&Value>, revision: i64) -> Option<&'static str> {
     let Some(observation) = observation else {
@@ -289,6 +327,7 @@ impl Watchers {
         &self,
         db: &mut Db,
         principal: &Scope,
+        company: Option<OrganisationId>,
         observe: &Observe,
         facts: &Map<String, Value>,
     ) -> Result<Value> {
@@ -318,6 +357,7 @@ impl Watchers {
                 bilibi_ai::Request {
                     module: "base/watchers",
                     provider: provider.as_deref(),
+                    company,
                     instructions: &instructions,
                     text: &text,
                     deadline: DEADLINE,
@@ -344,12 +384,13 @@ impl Watchers {
         })
     }
 
-    /// Whether automation may ask AI here now, from settings alone, for the
-    /// approval review's warning.
+    /// Whether automation may ask AI here now, from settings and current
+    /// budget alone, for the approval review's warning or before a record call.
     pub(crate) async fn observation_available(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
         principal: &Scope,
+        company: Option<OrganisationId>,
     ) -> Result<Option<&'static str>> {
         let provider = self
             .settings
@@ -368,7 +409,7 @@ impl Watchers {
         Ok(
             match self
                 .ai
-                .availability(client, principal, provider.as_deref())
+                .availability(client, principal, provider.as_deref(), company)
                 .await
             {
                 Ok(bilibi_ai::Availability::Available { .. }) => None,
@@ -461,6 +502,10 @@ pub(crate) async fn before_conditions(
     }
     let trigger = watchers.trigger(row.get(0)).ok_or(Error::Invalid)?;
     let version = trigger.definition.version;
+    let company_field = bilibi_grid::installed()
+        .map_err(|_| Error::Internal)?
+        .table(trigger.definition.table)
+        .and_then(company_field);
     // Automation must read every field the run will, not only the ones
     // sent, so nothing leaves for a run that will be refused at its
     // conditions; only the declared fields go into the question.
@@ -468,6 +513,12 @@ pub(crate) async fn before_conditions(
     for field in definition.fact_fields(version, true) {
         if !fields.contains(&field) {
             fields.push(field);
+        }
+    }
+    if let Some(field) = company_field {
+        let name = field.to_owned();
+        if !fields.contains(&name) {
+            fields.push(name);
         }
     }
     let (facts, _) = match watchers
@@ -488,7 +539,11 @@ pub(crate) async fn before_conditions(
         }
     };
     let revision = record_revision(facts.get(version))?;
-    if let Some(reason) = watchers.observation_available(tx.sql(), scope).await? {
+    let company = record_company(company_field, &facts);
+    if let Some(reason) = watchers
+        .observation_available(tx.sql(), scope, company)
+        .await?
+    {
         keep_observation(&mut tx, id, unavailable(reason), None).await?;
         tx.commit().await?;
         return Ok(false);
@@ -516,7 +571,7 @@ pub(crate) async fn before_conditions(
     }
     // No connection waits on the provider.
     db.release();
-    let mut observation = watchers.ask(db, scope, observe, &facts).await?;
+    let mut observation = watchers.ask(db, scope, company, observe, &facts).await?;
     if observation["state"] == "observed" {
         observation["record_revision"] = json!(revision);
     }

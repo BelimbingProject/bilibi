@@ -726,7 +726,7 @@ impl Watchers {
                     {"field": crate::observe::LABEL, "type": "enum", "values": "the draft's observe.labels"},
                 ],
                 "available_to_automation": match self.principal(client, scope.tenant()).await {
-                    Ok(principal) => self.observation_available(client, &principal).await?.map_or_else(|| json!(true), |reason| json!(reason)),
+                    Ok(principal) => self.observation_available(client, &principal, None).await?.map_or_else(|| json!(true), |reason| json!(reason)),
                     Err(Error::Unauthorized) => return Err(Error::Unauthorized),
                     Err(_) => json!("automation_unavailable"),
                 },

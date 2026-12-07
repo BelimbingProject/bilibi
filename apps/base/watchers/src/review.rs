@@ -1044,7 +1044,9 @@ impl Watchers {
                     .await
                     .map_err(Error::from)?;
                 if definition.observe.is_some() {
-                    if let Some(reason) = self.observation_available(client, &principal).await? {
+                    if let Some(reason) =
+                        self.observation_available(client, &principal, None).await?
+                    {
                         review.warnings.push(format!(
                             "AI is unavailable for automation here ({reason}): until an administrator turns on AI for the installation and AI for automation, and lists the provider, every observation is unavailable and conditions on it see no answer."
                         ));

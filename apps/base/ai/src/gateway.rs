@@ -7,7 +7,8 @@
 use crate::{
     contributions::{
         AUTOMATION_ENABLED, COMPANY_ENABLED, DOMAIN_ENABLED, ENABLED, GATEWAY_PRINCIPAL, PROVIDERS,
-        PROVIDER_KEYS, TIMEOUT_MAX, TIMEOUT_MIN, TIMEOUT_SECONDS,
+        PROVIDER_KEYS, SYSTEM_CALLS_MAX, SYSTEM_CALLS_PER_DAY, TIMEOUT_MAX, TIMEOUT_MIN,
+        TIMEOUT_SECONDS,
     },
     providers::{self, Provider},
     store, Ai, Answer, Availability, Generated, Reason, Request,
@@ -16,6 +17,7 @@ use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_integration::{Call, Failure, Origin, Outgoing};
 use bilibi_module_registry::Module;
+use bilibi_party_ids::OrganisationId;
 use bilibi_settings::Target;
 use bilibi_tenancy::{ReadClient, Scope};
 use serde_json::{json, Value};
@@ -34,11 +36,12 @@ pub const CUT_OFF_GRACE: Duration = Duration::from_secs(2);
 /// The largest reply body read from a provider.
 const REPLY_BYTES_MAX: u64 = 4 << 20;
 
-/// What the settings allow, before any call.
+/// What the settings and budget allow, before any call.
 enum Configured {
     Ready {
         provider: Provider,
         timeout: Duration,
+        system_budget: Option<i64>,
     },
     Unavailable(Reason),
 }
@@ -88,28 +91,46 @@ impl Ai {
         client: &dyn ReadClient,
         scope: &Scope,
         requested: Option<&str>,
+        company: Option<OrganisationId>,
     ) -> Result<Configured> {
-        let (target, switch) = match (scope.principal(), scope.current_company()) {
-            (Some("watchers"), _) => (Target::Tenant, AUTOMATION_ENABLED),
-            (Some(principal), _) if self.system_callers.contains_key(principal) => {
-                (Target::Tenant, DOMAIN_ENABLED)
+        let (target, switch, is_system, check_company) = match scope.principal() {
+            Some("watchers") => (
+                company.map_or(Target::Tenant, Target::Company),
+                AUTOMATION_ENABLED,
+                true,
+                company.is_some(),
+            ),
+            Some(principal) if self.system_callers.contains_key(principal) => (
+                company.map_or(Target::Tenant, Target::Company),
+                DOMAIN_ENABLED,
+                true,
+                company.is_some(),
+            ),
+            Some(_) => return Ok(Configured::Unavailable(Reason::Disabled)),
+            None => {
+                let Some(desk) = scope.current_company() else {
+                    return Ok(Configured::Unavailable(Reason::Disabled));
+                };
+                if company.is_some_and(|requested_company| requested_company != desk) {
+                    return Ok(Configured::Unavailable(Reason::Disabled));
+                }
+                (Target::Company(desk), COMPANY_ENABLED, false, false)
             }
-            (Some(_), _) => return Ok(Configured::Unavailable(Reason::Disabled)),
-            (None, Some(company)) => (Target::Company(company), COMPANY_ENABLED),
-            (None, None) => (Target::Tenant, COMPANY_ENABLED),
         };
+        let mut keys = vec![ENABLED, switch, PROVIDERS, TIMEOUT_SECONDS];
+        if check_company {
+            keys.push(COMPANY_ENABLED);
+        }
+        if is_system {
+            keys.push(SYSTEM_CALLS_PER_DAY);
+        }
         let values = self
             .settings
-            .resolve_many(
-                client,
-                scope,
-                target,
-                &[ENABLED, switch, PROVIDERS, TIMEOUT_SECONDS],
-            )
+            .resolve_many(client, scope, target, &keys)
             .await?;
         let read = |key: &str| values.get(key).map(|resolved| &resolved.value);
         let on = |key: &str| read(key).and_then(Value::as_bool) == Some(true);
-        if !on(ENABLED) || !on(switch) {
+        if !on(ENABLED) || !on(switch) || (check_company && !on(COMPANY_ENABLED)) {
             return Ok(Configured::Unavailable(Reason::Disabled));
         }
         let listed = read(PROVIDERS)
@@ -126,32 +147,51 @@ impl Ai {
             .and_then(Value::as_i64)
             .filter(|seconds| (TIMEOUT_MIN..=TIMEOUT_MAX).contains(seconds))
             .ok_or(Error::Internal)?;
+        let system_budget = if is_system {
+            let limit = read(SYSTEM_CALLS_PER_DAY)
+                .and_then(Value::as_i64)
+                .filter(|limit| (0..=SYSTEM_CALLS_MAX).contains(limit))
+                .ok_or(Error::Internal)?;
+            if limit == 0 || store::system_budget_used(client, scope.tenant()).await? >= limit {
+                return Ok(Configured::Unavailable(Reason::BudgetExhausted));
+            }
+            Some(limit)
+        } else {
+            None
+        };
         Ok(Configured::Ready {
             provider,
             timeout: Duration::from_secs(seconds as u64),
+            system_budget,
         })
     }
 
     /// Whether a call to `provider` (or the default) can be made for this
-    /// scope now, from settings alone: no model call, no key read and no
-    /// write. It answers only `Disabled` or `NotConfigured` when it cannot,
-    /// so a page can hide its AI action. Reads on the handed client.
+    /// scope now, from settings and current budget alone: no model call, no
+    /// key read and no write. When a system principal handles one company's
+    /// records, pass `company` so its `ai.company_enabled` switch is checked.
+    /// It answers only `Disabled`, `NotConfigured` or `BudgetExhausted` when it
+    /// cannot, so a page or caller can skip or hide an AI action. Reads on the
+    /// handed client.
     pub async fn availability(
         &self,
         client: &dyn ReadClient,
         scope: &Scope,
         provider: Option<&str>,
+        company: Option<OrganisationId>,
     ) -> Result<Availability> {
         if provider.is_some_and(|name| !providers::name(name)) {
             return Err(Error::Invalid);
         }
-        Ok(match self.configured(client, scope, provider).await? {
-            Configured::Ready { provider, .. } => Availability::Available {
-                provider: provider.name,
-                model: provider.model,
+        Ok(
+            match self.configured(client, scope, provider, company).await? {
+                Configured::Ready { provider, .. } => Availability::Available {
+                    provider: provider.name,
+                    model: provider.model,
+                },
+                Configured::Unavailable(reason) => Availability::Unavailable(reason),
             },
-            Configured::Unavailable(reason) => Availability::Unavailable(reason),
-        })
+        )
     }
 
     /// One call, on the caller's unit of work. Never call it inside a
@@ -184,10 +224,15 @@ impl Ai {
             let configured = if !principal_allowed {
                 Configured::Unavailable(Reason::Disabled)
             } else {
-                self.configured(&**client, scope, request.provider).await?
+                self.configured(&**client, scope, request.provider, request.company)
+                    .await?
             };
             match configured {
-                Configured::Ready { provider, timeout } => {
+                Configured::Ready {
+                    provider,
+                    timeout,
+                    system_budget,
+                } => {
                     let key_scope = if scope.principal().is_some() {
                         match self
                             .authentication
@@ -217,7 +262,25 @@ impl Ai {
                                 let key = providers::keys(&stored.value)
                                     .ok_or(Error::Internal)?
                                     .remove(&provider.name);
-                                (Configured::Ready { provider, timeout }, key)
+                                let admitted = match system_budget {
+                                    Some(limit) => {
+                                        store::spend_system_budget(&**client, scope.tenant(), limit)
+                                            .await?
+                                    }
+                                    None => true,
+                                };
+                                if admitted {
+                                    (
+                                        Configured::Ready {
+                                            provider,
+                                            timeout,
+                                            system_budget,
+                                        },
+                                        key,
+                                    )
+                                } else {
+                                    (Configured::Unavailable(Reason::BudgetExhausted), None)
+                                }
                             }
                             Err(Error::Forbidden) => {
                                 (Configured::Unavailable(Reason::Disabled), None)
@@ -232,13 +295,16 @@ impl Ai {
         let id = interaction_id();
         let input_characters = request.instructions.chars().count() + request.text.chars().count();
         let (provider, timeout) = match configured {
-            Configured::Ready { provider, timeout } => (provider, timeout),
+            Configured::Ready {
+                provider, timeout, ..
+            } => (provider, timeout),
             Configured::Unavailable(reason) => {
                 store::record(
                     db,
                     store::Record {
                         public_id: &id,
                         scope,
+                        company: request.company,
                         module: request.module,
                         provider: request.provider,
                         model: None,
@@ -322,6 +388,7 @@ impl Ai {
             store::Record {
                 public_id: &id,
                 scope,
+                company: request.company,
                 module: request.module,
                 provider: Some(&provider.name),
                 model: Some(&provider.model),

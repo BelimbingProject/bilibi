@@ -5,7 +5,8 @@
 use crate::{contributions::LIST, Reason};
 use bilibi_authz::authorize_key;
 use bilibi_database::{Db, Error, Result};
-use bilibi_tenancy::Scope;
+use bilibi_party_ids::OrganisationId;
+use bilibi_tenancy::{ReadClient, Scope};
 use std::time::{Duration, SystemTime};
 use tokio_postgres::{GenericClient, Row};
 
@@ -38,8 +39,8 @@ pub struct Interaction {
     pub output_characters: Option<i64>,
     /// `generated` or `unavailable`.
     pub outcome: String,
-    /// `disabled`, `not_configured`, `timeout` or `provider_error`, for an
-    /// unavailable answer.
+    /// `disabled`, `not_configured`, `budget_exhausted`, `timeout` or
+    /// `provider_error`, for an unavailable answer.
     pub reason: Option<String>,
     pub duration_ms: i64,
     /// The Integration exchange of the HTTP call, when one was made.
@@ -113,6 +114,7 @@ pub struct Page {
 pub(crate) struct Record<'a> {
     pub public_id: &'a str,
     pub scope: &'a Scope,
+    pub company: Option<OrganisationId>,
     pub module: &'a str,
     pub provider: Option<&'a str>,
     pub model: Option<&'a str>,
@@ -129,7 +131,11 @@ pub(crate) async fn record(db: &Db, record: Record<'_>) -> Result<()> {
     let user = principal.is_none().then(|| record.scope.user());
     let connection = record.scope.agent().map(|agent| agent.connection());
     let impersonator = record.scope.impersonator().map(|who| who.user());
-    let company = record.scope.current_company().map(|company| company.get());
+    let company = if principal.is_some() {
+        record.company.map(OrganisationId::get)
+    } else {
+        record.scope.current_company().map(OrganisationId::get)
+    };
     let count = |characters: usize| i64::try_from(characters).unwrap_or(i64::MAX);
     let client = db.get().await?;
     client
@@ -256,6 +262,56 @@ pub(crate) async fn get(
         .await?
         .map(|row| Interaction::from_row(&row))
         .ok_or(Error::NotFound)
+}
+
+/// How many system-principal calls `tenant` has spent today (UTC).
+pub(crate) async fn system_budget_used(client: &dyn ReadClient, tenant: i64) -> Result<i64> {
+    let used = client
+        .query_opt(
+            "SELECT CASE WHEN day=(clock_timestamp() AT TIME ZONE 'UTC')::date THEN used ELSE 0 END \
+             FROM base_ai_system_budget WHERE tenant_id=$1",
+            &[&tenant],
+        )
+        .await?
+        .map_or(0_i32, |row| row.get(0));
+    Ok(i64::from(used))
+}
+
+/// Atomically spends one unit of today's (UTC) system-principal call budget
+/// for `tenant`, bounded by `limit`. Returns `false` with nothing spent when
+/// `limit <= 0` or the tenant has already reached `limit` today.
+pub(crate) async fn spend_system_budget(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    limit: i64,
+) -> Result<bool> {
+    let Ok(limit) = i32::try_from(limit) else {
+        return Err(Error::Invalid);
+    };
+    if limit <= 0 {
+        return Ok(false);
+    }
+    let spent = client
+        .query_opt(
+            "INSERT INTO base_ai_system_budget(tenant_id, day, used) \
+             VALUES ($1, (clock_timestamp() AT TIME ZONE 'UTC')::date, 1) \
+             ON CONFLICT (tenant_id) DO UPDATE SET \
+                 used = CASE \
+                     WHEN base_ai_system_budget.day = EXCLUDED.day \
+                     THEN base_ai_system_budget.used + 1 \
+                     ELSE 1 \
+                 END, \
+                 day = EXCLUDED.day \
+             WHERE (CASE \
+                 WHEN base_ai_system_budget.day = EXCLUDED.day \
+                 THEN base_ai_system_budget.used \
+                 ELSE 0 \
+             END) < $2 \
+             RETURNING used",
+            &[&tenant, &limit],
+        )
+        .await?;
+    Ok(spent.is_some())
 }
 
 /// Deletes rows older than `days` before `now`, oldest first, in batches,
