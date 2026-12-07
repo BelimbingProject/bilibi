@@ -26,7 +26,7 @@ use bilibi_agent::{
 };
 use bilibi_base::{
     agent_api::{
-        plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
+        plans::{CredentialHold, PlanAuthority, PlanIdentity, PlannedOperation, Plans},
         Kind, Registry, SearchOptions,
     },
     integration::{Incoming, Integration, Target},
@@ -866,6 +866,16 @@ async fn note_refusal(access: &AgentAccess, db: &Db, connection: i64, code: &str
     }
 }
 
+fn tenant_off_refusal() -> Refusal {
+    refusal(
+        StatusCode::FORBIDDEN,
+        json!({
+            "error": "ai_tenant_off",
+            "error_description": bilibi_base::agent_api::TENANT_OFF_MESSAGE,
+        }),
+    )
+}
+
 /// Cookies and caller-supplied identity are unused. `resource` is the audience
 /// the token must have been issued for: none for `/api/v1`, the MCP resource for
 /// `/mcp`, so neither edge accepts the other's tokens.
@@ -890,6 +900,7 @@ pub(crate) async fn authenticate(
                 "error_description": "The tenant this AI connection works in is unavailable to your person. Nothing was done; the connection remains in that tenant. Ask the person to restore access before retrying.",
             }),
         ),
+        OAuthError::TenantOff => tenant_off_refusal(),
         _ => refused(),
     };
     let token = bearer(headers).ok_or_else(refused)?;
@@ -995,27 +1006,47 @@ pub(crate) struct Grant<'a> {
     pub(crate) claims: &'a AgentClaims,
     pub(crate) trace: &'a Trace,
 }
-impl PlanAuthority for Grant<'_> {
-    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+impl Grant<'_> {
+    fn verify_with<'a>(
+        &'a self,
+        tx: &'a Transaction<'_>,
+        lock: bool,
+    ) -> ProofFuture<'a, PlanIdentity> {
         Box::pin(async move {
             let scope = self
                 .access
                 .prove(
                     tx,
                     self.claims,
-                    true,
+                    lock,
                     &self.trace.id,
                     self.trace.reported.report(),
                 )
                 .await
                 .map_err(|error| match error {
                     OAuthError::Other(error) => error,
+                    OAuthError::TenantOff => Error::Refused("ai_tenant_off".into()),
                     _ => Error::Unauthorized,
                 })?;
             Ok(PlanIdentity {
                 credential_binding: format!("agent-connection:{}", self.claims.connection),
                 scope: scope.with_client_identity(self.trace.client_identity.clone()),
             })
+        })
+    }
+}
+impl PlanAuthority for Grant<'_> {
+    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        self.verify_with(tx, true)
+    }
+    fn verify_unheld<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        self.verify_with(tx, false)
+    }
+    fn credential_hold(&self, _identity: &PlanIdentity) -> Option<CredentialHold> {
+        Some(CredentialHold::Delegated {
+            id: self.claims.connection,
+            tenant: self.claims.tenant,
+            user: self.claims.user,
         })
     }
 }
@@ -1102,6 +1133,8 @@ fn api_error(error: bilibi_base::agent_api::Error) -> Refusal {
                 "settings_url": settings_url,
             }),
         ),
+        E::TenantOff => tenant_off_refusal(),
+        E::Backend(Error::Refused(why)) if why == "ai_tenant_off" => tenant_off_refusal(),
         E::Backend(Error::StepUpRequired { operation, reason }) => refusal(
             StatusCode::FORBIDDEN,
             bilibi_base::step_up::refusal(operation, reason),
@@ -1585,6 +1618,7 @@ async fn bulk_upload(State(app): State<App>, request: Request) -> Response {
                 Error::NotFound => error(StatusCode::NOT_FOUND, "not_found"),
                 Error::Forbidden => error(StatusCode::FORBIDDEN, "forbidden"),
                 Error::Unauthorized => error(StatusCode::UNAUTHORIZED, "invalid_token"),
+                Error::Refused(why) if why == "ai_tenant_off" => tenant_off_refusal(),
                 other => unavailable(&other),
             })?;
         match uploaded {

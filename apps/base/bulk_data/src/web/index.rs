@@ -196,7 +196,7 @@ impl Index {
         }
         let key = run.id.to_string();
         let mut actions = Html::EMPTY;
-        if run.state.pausable() && !run.stopped {
+        if run.state.pausable() && !run.stopped && !run.held {
             actions.push(&render(IconButton {
                 id: &format!("imports-pause-{key}"),
                 kind: IconKind::Neutral,
@@ -213,7 +213,7 @@ impl Index {
                 value: &key,
                 ..IconButton::new("stop", "Cancel import")
             })?);
-        } else if run.state == RunState::Paused {
+        } else if run.state == RunState::Paused || (run.state.pausable() && run.held) {
             if run.source.is_some() {
                 actions.push(&render(IconButton {
                     id: &format!("imports-resume-{key}"),
@@ -221,7 +221,14 @@ impl Index {
                     event: "resume",
                     name: "run",
                     value: &key,
-                    ..IconButton::new("play", "Continue import")
+                    ..IconButton::new(
+                        "play",
+                        if run.held {
+                            "Resume import"
+                        } else {
+                            "Continue import"
+                        },
+                    )
                 })?);
             }
             actions.push(&render(IconButton {

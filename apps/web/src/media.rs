@@ -2,7 +2,9 @@
 //! The token is the only credential; Media rechecks tenant, private-binding and
 //! storage on every request and the response is never cacheable or sniffable.
 //! Both media routes send the file as it is read, after the unit's connection
-//! went back, and answer 503 while Media's stream slots are all taken.
+//! went back, and answer 503 while Media's stream slots are all taken. The
+//! attachment route also serves one byte range (`206`, or `416` past the end)
+//! so a player can seek; Media asks the owner and decides the audit for each.
 use crate::{token, App};
 use axum::{
     body::{Body, Bytes},
@@ -10,7 +12,7 @@ use axum::{
     http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
-use bilibi_base::media::{Error, FileStream, Media};
+use bilibi_base::media::{ByteRange, Error, FileStream, Media, Part};
 use std::{collections::HashMap, time::Duration};
 use tokio::io::AsyncReadExt;
 
@@ -65,7 +67,7 @@ pub async fn stream(
     }
     .await;
     match result {
-        Ok(file) => delivered(file, false),
+        Ok(file) => delivered(file, false, false, false),
         Err(Error::Busy) => busy(),
         Err(Error::InvalidToken | Error::ExpiredToken | Error::PrivateAsset) => {
             (StatusCode::FORBIDDEN, "Forbidden").into_response()
@@ -98,12 +100,54 @@ fn busy() -> Response {
         .into_response()
 }
 
+/// The one byte range a request asks for, or `None` for the whole file. A
+/// request with `If-Range` gets the whole file: these responses carry no
+/// validator, so none can match (RFC 9110 §13.1.5). So does one with several
+/// `Range` headers.
+fn requested_range(headers: &HeaderMap) -> Option<ByteRange> {
+    if headers.contains_key(header::IF_RANGE) {
+        return None;
+    }
+    let mut ranges = headers.get_all(header::RANGE).iter();
+    let range = ranges.next()?;
+    if ranges.next().is_some() {
+        return None;
+    }
+    ByteRange::parse(range.to_str().ok()?)
+}
+
+/// Whether a media element (`<audio>`, `<video>`) made the request, so a
+/// playable recording keeps its audio type; a page load downloads it.
+fn from_player(headers: &HeaderMap) -> bool {
+    headers
+        .get("sec-fetch-dest")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|dest| matches!(dest, "audio" | "video"))
+}
+
 /// Stream bytes under Media's delivery rules; the file alone picks the headers.
 /// The body is read from disk as it is sent; its stream slot is freed when
-/// the body ends or the client goes away.
-fn delivered(file: FileStream, private: bool) -> Response {
-    let delivery = file.delivery(private);
+/// the body ends or the client goes away. `ranges` says the route serves byte
+/// ranges: it then sends `accept-ranges` and the part's status and
+/// `content-range`. `player` picks [`FileStream::player_delivery`].
+fn delivered(file: FileStream, private: bool, ranges: bool, player: bool) -> Response {
+    let delivery = if player {
+        file.player_delivery()
+    } else {
+        file.delivery(private)
+    };
     let length = file.len;
+    let (status, content_range) = match file.part {
+        Part::Whole => (StatusCode::OK, None),
+        Part::Range { first, last, size } => (
+            StatusCode::PARTIAL_CONTENT,
+            Some(format!("bytes {first}-{last}/{size}")),
+        ),
+        Part::Unsatisfiable { size } => (
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            Some(format!("bytes */{size}")),
+        ),
+    };
     let chunks = futures_util::stream::unfold(Some(file.into_reader()), |reader| async move {
         let mut reader = reader?;
         let mut chunk = vec![0; CHUNK];
@@ -116,9 +160,15 @@ fn delivered(file: FileStream, private: bool) -> Response {
             Err(error) => Some((Err(error), None)),
         }
     });
-    let mut response = (StatusCode::OK, Body::from_stream(chunks)).into_response();
+    let mut response = (status, Body::from_stream(chunks)).into_response();
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
+    if ranges {
+        headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    }
+    if let Some(value) = content_range.and_then(|value| HeaderValue::from_str(&value).ok()) {
+        headers.insert(header::CONTENT_RANGE, value);
+    }
     if let Ok(value) = HeaderValue::from_str(&delivery.content_type) {
         headers.insert(axum::http::header::CONTENT_TYPE, value);
     }
@@ -156,7 +206,9 @@ pub async fn attachment(
             .services
             .get::<Media>("base/media.store")
             .map_err(|_| Error::StorageUnavailable)?;
-        let file = media.open_attachment(db, &scope, &public_id).await?;
+        let file = media
+            .open_attachment_range(db, &scope, &public_id, requested_range(&headers))
+            .await?;
         // A download is user activity; the guard above never renewed the session.
         if let Ok(client) = db.get().await {
             let _ = app.security.sessions.activity(&**client, &credential).await;
@@ -166,7 +218,13 @@ pub async fn attachment(
     }
     .await;
     match result {
-        Ok(file) => delivered(file, true),
+        Ok(file) => {
+            let mut response = delivered(file, true, true, from_player(&headers));
+            response
+                .headers_mut()
+                .insert(header::VARY, HeaderValue::from_static("Sec-Fetch-Dest"));
+            response
+        }
         Err(Error::Busy) => busy(),
         Err(Error::NotFound | Error::StorageUnavailable) => {
             (StatusCode::NOT_FOUND, "Not found").into_response()

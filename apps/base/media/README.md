@@ -21,7 +21,7 @@ Settings (global scope, editor group Media, platform capability
 `admin.system.media.manage`): `media.disks` maps durable disk names to existing
 absolute directories with mode `0700`, not under a `static`, `public` or
 `assets` path and with no symlink anywhere in the path. `media.max_bytes`
-(default 10 MiB, at most 512 MiB), `media.attachment_allowed_types`,
+(default 10 MiB, at most 512 MiB), `media.stream_max_bytes` (default 256 MiB, at most 512 MiB; see Streamed attachments), `media.attachment_allowed_types`, `media.audio_allowed_types` (see Audio),
 `media.attachment_disk`, `media.stream_ttl_seconds` (default 300),
 `media.scan.policy` and `media.scan.timeout_seconds` (see Malware scanning),
 `media.upload.staging_disk` and `media.upload.staging_hours` (see Resumable
@@ -75,7 +75,7 @@ Every stored file carries a scan state; only a readable one is ever served. Deci
 
 ### What happens to a new file
 
-- While a scanner is bound, every file Media stores (`put_upload`, `put_derivative_bytes`, `upload_attachment`, `register_*`) starts `pending`, and the `base/media-scan` job is queued in the registering transaction.
+- While a scanner is bound, every file Media stores (`put_upload`, `put_derivative_bytes`, `upload_attachment`, `upload_attachment_stream`, `register_*`) starts `pending`, and the `base/media-scan` job is queued in the registering transaction.
 - The job runs as system principal `media-scanner`, which holds `media.file.scan` in every tenant through a standing grant (`apps/base/authz/README.md`). A tenant that denies it keeps its files `pending`.
 - `Unavailable`, a timeout or an unreadable file retries with Queue's backoff; after 8 attempts (about eight minutes) the file is `failed`.
 - An attempt that cannot record its verdict (a store, audit or notice error, a crash, a lost lease) retries the same way. After the eighth, up to three more attempts (about thirty minutes) ask no scanner and settle the file `failed` with reason `scan_error`, so none is left `pending`.
@@ -94,7 +94,7 @@ Every stored file carries a scan state; only a readable one is ever served. Deci
 
 ### Reads and owners
 
-- `stream_url`, `display_url`, `read_signed_asset`, `open_signed_asset`, `put_derivative_bytes`, `register_derivative`, `download_attachment`, `open_attachment` and `disclosed_attachment` (as `File::Withheld`) refuse a file that is not readable: `ScanPending`, `Quarantined`, `ScanFailed` or `NotScanned`. `download_attachment` asks the owner first, so a refused reader learns nothing more.
+- `stream_url`, `display_url`, `read_signed_asset`, `open_signed_asset`, `put_derivative_bytes`, `register_derivative`, `download_attachment`, `open_attachment`, `open_attachment_range` and `disclosed_attachment` (as `File::Withheld`) refuse a file that is not readable: `ScanPending`, `Quarantined`, `ScanFailed` or `NotScanned`. `download_attachment` asks the owner first, so a refused reader learns nothing more.
 - When either media route refuses a file for one of these scan errors, it returns `423 Locked` with a message that explains the scan state.
 - When deciding whether an unscanned file is readable, Media checks the policy against the file state at the same point in time. A requested purge makes the file unreadable (`Quarantined`).
 - `Asset.scan_state` and `Attachment.scan_state` say where a file is; show "Checking file…" while `Pending`. Use `inspect_attachment(client, scope, public_id)` to read private attachment metadata and the verdict even while scanning holds the file. It requires the subject owner's `Inspect` permission, opens no bytes and grants no tenant-wide quarantine view. `Media::scanning()` says whether a scanner is bound.
@@ -154,10 +154,10 @@ A live file input declared with `UploadSpec::resumable` keeps its chunks in a st
 
 | Call | For | Bound |
 | --- | --- | --- |
-| `open_signed_asset(db, id, token)`, `open_attachment(db, scope, public_id)` | The Web host's stream and attachment routes | A `FileStream`: the file opened off-connection after pre-flight authorization, then rechecked (and audited for attachments) before returning, with its `len`, `delivery(private)` and `into_reader()`. At most 64 open at once; one more is `Busy`, which the host answers `503` with `Retry-After: 1`. The slot is freed when the reader drops |
+| `open_signed_asset(db, id, token)`, `open_attachment(db, scope, public_id)`, `open_attachment_range(…)` | The Web host's stream and attachment routes | A `FileStream`: the file opened off-connection after pre-flight authorization, then rechecked (and audited for attachments) before returning, with its `len`, `delivery(private)` and `into_reader()`. At most 64 open at once; one more is `Busy`, which the host answers `503` with `Retry-After: 1`. The slot is freed when the reader drops |
 | `read_signed_asset(db, id, token)`, `download_attachment(db, scope, public_id)`, `disclosed_attachment(db, scope, grant, subject, public_id)`, the scan job | An owner that needs the bytes in memory (an image in a PDF, an export, a scanner) | At most 4 whole files in memory at once; the next waits without holding a pooled connection, then rechecks access, token expiry and scan state before returning bytes |
 
-- The checks are the same either way (one code path each): the token or the owner's `Download`, the private-tree rule, the scan rule, and the download audit action before anything is returned.
+- The checks are the same either way (one code path each): the token or the owner's `Download`, the private-tree rule, the scan rule, and the download audit action before anything is returned (for byte ranges, see [Playback and byte ranges](#playback-and-byte-ranges)).
 - Media releases any idle pooled connection before waiting for a load slot or opening/reading storage, and rechecks live authorization, token expiry and scan state before returning a stream or bytes; the connection is back in the pool before the first byte is sent, and the response carries `content-length`.
 - The scan job measures the stored file before reading it: one larger than the scanner's `max_bytes` is never read.
 
@@ -196,11 +196,13 @@ Attachments are files a user, or a module's background job, adds to *someone els
 
 | Call | Takes | What it does |
 |---|---|---|
-| `upload_attachment(db, scope, subject, Upload, Rules)` | `&mut Db` | Owner `Upload` check, off-connection size/libmagic/allowlist checks (`Rules` may only narrow `media.max_bytes` and `media.attachment_allowed_types`), the draft cap (below), off-connection private write to `media.attachment_disk`, owner `Upload` check again inside the registering transaction, then a draft with a fresh ULID. A failed pre-commit registration deletes the file off-connection. |
+| `upload_attachment(db, scope, subject, Upload, Rules)` | `&mut Db` | Owner `Upload` check, off-connection size/libmagic/allowlist checks (`Rules` may only narrow `media.max_bytes` and the allowed types: `media.attachment_allowed_types`, plus the [audio types](#audio) for a subject that accepts them), the draft cap (below), off-connection private write to `media.attachment_disk`, owner `Upload` check again inside the registering transaction, then a draft with a fresh ULID. A failed pre-commit registration deletes the file off-connection. |
+| `upload_attachment_stream(db, scope, subject, StreamUpload, Rules)` | `&mut Db` | `upload_attachment` for a file read from an `AsyncRead` as it arrives; see Streamed attachments below. |
 | `submit_attachments(&mut tx, scope, subject, ids)` | owner's `MutationTransaction` | Locks the rows in id order, requires every id to exist in this tenant and belong to this subject, asks the owner for `Submit`, then marks drafts submitted. Repeating it changes nothing and adds no audit row. |
 | `retain_drafts(&mut tx, scope, subject, ids)` | owner's `MutationTransaction` | Same checks with `Retain`; sets `retained_at` so cleanup spares the draft. Submitted rows pass through. |
 | `release_drafts(&mut tx, scope, subject, ids)` | owner's `MutationTransaction` | Same checks with `Retain`; clears `retained_at`, so cleanup removes the draft once it is older than 24 hours. For a draft the owner kept only while it needed it (a held upload until its scan settles). Unretained and submitted rows pass through. |
-| `download_attachment(db, scope, public_id)` / `open_attachment(db, scope, public_id)` | `&mut Db` | Tenant-scoped lookup and owner `Download` check, off-connection load/open (releasing any idle pooled checkout), then live owner `Download` and scan-state recheck before recording the audit action `media.attachment.downloaded` (or `media.attachment.download_refused` with a reason code) and returning bytes or the `FileStream`. Bytes are returned only after the action is recorded, so a download that cannot be audited is refused. Send them with `StreamFile::delivery(true)`: private files always download as `application/octet-stream`. |
+| `download_attachment(db, scope, public_id)` / `open_attachment(db, scope, public_id)` | `&mut Db` | Tenant-scoped lookup and owner `Download` check, off-connection load/open (releasing any idle pooled checkout), then live owner `Download` and scan-state recheck before recording the audit action `media.attachment.downloaded` (or `media.attachment.download_refused` with a reason code) and returning bytes or the `FileStream`. Bytes are returned only after the action is recorded, so a download that cannot be audited is refused. Send them with `StreamFile::delivery(true)`: private files always download as `application/octet-stream` (a media element's request for a playable recording is the one exception, see Audio). |
+| `open_attachment_range(db, scope, public_id, Option<ByteRange>)` | `&mut Db` | `open_attachment` narrowed to one byte range, for a player that seeks; see Playback and byte ranges below. |
 | `discard_draft(db, scope, public_id)` | `&mut Db` | Uploader only (the same account, or the same system principal), drafts only, not while a legal hold names the attachment or its asset (`Held`), owner `Discard` check; commits the row deletions, releases the idle checkout, then removes the file off-connection (`CleanupFailed` if it cannot). |
 | `cleanup_drafts(db, tenant, older_than)` | `&mut Db` | Trusted callers only. Removes that tenant's unretained drafts older than the age, re-locking and rechecking each and passing over any a legal hold names (on the attachment or its asset), releasing the idle checkout before removing each batch's files off-connection. Attributed to system principal `media.attachments.cleanup`. |
 
@@ -219,7 +221,42 @@ For metadata only, see the [attachment inspection calls](#reads-and-owners).
 
 The Web host serves `GET /media/attachments/{public_id}` for a signed-in
 session only (no session redirects to `/login`; not found and wrong tenant are
-404; an owner refusal is 403). It never uses signed links.
+404; an owner refusal is 403, before any range is looked at). It never uses signed links. It serves one byte range on request (below).
+
+### Streamed attachments
+
+**A file too large to hold in memory (a call recording a connector fetches) is streamed straight to disk with `upload_attachment_stream`.**
+
+- `StreamUpload { filename, reader, sha256 }`: any `AsyncRead + Unpin + Send` reader, and the SHA-256 the sender declared, if any.
+- The same owner checks, draft cap, scan policy, registration and cleanup as `upload_attachment`. No pooled connection is held while the reader is read, so bound its time yourself (a fetch through `base/integration` does).
+- The type is detected by libmagic from the first 7 MiB (libmagic reads no further from a pipe) before anything is written; active content and types outside the allow-list are refused with nothing on disk.
+- Then each 64 KiB chunk is counted and hashed as it is written: one byte past `media.stream_max_bytes` (narrowed by `Rules::max_bytes`) refuses at once (`InvalidSize`), a declared SHA-256 the bytes do not match refuses at the end (`InvalidUpload`), and so does a reader that fails. Every refusal removes the partial file.
+- Memory held: the 7 MiB prefix and one chunk, whatever the file's size.
+- The file is scanned like any other: the scan job reads it whole only up to the scanner's `max_bytes`; a larger one is `too_large` (`failed` under `required`, `unscanned` under `when_available`).
+- `media.stream_max_bytes` is separate from `media.max_bytes` because files that are held in memory (page uploads, `upload_attachment`) are the ones `media.max_bytes` keeps small.
+
+### Audio
+
+**Audio is accepted only by a subject whose owner opts in.**
+
+- A `SubjectOwner` that answers `accepts_audio()` yes (default no) adds the operator's `media.audio_allowed_types` to the attachment types for its uploads, streamed or not. `Rules::allowed_mime_types` may still narrow them.
+- `media.audio_allowed_types` admits only `audio/` types. Its default is the types libmagic names that browsers play: MP3, WAV, Ogg/Opus, FLAC, M4A/MP4, AAC and WebM audio.
+- Play a recording with `<audio src="/media/attachments/{public_id}">` in your page. For a request a media element makes (`Sec-Fetch-Dest: audio` or `video`), the attachment route sends a default audio type as itself, `inline` (`FileStream::player_delivery`), and still sends `nosniff`, `default-src 'none'; sandbox` and `private, no-store`. Every other request, such as opening the link in a tab, downloads it as `application/octet-stream` like every other private file: the sandbox policy would block a player page from loading it anyway. Any other audio type an operator allows always downloads.
+
+### Playback and byte ranges
+
+**`GET /media/attachments/{public_id}` serves one byte range, so a player can seek in a long recording.**
+
+| Request | Response |
+| --- | --- |
+| No `Range` | `200`, the whole file, `accept-ranges: bytes` |
+| `Range: bytes=a-b`, `bytes=a-` or `bytes=-n` | `206 Partial Content`, `content-range: bytes a-b/size`; a last byte past the end is the end |
+| A first byte at or past the end, or `bytes=-0` | `416 Range Not Satisfiable`, `content-range: bytes */size`, no body |
+| Several ranges, another unit, a malformed value, a number past 64 bits, or an `If-Range` | `200`, the whole file (RFC 9110 lets a server ignore a range) |
+
+- Parsing (`ByteRange::parse`) takes digits only, refuses a last byte before the first, and checks every bound against the length the file had when it was opened, so a range never reads outside it.
+- Every request, ranged or not, asks the owner before and after the file is opened, rechecks the scan state and audits a refusal (`media.attachment.download_refused`). A refused reader gets `403` and learns nothing, not even the size.
+- **Download audit:** a whole download is always recorded as `media.attachment.downloaded`. One playback sends many ranged requests, so a delivered range is recorded (with `range` in the payload) unless the same reader's delivery of the same file was already recorded within the last 10 minutes by this server process. Every reader who gets bytes is on record at least once per file per 10 minutes; a seek does not add a row. An unsatisfiable range delivers nothing and records nothing.
 
 ### Abandoned drafts
 
@@ -263,6 +300,10 @@ session only (no session redirects to `/login`; not found and wrong tenant are
 ### Scanning
 
 `scan-walkthrough` binds a fixture scanner that lives only in that executable: a file holding the EICAR test string is infected, everything else is clean, and it answers `Unavailable` while `<BILIBI_MEDIA_DEMO_ROOT>-scanner-down` exists. While `…-scanner-slow` exists a scan takes three seconds, a scan that starts while `…-scanner-stale` exists calls the file infected (`Stale-Signature`), and it accepts at most 1 MiB. Run it like `media-walkthrough` below. `prepare` (default) runs Queue's executor in process and prints pending then clean or infected files, refused downloads and submissions, notices, the quarantine list per tenant, a stopped scanner ending `failed`, rescan, a rescan overtaking an older scan still running, the size limit read from the stored bytes, a verdict that cannot be recorded settling `failed` (`scan_error`), a purge whose audit row is refused leaving the bytes and the row as they were, purge with its removal job, a tenant that denies the standing grant, and the verdicts, purge requests and removals in the audit trail. It ends with a declared system principal (`walkthrough-mailbox`) storing a clean and an infected file, the refusals (active content, an undeclared, anonymous or unaccepted principal, another tenant, an impersonated user), submit, discard and cleanup. `no-scanner` shows both policies without a scanner. `-- serve` (with `APP_ORIGIN`, `BIND_ADDR`, the signing keys, and `BILIBI_SCAN_FIXTURE=none` for no scanner) runs the real host with the fixture scanner, the fixture ticket owner and the executor, for the Malware scan page and `/media/attachments/{id}`.
+
+### Streamed recordings and playback
+
+`playback-walkthrough` (run like `media-walkthrough` below) streams a 200 MiB WAV into a fixture `walkthrough.recording` subject that accepts audio and checks the process's peak memory grew by under 48 MiB. It shows each streamed refusal leaving no file (audio to a `walkthrough.memo` subject that does not accept it, one byte over a ceiling, a wrong SHA-256, HTML, an empty file, a reader that fails, another tenant), `Range` parsing, ranged reads yielding the source's bytes, `416` cases, the inline audio headers, one download record for five ranged reads, and an owner refusal that delivers nothing for any range. It exits non-zero when a proof fails. `-- serve` (with `APP_ORIGIN` and `BIND_ADDR`) runs the real host with the same owners, to play the printed recording in a browser and fetch ranges with `curl`.
 
 ### Attachments
 

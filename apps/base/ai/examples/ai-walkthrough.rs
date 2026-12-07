@@ -25,7 +25,7 @@ use axum::{
 use bilibi_ai::{
     Ai, Answer, Availability, Filter, Reason, Request, SystemCaller, AUTOMATION_ENABLED,
     COMPANY_ENABLED, DOMAIN_ENABLED, ENABLED, LIST, PROVIDERS, PROVIDER_KEYS, RETENTION_WORKER,
-    SERVICE, SYSTEM_CALLERS, TEXT_CHARACTERS_MAX, TIMEOUT_SECONDS,
+    SERVICE, SYSTEM_CALLERS, SYSTEM_CALLS_PER_DAY, TEXT_CHARACTERS_MAX, TIMEOUT_SECONDS,
 };
 use bilibi_authz::{SystemPrincipalDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_database::{Db, Error, MutationBoundary};
@@ -201,6 +201,7 @@ fn request<'a>(provider: Option<&'a str>, deadline: Duration) -> Request<'a> {
     Request {
         module: MODULE,
         provider,
+        company: None,
         instructions: INSTRUCTIONS,
         text: TEXT,
         deadline,
@@ -550,13 +551,15 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         .collect();
     checks.check(
         "every setting has a System Settings editor",
-        editors.len() == 8,
+        editors.len() == 9 && editors.contains(&SYSTEM_CALLS_PER_DAY),
         editors.join(","),
     );
 
     println!("== switches and configuration (no model call)");
     let before = calls();
-    let available = ai.availability(&**db.get().await?, &manager, None).await?;
+    let available = ai
+        .availability(&**db.get().await?, &manager, None, None)
+        .await?;
     checks.check(
         "installation off: availability",
         available == Availability::Unavailable(Reason::Disabled),
@@ -604,7 +607,9 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         format!("{answer:?}"),
     );
     set(db, Target::Global, PROVIDERS, listed.clone()).await?;
-    let available = ai.availability(&**db.get().await?, &manager, None).await?;
+    let available = ai
+        .availability(&**db.get().await?, &manager, None, None)
+        .await?;
     checks.check(
         "both switches on: available, default provider",
         available
@@ -1032,19 +1037,20 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let unapproved = authentication
         .for_principal(&**db.get().await?, 1, UNAPPROVED_PRINCIPAL)
         .await?;
-    let bot_request = |module: &'static str, provider: Option<&'static str>| Request {
+    let bot_request = |module: &'static str, provider: Option<&'static str>, company| Request {
         module,
         provider,
+        company,
         instructions: INSTRUCTIONS,
         text: TEXT,
         deadline: five,
     };
     let before = calls();
     let unapproved_avail = ai
-        .availability(&**db.get().await?, &unapproved, None)
+        .availability(&**db.get().await?, &unapproved, None, None)
         .await?;
     let unapproved_gen = ai
-        .generate(db, &unapproved, bot_request(DOMAIN_BOT_MODULE, None))
+        .generate(db, &unapproved, bot_request(DOMAIN_BOT_MODULE, None, None))
         .await;
     checks.check(
         "unapproved system principal is refused without calling the provider",
@@ -1055,7 +1061,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     );
     set(db, Target::Tenant, AUTOMATION_ENABLED, json!(true)).await?;
     let off_default = ai
-        .generate(db, &bot_t1, bot_request(DOMAIN_BOT_MODULE, None))
+        .generate(db, &bot_t1, bot_request(DOMAIN_BOT_MODULE, None, None))
         .await;
     checks.check(
         "approved Domain principal stays off by default even when ai.automation_enabled is on",
@@ -1063,18 +1069,26 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         format!("{off_default:?}"),
     );
     set(db, Target::Tenant, DOMAIN_ENABLED, json!(true)).await?;
-    let wrong_module = ai.generate(db, &bot_t1, bot_request(MODULE, None)).await;
+    let wrong_module = ai
+        .generate(db, &bot_t1, bot_request(MODULE, None, None))
+        .await;
     checks.check(
         "approved Domain principal calling under another module is refused",
         reason(&wrong_module) == Some(Reason::Disabled) && calls() == before,
         format!("{wrong_module:?}"),
     );
-    let bot_avail = ai.availability(&**db.get().await?, &bot_t1, None).await?;
+    let bot_avail = ai
+        .availability(&**db.get().await?, &bot_t1, None, None)
+        .await?;
     let bot_ok = ai
-        .generate(db, &bot_t1, bot_request(DOMAIN_BOT_MODULE, None))
+        .generate(db, &bot_t1, bot_request(DOMAIN_BOT_MODULE, None, None))
         .await?;
     let bot_keyed = ai
-        .generate(db, &bot_t1, bot_request(DOMAIN_BOT_MODULE, Some("keyed")))
+        .generate(
+            db,
+            &bot_t1,
+            bot_request(DOMAIN_BOT_MODULE, Some("keyed"), None),
+        )
         .await?;
     let bot_sent_key = seen
         .lock()
@@ -1116,7 +1130,11 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         )
         .await?;
     let denied_key = ai
-        .generate(db, &bot_t1, bot_request(DOMAIN_BOT_MODULE, Some("keyed")))
+        .generate(
+            db,
+            &bot_t1,
+            bot_request(DOMAIN_BOT_MODULE, Some("keyed"), None),
+        )
         .await;
     let after_deny_rows = rows(&**db.get().await?).await?;
     db.get()
@@ -1132,7 +1150,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         format!("{denied_key:?}, rows +{}", after_deny_rows - before_deny_rows),
     );
     let bot_t2_answer = ai
-        .generate(db, &bot_t2, bot_request(DOMAIN_BOT_MODULE, None))
+        .generate(db, &bot_t2, bot_request(DOMAIN_BOT_MODULE, None, None))
         .await;
     checks.check(
         "tenant 1's ai.domain_enabled does not turn tenant 2 on",
@@ -1141,7 +1159,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     );
     set(db, Target::Global, ENABLED, json!(false)).await?;
     let bot_master_off = ai
-        .generate(db, &bot_t1, bot_request(DOMAIN_BOT_MODULE, None))
+        .generate(db, &bot_t1, bot_request(DOMAIN_BOT_MODULE, None, None))
         .await;
     checks.check(
         "installation switch off overrides ai.domain_enabled",
@@ -1149,6 +1167,239 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         format!("{bot_master_off:?}"),
     );
     set(db, Target::Global, ENABLED, json!(true)).await?;
+
+    println!("== company opt-out interaction for system principals (#1156)");
+    let second_company = contractor
+        .current_company()
+        .ok_or("the fixture contractor has no company")?;
+    let watchers_t1 = authentication
+        .for_principal(&**db.get().await?, 1, "watchers")
+        .await?;
+    let before = calls();
+    let optout_avail = ai
+        .availability(&**db.get().await?, &bot_t1, None, Some(second_company))
+        .await?;
+    let optout_domain = ai
+        .generate(
+            db,
+            &bot_t1,
+            bot_request(DOMAIN_BOT_MODULE, None, Some(second_company)),
+        )
+        .await;
+    let optout_watchers = ai
+        .generate(
+            db,
+            &watchers_t1,
+            bot_request("base/watchers", None, Some(second_company)),
+        )
+        .await;
+    let optout_row: Option<i64> = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT company_id FROM base_ai_interactions WHERE principal=$1 AND reason='disabled' ORDER BY id DESC LIMIT 1",
+            &[&DOMAIN_BOT_PRINCIPAL],
+        )
+        .await?
+        .get(0);
+    checks.check(
+        "company ai.company_enabled=false stops Domain and automation calls for that company",
+        optout_avail == Availability::Unavailable(Reason::Disabled)
+            && reason(&optout_domain) == Some(Reason::Disabled)
+            && reason(&optout_watchers) == Some(Reason::Disabled)
+            && optout_row == Some(second_company.get())
+            && calls() == before,
+        format!("avail={optout_avail:?}, domain={optout_domain:?}, watchers={optout_watchers:?}, logged_company={optout_row:?}"),
+    );
+    let opted_in_avail = ai
+        .availability(&**db.get().await?, &bot_t1, None, Some(first))
+        .await?;
+    let opted_in_domain = ai
+        .generate(
+            db,
+            &bot_t1,
+            bot_request(DOMAIN_BOT_MODULE, None, Some(first)),
+        )
+        .await?;
+    let opted_in_watchers = ai
+        .generate(
+            db,
+            &watchers_t1,
+            bot_request("base/watchers", None, Some(first)),
+        )
+        .await?;
+    let opted_in_id = match &opted_in_domain {
+        Answer::Generated(generated) => generated.interaction_id.clone(),
+        Answer::Unavailable { .. } => String::new(),
+    };
+    let opted_in_row = ai
+        .interaction(&**db.get().await?, &admin, &opted_in_id)
+        .await?;
+    checks.check(
+        "company ai.company_enabled=true admits Domain and automation calls and logs company",
+        matches!(opted_in_avail, Availability::Available { .. })
+            && matches!(&opted_in_domain, Answer::Generated(g) if g.text == REPLY)
+            && matches!(&opted_in_watchers, Answer::Generated(g) if g.text == REPLY)
+            && opted_in_row.company_id == Some(first.get()),
+        format!("id={opted_in_id}, company={:?}", opted_in_row.company_id),
+    );
+    let tenant_two_company =
+        bilibi_party_ids::OrganisationId::new(100).map_err(|_| "company 100")?;
+    let foreign_company = ai
+        .generate(
+            db,
+            &bot_t1,
+            bot_request(DOMAIN_BOT_MODULE, None, Some(tenant_two_company)),
+        )
+        .await;
+    let person_mismatch = ai
+        .generate(
+            db,
+            &manager,
+            Request {
+                company: Some(second_company),
+                ..request(None, five)
+            },
+        )
+        .await;
+    checks.check(
+        "cross-tenant company on principal refuses NotFound and person company mismatch refuses Disabled",
+        matches!(foreign_company, Err(Error::NotFound))
+            && reason(&person_mismatch) == Some(Reason::Disabled),
+        format!("foreign={foreign_company:?}, person={person_mismatch:?}"),
+    );
+
+    println!("== per-tenant system-principal call budget (#1156)");
+    let budget_default = settings
+        .get(
+            &**db.get().await?,
+            &admin,
+            Target::Tenant,
+            SYSTEM_CALLS_PER_DAY,
+        )
+        .await?;
+    let negative_budget = set(db, Target::Tenant, SYSTEM_CALLS_PER_DAY, json!(-1)).await;
+    checks.check(
+        "ai.system_calls_per_day defaults to 200 and refuses negative values",
+        budget_default.value == json!(200) && matches!(negative_budget, Err(Error::Invalid)),
+        format!(
+            "default={}, negative={negative_budget:?}",
+            budget_default.value
+        ),
+    );
+    // Refused calls (unapproved, wrong module, disabled, ai-gateway denied, company opt-out)
+    // spent 0 budget: only the 4 successful provider calls (bot_ok, bot_keyed,
+    // opted_in_domain, opted_in_watchers) spent 1 each.
+    let used_so_far: i32 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT used FROM base_ai_system_budget WHERE tenant_id=1",
+            &[],
+        )
+        .await?
+        .get(0);
+    checks.check(
+        "only admitted system calls spend the tenant budget (refusals spend nothing)",
+        used_so_far == 4,
+        format!("used={used_so_far}"),
+    );
+    set(db, Target::Tenant, SYSTEM_CALLS_PER_DAY, json!(0)).await?;
+    let before = calls();
+    let zero_avail = ai
+        .availability(&**db.get().await?, &bot_t1, None, None)
+        .await?;
+    let zero_gen = ai
+        .generate(db, &bot_t1, bot_request(DOMAIN_BOT_MODULE, None, None))
+        .await;
+    set(db, Target::Global, ENABLED, json!(false)).await?;
+    let off_over_zero = ai
+        .availability(&**db.get().await?, &bot_t1, None, None)
+        .await?;
+    set(db, Target::Global, ENABLED, json!(true)).await?;
+    let exhausted_row: String = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT public_id FROM base_ai_interactions WHERE tenant_id=1 AND reason='budget_exhausted' ORDER BY id DESC LIMIT 1",
+            &[],
+        )
+        .await?
+        .get(0);
+    let exhausted_page = render(
+        db,
+        "interaction",
+        &admin,
+        HashMap::from([("id".to_owned(), exhausted_row.clone())]),
+    )
+    .await?;
+    checks.check(
+        "budget 0 returns BudgetExhausted with no call while off-by-default still returns Disabled",
+        zero_avail == Availability::Unavailable(Reason::BudgetExhausted)
+            && reason(&zero_gen) == Some(Reason::BudgetExhausted)
+            && off_over_zero == Availability::Unavailable(Reason::Disabled)
+            && calls() == before
+            && exhausted_page.contains("Unavailable (budget exhausted)"),
+        format!("avail={zero_avail:?}, gen={zero_gen:?}, off={off_over_zero:?}"),
+    );
+    let list_budget = render(db, "interactions", &admin, HashMap::new()).await?;
+    checks.check(
+        "interactions list shows Budget used badge for budget_exhausted rows",
+        list_budget.contains("Budget used"),
+        "Budget used badge",
+    );
+    // Give tenant 1 room for exactly 2 more system calls (shared across
+    // Watchers and Domain callers).
+    set(
+        db,
+        Target::Tenant,
+        SYSTEM_CALLS_PER_DAY,
+        json!(i64::from(used_so_far) + 2),
+    )
+    .await?;
+    let one_more = ai
+        .generate(db, &watchers_t1, bot_request("base/watchers", None, None))
+        .await?;
+    let two_more = ai
+        .generate(db, &bot_t1, bot_request(DOMAIN_BOT_MODULE, None, None))
+        .await?;
+    let before = calls();
+    let over_cap_domain = ai
+        .generate(db, &bot_t1, bot_request(DOMAIN_BOT_MODULE, None, None))
+        .await;
+    let over_cap_watchers = ai
+        .generate(db, &watchers_t1, bot_request("base/watchers", None, None))
+        .await;
+    let over_cap_avail = ai
+        .availability(&**db.get().await?, &watchers_t1, None, None)
+        .await?;
+    let person_unaffected = ai.generate(db, &manager, request(None, five)).await?;
+    put(
+        db,
+        &boundary,
+        &settings,
+        &other,
+        Target::Tenant,
+        DOMAIN_ENABLED,
+        json!(true),
+    )
+    .await?;
+    let t2_unaffected = ai
+        .generate(db, &bot_t2, bot_request(DOMAIN_BOT_MODULE, None, None))
+        .await?;
+    checks.check(
+        "shared tenant budget caps Watchers + Domain callers without blocking person calls or other tenants",
+        matches!(one_more, Answer::Generated(_))
+            && matches!(two_more, Answer::Generated(_))
+            && reason(&over_cap_domain) == Some(Reason::BudgetExhausted)
+            && reason(&over_cap_watchers) == Some(Reason::BudgetExhausted)
+            && over_cap_avail == Availability::Unavailable(Reason::BudgetExhausted)
+            && calls() == before + 2
+            && matches!(person_unaffected, Answer::Generated(_))
+            && matches!(t2_unaffected, Answer::Generated(_)),
+        format!("domain={over_cap_domain:?}, watchers={over_cap_watchers:?}"),
+    );
+    set(db, Target::Tenant, SYSTEM_CALLS_PER_DAY, json!(200)).await?;
     // Boot refusal checks for invalid SYSTEM_CALLERS contributions: wildcards,
     // reserved principals, non-Domain layer, undeclared principals, duplicates.
     let bad_callers: [(&str, Contribution); 5] = [

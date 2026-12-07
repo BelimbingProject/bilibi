@@ -151,7 +151,7 @@ impl BulkData {
                 && run.pass == Some(crate::Pass::Run)
                 && deadline.is_some_and(|at| at > Timestamp::now())
                 && has_created)
-                || (run.state == RunState::Undoing && run.stopped));
+                || (run.state == RunState::Undoing && (run.stopped || run.held)));
         Ok(Availability {
             supported,
             available,
@@ -186,12 +186,15 @@ impl BulkData {
             return Err(crate::refused("run_id", "was erased and cannot be undone"));
         }
         if !matches!(run.state, RunState::Completed | RunState::Cancelled)
-            && !(run.state == RunState::Undoing && run.stopped)
+            && !(run.state == RunState::Undoing && (run.stopped || run.held))
         {
             return Err(crate::refused(
                 "run_id",
-                "is not a finished or cancelled import waiting to be undone or a stopped undo",
+                "is not a finished or cancelled import waiting to be undone or a stopped or held undo",
             ));
+        }
+        if run.state == RunState::Undoing && run.held && scope.agent().is_some() {
+            return Err(crate::WriteError::Access);
         }
         if !availability.available {
             return Err(crate::refused(

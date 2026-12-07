@@ -40,7 +40,7 @@ The same `/ai/confirm/{id}` pattern serves an ordinary `step_up_required` refusa
 
 - **Letting the AI raise its own level.** A fresh code entered by the person in Bilibi is the human proof for every raise.
 - **Carrying a level across tenant switches.** Permission in one tenant must not silently delegate work in another.
-- **A global company switch.** Trust differs by app and person; a single switch would erase the person's choice.
+- **A global company switch.** Trust differs by app and person; a single permission-level switch would erase the person's choice. The separate per-tenant AI Connect on/off switch (`agent_access.enabled`, [ADR 21](./21-ai-connections-need-live-session-switch.md)) stops AI Connect for a tenant without changing per-connection permission levels or role caps, preserving stored levels until AI Connect is turned back on.
 - **Bypassing operation-level 2FA.** AI Connect permission changes only AI-specific friction. The operation's normal security policy remains authoritative.
 
 ## Consequences

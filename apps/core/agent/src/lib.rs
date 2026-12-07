@@ -27,6 +27,8 @@ mod role_caps_ui;
 mod save_without_asking_ui;
 mod secrets;
 mod setup_prompt;
+mod tenant_switch;
+mod tenant_switch_ui;
 mod throttle;
 mod web;
 pub use connections_ops::{LIST_CONNECTIONS, REVOKE_CONNECTION, SWITCH_OFF_CONNECTION};
@@ -38,6 +40,7 @@ pub use plugin::{
 pub use role_caps::{LIST_ROLE_CAPS, MANAGE_PERMISSION_CAPS, ROLE_PERMISSION_CAPS, SET_ROLE_CAP};
 /// `code_challenge` is the S256 form a public client sends for its verifier.
 pub use secrets::{digest_base64 as code_challenge, normalize_user_code};
+pub use tenant_switch::{MANAGE_TENANT_SWITCH, SWITCH_OFF_TENANT_AI, TENANT_AI_ENABLED};
 pub use throttle::Throttle;
 
 use bilibi_database::{
@@ -164,6 +167,9 @@ pub enum OAuthError {
     /// its person; the connection remains in its working tenant.
     #[error("tenant_unavailable")]
     TenantUnavailable,
+    /// An administrator turned AI Connect off in the working or target tenant.
+    #[error("ai_tenant_off")]
+    TenantOff,
     /// The requested AI Connect permission exceeds the account's live role cap.
     #[error("permission_capped")]
     PermissionCapped(bilibi_tenancy::AgentPermission),
@@ -1482,6 +1488,9 @@ impl AgentAccess {
         }
         let scope = self.live(tx, &connection).await.map_err(unproven)?;
         let scope = self.working(tx, &connection, scope).await?;
+        if !tenant_switch::is_enabled_for_request(tx, &self.settings, scope.tenant()).await? {
+            return Err(OAuthError::TenantOff);
+        }
         let cap = role_caps::effective_cap(tx, &self.settings, &scope).await?;
         let permission = connection.permission.min(cap);
         Ok(scope
@@ -1616,6 +1625,9 @@ impl AgentAccess {
             .browser_session_fingerprint()
             .ok_or(OAuthError::InvalidGrant)?;
         let client = db.get().await?;
+        if !tenant_switch::is_enabled(&**client, &self.settings, tenant).await? {
+            return Err(OAuthError::TenantOff);
+        }
         let owner = self.viewer_connections_owner(&**client, scope).await?;
         let row = client
             .query_opt(
@@ -1955,6 +1967,21 @@ impl AgentAccess {
             });
         });
     }
+    /// Whether AI Connect is currently turned on for `tenant` (defaults to `true`).
+    pub async fn tenant_ai_enabled(&self, db: &Db, tenant: i64) -> Result<bool> {
+        let client = db.get().await?;
+        tenant_switch::is_enabled(&**client, &self.settings, tenant).await
+    }
+
+    /// Browser-only re-enable of AI Connect for `scope.tenant()`.
+    pub async fn enable_tenant_ai(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+    ) -> std::result::Result<bool, OAuthError> {
+        tenant_switch::enable_in_browser(self, db, scope).await
+    }
+
     /// A live panel's subscription to this account's connection changes
     /// (approved, revoked); with `Integration::subscribe_agent_activity` it
     /// keeps the status bar's AI tag current without a refresh.
@@ -2212,6 +2239,11 @@ impl bilibi_tenancy::AgentVerifier for GrantVerifier {
                 return Err(Error::Unauthorized);
             }
             let agent = scope.agent().ok_or(Error::Unauthorized)?;
+            if !tenant_switch::is_enabled_for_request(client, &self.settings, scope.tenant())
+                .await?
+            {
+                return Err(Error::Refused("ai_tenant_off".into()));
+            }
             let cap = role_caps::effective_cap(client, &self.settings, scope).await?;
             // A connection working in another membership is proved there by
             // `AgentAccess::prove` on every request (Core User re-proves the
@@ -2297,7 +2329,8 @@ inventory::submit! {
             working::bind(access.clone())?;
             auto_save::bind(access.clone())?;
             connections_ops::bind(access.clone(), contracts.clone())?;
-            role_caps::bind(access.clone(), contracts)?;
+            role_caps::bind(access.clone(), contracts.clone())?;
+            tenant_switch::bind(access.clone(), contracts)?;
             Ok(access) } }, bilibi_module_registry::Service { id: "core/agent.pages", factory: |services| Ok(Arc::new(bilibi_ui::page::PageService(Arc::new(web::Pages {
             access: services.get("core/agent.grants")?,
             display: services.get("base/datetime.display")?,

@@ -73,6 +73,12 @@ pub(super) fn compile<'a>(
         .ok_or_else(|| Problem::new("language", "Enter a valid print language tag."))?;
     let mut layout: Layout = serde_json::from_str(source)
         .map_err(|error| Problem::new("layout", format!("Invalid print layout: {error}")))?;
+    layout.paper.validate().map_err(|_| {
+        Problem::new(
+            "paper",
+            "Custom paper dimensions must be between 20 and 1000 mm.",
+        )
+    })?;
     let mut remaining = MAX_NODES;
     let mut shown = BTreeSet::new();
     validate_blocks(

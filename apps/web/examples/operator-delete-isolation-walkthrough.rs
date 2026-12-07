@@ -470,11 +470,11 @@ async fn main() -> Result<()> {
             && op_scope.user() == op_user
             && prove_owner(&**client, &op_scope).await.is_ok(),
     );
-    let mut op_step = now_step() - 1;
     let op_enrollment = users
         .begin_two_factor(db, &op_scope, OPERATOR_PW)
         .await
         .map_err(|e| format!("operator begin_two_factor: {e:?}"))?;
+    let mut op_step = now_step();
     users
         .confirm_two_factor(db, &op_scope, &totp_at(&op_enrollment.key, op_step))
         .await
@@ -489,11 +489,11 @@ async fn main() -> Result<()> {
         )
         .await?;
     let cas_ad_owner = app.security.guard(db, &cas_ad_owner_login.token).await?;
-    let cas_owner_step = now_step() - 1;
     let cas_owner_enrollment = users
         .begin_two_factor(db, &cas_ad_owner, bilibi_walkthrough_fixture::PASSWORD)
         .await
         .map_err(|e| format!("cas_ad_owner begin_two_factor: {e:?}"))?;
+    let cas_owner_step = now_step();
     users
         .confirm_two_factor(
             db,

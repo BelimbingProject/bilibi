@@ -188,6 +188,7 @@ impl BrowserReviewPage {
 
     async fn html(&self, db: &Db, scope: &Scope, review: &BrowserReview) -> Result<String> {
         let mut open = review.pending();
+        let mut tenant_off = false;
         if open {
             match self
                 .pages
@@ -196,14 +197,24 @@ impl BrowserReviewPage {
                 .await
             {
                 Ok(_) => {}
+                Err(OAuthError::TenantOff) => {
+                    open = false;
+                    tenant_off = true;
+                }
                 Err(OAuthError::InvalidGrant) => open = false,
                 Err(error) => return Err(oauth_error(error)),
             }
+        } else if review.status == "cancelled" && review.cancelled_by_tenant_switch {
+            tenant_off = !self
+                .pages
+                .access
+                .tenant_ai_enabled(db, review.tenant)
+                .await?;
         }
-        self.render(review, open)
+        self.render(review, open, tenant_off)
     }
 
-    fn render(&self, review: &BrowserReview, open: bool) -> Result<String> {
+    fn render(&self, review: &BrowserReview, open: bool, tenant_off: bool) -> Result<String> {
         let content = if open {
             let src = bilibi_ui::Assets::url("/assets/review-entries-v1.html");
             Html::render(&bilibi_ui::AppFrame {
@@ -213,28 +224,39 @@ impl BrowserReviewPage {
             })
             .map_err(|_| Error::Internal)?
         } else {
-            let (title, reason) = match review.status.as_str() {
-                "open" => (
-                    "Review cancelled",
-                    "This review ended when its AI connection or browser session ended. Start a new review from the AI app if the changes are still needed.",
-                ),
-                "saved" | "edited_and_saved" => (
-                    "Review complete",
-                    "The proposed changes were saved. There is nothing left to review.",
-                ),
-                "cancelled" => (
-                    "Review cancelled",
-                    "This review ended when its AI connection or browser session ended. Start a new review from the AI app if the changes are still needed.",
-                ),
-                "replaced" => (
-                    "Review replaced",
-                    "A newer review replaced this one, so nothing here can be approved. Open the newer review from the AI app or the bell's To do list.",
-                ),
-                "uncertain" => (
-                    "Review outcome needs checking",
-                    "The result could not be confirmed. Check the affected records before starting another review.",
-                ),
-                _ => ("Review ended", "There is nothing left to review."),
+            let (title, reason) = if tenant_off {
+                (
+                    "AI Connect is off",
+                    crate::tenant_switch::TENANT_OFF_REVIEW_PAGE_MESSAGE,
+                )
+            } else {
+                match review.status.as_str() {
+                    "open" => (
+                        "Review cancelled",
+                        "This review ended when its AI connection or browser session ended. Start a new review from the AI app if the changes are still needed.",
+                    ),
+                    "saved" | "edited_and_saved" => (
+                        "Review complete",
+                        "The proposed changes were saved. There is nothing left to review.",
+                    ),
+                    "cancelled" => (
+                        "Review cancelled",
+                        if review.cancelled_by_tenant_switch {
+                            crate::tenant_switch::TENANT_OFF_REVIEW_REASON
+                        } else {
+                            "This review ended when its AI connection or browser session ended. Start a new review from the AI app if the changes are still needed."
+                        },
+                    ),
+                    "replaced" => (
+                        "Review replaced",
+                        "A newer review replaced this one, so nothing here can be approved. Open the newer review from the AI app or the bell's To do list.",
+                    ),
+                    "uncertain" => (
+                        "Review outcome needs checking",
+                        "The result could not be confirmed. Check the affected records before starting another review.",
+                    ),
+                    _ => ("Review ended", "There is nothing left to review."),
+                }
             };
             Html::render(&EmptyState::missing(title, reason).id("agent-review-ended"))
                 .map_err(|_| Error::Internal)?
@@ -287,11 +309,40 @@ impl BrowserReviewPage {
             ..LiveBody::default()
         })
     }
+
+    fn tenant_off_event(&self, review: &BrowserReview, message: &Value) -> Result<LiveBody> {
+        let mut events = Vec::new();
+        if let Some(id) = message.get("id").cloned() {
+            events.push((
+                "app-frame",
+                json!({
+                    "frame": "review-card",
+                    "message": {
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": mcp::tool_result(
+                            json!({
+                                "error": "ai_tenant_off",
+                                "error_description": bilibi_agent_api::TENANT_OFF_MESSAGE,
+                            }),
+                            true,
+                        ),
+                    }
+                }),
+            ));
+        }
+        Ok(LiveBody {
+            html: self.render(review, false, true)?,
+            events,
+            ..LiveBody::default()
+        })
+    }
 }
 
 fn oauth_error(error: OAuthError) -> Error {
     match error {
         OAuthError::Other(error) => error,
+        OAuthError::TenantOff => Error::Forbidden,
         _ => Error::Unauthorized,
     }
 }
@@ -315,17 +366,21 @@ struct BrowserReviewAuthority {
     report: Option<SelfReport>,
     client: Option<ClientIdentity>,
 }
-impl PlanAuthority for BrowserReviewAuthority {
-    fn verify<'a>(
+impl BrowserReviewAuthority {
+    fn verify_with<'a>(
         &'a self,
         tx: &'a tokio_postgres::Transaction<'_>,
+        lock: bool,
     ) -> ProofFuture<'a, PlanIdentity> {
         Box::pin(async move {
             let scope = self
                 .access
-                .prove(tx, &self.claims, true, &self.trace, self.report.as_ref())
+                .prove(tx, &self.claims, lock, &self.trace, self.report.as_ref())
                 .await
-                .map_err(oauth_error)?
+                .map_err(|error| match error {
+                    OAuthError::TenantOff => Error::Refused("ai_tenant_off".into()),
+                    other => oauth_error(other),
+                })?
                 .with_client_identity(self.client.clone());
             if (scope.tenant(), scope.user()) != (self.tenant, self.user) {
                 return Err(Error::Forbidden);
@@ -334,6 +389,30 @@ impl PlanAuthority for BrowserReviewAuthority {
                 credential_binding: format!("agent-connection:{}", self.claims.connection),
                 scope,
             })
+        })
+    }
+}
+impl PlanAuthority for BrowserReviewAuthority {
+    fn verify<'a>(
+        &'a self,
+        tx: &'a tokio_postgres::Transaction<'_>,
+    ) -> ProofFuture<'a, PlanIdentity> {
+        self.verify_with(tx, true)
+    }
+    fn verify_unheld<'a>(
+        &'a self,
+        tx: &'a tokio_postgres::Transaction<'_>,
+    ) -> ProofFuture<'a, PlanIdentity> {
+        self.verify_with(tx, false)
+    }
+    fn credential_hold(
+        &self,
+        _identity: &PlanIdentity,
+    ) -> Option<bilibi_agent_api::plans::CredentialHold> {
+        Some(bilibi_agent_api::plans::CredentialHold::Delegated {
+            id: self.claims.connection,
+            tenant: self.claims.tenant,
+            user: self.claims.user,
         })
     }
 }
@@ -373,7 +452,7 @@ impl LiveState<Scope, Error> for BrowserReviewPage {
                     ..LiveBody::default()
                 });
             }
-            let claims = self
+            let claims = match self
                 .pages
                 .access
                 .review_claims(
@@ -384,7 +463,11 @@ impl LiveState<Scope, Error> for BrowserReviewPage {
                     review.user,
                 )
                 .await
-                .map_err(oauth_error)?;
+            {
+                Ok(claims) => claims,
+                Err(OAuthError::TenantOff) => return self.tenant_off_event(&review, &message),
+                Err(error) => return Err(oauth_error(error)),
+            };
             let report = review
                 .agent_self_report
                 .as_deref()
@@ -403,13 +486,16 @@ impl LiveState<Scope, Error> for BrowserReviewPage {
                 report: report.clone(),
                 client: client.clone(),
             };
-            let agent_scope = self
+            let agent_scope = match self
                 .pages
                 .access
                 .seal(request.db, &claims, &trace, report.as_ref())
                 .await
-                .map_err(oauth_error)?
-                .with_client_identity(client);
+            {
+                Ok(scope) => scope.with_client_identity(client),
+                Err(OAuthError::TenantOff) => return self.tenant_off_event(&review, &message),
+                Err(error) => return Err(oauth_error(error)),
+            };
             if (agent_scope.tenant(), agent_scope.user()) != (review.tenant, review.user) {
                 return Err(Error::Forbidden);
             }
@@ -886,6 +972,7 @@ struct ConnectionsPage {
     pending_permission: Option<crate::save_without_asking_ui::PendingPermission>,
     rename_statuses: CommitStates,
     pending_role_cap: Option<crate::role_caps_ui::PendingRoleCap>,
+    pending_tenant_ai_off: bool,
     flash: Option<Flash>,
     show_earlier: bool,
 }
@@ -931,6 +1018,10 @@ enum ConnectionsEvent {
     ConfirmRoleCap {
         level: String,
     },
+    TenantAiOff,
+    CancelTenantAiOff,
+    ConfirmTenantAiOff,
+    TenantAiOn,
     ShowEarlier,
     HideEarlier,
     #[serde(rename = "clear-flash")]
@@ -997,9 +1088,11 @@ struct ConnectionsView {
     table: Html,
     history: Html,
     pending: Option<i64>,
+    pending_tenant_ai_off: bool,
+    tenant_ai_enabled: bool,
     auto_save_modal: Html,
     role_cap_modal: Html,
-    role_caps: Html,
+    tenant_admin: Html,
     /// Impersonation and an agent facet see the table's refusal, not the prompt.
     show_setup: bool,
     /// The paste-ready text, shown whole so the person sees what the agent is told.
@@ -1063,6 +1156,7 @@ impl ConnectionsPage {
             pending_permission: None,
             rename_statuses: CommitStates::default(),
             pending_role_cap: None,
+            pending_tenant_ai_off: false,
             role_cap_columns: crate::role_caps_ui::columns()?,
             flash: None,
             show_earlier: false,
@@ -1094,9 +1188,12 @@ impl ConnectionsPage {
                 )
             }
         };
-        let (display, last_use, role_caps_entries) = {
+        let (display, last_use, tenant_ai_enabled, can_manage_tenant_switch, role_caps_entries) = {
             let client = db.get().await?;
             let display = self.pages.display(&**client, scope).await?;
+            let tenant_ai_enabled =
+                crate::tenant_switch::is_enabled(&**client, &self.pages.settings, scope.tenant())
+                    .await?;
             let last_use = if error.is_none() {
                 self.pages
                     .integration
@@ -1105,6 +1202,10 @@ impl ConnectionsPage {
             } else {
                 Default::default()
             };
+            let can_manage_tenant_switch = error.is_none()
+                && bilibi_authz::holds_proof(&**client, scope, crate::MANAGE_TENANT_SWITCH)
+                    .await
+                    .unwrap_or(false);
             let role_caps_entries = if error.is_none()
                 && bilibi_authz::holds_proof(&**client, scope, crate::MANAGE_PERMISSION_CAPS)
                     .await
@@ -1117,7 +1218,13 @@ impl ConnectionsPage {
             } else {
                 None
             };
-            (display, last_use, role_caps_entries)
+            (
+                display,
+                last_use,
+                tenant_ai_enabled,
+                can_manage_tenant_switch,
+                role_caps_entries,
+            )
         };
         let mut groups = HashSet::new();
         let mut has_earlier = false;
@@ -1345,14 +1452,21 @@ impl ConnectionsPage {
             }
             _ => Html::EMPTY,
         };
-        let role_caps = match role_caps_entries.as_deref() {
-            Some(entries) => crate::role_caps_ui::render_section(
-                &self.role_cap_columns,
-                entries,
+        let mut tenant_admin = Html::EMPTY;
+        if can_manage_tenant_switch || role_caps_entries.is_some() {
+            tenant_admin.push(&crate::tenant_switch_ui::render_heading(
                 &scope.tenant_name,
-            )?,
-            None => Html::EMPTY,
-        };
+            )?);
+            if can_manage_tenant_switch {
+                tenant_admin.push(&crate::tenant_switch_ui::render_control(tenant_ai_enabled)?);
+            }
+            if let Some(entries) = role_caps_entries.as_deref() {
+                tenant_admin.push(&crate::role_caps_ui::render_section(
+                    &self.role_cap_columns,
+                    entries,
+                )?);
+            }
+        }
         let setup = self.setup(db, scope).await?;
         let prompt = setup.as_ref().map(|setup| setup.prompt.clone());
         let show_setup = prompt.is_some();
@@ -1382,9 +1496,11 @@ impl ConnectionsPage {
                 Html::EMPTY
             },
             pending: self.pending,
+            pending_tenant_ai_off: self.pending_tenant_ai_off && can_manage_tenant_switch,
+            tenant_ai_enabled,
             auto_save_modal,
             role_cap_modal,
-            role_caps,
+            tenant_admin,
             show_setup,
             prompt_text: prompt.unwrap_or_default(),
             local_help: setup.as_ref().is_some_and(|setup| setup.local_only),
@@ -1656,6 +1772,90 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                             message: "You do not have permission to change AI Connect role caps.",
                                         });
                                     }
+                                }
+                            }
+                        }
+                        ConnectionsEvent::TenantAiOff => {
+                            let client = request.db.get().await?;
+                            if super::self_service(request.scope).is_ok()
+                                && bilibi_authz::holds_proof(
+                                    &**client,
+                                    request.scope,
+                                    crate::MANAGE_TENANT_SWITCH,
+                                )
+                                .await
+                                .unwrap_or(false)
+                            {
+                                self.pending_tenant_ai_off = true;
+                            } else {
+                                self.flash = Some(Flash {
+                                    kind: StatusKind::Error,
+                                    message: "You do not have permission to change AI Connect for this tenant.",
+                                });
+                            }
+                        }
+                        ConnectionsEvent::CancelTenantAiOff => {
+                            self.pending_tenant_ai_off = false;
+                        }
+                        ConnectionsEvent::ConfirmTenantAiOff => {
+                            self.pending_tenant_ai_off = false;
+                            match crate::tenant_switch::switch_off_from_page(
+                                request.db,
+                                request.scope,
+                                request.credential,
+                            )
+                            .await
+                            {
+                                Ok(()) => {
+                                    self.flash = Some(Flash {
+                                        kind: StatusKind::Success,
+                                        message: "AI Connect turned off in this tenant.",
+                                    });
+                                }
+                                Err(
+                                    bilibi_agent_api::Error::Forbidden
+                                    | bilibi_agent_api::Error::ChannelNotAllowed,
+                                ) => {
+                                    self.flash = Some(Flash {
+                                        kind: StatusKind::Error,
+                                        message: "You do not have permission to change AI Connect for this tenant.",
+                                    });
+                                }
+                                Err(bilibi_agent_api::Error::Backend(error)) => return Err(error),
+                                Err(_) => {
+                                    self.flash = Some(Flash {
+                                        kind: StatusKind::Error,
+                                        message: "AI Connect could not be turned off.",
+                                    });
+                                }
+                            }
+                        }
+                        ConnectionsEvent::TenantAiOn => {
+                            self.pending_tenant_ai_off = false;
+                            match self
+                                .pages
+                                .access
+                                .enable_tenant_ai(request.db, request.scope)
+                                .await
+                            {
+                                Ok(_) => {
+                                    self.flash = Some(Flash {
+                                        kind: StatusKind::Success,
+                                        message: "AI Connect turned on in this tenant.",
+                                    });
+                                }
+                                Err(OAuthError::AccessDenied) => {
+                                    self.flash = Some(Flash {
+                                        kind: StatusKind::Error,
+                                        message: "You do not have permission to change AI Connect for this tenant.",
+                                    });
+                                }
+                                Err(OAuthError::Other(error)) => return Err(error),
+                                Err(_) => {
+                                    self.flash = Some(Flash {
+                                        kind: StatusKind::Error,
+                                        message: "AI Connect could not be turned on.",
+                                    });
                                 }
                             }
                         }

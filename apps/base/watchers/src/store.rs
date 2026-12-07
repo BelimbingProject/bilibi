@@ -11,6 +11,7 @@ use bilibi_agent_api::job::JobContracts;
 use bilibi_authz::{SystemAuthentication, SystemScope};
 use bilibi_database::{Error, Result};
 use bilibi_grid::Catalog;
+use bilibi_party_ids::OrganisationId;
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::{Authentication, Scope};
 use jiff::Timestamp;
@@ -502,6 +503,30 @@ impl Watchers {
             &'static str,
         >,
     > {
+        Ok(self
+            .read_record(client, scope, table, subject, fields, None)
+            .await?
+            .map(|(facts, types, _)| (facts, types)))
+    }
+
+    pub(crate) async fn read_record(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        table: &str,
+        subject: &str,
+        fields: &[String],
+        company_field: Option<&str>,
+    ) -> Result<
+        std::result::Result<
+            (
+                serde_json::Map<String, Value>,
+                Vec<(String, bilibi_grid::FieldType)>,
+                Option<OrganisationId>,
+            ),
+            &'static str,
+        >,
+    > {
         let read = async {
             let catalog = Catalog::for_scope(client, scope)
                 .await
@@ -548,17 +573,16 @@ impl Watchers {
                 types.push((path.clone(), column.ty));
                 let expression = bilibi_grid::scalar_expression(&catalog, table, path)
                     .map_err(|_| Error::Invalid)?;
-                let expression = if matches!(
-                    column.ty,
-                    bilibi_grid::FieldType::Integer
-                        | bilibi_grid::FieldType::Decimal
-                        | bilibi_grid::FieldType::Float
-                ) {
-                    format!("({expression})::text")
-                } else {
-                    expression
+                expressions.push(json_scalar_expression(expression, column.ty));
+            }
+            if let Some(company_field) = company_field {
+                let Some(field) = root.field(company_field).filter(|field| {
+                    !root.is_custom(field.id) && !catalog.masked(root.id(), field.id)
+                }) else {
+                    return Ok(Err("restricted_field"));
                 };
-                expressions.push(format!("to_jsonb({expression})"));
+                let column_sql = format!("r.\"{}\"", field.source_key().replace('"', "\"\""));
+                expressions.push(json_scalar_expression(column_sql, field.ty));
             }
             let key = bilibi_grid::scalar_expression(&catalog, table, root.key())
                 .map_err(|_| Error::Invalid)?;
@@ -617,7 +641,15 @@ impl Watchers {
                     )
                 })
                 .collect();
-            Ok(Ok((facts, types)))
+            let company = company_field
+                .and_then(|_| row.get::<_, Option<Value>>(fields.len()))
+                .and_then(|value| {
+                    value
+                        .as_i64()
+                        .or_else(|| value.as_str().and_then(|text| text.parse::<i64>().ok()))
+                        .and_then(|id| OrganisationId::new(id).ok())
+                });
+            Ok(Ok((facts, types, company)))
         };
         match tokio::time::timeout(
             std::time::Duration::from_millis(u64::from(
@@ -726,7 +758,7 @@ impl Watchers {
                     {"field": crate::observe::LABEL, "type": "enum", "values": "the draft's observe.labels"},
                 ],
                 "available_to_automation": match self.principal(client, scope.tenant()).await {
-                    Ok(principal) => self.observation_available(client, &principal).await?.map_or_else(|| json!(true), |reason| json!(reason)),
+                    Ok(principal) => self.observation_available(client, &principal, None).await?.map_or_else(|| json!(true), |reason| json!(reason)),
                     Err(Error::Unauthorized) => return Err(Error::Unauthorized),
                     Err(_) => json!("automation_unavailable"),
                 },
@@ -748,4 +780,18 @@ impl Watchers {
             },
         }))
     }
+}
+
+fn json_scalar_expression(expression: String, ty: bilibi_grid::FieldType) -> String {
+    let expression = if matches!(
+        ty,
+        bilibi_grid::FieldType::Integer
+            | bilibi_grid::FieldType::Decimal
+            | bilibi_grid::FieldType::Float
+    ) {
+        format!("({expression})::text")
+    } else {
+        expression
+    };
+    format!("to_jsonb({expression})")
 }

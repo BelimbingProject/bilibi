@@ -126,6 +126,7 @@ fn outcome_badge(interaction: &Interaction) -> Html {
         None => status_badge(BadgeKind::Success, "Generated"),
         Some("disabled") => status_badge(BadgeKind::Neutral, "AI off"),
         Some("not_configured") => status_badge(BadgeKind::Neutral, "No provider"),
+        Some("budget_exhausted") => status_badge(BadgeKind::Warning, "Budget used"),
         Some("timeout") => status_badge(BadgeKind::Warning, "Timed out"),
         Some(_) => status_badge(BadgeKind::Danger, "Provider error"),
     }

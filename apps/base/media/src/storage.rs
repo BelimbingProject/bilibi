@@ -139,6 +139,45 @@ pub async fn make_directories(path: &Path) -> Result<()> {
 
 /// Exclusive, 0600, synced. A failed write removes the partial file.
 pub async fn write(roots: &Value, disk: &str, key: &str, bytes: &[u8]) -> Result<()> {
+    let mut file = create(roots, disk, key).await?;
+    if file.write(bytes).await.is_err() {
+        file.abandon().await;
+        return Err(Error::StorageUnavailable);
+    }
+    file.finish().await
+}
+
+/// A new file being written in order, never seen by a reader until its row
+/// commits. `finish` syncs it; on any failure call `abandon`, which removes
+/// the partial file.
+pub struct Created {
+    file: fs::File,
+    path: PathBuf,
+}
+impl Created {
+    pub async fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        self.file
+            .write_all(bytes)
+            .await
+            .map_err(|_| Error::StorageUnavailable)
+    }
+    /// Synced to disk; a file that cannot be synced is removed.
+    pub async fn finish(self) -> Result<()> {
+        if self.file.sync_all().await.is_err() {
+            self.abandon().await;
+            return Err(Error::StorageUnavailable);
+        }
+        Ok(())
+    }
+    pub async fn abandon(self) {
+        drop(self.file);
+        let _ = fs::remove_file(&self.path).await;
+    }
+}
+
+/// Opens a new file at `disk`/`key` exclusively, 0600, without following a
+/// symlink, creating its folders 0700.
+pub async fn create(roots: &Value, disk: &str, key: &str) -> Result<Created> {
     // Only the built-in root may be created; a missing operator disk must not
     // silently become an empty replacement for an unmounted volume.
     if let Some(root) = roots.get(disk).and_then(Value::as_str) {
@@ -167,7 +206,7 @@ pub async fn write(roots: &Value, disk: &str, key: &str, bytes: &[u8]) -> Result
     }
     let path = location(roots, disk, key).await?;
     make_directories(path.parent().ok_or(Error::UnsafeStorageKey)?).await?;
-    let mut file = OpenOptions::new()
+    let file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
@@ -178,17 +217,7 @@ pub async fn write(roots: &Value, disk: &str, key: &str, bytes: &[u8]) -> Result
             std::io::ErrorKind::AlreadyExists => Error::StorageKeyExists,
             _ => Error::StorageUnavailable,
         })?;
-    let result = async {
-        file.write_all(bytes).await?;
-        file.sync_all().await
-    }
-    .await;
-    drop(file);
-    if result.is_err() {
-        let _ = fs::remove_file(&path).await;
-        return Err(Error::StorageUnavailable);
-    }
-    Ok(())
+    Ok(Created { file, path })
 }
 
 /// A stored file opened for reading, not yet read: its length is the size it

@@ -11,9 +11,10 @@ use bilibi_ui::{
     choices,
     list_state::{Filter, ListState, PageCounts, FILTERS_FORM},
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Subscription},
-    params, ActionLink, Alert, BackLink, Badge, BadgeKind, BuiltinColumn, Button, Card, ColumnType,
-    ColumnsOutcome, Fact, Facts, FilterToolbar, FlexRow, FlexTable, Header, Html, ListColumns,
-    ListSpec, Pagination, SectionHeading, StatusKind, TableEmpty, ToolbarControl,
+    params, ActionLink, Alert, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant,
+    Card, Cluster, ColumnType, ColumnsOutcome, Fact, Facts, FilterToolbar, FlexRow, FlexTable,
+    Header, Html, ListColumns, ListSpec, Pagination, SectionHeading, StatusKind, TableEmpty,
+    ToolbarControl,
 };
 use serde_json::{json, Value};
 use std::{
@@ -50,13 +51,14 @@ fn builtins() -> Vec<BuiltinColumn> {
 
 /// The update's state as people read it.
 pub(super) fn status(run: &UpdateRun) -> Result<Html> {
-    render(match (run.state, run.stopped) {
-        (_, true) => Badge::status(BadgeKind::Danger, "Stopped"),
-        (UpdateState::Resolving, _) => Badge::status(BadgeKind::Plain, "Finding records"),
-        (UpdateState::Running, _) => Badge::status(BadgeKind::Plain, "Updating"),
-        (UpdateState::Completed, _) => Badge::status(BadgeKind::Success, "Done"),
-        (UpdateState::Cancelled, _) => Badge::status(BadgeKind::Warning, "Cancelled"),
-        (UpdateState::Failed, _) => Badge::status(BadgeKind::Danger, "Not started"),
+    render(match (run.state, run.stopped, run.held) {
+        (_, _, true) => Badge::status(BadgeKind::Warning, "Held"),
+        (_, true, _) => Badge::status(BadgeKind::Danger, "Stopped"),
+        (UpdateState::Resolving, _, _) => Badge::status(BadgeKind::Plain, "Finding records"),
+        (UpdateState::Running, _, _) => Badge::status(BadgeKind::Plain, "Updating"),
+        (UpdateState::Completed, _, _) => Badge::status(BadgeKind::Success, "Done"),
+        (UpdateState::Cancelled, _, _) => Badge::status(BadgeKind::Warning, "Cancelled"),
+        (UpdateState::Failed, _, _) => Badge::status(BadgeKind::Danger, "Not started"),
     })
 }
 
@@ -183,6 +185,11 @@ impl UpdatePage {
         })?);
         let records = run.records.unwrap_or(0);
         let note = match run.state {
+            _ if run.held => Some((
+                StatusKind::Warning,
+                "This run is waiting because AI Connect was turned off. Resume it to continue, or cancel it."
+                    .to_owned(),
+            )),
             _ if run.stopped => Some((StatusKind::Warning, format!("The update stopped before it finished, after {} of {records} records: your access changed, or it failed every attempt. Records already updated stay; stop it and start again for the rest.", run.progress))),
             UpdateState::Resolving => Some((StatusKind::Info, "Finding the records, once, with the version each has now. This page follows along; you can leave it.".to_owned())),
             UpdateState::Running => Some((StatusKind::Info, format!("{} of {records} records done. This page follows along; you can leave it, and you get a notice when it ends.", run.progress))),
@@ -199,13 +206,37 @@ impl UpdatePage {
                 body: Html::text(&text),
             })?;
             if run.state.working() && may_stop {
-                body.push(&render(Button {
-                    id: "bulk-update-stop",
-                    button_type: "button",
-                    event: "request_cancel",
-                    body: Html::text("Stop update"),
-                    ..Button::default()
-                })?);
+                if run.held {
+                    body.push(&render(Cluster {
+                        parts: vec![
+                            render(Button {
+                                variant: ButtonVariant::Primary,
+                                id: "bulk-update-resume",
+                                button_type: "button",
+                                event: "resume_update",
+                                working: "Resuming…",
+                                body: Html::text("Resume"),
+                                ..Button::default()
+                            })?,
+                            render(Button {
+                                variant: ButtonVariant::Danger,
+                                id: "bulk-update-stop",
+                                button_type: "button",
+                                event: "request_cancel",
+                                body: Html::text("Cancel update"),
+                                ..Button::default()
+                            })?,
+                        ],
+                    })?);
+                } else {
+                    body.push(&render(Button {
+                        id: "bulk-update-stop",
+                        button_type: "button",
+                        event: "request_cancel",
+                        body: Html::text("Stop update"),
+                        ..Button::default()
+                    })?);
+                }
             }
             parts.push(render(Card {
                 id: "bulk-update-working",
@@ -349,6 +380,40 @@ impl UpdatePage {
         Ok(html)
     }
 
+    async fn resume(&mut self, db: &mut Db, scope: &Scope, credential: &str) -> Result<()> {
+        let version = {
+            let client = db.get().await?;
+            self.pages
+                .bulk
+                .update(&**client, scope, self.id)
+                .await?
+                .version
+        };
+        let call = Call {
+            scope,
+            credential,
+            service: super::PAGES,
+            event: "resume_update",
+            contract: "base.bulk_data.update.resume",
+        };
+        let input = json!({"update_id": self.id, "version": version});
+        self.flash = match self.pages.contracts.submit(db, &call, input).await {
+            Ok(_) => Some((StatusKind::Success, "Bulk update resumed.".into())),
+            Err(ContractError::Backend(
+                error @ (Error::StepUpRequired { .. } | Error::Unauthorized),
+            )) => return Err(error),
+            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => Some((
+                StatusKind::Error,
+                "You do not have permission to resume this update.".into(),
+            )),
+            Err(_) => Some((
+                StatusKind::Error,
+                "The update could not be resumed; reload to see its current state.".into(),
+            )),
+        };
+        Ok(())
+    }
+
     async fn cancel(&mut self, db: &mut Db, scope: &Scope, credential: &str) -> Result<()> {
         let version = {
             let client = db.get().await?;
@@ -421,6 +486,11 @@ impl LiveState<Scope, Error> for UpdatePage {
                         "cancel_update" => {
                             self.confirm = false;
                             self.cancel(request.db, request.scope, request.credential)
+                                .await?;
+                        }
+                        "resume_update" => {
+                            self.confirm = false;
+                            self.resume(request.db, request.scope, request.credential)
                                 .await?;
                         }
                         "clear-flash" => dismiss(&mut self.flash, get("key")),

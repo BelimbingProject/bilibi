@@ -1,5 +1,6 @@
-//! The log's capability and the service's settings: the two switches, the
-//! providers, their keys, the time limit and the log's retention.
+//! The log's capability and the service's settings: the switches, the
+//! system-principal daily budget, the providers, their keys, the time limit
+//! and the log's retention.
 use crate::providers;
 use bilibi_authz::{
     CapabilityDefinition, RoleDefinition, StandingGrant, SystemPrincipalDefinition,
@@ -23,6 +24,11 @@ pub const AUTOMATION_ENABLED: &str = "ai.automation_enabled";
 /// The tenant switch for approved Domain system principals registered in
 /// [`crate::SYSTEM_CALLERS`], off by default.
 pub const DOMAIN_ENABLED: &str = "ai.domain_enabled";
+/// Most AI calls a tenant's unattended system principals (`watchers` and
+/// approved Domain callers) may make per UTC day; `0` stops them.
+pub const SYSTEM_CALLS_PER_DAY: &str = "ai.system_calls_per_day";
+pub(crate) const SYSTEM_CALLS_DEFAULT: i64 = 200;
+pub(crate) const SYSTEM_CALLS_MAX: i64 = 100_000;
 /// Internal capability held only by [`GATEWAY_PRINCIPAL`] so `base/ai` can
 /// decrypt [`PROVIDER_KEYS`] during system-principal calls without granting
 /// caller principals access to stored API keys.
@@ -99,21 +105,28 @@ inventory::submit! { Contribution::new(DEFINITIONS, COMPANY_ENABLED, provenance!
     value_type: ValueType::Boolean, scopes: &[ScopeKind::Company], default: || json!(false), nullable: false, encrypted: false,
     minimum: None, maximum: None, validator: None,
     editor: Some(Editor { group: "AI", label: "AI for this company",
-        help: "Lets modules send this company's text to the configured AI providers. It works only while AI is on for the installation.",
+        help: "Lets modules send this company's text to the configured AI providers. Turning it off also stops Watchers and Domain principals from calling AI for this company's records. It works only while AI is on for the installation.",
         capability: Some(COMPANY_UPDATE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, AUTOMATION_ENABLED, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Boolean, scopes: &[ScopeKind::Tenant], default: || json!(false), nullable: false, encrypted: false,
     minimum: None, maximum: None, validator: None,
     editor: Some(Editor { group: "AI", label: "AI for automation",
-        help: "Lets Watchers send the record fields declared in approved observations and trials run by an approver to the configured AI providers. It works only while AI is on for the installation.",
+        help: "Lets Watchers send the record fields declared in approved observations and trials run by an approver to the configured AI providers, when the record's company also has AI on. It works only while AI is on for the installation.",
         capability: None, reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, DOMAIN_ENABLED, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Boolean, scopes: &[ScopeKind::Tenant], default: || json!(false), nullable: false, encrypted: false,
     minimum: None, maximum: None, validator: None,
     editor: Some(Editor { group: "AI", label: "AI for domain principals",
-        help: "Lets approved Domain system principals call the configured AI providers for this organisation. It works only while AI is on for the installation.",
+        help: "Lets approved Domain system principals call the configured AI providers for this organisation, when any company whose records they handle also has AI on. It works only while AI is on for the installation.",
+        capability: None, reveal_duration_ms: 5_000 }),
+})) }
+inventory::submit! { Contribution::new(DEFINITIONS, SYSTEM_CALLS_PER_DAY, provenance!(), &Setting::Definition(Definition {
+    value_type: ValueType::Integer, scopes: &[ScopeKind::Global, ScopeKind::Tenant], default: || json!(SYSTEM_CALLS_DEFAULT), nullable: false, encrypted: false,
+    minimum: Some(0.0), maximum: Some(SYSTEM_CALLS_MAX as f64), validator: None,
+    editor: Some(Editor { group: "AI", label: "AI system calls per day",
+        help: "The most AI calls this organisation's unattended system principals (Watchers and approved Domain callers) may make each day (UTC). Set to 0 to stop them.",
         capability: None, reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, PROVIDERS, provenance!(), &Setting::Definition(Definition {

@@ -37,7 +37,7 @@ async fn put(
     db: &mut Db,
     proof: &Proof,
     scope: &Scope,
-    global: bool,
+    target: bilibi_base::settings::Target,
     key: &str,
     value: Value,
 ) -> Result<()> {
@@ -47,11 +47,6 @@ async fn put(
         .get::<MutationBoundary>("base/database.mutations")?
         .begin(client, scope.mutation_context("watchers.walkthrough.ai"))
         .await?;
-    let target = if global {
-        bilibi_base::settings::Target::Global
-    } else {
-        bilibi_base::settings::Target::Tenant
-    };
     proof
         .services
         .get::<bilibi_base::settings::Settings>("base/settings.store")?
@@ -206,11 +201,14 @@ pub(super) async fn walkthrough(
 
     println!("\n== Provider chosen in settings, automation switched on for tenant 1");
     db.get().await?.execute("INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,1) ON CONFLICT DO NOTHING", &[]).await?;
-    put(db, proof, &one, true, "ai.enabled", json!(true)).await?;
+    let global = bilibi_base::settings::Target::Global;
+    let tenant = bilibi_base::settings::Target::Tenant;
+    let company_one = bilibi_base::party_ids::OrganisationId::new(1).map_err(|_| Error::Invalid)?;
+    put(db, proof, &one, global, "ai.enabled", json!(true)).await?;
     put(db,
         proof,
         &one,
-        true,
+        global,
         "ai.providers",
         json!([
             {"name": "hosted", "base_url": "https://ai.example.invalid/v1", "model": "unused"},
@@ -218,12 +216,29 @@ pub(super) async fn walkthrough(
         ]),
     )
     .await?;
-    put(db, proof, &one, false, "ai.automation_enabled", json!(true)).await?;
     put(
         db,
         proof,
         &one,
-        false,
+        tenant,
+        "ai.automation_enabled",
+        json!(true),
+    )
+    .await?;
+    put(
+        db,
+        proof,
+        &one,
+        bilibi_base::settings::Target::Company(company_one),
+        "ai.company_enabled",
+        json!(true),
+    )
+    .await?;
+    put(
+        db,
+        proof,
+        &one,
+        tenant,
         "watchers.ai_provider",
         json!("local"),
     )
@@ -330,6 +345,26 @@ pub(super) async fn walkthrough(
         "a call interrupted mid-flight is recorded as interrupted and never asked twice",
     );
 
+    let opted_out = proof
+        .open(
+            db,
+            &one,
+            2,
+            "Please cancel this company 2 case",
+            "normal",
+            "10",
+        )
+        .await?;
+    proof.settled(db).await?;
+    let (state, _, observation) = observed(db, opted_out).await?;
+    check(
+        state == "no_match"
+            && observation == json!({"state": "unavailable", "reason": "disabled"})
+            && calls() == 3
+            && proof.case(db, opted_out).await?.1 == 0,
+        "a company with ai.company_enabled=false stops automation for its records with no call",
+    );
+
     println!("\n== Budget");
     let used = count(
         db,
@@ -340,7 +375,7 @@ pub(super) async fn walkthrough(
         db,
         proof,
         &one,
-        false,
+        tenant,
         "watchers.ai_observations_per_day",
         json!(used),
     )
@@ -361,7 +396,7 @@ pub(super) async fn walkthrough(
         db,
         proof,
         &one,
-        false,
+        tenant,
         "watchers.ai_observations_per_day",
         json!(100),
     )
@@ -423,6 +458,13 @@ pub(super) async fn walkthrough(
     let cancel_row = results
         .iter()
         .find(|row| row["subject"].as_str() == Some(cancel.to_string().as_str()));
+    let opted_out_row = results
+        .iter()
+        .find(|row| row["subject"].as_str() == Some(opted_out.to_string().as_str()));
+    let observed_in_trial = results
+        .iter()
+        .filter(|row| row["observation"]["interaction_id"].is_string())
+        .count();
     check(
         !results.is_empty()
             && results.iter().all(|row| row["observation"].is_object())
@@ -430,15 +472,18 @@ pub(super) async fn walkthrough(
                 row["state"] == "match"
                     && row["observation"]["label"] == "cancellation"
                     && row["would_be_effects"][0]["operation"] == "watcher_cases.cases.route"
+            })
+            && opted_out_row.is_some_and(|row| {
+                row["observation"] == json!({"state": "unavailable", "reason": "disabled"})
             }),
-        "the trial shows each event's observation and the effect it would preview",
+        "the trial shows each event's observation, respects company opt-out, and previews effects",
     );
     check(
-        calls() == 3 + results.len()
+        calls() == 3 + observed_in_trial
             && count(db, "SELECT count(*) FROM base_watcher_runs").await? == runs
             && count(db, "SELECT count(*) FROM base_watcher_effects").await? == effects
             && proof.case(db, cancel).await?.1 == 1,
-        "the trial asked once per shown event and wrote no run, effect or change",
+        "the trial asked once per opted-in event and wrote no run, effect or change",
     );
 
     println!("\n== Receipts");

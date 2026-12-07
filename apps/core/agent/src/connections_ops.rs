@@ -628,6 +628,10 @@ inventory::submit! {
                 (CONFIRM_REVOKE_EVENT, REVOKE_CONNECTION),
                 (SWITCH_OFF_EVENT, SWITCH_OFF_CONNECTION),
                 (crate::role_caps::CONFIRM_ROLE_CAP_EVENT, crate::SET_ROLE_CAP),
+                (
+                    crate::tenant_switch::CONFIRM_TENANT_OFF_EVENT,
+                    crate::SWITCH_OFF_TENANT_AI,
+                ),
             ],
             pending: Pending::HumanOnly {
                 events: &[
@@ -644,8 +648,11 @@ inventory::submit! {
                     "rename_connection_label",
                     "role_cap",
                     "cancel_role_cap",
+                    "tenant_ai_off",
+                    "cancel_tenant_ai_off",
+                    "tenant_ai_on",
                 ],
-                reason: "The person approves connections, switches them on, confirms 2FA and decides whether to save reviewed changes.",
+                reason: "The person approves connections, switches them on, turns tenant AI Connect back on, confirms 2FA and decides whether to save reviewed changes.",
             },
         },
     )

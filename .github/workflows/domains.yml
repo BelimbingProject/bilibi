@@ -193,8 +193,8 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: bilibi/apps/base/ui/assets/package-lock.json
-      - run: npm ci --prefix apps/base/ui/assets --no-audit --no-fund
 
+      # Runs ./scripts/build-assets.sh --check, which installs locked npm packages once.
       - name: Run the mounted gates
         env:
           DATABASE_URL: ${{ matrix.phase != 'lint' && 'postgres://bilibi:bilibi@localhost:5432/bilibi' || '' }}
