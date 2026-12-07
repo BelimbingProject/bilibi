@@ -106,10 +106,9 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: bilibi/apps/base/ui/assets/package-lock.json
-      - run: npm ci --prefix apps/base/ui/assets --no-audit --no-fund
 
-      # Discovery, CSS compilation and coverage, Cargo.lock pinning, fmt, clippy -D warnings,
-      # a debug build on a pull request or the locked release build on main,
+      # Discovery, CSS compilation and coverage (installs locked npm packages once), Cargo.lock pinning,
+      # fmt, clippy -D warnings, a debug build on a pull request or the locked release build on main,
       # migrate, seed-production, and GET /.
       - name: Run the mounted gates
         run: ./scripts/domain-ci.sh
