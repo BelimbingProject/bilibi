@@ -25,8 +25,8 @@ fn build_client(
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     if system_roots {
-        for certificate in rustls_native_certs::load_native_certs().certs {
-            let _ = roots.add(certificate);
+        for certificate in native_roots() {
+            let _ = roots.add(certificate.clone());
         }
     }
     let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
@@ -46,6 +46,14 @@ fn build_client(
         builder = builder.no_proxy().resolve_to_addrs(host, addresses);
     }
     builder.build().map_err(|_| Error::Internal)
+}
+
+/// The server's own certificate store, read from disk the first time a call
+/// trusts it and kept for the life of the process: a pinned call builds its
+/// client per call and must not read the store every time.
+fn native_roots() -> &'static [rustls::pki_types::CertificateDer<'static>] {
+    static ROOTS: OnceLock<Vec<rustls::pki_types::CertificateDer<'static>>> = OnceLock::new();
+    ROOTS.get_or_init(|| rustls_native_certs::load_native_certs().certs)
 }
 
 /// One client per combination of the per-call options. The default trusts
@@ -167,8 +175,9 @@ impl Outgoing {
     /// system, possibly on a private network the operator opened). The host is
     /// never resolved again, so a name cannot answer the check with one address
     /// and the connection with another. Proxies and redirects are off; TLS
-    /// still verifies the URL's host against the public roots alone, whatever
-    /// `trust_system_roots` says. A URL whose port is not the checked one, or
+    /// still verifies the URL's host, against the public roots and, with
+    /// `trust_system_roots`, the server's own store (a private phone system's
+    /// authority the operator installed). A URL whose port is not the checked one, or
     /// whose host is an address the check did not admit, is `Failure::Invalid`
     /// and sends nothing.
     pub fn pinned(mut self, destination: &Destination) -> Self {
@@ -180,8 +189,9 @@ impl Outgoing {
     }
     /// Also trust the server's own certificate store (`/etc/ssl/certs`, where
     /// `update-ca-certificates` puts a private authority). Only for a call to
-    /// an address the operator chose; every other call trusts the public
-    /// roots alone. A `pinned` or `public_https` call ignores this.
+    /// an address the operator chose or a `pinned` call to one the operator's
+    /// policy checked; every other call trusts the public roots alone. A
+    /// `public_https` call ignores this.
     pub fn trust_system_roots(mut self) -> Self {
         self.system_roots = true;
         self
@@ -422,7 +432,7 @@ impl Integration {
             }
             let host = url.host_str().ok_or(Failure::Invalid)?;
             build_client(
-                false,
+                outgoing.system_roots,
                 false,
                 Some((host.trim_matches(['[', ']']), addresses)),
             )
