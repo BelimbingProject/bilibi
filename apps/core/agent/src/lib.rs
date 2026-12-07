@@ -90,6 +90,10 @@ bilibi_step_up::declare!(
         .always()
 );
 pub const ACCESS_TOKEN_SECONDS: i64 = 3600;
+/// Seconds after a refresh token's first rotation during which the same client
+/// and resource may present it again (covering concurrent client processes
+/// racing an hourly renewal) without triggering replay revocation.
+pub const REFRESH_REUSE_GRACE_SECONDS: i64 = 10;
 pub const SEEN_LIMIT: usize = 20;
 pub const UNSTATED: &str = "(not stated)";
 /// How long a registration outlives its last use or its last connection.
@@ -1246,8 +1250,10 @@ impl AgentAccess {
         tx.commit().await?;
         Ok(tokens)
     }
-    /// Rotates a refresh token. A spent token presented again revokes the
-    /// whole connection, and that revocation commits before the refusal.
+    /// Rotates a refresh token. A spent token presented again by the same
+    /// client and resource within `REFRESH_REUSE_GRACE_SECONDS` of its first
+    /// rotation returns a fresh pair without extending the window; any later
+    /// reuse revokes the whole connection, committing before the refusal.
     pub async fn refresh(
         &self,
         db: &mut Db,
@@ -1284,15 +1290,20 @@ impl AgentAccess {
         let token = tx
             .sql()
             .query_one(
-                "SELECT used_at IS NOT NULL AS used,expires_at>now() AS live FROM core_agent_tokens WHERE id=$1 FOR UPDATE",
-                &[&token_id],
+                "SELECT used_at IS NOT NULL AS used,used_at>=now()-make_interval(secs => $2::double precision) AS within_grace,expires_at>now() AS live FROM core_agent_tokens WHERE id=$1 FOR UPDATE",
+                &[&token_id, &(REFRESH_REUSE_GRACE_SECONDS as f64)],
             )
             .await?;
         if connection.client_id != client_id || connection.resource.as_deref() != resource {
             tx.rollback().await?;
             return Err(OAuthError::InvalidGrant);
         }
-        if token.get::<_, bool>("used") {
+        let used = token.get::<_, bool>("used");
+        if used
+            && !token
+                .get::<_, Option<bool>>("within_grace")
+                .unwrap_or(false)
+        {
             let cancelled = Self::revoke_connection(&mut tx, &connection, "security_event").await?;
             tx.commit().await?;
             self.notify_confirmations(cancelled);
@@ -1303,25 +1314,27 @@ impl AgentAccess {
             return Err(OAuthError::InvalidGrant);
         }
         self.live(tx.sql(), &connection).await?;
-        tx.mutate(move |sql| {
-            Box::pin(async move {
-                sql.execute(
-                    "UPDATE core_agent_tokens SET used_at=now() WHERE id=$1",
-                    &[&token_id],
-                )
-                .await?;
-                Ok((
-                    (),
-                    vec![change(
-                        "agent_token",
-                        token_id,
-                        json!({"used":false}),
-                        json!({"used":true}),
-                    )],
-                ))
+        if !used {
+            tx.mutate(move |sql| {
+                Box::pin(async move {
+                    sql.execute(
+                        "UPDATE core_agent_tokens SET used_at=now() WHERE id=$1",
+                        &[&token_id],
+                    )
+                    .await?;
+                    Ok((
+                        (),
+                        vec![change(
+                            "agent_token",
+                            token_id,
+                            json!({"used":false}),
+                            json!({"used":true}),
+                        )],
+                    ))
+                })
             })
-        })
-        .await?;
+            .await?;
+        }
         let tokens = self.issue(&mut tx, &connection).await?;
         tx.commit().await?;
         Ok(tokens)

@@ -31,9 +31,14 @@ compare a credential yourself.
 - An `/oauth/authorize` approval creates a short-lived authorization code, not a connection. The connection appears only after the app exchanges that code. A later approval of the same request expires the earlier code. The explicit approval also switches the resulting connection on for that browser session. Once connected, access has no fixed end date; each connection has its own switch. Every agent request is allowed only while the session holding that switch remains live, and the check does not renew the browser's idle timer. The device approval result names OAuth approval and AI access separately and tells the person to return to the app for verification.
 - For browser fallback access, connection checks and ended reviews, see [Agent API reviews](../../base/agent_api/README.md#editable-write-reviews).
 - Refresh tokens last until the connection ends and rotate on every use. A
-  spent refresh token or authorization code presented again revokes the whole
-  connection, and that revocation commits before the refusal is returned. Old
-  access tokens stay valid until they expire unless the connection is revoked.
+  spent refresh token presented again by the same client and resource within
+  10 seconds of its first rotation (`REFRESH_REUSE_GRACE_SECONDS`) returns a
+  fresh token pair without extending the window, so two concurrent client
+  processes racing an hourly renewal do not revoke each other. Any refresh
+  token reuse after 10 seconds, or any spent authorization code presented
+  again, revokes the whole connection, and that revocation commits before the
+  refusal is returned. Old access tokens stay valid until they expire unless
+  the connection is revoked.
 - The parent connection row is locked before any receipt, code or token row,
   everywhere, so concurrent redemption, refresh and replay cannot invert lock
   order. A receipt is spent by a conditional update, so a racing poll loses.
@@ -107,10 +112,10 @@ Give your app this instance's MCP address and sign in through your browser.
 
 | Client (tested version) | New chat | Restart | Tool discovery | One step needed |
 | --- | --- | --- | --- | --- |
-| Claude Code (`2.1.337`) | Reuses saved OAuth grant; no reconnect | Reuses saved OAuth grant; silently refreshes after 1-hour expiry and coordinates refresh across two concurrent windows | Calls `initialize`, `resources/list` and `tools/list` on startup automatically | `claude mcp add --transport http bilibi "$APP_ORIGIN/mcp"`, then sign in through `/mcp` (or `claude mcp login bilibi`) |
+| Claude Code (`2.1.337`) | Reuses saved OAuth grant; no reconnect | Reuses saved OAuth grant; silently refreshes after 1-hour expiry (two concurrent windows can send the same refresh token ~140 ms apart, covered by Bilibi's 10-second reuse grace period) | Calls `initialize`, `resources/list` and `tools/list` on startup automatically | `claude mcp add --transport http bilibi "$APP_ORIGIN/mcp"`, then sign in through `/mcp` (or `claude mcp login bilibi`) |
 | Codex (`0.174.0`) | Not measured (public startup ran; authenticated tool calls were blocked by the test account's ChatGPT usage limit) | Not measured (public startup ran across restarts and concurrent launches; authenticated renewal was not exercised) | Calls OAuth discovery, `initialize` and `tools/list` on startup automatically | `codex mcp add bilibi --url "$APP_ORIGIN/mcp"`, then `codex mcp login bilibi` (or put `[mcp_servers.bilibi]` in `.codex/config.toml` and run `codex mcp login bilibi`) |
 
-Measurements on both clients used CIMD with PKCE S256 against a local Bilibi instance. Claude Code coordinated a single `/oauth/token` refresh across two concurrent processes hitting an expired access token without triggering replay revocation. Codex's authenticated tool-call and renewal paths were not measured because the test account's ChatGPT usage limit was reached before model tool execution, so no Codex renewal limit is assumed.
+Measurements on both clients used CIMD with PKCE S256 against a local Bilibi instance. Two concurrent Claude Code processes hitting an expired access token sent `POST /oauth/token` 141 ms apart with the same refresh token, which revoked the connection before the 10-second reuse grace period was added. Codex's authenticated tool-call and renewal paths were not measured because the test account's ChatGPT usage limit was reached before model tool execution, so no Codex renewal limit is assumed.
 
 Review Bilibi's consent page before approving. Approval switches the connection on in that browser. Turn it off to pause access, or revoke it to end the connection. The next request after switching off is refused with `403 ai_switched_off`; the next request after revoking or replacing is refused with `401 invalid_token` naming `connection_ended` and the recorded `end_reason` category.
 

@@ -2312,7 +2312,23 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         connection_state(&**db.get().await?, connection_id).await?
     );
     println!(
-        "replay first refresh token: {}",
+        "replay first refresh token within grace: {}",
+        outcome(
+            &grants
+                .refresh(db, CLIENT_ID, &tokens.refresh_token, None)
+                .await
+        )
+    );
+    // Age the spent refresh token past the 10-second reuse grace window.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_tokens SET used_at = now() - interval '15 seconds' WHERE connection_id = $1 AND kind = 'refresh' AND used_at IS NOT NULL",
+            &[&connection_id],
+        )
+        .await?;
+    println!(
+        "replay first refresh token after grace: {}",
         outcome(
             &grants
                 .refresh(db, CLIENT_ID, &tokens.refresh_token, None)
@@ -3500,10 +3516,21 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         }
         Ok(_) => return Err(Error::Internal.into()),
     }
-    // 3. Refresh-token reuse returns ConnectionEnded with category refresh_token_reused.
+    // 3. Refresh-token reuse within the 10-second grace window succeeds without
+    //    revoking, and reuse after the grace window revokes with refresh_token_reused.
     let (reuse_id, reuse_tokens) = connect(db, &grants, &actor, "Reuse check agent").await?;
     let reuse_rotated = grants
         .refresh(db, CLIENT_ID, &reuse_tokens.refresh_token, None)
+        .await?;
+    let _grace_rotated = grants
+        .refresh(db, CLIENT_ID, &reuse_tokens.refresh_token, None)
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_tokens SET used_at = now() - interval '15 seconds' WHERE connection_id = $1 AND kind = 'refresh' AND used_at IS NOT NULL",
+            &[&reuse_id],
+        )
         .await?;
     let _ = grants
         .refresh(db, CLIENT_ID, &reuse_tokens.refresh_token, None)
