@@ -177,12 +177,7 @@ impl SetupPage {
                 capabilities.kind = ColumnType::Integer;
                 let mut holders = column("holders", "Members").right();
                 holders.kind = ColumnType::Integer;
-                vec![
-                    column("name", "Name"),
-                    column("access", "Access"),
-                    capabilities,
-                    holders,
-                ]
+                vec![column("name", "Name"), capabilities, holders]
             })?,
             company_columns: mount("tenant-setup-companies", company_columns)?,
             inviting: None,

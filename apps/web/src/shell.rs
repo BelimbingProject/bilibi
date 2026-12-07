@@ -800,6 +800,8 @@ pub struct TenantForm {
     tenant: i64,
     #[serde(default, rename = "return")]
     back: String,
+    #[serde(default)]
+    role: Option<i64>,
 }
 
 /// Clean registered non-parameterized workspace GET path for `back`, if any.
@@ -831,6 +833,33 @@ pub(crate) async fn tenant_destination(
     scope: &Scope,
     back: Option<&str>,
 ) -> String {
+    // Only explicit destination-role actions supply this marker. The normal
+    // tenant switch still discards the previous page's record and filters.
+    if let Some((path, requested_tenant)) =
+        back.and_then(|address| address.split_once("?tenant_role="))
+    {
+        if requested_tenant.parse::<i64>().ok() != Some(scope.tenant()) {
+            return DASHBOARD_PATH.to_owned();
+        }
+        if let Some(id) = path
+            .strip_prefix("/authz/roles/")
+            .and_then(|id| id.parse::<i64>().ok())
+            .filter(|id| *id > 0)
+        {
+            let role_url = format!("/authz/roles/{id}");
+            if let Ok((bound, _)) = crate::routes::resolve(app, &role_url) {
+                if crate::routes::admit_scope(db, app, bound.route.access, scope, None)
+                    .await
+                    .is_ok()
+                {
+                    // The role page still proves that the role is visible in
+                    // this tenant and checks permission before every write.
+                    return role_url;
+                }
+            }
+        }
+        return DASHBOARD_PATH.to_owned();
+    }
     let Some((path, access)) = back.and_then(|back| tenant_return_route(app, back)) else {
         return DASHBOARD_PATH.to_owned();
     };
@@ -892,6 +921,12 @@ pub async fn choose_tenant(
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned),
     };
+    let destination = form
+        .role
+        .filter(|id| *id > 0)
+        .map(|id| format!("/authz/roles/{id}?tenant_role={}", form.tenant))
+        .or_else(|| tenant_return_path(&app, &form.back).map(str::to_owned))
+        .unwrap_or_else(|| DASHBOARD_PATH.to_owned());
     match app
         .user
         .choose_tenant(db, &credential, &form.csrf, form.tenant, &info)
@@ -899,7 +934,7 @@ pub async fn choose_tenant(
     {
         Ok(bilibi_user::TenantEntry::Entered(login)) => {
             let destination = match app.security.guard(db, &login.token).await {
-                Ok(scope) => tenant_destination(db, &app, &scope, Some(&form.back)).await,
+                Ok(scope) => tenant_destination(db, &app, &scope, Some(&destination)).await,
                 Err(_) => DASHBOARD_PATH.to_owned(),
             };
             let cookie = format!(
@@ -916,11 +951,7 @@ pub async fn choose_tenant(
         Ok(bilibi_user::TenantEntry::Challenge(login)) => {
             let mut response = Redirect::to("/login/challenge").into_response();
             crate::auth::set_pending(&app, &mut response, &login.token)?;
-            crate::auth::set_return(
-                &app,
-                &mut response,
-                Some(tenant_return_path(&app, &form.back).unwrap_or(DASHBOARD_PATH)),
-            );
+            crate::auth::set_return(&app, &mut response, Some(&destination));
             Ok(response)
         }
         Ok(bilibi_user::TenantEntry::Sso(public)) => {
@@ -947,11 +978,7 @@ pub async fn choose_tenant(
                 "no-store".parse().map_err(|_| Error::Internal)?,
             );
             crate::auth::set_tenant_entry(&app, &mut response, form.tenant)?;
-            crate::auth::set_return(
-                &app,
-                &mut response,
-                Some(tenant_return_path(&app, &form.back).unwrap_or(DASHBOARD_PATH)),
-            );
+            crate::auth::set_return(&app, &mut response, Some(&destination));
             Ok(response)
         }
         Ok(bilibi_user::TenantEntry::Reauthenticate { tenant, provider }) => {
@@ -959,11 +986,7 @@ pub async fn choose_tenant(
                 provider.map_or_else(|| "/login".into(), |public| format!("/login?sso={public}"));
             let mut response = Redirect::to(&location).into_response();
             crate::auth::set_tenant_entry(&app, &mut response, tenant)?;
-            crate::auth::set_return(
-                &app,
-                &mut response,
-                Some(tenant_return_path(&app, &form.back).unwrap_or(DASHBOARD_PATH)),
-            );
+            crate::auth::set_return(&app, &mut response, Some(&destination));
             Ok(response)
         }
         Err(bilibi_user::TenantChoiceRefusal::Unavailable) => {

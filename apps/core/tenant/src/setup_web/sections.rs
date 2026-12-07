@@ -209,16 +209,20 @@ impl SetupPage {
         };
         let mut rows = Vec::with_capacity(roles.len());
         for role in &roles {
+            let name = if can_switch {
+                render(bilibi_ui::TenantSwitchButton {
+                    id: &format!("tenant-setup-open-role-{}", role.id),
+                    csrf: &operator.csrf,
+                    tenant: setup.tenant(),
+                    destination: "/authz/roles",
+                    role: Some(role.id),
+                    label: &role.name,
+                })?
+            } else {
+                Html::text(&role.name)
+            };
             let mut row = FlexRow::new(role.id.to_string())
-                .slot("name", Html::text(&role.name))
-                .slot(
-                    "access",
-                    Html::text(if role.grant_all {
-                        "Full access"
-                    } else {
-                        "Chosen permissions"
-                    }),
-                )
+                .slot("name", name)
                 .slot(
                     "capabilities",
                     Html::text(&if role.grant_all {
@@ -692,6 +696,7 @@ fn switch_action(
         csrf: &operator.csrf,
         tenant: setup.tenant(),
         destination,
+        role: None,
         label,
     })
 }

@@ -377,5 +377,7 @@ pub struct TenantSwitchButton<'a> {
     pub csrf: &'a str,
     pub tenant: i64,
     pub destination: &'a str,
+    /// A role chosen in the destination tenant, never the source page's record.
+    pub role: Option<i64>,
     pub label: &'a str,
 }
