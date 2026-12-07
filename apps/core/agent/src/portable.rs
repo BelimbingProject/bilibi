@@ -521,10 +521,11 @@ impl AgentAccess {
     /// viewer's current tenant (clearing `acting_tenant_id` when returning to
     /// its home tenant). If the connection is currently switched on, rebinds
     /// its live session switch to this browser session so a connection approved
-    /// under a single-tenant sign-in is not left unavailable. Resets
-    /// permissions to Ask before saving and cancels pending confirmations so a
-    /// connection stranded in a switched-off or unavailable tenant can recover
-    /// from the browser without bypassing the agent tenant gate.
+    /// under a single-tenant sign-in is not left unavailable. Keeps the stored
+    /// permission (subject to the target tenant's role cap) and cancels
+    /// pending confirmations so a connection stranded in a switched-off or
+    /// unavailable tenant can recover from the browser without bypassing the
+    /// agent tenant gate.
     pub async fn work_in_current_tenant(
         &self,
         db: &mut Db,
@@ -563,7 +564,7 @@ impl AgentAccess {
                     let conn_user: i64 = row.get(1);
                     let conn_identity: Option<i64> = row.get(2);
                     let previous: Option<String> = row.get(3);
-                    let old_permission: String = row.get(4);
+                    let permission: String = row.get(4);
                     let acting_tenant: Option<i64> = row.get(5);
                     let old_working = acting_tenant.unwrap_or(conn_tenant);
                     if conn_identity.is_none() && conn_tenant != scope_tenant {
@@ -582,7 +583,7 @@ impl AgentAccess {
                     };
                     let updated_session = previous.as_ref().map(|_| next_session.as_str());
                     sql.execute(
-                        "UPDATE core_agent_connections SET enabled_session_id=$2,previous_tenant_id=acting_tenant_id,previous_user_id=acting_user_id,previous_company_id=acting_company_id,acting_tenant_id=$3,acting_user_id=$4,acting_company_id=NULL,permission_level='review',switched_at=clock_timestamp(),updated_at=now() WHERE id=$1",
+                        "UPDATE core_agent_connections SET enabled_session_id=$2,previous_tenant_id=acting_tenant_id,previous_user_id=acting_user_id,previous_company_id=acting_company_id,acting_tenant_id=$3,acting_user_id=$4,acting_company_id=NULL,switched_at=clock_timestamp(),updated_at=now() WHERE id=$1",
                         &[&id, &updated_session, &next_acting_t, &next_acting_u],
                     )
                     .await?;
@@ -592,8 +593,8 @@ impl AgentAccess {
                         vec![change(
                             "agent_connection",
                             id,
-                            json!({"working_tenant_id": old_working, "permission": old_permission}),
-                            json!({"working_tenant_id": scope_tenant, "permission": "review"}),
+                            json!({"working_tenant_id": old_working, "permission": permission}),
+                            json!({"working_tenant_id": scope_tenant, "permission": permission}),
                         )],
                     ))
                 })

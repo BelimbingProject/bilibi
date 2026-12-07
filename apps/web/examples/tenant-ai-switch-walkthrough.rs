@@ -1163,9 +1163,9 @@ async fn main() -> Result<()> {
         )
         .await?;
         run.check(
-            "work_in_current_tenant clears acting_tenant_id, binds current session, resets permission to review, and restores access in Tenant 2",
+            "work_in_current_tenant clears acting_tenant_id, binds current session, preserves permission, and restores access in Tenant 2",
             acting_after.is_none()
-                && perm_after == "review"
+                && perm_after == "skip_review"
                 && session_after.as_deref() == Some(session_t2_id.as_str())
                 && r.status == 200,
             format!(
