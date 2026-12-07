@@ -1195,12 +1195,38 @@ async fn main() {
     .await;
     ensure(st == 200, "ack privacy msgs");
 
-    // Reply rate limit check (CHAT_REPLIES_PER_MINUTE = 1): 1st reply succeeds, 2nd within the minute returns rate_limited.
+    // Reply rate limit check (CHAT_REPLIES_PER_MINUTE = 1) on a fresh connection so prior
+    // refused reply attempts in earlier steps never share its per-connection throttle bucket.
+    let (_conn6, token6) = connect_device_app(
+        &access,
+        &mut db,
+        &scope_a,
+        "Rate Limit App",
+        Some(&mcp_resource),
+        &mcp_resource,
+    )
+    .await;
+    let msg_rl1 = access
+        .send_chat_message(&mut db, &scope_a, &conv_id, "@rate-limit-app first")
+        .await
+        .expect("send msg_rl1");
+    let msg_rl2 = access
+        .send_chat_message(&mut db, &scope_a, &conv_id, "@rate-limit-app second")
+        .await
+        .expect("send msg_rl2");
+    let (st, _) = mcp_call(
+        &origin,
+        &token6,
+        "chat_next",
+        json!({"wait_seconds": 0, "limit": 10}),
+    )
+    .await;
+    ensure(st == 200, "deliver rate-limit msgs");
     let (st, rep_ok) = mcp_call(
         &origin,
-        &token2,
+        &token6,
         "chat_reply",
-        json!({"message_id": msg_erase.id, "text": "First reply within rate limit"}),
+        json!({"message_id": msg_rl1.id, "text": "First reply within rate limit"}),
     )
     .await;
     ensure(
@@ -1209,9 +1235,9 @@ async fn main() {
     );
     let (_, rep_limited) = mcp_call(
         &origin,
-        &token2,
+        &token6,
         "chat_reply",
-        json!({"message_id": msg_held.id, "text": "Second reply exceeds rate limit"}),
+        json!({"message_id": msg_rl2.id, "text": "Second reply exceeds rate limit"}),
     )
     .await;
     ensure(
