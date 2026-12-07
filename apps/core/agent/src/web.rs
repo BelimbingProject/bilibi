@@ -97,7 +97,7 @@ impl Page<Scope, Error> for Pages {
     }
     fn description(&self, operation: &str) -> Option<&'static str> {
         match operation {
-            "chat_list" => Some("Talk with your own connected AI apps."),
+            "chat_list" => Some(crate::chat_web::CHAT_DESCRIPTION),
             _ => None,
         }
     }

@@ -405,6 +405,7 @@ dependencies = [
  "bilibi-datetime",
  "bilibi-integration",
  "bilibi-locale",
+ "bilibi-menu",
  "bilibi-module-registry",
  "bilibi-party-ids",
  "bilibi-personal-data",

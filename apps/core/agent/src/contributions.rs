@@ -12,6 +12,9 @@ use serde_json::json;
 /// Operator settings are platform-only: a grant alone is not enough, the
 /// persistent operator identity is required too.
 pub const MANAGE: &str = "admin.system.agent-access.manage";
+/// Tenant capability that shows the AI Chat entry in the sidebar menu for Staff
+/// and Tenant Owner roles (the `/ai/chat` route itself remains `Access::SignedIn`).
+pub const CHAT_VIEW: &str = "agent.chat.view";
 macro_rules! provenance {
     () => {
         Provenance {
@@ -29,15 +32,23 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/agent", provenance!(), 
         CapabilityDefinition::platform(MANAGE),
         CapabilityDefinition::tenant(crate::MANAGE_PERMISSION_CAPS),
         CapabilityDefinition::tenant(crate::MANAGE_TENANT_SWITCH),
+        CapabilityDefinition::tenant(CHAT_VIEW),
     ],
-    domains: &[], verbs: &[],
-    roles: &[RoleDefinition {
-        code: "tenant_owner",
-        name: "Tenant Owner",
-        description: "Contributed system role; reconciled explicitly",
-        grant_all: false,
-        capabilities: &[crate::MANAGE_PERMISSION_CAPS, crate::MANAGE_TENANT_SWITCH],
-    }],
+    domains: &["agent"], verbs: &[],
+    roles: &[
+        RoleDefinition {
+            code: "tenant_owner",
+            name: "Tenant Owner",
+            description: "Contributed system role; reconciled explicitly",
+            grant_all: false,
+            capabilities: &[
+                crate::MANAGE_PERMISSION_CAPS,
+                crate::MANAGE_TENANT_SWITCH,
+                CHAT_VIEW,
+            ],
+        },
+        RoleDefinition::staff(&[CHAT_VIEW]),
+    ],
     system_principals: &[],
 }) }
 
@@ -120,6 +131,13 @@ inventory::submit! { Contribution::new(ROUTES, "core/agent.chat_list", provenanc
 inventory::submit! { Contribution::new(ROUTES, "core/agent.chat_detail", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: Method::Get, path: "/ai/chat/{id}", service: "core/agent.pages", operation: "chat_detail", access: Access::SignedIn, framed: true,
 }) }
+bilibi_menu::contribute!(
+    "core/agent",
+    bilibi_menu::MenuItem::page("core.agent.chat", "AI Chat", "/ai/chat")
+        .icon("chat-bubble-left-right")
+        .requires(bilibi_menu::Requirement::Capability(CHAT_VIEW))
+        .order(35)
+);
 // The status bar's AI tag and its panel (`src/ai_status.rs`). Web renders
 // every `EmbedContext::Shell` embed into the shell and mounts it as the panel
 // `#app-ai`; the panel shows only the signed-in person's own connections and

@@ -26,6 +26,7 @@ use std::{
 };
 
 pub(crate) const CHAT_LIST_PATH: &str = "/ai/chat";
+pub(crate) const CHAT_DESCRIPTION: &str = "Talk with your own connected AI apps.";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
@@ -273,7 +274,7 @@ impl ChatListPage {
         let create_actions = Html::render(&CreateActions).map_err(|_| Error::Internal)?;
         ChatListView {
             flash: flash_map(self.flash),
-            subtitle: "Talk with your own connected AI apps.".into(),
+            subtitle: CHAT_DESCRIPTION.into(),
             header_actions,
             tenant_ai_enabled,
             impersonating,
