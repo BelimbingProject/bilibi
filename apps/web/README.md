@@ -294,17 +294,17 @@ parser or verifier to the host.
 
 The host reads the exact bytes up to `webhooks.max_bytes` whatever
 `Content-Length` says, within `webhooks.read_timeout_ms`, for any content type
-and without cookies, CSRF or Origin. It admits attempts per sender per handler
+and without cookies, CSRF or Origin. It admits attempts per sender per handler per tenant
 (`webhooks.sender_rate_limit`) before the body is read and verified deliveries
-per handler (`webhooks.rate_limit`) within a fixed `webhooks.window_ms` window
+per handler per tenant (`webhooks.rate_limit`) within a fixed `webhooks.window_ms` window
 whose settings are read once when it opens; failed verifications never consume
 verified capacity. The sender is the peer, or the forwarded client behind a
 loopback proxy, as for OAuth. A panicking callback refuses that delivery.
 Responses are fixed: `202 {"status":"accepted"}` (`200` `text/plain` challenge for verified `GET`) or `403 {"error":"delivery_refused"}`.
 
 Every attempt is one audit action `webhook.delivery` as guest/0 with the
-registered identifier (or `unknown`) and a host reason (`accepted`,
-`verification_refused`, `handler_refused`, `body_too_large`, `body_unreadable`,
+registered identifier (or `unknown`), `kind` (`delivery` or `challenge`), `method` (`POST` or `GET`), and a host reason (`accepted`,
+`verification_refused`, `handler_refused`, `body_too_large`, `query_too_large`, `body_unreadable`,
 `host_unavailable`); refusals the limiter absorbs (`rate_limited`,
 `unknown_handler`) become one row per identifier and reason with a `count` when
 the window closes. No body, header, signature, callback error or verified

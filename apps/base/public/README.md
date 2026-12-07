@@ -117,7 +117,7 @@ Every public request passes these counts, in order, before the owner is called. 
 | Count | Counts | Set by |
 | --- | --- | --- |
 | Lookup | Every hostname of one sender the server must look up in the database, on any path, before the request is known to reach a site. An answer read in the last five seconds is free | The operator: `public.lookups_per_minute`, `public.lookups_per_hour` |
-| Listener | Every request of one sender to the whole public site, after its hostname named a site: pages, links, assets, portal pages, the visitor edge, any path under `/webhooks/` that is no registered webhook. A POST to a registered signed webhook is a machine with its own limits (`base/integration`) and is not counted | The operator: `public.sender_per_minute`, `public.sender_per_hour` |
+| Listener | Every request of one sender to the whole public site, after its hostname named a site: pages, links, assets, portal pages, the visitor edge, any path under `/webhooks/` that is no registered webhook. A POST or verification GET to a registered signed webhook is a machine with its own limits (`base/integration`) and is not counted | The operator: `public.sender_per_minute`, `public.sender_per_hour` |
 | Route | Every request of one sender to one page or link | The declaring module: `budget` |
 
 - A sender is an IPv4 address or an IPv6 /64, through the trusted-proxy boundary (`session.trusted_proxies`), as on the visitor edge and the sign-in limiter.

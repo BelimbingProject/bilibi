@@ -72,6 +72,7 @@ enum Outcome {
     UnknownHandler,
     RateLimited,
     BodyTooLarge,
+    QueryTooLarge,
     BodyUnreadable,
     VerificationRefused,
     HandlerRefused,
@@ -85,6 +86,7 @@ impl Outcome {
             Self::UnknownHandler => "unknown_handler",
             Self::RateLimited => "rate_limited",
             Self::BodyTooLarge => "body_too_large",
+            Self::QueryTooLarge => "query_too_large",
             Self::BodyUnreadable => "body_unreadable",
             Self::VerificationRefused => "verification_refused",
             Self::HandlerRefused => "handler_refused",
@@ -415,11 +417,28 @@ async fn read_body(body: Body, limits: &Limits) -> std::result::Result<Vec<u8>, 
         .unwrap_or(Err(Outcome::BodyUnreadable))
 }
 
+fn sender_key(id: &str, tenant: Option<i64>, sender: &str) -> String {
+    match tenant {
+        Some(t) => format!("sender:{id}:{t}:{sender}"),
+        None => format!("sender:{id}:{sender}"),
+    }
+}
+
+fn verified_key(id: &str, tenant: Option<i64>) -> String {
+    match tenant {
+        Some(t) => format!("verified:{id}:{t}"),
+        None => format!("verified:{id}"),
+    }
+}
+
 async fn challenge(
     State(app): State<App>,
     Path(identifier): Path<String>,
     request: Request,
 ) -> Response {
+    if request.method() != axum::http::Method::GET {
+        return respond(Outcome::VerificationRefused, None);
+    }
     dispatch(app, identifier, request, true).await
 }
 
@@ -463,6 +482,8 @@ async fn dispatch(app: App, identifier: String, request: Request, is_challenge: 
     } else {
         let payload = json!({
             "handler": handler,
+            "kind": if is_challenge { "challenge" } else { "delivery" },
+            "method": if is_challenge { "GET" } else { "POST" },
             "reason": outcome.reason(),
             "result": if outcome == Outcome::Accepted { "succeeded" } else { "refused" },
         });
@@ -486,7 +507,7 @@ async fn attempt_challenge(
     match boundary
         .admit(
             db,
-            format!("sender:{id}:{sender}"),
+            sender_key(id, tenant, sender),
             |limits| limits.sender_rate_limit,
             id,
         )
@@ -498,14 +519,14 @@ async fn attempt_challenge(
     }
     let raw_query = request.uri().query().unwrap_or("");
     if raw_query.len() > MAX_CHALLENGE_QUERY_BYTES {
-        return (Outcome::BodyTooLarge, Record::Audit, None);
+        return (Outcome::QueryTooLarge, Record::Audit, None);
     }
     let query: Vec<(String, String)> = url::form_urlencoded::parse(raw_query.as_bytes())
         .into_owned()
         .take(MAX_CHALLENGE_PARAMS + 1)
         .collect();
     if query.len() > MAX_CHALLENGE_PARAMS {
-        return (Outcome::BodyTooLarge, Record::Audit, None);
+        return (Outcome::QueryTooLarge, Record::Audit, None);
     }
     let headers: Vec<(String, Vec<u8>)> = request
         .headers()
@@ -529,7 +550,7 @@ async fn attempt_challenge(
         return (Outcome::VerificationRefused, Record::Audit, None);
     }
     match boundary
-        .admit(db, format!("verified:{id}"), |limits| limits.rate_limit, id)
+        .admit(db, verified_key(id, tenant), |limits| limits.rate_limit, id)
         .await
     {
         Ok(Some(_)) => (Outcome::Accepted, Record::Audit, Some(answer)),
@@ -550,7 +571,7 @@ async fn attempt(
     let limits = match boundary
         .admit(
             db,
-            format!("sender:{id}:{sender}"),
+            sender_key(id, tenant, sender),
             |limits| limits.sender_rate_limit,
             id,
         )
@@ -583,7 +604,7 @@ async fn attempt(
         return (Outcome::VerificationRefused, Record::Audit);
     };
     match boundary
-        .admit(db, format!("verified:{id}"), |limits| limits.rate_limit, id)
+        .admit(db, verified_key(id, tenant), |limits| limits.rate_limit, id)
         .await
     {
         Ok(Some(_)) => {}

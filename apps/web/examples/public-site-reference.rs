@@ -739,6 +739,17 @@ async fn sender_admission() -> Result<std::process::ExitCode> {
         .await?,
         403,
     )?;
+    expect(
+        "webhook HEAD to challenge route refused",
+        request(
+            &address,
+            "HEAD",
+            &format!("/webhooks/{CHALLENGE_ID}?hub.mode=subscribe&hub.verify_token={CHALLENGE_TOKEN}&hub.challenge=987654"),
+            reader,
+        )
+        .await?,
+        403,
+    )?;
 
     // A site that is off answers nothing at all, like an unknown hostname.
     {
