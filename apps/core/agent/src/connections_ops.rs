@@ -630,6 +630,9 @@ inventory::submit! {
                     "cancel_permission",
                     "confirm_permission",
                     "rename_connection_label",
+                    "rename_connection_handle",
+                    "create_conversation",
+                    "send_chat_message",
                     "role_cap",
                     "cancel_role_cap",
                     "tenant_ai_off",
@@ -637,7 +640,7 @@ inventory::submit! {
                     "tenant_ai_on",
                     "work_here",
                 ],
-                reason: "The person approves connections, switches them on, moves a stranded connection back to the current tenant, turns tenant AI Connect back on, confirms 2FA and decides whether to save reviewed changes.",
+                reason: "Approving, switching, or moving connections, turning tenant AI on, 2FA, reviewed writes, handle edits, and AI chat (ADR 40) are human-only.",
             },
         },
     )
@@ -672,7 +675,16 @@ impl AgentAccess {
             let (conn_t, conn_u, conn_id, previous, old_permission, new_permission, agent_id, label): (i64, i64, Option<i64>, Option<String>, String, String, String, String) =
                 (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4), row.get(5), row.get(6), row.get(7));
             let cancelled = confirmations::cancel_pending_in(sql, &[id]).await?;
-            Ok(((conn_t, conn_u, conn_id, previous.clone(), cancelled, agent_id, label), vec![change("agent_connection", id, json!({"enabled":previous.is_some(),"permission":old_permission}), json!({"enabled":false,"session_bound":false,"permission":new_permission}))]))
+            let (_, chat_changes) = crate::chat::fail_queued_for_connections_in(
+                sql,
+                &[id],
+                None,
+                crate::chat::REASON_SWITCHED_OFF,
+            )
+            .await?;
+            let mut changes = vec![change("agent_connection", id, json!({"enabled":previous.is_some(),"permission":old_permission}), json!({"enabled":false,"session_bound":false,"permission":new_permission}))];
+            changes.extend(chat_changes);
+            Ok(((conn_t, conn_u, conn_id, previous.clone(), cancelled, agent_id, label), changes))
         })).await;
         let (conn_t, conn_u, conn_id, previous, cancelled, agent_id, label) = match outcome {
             Ok(v) => v,

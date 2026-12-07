@@ -148,6 +148,44 @@ pub(crate) async fn switch_off_in(
         crate::confirmations::cancel_pending_for_tenant_in(tx.sql(), scope.tenant())
             .await
             .map_err(AgentError::Backend)?;
+    let tenant_for_chat = scope.tenant();
+    let has_queued_chat: bool = !tx
+        .sql()
+        .query(
+            "SELECT seq FROM core_agent_chat_messages \
+             WHERE tenant_id=$1 AND direction='staff' AND status='queued' \
+             FOR UPDATE",
+            &[&tenant_for_chat],
+        )
+        .await
+        .map_err(|error| AgentError::Backend(Error::from(error)))?
+        .is_empty();
+    if has_queued_chat {
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                let (_, changes) = crate::chat::fail_queued_for_tenant_in(
+                    sql,
+                    tenant_for_chat,
+                    crate::chat::REASON_TENANT_OFF,
+                )
+                .await?;
+                Ok(((), changes))
+            })
+        })
+        .await
+        .map_err(AgentError::Backend)?;
+    } else {
+        tx.sql()
+            .execute(
+                "SELECT pg_notify($1, $2)",
+                &[
+                    &crate::chat::CHAT_NOTIFY_CHANNEL,
+                    &format!("tenant:{tenant_for_chat}"),
+                ],
+            )
+            .await
+            .map_err(|error| AgentError::Backend(Error::from(error)))?;
+    }
     let working_connections: Vec<i64> = tx
         .sql()
         .query(
@@ -177,12 +215,15 @@ pub(crate) async fn switch_off_in(
     let reviews = access.reviews.clone();
     let confirmations = access.confirmations.clone();
     let connections = access.connections.clone();
+    let chat_changes = access.chat_changes.clone();
     tx.after_commit(move || {
         reviews.notify(cancelled_reviews);
         for confirm_id in cancelled_confirmations {
             let _ = confirmations.send(confirm_id);
         }
-        let _ = connections.send(bilibi_ui::page::Change { tenant, user: None });
+        let change = bilibi_ui::page::Change { tenant, user: None };
+        let _ = connections.send(change.clone());
+        let _ = chat_changes.send(change);
     });
     Ok(SwitchOffOutcome {
         changed: was_enabled,
