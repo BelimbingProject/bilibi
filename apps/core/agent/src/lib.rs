@@ -280,28 +280,29 @@ pub(crate) fn end_reason_status(reason: Option<&str>) -> String {
     }
 }
 
-/// Plain-English refusal reason without a prefix, for the AI Connect
-/// "Latest refusal" column.
+/// Plain-English refusal reason in lower case (keeping proper names), for the
+/// AI Connect "Latest refusal" badge (which raises the first letter) and
+/// [`refusal_words`].
 pub(crate) fn refusal_reason(code: &str) -> &'static str {
     match code {
-        "ai_switched_off" => "App is switched off",
+        "ai_switched_off" => "app is switched off",
         "ai_tenant_off" => "AI Connect is turned off for this tenant",
-        "tenant_unavailable" => "Working tenant is unavailable",
-        "forbidden" => "Permission denied",
-        "channel_not_allowed" => "This action is not available to this AI app",
-        "review_required" => "Requires review before saving",
+        "tenant_unavailable" => "working tenant is unavailable",
+        "forbidden" => "permission denied",
+        "channel_not_allowed" => "this action is not available to this AI app",
+        "review_required" => "requires review before saving",
         "step_up_required" => "2FA confirmation required",
-        "connection_ended:password_reset" => "Connection ended (you reset your password)",
-        "connection_ended:password_changed" => "Connection ended (you changed your password)",
-        "connection_ended:signed_out" => "Connection ended (you signed out)",
-        "connection_ended:revoked" => "Connection ended (revoked)",
-        "connection_ended:replaced" => "Connection ended (replaced by a newer connection)",
-        "connection_ended:admin_action" => "Connection ended (an administrator revoked it)",
-        "connection_ended:account_change" => "Connection ended (your account was changed)",
+        "connection_ended:password_reset" => "connection ended (you reset your password)",
+        "connection_ended:password_changed" => "connection ended (you changed your password)",
+        "connection_ended:signed_out" => "connection ended (you signed out)",
+        "connection_ended:revoked" => "connection ended (revoked)",
+        "connection_ended:replaced" => "connection ended (replaced by a newer connection)",
+        "connection_ended:admin_action" => "connection ended (an administrator revoked it)",
+        "connection_ended:account_change" => "connection ended (your account was changed)",
         "connection_ended:refresh_token_reused" => {
-            "Connection ended (someone reused the connection credentials)"
+            "connection ended (someone reused the connection credentials)"
         }
-        _ => "Refused",
+        _ => "refused",
     }
 }
 
@@ -309,7 +310,7 @@ pub(crate) fn refusal_reason(code: &str) -> &'static str {
 /// status-bar AI panel and `core.agent.connection.list`.
 pub(crate) fn refusal_words(code: &str) -> String {
     match refusal_reason(code) {
-        "Refused" => "Refused".to_owned(),
+        "refused" => "Refused".to_owned(),
         reason => format!("Refused: {reason}"),
     }
 }
