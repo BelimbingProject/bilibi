@@ -323,6 +323,7 @@ async fn main() -> Result<()> {
     let review_b_refused_excluded = "0000000000000000000000000000000e";
     let review_a_uncertain_server_committed = "0000000000000000000000000000000f";
     let review_a_saved_no_results = "00000000000000000000000000000010";
+    let review_a_with_role = "00000000000000000000000000000011";
     let a_input = json!({
         "name": "Ada Lovelace Consulting",
         "legal_name": "Ada Lovelace",
@@ -432,6 +433,25 @@ async fn main() -> Result<()> {
         "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,status,outcome,ended_at,committed_batches,record_refs)
          VALUES($1,1,$4,1,$2,$3,$5,'refused',$6,NULL,$7,$8)",
         &[&review_b_refused_excluded, &review_hash, &b_refused_card, &admin.user(), &b_refused_orig, &b_refused_outcome, &b_refused_batches, &json!([{"step":1,"kind":"company","id":b}])],
+    ).await?;
+    // A relationship role whose id happens to equal A's: its result carries
+    // only that bare id, which names the role, not a Company.
+    let role_input =
+        json!({"role_id": a, "version": 1, "name": "Vendor", "inverse_name": "Customer"});
+    let a_role_outcome = json!({
+        "final_operations": [
+            {"key": "core.company.create", "input": a_input},
+            {"key": "core.company.relationship_role.update", "input": role_input}
+        ],
+        "results": [
+            {"record": {"id": a, "name": "Ada Lovelace Consulting", "legal_name": "Ada Lovelace", "email": EMAIL}},
+            {"id": a, "code": "vendor", "name": "Vendor", "inverse_name": "Customer", "version": 2}
+        ]
+    });
+    client.execute(
+        "INSERT INTO base_agent_api_reviews(id,tenant_id,user_id,connection_id,browser_session_hash,card,original_operations,status,outcome,ended_at,committed_batches,record_refs)
+         VALUES($1,1,$4,1,$2,'{}'::jsonb,'[]'::jsonb,'saved',$3,now(),'[]'::jsonb,$5)",
+        &[&review_a_with_role, &review_hash, &a_role_outcome, &admin.user(), &json!([{"step":0,"kind":"company","id":a}])],
     ).await?;
     let agent_access = app
         .services
@@ -830,6 +850,23 @@ async fn main() -> Result<()> {
             &format!("sole-proprietorship review {id} scrubs final_operations even when outcome results are null or omitted"),
         )?;
     }
+    let role_row = client
+        .query_one(
+            "SELECT erased_at IS NULL,outcome FROM base_agent_api_reviews WHERE tenant_id=1 AND id=$1",
+            &[&review_a_with_role],
+        )
+        .await?;
+    let (role_not_erased, role_outcome): (bool, Value) = (role_row.get(0), role_row.get(1));
+    ensure(
+        role_not_erased
+            && role_outcome["final_operations"][0]["input"]["name"] == "[erased]"
+            && role_outcome["results"][0]["record"]["name"] == "[erased]"
+            && role_outcome["final_operations"][1]["input"]["name"] == "Vendor"
+            && role_outcome["results"][1]["name"] == "Vendor"
+            && role_outcome["results"][1]["code"] == "vendor"
+            && !role_outcome.to_string().contains("Ada Lovelace"),
+        "a relationship-role step whose id equals A's keeps its fields, and the review keeps erased_at NULL while A is scrubbed",
+    )?;
     let rev_b = client
         .query_one(
             "SELECT outcome::text FROM base_agent_api_reviews WHERE tenant_id=1 AND id=$1",

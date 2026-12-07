@@ -357,9 +357,22 @@ struct MatchedCompanies {
 }
 
 fn is_company_op(op: &Value) -> bool {
-    op["key"].as_str().is_some_and(|key| {
-        key.starts_with("core.company.") && !key.starts_with("core.company.reference_type.")
-    })
+    op["key"].as_str().is_some_and(is_company_key)
+}
+
+/// Whether an operation key acts on one Company, so its input `company_id`
+/// or `id` and its result's `company_id` or `/record/id` name that Company.
+/// Reference types, relationships and relationship roles live under
+/// `core.company.` but their ids name other records.
+pub(crate) fn is_company_key(key: &str) -> bool {
+    key.starts_with("core.company.")
+        && ![
+            "core.company.reference_type.",
+            "core.company.relationship.",
+            "core.company.relationship_role.",
+        ]
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
 }
 
 fn op_company_id(op: &Value) -> Option<i64> {
@@ -380,7 +393,6 @@ fn result_company_id(mut value: &Value) -> Option<i64> {
     value
         .pointer("/record/id")
         .or_else(|| value.get("company_id"))
-        .or_else(|| value.get("id"))
         .and_then(Value::as_i64)
 }
 
