@@ -1106,6 +1106,39 @@ async fn main() -> Result<()> {
             r.status == 403 && r.json()["error"] == "ai_tenant_off",
             format!("status={} body={}", r.status, r.body),
         );
+        let r = send_http(
+            &addr,
+            "POST",
+            "/api/v1/plans",
+            &[
+                ("Authorization", &stranded_auth),
+                ("Content-Type", "application/json"),
+            ],
+            &switch_off_plan,
+        )
+        .await?;
+        run.check(
+            "POST /api/v1/plans in switched-off Tenant 1 refuses with 403 ai_tenant_off",
+            r.status == 403 && r.json()["error"] == "ai_tenant_off",
+            format!("status={} body={}", r.status, r.body),
+        );
+        let agent_work_here = grants
+            .work_in_current_tenant(
+                db,
+                &browser_t2.clone().for_agent(
+                    stranded_conn,
+                    Some(&session_t2_id),
+                    "walkthrough-work-here".into(),
+                    None,
+                ),
+                stranded_conn,
+            )
+            .await;
+        run.check(
+            "work_in_current_tenant refuses agent scope",
+            matches!(agent_work_here, Err(OAuthError::AccessDenied)),
+            format!("result={agent_work_here:?}"),
+        );
         grants
             .work_in_current_tenant(db, &browser_t2, stranded_conn)
             .await
@@ -1114,12 +1147,13 @@ async fn main() -> Result<()> {
             .get()
             .await?
             .query_one(
-                "SELECT acting_tenant_id, permission_level FROM core_agent_connections WHERE id=$1",
+                "SELECT acting_tenant_id, permission_level, enabled_session_id FROM core_agent_connections WHERE id=$1",
                 &[&stranded_conn],
             )
             .await?;
         let acting_after: Option<i64> = row.get(0);
         let perm_after: String = row.get(1);
+        let session_after: Option<String> = row.get(2);
         let r = send_http(
             &addr,
             "GET",
@@ -1129,9 +1163,16 @@ async fn main() -> Result<()> {
         )
         .await?;
         run.check(
-            "work_in_current_tenant clears acting_tenant_id, resets permission to review, and restores access in Tenant 2",
-            acting_after.is_none() && perm_after == "review" && r.status == 200,
-            format!("acting={acting_after:?} perm={perm_after} status={}", r.status),
+            "work_in_current_tenant clears acting_tenant_id, binds current session, resets permission to review, and restores access in Tenant 2",
+            acting_after.is_none()
+                && perm_after == "review"
+                && session_after.as_deref() == Some(session_t2_id.as_str())
+                && r.status == 200,
+            format!(
+                "acting={acting_after:?} perm={perm_after} session_matches={} status={}",
+                session_after.as_deref() == Some(session_t2_id.as_str()),
+                r.status
+            ),
         );
     }
 

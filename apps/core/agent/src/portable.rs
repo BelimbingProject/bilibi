@@ -519,10 +519,12 @@ impl AgentAccess {
 
     /// Moves one owned live connection from another working tenant back to the
     /// viewer's current tenant (clearing `acting_tenant_id` when returning to
-    /// its home tenant). Resets permissions to Ask before saving and cancels
-    /// pending confirmations so a connection stranded in a switched-off or
-    /// unavailable tenant can recover from the browser without bypassing the
-    /// agent tenant gate.
+    /// its home tenant). If the connection is currently switched on, rebinds
+    /// its live session switch to this browser session so a connection approved
+    /// under a single-tenant sign-in is not left unavailable. Resets
+    /// permissions to Ask before saving and cancels pending confirmations so a
+    /// connection stranded in a switched-off or unavailable tenant can recover
+    /// from the browser without bypassing the agent tenant gate.
     pub async fn work_in_current_tenant(
         &self,
         db: &mut Db,
@@ -535,6 +537,7 @@ impl AgentAccess {
         }
         let client = db.get_mut().await?;
         let owner = self.viewer_connections_owner(&**client, scope).await?;
+        let current_session = self.sessions.client(&**client, scope).await?.id;
         let mut tx = self
             .mutations
             .begin(
@@ -545,12 +548,13 @@ impl AgentAccess {
         let (scope_tenant, scope_user) = (scope.tenant(), scope.user());
         let (owner_tenant, owner_user, owner_identity) =
             (owner.tenant(), owner.user(), owner.portable_identity());
-        let (conn_tenant, conn_user, conn_identity, cancelled) = tx
+        let next_session = current_session.clone();
+        let (previous_session, conn_tenant, conn_user, conn_identity, cancelled) = tx
             .mutate(move |sql| {
                 Box::pin(async move {
                     let row = sql
                         .query_opt(
-                            "SELECT tenant_id,user_id,identity_id,permission_level,acting_tenant_id,acting_user_id FROM core_agent_connections WHERE id=$1 AND (($4::bigint IS NOT NULL AND identity_id=$4) OR (identity_id IS NULL AND tenant_id=$2 AND user_id=$3)) AND revoked_at IS NULL FOR UPDATE",
+                            "SELECT tenant_id,user_id,identity_id,enabled_session_id,permission_level,acting_tenant_id,acting_user_id FROM core_agent_connections WHERE id=$1 AND (($4::bigint IS NOT NULL AND identity_id=$4) OR (identity_id IS NULL AND tenant_id=$2 AND user_id=$3)) AND revoked_at IS NULL FOR UPDATE",
                             &[&id, &owner_tenant, &owner_user, &owner_identity],
                         )
                         .await?
@@ -558,28 +562,33 @@ impl AgentAccess {
                     let conn_tenant: i64 = row.get(0);
                     let conn_user: i64 = row.get(1);
                     let conn_identity: Option<i64> = row.get(2);
-                    let old_permission: String = row.get(3);
-                    let acting_tenant: Option<i64> = row.get(4);
+                    let previous: Option<String> = row.get(3);
+                    let old_permission: String = row.get(4);
+                    let acting_tenant: Option<i64> = row.get(5);
                     let old_working = acting_tenant.unwrap_or(conn_tenant);
                     if conn_identity.is_none() && conn_tenant != scope_tenant {
                         return Err(Error::Forbidden);
                     }
                     if old_working == scope_tenant {
-                        return Ok(((conn_tenant, conn_user, conn_identity, Vec::new()), Vec::new()));
+                        return Ok((
+                            (None, conn_tenant, conn_user, conn_identity, Vec::new()),
+                            Vec::new(),
+                        ));
                     }
                     let (next_acting_t, next_acting_u) = if conn_tenant == scope_tenant {
                         (None, None)
                     } else {
                         (Some(scope_tenant), Some(scope_user))
                     };
+                    let updated_session = previous.as_ref().map(|_| next_session.as_str());
                     sql.execute(
-                        "UPDATE core_agent_connections SET previous_tenant_id=acting_tenant_id,previous_user_id=acting_user_id,previous_company_id=acting_company_id,acting_tenant_id=$2,acting_user_id=$3,acting_company_id=NULL,permission_level='review',switched_at=clock_timestamp(),updated_at=now() WHERE id=$1",
-                        &[&id, &next_acting_t, &next_acting_u],
+                        "UPDATE core_agent_connections SET enabled_session_id=$2,previous_tenant_id=acting_tenant_id,previous_user_id=acting_user_id,previous_company_id=acting_company_id,acting_tenant_id=$3,acting_user_id=$4,acting_company_id=NULL,permission_level='review',switched_at=clock_timestamp(),updated_at=now() WHERE id=$1",
+                        &[&id, &updated_session, &next_acting_t, &next_acting_u],
                     )
                     .await?;
                     let cancelled = confirmations::cancel_pending_in(sql, &[id]).await?;
                     Ok((
-                        (conn_tenant, conn_user, conn_identity, cancelled),
+                        (previous, conn_tenant, conn_user, conn_identity, cancelled),
                         vec![change(
                             "agent_connection",
                             id,
@@ -600,6 +609,20 @@ impl AgentAccess {
             .await?;
         tx.commit().await?;
         self.notify_confirmations(cancelled);
+        if let Some(previous_session) =
+            previous_session.filter(|previous| previous != &current_session)
+        {
+            let _ = self
+                .reviews
+                .cancel_connection_session(
+                    db,
+                    id,
+                    &previous_session,
+                    None,
+                    "The AI connection moved to another tenant.",
+                )
+                .await;
+        }
         self.notify_recipients(recipients);
         Ok(())
     }
