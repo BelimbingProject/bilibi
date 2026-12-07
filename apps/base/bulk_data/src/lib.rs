@@ -257,11 +257,6 @@ pub enum Action {
         update: i64,
         version: i64,
     },
-    /// Resume a held bulk update in the browser.
-    ResumeUpdate {
-        update: i64,
-        version: i64,
-    },
 }
 
 impl Action {
@@ -1064,14 +1059,6 @@ impl BulkData {
                     json!({"summary": format!("Stop the bulk update of {}; records already updated stay", self.label(&run.record_type).to_lowercase()), "update_id": update}),
                 );
             }
-            Action::ResumeUpdate { update, version } => {
-                let run = self
-                    .resumable_update(client, scope, *update, *version, false)
-                    .await?;
-                return Ok(
-                    json!({"summary": format!("Resume the held bulk update of {}", self.label(&run.record_type).to_lowercase()), "update_id": update}),
-                );
-            }
             _ => {}
         }
         bilibi_authz::authorize_key(client, scope, CREATE).await?;
@@ -1179,10 +1166,9 @@ impl BulkData {
                 )
             }
             // Answered before the import capability is asked.
-            Action::Export { .. }
-            | Action::Update { .. }
-            | Action::CancelUpdate { .. }
-            | Action::ResumeUpdate { .. } => Err(WriteError::Backend(Error::Internal)),
+            Action::Export { .. } | Action::Update { .. } | Action::CancelUpdate { .. } => {
+                Err(WriteError::Backend(Error::Internal))
+            }
             Action::DeleteMapping { mapping, version } => {
                 let saved = self.deletable(client, scope, *mapping, *version).await?;
                 Ok(
@@ -1240,9 +1226,6 @@ impl BulkData {
             )),
             Action::CancelUpdate { update, version } => Some(json!(
                 self.cancel_update(tx, scope, *update, *version).await?
-            )),
-            Action::ResumeUpdate { update, version } => Some(json!(
-                self.resume_update(tx, scope, *update, *version).await?
             )),
             _ => None,
         };
@@ -1521,10 +1504,9 @@ impl BulkData {
                 json!(saved)
             }
             // Applied before the import capability is asked.
-            Action::Export { .. }
-            | Action::Update { .. }
-            | Action::CancelUpdate { .. }
-            | Action::ResumeUpdate { .. } => return Err(WriteError::Backend(Error::Internal)),
+            Action::Export { .. } | Action::Update { .. } | Action::CancelUpdate { .. } => {
+                return Err(WriteError::Backend(Error::Internal))
+            }
             Action::DeleteMapping { mapping, version } => {
                 let saved = self.deletable(tx.sql(), scope, *mapping, *version).await?;
                 let id = saved.id;

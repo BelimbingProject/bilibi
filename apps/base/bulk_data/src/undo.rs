@@ -396,7 +396,7 @@ impl BulkData {
         }
         let job = self
             .queue
-            .enqueue_for(&mut tx, scope, WORKER, json!({"run":run_id}))
+            .enqueue_next(&mut tx, execution, scope, WORKER, json!({"run":run_id}))
             .await?;
         let tenant = scope.tenant();
         tx.mutate(move |sql| Box::pin(async move {

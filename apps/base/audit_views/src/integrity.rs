@@ -161,7 +161,13 @@ impl VerifyJob {
             if started.elapsed() >= JOB_BUDGET {
                 let mut tx = execution.begin(&mut *client, "audit.chain.verify").await?;
                 self.queue
-                    .enqueue_for(&mut tx, scope, VERIFY_WORKER, json!({"verification": id}))
+                    .enqueue_next(
+                        &mut tx,
+                        execution,
+                        scope,
+                        VERIFY_WORKER,
+                        json!({"verification": id}),
+                    )
                     .await?;
                 return tx.commit().await;
             }
