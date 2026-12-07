@@ -363,6 +363,12 @@ impl AgentAccess {
             Err(error) => return Err(error),
         };
         let working_available = working_scope.is_some();
+        let working_tenant = working_scope.as_ref().map_or(
+            working_target.acting.map_or(conn_tenant, |(t, _)| t),
+            Scope::tenant,
+        );
+        let working_tenant_ai_enabled =
+            crate::tenant_switch::is_enabled(client, &self.settings, working_tenant).await?;
         let permission_cap = match working_scope.as_ref() {
             Some(cap_scope) => {
                 crate::role_caps::effective_cap(client, &self.settings, cap_scope).await?
@@ -386,6 +392,7 @@ impl AgentAccess {
             stored_permission,
             permission_cap,
             working_available,
+            working_tenant_ai_enabled,
             working_in: row.get(11),
         })
     }
@@ -506,6 +513,93 @@ impl AgentAccess {
                 )
                 .await;
         }
+        self.notify_recipients(recipients);
+        Ok(())
+    }
+
+    /// Moves one owned live connection from another working tenant back to the
+    /// viewer's current tenant (clearing `acting_tenant_id` when returning to
+    /// its home tenant). Resets permissions to Ask before saving and cancels
+    /// pending confirmations so a connection stranded in a switched-off or
+    /// unavailable tenant can recover from the browser without bypassing the
+    /// agent tenant gate.
+    pub async fn work_in_current_tenant(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: i64,
+    ) -> std::result::Result<(), OAuthError> {
+        self_service(scope)?;
+        if id <= 0 {
+            return Err(OAuthError::InvalidRequest);
+        }
+        let client = db.get_mut().await?;
+        let owner = self.viewer_connections_owner(&**client, scope).await?;
+        let mut tx = self
+            .mutations
+            .begin(
+                &mut *client,
+                scope.mutation_context("agent_access.connection.work_here"),
+            )
+            .await?;
+        let (scope_tenant, scope_user) = (scope.tenant(), scope.user());
+        let (owner_tenant, owner_user, owner_identity) =
+            (owner.tenant(), owner.user(), owner.portable_identity());
+        let (conn_tenant, conn_user, conn_identity, cancelled) = tx
+            .mutate(move |sql| {
+                Box::pin(async move {
+                    let row = sql
+                        .query_opt(
+                            "SELECT tenant_id,user_id,identity_id,permission_level,acting_tenant_id,acting_user_id FROM core_agent_connections WHERE id=$1 AND (($4::bigint IS NOT NULL AND identity_id=$4) OR (identity_id IS NULL AND tenant_id=$2 AND user_id=$3)) AND revoked_at IS NULL FOR UPDATE",
+                            &[&id, &owner_tenant, &owner_user, &owner_identity],
+                        )
+                        .await?
+                        .ok_or(Error::NotFound)?;
+                    let conn_tenant: i64 = row.get(0);
+                    let conn_user: i64 = row.get(1);
+                    let conn_identity: Option<i64> = row.get(2);
+                    let old_permission: String = row.get(3);
+                    let acting_tenant: Option<i64> = row.get(4);
+                    let old_working = acting_tenant.unwrap_or(conn_tenant);
+                    if conn_identity.is_none() && conn_tenant != scope_tenant {
+                        return Err(Error::Forbidden);
+                    }
+                    if old_working == scope_tenant {
+                        return Ok(((conn_tenant, conn_user, conn_identity, Vec::new()), Vec::new()));
+                    }
+                    let (next_acting_t, next_acting_u) = if conn_tenant == scope_tenant {
+                        (None, None)
+                    } else {
+                        (Some(scope_tenant), Some(scope_user))
+                    };
+                    sql.execute(
+                        "UPDATE core_agent_connections SET previous_tenant_id=acting_tenant_id,previous_user_id=acting_user_id,previous_company_id=acting_company_id,acting_tenant_id=$2,acting_user_id=$3,acting_company_id=NULL,permission_level='review',switched_at=clock_timestamp(),updated_at=now() WHERE id=$1",
+                        &[&id, &next_acting_t, &next_acting_u],
+                    )
+                    .await?;
+                    let cancelled = confirmations::cancel_pending_in(sql, &[id]).await?;
+                    Ok((
+                        (conn_tenant, conn_user, conn_identity, cancelled),
+                        vec![change(
+                            "agent_connection",
+                            id,
+                            json!({"working_tenant_id": old_working, "permission": old_permission}),
+                            json!({"working_tenant_id": scope_tenant, "permission": "review"}),
+                        )],
+                    ))
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                Error::NotFound => OAuthError::NotFound,
+                Error::Forbidden => OAuthError::AccessDenied,
+                other => OAuthError::Other(other),
+            })?;
+        let recipients = self
+            .connection_owner_recipients(tx.sql(), conn_tenant, conn_user, conn_identity)
+            .await?;
+        tx.commit().await?;
+        self.notify_confirmations(cancelled);
         self.notify_recipients(recipients);
         Ok(())
     }

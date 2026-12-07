@@ -76,6 +76,7 @@ struct DeviceView<'a> {
     code_actions: Html,
     approval_actions: Html,
     error: Option<&'static str>,
+    tenant_ai_enabled: bool,
     code: &'a str,
     code_input: CodeInput,
     device: Option<&'a DeviceReview>,
@@ -152,6 +153,9 @@ impl DevicePage {
     pub(crate) async fn view(&self, db: &Db, scope: &Scope) -> Result<String> {
         let client = db.get().await?;
         let display = self.pages.display(&**client, scope).await?;
+        let tenant_ai_enabled =
+            crate::tenant_switch::is_enabled(&**client, &self.pages.settings, scope.tenant())
+                .await?;
         let completed = self.completed.as_ref().map(|done| CompletedView {
             approved: done.approved,
             agent_id: &done.agent_id,
@@ -196,6 +200,7 @@ impl DevicePage {
             code_actions: Self::button("device-lookup", "", true, "Continue")?,
             approval_actions,
             error: self.error,
+            tenant_ai_enabled,
             code: &self.code,
             code_input: CodeInput::new(
                 "device_user_code",

@@ -736,6 +736,7 @@ struct AuthorizeView<'a> {
     connections: Html,
     actions: Html,
     error: Option<&'static str>,
+    tenant_ai_enabled: bool,
     request: Option<&'a AuthorizationRequest>,
     duplicates: Vec<DuplicateView>,
     replacement: RadioGroup,
@@ -816,6 +817,9 @@ impl AuthorizePage {
     async fn view(&self, db: &Db, scope: &Scope) -> Result<String> {
         let client = db.get().await?;
         let display = self.pages.display(&**client, scope).await?;
+        let tenant_ai_enabled =
+            crate::tenant_switch::is_enabled(&**client, &self.pages.settings, scope.tenant())
+                .await?;
         let duplicates =
             duplicate_views(db, &self.pages, scope, &self.duplicates, &display).await?;
         html(AuthorizeView {
@@ -850,6 +854,7 @@ impl AuthorizePage {
                 actions
             },
             error: self.error,
+            tenant_ai_enabled,
             request: self.request.as_ref(),
             replacement: replacement_choice(&duplicates),
             duplicates,
@@ -998,6 +1003,9 @@ enum ConnectionsEvent {
     SwitchOff {
         id: String,
     },
+    WorkHere {
+        id: String,
+    },
     Permission {
         id: String,
     },
@@ -1039,6 +1047,7 @@ pub struct ConnectionRow {
     pub enabled: bool,
     pub permission: Html,
     pub status: String,
+    pub working_in_other: bool,
     /// Other stated IDs, sorted, comma-separated; empty when none.
     pub seen: String,
     /// Self-reported `harness/model-version-effort` values, newest first,
@@ -1068,6 +1077,7 @@ struct ConnectionInstant {
 struct ConnectionStatus<'a> {
     toggle: Html,
     detail: &'a str,
+    work_here: Html,
 }
 
 #[derive(Template)]
@@ -1287,13 +1297,17 @@ impl ConnectionsPage {
                                 "Unavailable · {}",
                                 crate::save_without_asking_ui::UNAVAILABLE
                             )
+                        } else if let Some(tenant) = row.working_in.as_ref() {
+                            if !row.working_tenant_ai_enabled {
+                                format!("Working in {tenant} · AI Connect is off")
+                            } else {
+                                format!("Working in {tenant}")
+                            }
                         } else {
-                            row.working_in
-                                .as_ref()
-                                .map(|tenant| format!("Working in {tenant}"))
-                                .unwrap_or_default()
+                            String::new()
                         }
                     },
+                    working_in_other: row.revoked_at.is_none() && row.working_in.is_some(),
                     seen: row
                         .seen_agent_ids
                         .keys()
@@ -1353,6 +1367,19 @@ impl ConnectionsPage {
                         })
                         .map_err(|_| Error::Internal)?,
                         detail: &row.status,
+                        work_here: if row.working_in_other {
+                            Html::render(&Button {
+                                id: &format!("connection-work-here-{}", row.id),
+                                event: "work_here",
+                                name: "id",
+                                value: &row.id,
+                                body: Html::text("Work in this tenant"),
+                                ..Button::default()
+                            })
+                            .map_err(|_| Error::Internal)?
+                        } else {
+                            Html::EMPTY
+                        },
                     })
                     .map_err(|_| Error::Internal)?
                 };
@@ -1582,6 +1609,36 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                             )
                             .await?;
                         }
+                        ConnectionsEvent::WorkHere { id } => {
+                            let id = parse_connection_id(&id)?;
+                            match self
+                                .pages
+                                .access
+                                .work_in_current_tenant(request.db, request.scope, id)
+                                .await
+                            {
+                                Ok(()) => {
+                                    self.flash = Some(Flash {
+                                        kind: StatusKind::Success,
+                                        message: "Connection moved to this tenant.",
+                                    });
+                                }
+                                Err(OAuthError::NotFound) => {
+                                    self.flash = Some(Flash {
+                                        kind: StatusKind::Error,
+                                        message: "That connection is no longer active.",
+                                    });
+                                }
+                                Err(OAuthError::Other(error)) => return Err(error),
+                                Err(_) => {
+                                    self.flash = Some(Flash {
+                                        kind: StatusKind::Error,
+                                        message:
+                                            "This connection could not be moved to this tenant.",
+                                    });
+                                }
+                            }
+                        }
                         ConnectionsEvent::Permission { id } => {
                             let id = parse_connection_id(&id)?;
                             let app = self
@@ -1592,21 +1649,9 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                 .map_err(oauth_error)?
                                 .into_iter()
                                 .find(|row| row.id == id && row.revoked_at.is_none())
-                                .map(|row| {
-                                    (
-                                        row.label,
-                                        row.permission,
-                                        row.stored_permission,
-                                        row.permission_cap,
-                                        row.working_available,
-                                        row.enabled,
-                                    )
-                                })
                                 .ok_or(Error::NotFound)?;
                             self.pending_permission =
-                                Some(crate::save_without_asking_ui::PendingPermission::open(
-                                    id, app.0, app.1, app.2, app.3, app.4, app.5,
-                                ));
+                                Some(crate::save_without_asking_ui::PendingPermission::open(app));
                         }
                         ConnectionsEvent::CancelPermission => self.pending_permission = None,
                         ConnectionsEvent::ConfirmPermission { level } => {
