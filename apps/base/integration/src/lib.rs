@@ -419,6 +419,10 @@ impl Integration {
     /// one of its connections, newest first, at most `limit`: what the person's
     /// own AI read and did. Bound by the scope's tenant and user, so it needs
     /// no capability; an operator's wider view is `list`.
+    ///
+    /// Scans at most the newest 1,000 incoming rows via the timeline index
+    /// before filtering out `exclude_operations`, keeping per-render work fixed
+    /// even when a polling app writes thousands of rows a day.
     pub async fn own_agent_activity(
         &self,
         client: &(impl GenericClient + Sync),
@@ -426,6 +430,7 @@ impl Integration {
         limit: i64,
         exclude_operations: &[&str],
     ) -> Result<Vec<Summary>> {
+        const SCAN_LIMIT: i64 = 1000;
         if !(1..=300).contains(&limit) {
             return Err(Error::Invalid);
         }
@@ -433,13 +438,22 @@ impl Integration {
         let rows = client
             .query(
                 &format!(
-                    "SELECT {SUMMARY} FROM base_integration_exchanges \
-                     WHERE tenant_id=$1 AND user_id=$2 AND direction='incoming' \
-                       AND connection_id IS NOT NULL \
-                       AND NOT (operation = ANY($4)) \
+                    "SELECT {SUMMARY} FROM (\
+                         SELECT id,{SUMMARY} FROM base_integration_exchanges \
+                         WHERE tenant_id=$1 AND user_id=$2 AND direction='incoming' \
+                           AND connection_id IS NOT NULL \
+                         ORDER BY occurred_at DESC,id DESC LIMIT $5\
+                     ) recent \
+                     WHERE NOT (operation = ANY($4)) \
                      ORDER BY occurred_at DESC,id DESC LIMIT $3"
                 ),
-                &[&scope.tenant(), &scope.user(), &limit, &excluded],
+                &[
+                    &scope.tenant(),
+                    &scope.user(),
+                    &limit,
+                    &excluded,
+                    &SCAN_LIMIT,
+                ],
             )
             .await?;
         Ok(rows.iter().map(Summary::from_row).collect())

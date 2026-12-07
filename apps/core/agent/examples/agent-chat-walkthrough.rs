@@ -11,7 +11,7 @@
 //! browser session end), audit/exchange redaction, legal-hold-respecting 90-day
 //! retention, personal-data export, and personal-data erasure.
 use bilibi_agent::{
-    AgentAccess, Decision, CHAT_MAX_QUEUED, CHAT_REPLIES_PER_MINUTE, CLIENT_ID,
+    AgentAccess, Decision, OAuthError, CHAT_MAX_QUEUED, CHAT_REPLIES_PER_MINUTE, CLIENT_ID,
     SWITCH_OFF_TENANT_AI,
 };
 use bilibi_agent_api::{
@@ -513,14 +513,14 @@ async fn main() {
         .list_conversations(&db, &impersonated_a, "", 25, 0)
         .await;
     ensure(
-        imp_list.is_err(),
+        matches!(imp_list, Err(OAuthError::AccessDenied)),
         "impersonating session must not list chats",
     );
     let imp_get = access
-        .get_conversation(&mut db, &impersonated_a, &conv_id, None, 50)
+        .get_conversation(&mut db, &impersonated_a, &conv_id, None)
         .await;
     ensure(
-        imp_get.is_err(),
+        matches!(imp_get, Err(OAuthError::AccessDenied)),
         "impersonating session must not read chats",
     );
     let imp_res = access
@@ -604,7 +604,7 @@ async fn main() {
         "acked",
     );
     let (_, thread, _) = access
-        .get_conversation(&mut db, &scope_a, &conv_id, None, 50)
+        .get_conversation(&mut db, &scope_a, &conv_id, None)
         .await
         .expect("get_conversation");
     ensure(thread[0].status == "read", "msg1 status should be read");
@@ -823,7 +823,7 @@ async fn main() {
         &format!("commit switch conn1 to tenant B: status={st} body={commit_b}"),
     );
     let (_, thread_moved, _) = access
-        .get_conversation(&mut db, &scope_a, &conv_id, None, 50)
+        .get_conversation(&mut db, &scope_a, &conv_id, None)
         .await
         .expect("thread after tenant move");
     let moved_msg = thread_moved
@@ -911,7 +911,7 @@ async fn main() {
         .await
         .expect("switch off conn2");
     let (_, thread, _) = access
-        .get_conversation(&mut db, &scope_a, &conv_id, None, 50)
+        .get_conversation(&mut db, &scope_a, &conv_id, None)
         .await
         .expect("thread after switch off");
     let failed_msg = thread
@@ -1003,7 +1003,7 @@ async fn main() {
         "revoking connection must end waiting chat_next immediately with 401",
     );
     let (_, thread_rev, _) = access
-        .get_conversation(&mut db, &scope_a, &conv_id, None, 50)
+        .get_conversation(&mut db, &scope_a, &conv_id, None)
         .await
         .expect("thread after revoke");
     let rev_msg = thread_rev
@@ -1126,7 +1126,7 @@ async fn main() {
         "tenant AI Connect off must end waiting chat_next immediately",
     );
     let (_, thread_toff, _) = access
-        .get_conversation(&mut db, &scope_a, &conv_id, None, 50)
+        .get_conversation(&mut db, &scope_a, &conv_id, None)
         .await
         .expect("thread after tenant off");
     let toff_msg = thread_toff
@@ -1326,7 +1326,7 @@ async fn main() {
     );
     tokio::time::sleep(Duration::from_millis(200)).await;
     let (_, thread_sess, _) = access
-        .get_conversation(&mut db, &scope_a, &conv_id, None, 50)
+        .get_conversation(&mut db, &scope_a, &conv_id, None)
         .await
         .expect("thread after session end");
     let q1_after = thread_sess.iter().find(|m| m.id == q1.id).expect("q1");
@@ -1368,6 +1368,26 @@ async fn main() {
         ensure(
             exchange_hits == 0,
             "chat message text must never appear in exchange log",
+        );
+        let integration: std::sync::Arc<bilibi_integration::Integration> = app
+            .services
+            .get(bilibi_integration::SERVICE)
+            .expect("integration service");
+        let excluded = [
+            "agent_api.chat_next",
+            "agent_api.chat_reply",
+            "mcp.chat_next",
+            "mcp.chat_reply",
+        ];
+        let panel_rows = integration
+            .own_agent_activity(&**c, &scope_a, 60, &excluded)
+            .await
+            .expect("own_agent_activity");
+        ensure(
+            panel_rows
+                .iter()
+                .all(|r| !excluded.contains(&r.operation.as_str())),
+            "own_agent_activity must exclude chat_next and chat_reply rows in SQL",
         );
         let held_seq: i64 = c
             .query_one(

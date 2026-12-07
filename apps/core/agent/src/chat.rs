@@ -33,7 +33,7 @@ pub const MAX_MESSAGE_CHARS: usize = 4_000;
 /// Maximum conversation title length in Unicode scalar values.
 pub const MAX_TITLE_CHARS: usize = 200;
 /// Default number of messages loaded per page in a conversation thread.
-pub const THREAD_PAGE_SIZE: i64 = 50;
+const THREAD_PAGE_SIZE: i64 = 50;
 /// Maximum replies an AI app may send to one staff message.
 pub const MAX_REPLIES_PER_MESSAGE: i64 = 5;
 /// Maximum message IDs accepted in one `chat_next` `ack` list.
@@ -788,7 +788,6 @@ impl AgentAccess {
         scope: &Scope,
         conversation_id: &str,
         before_seq: Option<i64>,
-        limit: i64,
     ) -> std::result::Result<(ConversationDetail, Vec<ChatMessage>, bool), OAuthError> {
         self_service(scope)?;
         if !valid_chat_id(conversation_id) {
@@ -821,8 +820,7 @@ impl AgentAccess {
             created_at: row.get(3),
             updated_at: row.get(4),
         };
-        let page_limit = limit.clamp(1, 100);
-        let fetch_limit = page_limit + 1;
+        let fetch_limit = THREAD_PAGE_SIZE + 1;
         let msg_rows = client
             .query(
                 "SELECT m.seq, m.id, m.conversation_id, m.direction, m.connection_id, \
@@ -844,10 +842,10 @@ impl AgentAccess {
                 ],
             )
             .await?;
-        let has_older = msg_rows.len() as i64 > page_limit;
+        let has_older = msg_rows.len() as i64 > THREAD_PAGE_SIZE;
         let mut messages: Vec<ChatMessage> = msg_rows
             .into_iter()
-            .take(page_limit as usize)
+            .take(THREAD_PAGE_SIZE as usize)
             .map(|r| ChatMessage {
                 seq: r.get(0),
                 id: r.get(1),
@@ -1339,7 +1337,7 @@ impl AgentAccess {
             let row = tx
                 .sql()
                 .query_opt(
-                    "SELECT seq, tenant_id, connection_id, status FROM core_agent_chat_messages \
+                    "SELECT seq, tenant_id, status FROM core_agent_chat_messages \
                      WHERE id=$1 AND connection_id=$2 AND direction='staff' FOR UPDATE",
                     &[id, &conn_id],
                 )
@@ -1366,11 +1364,7 @@ impl AgentAccess {
             };
             let seq: i64 = row.get(0);
             let msg_tenant: i64 = row.get(1);
-            let msg_conn: i64 = row.get(2);
-            let status: String = row.get(3);
-            if msg_conn != conn_id {
-                return Err(ChatError::Forbidden);
-            }
+            let status: String = row.get(2);
             if msg_tenant != tenant {
                 return Err(ChatError::Refusal(ChatRefusal::new(
                     409,

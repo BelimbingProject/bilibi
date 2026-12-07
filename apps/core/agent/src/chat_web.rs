@@ -2,7 +2,6 @@
 //! `ListState`) and `/ai/chat/{id}` (live conversation thread + `@handle`
 //! composer).
 use crate::{
-    chat::THREAD_PAGE_SIZE,
     tenant_switch,
     web::{instant, Instant, Pages},
     OAuthError,
@@ -471,13 +470,7 @@ impl ChatDetailPage {
         let (detail, raw_messages, has_older) = match self
             .pages
             .access
-            .get_conversation(
-                db,
-                scope,
-                &self.conversation_id,
-                self.before_seq,
-                THREAD_PAGE_SIZE,
-            )
+            .get_conversation(db, scope, &self.conversation_id, self.before_seq)
             .await
         {
             Ok(tuple) => tuple,
