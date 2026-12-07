@@ -254,12 +254,6 @@ impl Watchers {
                 observation_fields.push(field);
             }
         }
-        if let Some(field) = company_field {
-            let name = field.to_owned();
-            if !observation_fields.contains(&name) {
-                observation_fields.push(name);
-            }
-        }
         let tenant = scope.tenant();
         let mut observations = HashMap::new();
         for id in asks {
@@ -309,14 +303,23 @@ impl Watchers {
                     }
                     Err(error) => return Err(error.into()),
                 };
-                let (facts, _) = match self.read_facts(tx.sql(), &principal, table, &subject, &observation_fields).await? {
+                let (facts, _, company) = match self
+                    .read_record(
+                        tx.sql(),
+                        &principal,
+                        table,
+                        &subject,
+                        &observation_fields,
+                        company_field,
+                    )
+                    .await?
+                {
                     Ok(read) => read,
                     Err(code) => return Ok(Some((revision, Err(code)))),
                 };
                 if record_revision(facts.get(version))? != revision {
                     return Ok(Some((revision, Err("record_changed"))));
                 }
-                let company = crate::observe::record_company(company_field, &facts);
                 if let Some(reason) = self
                     .observation_available(tx.sql(), &principal, company)
                     .await?

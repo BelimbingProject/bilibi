@@ -223,18 +223,6 @@ pub(crate) fn company_field(table: &bilibi_grid::Table) -> Option<&'static str> 
         .map(|field| field.id)
 }
 
-/// Extracts the owning company ID from `facts` read for `field`.
-pub(crate) fn record_company(
-    field: Option<&str>,
-    facts: &Map<String, Value>,
-) -> Option<OrganisationId> {
-    let value = facts.get(field?)?;
-    let id = value
-        .as_i64()
-        .or_else(|| value.as_str().and_then(|text| text.parse::<i64>().ok()))?;
-    OrganisationId::new(id).ok()
-}
-
 /// A run with no observation to act on stops with the read's own code.
 pub(crate) fn refusal(observation: Option<&Value>, revision: i64) -> Option<&'static str> {
     let Some(observation) = observation else {
@@ -515,19 +503,14 @@ pub(crate) async fn before_conditions(
             fields.push(field);
         }
     }
-    if let Some(field) = company_field {
-        let name = field.to_owned();
-        if !fields.contains(&name) {
-            fields.push(name);
-        }
-    }
-    let (facts, _) = match watchers
-        .read_facts(
+    let (facts, _, company) = match watchers
+        .read_record(
             tx.sql(),
             scope,
             trigger.definition.table,
             run.subject,
             &fields,
+            company_field,
         )
         .await?
     {
@@ -539,7 +522,6 @@ pub(crate) async fn before_conditions(
         }
     };
     let revision = record_revision(facts.get(version))?;
-    let company = record_company(company_field, &facts);
     if let Some(reason) = watchers
         .observation_available(tx.sql(), scope, company)
         .await?
