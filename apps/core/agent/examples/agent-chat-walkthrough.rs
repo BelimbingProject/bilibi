@@ -1195,6 +1195,34 @@ async fn main() {
     .await;
     ensure(st == 200, "ack privacy msgs");
 
+    // Reply rate limit check (CHAT_REPLIES_PER_MINUTE = 1): 1st reply succeeds, 2nd within the minute returns rate_limited.
+    let (st, rep_ok) = mcp_call(
+        &origin,
+        &token2,
+        "chat_reply",
+        json!({"message_id": msg_erase.id, "text": "First reply within rate limit"}),
+    )
+    .await;
+    ensure(
+        st == 200 && rep_ok.pointer("/result/isError") != Some(&json!(true)),
+        &format!("first reply within rate limit must succeed (res={rep_ok})"),
+    );
+    let (_, rep_limited) = mcp_call(
+        &origin,
+        &token2,
+        "chat_reply",
+        json!({"message_id": msg_held.id, "text": "Second reply exceeds rate limit"}),
+    )
+    .await;
+    ensure(
+        rep_limited.pointer("/result/isError") == Some(&json!(true))
+            && rep_limited.pointer("/result/structuredContent/error")
+                == Some(&json!("rate_limited")),
+        &format!(
+            "second reply within the minute must be refused with rate_limited (res={rep_limited})"
+        ),
+    );
+
     // End browser session -> waiting chat_next ends immediately AND q1 becomes Not delivered.
     let origin_sess = origin.clone();
     let token2_sess = token2.clone();
@@ -1241,7 +1269,7 @@ async fn main() {
         q1_after.status == "not_delivered",
         "ending browser session must mark queued message Not delivered",
     );
-    println!("OK 9: real tenant shutoff, queue depth cap, and browser session end verified");
+    println!("OK 9: real tenant shutoff, queue depth cap, reply rate limit, and browser session end verified");
 
     // 10. Text absent from audit/exchange logs; legal hold protects from 90-day retention AND personal-data erasure.
     let (held_seq, erase_seq): (i64, i64) = {
@@ -1353,6 +1381,85 @@ async fn main() {
     let executor =
         Executor::from_services(&app.services, &pool, QueueConfig::default()).expect("executor");
     let workers = tokio::spawn(executor.run(stop_rx));
+
+    // 10a. Run a real personal-data access (export) request and verify core/agent.chat exports both messages.
+    let access_req = {
+        let c = db.get_mut().await.expect("db");
+        privacy
+            .receive(
+                c,
+                &scope_a,
+                NewRequest {
+                    kind: RequestKind::Access,
+                    person: person_id,
+                    identifiers: vec![Identifier::Email(erase_email.into())],
+                    company: OrganisationId::new(company_a).expect("company id"),
+                },
+            )
+            .await
+            .expect("receive access")
+    };
+    let access_verified = {
+        let c = db.get_mut().await.expect("db");
+        privacy
+            .verify(
+                c,
+                &scope_a,
+                access_req.id,
+                access_req.version,
+                "Walkthrough access verification",
+                &[
+                    ConfirmedRecord {
+                        store: "core/agent.chat".into(),
+                        kind: "core/agent.chat_message".into(),
+                        id: erase_seq.to_string(),
+                    },
+                    ConfirmedRecord {
+                        store: "core/agent.chat".into(),
+                        kind: "core/agent.chat_message".into(),
+                        id: held_seq.to_string(),
+                    },
+                ],
+            )
+            .await
+            .expect("verify access")
+    };
+    {
+        let c = db.get_mut().await.expect("db");
+        privacy
+            .approve(c, &scope_a, access_verified.id, access_verified.version)
+            .await
+            .expect("approve access");
+    }
+    let mut export_ok = false;
+    for _ in 0..80 {
+        let c = db.get().await.expect("db");
+        if let Some(row) = c
+            .query_opt(
+                "SELECT records::text FROM base_privacy_request_exports \
+                 WHERE request_id=$1 AND store='core/agent.chat'",
+                &[&access_req.id],
+            )
+            .await
+            .expect("check export records")
+        {
+            let records_text: String = row.get(0);
+            ensure(
+                records_text.contains(erase_email)
+                    && records_text.contains("unheld")
+                    && records_text.contains("held"),
+                &format!("core/agent.chat export must include both subject messages (got={records_text})"),
+            );
+            export_ok = true;
+            break;
+        }
+        let _ = c;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    ensure(
+        export_ok,
+        "personal-data access export must complete and include core/agent.chat messages",
+    );
     {
         let expected = match workflow
             .approval_policy(&mut db, &scope_a, ERASURE_CASE, company_a)
@@ -1537,7 +1644,7 @@ async fn main() {
         erased_ok,
         "personal-data erasure must redact unheld chat message and keep held one",
     );
-    println!("OK 10: text absent from audit/exchange, held message survived retention & erasure, unheld message erased");
+    println!("OK 10: text absent from audit/exchange, personal-data export returned chat messages, held message survived retention & erasure, unheld message erased");
 
     server.abort();
     println!("ALL AI CHAT WALKTHROUGH CHECKS PASSED");
