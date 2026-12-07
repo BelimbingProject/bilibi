@@ -5,7 +5,7 @@
 //! data-subject access/erasure requests, legal holds, and the per-tenant
 //! retention setting `agent_chat.retention_days` (default 90 days).
 use crate::{chat::CHAT_RETENTION_DAYS, AgentAccess};
-use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
+use bilibi_database::{Change, Context, Db, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_personal_data::{
     Action, Candidate, Disclosure, Erased, Erasure, Exported, Handler, HandlerFuture, Holds, Kept,
@@ -27,8 +27,8 @@ use tokio_postgres::Client;
 pub const KIND: &str = "core/agent.chat_message";
 const RETENTION_WORKER: &str = "core/agent-chat-retention";
 pub(crate) const RETENTION_SERVICE: &str = "core/agent.chat_retention";
-const BATCH: i64 = 5_000;
-const BATCHES: usize = 100;
+const BATCH: i64 = 500;
+const BATCHES: usize = 200;
 
 macro_rules! provenance {
     () => {
@@ -260,47 +260,135 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/agent.chat_retention",
 }) }
 
 impl AgentAccess {
-    /// Deletes chat messages in `scope.tenant()` older than the tenant's
-    /// `agent_chat.retention_days` setting (default 90 days) in bounded
-    /// batches, and removes conversations that have no remaining messages and
-    /// are themselves older than the retention period.
-    pub async fn prune_chat_messages(&self, db: &Db, scope: &Scope) -> Result<u64> {
-        let client = db.get().await?;
+    /// Deletes unheld chat messages in `scope.tenant()` older than the
+    /// tenant's `agent_chat.retention_days` setting (default 90 days) in
+    /// bounded batches under the personal-data hold guard, recording a
+    /// metadata-only `Change` per deleted message. Also deletes empty
+    /// conversations older than the retention period.
+    pub async fn prune_chat_messages(&self, db: &mut Db, scope: &Scope) -> Result<u64> {
+        let tenant = scope.tenant();
+        let client = db.get_mut().await?;
         let days = self
             .settings
-            .get_tenant(&**client, scope.tenant(), CHAT_RETENTION_DAYS)
+            .get_tenant(&**client, tenant, CHAT_RETENTION_DAYS)
             .await?
             .as_i64()
             .and_then(|v| i32::try_from(v).ok())
             .unwrap_or(90)
             .clamp(1, 3650);
         let mut deleted = 0u64;
+        let mut after: i64 = 0;
         for _ in 0..BATCHES {
-            let batch = client
-                .execute(
-                    "DELETE FROM core_agent_chat_messages \
-                     WHERE seq IN ( \
-                         SELECT seq FROM core_agent_chat_messages \
-                         WHERE tenant_id=$1 AND created_at < now() - make_interval(days => $2) \
-                         ORDER BY created_at ASC LIMIT $3 \
-                     )",
-                    &[&scope.tenant(), &days, &BATCH],
+            let rows = client
+                .query(
+                    "SELECT seq FROM core_agent_chat_messages \
+                     WHERE tenant_id=$1 AND seq > $2 \
+                       AND created_at < now() - make_interval(days => $3) \
+                     ORDER BY seq ASC LIMIT $4",
+                    &[&tenant, &after, &days, &BATCH],
                 )
                 .await?;
-            deleted += batch;
-            if batch < BATCH as u64 {
+            if rows.is_empty() {
+                break;
+            }
+            let done = (rows.len() as i64) < BATCH;
+            let mut seqs = Vec::with_capacity(rows.len());
+            for row in &rows {
+                let seq: i64 = row.get(0);
+                after = seq;
+                seqs.push(seq);
+            }
+            let (holds, mut hold_guard) =
+                bilibi_personal_data::RecordHolds::acquire(client, tenant).await?;
+            let held = holds.records(hold_guard.client(), KIND, &seqs).await?;
+            let unheld: Vec<i64> = seqs
+                .into_iter()
+                .filter(|seq| !held.contains_key(seq))
+                .collect();
+            if !unheld.is_empty() {
+                let mut tx = self
+                    .mutations
+                    .begin(
+                        hold_guard.client(),
+                        Context::system(
+                            tenant,
+                            bilibi_schedule::PRINCIPAL,
+                            "agent_chat.retention.prune",
+                        ),
+                    )
+                    .await?;
+                let batch_deleted = tx
+                    .mutate(move |sql| {
+                        Box::pin(async move {
+                            let removed = sql
+                                .query(
+                                    "DELETE FROM core_agent_chat_messages \
+                                     WHERE tenant_id=$1 AND seq=ANY($2) \
+                                     RETURNING seq",
+                                    &[&tenant, &unheld],
+                                )
+                                .await?;
+                            let changes: Vec<Change> = removed
+                                .iter()
+                                .map(|row| Change {
+                                    kind: KIND.into(),
+                                    id: row.get(0),
+                                    old: json!({"chat_message": "kept"}),
+                                    new: json!({"expired": true}),
+                                })
+                                .collect();
+                            Ok((changes.len() as u64, changes))
+                        })
+                    })
+                    .await?;
+                tx.commit().await?;
+                deleted += batch_deleted;
+            }
+            hold_guard.release().await?;
+            if done {
                 break;
             }
         }
-        let _ = client
-            .execute(
-                "DELETE FROM core_agent_chat_conversations c \
-                 WHERE c.tenant_id=$1 \
-                   AND c.updated_at < now() - make_interval(days => $2) \
-                   AND NOT EXISTS (SELECT 1 FROM core_agent_chat_messages m WHERE m.conversation_id=c.id)",
-                &[&scope.tenant(), &days],
+        let mut tx = self
+            .mutations
+            .begin(
+                client,
+                Context::system(
+                    tenant,
+                    bilibi_schedule::PRINCIPAL,
+                    "agent_chat.retention.prune_conversations",
+                ),
             )
             .await?;
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                let removed = sql
+                    .query(
+                        "DELETE FROM core_agent_chat_conversations c \
+                         WHERE c.tenant_id=$1 \
+                           AND c.updated_at < now() - make_interval(days => $2) \
+                           AND NOT EXISTS ( \
+                               SELECT 1 FROM core_agent_chat_messages m \
+                               WHERE m.conversation_id=c.id AND m.tenant_id=c.tenant_id \
+                           ) \
+                         RETURNING c.id",
+                        &[&tenant, &days],
+                    )
+                    .await?;
+                let changes: Vec<Change> = removed
+                    .iter()
+                    .map(|row| Change {
+                        kind: "agent_chat_conversation".into(),
+                        id: 0,
+                        old: json!({"conversation_id": row.get::<_, String>(0)}),
+                        new: json!({"expired": true}),
+                    })
+                    .collect();
+                Ok(((), changes))
+            })
+        })
+        .await?;
+        tx.commit().await?;
         Ok(deleted)
     }
 }

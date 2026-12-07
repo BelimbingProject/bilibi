@@ -61,7 +61,7 @@
 </section>
 {% endif %}
 {% endif %}
-<p class="flex items-center justify-between gap-3 text-ink-muted">{{ chat_link }}{{ manage_link }}</p>
+{% call ui::cluster(parts=footer_links) %}{% endcall %}
 </div>
 {% endcall %}
 {{ auto_save_modal }}

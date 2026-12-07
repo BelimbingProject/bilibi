@@ -8,15 +8,16 @@ use crate::{
     OAuthError,
 };
 use askama::Template;
-use bilibi_agent_api::chat::ChatError;
+use bilibi_agent_api::ChatError;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Subscription},
-    params, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, CreateButton,
-    EmptyState, Field, FilterToolbar, FlashMap, FlexRow, FlexTable, Html, InputKind, ListColumns,
-    ListSpec, ListState, PageCounts, Pagination, StatusKind, TableEmpty, ToolbarControl, NO_FLASH,
+    params, ActionLink, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant,
+    CreateButton, EmptyState, Field, FilterToolbar, FlashMap, FlexRow, FlexTable, Html, InputKind,
+    ListColumns, ListSpec, ListState, PageCounts, Pagination, StatusKind, TableEmpty,
+    ToolbarControl, NO_FLASH,
 };
 use serde_json::json;
 use std::{
@@ -408,8 +409,10 @@ struct ChatDetailView {
     impersonating: bool,
     can_send: bool,
     messages: Vec<MessageView>,
+    thread_empty: Html,
     default_app_handle: Option<String>,
     apps: Vec<AddressableApp>,
+    no_apps_empty: Html,
     handles_json: String,
     message_field: Field,
     send_actions: Html,
@@ -431,7 +434,7 @@ impl ChatDetailPage {
         viewer: Option<Scope>,
     ) -> Result<Self> {
         let id = path.get("id").cloned().unwrap_or_default();
-        if !bilibi_agent_api::chat::valid_chat_id(&id) {
+        if !bilibi_agent_api::valid_chat_id(&id) {
             return Err(Error::NotFound);
         }
         Ok(Self {
@@ -526,6 +529,32 @@ impl ChatDetailPage {
             message_field = message_field.error(err);
         }
         let send_actions = Html::render(&SendActions).map_err(|_| Error::Internal)?;
+        let thread_empty = Html::render(
+            &EmptyState::missing(
+                "No messages yet",
+                "Address one of your switched-on AI apps below with @handle.",
+            )
+            .id("chat-thread-empty"),
+        )
+        .map_err(|_| Error::Internal)?;
+        let no_apps_link = Html::render(&ActionLink {
+            id: "chat-no-apps-link",
+            icon: "",
+            title: "Open AI Connect",
+            href: "/settings/ai-connections",
+            method: "",
+            body: Html::text("AI Connect"),
+        })
+        .map_err(|_| Error::Internal)?;
+        let no_apps_empty = Html::render(
+            &EmptyState::missing(
+                "No AI apps switched on",
+                "Switch one on in AI Connect before sending a message.",
+            )
+            .id("chat-no-apps")
+            .action(no_apps_link),
+        )
+        .map_err(|_| Error::Internal)?;
         ChatDetailView {
             flash: flash_map(self.flash),
             title: detail.title,
@@ -535,8 +564,10 @@ impl ChatDetailPage {
             impersonating,
             can_send,
             messages,
+            thread_empty,
             default_app_handle: detail.default_app.map(|app| app.handle),
             apps,
+            no_apps_empty,
             handles_json,
             message_field,
             send_actions,

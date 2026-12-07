@@ -3,15 +3,33 @@
 //! migrated PostgreSQL database.
 //!
 //! Proves: connection handles, `@handle` addressing, no-`@` follow-up to last
-//! replier, `chat_next` PostgreSQL LISTEN/NOTIFY wait, at-least-once redelivery
-//! with stable IDs and ack, `chat_reply`, refusals (wrong app, wrong
-//! conversation, undelivered message, `tenant_moved` on chat + API + MCP,
-//! impersonation, queue depth, reply rate), all shutoffs (switch off, session
-//! end, revoke, tenant AI Connect off), audit/exchange redaction, and 90-day
-//! tenant retention.
-use bilibi_agent::{AgentAccess, Decision, CHAT_MAX_QUEUED, CHAT_REPLIES_PER_MINUTE, CLIENT_ID};
-use bilibi_agent_api::chat::{ChatError, CHAT_MESSAGE_ID_HEADER};
+//! replier, `chat_next` PostgreSQL LISTEN/NOTIFY wait holding no pooled DB
+//! connection, at-least-once redelivery with stable IDs and ack, `chat_reply`,
+//! refusals (wrong app, wrong conversation, undelivered message, `tenant_moved`
+//! on chat + `/api/v1` + `/mcp`, impersonation, queue depth), all shutoffs
+//! (switch off, revoke, tenant AI Connect off via real contract, browser
+//! session end), audit/exchange redaction, legal-hold-respecting 90-day
+//! retention, and personal-data erasure.
+use bilibi_agent::{
+    AgentAccess, Decision, CHAT_MAX_QUEUED, CHAT_REPLIES_PER_MINUTE, CLIENT_ID,
+    SWITCH_OFF_TENANT_AI,
+};
+use bilibi_agent_api::{
+    page::{Call, PageContracts},
+    ChatError, CHAT_MESSAGE_ID_HEADER,
+};
+use bilibi_base::{
+    personal_data::Identifier,
+    privacy::{
+        ConfirmedRecord, HoldTarget, NewRequest, Privacy, RequestKind, ERASURE_CASE,
+        ERASURE_DECIDE, SERVICE as PRIVACY_SERVICE, SUBJECT as PRIVACY_SUBJECT,
+    },
+    queue::{Config as QueueConfig, Executor},
+    workflow::{ActionRequest, ApprovalPolicyChange, Engine, SERVICE as WORKFLOW_SERVICE},
+};
+use bilibi_database::page_write::{self, Event as PageWriteEvent, Permit as PageWritePermit};
 use bilibi_database_pool::Pool;
+use bilibi_party_ids::{OrganisationId, PersonId};
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::{Authentication, Scope};
 use bilibi_web::App;
@@ -153,87 +171,190 @@ async fn main() {
         .services
         .get("base/database.mutations")
         .expect("mutations");
+    let page_contracts: std::sync::Arc<PageContracts> = app
+        .services
+        .get("base/agent_api.pages")
+        .expect("page_contracts");
+    let privacy: std::sync::Arc<Privacy> = app.services.get(PRIVACY_SERVICE).expect("privacy");
+    let workflow: std::sync::Arc<Engine> = app.services.get(WORKFLOW_SERVICE).expect("workflow");
 
-    // Seed two tenants + portable staff account + live browser session.
+    // Seed two tenants, portable staff admin, second approver, company, person, and live browser session.
     let mut db = pool.open();
-    let client = db.get().await.expect("db");
-    let tenant_a: i64 = client
-        .query_one(
-            "INSERT INTO tenants(slug, name, status) VALUES('chat-a', 'Chat Tenant A', 'active') RETURNING id",
-            &[],
-        )
-        .await
-        .expect("tenant A")
-        .get(0);
-    let tenant_b: i64 = client
-        .query_one(
-            "INSERT INTO tenants(slug, name, status) VALUES('chat-b', 'Chat Tenant B', 'active') RETURNING id",
-            &[],
-        )
-        .await
-        .expect("tenant B")
-        .get(0);
-    let identity_id: i64 = client
-        .query_one(
-            "INSERT INTO user_identities(email) VALUES('chat-staff@example.test') RETURNING id",
-            &[],
-        )
-        .await
-        .expect("identity")
-        .get(0);
-    let user_a: i64 = client
-        .query_one(
-            "INSERT INTO users(tenant_id, identity_id, email, name, kind, status) \
-             VALUES($1, $2, 'chat-staff@example.test', 'Chat Staff', 'staff', 'active') RETURNING id",
-            &[&tenant_a, &identity_id],
-        )
-        .await
-        .expect("user A")
-        .get(0);
-    let user_b: i64 = client
-        .query_one(
-            "INSERT INTO users(tenant_id, identity_id, email, name, kind, status) \
-             VALUES($1, $2, 'chat-staff@example.test', 'Chat Staff', 'staff', 'active') RETURNING id",
-            &[&tenant_b, &identity_id],
-        )
-        .await
-        .expect("user B")
-        .get(0);
-    let session_token = "walkthrough-chat-session-token-001";
-    let session_id = bilibi_session::session_id(session_token);
-    client
-        .execute(
-            "INSERT INTO sessions(id, tenant_id, user_id, csrf, expires_at, authentication_authority) \
-             VALUES($1, $2, $3, 'walkthrough', now() + interval '1 hour', 'portable')",
-            &[&session_id, &tenant_a, &user_a],
-        )
-        .await
-        .expect("session");
-    use sha2::Digest as _;
-    let session_hash = sha2::Sha256::digest(session_id.as_bytes());
-    let scope_a = authentication
-        .authenticate_browser_session(
-            &**client,
+    let (
+        _tenant_a,
+        tenant_b,
+        user_a,
+        user_b,
+        company_a,
+        person_id,
+        session_id,
+        scope_a,
+        scope_a2,
+        impersonated_a,
+    ) = {
+        let client = db.get().await.expect("db");
+        let tenant_a: i64 = client
+            .query_one(
+                "INSERT INTO tenants(slug, name, status) VALUES('chat-a', 'Chat Tenant A', 'active') RETURNING id",
+                &[],
+            )
+            .await
+            .expect("tenant A")
+            .get(0);
+        let tenant_b: i64 = client
+            .query_one(
+                "INSERT INTO tenants(slug, name, status) VALUES('chat-b', 'Chat Tenant B', 'active') RETURNING id",
+                &[],
+            )
+            .await
+            .expect("tenant B")
+            .get(0);
+        let company_a: i64 = client
+            .query_one(
+                "INSERT INTO companies(tenant_id, name, status) VALUES($1, 'Chat Co A', 'active') RETURNING id",
+                &[&tenant_a],
+            )
+            .await
+            .expect("company A")
+            .get(0);
+        let person_raw: i64 = client
+            .query_one(
+                "INSERT INTO persons(tenant_id, given_name, family_name, display_name) \
+                 VALUES($1, 'Erase', 'Subject', 'Erase Subject') RETURNING id",
+                &[&tenant_a],
+            )
+            .await
+            .expect("person")
+            .get(0);
+        let identity_id: i64 = client
+            .query_one(
+                "INSERT INTO user_identities(email) VALUES('chat-staff@example.test') RETURNING id",
+                &[],
+            )
+            .await
+            .expect("identity")
+            .get(0);
+        let user_a: i64 = client
+            .query_one(
+                "INSERT INTO users(tenant_id, identity_id, email, name, kind, status) \
+                 VALUES($1, $2, 'chat-staff@example.test', 'Chat Staff', 'staff', 'active') RETURNING id",
+                &[&tenant_a, &identity_id],
+            )
+            .await
+            .expect("user A")
+            .get(0);
+        let user_a2: i64 = client
+            .query_one(
+                "INSERT INTO users(tenant_id, email, name, kind, status) \
+                 VALUES($1, 'chat-approver@example.test', 'Chat Approver', 'staff', 'active') RETURNING id",
+                &[&tenant_a],
+            )
+            .await
+            .expect("user A2")
+            .get(0);
+        let user_b: i64 = client
+            .query_one(
+                "INSERT INTO users(tenant_id, identity_id, email, name, kind, status) \
+                 VALUES($1, $2, 'chat-staff@example.test', 'Chat Staff', 'staff', 'active') RETURNING id",
+                &[&tenant_b, &identity_id],
+            )
+            .await
+            .expect("user B")
+            .get(0);
+        let role_a: i64 = client
+            .query_one(
+                "INSERT INTO roles(tenant_id, code, name, grant_all) \
+                 VALUES($1, 'tenant_owner', 'Tenant Owner', true) RETURNING id",
+                &[&tenant_a],
+            )
+            .await
+            .expect("role A")
+            .get(0);
+        for uid in [user_a, user_a2] {
+            client
+                .execute(
+                    "INSERT INTO user_roles(tenant_id, user_id, role_id) VALUES($1, $2, $3)",
+                    &[&tenant_a, &uid, &role_a],
+                )
+                .await
+                .expect("user_role");
+            client
+                .execute(
+                    "INSERT INTO user_companies(tenant_id, user_id, company_id) VALUES($1, $2, $3)",
+                    &[&tenant_a, &uid, &company_a],
+                )
+                .await
+                .expect("user_company");
+        }
+        let session_token = "walkthrough-chat-session-token-001";
+        let session_id = bilibi_session::session_id(session_token);
+        client
+            .execute(
+                "INSERT INTO sessions(id, tenant_id, user_id, csrf, expires_at, authentication_authority) \
+                 VALUES($1, $2, $3, 'walkthrough', now() + interval '1 hour', 'portable')",
+                &[&session_id, &tenant_a, &user_a],
+            )
+            .await
+            .expect("session");
+        let session2_id = bilibi_session::session_id("walkthrough-chat-session-token-002");
+        client
+            .execute(
+                "INSERT INTO sessions(id, tenant_id, user_id, csrf, expires_at, authentication_authority) \
+                 VALUES($1, $2, $3, 'walkthrough2', now() + interval '1 hour', 'portable')",
+                &[&session2_id, &tenant_a, &user_a2],
+            )
+            .await
+            .expect("session2");
+        use sha2::Digest as _;
+        let session_hash = sha2::Sha256::digest(session_id.as_bytes());
+        let session2_hash = sha2::Sha256::digest(session2_id.as_bytes());
+        let scope_a = authentication
+            .authenticate_browser_session(
+                &**client,
+                tenant_a,
+                user_a,
+                None,
+                None,
+                bilibi_tenancy::BrowserSessionEvidence::new("walkthrough".into(), &session_hash),
+            )
+            .await
+            .expect("auth scope_a");
+        let scope_a2 = authentication
+            .authenticate_browser_session(
+                &**client,
+                tenant_a,
+                user_a2,
+                None,
+                None,
+                bilibi_tenancy::BrowserSessionEvidence::new("walkthrough2".into(), &session2_hash),
+            )
+            .await
+            .expect("auth scope_a2");
+        let impersonated_a = authentication
+            .authenticate_browser_session(
+                &**client,
+                tenant_a,
+                user_a,
+                Some(user_a),
+                None,
+                bilibi_tenancy::BrowserSessionEvidence::new("walkthrough".into(), &session_hash),
+            )
+            .await
+            .expect("auth impersonated_a");
+        (
             tenant_a,
+            tenant_b,
             user_a,
-            None,
-            None,
-            bilibi_tenancy::BrowserSessionEvidence::new("walkthrough".into(), &session_hash),
+            user_b,
+            company_a,
+            PersonId::new(person_raw).expect("person id"),
+            session_id,
+            scope_a,
+            scope_a2,
+            impersonated_a,
         )
-        .await
-        .expect("auth scope_a");
-    let impersonated_a = authentication
-        .authenticate_browser_session(
-            &**client,
-            tenant_a,
-            user_a,
-            Some(user_a),
-            None,
-            bilibi_tenancy::BrowserSessionEvidence::new("walkthrough".into(), &session_hash),
-        )
-        .await
-        .expect("auth impersonated_a");
-    let _ = client;
+    };
+    let _ = user_a;
 
     let mcp_resource = format!("{origin}/mcp");
     let (conn1, token1) = connect_device_app(
@@ -278,10 +399,13 @@ async fn main() {
     let dup = access
         .rename_handle(&mut db, &scope_a, conn2, Some("codex-cloud"), "claude-1")
         .await;
-    ensure(dup.is_err(), "duplicate handle must be refused");
+    ensure(
+        matches!(dup, Err(bilibi_agent::OAuthError::HandleTaken)),
+        "duplicate handle must be refused with HandleTaken",
+    );
     println!("OK 1: handles generated, edited to @claude-1, duplicate refused");
 
-    // 2. Create conversation & address only @claude-1.
+    // 2. Create conversation & verify impersonation cannot send.
     let conv_id = access
         .create_conversation(&mut db, &scope_a, "Walkthrough chat")
         .await
@@ -291,7 +415,6 @@ async fn main() {
         .await
         .expect("create_conversation 2");
 
-    // Impersonation cannot send.
     let imp_res = access
         .send_chat_message(&mut db, &impersonated_a, &conv_id, "@claude-1 hi")
         .await;
@@ -301,6 +424,7 @@ async fn main() {
     );
     println!("OK 2: impersonating session refused");
 
+    // 3. Addressing, redelivery, ack (Read), refusals, and reply (Replied).
     let secret_phrase = "TOP-SECRET-CHAT-BODY-9911";
     let msg1 = access
         .send_chat_message(
@@ -351,7 +475,7 @@ async fn main() {
         "first delivery",
     );
 
-    // 3. Redelivery without ack returns same stable message_id with delivery_count=2.
+    // Redelivery without ack returns same stable message_id with delivery_count=2.
     let (st, redeliv) = post_json(
         &http,
         &format!("{origin}/api/v1/chat/next"),
@@ -384,7 +508,7 @@ async fn main() {
         "acked",
     );
     let (_, thread) = access
-        .get_conversation(&db, &scope_a, &conv_id)
+        .get_conversation(&mut db, &scope_a, &conv_id)
         .await
         .expect("get_conversation");
     ensure(thread[0].status == "read", "msg1 status should be read");
@@ -453,7 +577,9 @@ async fn main() {
     );
     println!("OK 4: follow-up without @ routed to last replier");
 
-    // 5. Long-poll wait on PostgreSQL LISTEN/NOTIFY wakes immediately on new message.
+    // 5. Long-poll wait on PostgreSQL LISTEN/NOTIFY holds NO pooled DB connection and wakes immediately.
+    db.release();
+    pool.resize(1);
     let http_wait = http.clone();
     let origin_wait = origin.clone();
     let token2_wait = token2.clone();
@@ -468,13 +594,20 @@ async fn main() {
         )
         .await
     });
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    let pool_status = pool.status();
+    ensure(
+        pool_status.available == 1,
+        "waiting chat_next must not hold a pooled database connection",
+    );
     let msg_notify = access
         .send_chat_message(&mut db, &scope_a, &conv_id, "@codex-cloud wake via notify")
         .await
-        .expect("send notify msg");
+        .expect("send notify msg on 1-connection pool while chat_next waits");
+    db.release();
     let (st, wake_res) = waiter.await.expect("waiter join");
     let elapsed = started_wait.elapsed();
+    pool.resize(16);
     ensure(
         st == 200
             && elapsed < Duration::from_secs(5)
@@ -483,11 +616,11 @@ async fn main() {
         "LISTEN/NOTIFY must wake chat_next before timeout",
     );
     println!(
-        "OK 5: chat_next woke in {} ms via PostgreSQL NOTIFY",
+        "OK 5: chat_next held no pooled DB connection and woke in {} ms via PostgreSQL NOTIFY",
         elapsed.as_millis()
     );
 
-    // 6. Undelivered message reply refused.
+    // 6. Undelivered reply refused; tenant_moved enforced on chat_reply, chat_next ack, /api/v1 header, and /mcp chat_message_id.
     let msg_undeliv = access
         .send_chat_message(&mut db, &scope_a, &conv_id, "@codex-cloud undelivered")
         .await
@@ -507,7 +640,28 @@ async fn main() {
         "reply to undelivered message must be refused",
     );
 
-    // 7. Tenant move -> tenant_moved on chat_reply, chat_next ack, and /api/v1 call with header.
+    // Verify MCP tools/list exposes chat_message_id on non-chat tools.
+    let (st, tools_list) = post_json(
+        &http,
+        &format!("{origin}/mcp"),
+        &token2,
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}),
+        &[],
+    )
+    .await;
+    ensure(st == 200, "tools/list 200");
+    let hello_has_chat_id = tools_list
+        .pointer("/result/tools")
+        .and_then(Value::as_array)
+        .and_then(|tools| tools.iter().find(|t| t["name"] == "hello"))
+        .and_then(|t| t.pointer("/inputSchema/properties/chat_message_id"))
+        .is_some();
+    ensure(
+        hello_has_chat_id,
+        "MCP tool schema must declare chat_message_id",
+    );
+
+    // Move conn1 to tenant B -> tenant_moved on /api/v1 chat_reply, chat_next ack, and /api/v1 header.
     {
         let c = db.get().await.expect("db");
         c.execute(
@@ -552,17 +706,48 @@ async fn main() {
         st == 409 && moved_hello["error"] == "tenant_moved",
         "later /api/v1 call carrying message_id must return 409 tenant_moved",
     );
-    println!("OK 6: undelivered reply refused and tenant_moved enforced across doors");
 
-    // 8. Per-app shutoff ends waiting call and marks queued message Not delivered.
-    // First collect msg_undeliv and ack it so codex-cloud has an empty queue, then queue a fresh one?
-    // Actually queue is non-empty, so let's switch off codex-cloud directly and check msg_undeliv -> not_delivered!
+    // Move conn2 temporarily to tenant B and verify MCP tool call with chat_message_id gets tenant_moved.
+    {
+        let c = db.get().await.expect("db");
+        c.execute(
+            "UPDATE core_agent_connections SET acting_tenant_id=$2, acting_user_id=$3 WHERE id=$1",
+            &[&conn2, &tenant_b, &user_b],
+        )
+        .await
+        .expect("move conn2 to tenant B");
+    }
+    let (_, moved_mcp) = mcp_call(
+        &http,
+        &origin,
+        &token2,
+        "hello",
+        json!({"chat_message_id": msg_notify.id}),
+    )
+    .await;
+    ensure(
+        moved_mcp.pointer("/result/isError") == Some(&json!(true))
+            && moved_mcp.pointer("/result/structuredContent/error") == Some(&json!("tenant_moved")),
+        "MCP tool call carrying chat_message_id after tenant move must return tenant_moved",
+    );
+    {
+        let c = db.get().await.expect("db");
+        c.execute(
+            "UPDATE core_agent_connections SET acting_tenant_id=NULL, acting_user_id=NULL WHERE id=$1",
+            &[&conn2],
+        )
+        .await
+        .expect("move conn2 back to tenant A");
+    }
+    println!("OK 6: undelivered reply refused and tenant_moved enforced across /api/v1 and /mcp");
+
+    // 7. Per-app shutoff ends waiting call and marks queued message Not delivered.
     access
         .set_enabled(&mut db, &scope_a, conn2, false)
         .await
         .expect("switch off conn2");
     let (_, thread) = access
-        .get_conversation(&db, &scope_a, &conv_id)
+        .get_conversation(&mut db, &scope_a, &conv_id)
         .await
         .expect("thread after switch off");
     let failed_msg = thread
@@ -574,7 +759,6 @@ async fn main() {
         "switching app off must mark queued messages Not delivered with reason",
     );
 
-    // Switch back on, start waiting chat_next, then switch off -> waiter wakes immediately!
     access
         .set_enabled(&mut db, &scope_a, conn2, true)
         .await
@@ -607,11 +791,94 @@ async fn main() {
     );
     println!("OK 7: per-app shutoff ended waiting call and marked queued messages Not delivered");
 
-    // 9. Tenant AI Connect off ends waiting call and marks queued message Not delivered.
+    // 8. Revoke ends waiting call and marks queued message Not delivered.
+    let (conn3, token3) = connect_device_app(
+        &access,
+        &pool,
+        &scope_a,
+        "Revoke Waiter",
+        Some(&mcp_resource),
+        &mcp_resource,
+    )
+    .await;
+    let (conn4, _token4) = connect_device_app(
+        &access,
+        &pool,
+        &scope_a,
+        "Revoke Queued",
+        Some(&mcp_resource),
+        &mcp_resource,
+    )
+    .await;
+    let msg_revoke = access
+        .send_chat_message(&mut db, &scope_a, &conv_id, "@revoke-queued before revoke")
+        .await
+        .expect("send before revoke");
+    let http_rev = http.clone();
+    let origin_rev = origin.clone();
+    let token3_rev = token3.clone();
+    let t_rev = Instant::now();
+    let waiter_rev = tokio::spawn(async move {
+        mcp_call(
+            &http_rev,
+            &origin_rev,
+            &token3_rev,
+            "chat_next",
+            json!({"wait_seconds": 20}),
+        )
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    access
+        .revoke(&mut db, &scope_a, conn3)
+        .await
+        .expect("revoke waiter conn");
+    access
+        .revoke(&mut db, &scope_a, conn4)
+        .await
+        .expect("revoke queued conn");
+    let (st_rev, _) = waiter_rev.await.expect("waiter_rev");
+    ensure(
+        t_rev.elapsed() < Duration::from_secs(5) && st_rev == 401,
+        "revoking connection must end waiting chat_next immediately with 401",
+    );
+    let (_, thread_rev) = access
+        .get_conversation(&mut db, &scope_a, &conv_id)
+        .await
+        .expect("thread after revoke");
+    let rev_msg = thread_rev
+        .iter()
+        .find(|m| m.id == msg_revoke.id)
+        .expect("msg_revoke");
+    ensure(
+        rev_msg.status == "not_delivered" && rev_msg.failure_reason.is_some(),
+        "revoking connection must mark queued message Not delivered",
+    );
+    println!("OK 8: revoke ended waiting call and marked queued message Not delivered");
+
+    // 9. Real tenant AI Connect off contract ends waiting call and marks queued message Not delivered; queue depth cap + browser session end.
     access
         .set_enabled(&mut db, &scope_a, conn2, true)
         .await
         .expect("switch on conn2 for tenant off");
+    let (conn5, _token5) = connect_device_app(
+        &access,
+        &pool,
+        &scope_a,
+        "Tenant Off Queued",
+        Some(&mcp_resource),
+        &mcp_resource,
+    )
+    .await;
+    let msg_toff = access
+        .send_chat_message(
+            &mut db,
+            &scope_a,
+            &conv_id,
+            "@tenant-off-queued before tenant off",
+        )
+        .await
+        .expect("send before tenant off");
     let http_toff = http.clone();
     let origin_toff = origin.clone();
     let token2_toff = token2.clone();
@@ -627,55 +894,56 @@ async fn main() {
         .await
     });
     tokio::time::sleep(Duration::from_millis(300)).await;
-    // Turn tenant AI Connect off directly via Settings + fail_queued_for_tenant_in (or switch_off_in).
-    {
-        let c = db.get_mut().await.expect("db");
-        let mut tx = mutations
-            .begin(c, scope_a.mutation_context("walkthrough.tenant_ai_off"))
-            .await
-            .expect("tx");
-        settings
-            .put(
-                &mut tx,
-                &scope_a,
-                Target::Tenant,
-                bilibi_agent::TENANT_AI_ENABLED,
-                json!(false),
-            )
-            .await
-            .expect("disable tenant ai");
-        tx.sql()
-            .execute(
-                "SELECT pg_notify('bilibi_agent_chat', $1)",
-                &[&format!("tenant:{tenant_a}")],
-            )
-            .await
-            .expect("notify");
-        tx.commit().await.expect("commit");
-    }
+    page_write::during(
+        PageWriteEvent {
+            service: "core/agent.pages",
+            name: "confirm_tenant_ai_off".into(),
+            permit: PageWritePermit::Contracts(vec![SWITCH_OFF_TENANT_AI]),
+        },
+        page_contracts.submit(
+            &mut db,
+            &Call {
+                scope: &scope_a,
+                credential: &session_id,
+                service: "core/agent.pages",
+                event: "confirm_tenant_ai_off",
+                contract: SWITCH_OFF_TENANT_AI,
+            },
+            json!({}),
+        ),
+    )
+    .await
+    .expect("real core.agent.tenant_ai.switch_off");
     let (_, toff_res) = waiter_toff.await.expect("waiter_toff");
     ensure(
         t_toff.elapsed() < Duration::from_secs(5)
             && toff_res.pointer("/result/structuredContent/error") == Some(&json!("ai_tenant_off")),
         "tenant AI Connect off must end waiting chat_next immediately",
     );
-    // Re-enable tenant AI for retention/audit checks.
+    let (_, thread_toff) = access
+        .get_conversation(&mut db, &scope_a, &conv_id)
+        .await
+        .expect("thread after tenant off");
+    let toff_msg = thread_toff
+        .iter()
+        .find(|m| m.id == msg_toff.id)
+        .expect("msg_toff");
+    ensure(
+        toff_msg.status == "not_delivered" && toff_msg.failure_reason.is_some(),
+        "tenant AI Connect off must mark queued messages Not delivered",
+    );
+
+    // Re-enable tenant AI Connect via the real browser-only method.
+    access
+        .enable_tenant_ai(&mut db, &scope_a)
+        .await
+        .expect("enable_tenant_ai");
     {
         let c = db.get_mut().await.expect("db");
         let mut tx = mutations
-            .begin(c, scope_a.mutation_context("walkthrough.tenant_ai_on"))
+            .begin(c, scope_a.mutation_context("walkthrough.chat_limits"))
             .await
             .expect("tx");
-        settings
-            .put(
-                &mut tx,
-                &scope_a,
-                Target::Tenant,
-                bilibi_agent::TENANT_AI_ENABLED,
-                json!(true),
-            )
-            .await
-            .expect("enable tenant ai");
         settings
             .put(&mut tx, &scope_a, Target::Tenant, CHAT_MAX_QUEUED, json!(1))
             .await
@@ -692,19 +960,93 @@ async fn main() {
             .expect("set replies per minute");
         tx.commit().await.expect("commit");
     }
-    // Queue depth check: 1st queued succeeds, 2nd refused with queue_full.
     let q1 = access
-        .send_chat_message(&mut db, &scope_a, &conv_id, "@codex-cloud slot 1")
+        .send_chat_message(&mut db, &scope_a, &conv_id, "@tenant-off-queued slot 1")
         .await
         .expect("slot 1");
     let q2 = access
-        .send_chat_message(&mut db, &scope_a, &conv_id, "@codex-cloud slot 2")
+        .send_chat_message(&mut db, &scope_a, &conv_id, "@tenant-off-queued slot 2")
         .await;
     ensure(
         matches!(q2, Err(ChatError::Refusal(ref r)) if r.code == "queue_full"),
         "queue depth setting must cap queued messages",
     );
-    // End browser session -> q1 becomes Not delivered.
+    let _ = conn5;
+
+    // Seed two messages for privacy erase & hold tests before ending session.
+    {
+        let c = db.get_mut().await.expect("db");
+        let mut tx = mutations
+            .begin(c, scope_a.mutation_context("walkthrough.restore_queue_cap"))
+            .await
+            .expect("tx");
+        settings
+            .put(
+                &mut tx,
+                &scope_a,
+                Target::Tenant,
+                CHAT_MAX_QUEUED,
+                json!(50),
+            )
+            .await
+            .expect("restore max queued");
+        tx.commit().await.expect("commit");
+    }
+    let erase_email = "erase-subject@example.test";
+    let msg_erase = access
+        .send_chat_message(
+            &mut db,
+            &scope_a,
+            &conv_id,
+            &format!("@codex-cloud contact {erase_email} unheld"),
+        )
+        .await
+        .expect("send msg_erase");
+    let msg_held = access
+        .send_chat_message(
+            &mut db,
+            &scope_a,
+            &conv_id,
+            &format!("@codex-cloud contact {erase_email} held"),
+        )
+        .await
+        .expect("send msg_held");
+    // Deliver and ack both so conn2 has an empty queue for the session-end wait check.
+    let (st, _) = mcp_call(
+        &http,
+        &origin,
+        &token2,
+        "chat_next",
+        json!({"wait_seconds": 0, "limit": 10}),
+    )
+    .await;
+    ensure(st == 200, "deliver privacy msgs");
+    let (st, _) = mcp_call(
+        &http,
+        &origin,
+        &token2,
+        "chat_next",
+        json!({"wait_seconds": 0, "ack": [msg_erase.id, msg_held.id]}),
+    )
+    .await;
+    ensure(st == 200, "ack privacy msgs");
+
+    // End browser session -> waiting chat_next ends immediately AND q1 becomes Not delivered.
+    let http_sess = http.clone();
+    let origin_sess = origin.clone();
+    let token2_sess = token2.clone();
+    let t_sess = Instant::now();
+    let waiter_sess = tokio::spawn(async move {
+        mcp_call(
+            &http_sess,
+            &origin_sess,
+            &token2_sess,
+            "chat_next",
+            json!({"wait_seconds": 20}),
+        )
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
     {
         let c = db.get_mut().await.expect("db");
         let mut tx = mutations
@@ -716,9 +1058,16 @@ async fn main() {
             .await;
         tx.commit().await.expect("commit");
     }
+    let (_, sess_res) = waiter_sess.await.expect("waiter_sess");
+    ensure(
+        t_sess.elapsed() < Duration::from_secs(5)
+            && sess_res.pointer("/result/structuredContent/error")
+                == Some(&json!("ai_switched_off")),
+        "ending browser session must end waiting chat_next immediately",
+    );
     tokio::time::sleep(Duration::from_millis(200)).await;
     let (_, thread_sess) = access
-        .get_conversation(&db, &scope_a, &conv_id)
+        .get_conversation(&mut db, &scope_a, &conv_id)
         .await
         .expect("thread after session end");
     let q1_after = thread_sess.iter().find(|m| m.id == q1.id).expect("q1");
@@ -726,10 +1075,10 @@ async fn main() {
         q1_after.status == "not_delivered",
         "ending browser session must mark queued message Not delivered",
     );
-    println!("OK 8: tenant shutoff, queue depth cap, and browser session end verified");
+    println!("OK 9: real tenant shutoff, queue depth cap, and browser session end verified");
 
-    // 10. Text stays out of audit and exchange logs; retention deletes >90d messages.
-    {
+    // 10. Text absent from audit/exchange logs; legal hold protects from 90-day retention AND personal-data erasure.
+    let (held_seq, erase_seq): (i64, i64) = {
         let c = db.get().await.expect("db");
         let audit_hits: i64 = c
             .query_one(
@@ -758,23 +1107,240 @@ async fn main() {
             exchange_hits == 0,
             "chat message text must never appear in exchange log",
         );
-        // Backdate msg1 by 95 days and run retention.
+        let held_seq: i64 = c
+            .query_one(
+                "SELECT seq FROM core_agent_chat_messages WHERE id=$1",
+                &[&msg_held.id],
+            )
+            .await
+            .expect("held_seq")
+            .get(0);
+        let erase_seq: i64 = c
+            .query_one(
+                "SELECT seq FROM core_agent_chat_messages WHERE id=$1",
+                &[&msg_erase.id],
+            )
+            .await
+            .expect("erase_seq")
+            .get(0);
+        // Backdate both unheld msg1 and held msg_held by 95 days.
         c.execute(
-            "UPDATE core_agent_chat_messages SET created_at = now() - interval '95 days' WHERE id=$1",
-            &[&msg1.id],
+            "UPDATE core_agent_chat_messages SET created_at = now() - interval '95 days' WHERE id IN ($1, $2)",
+            &[&msg1.id, &msg_held.id],
         )
         .await
-        .expect("backdate msg1");
+        .expect("backdate messages");
+        (held_seq, erase_seq)
+    };
+
+    // Place a legal hold on msg_held.
+    {
+        let c = db.get_mut().await.expect("db");
+        privacy
+            .place_hold(
+                c,
+                &scope_a,
+                HoldTarget::Record {
+                    kind: "core/agent.chat_message".into(),
+                    id: held_seq,
+                },
+                "Walkthrough legal hold on chat message",
+            )
+            .await
+            .expect("place_hold");
     }
+
+    // Retention deletes unheld >90d msg1 and skips legally held msg_held.
     let deleted = access
-        .prune_chat_messages(&db, &scope_a)
+        .prune_chat_messages(&mut db, &scope_a)
         .await
         .expect("prune_chat_messages");
     ensure(
-        deleted >= 1,
-        "retention must delete messages older than 90 days",
+        deleted == 1,
+        "retention must delete only the unheld expired message",
     );
-    println!("OK 9: message text absent from audit/exchange logs and 90-day retention deleted {deleted} row(s)");
+    {
+        let c = db.get().await.expect("db");
+        let held_still_present: bool = c
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM core_agent_chat_messages WHERE seq=$1)",
+                &[&held_seq],
+            )
+            .await
+            .expect("held exists")
+            .get(0);
+        ensure(
+            held_still_present,
+            "retention must not delete a legally held chat message",
+        );
+    }
+
+    // Run a real personal-data erasure request: erases msg_erase, keeps legally held msg_held.
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let executor =
+        Executor::from_services(&app.services, &pool, QueueConfig::default()).expect("executor");
+    let workers = tokio::spawn(executor.run(stop_rx));
+    {
+        let expected = match workflow
+            .approval_policy(&mut db, &scope_a, ERASURE_CASE, company_a)
+            .await
+        {
+            Ok((id, _)) => Some(id),
+            Err(bilibi_database::Error::NotFound) => None,
+            Err(err) => panic!("approval_policy: {err}"),
+        };
+        let c = db.get_mut().await.expect("db");
+        let mut tx = mutations
+            .begin(c, scope_a.mutation_context("walkthrough.erasure_rules"))
+            .await
+            .expect("tx");
+        workflow
+            .publish_approval_policy_in(
+                &mut tx,
+                &scope_a,
+                ApprovalPolicyChange {
+                    case: ERASURE_CASE,
+                    company: company_a,
+                    expected,
+                    policy: bilibi_base::privacy::erasure_rules(),
+                    reason: "Walkthrough erasure rules",
+                },
+            )
+            .await
+            .expect("publish_approval_policy");
+        tx.commit().await.expect("commit");
+    }
+    let req = {
+        let c = db.get_mut().await.expect("db");
+        privacy
+            .receive(
+                c,
+                &scope_a,
+                NewRequest {
+                    kind: RequestKind::Erasure,
+                    person: person_id,
+                    identifiers: vec![Identifier::Email(erase_email.into())],
+                    company: OrganisationId::new(company_a).expect("company id"),
+                },
+            )
+            .await
+            .expect("receive erasure")
+    };
+    let located = privacy
+        .locate(&mut db, &scope_a, req.id)
+        .await
+        .expect("locate");
+    let chat_candidates = located
+        .iter()
+        .find(|(store, _, _)| *store == "core/agent.chat")
+        .map(|(_, _, loc)| loc.candidates.len())
+        .unwrap_or(0);
+    ensure(
+        chat_candidates >= 2,
+        "core/agent.chat locate must find both candidate messages",
+    );
+    let verified = {
+        let c = db.get_mut().await.expect("db");
+        privacy
+            .verify(
+                c,
+                &scope_a,
+                req.id,
+                req.version,
+                "Walkthrough verification",
+                &[
+                    ConfirmedRecord {
+                        store: "core/agent.chat".into(),
+                        kind: "core/agent.chat_message".into(),
+                        id: erase_seq.to_string(),
+                    },
+                    ConfirmedRecord {
+                        store: "core/agent.chat".into(),
+                        kind: "core/agent.chat_message".into(),
+                        id: held_seq.to_string(),
+                    },
+                ],
+            )
+            .await
+            .expect("verify erasure")
+    };
+    let sent = {
+        let c = db.get_mut().await.expect("db");
+        privacy
+            .submit_erasure(c, &scope_a, verified.id, verified.version)
+            .await
+            .expect("submit_erasure")
+    };
+    let round = sent.approval_request.expect("approval_request");
+    let detail = workflow
+        .approval_detail(&mut db, &scope_a2, round)
+        .await
+        .expect("approval_detail");
+    let stage = detail
+        .request
+        .stages
+        .get(detail.request.stage_index)
+        .expect("stage");
+    let seat = stage.seats.first().expect("seat");
+    let mut vote_action = ActionRequest::new(
+        ERASURE_DECIDE,
+        format!("walkthrough:{round}:{}", detail.request.version),
+        detail.subject_version,
+    );
+    vote_action.payload = json!({
+        "request": round,
+        "version": detail.request.version,
+        "stage": stage.key,
+        "seat": seat.key,
+        "routing_version": detail.request.routing_version,
+        "approve": true,
+        "reason": "Walkthrough erasure approval",
+        "input": {},
+    });
+    workflow
+        .execute_action(&mut db, &scope_a2, PRIVACY_SUBJECT, sent.id, vote_action)
+        .await
+        .expect("approve erasure");
+
+    let mut erased_ok = false;
+    for _ in 0..80 {
+        let c = db.get().await.expect("db");
+        let row = c
+            .query_one(
+                "SELECT body, erased_at IS NOT NULL FROM core_agent_chat_messages WHERE seq=$1",
+                &[&erase_seq],
+            )
+            .await
+            .expect("check erased");
+        let body: String = row.get(0);
+        let erased: bool = row.get(1);
+        if erased && body == "[erased]" {
+            let held_row = c
+                .query_one(
+                    "SELECT body, erased_at IS NOT NULL FROM core_agent_chat_messages WHERE seq=$1",
+                    &[&held_seq],
+                )
+                .await
+                .expect("check held");
+            let held_body: String = held_row.get(0);
+            let held_erased: bool = held_row.get(1);
+            ensure(
+                !held_erased && held_body.contains(erase_email),
+                "erasure must keep legally held chat message intact",
+            );
+            erased_ok = true;
+            break;
+        }
+        let _ = c;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    let _ = stop_tx.send(true);
+    let _ = workers.await;
+    ensure(
+        erased_ok,
+        "personal-data erasure must redact unheld chat message and keep held one",
+    );
+    println!("OK 10: text absent from audit/exchange, held message survived retention & erasure, unheld message erased");
 
     server.abort();
     println!("ALL AI CHAT WALKTHROUGH CHECKS PASSED");

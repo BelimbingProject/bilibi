@@ -5,7 +5,6 @@
 //! defines the protocol boundary here while `core/agent` owns storage,
 //! addressing, shutoff, rate limits, privacy and retention. The host wires the
 //! concrete implementation into `/mcp` (`mcp::Session`) and `/api/v1`.
-use crate::Result;
 use bilibi_database::Db;
 use bilibi_tenancy::Scope;
 use serde::{Deserialize, Serialize};
@@ -120,17 +119,4 @@ pub trait ChatTransport: Send + Sync {
         scope: &'a Scope,
         message_id: &'a str,
     ) -> ChatFuture<'a, ()>;
-}
-
-/// Converts a [`ChatError`] into an Agent API [`crate::Error`] when a caller
-/// only needs the generic error type.
-pub fn into_agent_error(error: ChatError) -> Result<()> {
-    Err(match error {
-        ChatError::Refusal(refusal) => crate::invalid(refusal.code, refusal.message),
-        ChatError::Unauthorized => crate::Error::Backend(bilibi_database::Error::Unauthorized),
-        ChatError::NotFound => crate::Error::NotFound,
-        ChatError::Forbidden => crate::Error::Forbidden,
-        ChatError::Invalid { field, message } => crate::invalid(&field, message),
-        ChatError::Backend(error) => crate::Error::Backend(error),
-    })
 }

@@ -35,8 +35,8 @@ mod tenant_switch_ui;
 mod throttle;
 mod web;
 pub use chat::{
-    slugify_handle, valid_handle, AddressableApp, ChatMessage, ConversationDetail,
-    ConversationSummary, CHAT_MAX_QUEUED, CHAT_REPLIES_PER_MINUTE, CHAT_RETENTION_DAYS,
+    AddressableApp, ChatMessage, ConversationDetail, ConversationSummary, CHAT_MAX_QUEUED,
+    CHAT_REPLIES_PER_MINUTE, CHAT_RETENTION_DAYS,
 };
 pub use connections_ops::{LIST_CONNECTIONS, REVOKE_CONNECTION, SWITCH_OFF_CONNECTION};
 pub use contributions::MANAGE;
@@ -153,6 +153,8 @@ pub enum OAuthError {
     PersonRequired,
     #[error("not_found")]
     NotFound,
+    #[error("handle_taken")]
+    HandleTaken,
     /// The other tenant the connection worked in is no longer available to
     /// its person; the connection remains in its working tenant.
     #[error("tenant_unavailable")]
@@ -299,10 +301,14 @@ async fn replace_connections(
     ).await?;
     let revoked_ids: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
     let cancelled = confirmations::cancel_pending_in(sql, &revoked_ids).await?;
-    let _ =
-        crate::chat::fail_queued_for_connections_in(sql, &revoked_ids, crate::chat::REASON_REVOKED)
-            .await?;
-    let changes = revoked_ids
+    let (_, chat_changes) = crate::chat::fail_queued_for_connections_in(
+        sql,
+        &revoked_ids,
+        None,
+        crate::chat::REASON_REVOKED,
+    )
+    .await?;
+    let mut changes: Vec<Change> = revoked_ids
         .into_iter()
         .map(|id| {
             change(
@@ -313,6 +319,7 @@ async fn replace_connections(
             )
         })
         .collect();
+    changes.extend(chat_changes);
     Ok((changes, cancelled))
 }
 enum GrantLock {
@@ -1763,6 +1770,7 @@ impl AgentAccess {
             let connections = self.connections.clone();
             let confirmations = self.confirmations.clone();
             let chat_changes = self.chat_changes.clone();
+            let mutations = self.mutations.clone();
             let users = self.users.clone();
             self.background.spawn("ending agent reviews of ended sessions", move |mut db| async move {
                 loop {
@@ -1775,33 +1783,80 @@ impl AgentAccess {
                     };
                     let _ = reviews.cancel_session(&db, &id).await;
                     confirmations::cancel_pending_for_session(&db, &confirmations, &id).await;
-                    let Ok(client) = db.get().await else { continue };
-                    let Ok(conn_rows) = client
-                        .query("SELECT id, tenant_id, user_id, identity_id FROM core_agent_connections WHERE enabled_session_id=$1 AND revoked_at IS NULL", &[&id])
-                        .await
-                    else {
-                        continue;
-                    };
-                    let conn_ids: Vec<i64> = conn_rows.iter().map(|row| row.get(0)).collect();
-                    if !conn_ids.is_empty() {
-                        if let Ok(chat_recipients) = crate::chat::fail_queued_for_connections_in(&**client, &conn_ids, crate::chat::REASON_SESSION_ENDED).await {
-                            for (tenant, user) in chat_recipients {
-                                let _ = chat_changes.send(bilibi_ui::page::Change { tenant, user: Some(user) });
+                    let (conn_ids, recipients, chat_tenants) = {
+                        let Ok(client) = db.get().await else { continue };
+                        let Ok(conn_rows) = client
+                            .query("SELECT id, tenant_id, user_id, identity_id FROM core_agent_connections WHERE enabled_session_id=$1 AND revoked_at IS NULL", &[&id])
+                            .await
+                        else {
+                            continue;
+                        };
+                        let conn_ids: Vec<i64> = conn_rows.iter().map(|row| row.get(0)).collect();
+                        let mut recipients: Vec<(i64, i64)> = Vec::new();
+                        for row in &conn_rows {
+                            let pair = (row.get(1), row.get(2));
+                            if !recipients.contains(&pair) {
+                                recipients.push(pair);
+                            }
+                            if let Some(identity) = row.get::<_, Option<i64>>(3) {
+                                if let Ok(members) = users.identity_memberships(&**client, identity).await {
+                                    for member in members {
+                                        if !recipients.contains(&member) {
+                                            recipients.push(member);
+                                        }
+                                    }
+                                }
                             }
                         }
-                    }
-                    let mut recipients: Vec<(i64, i64)> = Vec::new();
-                    for row in conn_rows {
-                        let pair = (row.get(1), row.get(2));
-                        if !recipients.contains(&pair) {
-                            recipients.push(pair);
-                        }
-                        if let Some(identity) = row.get::<_, Option<i64>>(3) {
-                            if let Ok(members) = users.identity_memberships(&**client, identity).await {
-                                for member in members {
-                                    if !recipients.contains(&member) {
-                                        recipients.push(member);
-                                    }
+                        let chat_tenants: Vec<i64> = if conn_ids.is_empty() {
+                            Vec::new()
+                        } else {
+                            client
+                                .query(
+                                    "SELECT DISTINCT tenant_id FROM core_agent_chat_messages WHERE connection_id = ANY($1) AND status = 'queued'",
+                                    &[&conn_ids],
+                                )
+                                .await
+                                .map(|rows| rows.into_iter().map(|row| row.get(0)).collect())
+                                .unwrap_or_default()
+                        };
+                        (conn_ids, recipients, chat_tenants)
+                    };
+                    for tenant_id in chat_tenants {
+                        let Ok(client) = db.get_mut().await else { continue };
+                        let Ok(mut tx) = mutations
+                            .begin(
+                                client,
+                                Context::system(
+                                    tenant_id,
+                                    "core/agent.chat",
+                                    "agent_chat.message.session_ended",
+                                ),
+                            )
+                            .await
+                        else {
+                            continue;
+                        };
+                        let ids_clone = conn_ids.clone();
+                        let res = tx
+                            .mutate(move |sql| {
+                                Box::pin(async move {
+                                    let (chat_recipients, changes) =
+                                        crate::chat::fail_queued_for_connections_in(
+                                            sql,
+                                            &ids_clone,
+                                            Some(tenant_id),
+                                            crate::chat::REASON_SESSION_ENDED,
+                                        )
+                                        .await?;
+                                    Ok((chat_recipients, changes))
+                                })
+                            })
+                            .await;
+                        if let Ok(chat_recipients) = res {
+                            if tx.commit().await.is_ok() {
+                                for (tenant, user) in chat_recipients {
+                                    let _ = chat_changes.send(bilibi_ui::page::Change { tenant, user: Some(user) });
                                 }
                             }
                         }
@@ -2028,8 +2083,9 @@ pub(crate) async fn revoke_rows(
     }
     let ids: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
     let cancelled = confirmations::cancel_pending_in(sql, &ids).await?;
-    let _ =
-        crate::chat::fail_queued_for_connections_in(sql, &ids, crate::chat::REASON_REVOKED).await?;
+    let (_, chat_changes) =
+        crate::chat::fail_queued_for_connections_in(sql, &ids, None, crate::chat::REASON_REVOKED)
+            .await?;
     let tokens = sql
         .query(
             "DELETE FROM core_agent_tokens WHERE connection_id=ANY($1) RETURNING id,connection_id,kind,expires_at::text",
@@ -2051,6 +2107,7 @@ pub(crate) async fn revoke_rows(
             )
         })
         .collect::<Vec<_>>();
+    changes.extend(chat_changes);
     changes.extend(ids.into_iter().map(|id| {
         change(
             "agent_connection",

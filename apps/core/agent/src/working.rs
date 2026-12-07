@@ -451,10 +451,10 @@ impl WriteHandler for SwitchTenant {
                         )
                         .await?;
                         let cancelled = crate::confirmations::cancel_pending_in(sql, &[id]).await?;
-                        let _ = crate::chat::fail_queued_for_connections_in_tenant(
+                        let (_, chat_changes) = crate::chat::fail_queued_for_connections_in(
                             sql,
                             &[id],
-                            from,
+                            Some(from),
                             crate::chat::REASON_TENANT_MOVED,
                         )
                         .await?;
@@ -464,7 +464,9 @@ impl WriteHandler for SwitchTenant {
                             old["permission"] = json!(old_permission);
                             new["permission"] = json!("review");
                         }
-                        Ok((cancelled, vec![change("agent_connection", id, old, new)]))
+                        let mut changes = vec![change("agent_connection", id, old, new)];
+                        changes.extend(chat_changes);
+                        Ok((cancelled, changes))
                     })
                 })
                 .await?;

@@ -78,11 +78,11 @@ inventory::submit! { Contribution::new(DEFINITIONS, crate::OAUTH_REQUESTS_PER_MI
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, crate::CHAT_RETENTION_DAYS, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: TENANT, default: || json!(90), nullable: false, encrypted: false, minimum: Some(1.0), maximum: Some(3_650.0), validator: None,
-    editor: Some(Editor { group: "AI Connect", label: "AI chat message retention (days)", help: "Days to keep staff AI chat messages before scheduled deletion.", capability: Some(crate::MANAGE_TENANT_SWITCH), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "AI Connect", label: "AI chat message retention (days)", help: "Days to keep staff AI chat messages before scheduled deletion once an operator enables core/agent.chat_retention on the Schedule board and the tenant grants Automation access.", capability: Some(crate::MANAGE_TENANT_SWITCH), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, crate::CHAT_REPLIES_PER_MINUTE, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: TENANT, default: || json!(30), nullable: false, encrypted: false, minimum: Some(1.0), maximum: Some(1_000.0), validator: None,
-    editor: Some(Editor { group: "AI Connect", label: "AI chat replies per minute", help: "Most chat replies one AI connection can send per minute.", capability: Some(crate::MANAGE_TENANT_SWITCH), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "AI Connect", label: "AI chat replies per minute", help: "Most chat replies one AI connection can send per minute, on each server.", capability: Some(crate::MANAGE_TENANT_SWITCH), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, crate::CHAT_MAX_QUEUED, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: TENANT, default: || json!(50), nullable: false, encrypted: false, minimum: Some(1.0), maximum: Some(1_000.0), validator: None,

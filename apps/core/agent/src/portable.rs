@@ -371,12 +371,7 @@ impl AgentAccess {
         };
         let permission = stored_permission.min(permission_cap);
         let label: String = row.get(2);
-        let raw_handle: String = row.get(19);
-        let handle = if crate::chat::valid_handle(&raw_handle) {
-            raw_handle
-        } else {
-            crate::chat::slugify_handle(&label)
-        };
+        let handle: String = row.get(19);
         Ok(ConnectionSummary {
             id: row.get(0),
             agent_id: row.get(1),
@@ -488,30 +483,34 @@ impl AgentAccess {
                     } else {
                         Vec::new()
                     };
+                    let mut changes = vec![change(
+                        "agent_connection",
+                        id,
+                        json!({"enabled":was_enabled,"permission":old_permission}),
+                        json!({"enabled":is_enabled,"session_bound":is_enabled,"permission":new_permission}),
+                    )];
                     if !is_enabled {
-                        let _ = crate::chat::fail_queued_for_connections_in(
+                        let (_, chat_changes) = crate::chat::fail_queued_for_connections_in(
                             sql,
                             &[id],
+                            None,
                             crate::chat::REASON_SWITCHED_OFF,
                         )
                         .await?;
+                        changes.extend(chat_changes);
                     } else if tenant_changed {
-                        let _ = crate::chat::fail_queued_for_connections_in_tenant(
+                        let (_, chat_changes) = crate::chat::fail_queued_for_connections_in(
                             sql,
                             &[id],
-                            old_working,
+                            Some(old_working),
                             crate::chat::REASON_TENANT_MOVED,
                         )
                         .await?;
+                        changes.extend(chat_changes);
                     }
                     Ok((
                         (previous, conn_tenant, conn_user, conn_identity, cancelled),
-                        vec![change(
-                            "agent_connection",
-                            id,
-                            json!({"enabled":was_enabled,"permission":old_permission}),
-                            json!({"enabled":is_enabled,"session_bound":is_enabled,"permission":new_permission}),
-                        )],
+                        changes,
                     ))
                 })
             })
@@ -588,6 +587,8 @@ impl TenantSessionSwitch for AgentAccess {
                                 )
                             })
                             .collect();
+                        let detached_ids = affected_ids.clone();
+                        let mut moved_ids = Vec::new();
                         let portable_rows = sql
                             .query(
                                 "SELECT id,tenant_id,acting_tenant_id,permission_level FROM core_agent_connections WHERE identity_id=$1 AND enabled_session_id=$2 AND revoked_at IS NULL ORDER BY id FOR UPDATE",
@@ -616,6 +617,7 @@ impl TenantSessionSwitch for AgentAccess {
                                     &[&id, &new_session, &next_acting_t, &next_acting_u],
                                 )
                                 .await?;
+                                moved_ids.push(id);
                             } else {
                                 sql.execute(
                                     "UPDATE core_agent_connections SET enabled_session_id=$2,acting_tenant_id=$3,acting_user_id=$4,updated_at=now() WHERE id=$1",
@@ -634,13 +636,24 @@ impl TenantSessionSwitch for AgentAccess {
                         }
                         let cancelled =
                             confirmations::cancel_pending_in(sql, &affected_ids).await?;
-                        let _ = crate::chat::fail_queued_for_connections_in_tenant(
-                            sql,
-                            &affected_ids,
-                            from_tenant,
-                            crate::chat::REASON_TENANT_MOVED,
-                        )
-                        .await?;
+                        let (_, detached_chat_changes) =
+                            crate::chat::fail_queued_for_connections_in(
+                                sql,
+                                &detached_ids,
+                                Some(from_tenant),
+                                crate::chat::REASON_SWITCHED_OFF,
+                            )
+                            .await?;
+                        changes.extend(detached_chat_changes);
+                        let (_, moved_chat_changes) =
+                            crate::chat::fail_queued_for_connections_in(
+                                sql,
+                                &moved_ids,
+                                Some(from_tenant),
+                                crate::chat::REASON_TENANT_MOVED,
+                            )
+                            .await?;
+                        changes.extend(moved_chat_changes);
                         Ok((cancelled, changes))
                     })
                 })

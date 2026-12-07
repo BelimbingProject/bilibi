@@ -537,7 +537,7 @@ impl LiveState<Scope, Error> for BrowserReviewPage {
                 authority: &authority,
                 step_up: &self.pages.step_up,
                 reviews: &self.pages.reviews,
-                chat: Some(self.pages.access.as_ref()),
+                chat: None,
             };
             let result = mcp::card_call(
                 request.db,
@@ -1725,45 +1725,42 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                             let id = parse_connection_id(&id)?;
                             let normalized =
                                 value.trim().trim_start_matches('@').to_ascii_lowercase();
-                            let status = if !crate::valid_handle(&normalized) {
-                                CommitStatus::refusal(
+                            let status = match self
+                                .pages
+                                .access
+                                .rename_handle(
+                                    request.db,
+                                    request.scope,
+                                    id,
+                                    Some(&original),
+                                    &normalized,
+                                )
+                                .await
+                            {
+                                Ok(None) => CommitStatus::Saved,
+                                Ok(Some(current)) => CommitStatus::Conflict {
+                                    label: "Handle".into(),
+                                    value: Html::text(&current),
+                                },
+                                Err(OAuthError::InvalidRequest) => CommitStatus::refusal(
                                     "handle",
                                     &normalized,
                                     &["use 1 to 63 lowercase letters, digits, hyphens or underscores, starting with a letter or digit"],
-                                )
-                            } else {
-                                match self
-                                    .pages
-                                    .access
-                                    .rename_handle(
-                                        request.db,
-                                        request.scope,
-                                        id,
-                                        Some(&original),
-                                        &normalized,
-                                    )
-                                    .await
-                                {
-                                    Ok(None) => CommitStatus::Saved,
-                                    Ok(Some(current)) => CommitStatus::Conflict {
-                                        label: "Handle".into(),
-                                        value: Html::text(&current),
-                                    },
-                                    Err(OAuthError::InvalidRequest) => CommitStatus::refusal(
-                                        "handle",
-                                        &normalized,
-                                        &["is already used by another live connection"],
-                                    ),
-                                    Err(OAuthError::NotFound | OAuthError::InvalidGrant) => {
-                                        self.flash = Some(Flash {
-                                            kind: StatusKind::Error,
-                                            message:
-                                                "This connection is no longer available to rename.",
-                                        });
-                                        CommitStatus::failure()
-                                    }
-                                    Err(_) => CommitStatus::failure(),
+                                ),
+                                Err(OAuthError::HandleTaken) => CommitStatus::refusal(
+                                    "handle",
+                                    &normalized,
+                                    &["is already used by another live connection"],
+                                ),
+                                Err(OAuthError::NotFound | OAuthError::InvalidGrant) => {
+                                    self.flash = Some(Flash {
+                                        kind: StatusKind::Error,
+                                        message:
+                                            "This connection is no longer available to rename.",
+                                    });
+                                    CommitStatus::failure()
                                 }
+                                Err(_) => CommitStatus::failure(),
                             };
                             self.rename_statuses
                                 .put(format!("connection-handle-{id}"), status);

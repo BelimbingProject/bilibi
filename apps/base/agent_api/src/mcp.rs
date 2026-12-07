@@ -60,6 +60,15 @@ fn self_report_schema() -> Value {
     })
 }
 
+/// Optional chat message ID argument on non-chat tools, guarding against `tenant_moved`.
+fn chat_message_id_schema() -> Value {
+    json!({
+        "type": "string",
+        "pattern": "^[0-9a-f]{32}$",
+        "description": "Optional 32-character hex chat message_id this call acts on; refused with tenant_moved if the connection now works in a different tenant than that message."
+    })
+}
+
 /// A private message's proven caller: the sealed scope, the message's unit
 /// of work (ADR 38) and the credential authority plans reprove inside their
 /// own transaction.
@@ -516,12 +525,10 @@ async fn invoke(
         }
         "chat_next" => {
             let chat = session.chat.ok_or(Invoke::Failed(Error::NotFound))?;
-            let wait_seconds = args.remove("wait_seconds").map_or(Ok(0), |value| {
-                value
-                    .as_u64()
-                    .filter(|seconds| *seconds <= 25)
-                    .ok_or_else(mismatch)
-            })?;
+            let wait_seconds = match args.remove("wait_seconds") {
+                None => 0,
+                Some(value) => value.as_u64().ok_or_else(mismatch)?,
+            };
             let ack = match args.remove("ack") {
                 None => Vec::new(),
                 Some(Value::Array(items)) => {
@@ -538,7 +545,6 @@ async fn invoke(
                 Some(value) => Some(
                     value
                         .as_u64()
-                        .filter(|n| (1..=20).contains(n))
                         .and_then(|n| u32::try_from(n).ok())
                         .ok_or_else(mismatch)?,
                 ),
@@ -728,6 +734,7 @@ pub fn app_tools(registry: &Registry) -> Vec<Value> {
                 .map(|schema| schema.entry("properties").or_insert_with(|| json!({})))
             {
                 properties[SelfReport::MCP_ARGUMENT] = self_report_schema();
+                properties[CHAT_MESSAGE_ID_ARGUMENT] = chat_message_id_schema();
             }
             let mut tool = json!({
                 "name": app.tool,
@@ -906,6 +913,9 @@ fn tool(name: &str, description: &str, mut properties: Value, read: bool) -> Val
         .unwrap_or_default();
     required.sort_unstable();
     properties[SelfReport::MCP_ARGUMENT] = self_report_schema();
+    if !matches!(name, "chat_next" | "chat_reply") {
+        properties[CHAT_MESSAGE_ID_ARGUMENT] = chat_message_id_schema();
+    }
     json!({
         "name": name,
         "description": format!("{description} Include agent_self_report when known; ask your user for unknown parts and never guess."),

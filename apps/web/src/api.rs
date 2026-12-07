@@ -915,10 +915,10 @@ pub(crate) async fn authenticate(
         .await
         .map_err(fail)?;
     if let Some(raw_msg) = headers
-        .get(bilibi_base::agent_api::chat::CHAT_MESSAGE_ID_HEADER)
+        .get(bilibi_base::agent_api::CHAT_MESSAGE_ID_HEADER)
         .and_then(|value| value.to_str().ok())
     {
-        use bilibi_base::agent_api::chat::ChatTransport as _;
+        use bilibi_base::agent_api::ChatTransport as _;
         access
             .verify_message_tenant(db, &scope, raw_msg)
             .await
@@ -1583,8 +1583,8 @@ async fn bulk_upload(State(app): State<App>, request: Request) -> Response {
     )
 }
 
-fn chat_error(err: bilibi_base::agent_api::chat::ChatError) -> Refusal {
-    use bilibi_base::agent_api::chat::ChatError;
+fn chat_error(err: bilibi_base::agent_api::ChatError) -> Refusal {
+    use bilibi_base::agent_api::ChatError;
     match err {
         ChatError::Refusal(refused) => {
             let status =
@@ -1606,7 +1606,7 @@ fn chat_error(err: bilibi_base::agent_api::chat::ChatError) -> Refusal {
 }
 
 async fn chat_next(State(app): State<App>, request: Request) -> Response {
-    use bilibi_base::agent_api::chat::{ChatNextInput, ChatTransport as _};
+    use bilibi_base::agent_api::{ChatNextInput, ChatTransport as _};
     let mut unit = app.pool.open();
     let db = &mut unit;
     let trace = trace(&request);
@@ -1620,9 +1620,6 @@ async fn chat_next(State(app): State<App>, request: Request) -> Response {
         let fields = fields?;
         let input: ChatNextInput =
             serde_json::from_value(Value::Object(fields)).map_err(|_| invalid_request())?;
-        if input.wait_seconds > 25 || input.limit.is_some_and(|n| !(1..=20).contains(&n)) {
-            return Err(invalid_request());
-        }
         app.api
             .access
             .next(db, &agent.scope, input)
@@ -1634,7 +1631,7 @@ async fn chat_next(State(app): State<App>, request: Request) -> Response {
 }
 
 async fn chat_reply(State(app): State<App>, request: Request) -> Response {
-    use bilibi_base::agent_api::chat::{ChatReplyInput, ChatTransport as _};
+    use bilibi_base::agent_api::{ChatReplyInput, ChatTransport as _};
     let mut unit = app.pool.open();
     let db = &mut unit;
     let trace = trace(&request);

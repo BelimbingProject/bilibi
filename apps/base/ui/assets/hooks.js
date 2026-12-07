@@ -1978,10 +1978,11 @@
       this.onInput = () => this.refresh();
       this.onKeydown = (event) => this.handleKeydown(event);
       this.onClick = (event) => {
-        const chip = event.target.closest('[data-insert-mention]');
+        const chip = event.target.closest('[data-mention-chips] [data-value-key]');
         if (chip) {
           event.preventDefault();
-          const mention = chip.getAttribute('data-insert-mention') || '';
+          const handle = chip.getAttribute('data-value-key') || '';
+          const mention = handle ? `@${handle}` : '';
           const textarea = this.textarea();
           if (textarea && mention) {
             const val = textarea.value;
@@ -2006,8 +2007,26 @@
       this.el.addEventListener('keyup', this.onInput, {signal});
       this.el.addEventListener('keydown', this.onKeydown, {signal});
       this.el.addEventListener('click', this.onClick, {signal});
+      this.syncAria(false);
     },
-    updated() {},
+    updated() {
+      this.syncAria(this.matches.length > 0);
+    },
+    syncAria(expanded) {
+      const textarea = this.textarea();
+      const menu = this.menu();
+      if (!textarea) return;
+      textarea.setAttribute('aria-autocomplete', 'list');
+      if (menu && menu.id) {
+        textarea.setAttribute('aria-controls', menu.id);
+      }
+      textarea.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      if (expanded && this.matches.length > 0) {
+        textarea.setAttribute('aria-activedescendant', `chat-mention-option-${this.activeIndex}`);
+      } else {
+        textarea.removeAttribute('aria-activedescendant');
+      }
+    },
     textarea() {
       return this.el.querySelector('textarea');
     },
@@ -2045,6 +2064,9 @@
       this.matches.forEach((item, idx) => {
         const btn = document.createElement('button');
         btn.type = 'button';
+        btn.id = `chat-mention-option-${idx}`;
+        btn.setAttribute('role', 'option');
+        btn.setAttribute('aria-selected', idx === this.activeIndex ? 'true' : 'false');
         btn.setAttribute('data-mention-pick', item.handle);
         btn.className = idx === this.activeIndex
           ? 'flex w-full items-center justify-between gap-2 bg-brand-surface px-3 py-1.5 text-left text-xs text-brand-ink'
@@ -2059,6 +2081,7 @@
         menu.append(btn);
       });
       menu.classList.remove('hidden');
+      this.syncAria(true);
     },
     hide() {
       const menu = this.menu();
@@ -2069,6 +2092,7 @@
       this.matches = [];
       this.triggerStart = -1;
       this.activeIndex = 0;
+      this.syncAria(false);
     },
     apply(handle) {
       const textarea = this.textarea();

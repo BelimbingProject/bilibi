@@ -8,7 +8,7 @@
 //! audit and the exchange log; `chat_privacy.rs` registers messages as a
 //! personal-data store with a tenant retention setting (default 90 days).
 use crate::{self_service, tenant_switch, AgentAccess, OAuthError};
-use bilibi_agent_api::chat::{
+use bilibi_agent_api::{
     valid_chat_id, ChatError, ChatFuture, ChatNextInput, ChatRefusal, ChatReplyInput, ChatTransport,
 };
 use bilibi_database::{Change, Db, Error, Notice, Result};
@@ -49,7 +49,7 @@ fn db_err(error: impl Into<Error>) -> ChatError {
 
 /// Validates a connection `@handle`: 1..=63 ASCII lowercase alphanumerics, `-`, `_`,
 /// starting with an ASCII lowercase letter or digit.
-pub fn valid_handle(value: &str) -> bool {
+pub(crate) fn valid_handle(value: &str) -> bool {
     let bytes = value.as_bytes();
     (1..=63).contains(&bytes.len())
         && matches!(bytes[0], b'a'..=b'z' | b'0'..=b'9')
@@ -59,7 +59,7 @@ pub fn valid_handle(value: &str) -> bool {
 }
 
 /// Converts a display name into a base handle slug.
-pub fn slugify_handle(name: &str) -> String {
+pub(crate) fn slugify_handle(name: &str) -> String {
     let mut out = String::new();
     let mut last_dash = false;
     for ch in name.chars() {
@@ -224,26 +224,41 @@ pub struct ChatMessage {
     pub created_at: SystemTime,
 }
 
-/// Marks queued messages for `connection_ids` as `not_delivered` and sends
-/// PostgreSQL notifications so waiting `chat_next` calls end immediately.
-/// Returns affected `(tenant_id, user_id)` pairs for live-page notifications.
+/// Marks queued messages for `connection_ids` (optionally scoped to
+/// `tenant_filter`) as `not_delivered`, sends PostgreSQL notifications so
+/// waiting `chat_next` calls end immediately, and returns both affected
+/// `(tenant_id, user_id)` pairs and metadata-only `Change` records.
 pub(crate) async fn fail_queued_for_connections_in(
     sql: &(impl GenericClient + Sync),
     connection_ids: &[i64],
+    tenant_filter: Option<i64>,
     reason: &str,
-) -> Result<Vec<(i64, i64)>> {
+) -> Result<(Vec<(i64, i64)>, Vec<Change>)> {
     if connection_ids.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
-    let rows = sql
-        .query(
-            "UPDATE core_agent_chat_messages \
-             SET status='not_delivered', failure_reason=$2, ended_at=now() \
-             WHERE connection_id=ANY($1) AND direction='staff' AND status='queued' \
-             RETURNING DISTINCT tenant_id, user_id",
-            &[&connection_ids, &reason],
-        )
-        .await?;
+    let rows = match tenant_filter {
+        Some(tenant) => {
+            sql.query(
+                "UPDATE core_agent_chat_messages \
+                 SET status='not_delivered', failure_reason=$3, ended_at=now() \
+                 WHERE connection_id=ANY($1) AND tenant_id=$2 AND direction='staff' AND status='queued' \
+                 RETURNING seq, id, tenant_id, user_id",
+                &[&connection_ids, &tenant, &reason],
+            )
+            .await?
+        }
+        None => {
+            sql.query(
+                "UPDATE core_agent_chat_messages \
+                 SET status='not_delivered', failure_reason=$2, ended_at=now() \
+                 WHERE connection_id=ANY($1) AND direction='staff' AND status='queued' \
+                 RETURNING seq, id, tenant_id, user_id",
+                &[&connection_ids, &reason],
+            )
+            .await?
+        }
+    };
     for &id in connection_ids {
         let payload = format!("conn:{id}");
         sql.execute(
@@ -252,59 +267,43 @@ pub(crate) async fn fail_queued_for_connections_in(
         )
         .await?;
     }
-    Ok(rows
-        .into_iter()
-        .map(|row| (row.get(0), row.get(1)))
-        .collect())
-}
-
-/// Marks queued messages for `connection_ids` in `old_tenant` as `not_delivered`
-/// when a connection moves to another tenant, and wakes waiting `chat_next` calls.
-pub(crate) async fn fail_queued_for_connections_in_tenant(
-    sql: &(impl GenericClient + Sync),
-    connection_ids: &[i64],
-    old_tenant: i64,
-    reason: &str,
-) -> Result<Vec<(i64, i64)>> {
-    if connection_ids.is_empty() {
-        return Ok(Vec::new());
+    let mut recipients = Vec::new();
+    let mut changes = Vec::with_capacity(rows.len());
+    for row in rows {
+        let seq: i64 = row.get(0);
+        let msg_id: String = row.get(1);
+        let pair = (row.get(2), row.get(3));
+        if !recipients.contains(&pair) {
+            recipients.push(pair);
+        }
+        changes.push(Change {
+            kind: "agent_chat_message".into(),
+            id: seq,
+            old: json!({"status": "queued"}),
+            new: json!({
+                "message_id": msg_id,
+                "status": "not_delivered",
+                "failure_reason": reason,
+            }),
+        });
     }
-    let rows = sql
-        .query(
-            "UPDATE core_agent_chat_messages \
-             SET status='not_delivered', failure_reason=$3, ended_at=now() \
-             WHERE connection_id=ANY($1) AND tenant_id=$2 AND direction='staff' AND status='queued' \
-             RETURNING DISTINCT tenant_id, user_id",
-            &[&connection_ids, &old_tenant, &reason],
-        )
-        .await?;
-    for &id in connection_ids {
-        let payload = format!("conn:{id}");
-        sql.execute(
-            "SELECT pg_notify($1, $2)",
-            &[&CHAT_NOTIFY_CHANNEL, &payload],
-        )
-        .await?;
-    }
-    Ok(rows
-        .into_iter()
-        .map(|row| (row.get(0), row.get(1)))
-        .collect())
+    Ok((recipients, changes))
 }
 
 /// Marks all queued messages in `tenant_id` as `not_delivered` when tenant AI
-/// Connect is turned off, and wakes all waiting `chat_next` calls in that tenant.
+/// Connect is turned off, wakes all waiting `chat_next` calls in that tenant,
+/// and returns affected `user_id`s and metadata-only `Change` records.
 pub(crate) async fn fail_queued_for_tenant_in(
     sql: &(impl GenericClient + Sync),
     tenant_id: i64,
     reason: &str,
-) -> Result<Vec<i64>> {
+) -> Result<(Vec<i64>, Vec<Change>)> {
     let rows = sql
         .query(
             "UPDATE core_agent_chat_messages \
              SET status='not_delivered', failure_reason=$2, ended_at=now() \
              WHERE tenant_id=$1 AND direction='staff' AND status='queued' \
-             RETURNING DISTINCT user_id",
+             RETURNING seq, id, user_id",
             &[&tenant_id, &reason],
         )
         .await?;
@@ -314,65 +313,131 @@ pub(crate) async fn fail_queued_for_tenant_in(
         &[&CHAT_NOTIFY_CHANNEL, &payload],
     )
     .await?;
-    Ok(rows.into_iter().map(|row| row.get(0)).collect())
+    let mut users = Vec::new();
+    let mut changes = Vec::with_capacity(rows.len());
+    for row in rows {
+        let seq: i64 = row.get(0);
+        let msg_id: String = row.get(1);
+        let user: i64 = row.get(2);
+        if !users.contains(&user) {
+            users.push(user);
+        }
+        changes.push(Change {
+            kind: "agent_chat_message".into(),
+            id: seq,
+            old: json!({"status": "queued"}),
+            new: json!({
+                "message_id": msg_id,
+                "status": "not_delivered",
+                "failure_reason": reason,
+            }),
+        });
+    }
+    Ok((users, changes))
 }
 
-/// Level-triggered cleanup: marks queued messages `not_delivered` whenever
-/// their target connection is revoked, switched off, moved to another tenant,
-/// or its holder browser session has expired.
-async fn fail_orphaned_for_owner(
-    access: &AgentAccess,
-    client: &(impl GenericClient + Sync),
-    tenant: i64,
-    user: i64,
-) -> Result<()> {
-    let rows = client
-        .query(
-            "UPDATE core_agent_chat_messages m \
-             SET status='not_delivered', \
-                 failure_reason=CASE \
-                     WHEN c.revoked_at IS NOT NULL THEN $3 \
-                     WHEN c.enabled_session_id IS NULL THEN $4 \
-                     WHEN COALESCE(c.acting_tenant_id, c.tenant_id) <> m.tenant_id THEN $5 \
-                     ELSE $6 \
-                 END, \
-                 ended_at=now() \
-             FROM core_agent_connections c \
-             WHERE m.connection_id = c.id \
-               AND m.tenant_id = $1 AND m.user_id = $2 \
-               AND m.direction = 'staff' AND m.status = 'queued' \
-               AND ( \
-                   c.revoked_at IS NOT NULL \
-                   OR c.enabled_session_id IS NULL \
-                   OR COALESCE(c.acting_tenant_id, c.tenant_id) <> m.tenant_id \
-                   OR NOT EXISTS ( \
-                       SELECT 1 FROM sessions s \
-                       WHERE s.id = c.enabled_session_id AND s.expires_at > now() \
-                   ) \
-               ) \
-             RETURNING DISTINCT m.connection_id",
-            &[
-                &tenant,
-                &user,
-                &REASON_REVOKED,
-                &REASON_SWITCHED_OFF,
-                &REASON_TENANT_MOVED,
-                &REASON_SESSION_ENDED,
-            ],
-        )
-        .await?;
-    for row in rows {
-        let conn_id: i64 = row.get(0);
-        let payload = format!("conn:{conn_id}");
-        let _ = client
-            .execute(
-                "SELECT pg_notify($1, $2)",
-                &[&CHAT_NOTIFY_CHANNEL, &payload],
+impl AgentAccess {
+    /// Level-triggered cleanup: checks queued messages for `(scope.tenant(),
+    /// scope.user())` against live connection state and the `Sessions` facade,
+    /// marking orphaned messages `not_delivered` with `Change` records.
+    async fn fail_orphaned_chat_messages(&self, db: &mut Db, scope: &Scope) -> Result<()> {
+        let tenant = scope.tenant();
+        let user = scope.user();
+        struct OrphanCandidate {
+            conn_id: i64,
+            revoked: bool,
+            enabled_session: Option<String>,
+            conn_tenant: i64,
+            conn_user: i64,
+            identity: Option<i64>,
+            working_tenant: i64,
+        }
+        let candidates: Vec<OrphanCandidate> = {
+            let client = db.get().await?;
+            client
+                .query(
+                    "SELECT DISTINCT c.id, c.revoked_at IS NOT NULL, c.enabled_session_id, \
+                            c.tenant_id, c.user_id, c.identity_id, \
+                            COALESCE(c.acting_tenant_id, c.tenant_id) \
+                     FROM core_agent_chat_messages m \
+                     JOIN core_agent_connections c ON c.id = m.connection_id \
+                     WHERE m.tenant_id=$1 AND m.user_id=$2 \
+                       AND m.direction='staff' AND m.status='queued'",
+                    &[&tenant, &user],
+                )
+                .await?
+                .into_iter()
+                .map(|r| OrphanCandidate {
+                    conn_id: r.get(0),
+                    revoked: r.get(1),
+                    enabled_session: r.get(2),
+                    conn_tenant: r.get(3),
+                    conn_user: r.get(4),
+                    identity: r.get(5),
+                    working_tenant: r.get(6),
+                })
+                .collect()
+        };
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        let mut to_fail: Vec<(i64, &'static str)> = Vec::new();
+        {
+            let client = db.get().await?;
+            for c in candidates {
+                if c.revoked {
+                    to_fail.push((c.conn_id, REASON_REVOKED));
+                } else if c.working_tenant != tenant {
+                    to_fail.push((c.conn_id, REASON_TENANT_MOVED));
+                } else if let Some(session_id) = c.enabled_session.as_deref() {
+                    if !self
+                        .holder_live(
+                            &**client,
+                            c.conn_tenant,
+                            c.conn_user,
+                            c.identity,
+                            session_id,
+                        )
+                        .await?
+                    {
+                        to_fail.push((c.conn_id, REASON_SESSION_ENDED));
+                    }
+                } else {
+                    to_fail.push((c.conn_id, REASON_SWITCHED_OFF));
+                }
+            }
+        }
+        if to_fail.is_empty() {
+            return Ok(());
+        }
+        let client = db.get_mut().await?;
+        let mut tx = self
+            .mutations
+            .begin(
+                client,
+                bilibi_database::Context::system(
+                    tenant,
+                    "core/agent.chat",
+                    "agent_chat.message.expire_orphaned",
+                ),
             )
-            .await;
+            .await?;
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                let mut all_changes = Vec::new();
+                for (conn_id, reason) in to_fail {
+                    let (_, changes) =
+                        fail_queued_for_connections_in(sql, &[conn_id], Some(tenant), reason)
+                            .await?;
+                    all_changes.extend(changes);
+                }
+                Ok(((), all_changes))
+            })
+        })
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
-    let _ = access;
-    Ok(())
 }
 
 impl AgentAccess {
@@ -453,7 +518,7 @@ impl AgentAccess {
                 .is_some()
         };
         if taken {
-            return Err(OAuthError::InvalidRequest);
+            return Err(OAuthError::HandleTaken);
         }
         let new_handle = handle.clone();
         let old_for_audit = old.clone();
@@ -496,7 +561,8 @@ impl AgentAccess {
     }
 
     /// Returns the signed-in person's own switched-on AI apps currently working
-    /// in `scope.tenant()`, for `@` autocomplete in the Chat composer.
+    /// in `scope.tenant()`, verified through the `Sessions` facade, for `@`
+    /// autocomplete in the Chat composer.
     pub async fn addressable_chat_apps(
         &self,
         db: &Db,
@@ -511,30 +577,32 @@ impl AgentAccess {
         let rows = if let Some(identity) = owner.portable_identity() {
             client
                 .query(
-                    "SELECT c.id, COALESCE(c.handle, ''), COALESCE(c.display_label, c.agent_id) \
+                    "SELECT c.id, c.handle, COALESCE(c.display_label, c.agent_id), \
+                            c.enabled_session_id, c.tenant_id, c.user_id, c.identity_id \
                      FROM core_agent_connections c \
-                     JOIN sessions s ON s.id = c.enabled_session_id AND s.expires_at > now() \
                      WHERE c.revoked_at IS NULL \
+                       AND c.handle IS NOT NULL \
                        AND c.enabled_session_id IS NOT NULL \
                        AND COALESCE(c.acting_tenant_id, c.tenant_id) = $1 \
                        AND COALESCE(c.acting_user_id, c.user_id) = $2 \
                        AND ((c.tenant_id = $1 AND c.user_id = $2) OR c.identity_id = $3) \
-                     ORDER BY lower(COALESCE(c.handle, c.agent_id)), c.id",
+                     ORDER BY lower(c.handle), c.id",
                     &[&scope.tenant(), &scope.user(), &identity],
                 )
                 .await?
         } else {
             client
                 .query(
-                    "SELECT c.id, COALESCE(c.handle, ''), COALESCE(c.display_label, c.agent_id) \
+                    "SELECT c.id, c.handle, COALESCE(c.display_label, c.agent_id), \
+                            c.enabled_session_id, c.tenant_id, c.user_id, c.identity_id \
                      FROM core_agent_connections c \
-                     JOIN sessions s ON s.id = c.enabled_session_id AND s.expires_at > now() \
                      WHERE c.revoked_at IS NULL \
+                       AND c.handle IS NOT NULL \
                        AND c.enabled_session_id IS NOT NULL \
                        AND COALESCE(c.acting_tenant_id, c.tenant_id) = $1 \
                        AND COALESCE(c.acting_user_id, c.user_id) = $2 \
                        AND c.tenant_id = $1 AND c.user_id = $2 \
-                     ORDER BY lower(COALESCE(c.handle, c.agent_id)), c.id",
+                     ORDER BY lower(c.handle), c.id",
                     &[&scope.tenant(), &scope.user()],
                 )
                 .await?
@@ -542,13 +610,24 @@ impl AgentAccess {
         let mut apps = Vec::with_capacity(rows.len());
         for row in rows {
             let id: i64 = row.get(0);
-            let raw_handle: String = row.get(1);
+            let handle: String = row.get(1);
             let label: String = row.get(2);
-            let handle = if valid_handle(&raw_handle) {
-                raw_handle
-            } else {
-                slugify_handle(&label)
-            };
+            let session_id: String = row.get(3);
+            let conn_tenant: i64 = row.get(4);
+            let conn_user: i64 = row.get(5);
+            let conn_identity: Option<i64> = row.get(6);
+            if !self
+                .holder_live(
+                    &**client,
+                    conn_tenant,
+                    conn_user,
+                    conn_identity,
+                    &session_id,
+                )
+                .await?
+            {
+                continue;
+            }
             apps.push(AddressableApp {
                 connection_id: id,
                 handle,
@@ -679,15 +758,15 @@ impl AgentAccess {
     /// Loads one conversation and its messages for the owning staff person.
     pub async fn get_conversation(
         &self,
-        db: &Db,
+        db: &mut Db,
         scope: &Scope,
         conversation_id: &str,
     ) -> std::result::Result<(ConversationDetail, Vec<ChatMessage>), OAuthError> {
         if !valid_chat_id(conversation_id) {
             return Err(OAuthError::NotFound);
         }
+        let _ = self.fail_orphaned_chat_messages(db, scope).await;
         let client = db.get().await?;
-        let _ = fail_orphaned_for_owner(self, &**client, scope.tenant(), scope.user()).await;
         let row = client
             .query_opt(
                 "SELECT id, title, last_replied_connection_id, created_at, updated_at \
@@ -732,29 +811,20 @@ impl AgentAccess {
             .await?;
         let messages = msg_rows
             .into_iter()
-            .map(|r| {
-                let raw_handle: String = r.get(5);
-                let label: String = r.get(6);
-                let handle = if valid_handle(&raw_handle) {
-                    raw_handle
-                } else {
-                    slugify_handle(&label)
-                };
-                ChatMessage {
-                    seq: r.get(0),
-                    id: r.get(1),
-                    conversation_id: r.get(2),
-                    direction: r.get(3),
-                    connection_id: r.get(4),
-                    app_handle: handle,
-                    app_label: label,
-                    in_reply_to_id: r.get(7),
-                    body: r.get(8),
-                    status: r.get(9),
-                    failure_reason: r.get(10),
-                    delivery_count: r.get(11),
-                    created_at: r.get(12),
-                }
+            .map(|r| ChatMessage {
+                seq: r.get(0),
+                id: r.get(1),
+                conversation_id: r.get(2),
+                direction: r.get(3),
+                connection_id: r.get(4),
+                app_handle: r.get(5),
+                app_label: r.get(6),
+                in_reply_to_id: r.get(7),
+                body: r.get(8),
+                status: r.get(9),
+                failure_reason: r.get(10),
+                delivery_count: r.get(11),
+                created_at: r.get(12),
             })
             .collect();
         Ok((detail, messages))
@@ -868,12 +938,12 @@ impl AgentAccess {
                 message: "Address one of your switched-on AI apps with @handle.".into(),
             });
         };
-        // Recheck connection is still live, on, and working in this tenant under lock.
-        let conn_ok = tx
+        // Recheck connection is still live, on (via Sessions facade), and working in this tenant under lock.
+        let conn_row = tx
             .sql()
             .query_opt(
-                "SELECT 1 FROM core_agent_connections c \
-                 JOIN sessions s ON s.id = c.enabled_session_id AND s.expires_at > now() \
+                "SELECT c.enabled_session_id, c.tenant_id, c.user_id, c.identity_id \
+                 FROM core_agent_connections c \
                  WHERE c.id=$1 AND c.revoked_at IS NULL \
                    AND COALESCE(c.acting_tenant_id, c.tenant_id)=$2 \
                    AND COALESCE(c.acting_user_id, c.user_id)=$3 \
@@ -881,8 +951,23 @@ impl AgentAccess {
                 &[&target.connection_id, &scope.tenant(), &scope.user()],
             )
             .await
-            .map_err(pg_err)?
-            .is_some();
+            .map_err(pg_err)?;
+        let conn_ok = match conn_row {
+            Some(row) => {
+                let enabled_session: Option<String> = row.get(0);
+                let conn_tenant: i64 = row.get(1);
+                let conn_user: i64 = row.get(2);
+                let conn_identity: Option<i64> = row.get(3);
+                match enabled_session.as_deref() {
+                    Some(session_id) => self
+                        .holder_live(tx.sql(), conn_tenant, conn_user, conn_identity, session_id)
+                        .await
+                        .map_err(db_err)?,
+                    None => false,
+                }
+            }
+            None => false,
+        };
         if !conn_ok {
             return Err(ChatError::Invalid {
                 field: "message".into(),
@@ -936,8 +1021,8 @@ impl AgentAccess {
                     let seq: i64 = row.get(0);
                     let created_at: SystemTime = row.get(1);
                     sql.execute(
-                        "UPDATE core_agent_chat_conversations SET updated_at=now() WHERE id=$1",
-                        &[&conv_id_for_mut],
+                        "UPDATE core_agent_chat_conversations SET updated_at=now() WHERE id=$1 AND tenant_id=$2",
+                        &[&conv_id_for_mut, &tenant],
                     )
                     .await?;
                     let payload = format!("conn:{conn_id}");
@@ -989,8 +1074,9 @@ impl AgentAccess {
     }
 
     /// Rechecks that the calling AI connection is live, switched on (with live
-    /// holder session), working in `scope.tenant()`, and that tenant AI Connect
-    /// is turned on.
+    /// holder session via Sessions facade), its owner still holds an active
+    /// membership in `scope.tenant()`, it works in `scope.tenant()`, and tenant
+    /// AI Connect is turned on.
     async fn check_agent_chat_ready(
         &self,
         client: &(impl GenericClient + Sync),
@@ -1008,7 +1094,7 @@ impl AgentAccess {
         let row = client
             .query_opt(
                 "SELECT revoked_at IS NULL, enabled_session_id, tenant_id, user_id, identity_id, \
-                        COALESCE(acting_tenant_id, tenant_id), COALESCE(acting_user_id, user_id) \
+                        acting_tenant_id, acting_user_id, acting_company_id \
                  FROM core_agent_connections WHERE id=$1",
                 &[&conn_id],
             )
@@ -1023,8 +1109,11 @@ impl AgentAccess {
         let conn_tenant: i64 = row.get(2);
         let conn_user: i64 = row.get(3);
         let conn_identity: Option<i64> = row.get(4);
-        let working_tenant: i64 = row.get(5);
-        let working_user: i64 = row.get(6);
+        let acting_tenant: Option<i64> = row.get(5);
+        let acting_user: Option<i64> = row.get(6);
+        let acting_company: Option<i64> = row.get(7);
+        let working_tenant = acting_tenant.unwrap_or(conn_tenant);
+        let working_user = acting_user.unwrap_or(conn_user);
         let Some(session_id) = enabled_session.as_deref() else {
             return Err(ChatError::Refusal(ChatRefusal::new(
                 403,
@@ -1049,7 +1138,25 @@ impl AgentAccess {
                 REASON_TENANT_MOVED,
             )));
         }
-        Ok(conn_id)
+        let working_target = crate::working::WorkingTarget {
+            connection_id: conn_id,
+            tenant: conn_tenant,
+            user: conn_user,
+            enabled_session: Some(session_id),
+            acting: acting_tenant.zip(acting_user),
+            acting_company,
+            identity: conn_identity,
+        };
+        match self.working_scope_for(client, &working_target).await {
+            Ok(_) => Ok(conn_id),
+            Err(OAuthError::TenantUnavailable) => Err(ChatError::Refusal(ChatRefusal::new(
+                409,
+                "tenant_unavailable",
+                "Your access to this tenant is no longer available.",
+            ))),
+            Err(OAuthError::Other(err)) => Err(ChatError::Backend(err)),
+            Err(_) => Err(ChatError::Unauthorized),
+        }
     }
 
     async fn try_deliver_batch(
@@ -1121,8 +1228,8 @@ impl AgentAccess {
                     sql.execute(
                         "UPDATE core_agent_chat_messages \
                          SET status='delivered', delivery_count=$2, delivered_at=COALESCE(delivered_at, now()) \
-                         WHERE seq=$1",
-                        &[&seq, &new_count],
+                         WHERE seq=$1 AND tenant_id=$3",
+                        &[&seq, &new_count, &tenant],
                     )
                     .await?;
                     changes.push(Change {
@@ -1228,8 +1335,8 @@ impl AgentAccess {
                         sql.execute(
                             "UPDATE core_agent_chat_messages \
                              SET status='read', acked_at=COALESCE(acked_at, now()) \
-                             WHERE seq=$1 AND status='delivered'",
-                            &[&seq],
+                             WHERE seq=$1 AND tenant_id=$2 AND status='delivered'",
+                            &[&seq, &tenant],
                         )
                         .await?;
                         changes.push(Change {
@@ -1264,12 +1371,27 @@ impl ChatTransport for AgentAccess {
         input: ChatNextInput,
     ) -> ChatFuture<'a, Value> {
         Box::pin(async move {
+            if input.wait_seconds > 25 {
+                return Err(ChatError::Invalid {
+                    field: "wait_seconds".into(),
+                    message: "wait_seconds must be between 0 and 25.".into(),
+                });
+            }
+            let limit = match input.limit {
+                None => 10_i64,
+                Some(n) if (1..=20).contains(&n) => i64::from(n),
+                Some(_) => {
+                    return Err(ChatError::Invalid {
+                        field: "limit".into(),
+                        message: "limit must be between 1 and 20.".into(),
+                    });
+                }
+            };
             let conn_id = {
                 let client = db.get().await.map_err(db_err)?;
                 self.check_agent_chat_ready(&**client, scope).await?
             };
             let acked = self.ack_messages(db, scope, conn_id, &input.ack).await?;
-            let limit = i64::from(input.limit.unwrap_or(10).clamp(1, 20));
             let first = self
                 .try_deliver_batch(db, scope, conn_id, &acked, limit)
                 .await?;
@@ -1426,12 +1548,30 @@ impl ChatTransport for AgentAccess {
                 .sql()
                 .query_opt(
                     "SELECT seq, conversation_id, tenant_id, user_id, direction, connection_id, status \
-                     FROM core_agent_chat_messages WHERE id=$1 FOR UPDATE",
-                    &[&input.message_id],
+                     FROM core_agent_chat_messages WHERE id=$1 AND connection_id=$2 FOR UPDATE",
+                    &[&input.message_id, &conn_id],
                 )
                 .await
-                .map_err(pg_err)?
-                .ok_or(ChatError::NotFound)?;
+                .map_err(pg_err)?;
+            let row = match row {
+                Some(row) => row,
+                None => {
+                    let exists = tx
+                        .sql()
+                        .query_opt(
+                            "SELECT 1 FROM core_agent_chat_messages WHERE id=$1 AND tenant_id=$2",
+                            &[&input.message_id, &scope.tenant()],
+                        )
+                        .await
+                        .map_err(pg_err)?
+                        .is_some();
+                    return Err(if exists {
+                        ChatError::Forbidden
+                    } else {
+                        ChatError::NotFound
+                    });
+                }
+            };
             let parent_seq: i64 = row.get(0);
             let conv_id: String = row.get(1);
             let msg_tenant: i64 = row.get(2);
@@ -1497,15 +1637,15 @@ impl ChatTransport for AgentAccess {
                          SET status='replied', \
                              acked_at=COALESCE(acked_at, now()), \
                              replied_at=COALESCE(replied_at, now()) \
-                         WHERE seq=$1",
-                        &[&parent_seq],
+                         WHERE seq=$1 AND tenant_id=$2",
+                        &[&parent_seq, &msg_tenant],
                     )
                     .await?;
                     sql.execute(
                         "UPDATE core_agent_chat_conversations \
                          SET last_replied_connection_id=$2, updated_at=now() \
-                         WHERE id=$1",
-                        &[&conv_id_mut, &conn_id],
+                         WHERE id=$1 AND tenant_id=$3",
+                        &[&conv_id_mut, &conn_id, &msg_tenant],
                     )
                     .await?;
                     // Audit carries metadata only; reply text stays out of audit.

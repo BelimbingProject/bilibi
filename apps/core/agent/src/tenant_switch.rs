@@ -147,11 +147,18 @@ pub(crate) async fn switch_off_in(
         crate::confirmations::cancel_pending_for_tenant_in(tx.sql(), scope.tenant())
             .await
             .map_err(AgentError::Backend)?;
-    let _failed_chat_users = crate::chat::fail_queued_for_tenant_in(
-        tx.sql(),
-        scope.tenant(),
-        crate::chat::REASON_TENANT_OFF,
-    )
+    let tenant_for_chat = scope.tenant();
+    tx.mutate(move |sql| {
+        Box::pin(async move {
+            let (_, changes) = crate::chat::fail_queued_for_tenant_in(
+                sql,
+                tenant_for_chat,
+                crate::chat::REASON_TENANT_OFF,
+            )
+            .await?;
+            Ok(((), changes))
+        })
+    })
     .await
     .map_err(AgentError::Backend)?;
     let working_connections: Vec<i64> = tx

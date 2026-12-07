@@ -14,7 +14,7 @@
 {% endif %}
 {% call ui::card(id="chat-thread-card", title="Messages") %}
 {% if messages.is_empty() %}
-<p id="chat-thread-empty" class="text-ink-muted">No messages yet. Address one of your switched-on AI apps below with <code>@handle</code>.</p>
+{{ thread_empty }}
 {% else %}
 <ol id="chat-messages" class="divide-y divide-line">
 {% for msg in messages %}
@@ -41,16 +41,16 @@
 <p id="chat-default-recipient" class="text-xs text-ink-muted">Type <code>@</code> to pick one of your switched-on AI apps.</p>
 {% endif %}
 {% if !apps.is_empty() %}
-<div id="chat-handle-chips" class="flex flex-wrap items-center gap-1.5">
+<div id="chat-handle-chips" data-mention-chips class="flex flex-wrap items-center gap-2">
 <span class="text-xs text-ink-subtle">Switched on:</span>
 {% for app in apps %}
-<button type="button" data-insert-mention="@{{ app.handle }}" class="rounded-md border border-control-line bg-surface px-2 py-0.5 text-xs font-medium text-ink hover:bg-surface-sunken">@{{ app.handle }}</button>
+{% call ui::button(id="chat-chip-{}"|format(app.handle), button_type="button", variant=bilibi_ui::ButtonVariant::Secondary, data_key=app.handle) %}@{{ app.handle }}{% endcall %}
 {% endfor %}
 </div>
 {% else %}
-<p id="chat-no-apps" class="text-xs text-ink-muted">No AI apps are switched on in this tenant. Open <a class="text-link underline" href="/settings/ai-connections">AI Connect</a> to switch one on.</p>
+{{ no_apps_empty }}
 {% endif %}
-<div data-mention-menu data-live-ignore class="hidden absolute z-20 left-0 right-0 max-h-48 overflow-y-auto rounded-md border border-line bg-surface shadow-sm"></div>
+<div id="chat-mention-menu" data-mention-menu data-live-ignore role="listbox" aria-label="Switched-on AI apps" class="hidden absolute z-20 left-0 right-0 max-h-48 overflow-y-auto rounded-md border border-line bg-surface shadow-sm"></div>
 {% call form::form(id="chat-send-form", event="send_chat_message", actions=send_actions) %}
 {% call form::input(field=message_field) %}{% endcall %}
 {% endcall %}
