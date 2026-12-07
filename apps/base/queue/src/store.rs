@@ -308,6 +308,10 @@ pub(crate) async fn clear_ai_hold_for_tenant(
 /// Resumes a `held` job in the browser so the executor can claim it.
 /// Refuses AI agent scopes so turning AI Connect back on cannot auto-resume
 /// held jobs without the person who started them acting in the browser.
+/// The person takes the work over: `ai_connection_id` is cleared so its
+/// continuation slices, retries and deferrals are no longer AI work and are
+/// not held again while AI Connect stays off. The audit change keeps the old
+/// connection ID so history still shows that an AI started it.
 pub async fn resume_for(tx: &mut MutationTransaction<'_>, scope: &Scope, id: i64) -> Result<State> {
     if id <= 0 {
         return Err(Error::Invalid);
@@ -333,7 +337,7 @@ pub async fn resume_for(tx: &mut MutationTransaction<'_>, scope: &Scope, id: i64
             let worker: String = row.get("worker_id");
             let ai_connection: Option<i64> = row.get("ai_connection_id");
             sql.execute(
-                "UPDATE base_queue_jobs SET state='available',held_at=NULL,hold_reason=NULL,available_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1",
+                "UPDATE base_queue_jobs SET state='available',held_at=NULL,hold_reason=NULL,ai_connection_id=NULL,available_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1",
                 &[&id],
             )
             .await?;
@@ -342,8 +346,8 @@ pub async fn resume_for(tx: &mut MutationTransaction<'_>, scope: &Scope, id: i64
                 vec![Change {
                     kind: "base/queue.job".into(),
                     id,
-                    old: json!({"state": old, "hold_reason": hold_reason}),
-                    new: json!({"state": "available", "worker": worker, "ai_connection_id": ai_connection}),
+                    old: json!({"state": old, "hold_reason": hold_reason, "ai_connection_id": ai_connection}),
+                    new: json!({"state": "available", "worker": worker, "ai_connection_id": null}),
                 }],
             ))
         })

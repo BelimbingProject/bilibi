@@ -16,7 +16,10 @@
 //!    show a held run as waiting because AI Connect was turned off and let its
 //!    starter resume or cancel it in the browser; resumed runs finish cleanly
 //!    through the real Queue executor.
-//! 5. Audit (`base_audit_mutations`) records each hold and each resume.
+//! 5. A browser resume takes the work over: a held multi-slice job resumed
+//!    while AI Connect is still off loses `ai_connection_id`, so its next
+//!    slice is available, not held.
+//! 6. Audit (`base_audit_mutations`) records each hold and each resume.
 //!
 //! Pass `--serve` with `APP_ORIGIN` and `BIND_ADDR` to serve a disposable
 //! instance with held AI-queued import and bulk-update runs for browser proof.
@@ -58,6 +61,8 @@ static SLICE1_STARTED: OnceLock<Arc<Notify>> = OnceLock::new();
 static SLICE1_PROCEED: OnceLock<Arc<Notify>> = OnceLock::new();
 static SLICE2_JOB_ID: AtomicI64 = AtomicI64::new(0);
 static SLICE2_RAN: AtomicBool = AtomicBool::new(false);
+static SLICE3_JOB_ID: AtomicI64 = AtomicI64::new(0);
+static SLICE3_RAN: AtomicBool = AtomicBool::new(false);
 
 fn slice1_started() -> &'static Arc<Notify> {
     SLICE1_STARTED.get_or_init(|| Arc::new(Notify::new()))
@@ -79,13 +84,17 @@ impl Handler for SliceHandler {
     ) -> HandlerFuture<'a> {
         Box::pin(async move {
             let slice = args["slice"].as_i64().unwrap_or(0);
-            if slice == 2 {
-                SLICE2_RAN.store(true, Ordering::SeqCst);
+            if slice == 3 {
+                SLICE3_RAN.store(true, Ordering::SeqCst);
                 return Outcome::Completed;
             }
-            slice1_started().notify_one();
-            db.release();
-            slice1_proceed().notified().await;
+            if slice == 2 {
+                SLICE2_RAN.store(true, Ordering::SeqCst);
+            } else {
+                slice1_started().notify_one();
+                db.release();
+                slice1_proceed().notified().await;
+            }
             let Some(scope) = execution.scope() else {
                 return Outcome::Cancel("missing_scope");
             };
@@ -100,7 +109,13 @@ impl Handler for SliceHandler {
             };
             let Ok(next) = self
                 .queue
-                .enqueue_next(&mut tx, execution, scope, SLICE_WORKER, json!({"slice": 2}))
+                .enqueue_next(
+                    &mut tx,
+                    execution,
+                    scope,
+                    SLICE_WORKER,
+                    json!({"slice": slice + 1}),
+                )
                 .await
             else {
                 return Outcome::Retry("enqueue_failed");
@@ -108,7 +123,12 @@ impl Handler for SliceHandler {
             if tx.commit().await.is_err() {
                 return Outcome::Retry("commit_failed");
             }
-            SLICE2_JOB_ID.store(next.id(), Ordering::SeqCst);
+            let next_id = if slice == 2 {
+                &SLICE3_JOB_ID
+            } else {
+                &SLICE2_JOB_ID
+            };
+            next_id.store(next.id(), Ordering::SeqCst);
             Outcome::Completed
         })
     }
@@ -1043,6 +1063,77 @@ async fn main() -> Result<()> {
         );
     }
 
+    // C2: The starter resumes held slice 2 in the browser while AI Connect is
+    // still off. A browser resume takes the work over: slice 2 runs, and the
+    // slice 3 it queues is no longer AI work, so it is available, not held.
+    {
+        let client = db.get_mut().await?;
+        let mut tx = mutations
+            .begin(
+                client,
+                browser_t1.mutation_context("walkthrough.resume_slice2"),
+            )
+            .await?;
+        bilibi_queue::resume_for(&mut tx, &browser_t1, job_slice2).await?;
+        tx.commit().await?;
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let job_slice3 = loop {
+        let id = SLICE3_JOB_ID.load(Ordering::SeqCst);
+        if id > 0 {
+            break id;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(internal("resumed slice 2 did not enqueue slice 3"));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let mut s_slice3 = bilibi_queue::lookup(&**db.get().await?, 1, job_slice3).await?;
+    let first_slice3_state = s_slice3.state;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while s_slice3.state != State::Completed
+        && s_slice3.state != State::Held
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        s_slice3 = bilibi_queue::lookup(&**db.get().await?, 1, job_slice3).await?;
+    }
+    {
+        let client = db.get().await?;
+        let conns: Vec<Option<i64>> = client
+            .query(
+                "SELECT ai_connection_id FROM base_queue_jobs WHERE id = ANY($1) ORDER BY id",
+                &[&vec![job_slice2, job_slice3]],
+            )
+            .await?
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        let audit_conn: Option<i64> = client
+            .query_opt(
+                "SELECT (old_values->>'ai_connection_id')::bigint FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='base/queue.job' AND auditable_id=$1 AND old_values->>'state'='held' AND new_values->>'state'='available'",
+                &[&job_slice2.to_string()],
+            )
+            .await?
+            .and_then(|row| row.get(0));
+        checks.check(
+            "C2: Browser resume of a held slice while AI Connect is off clears ai_connection_id; its next slice is available, not held, and runs",
+            SLICE2_RAN.load(Ordering::SeqCst)
+                && conns == vec![None, None]
+                && first_slice3_state != State::Held
+                && s_slice3.state == State::Completed
+                && s_slice3.hold_reason.is_none()
+                && SLICE3_RAN.load(Ordering::SeqCst)
+                && audit_conn == Some(conn_t1),
+            format!(
+                "slice3_id={job_slice3} first_state={first_slice3_state:?} state={:?} reason={:?} conns={conns:?} slice3_ran={} audit_old_conn={audit_conn:?}",
+                s_slice3.state,
+                s_slice3.hold_reason,
+                SLICE3_RAN.load(Ordering::SeqCst)
+            ),
+        );
+    }
+
     let browser_final = wait_for_import_done(db, &bulk, &browser_t1, import_browser_id).await?;
     checks.check(
         "Executor completes browser-queued import while leaving held jobs untouched",
@@ -1269,7 +1360,7 @@ async fn main() -> Result<()> {
     );
 
     // 8. Audit records each hold (6 from switch-off + 1 continuation slice = 7),
-    // each AI-off cancel (1), and each resume (2).
+    // each AI-off cancel (1), and each resume (import, update and slice 2 = 3).
     {
         let client = db.get().await?;
         let held_audit_count: i64 = client
@@ -1294,8 +1385,8 @@ async fn main() -> Result<()> {
             .await?
             .get(0);
         checks.check(
-            "Audit records every hold (7), AI-off cancel (1) and resume (2)",
-            held_audit_count == 7 && cancelled_audit_count == 1 && resumed_audit_count == 2,
+            "Audit records every hold (7), AI-off cancel (1) and resume (3)",
+            held_audit_count == 7 && cancelled_audit_count == 1 && resumed_audit_count == 3,
             format!("held_mutations={held_audit_count} cancelled_mutations={cancelled_audit_count} resumed_mutations={resumed_audit_count}"),
         );
     }
