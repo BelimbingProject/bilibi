@@ -185,6 +185,9 @@ async fn main() -> Result<()> {
     let registry = app
         .services
         .get::<bilibi_base::agent_api::Registry>("base/agent_api.registry")?;
+    let settings = app
+        .services
+        .get::<bilibi_base::settings::Settings>("base/settings.store")?;
     let server_app = app.clone();
     tokio::spawn(async move {
         let _ = axum::serve(
@@ -677,7 +680,7 @@ async fn main() -> Result<()> {
             .await?;
         client
             .execute(
-                "UPDATE core_agent_confirmations SET status='pending',ended_at=NULL WHERE id=$1",
+                "UPDATE core_agent_confirmations SET status='pending',cancelled_by=NULL,ended_at=NULL WHERE id=$1",
                 &[&confirm_t1],
             )
             .await?;
@@ -972,6 +975,207 @@ async fn main() -> Result<()> {
         format!("status={} body={}", r.status, r.body),
     );
 
+    // 5b. Follow-up review checks (#1166):
+    // - Confirmation cancelled for another reason (cancelled_by IS NULL) stays Cancelled, not "AI Connect is off".
+    // - GET /ai/confirm/{pending} shows "AI Connect is off" without mutating the row (no write on GET).
+    // - Consent page (/oauth/device) shows the off notice while Tenant 1 is off.
+    // - Raising permission via /settings/ai-connections while off is refused (lowering still works).
+    // - Status-bar AI tag reflects working tenant (active in Tenant 2 -> not "AI · Off").
+    // - Browser recovery (work_in_current_tenant) rescues a portable connection stranded in an off tenant.
+    {
+        let client = db.get().await?;
+        let manual_cancel_id = "dddddddddddddddddddddddddddddddd";
+        let untouched_pending_id = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+        client
+            .execute(
+                "INSERT INTO core_agent_confirmations(id,tenant_id,user_id,step_up_tenant_id,step_up_user_id,connection_id,connection_tenant_id,connection_user_id,browser_session_hash,kind,operation,reason,requested_permission,status,ended_at,expires_at) VALUES($1,1,1,1,1,$2,1,1,sha256(convert_to($3,'UTF8')),'permission','core.agent.permission.raise','code_required','full','cancelled',now(),now()+interval '10 minutes') ON CONFLICT (id) DO NOTHING",
+                &[&manual_cancel_id, &api_conn, &session_t1_id],
+            )
+            .await?;
+        client
+            .execute(
+                "INSERT INTO core_agent_confirmations(id,tenant_id,user_id,step_up_tenant_id,step_up_user_id,connection_id,connection_tenant_id,connection_user_id,browser_session_hash,kind,operation,reason,requested_permission,status,expires_at) VALUES($1,1,1,1,1,$2,1,1,sha256(convert_to($3,'UTF8')),'permission','core.agent.permission.raise','code_required','full','pending',now()+interval '10 minutes') ON CONFLICT (id) DO NOTHING",
+                &[&untouched_pending_id, &api_conn, &session_t1_id],
+            )
+            .await?;
+
+        let r = send_http(
+            &addr,
+            "GET",
+            &format!("/ai/confirm/{manual_cancel_id}"),
+            &[("Cookie", &cookie_t1)],
+            &[],
+        )
+        .await?;
+        run.check(
+            "confirmation cancelled for another reason keeps Cancelled state while Tenant 1 is off",
+            r.status == 200 && !r.body.contains("AI Connect is off"),
+            format!("status={}", r.status),
+        );
+
+        let r = send_http(
+            &addr,
+            "GET",
+            &format!("/ai/confirm/{untouched_pending_id}"),
+            &[("Cookie", &cookie_t1)],
+            &[],
+        )
+        .await?;
+        let still_pending: String = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT status FROM core_agent_confirmations WHERE id=$1",
+                &[&untouched_pending_id],
+            )
+            .await?
+            .get(0);
+        run.check(
+            "GET /ai/confirm on pending row while off shows off message without mutating DB",
+            r.status == 200 && r.body.contains("AI Connect is off") && still_pending == "pending",
+            format!("status={} db_status={still_pending}", r.status),
+        );
+
+        let r = send_http(
+            &addr,
+            "GET",
+            "/oauth/device",
+            &[("Cookie", &cookie_t1)],
+            &[],
+        )
+        .await?;
+        run.check(
+            "device consent page shows off notice while Tenant 1 is off",
+            r.status == 200
+                && r.body
+                    .contains("An administrator turned AI Connect off in this tenant."),
+            format!("status={}", r.status),
+        );
+
+        let r = send_http(
+            &addr,
+            "GET",
+            "/settings/ai-connections",
+            &[("Cookie", &cookie_t1)],
+            &[],
+        )
+        .await?;
+        run.check(
+            "status-bar AI tag stays active when a portable connection works in an enabled tenant",
+            r.status == 200
+                && r.body.contains("id=\"app-ai-tag\"")
+                && !r.body.contains(">AI · Off<")
+                && r.body.contains("Work in this tenant"),
+            format!("status={}", r.status),
+        );
+
+        let browser_t2 = {
+            let client = db.get().await?;
+            sessions.check(&**client, session_t2_raw).await?
+        };
+        // Stranded portable connection homed in Tenant 2 (On) but working in Tenant 1 (Off)
+        // recovers via browser work_in_current_tenant.
+        let (stranded_conn, stranded_token) = connect_device(
+            db,
+            &grants,
+            &browser_t2,
+            "stranded-portable-agent",
+            None,
+            &mcp_resource,
+        )
+        .await
+        .map_err(internal)?;
+        let stranded_auth = format!("Bearer {stranded_token}");
+        db.get()
+            .await?
+            .execute(
+                "UPDATE core_agent_connections SET acting_tenant_id=1, acting_user_id=1, permission_level='skip_review' WHERE id=$1",
+                &[&stranded_conn],
+            )
+            .await?;
+        let r = send_http(
+            &addr,
+            "GET",
+            "/api/v1/hello",
+            &[("Authorization", &stranded_auth)],
+            &[],
+        )
+        .await?;
+        run.check(
+            "portable connection stranded in off Tenant 1 is refused with 403 ai_tenant_off",
+            r.status == 403 && r.json()["error"] == "ai_tenant_off",
+            format!("status={} body={}", r.status, r.body),
+        );
+        let r = send_http(
+            &addr,
+            "POST",
+            "/api/v1/plans",
+            &[
+                ("Authorization", &stranded_auth),
+                ("Content-Type", "application/json"),
+            ],
+            &switch_off_plan,
+        )
+        .await?;
+        run.check(
+            "POST /api/v1/plans in switched-off Tenant 1 refuses with 403 ai_tenant_off",
+            r.status == 403 && r.json()["error"] == "ai_tenant_off",
+            format!("status={} body={}", r.status, r.body),
+        );
+        let agent_work_here = grants
+            .work_in_current_tenant(
+                db,
+                &browser_t2.clone().for_agent(
+                    stranded_conn,
+                    Some(&session_t2_id),
+                    "walkthrough-work-here".into(),
+                    None,
+                ),
+                stranded_conn,
+            )
+            .await;
+        run.check(
+            "work_in_current_tenant refuses agent scope",
+            matches!(agent_work_here, Err(OAuthError::AccessDenied)),
+            format!("result={agent_work_here:?}"),
+        );
+        grants
+            .work_in_current_tenant(db, &browser_t2, stranded_conn)
+            .await
+            .map_err(internal)?;
+        let row = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT acting_tenant_id, permission_level, enabled_session_id FROM core_agent_connections WHERE id=$1",
+                &[&stranded_conn],
+            )
+            .await?;
+        let acting_after: Option<i64> = row.get(0);
+        let perm_after: String = row.get(1);
+        let session_after: Option<String> = row.get(2);
+        let r = send_http(
+            &addr,
+            "GET",
+            "/api/v1/hello",
+            &[("Authorization", &stranded_auth)],
+            &[],
+        )
+        .await?;
+        run.check(
+            "work_in_current_tenant clears acting_tenant_id, binds current session, preserves permission, and restores access in Tenant 2",
+            acting_after.is_none()
+                && perm_after == "skip_review"
+                && session_after.as_deref() == Some(session_t2_id.as_str())
+                && r.status == 200,
+            format!(
+                "acting={acting_after:?} perm={perm_after} session_matches={} status={}",
+                session_after.as_deref() == Some(session_t2_id.as_str()),
+                r.status
+            ),
+        );
+    }
+
     // 6. Verify Tenant 2 and portable connection working in Tenant 2 are unaffected.
     let r = send_http(
         &addr,
@@ -1140,6 +1344,45 @@ async fn main() -> Result<()> {
             && !r.body.contains("AI Connect is off"),
         format!("status={}", r.status),
     );
+
+    // Lock-pairing check (#1166 item 1): holding lock_tenant_override_shared on
+    // Tenant 1 blocks switch-off's lock_tenant_override until the shared lock
+    // transaction commits.
+    {
+        db.release();
+        let mut lock_unit = pool.open();
+        let lock_client = lock_unit.get_mut().await?;
+        let lock_tx = lock_client.transaction().await?;
+        settings
+            .lock_tenant_override_shared(&*lock_tx, 1, TENANT_AI_ENABLED)
+            .await?;
+
+        let pool_for_task = pool.clone();
+        let grants_for_task = grants.clone();
+        let scope_for_task = browser_t1.clone();
+        let (acquired_tx, mut acquired_rx) = tokio::sync::oneshot::channel::<()>();
+        let waiter = tokio::spawn(async move {
+            let mut unit = pool_for_task.open();
+            grants_for_task
+                .enable_tenant_ai(&mut unit, &scope_for_task)
+                .await
+                .map_err(internal)?;
+            let _ = acquired_tx.send(());
+            Ok::<_, Error>(())
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        let blocked_while_shared_held = acquired_rx.try_recv().is_err();
+        lock_tx.commit().await?;
+        let unblocked_after_release =
+            tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
+                .await
+                .is_ok_and(|res| res.is_ok_and(|inner| inner.is_ok()));
+        run.check(
+            "lock_tenant_override_shared blocks exclusive switch-off lock until in-flight transaction commits",
+            blocked_while_shared_held && unblocked_after_release,
+            format!("blocked={blocked_while_shared_held} unblocked={unblocked_after_release}"),
+        );
+    }
 
     if run.failures > 0 {
         eprintln!("Walkthrough failed with {} failure(s).", run.failures);

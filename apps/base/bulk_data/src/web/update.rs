@@ -2,7 +2,7 @@
 //! it sets, on which records, its state and progress, Stop while it works,
 //! and each record's result. Live, so it follows the job. It reads like an import run.
 use super::{banner, dismiss, render, view, when, Confirmation, Pages, UPDATES};
-use crate::{Outcome, UpdateRun, UpdateState};
+use crate::{Outcome, UpdateRun, UpdateState, WriteError};
 use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
@@ -380,7 +380,7 @@ impl UpdatePage {
         Ok(html)
     }
 
-    async fn resume(&mut self, db: &mut Db, scope: &Scope, credential: &str) -> Result<()> {
+    async fn resume(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         let version = {
             let client = db.get().await?;
             self.pages
@@ -389,20 +389,17 @@ impl UpdatePage {
                 .await?
                 .version
         };
-        let call = Call {
-            scope,
-            credential,
-            service: super::PAGES,
-            event: "resume_update",
-            contract: "base.bulk_data.update.resume",
-        };
-        let input = json!({"update_id": self.id, "version": version});
-        self.flash = match self.pages.contracts.submit(db, &call, input).await {
+        self.flash = match self
+            .pages
+            .bulk
+            .resume_update_in_browser(db, scope, self.id, version)
+            .await
+        {
             Ok(_) => Some((StatusKind::Success, "Bulk update resumed.".into())),
-            Err(ContractError::Backend(
+            Err(WriteError::Backend(
                 error @ (Error::StepUpRequired { .. } | Error::Unauthorized),
             )) => return Err(error),
-            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => Some((
+            Err(WriteError::Access | WriteError::Backend(Error::Forbidden)) => Some((
                 StatusKind::Error,
                 "You do not have permission to resume this update.".into(),
             )),
@@ -490,8 +487,7 @@ impl LiveState<Scope, Error> for UpdatePage {
                         }
                         "resume_update" => {
                             self.confirm = false;
-                            self.resume(request.db, request.scope, request.credential)
-                                .await?;
+                            self.resume(request.db, request.scope).await?;
                         }
                         "clear-flash" => dismiss(&mut self.flash, get("key")),
                         _ => return Err(Error::Invalid),

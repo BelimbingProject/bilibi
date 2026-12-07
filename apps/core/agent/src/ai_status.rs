@@ -63,6 +63,7 @@ struct ConnectionView {
     working_in: Option<String>,
     enabled: bool,
     working_available: bool,
+    working_tenant_ai_enabled: bool,
     toggle: Html,
     permission: &'static str,
     permission_control: Html,
@@ -228,6 +229,7 @@ impl AiStatus {
                     working_in: row.working_in.clone(),
                     enabled,
                     working_available: row.working_available,
+                    working_tenant_ai_enabled: row.working_tenant_ai_enabled,
                     toggle: Html::render(&Toggle {
                         on: enabled,
                         label: &format!("{} connection", row.label),
@@ -266,28 +268,38 @@ impl AiStatus {
             })
             .collect::<Result<Vec<_>>>()?;
         let connected = !connections.is_empty();
-        let enabled = tenant_ai_enabled && connections.iter().any(|connection| connection.enabled);
-        let any_direct_save = tenant_ai_enabled
-            && connections.iter().any(|connection| {
-                connection.enabled
-                    && connection.working_available
-                    && connection.permission != bilibi_tenancy::AgentPermission::Review.label()
-            });
-        let tag_title = if !tenant_ai_enabled {
-            "An administrator turned AI Connect off in this tenant.".to_owned()
-        } else if !own_account {
+        let any_working_enabled = connections
+            .iter()
+            .any(|connection| connection.enabled && connection.working_tenant_ai_enabled);
+        let any_working_tenant_off = connections
+            .iter()
+            .any(|connection| connection.enabled && !connection.working_tenant_ai_enabled);
+        let any_direct_save = connections.iter().any(|connection| {
+            connection.enabled
+                && connection.working_available
+                && connection.working_tenant_ai_enabled
+                && connection.permission != bilibi_tenancy::AgentPermission::Review.label()
+        });
+        let all_blocked_by_tenant_off = (!tenant_ai_enabled && !any_working_enabled)
+            || (any_working_tenant_off && !any_working_enabled);
+        let tag_title = if !own_account {
             "AI apps are connected from your own account".to_owned()
         } else if any_direct_save {
             "An AI Connect app can save without review. Open to manage permissions.".to_owned()
-        } else if connections
-            .iter()
-            .any(|connection| connection.enabled && !connection.working_available)
-        {
+        } else if connections.iter().any(|connection| {
+            connection.enabled
+                && connection.working_tenant_ai_enabled
+                && !connection.working_available
+        }) {
             crate::save_without_asking_ui::UNAVAILABLE.to_owned()
-        } else if !enabled {
-            "AI is off. Open to switch on a connection.".to_owned()
-        } else {
+        } else if any_working_enabled {
             "One or more AI Connect apps are on. Open to manage them.".to_owned()
+        } else if !tenant_ai_enabled {
+            "An administrator turned AI Connect off in this tenant.".to_owned()
+        } else if any_working_tenant_off {
+            "An administrator turned AI Connect off where your AI app is working.".to_owned()
+        } else {
+            "AI is off. Open to switch on a connection.".to_owned()
         };
         let auto_save_modal = match &self.pending_permission {
             Some(pending) => {
@@ -301,25 +313,25 @@ impl AiStatus {
         html(AiStatusView {
             tag: render(Html::render(&StatusbarTag {
                 id: "app-ai-tag",
-                label: if !tenant_ai_enabled {
-                    "AI · Off"
-                } else if any_direct_save {
+                label: if any_direct_save {
                     "AI · Direct save"
+                } else if any_working_enabled {
+                    "AI"
+                } else if all_blocked_by_tenant_off {
+                    "AI · Off"
                 } else {
                     "AI"
                 },
                 title: &tag_title,
                 controls: "app-ai-panel",
-                state: if !tenant_ai_enabled {
-                    "off"
-                } else if any_direct_save {
+                state: if any_direct_save {
                     "warning"
-                } else if enabled {
+                } else if any_working_enabled {
                     "on"
                 } else {
                     "off"
                 },
-                quiet: !enabled,
+                quiet: !any_working_enabled,
             }))?,
             manage_link: render(Html::render(&ActionLink {
                 id: "app-ai-manage",
@@ -341,10 +353,12 @@ impl AiStatus {
             } else {
                 Html::EMPTY
             },
-            state_text: if !tenant_ai_enabled {
-                "Off in this tenant"
-            } else if enabled {
+            state_text: if any_working_enabled {
                 "On"
+            } else if !tenant_ai_enabled {
+                "Off in this tenant"
+            } else if any_working_tenant_off {
+                "Off in working tenant"
             } else {
                 "Off"
             },
@@ -544,21 +558,9 @@ impl LiveState<Scope, Error> for AiStatus {
                                 })?
                                 .into_iter()
                                 .find(|row| row.id == id && row.revoked_at.is_none())
-                                .map(|row| {
-                                    (
-                                        row.label,
-                                        row.permission,
-                                        row.stored_permission,
-                                        row.permission_cap,
-                                        row.working_available,
-                                        row.enabled,
-                                    )
-                                })
                                 .ok_or(Error::NotFound)?;
                             self.pending_permission =
-                                Some(crate::save_without_asking_ui::PendingPermission::open(
-                                    id, app.0, app.1, app.2, app.3, app.4, app.5,
-                                ));
+                                Some(crate::save_without_asking_ui::PendingPermission::open(app));
                         }
                         "cancel_permission" => self.pending_permission = None,
                         "confirm_permission" => {

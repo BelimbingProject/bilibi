@@ -561,6 +561,11 @@ impl Plans {
                     return Err(Error::Backend(error))
                 }
                 Err(Error::TenantOff) => return Err(Error::TenantOff),
+                Err(Error::Backend(bilibi_database::Error::Refused(why)))
+                    if why == "ai_tenant_off" =>
+                {
+                    return Err(Error::TenantOff)
+                }
                 Err(error) => {
                     valid = false;
                     let reason = match &error {

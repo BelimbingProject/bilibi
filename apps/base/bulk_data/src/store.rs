@@ -554,6 +554,47 @@ pub(crate) async fn list(
     Ok((runs, total))
 }
 
+/// Safe overview for an import owner without a current desk. This projection
+/// never reads file names, mappings, row data or artifact references.
+pub(crate) struct RunSummary {
+    pub id: i64,
+    pub record_type: String,
+    pub state: RunState,
+    pub row_count: i32,
+    pub created_at: Timestamp,
+}
+
+pub(crate) async fn summaries(
+    client: &impl GenericClient,
+    scope: &Scope,
+    offset: i64,
+    limit: i64,
+) -> Result<(Vec<RunSummary>, i64)> {
+    let total: i64 = client
+        .query_one(
+            "SELECT count(*) FROM base_bulk_data_runs WHERE tenant_id=$1 AND started_by=$2",
+            &[&scope.tenant(), &scope.user()],
+        )
+        .await?
+        .get(0);
+    let summaries = client
+        .query(
+            "SELECT id,record_type,state,row_count,floor(extract(epoch FROM created_at))::bigint FROM base_bulk_data_runs WHERE tenant_id=$1 AND started_by=$2 ORDER BY id DESC OFFSET $3 LIMIT $4",
+            &[&scope.tenant(), &scope.user(), &offset, &limit],
+        )
+        .await?
+        .iter()
+        .map(|row| Ok(RunSummary {
+            id: row.get(0),
+            record_type: row.get(1),
+            state: RunState::parse(row.get(2))?,
+            row_count: row.get(3),
+            created_at: instant(row.get(4)),
+        }))
+        .collect::<Result<Vec<_>>>()?;
+    Ok((summaries, total))
+}
+
 /// Use one eligibility rule for parent selection, validation and row lookup.
 /// Erased runs no longer supply source keys.
 pub(crate) const ELIGIBLE_PARENT: &str = "p.tenant_id=$1 AND p.started_by=$2 AND p.company_id=$3 AND p.record_type=ANY($4) AND p.state='completed' AND cardinality(p.erased_for)=0";

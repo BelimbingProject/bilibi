@@ -375,6 +375,8 @@ pub struct ConnectionSummary {
     /// Highest permission allowed by the account's live roles in the working tenant and company.
     pub permission_cap: bilibi_tenancy::AgentPermission,
     pub working_available: bool,
+    /// Whether AI Connect is currently enabled in this connection's working tenant.
+    pub working_tenant_ai_enabled: bool,
     pub revoked_at: Option<SystemTime>,
     pub end_reason: Option<String>,
     pub last_refusal: Option<ConnectionRefusal>,
@@ -447,6 +449,7 @@ pub struct AgentAccess {
     users: Arc<bilibi_user::UserService>,
     reviews: Arc<bilibi_agent_api::Reviews>,
     step_up: Arc<bilibi_step_up::StepUp>,
+    queue: Arc<bilibi_queue::Queue>,
     metadata_throttle: Throttle,
     /// User-code lookups per account, so a signed-in person cannot guess
     /// another person's pending code.
@@ -1495,6 +1498,11 @@ impl AgentAccess {
         }
         let scope = self.live(tx, &connection).await.map_err(unproven)?;
         let scope = self.working(tx, &connection, scope).await?;
+        if lock {
+            self.settings
+                .lock_tenant_override_shared(tx, scope.tenant(), tenant_switch::TENANT_AI_ENABLED)
+                .await?;
+        }
         if !tenant_switch::is_enabled_for_request(tx, &self.settings, scope.tenant()).await? {
             return Err(OAuthError::TenantOff);
         }
@@ -1852,6 +1860,19 @@ impl AgentAccess {
             return Err(OAuthError::InvalidRequest);
         }
         let cap_scope = cap_scope.as_ref().unwrap_or(scope);
+        self.settings
+            .lock_tenant_override_shared(
+                tx.sql(),
+                cap_scope.tenant(),
+                tenant_switch::TENANT_AI_ENABLED,
+            )
+            .await?;
+        if !tenant_switch::is_enabled_for_request(tx.sql(), &self.settings, cap_scope.tenant())
+            .await?
+        {
+            tx.rollback().await?;
+            return Err(OAuthError::TenantOff);
+        }
         let (created, cancelled) = self
             .create_permission_confirmation_in(&tx, scope, cap_scope, &connection, requested)
             .await?;
@@ -2246,6 +2267,13 @@ impl bilibi_tenancy::AgentVerifier for GrantVerifier {
                 return Err(Error::Unauthorized);
             }
             let agent = scope.agent().ok_or(Error::Unauthorized)?;
+            self.settings
+                .lock_tenant_override_shared(
+                    client,
+                    scope.tenant(),
+                    tenant_switch::TENANT_AI_ENABLED,
+                )
+                .await?;
             if !tenant_switch::is_enabled_for_request(client, &self.settings, scope.tenant())
                 .await?
             {
@@ -2304,7 +2332,7 @@ inventory::submit! {
     bilibi_module_registry::Module {
         id: "core/agent", layer: bilibi_module_registry::Layer::Core,
         dependencies: &["base/database", "base/settings", "base/session", "base/tenancy", "base/integration", "base/agent_api", "base/records", "base/audit", "base/authz", "base/party_ids", "base/ui", "base/datetime", "base/locale", "base/system", "base/step_up", "base/queue", "base/schedule", "core/user", "core/company"],
-        migrations: &[MIGRATION, SELF_REPORT_MIGRATION, ("core-agent-access-003-client-identity", include_str!("../migrations/003-client-identity.sql")), ("core-agent-access-004-client-registration", include_str!("../migrations/004-client-registration.sql")), ("core-agent-access-005-provider-access", include_str!("../migrations/005-provider-access.sql")), ("core-agent-access-006-session-switch", include_str!("../migrations/006-session-switch.sql")), ("core-agent-access-007-session-holder-id", include_str!("../migrations/007-session-holder-id.sql")), ("core-agent-access-008-pending-authorization", include_str!("../migrations/008-pending-authorization.sql")), ("core-agent-access-009-connection-end-reason", include_str!("../migrations/009-connection-end-reason.sql")), ("core-agent-access-010-approved-session", include_str!("../migrations/010-approved-session.sql")), ("core-agent-access-011-device-resource", include_str!("../migrations/011-device-resource.sql")), ("core-agent-access-012-device-expiry-index", include_str!("../migrations/012-device-expiry-index.sql")), ("core-agent-access-013-acting-membership", include_str!("../migrations/013-acting-membership.sql")), ("core-agent-access-014-save-without-asking", include_str!("../migrations/014-save-without-asking.sql")), ("core-agent-access-015-confirmations", include_str!("../migrations/015-confirmations.sql")), ("core-agent-access-016-connection-permissions", include_str!("../migrations/016-connection-permissions.sql")), ("core-agent-access-017-portable-identity", include_str!("../migrations/017-portable-identity.sql")), ("core-agent-access-018-confirmation-target", include_str!("../migrations/018-confirmation-target.sql")), ("core-agent-access-019-refusal-details", include_str!("../migrations/019-refusal-details.sql"))],
+        migrations: &[MIGRATION, SELF_REPORT_MIGRATION, ("core-agent-access-003-client-identity", include_str!("../migrations/003-client-identity.sql")), ("core-agent-access-004-client-registration", include_str!("../migrations/004-client-registration.sql")), ("core-agent-access-005-provider-access", include_str!("../migrations/005-provider-access.sql")), ("core-agent-access-006-session-switch", include_str!("../migrations/006-session-switch.sql")), ("core-agent-access-007-session-holder-id", include_str!("../migrations/007-session-holder-id.sql")), ("core-agent-access-008-pending-authorization", include_str!("../migrations/008-pending-authorization.sql")), ("core-agent-access-009-connection-end-reason", include_str!("../migrations/009-connection-end-reason.sql")), ("core-agent-access-010-approved-session", include_str!("../migrations/010-approved-session.sql")), ("core-agent-access-011-device-resource", include_str!("../migrations/011-device-resource.sql")), ("core-agent-access-012-device-expiry-index", include_str!("../migrations/012-device-expiry-index.sql")), ("core-agent-access-013-acting-membership", include_str!("../migrations/013-acting-membership.sql")), ("core-agent-access-014-save-without-asking", include_str!("../migrations/014-save-without-asking.sql")), ("core-agent-access-015-confirmations", include_str!("../migrations/015-confirmations.sql")), ("core-agent-access-016-connection-permissions", include_str!("../migrations/016-connection-permissions.sql")), ("core-agent-access-017-portable-identity", include_str!("../migrations/017-portable-identity.sql")), ("core-agent-access-018-confirmation-target", include_str!("../migrations/018-confirmation-target.sql")), ("core-agent-access-019-confirmation-cancelled-by", include_str!("../migrations/019-confirmation-cancelled-by.sql")), ("core-agent-access-020-refusal-details", include_str!("../migrations/020-refusal-details.sql"))],
         services: &[bilibi_module_registry::Service { id: "core/agent.grants", factory: |services| {
             let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
             let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
@@ -2323,6 +2351,7 @@ inventory::submit! {
             integration: services.get(bilibi_integration::SERVICE)?,
             sessions: services.get("base/session.sessions")?,
             step_up: services.get(bilibi_step_up::SERVICE)?,
+            queue: services.get(bilibi_queue::SERVICE)?,
             metadata_throttle: Throttle::default(),
             device_lookups: Throttle::default(),
             connections: tokio::sync::broadcast::channel(128).0,

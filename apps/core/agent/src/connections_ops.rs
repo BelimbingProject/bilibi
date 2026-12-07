@@ -651,8 +651,9 @@ inventory::submit! {
                     "tenant_ai_off",
                     "cancel_tenant_ai_off",
                     "tenant_ai_on",
+                    "work_here",
                 ],
-                reason: "The person approves connections, switches them on, turns tenant AI Connect back on, confirms 2FA and decides whether to save reviewed changes.",
+                reason: "The person approves connections, switches them on, moves a stranded connection back to the current tenant, turns tenant AI Connect back on, confirms 2FA and decides whether to save reviewed changes.",
             },
         },
     )

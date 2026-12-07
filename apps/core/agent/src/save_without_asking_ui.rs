@@ -16,28 +16,22 @@ pub(crate) struct PendingPermission {
     pub cap: AgentPermission,
     pub error: Option<String>,
     pub working_available: bool,
+    pub working_tenant_ai_enabled: bool,
     pub enabled: bool,
 }
 impl PendingPermission {
-    pub(crate) fn open(
-        id: i64,
-        app: String,
-        current: AgentPermission,
-        stored: AgentPermission,
-        cap: AgentPermission,
-        working_available: bool,
-        enabled: bool,
-    ) -> Self {
+    pub(crate) fn open(row: crate::ConnectionSummary) -> Self {
         Self {
-            id,
-            app,
-            level: current.code().to_owned(),
-            current,
-            stored,
-            cap,
+            id: row.id,
+            app: row.label,
+            level: row.permission.code().to_owned(),
+            current: row.permission,
+            stored: row.stored_permission,
+            cap: row.permission_cap,
             error: None,
-            working_available,
-            enabled,
+            working_available: row.working_available,
+            working_tenant_ai_enabled: row.working_tenant_ai_enabled,
+            enabled: row.enabled,
         }
     }
 }
@@ -82,11 +76,12 @@ pub(crate) fn render_modal(prefix: &str, pending: &PendingPermission) -> Result<
         .map_err(|_| Error::Internal)?,
         None => Html::EMPTY,
     };
-    let max_choice = if pending.enabled && pending.working_available {
-        pending.cap
-    } else {
-        pending.stored.min(pending.cap)
-    };
+    let max_choice =
+        if pending.enabled && pending.working_available && pending.working_tenant_ai_enabled {
+            pending.cap
+        } else {
+            pending.stored.min(pending.cap)
+        };
     let mut group = RadioGroup::new(
         format!("{prefix}-permission"),
         "level",
@@ -126,6 +121,8 @@ pub(crate) fn render_modal(prefix: &str, pending: &PendingPermission) -> Result<
     let form_id = format!("{prefix}-form");
     let description = if !pending.enabled {
         "AI cannot act while this connection is off. You can lower the stored permission now; switch the connection on before raising it.".to_owned()
+    } else if !pending.working_tenant_ai_enabled {
+        "AI Connect is off in this connection's working tenant. You can lower the stored permission now; ask a tenant administrator to turn AI Connect back on before raising it.".to_owned()
     } else if !pending.working_available {
         UNAVAILABLE.to_owned()
     } else if pending.cap < AgentPermission::Full {
@@ -184,6 +181,14 @@ pub(crate) async fn confirm(
             pending.cap = cap;
             pending.level = pending.current.min(cap).code().to_owned();
             pending.error = Some(format!("Your role allows up to {}.", cap.label()));
+            Ok(ConfirmOutcome::Retry)
+        }
+        Err(OAuthError::TenantOff) => {
+            pending.working_tenant_ai_enabled = false;
+            pending.level = pending.current.code().to_owned();
+            pending.error = Some(
+                "An administrator turned AI Connect off in this tenant. You cannot raise permissions while AI Connect is off.".to_owned(),
+            );
             Ok(ConfirmOutcome::Retry)
         }
         Err(OAuthError::InvalidRequest) => {
