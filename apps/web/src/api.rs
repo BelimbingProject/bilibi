@@ -223,8 +223,8 @@ pub(crate) struct Exchange {
     pub(crate) client_identity: Option<ClientIdentity>,
     /// What the request operated on (`agent_targets.rs`).
     pub(crate) targets: Vec<Target>,
-    /// Exact policy refusal code recorded on the connection (`forbidden`,
-    /// `channel_not_allowed`, `review_required`, `step_up_required`).
+    /// Policy refusal code to record on the connection, extracted by
+    /// [`policy_refusal_code`].
     pub(crate) refusal: Option<String>,
 }
 

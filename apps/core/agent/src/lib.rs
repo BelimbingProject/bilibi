@@ -277,7 +277,7 @@ pub(crate) fn refusal_words(code: &str) -> &'static str {
         "ai_switched_off" => "Refused: app is switched off",
         "tenant_unavailable" => "Refused: working tenant is unavailable",
         "forbidden" => "Refused: permission denied",
-        "channel_not_allowed" => "Refused: not allowed over this channel",
+        "channel_not_allowed" => "Refused: this action is not available to this AI app",
         "review_required" => "Refused: requires review before saving",
         "step_up_required" => "Refused: 2FA confirmation required",
         "connection_ended:password_reset" => "Refused: connection ended (you reset your password)",
