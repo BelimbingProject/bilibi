@@ -17,6 +17,7 @@ fn no_arguments(args: Value) -> bilibi_database::Result<Value> {
 
 inventory::submit! { Contribution::new(bilibi_queue::WORKERS, WORKER, crate::provenance!(), &bilibi_queue::Worker {
     max_attempts: 3, validate: |args| bilibi_schedule::worker::validate(args, no_arguments),
+    on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Finish,
 }) }
 inventory::submit! { Contribution::new(bilibi_queue::HANDLERS, WORKER, crate::provenance!(), &bilibi_queue::HandlerBinding {
     service: SERVICE, capability: bilibi_schedule::EXECUTE,

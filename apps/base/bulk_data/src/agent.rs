@@ -296,7 +296,6 @@ enum Write {
     Export,
     Update,
     CancelUpdate,
-    ResumeUpdate,
 }
 impl Write {
     fn action(&self, input: &Value) -> bilibi_agent_api::Result<Action> {
@@ -389,10 +388,6 @@ impl Write {
                 }
             }
             Self::CancelUpdate => Action::CancelUpdate {
-                update: id(input, "update_id")?,
-                version: id(input, "version")?,
-            },
-            Self::ResumeUpdate => Action::ResumeUpdate {
                 update: id(input, "update_id")?,
                 version: id(input, "version")?,
             },
@@ -782,7 +777,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/bulk_data.agent", prov
         Operation { key: "base.bulk_data.update.list", title: "List your bulk updates", summary: "Your newest bulk updates, with their state and counts.", keywords: &["bulk", "update"], capability: UPDATE_VIEW, input: no_input, output: list_output, handler: Handler::Read(&Read::Updates), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.update.start", title: "Update many records at once", summary: "Set one field on ticked records, or on every record a list's filters match, in the background, each through the record type's own update contract as you. Records changed since it started are reported, not overwritten. Needs the record type's bulk-update capability.", keywords: &["bulk", "update", "mass edit", "reassign", "owner"], capability: UPDATE_VIEW, input: update_schema, output: update_output, handler: Handler::SafeWrite(&Write::Update), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.update.cancel", title: "Stop a bulk update", summary: "Stop a bulk update that is working. Records already updated stay and are listed.", keywords: &["bulk", "update", "cancel", "stop"], capability: UPDATE_VIEW, input: update_cancel_schema, output: update_output, handler: Handler::SafeWrite(&Write::CancelUpdate), channels: Channels::Every, step_up: &[] },
-        Operation { key: "base.bulk_data.update.resume", title: "Resume a held bulk update", summary: "Resume a held bulk update in the browser after AI Connect was turned off.", keywords: &["bulk", "update", "resume", "held"], capability: UPDATE_VIEW, input: update_cancel_schema, output: update_output, handler: Handler::SafeWrite(&Write::ResumeUpdate), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.mapping.delete", title: "Delete a saved import mapping", summary: "Delete a mapping saved for a record type in your company.", keywords: &["import", "mapping"], capability: CREATE, input: delete_schema, output: list_output, handler: Handler::SafeWrite(&Write::DeleteMapping), channels: Channels::Every, step_up: &[] },
     ],
     guides: &[Guide { key: "base.bulk_data", title: "Importing, exporting and updating records in bulk", summary: "Mapping an uploaded file, the dry run, the real run, duplicates, parent and child imports, saved mappings, CSV exports of a list and bulk updates.", keywords: &["import", "csv", "bulk", "export", "update"], capability: VIEW, body: GUIDE }],

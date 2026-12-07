@@ -402,7 +402,7 @@ fn no_arguments(args: Value) -> bilibi_database::Result<Value> {
         _ => Err(bilibi_database::Error::Invalid),
     }
 }
-inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 3, validate: |args| worker::validate(args, no_arguments) }) }
+inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 3, validate: |args| worker::validate(args, no_arguments), on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Finish }) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &HandlerBinding { service: HANDLER, capability: EXECUTE }) }
 inventory::submit! { Contribution::new(DEFINITIONS, "base/media-staging-sweep", provenance!(), &Definition {
     name: "Remove expired upload staging files", expression: "23 * * * *", timezone: "Etc/UTC",

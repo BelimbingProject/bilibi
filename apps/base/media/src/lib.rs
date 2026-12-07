@@ -964,9 +964,9 @@ macro_rules! provenance {
         }
     };
 }
-inventory::submit! { bilibi_module_registry::Contribution::new(WORKERS, scan::WORKER, provenance!(), &Worker { max_attempts: scan::MAX_ATTEMPTS, validate: scan::arguments }) }
+inventory::submit! { bilibi_module_registry::Contribution::new(WORKERS, scan::WORKER, provenance!(), &Worker { max_attempts: scan::MAX_ATTEMPTS, validate: scan::arguments, on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Cancel }) }
 inventory::submit! { bilibi_module_registry::Contribution::new(HANDLERS, scan::WORKER, provenance!(), &HandlerBinding { service: scan::HANDLER, capability: scan::SCAN }) }
-inventory::submit! { bilibi_module_registry::Contribution::new(WORKERS, quarantine::WORKER, provenance!(), &Worker { max_attempts: quarantine::MAX_ATTEMPTS, validate: quarantine::arguments }) }
+inventory::submit! { bilibi_module_registry::Contribution::new(WORKERS, quarantine::WORKER, provenance!(), &Worker { max_attempts: quarantine::MAX_ATTEMPTS, validate: quarantine::arguments, on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Cancel }) }
 inventory::submit! { bilibi_module_registry::Contribution::new(HANDLERS, quarantine::WORKER, provenance!(), &HandlerBinding { service: quarantine::HANDLER, capability: quarantine::REMOVE }) }
 
 pub const SERVICE: &str = "base/media.store";

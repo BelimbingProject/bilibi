@@ -5,7 +5,7 @@ use crate::{
 };
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_module_registry::Contribution;
-use bilibi_queue::{HandlerBinding, Worker, HANDLERS, WORKERS};
+use bilibi_queue::{HandlerBinding, OnAiTenantOff, Worker, HANDLERS, WORKERS};
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, ValueType, DEFINITIONS};
 use serde_json::json;
 
@@ -53,13 +53,13 @@ inventory::submit! { Contribution::new(DEFINITIONS, UNDO_DAYS, provenance!(), &S
     editor: Some(Editor { group: "Bulk data", label: "Days an import can be undone", help: "How long a finished import may remove records it created, provided nobody changed them.", capability: None, reveal_duration_ms: 5_000 }),
 })) }
 
-inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 10, validate: import::arguments }) }
+inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 10, validate: import::arguments, on_ai_tenant_off: OnAiTenantOff::Hold }) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &HandlerBinding { service: import::SERVICE, capability: CREATE }) }
-inventory::submit! { Contribution::new(WORKERS, crate::undo::WORKER, provenance!(), &Worker { max_attempts: 10, validate: crate::undo::arguments }) }
+inventory::submit! { Contribution::new(WORKERS, crate::undo::WORKER, provenance!(), &Worker { max_attempts: 10, validate: crate::undo::arguments, on_ai_tenant_off: OnAiTenantOff::Hold }) }
 inventory::submit! { Contribution::new(HANDLERS, crate::undo::WORKER, provenance!(), &HandlerBinding { service: crate::undo::SERVICE, capability: CREATE }) }
-inventory::submit! { Contribution::new(WORKERS, export::WORKER, provenance!(), &Worker { max_attempts: 5, validate: export::arguments }) }
+inventory::submit! { Contribution::new(WORKERS, export::WORKER, provenance!(), &Worker { max_attempts: 5, validate: export::arguments, on_ai_tenant_off: OnAiTenantOff::Cancel }) }
 inventory::submit! { Contribution::new(HANDLERS, export::WORKER, provenance!(), &HandlerBinding { service: export::SERVICE, capability: EXPORT_VIEW }) }
-inventory::submit! { Contribution::new(WORKERS, update::WORKER, provenance!(), &Worker { max_attempts: 10, validate: update::arguments }) }
+inventory::submit! { Contribution::new(WORKERS, update::WORKER, provenance!(), &Worker { max_attempts: 10, validate: update::arguments, on_ai_tenant_off: OnAiTenantOff::Hold }) }
 inventory::submit! { Contribution::new(HANDLERS, update::WORKER, provenance!(), &HandlerBinding { service: update::SERVICE, capability: UPDATE_VIEW }) }
 
 bilibi_menu::contribute!(

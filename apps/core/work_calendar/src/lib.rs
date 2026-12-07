@@ -327,7 +327,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/work_calendar", provena
 // should have to switch on; a tenant administrator may still deny it, and
 // that tenant then hears of no installation-wide change.
 inventory::submit! { Contribution::new(STANDING_GRANTS, PUBLISHER, provenance!(), &StandingGrant { principal: PUBLISHER, capabilities: &[PUBLISH] }) }
-inventory::submit! { Contribution::new(WORKERS, publish::WORKER, provenance!(), &Worker { max_attempts: publish::MAX_ATTEMPTS, validate: publish::arguments }) }
+inventory::submit! { Contribution::new(WORKERS, publish::WORKER, provenance!(), &Worker { max_attempts: publish::MAX_ATTEMPTS, validate: publish::arguments, on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Cancel }) }
 inventory::submit! { Contribution::new(HANDLERS, publish::WORKER, provenance!(), &HandlerBinding { service: publish::HANDLER, capability: PUBLISH }) }
 inventory::submit! { Contribution::new(EVENTS, CHANGED, provenance!(), &EventType { version: 1 }) }
 inventory::submit! { Contribution::new(DEFINITIONS, DEFAULT, provenance!(), &Setting::Definition(Definition {

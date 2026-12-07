@@ -12,6 +12,23 @@ pub struct TenantFifo(pub fn(&Value) -> Result<i64>);
 
 inventory::submit! { Consumer::new::<TenantFifo>(TENANT_FIFO, "base/queue", |_| Ok(())) }
 
+/// What Queue does to a non-running AI-queued job of this worker when the
+/// tenant turns AI Connect off. Every worker declares its choice explicitly so
+/// no owner ends up with stuck held jobs and no way to resume them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OnAiTenantOff {
+    /// Move the job to `held` until its starter resumes or cancels it in the
+    /// browser. Use only when the owner surfaces the held state and offers a
+    /// browser Resume action.
+    Hold,
+    /// Cancel the job with failure code `ai_tenant_off` in the switch-off
+    /// transaction so the owner's `EndingBinding` or stopped state runs.
+    Cancel,
+    /// Leave the job alone (for system-only workers that AI cannot queue, or
+    /// workers that must finish once queued).
+    Finish,
+}
+
 /// Validator must enforce the owner's argument allowlist and business types.
 /// Arguments must contain references, never credentials or secret payloads.
 /// Execution is at least once; owners must make business effects idempotent.
@@ -19,6 +36,7 @@ inventory::submit! { Consumer::new::<TenantFifo>(TENANT_FIFO, "base/queue", |_| 
 pub struct Worker {
     pub max_attempts: i32,
     pub validate: fn(Value) -> Result<Value>,
+    pub on_ai_tenant_off: OnAiTenantOff,
 }
 #[derive(Clone, Copy)]
 pub struct RegisteredWorker {
@@ -30,6 +48,10 @@ pub struct Workers {
     workers: BTreeMap<&'static str, RegisteredWorker>,
     /// Workers whose owner is told when a job ends without finishing.
     told: Vec<String>,
+    /// Workers whose AI-queued jobs move to `held` when AI Connect turns off.
+    ai_hold_workers: Vec<String>,
+    /// Workers whose AI-queued jobs are cancelled when AI Connect turns off.
+    ai_cancel_workers: Vec<String>,
     tenant_fifo: BTreeMap<&'static str, &'static TenantFifo>,
 }
 impl Workers {
@@ -48,21 +70,34 @@ impl Workers {
             }
             tenant_fifo.insert(entry.id, entry.get::<TenantFifo>()?);
         }
+        let workers: BTreeMap<&'static str, RegisteredWorker> = entries
+            .iter()
+            .map(|entry| {
+                Ok((
+                    entry.id,
+                    RegisteredWorker {
+                        id: entry.id,
+                        module: entry.provenance.module,
+                        definition: entry.get::<Worker>()?,
+                    },
+                ))
+            })
+            .collect::<bilibi_module_registry::Result<_>>()?;
+        let ai_hold_workers = workers
+            .values()
+            .filter(|w| w.definition.on_ai_tenant_off == OnAiTenantOff::Hold)
+            .map(|w| w.id.to_owned())
+            .collect();
+        let ai_cancel_workers = workers
+            .values()
+            .filter(|w| w.definition.on_ai_tenant_off == OnAiTenantOff::Cancel)
+            .map(|w| w.id.to_owned())
+            .collect();
         Ok(Self {
             tenant_fifo,
-            workers: entries
-                .iter()
-                .map(|entry| {
-                    Ok((
-                        entry.id,
-                        RegisteredWorker {
-                            id: entry.id,
-                            module: entry.provenance.module,
-                            definition: entry.get::<Worker>()?,
-                        },
-                    ))
-                })
-                .collect::<bilibi_module_registry::Result<_>>()?,
+            workers,
+            ai_hold_workers,
+            ai_cancel_workers,
             told: catalog
                 .entries::<EndingBinding>(ENDINGS)?
                 .iter()
@@ -84,6 +119,18 @@ impl Workers {
     }
     pub(crate) fn told(&self) -> &[String] {
         &self.told
+    }
+    pub(crate) fn ai_hold_workers(&self) -> &[String] {
+        &self.ai_hold_workers
+    }
+    pub(crate) fn ai_cancel_workers(&self) -> &[String] {
+        &self.ai_cancel_workers
+    }
+    pub(crate) fn ai_policy(&self, id: &str) -> OnAiTenantOff {
+        self.workers
+            .get(id)
+            .map(|w| w.definition.on_ai_tenant_off)
+            .unwrap_or(OnAiTenantOff::Cancel)
     }
 }
 fn validate(entries: &[Entry]) -> bilibi_module_registry::Result<()> {

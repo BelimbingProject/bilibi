@@ -16,8 +16,8 @@ fn allowlist(args: Value) -> Result<Value> {
     }
     Ok(args)
 }
-inventory::submit! { Contribution::new(WORKERS,"queue/walkthrough",Provenance {module:"base/queue",source:file!(),line:line!()},&Worker {max_attempts:3,validate:allowlist}) }
-inventory::submit! { Contribution::new(WORKERS,"queue/oversized-normalizer",Provenance {module:"base/queue",source:file!(),line:line!()},&Worker {max_attempts:3,validate:|_|Ok(json!({"value":"x".repeat(16_385)}))}) }
+inventory::submit! { Contribution::new(WORKERS,"queue/walkthrough",Provenance {module:"base/queue",source:file!(),line:line!()},&Worker {max_attempts:3,validate:allowlist, on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Cancel }) }
+inventory::submit! { Contribution::new(WORKERS,"queue/oversized-normalizer",Provenance {module:"base/queue",source:file!(),line:line!()},&Worker {max_attempts:3,validate:|_|Ok(json!({"value":"x".repeat(16_385)})), on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Cancel }) }
 
 #[tokio::main]
 async fn main() -> Result<()> {

@@ -623,7 +623,7 @@ impl BulkData {
         lock: bool,
     ) -> std::result::Result<UpdateRun, WriteError> {
         bilibi_authz::authorize_key(client, scope, UPDATE_VIEW).await?;
-        let run = load(client, scope, id, lock).await?;
+        let mut run = load(client, scope, id, lock).await?;
         let (_, bulk) = self.updatable(&run.record_type)?;
         bilibi_authz::authorize_key(client, scope, bulk.capability).await?;
         if run.version != version {
@@ -632,6 +632,7 @@ impl BulkData {
         if !run.state.working() {
             return Err(refused("update_id", "has already ended"));
         }
+        mark_stopped(client, scope.tenant(), std::slice::from_mut(&mut run)).await?;
         Ok(run)
     }
 
@@ -661,6 +662,35 @@ impl BulkData {
         if !run.held {
             return Err(refused("update_id", "is not held"));
         }
+        Ok(run)
+    }
+
+    /// Resumes the person's held bulk update in the browser (`Pending::HumanOnly`).
+    pub async fn resume_update_in_browser(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: i64,
+        version: i64,
+    ) -> std::result::Result<UpdateRun, WriteError> {
+        let client = db.get_mut().await.map_err(Error::from)?;
+        let mut tx = self
+            .boundary
+            .begin(
+                client,
+                scope.mutation_context("base.bulk_data.update.resume"),
+            )
+            .await?;
+        let run = self.resume_update(&mut tx, scope, id, version).await?;
+        let changes = self.changes.clone();
+        let (tenant, user) = (scope.tenant(), scope.user());
+        tx.after_commit(move || {
+            let _ = changes.send(bilibi_ui::page::Change {
+                tenant,
+                user: Some(user),
+            });
+        });
+        tx.commit().await?;
         Ok(run)
     }
 
@@ -705,8 +735,10 @@ impl BulkData {
         let old = self
             .cancellable_update(tx.sql(), scope, id, version, true)
             .await?;
-        if let Some(job_id) = old.job_id {
-            bilibi_queue::cancel_for(tx, scope, job_id).await?;
+        if old.held {
+            if let Some(job_id) = old.job_id {
+                bilibi_queue::cancel_for(tx, scope, job_id).await?;
+            }
         }
         let tenant = scope.tenant();
         let run = tx
@@ -1154,7 +1186,7 @@ impl BulkData {
         }
         let job = self
             .queue
-            .enqueue_for(&mut tx, scope, WORKER, json!({"update": id}))
+            .enqueue_next(&mut tx, execution, scope, WORKER, json!({"update": id}))
             .await?;
         let tenant = scope.tenant();
         let old = old.evidence();

@@ -180,6 +180,7 @@ inventory::submit! { Contribution::new(bilibi_queue::WORKERS, PREVIEW_WORKER, PR
             Err(bilibi_database::Error::Invalid)
         }
     },
+    on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Cancel,
 }) }
 inventory::submit! { Contribution::new(bilibi_queue::HANDLERS, PREVIEW_WORKER, PREVIEW_SOURCE, &HandlerBinding {
     service: PREVIEW_SERVICE, capability: "reports.author",

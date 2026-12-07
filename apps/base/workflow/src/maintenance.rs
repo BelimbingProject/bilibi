@@ -49,13 +49,13 @@ fn delivery_arguments(args: Value) -> Result<Value> {
         _ => Err(Error::Invalid),
     }
 }
-inventory::submit! {Contribution::new(WORKERS,outbox::DELIVERY_WORKER,provenance!(),&Worker {max_attempts:outbox::DELIVERY_ATTEMPTS,validate:delivery_arguments})}
+inventory::submit! {Contribution::new(WORKERS,outbox::DELIVERY_WORKER,provenance!(),&Worker {max_attempts:outbox::DELIVERY_ATTEMPTS,validate:delivery_arguments, on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Cancel })}
 inventory::submit! {Contribution::new(HANDLERS,outbox::DELIVERY_WORKER,provenance!(),&HandlerBinding {service:"base/workflow.delivery",capability:outbox::DELIVER})}
 inventory::submit! {Contribution::new(bilibi_authz::VOCABULARY,"workflow.delivery.vocabulary",provenance!(),&bilibi_authz::VocabularyContribution {
     domains:&[],verbs:&["deliver"],capabilities:&[bilibi_authz::CapabilityDefinition::tenant(outbox::DELIVER)],
     roles:&[],system_principals:&[],
 })}
-inventory::submit! {Contribution::new(WORKERS,WORKER,provenance!(),&Worker {max_attempts:3,validate:|args|worker::validate(args,no_arguments)})}
+inventory::submit! {Contribution::new(WORKERS,WORKER,provenance!(),&Worker {max_attempts:3,validate:|args|worker::validate(args,no_arguments), on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Finish })}
 inventory::submit! {Contribution::new(HANDLERS,WORKER,provenance!(),&HandlerBinding {service:"base/workflow.maintenance",capability:EXECUTE})}
 inventory::submit! {Contribution::new(DEFINITIONS,"base/workflow-maintenance",provenance!(),&Definition {
     name:"Reconcile workflow runs and deliver transition events",expression:"* * * * *",timezone:"Etc/UTC",task_name:"Base Workflow maintenance",worker:WORKER,args:||json!({}),overlap:Overlap::Forbid,misfire:Misfire::Coalesce,reach:Reach::Installation,owner_route:None,

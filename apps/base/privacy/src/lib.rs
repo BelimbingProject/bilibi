@@ -296,7 +296,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, AUDIT_MINIMUM, provenance!()
         capability: Some(RETENTION_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 // Retention sweeps: a daily scheduled task, run only after an operator enables it.
-inventory::submit! { Contribution::new(WORKERS, SWEEP_WORKER, provenance!(), &Worker { max_attempts: 3, validate: |args| bilibi_schedule::worker::validate(args, retention::arguments) }) }
+inventory::submit! { Contribution::new(WORKERS, SWEEP_WORKER, provenance!(), &Worker { max_attempts: 3, validate: |args| bilibi_schedule::worker::validate(args, retention::arguments), on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Finish }) }
 inventory::submit! { Contribution::new(HANDLERS, SWEEP_WORKER, provenance!(), &HandlerBinding { service: "base/privacy.sweep_job", capability: bilibi_schedule::EXECUTE }) }
 inventory::submit! { Contribution::new(bilibi_schedule::DEFINITIONS, SWEEP_SCHEDULE, provenance!(), &bilibi_schedule::Definition {
     name: "Personal-data retention sweep", expression: "0 2 * * *", timezone: "UTC",
@@ -304,7 +304,7 @@ inventory::submit! { Contribution::new(bilibi_schedule::DEFINITIONS, SWEEP_SCHED
     overlap: bilibi_schedule::Overlap::Forbid, misfire: bilibi_schedule::Misfire::Coalesce, reach: bilibi_schedule::Reach::Installation, owner_route: Some(web::RETENTION_PATH),
 }) }
 // Expired exports: a daily scheduled task, run only after an operator enables it.
-inventory::submit! { Contribution::new(WORKERS, EXPORT_PURGE_WORKER, provenance!(), &Worker { max_attempts: 3, validate: |args| bilibi_schedule::worker::validate(args, retention::arguments) }) }
+inventory::submit! { Contribution::new(WORKERS, EXPORT_PURGE_WORKER, provenance!(), &Worker { max_attempts: 3, validate: |args| bilibi_schedule::worker::validate(args, retention::arguments), on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Finish }) }
 inventory::submit! { Contribution::new(HANDLERS, EXPORT_PURGE_WORKER, provenance!(), &HandlerBinding { service: "base/privacy.export_purge_job", capability: bilibi_schedule::EXECUTE }) }
 inventory::submit! { Contribution::new(bilibi_schedule::DEFINITIONS, EXPORT_PURGE_SCHEDULE, provenance!(), &bilibi_schedule::Definition {
     name: "Personal-data export purge", expression: "30 3 * * *", timezone: "UTC",
@@ -312,16 +312,16 @@ inventory::submit! { Contribution::new(bilibi_schedule::DEFINITIONS, EXPORT_PURG
     overlap: bilibi_schedule::Overlap::Forbid, misfire: bilibi_schedule::Misfire::Coalesce, reach: bilibi_schedule::Reach::Installation, owner_route: Some(web::REQUESTS_PATH),
 }) }
 // Due notices: a daily scheduled task, run only after an operator enables it.
-inventory::submit! { Contribution::new(WORKERS, DUE_WORKER, provenance!(), &Worker { max_attempts: 3, validate: |args| bilibi_schedule::worker::validate(args, due::arguments) }) }
+inventory::submit! { Contribution::new(WORKERS, DUE_WORKER, provenance!(), &Worker { max_attempts: 3, validate: |args| bilibi_schedule::worker::validate(args, due::arguments), on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Finish }) }
 inventory::submit! { Contribution::new(HANDLERS, DUE_WORKER, provenance!(), &HandlerBinding { service: "base/privacy.due_job", capability: bilibi_schedule::EXECUTE }) }
 inventory::submit! { Contribution::new(bilibi_schedule::DEFINITIONS, DUE_SCHEDULE, provenance!(), &bilibi_schedule::Definition {
     name: "Personal-data request due notices", expression: "0 7 * * *", timezone: "UTC",
     task_name: "Personal-data request due notices", worker: DUE_WORKER, args: || json!({}),
     overlap: bilibi_schedule::Overlap::Forbid, misfire: bilibi_schedule::Misfire::Coalesce, reach: bilibi_schedule::Reach::Installation, owner_route: Some(web::REQUESTS_PATH),
 }) }
-inventory::submit! { Contribution::new(WORKERS, STORE_WORKER, provenance!(), &Worker { max_attempts: 25, validate: runner::store_arguments }) }
+inventory::submit! { Contribution::new(WORKERS, STORE_WORKER, provenance!(), &Worker { max_attempts: 25, validate: runner::store_arguments, on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Cancel }) }
 inventory::submit! { Contribution::new(HANDLERS, STORE_WORKER, provenance!(), &HandlerBinding { service: "base/privacy.store_job", capability: REQUEST_APPROVE }) }
-inventory::submit! { Contribution::new(WORKERS, FINISH_WORKER, provenance!(), &Worker { max_attempts: 25, validate: runner::finish_arguments }) }
+inventory::submit! { Contribution::new(WORKERS, FINISH_WORKER, provenance!(), &Worker { max_attempts: 25, validate: runner::finish_arguments, on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Cancel }) }
 inventory::submit! { Contribution::new(HANDLERS, FINISH_WORKER, provenance!(), &HandlerBinding { service: "base/privacy.finish_job", capability: REQUEST_APPROVE }) }
 // A request job that ends without finishing moves its request to `failed`.
 inventory::submit! { Contribution::new(ENDINGS, STORE_WORKER, provenance!(), &EndingBinding { service: "base/privacy.job_ended", principal: MONITOR, capability: REQUEST_FAIL }) }

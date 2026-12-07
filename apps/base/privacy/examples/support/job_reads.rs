@@ -84,6 +84,7 @@ inventory::submit! { Module {
 inventory::submit! { Contribution::new(bilibi_queue::WORKERS, WORKER, SOURCE, &Worker {
     max_attempts: 1,
     validate: |args| if args["id"].as_i64().is_some_and(|id| id > 0) { Ok(args) } else { Err(bilibi_database::Error::Invalid) },
+    on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Cancel,
 }) }
 
 inventory::submit! { Contribution::new(bilibi_queue::HANDLERS, WORKER, SOURCE, &HandlerBinding {

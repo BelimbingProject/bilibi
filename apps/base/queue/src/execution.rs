@@ -1,6 +1,6 @@
 //! Tokio execution edge. DB leases provide at-least-once delivery, not exactly-once
 //! effects. Handlers must use owner idempotency and reauthorize owner operations.
-use crate::{arguments, store, Queue};
+use crate::{arguments, registry::OnAiTenantOff, store, Queue};
 use bilibi_authz::{SystemAuthentication, SystemScope};
 use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_database_pool::Pool;
@@ -238,6 +238,8 @@ pub struct Execution {
     /// The sealed scope this attempt runs under: the user's, or the system
     /// principal's (`Authentication::for_system`, SP1), built per attempt.
     scope: Box<Scope>,
+    ai_connection: Option<i64>,
+    ai_policy: OnAiTenantOff,
     token: String,
     trace: String,
     capability: &'static str,
@@ -247,6 +249,11 @@ pub struct Execution {
 impl Execution {
     pub fn identity(&self) -> &Identity {
         &self.identity
+    }
+    /// The originating AI connection ID when this job (or an ancestor slice)
+    /// was queued through AI Connect.
+    pub fn ai_connection(&self) -> Option<i64> {
+        self.ai_connection
     }
     /// The sealed scope to hand owner facades: the user behind a
     /// user-enqueued job, or the named system principal of a system job
@@ -325,12 +332,47 @@ impl Execution {
         if tx.context().tenant != tenant {
             return Err(Error::Forbidden);
         }
-        let updated = tx.sql().execute(
-            "UPDATE base_queue_jobs SET state='scheduled',attempt=attempt-1,available_at=$4,
-                updated_at=clock_timestamp(),lease_token=NULL,lease_expires_at=NULL
-            WHERE tenant_id=$1 AND id=$2 AND state='executing' AND lease_token=$3 AND lease_expires_at>clock_timestamp()",
-            &[&tenant, &self.job_id, &self.token, &run_at],
-        ).await?;
+        let updated = if self.ai_connection.is_some() && self.ai_policy != OnAiTenantOff::Finish {
+            store::lock_ai_hold_shared(tx.sql(), tenant).await?;
+            match (
+                store::ai_hold_reason(tx.sql(), tenant).await?.as_deref(),
+                self.ai_policy,
+            ) {
+                (Some(reason), OnAiTenantOff::Hold) => {
+                    tx.sql().execute(
+                        "UPDATE base_queue_jobs
+                         SET state='held',held_at=clock_timestamp(),hold_reason=$4,attempt=attempt-1,
+                             updated_at=clock_timestamp(),lease_token=NULL,lease_expires_at=NULL
+                         WHERE tenant_id=$1 AND id=$2 AND state='executing' AND lease_token=$3 AND lease_expires_at>clock_timestamp()",
+                        &[&tenant, &self.job_id, &self.token, &reason],
+                    ).await?
+                }
+                (Some(reason), OnAiTenantOff::Cancel) => {
+                    tx.sql().execute(
+                        "UPDATE base_queue_jobs
+                         SET state='cancelled',cancelled_at=clock_timestamp(),failure_code=$4,attempt=attempt-1,
+                             held_at=NULL,hold_reason=NULL,updated_at=clock_timestamp(),lease_token=NULL,lease_expires_at=NULL
+                         WHERE tenant_id=$1 AND id=$2 AND state='executing' AND lease_token=$3 AND lease_expires_at>clock_timestamp()",
+                        &[&tenant, &self.job_id, &self.token, &reason],
+                    ).await?
+                }
+                _ => {
+                    tx.sql().execute(
+                        "UPDATE base_queue_jobs SET state='scheduled',attempt=attempt-1,available_at=$4,
+                            updated_at=clock_timestamp(),lease_token=NULL,lease_expires_at=NULL
+                        WHERE tenant_id=$1 AND id=$2 AND state='executing' AND lease_token=$3 AND lease_expires_at>clock_timestamp()",
+                        &[&tenant, &self.job_id, &self.token, &run_at],
+                    ).await?
+                }
+            }
+        } else {
+            tx.sql().execute(
+                "UPDATE base_queue_jobs SET state='scheduled',attempt=attempt-1,available_at=$4,
+                    updated_at=clock_timestamp(),lease_token=NULL,lease_expires_at=NULL
+                WHERE tenant_id=$1 AND id=$2 AND state='executing' AND lease_token=$3 AND lease_expires_at>clock_timestamp()",
+                &[&tenant, &self.job_id, &self.token, &run_at],
+            ).await?
+        };
         if updated == 0 {
             return Err(Error::Conflict);
         }
@@ -634,7 +676,13 @@ impl Executor {
             // Infrastructure errors do not expose SQL/args or terminate the whole
             // executor; abandoned claims are reconciled by DB lease recovery.
             // The claim's own unit, returned before the attempt opens its own.
-            let claimed = store::claim(&mut self.pool.open(), self.config.lease_seconds).await;
+            let claimed = store::claim(
+                &mut self.pool.open(),
+                self.config.lease_seconds,
+                self.queue.workers().ai_hold_workers(),
+                self.queue.workers().ai_cancel_workers(),
+            )
+            .await;
             match claimed {
                 Ok(Some(claim)) => {
                     if self.execute(claim).await.is_ok() {
@@ -849,6 +897,8 @@ impl Executor {
                 max_attempts: row.get("max_attempts"),
                 identity,
                 scope,
+                ai_connection: row.get("ai_connection_id"),
+                ai_policy: worker.definition.on_ai_tenant_off,
                 token: claim.token.clone(),
                 trace: row.get("trace_id"),
                 capability,
@@ -861,6 +911,10 @@ impl Executor {
     }
     async fn execute(self: &Arc<Self>, claim: store::Claim) -> Result<()> {
         let id = claim.row.get("id");
+        let tenant: i64 = claim.row.get("tenant_id");
+        let worker_id: String = claim.row.get("worker_id");
+        let ai_connection: Option<i64> = claim.row.get("ai_connection_id");
+        let ai_policy = self.queue.workers().ai_policy(&worker_id);
         let attempt: i32 = claim.row.get("attempt");
         let max: i32 = claim.row.get("max_attempts");
         let token = claim.token.clone();
@@ -868,7 +922,7 @@ impl Executor {
         // are isolated, bounded, and heartbeat-protected just like owner code.
         let executor = self.clone();
         let facts = JobFacts {
-            worker_id: claim.row.get("worker_id"),
+            worker_id,
             attempt,
             max_attempts: max,
         };
@@ -965,7 +1019,17 @@ impl Executor {
                 )
             }
         };
-        store::finish(&self.pool.open(), id, &token, state, code).await?;
+        store::finish(
+            &mut self.pool.open(),
+            tenant,
+            id,
+            &token,
+            state,
+            code,
+            ai_connection,
+            ai_policy,
+        )
+        .await?;
         Ok(())
     }
 }

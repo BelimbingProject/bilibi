@@ -70,6 +70,7 @@ fn business_arguments(args: Value) -> Result<Value> {
 }
 inventory::submit! { Contribution::new(bilibi_queue::WORKERS, WORKER, provenance!(), &Worker {
     max_attempts: 3, validate: |args| schedule::worker::validate(args, business_arguments),
+    on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Finish,
 }) }
 inventory::submit! { Contribution::new(bilibi_queue::HANDLERS, WORKER, provenance!(), &HandlerBinding {
     service: HANDLER, capability: schedule::EXECUTE,

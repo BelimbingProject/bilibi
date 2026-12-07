@@ -108,6 +108,7 @@ pub(crate) struct SwitchOffOutcome {
     pub cancelled_reviews: usize,
     pub cancelled_confirmations: usize,
     pub held_jobs: usize,
+    pub cancelled_jobs: usize,
 }
 
 pub(crate) async fn switch_off_in(
@@ -163,12 +164,15 @@ pub(crate) async fn switch_off_in(
             .await
             .map_err(AgentError::Backend)?;
     }
-    let held_jobs = bilibi_queue::hold_ai_for_tenant(tx, scope, "ai_tenant_off")
+    let queue_outcome = access
+        .queue
+        .hold_ai_for_tenant(tx, scope, "ai_tenant_off")
         .await
         .map_err(AgentError::Backend)?;
     let review_count = cancelled_reviews.len();
     let confirmation_count = cancelled_confirmations.len();
-    let held_job_count = held_jobs.len();
+    let held_job_count = queue_outcome.held.len();
+    let cancelled_job_count = queue_outcome.cancelled.len();
     let tenant = scope.tenant();
     let reviews = access.reviews.clone();
     let confirmations = access.confirmations.clone();
@@ -185,6 +189,7 @@ pub(crate) async fn switch_off_in(
         cancelled_reviews: review_count,
         cancelled_confirmations: confirmation_count,
         held_jobs: held_job_count,
+        cancelled_jobs: cancelled_job_count,
     })
 }
 
@@ -248,6 +253,7 @@ pub(crate) async fn enable_in_browser(
             json!(true),
         )
         .await?;
+    access.queue.clear_ai_hold_for_tenant(&tx, scope).await?;
     let tenant = scope.tenant();
     let connections = access.connections.clone();
     tx.after_commit(move || {
@@ -269,15 +275,16 @@ fn switch_off_output_schema() -> Value {
     json!({
         "type": "object",
         "x-plan-only": true,
-        "description": "Review: summary and effects. Commit: enabled=false, cancellation counts, and held AI-queued job count. Never opened in a review card: use plan and commit.",
+        "description": "Review: summary and effects. Commit: enabled=false, cancellation counts, and held/cancelled AI-queued job counts. Never opened in a review card: use plan and commit.",
         "additionalProperties": false,
-        "required": ["enabled", "changed", "cancelled_reviews", "cancelled_confirmations", "held_jobs"],
+        "required": ["enabled", "changed", "cancelled_reviews", "cancelled_confirmations", "held_jobs", "cancelled_jobs"],
         "properties": {
             "enabled": { "type": "boolean" },
             "changed": { "type": "boolean" },
             "cancelled_reviews": { "type": "integer" },
             "cancelled_confirmations": { "type": "integer" },
-            "held_jobs": { "type": "integer" }
+            "held_jobs": { "type": "integer" },
+            "cancelled_jobs": { "type": "integer" }
         }
     })
 }
@@ -316,7 +323,7 @@ impl WriteHandler for SwitchOffTenantAi {
                 "effects": [
                     "Every AI request whose working tenant is this tenant will be refused with 403 ai_tenant_off.",
                     "Open reviews and pending 2FA confirmations in this tenant will be cancelled.",
-                    "Not-yet-started background jobs queued through an AI connection in this tenant will be held until the person who started them resumes or cancels them in the browser; running jobs finish normally.",
+                    "AI-started background jobs that are not running (including retries, deferrals and later continuation slices) are held for workers that support browser resume (bulk imports, undo and bulk updates) or cancelled for other workers; running attempts finish their current slice.",
                     "No AI connection is revoked and each connection keeps its switch and permission level.",
                     "Turning AI Connect back on requires an administrator in the browser on AI Connect settings and does not resume held jobs by itself."
                 ]
@@ -338,6 +345,7 @@ impl WriteHandler for SwitchOffTenantAi {
                 "cancelled_reviews": outcome.cancelled_reviews,
                 "cancelled_confirmations": outcome.cancelled_confirmations,
                 "held_jobs": outcome.held_jobs,
+                "cancelled_jobs": outcome.cancelled_jobs,
             })))
         })
     }

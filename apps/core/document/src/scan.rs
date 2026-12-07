@@ -43,7 +43,7 @@ macro_rules! provenance {
         }
     };
 }
-inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 20, validate: arguments }) }
+inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 20, validate: arguments, on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Cancel }) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &HandlerBinding { service: HANDLER, capability: crate::contributions::SCAN_SETTLE }) }
 inventory::submit! { Contribution::new(ENDINGS, WORKER, provenance!(), &EndingBinding { service: ENDED, principal: PRINCIPAL, capability: crate::contributions::SCAN_SETTLE }) }
 

@@ -593,6 +593,44 @@ impl Settings {
         Self::lock_keys(tx.sql(), scope, key, &constraints).await
     }
 
+    /// Takes the shared side of `lock_tenant_override` on `key` for `tenant`
+    /// in the caller's transaction so an exclusive override writer waits for
+    /// in-flight transactions holding this lock and later readers wait for
+    /// that exclusive write to commit.
+    pub async fn lock_tenant_override_shared(
+        &self,
+        client: &dyn ProofClient,
+        tenant: i64,
+        key: &str,
+    ) -> Result<()> {
+        if tenant <= 0 {
+            return Err(Error::Invalid);
+        }
+        let scope = StorageScope {
+            kind: ScopeKind::Tenant,
+            tenant,
+            id: tenant,
+        };
+        let constraints: Vec<_> = self.definitions.constraints_for(key).collect();
+        let mut locked: Vec<&str> = constraints
+            .iter()
+            .flat_map(|constraint| constraint.keys.iter().copied())
+            .collect();
+        locked.push(key);
+        locked.sort_unstable();
+        locked.dedup();
+        for name in locked {
+            let lock = String::from_utf8(scope.identity(name)).map_err(|_| Error::Internal)?;
+            client
+                .query_opt(
+                    "SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))",
+                    &[&lock],
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
     async fn lock_keys(
         sql: &tokio_postgres::Transaction<'_>,
         scope: StorageScope,

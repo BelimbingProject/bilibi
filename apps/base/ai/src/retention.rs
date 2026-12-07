@@ -33,7 +33,7 @@ fn no_arguments(args: Value) -> Result<Value> {
         _ => Err(Error::Invalid),
     }
 }
-inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 5, validate: |args| worker::validate(args, no_arguments) }) }
+inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 5, validate: |args| worker::validate(args, no_arguments), on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Finish }) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &HandlerBinding { service: SERVICE, capability: EXECUTE }) }
 inventory::submit! { Contribution::new(DEFINITIONS, WORKER, provenance!(), &Definition {
     name: "Prune old AI interaction records", expression: "41 3 * * *", timezone: "Etc/UTC",

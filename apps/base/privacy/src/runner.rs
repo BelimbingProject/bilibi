@@ -370,7 +370,7 @@ async fn answer(
                 Err(Error::Conflict) => return Ok(()),
                 Err(error) => return Err(error),
             }
-            finish_when_done(privacy, &mut tx, scope, id).await?;
+            finish_when_done(privacy, &mut tx, execution, scope, id).await?;
             tx.commit().await
         }
         RequestKind::Erasure => {
@@ -431,7 +431,7 @@ async fn answer(
                 .await?;
             let answer = stored_answer(&tx, scope, id, key).await?;
             record_answer(&mut tx, scope, id, key, &answer, true).await?;
-            finish_when_done(privacy, &mut tx, scope, id).await?;
+            finish_when_done(privacy, &mut tx, execution, scope, id).await?;
             tx.commit().await
         }
     }
@@ -501,7 +501,7 @@ async fn unmounted(
         })
     })
     .await?;
-    finish_when_done(privacy, &mut tx, scope, id).await?;
+    finish_when_done(privacy, &mut tx, execution, scope, id).await?;
     tx.commit().await
 }
 
@@ -588,6 +588,7 @@ async fn record_answer(
 async fn finish_when_done(
     privacy: &Privacy,
     tx: &mut MutationTransaction<'_>,
+    execution: &Execution,
     scope: &Scope,
     id: i64,
 ) -> Result<()> {
@@ -613,7 +614,13 @@ async fn finish_when_done(
     if open == 0 {
         let job = privacy
             .queue
-            .enqueue_for(tx, scope, FINISH_WORKER, json!({"request_id": id}))
+            .enqueue_next(
+                tx,
+                execution,
+                scope,
+                FINISH_WORKER,
+                json!({"request_id": id}),
+            )
             .await?;
         requests::track_finish_job(tx, scope.tenant(), id, job.id()).await?;
     }
@@ -1190,8 +1197,9 @@ async fn restart_export(
     for store in &stores {
         let job = privacy
             .queue
-            .enqueue_for(
+            .enqueue_next(
                 &mut tx,
+                execution,
                 scope,
                 STORE_WORKER,
                 json!({"request_id": id, "store": store}),

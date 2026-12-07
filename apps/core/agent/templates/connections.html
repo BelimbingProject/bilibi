@@ -14,7 +14,7 @@
 {% call dialog::confirm_dialog(id="revoke-connection-dialog", consequence="Disconnect this app?", detail="Access ends immediately. To connect again, approve a new connection.", confirm="Revoke", working="Revoking…", confirm_event="confirm_revoke", cancel_event="cancel_revoke") %}{% endcall %}
 {% endif %}
 {% if pending_tenant_ai_off %}
-{% call dialog::confirm_dialog(id="tenant-ai-off-dialog", consequence="Turn AI Connect off in this tenant?", detail="Every AI request, open review and pending 2FA confirmation in this tenant stops immediately, and not-yet-started AI-queued jobs are held. Connections keep their switches and permissions and resume when AI Connect is turned back on; held jobs stay waiting until resumed or cancelled in the browser.", confirm="Turn off", working="Turning off…", confirm_event="confirm_tenant_ai_off", cancel_event="cancel_tenant_ai_off") %}{% endcall %}
+{% call dialog::confirm_dialog(id="tenant-ai-off-dialog", consequence="Turn AI Connect off in this tenant?", detail="Every AI request, open review and pending 2FA confirmation in this tenant stops immediately. AI-started background jobs that are not running (including retries and later slices) are held for bulk imports and updates or cancelled for other workers. Connections keep their switches and permissions and resume when AI Connect is turned back on; held jobs stay waiting until resumed or cancelled in the browser.", confirm="Turn off", working="Turning off…", confirm_event="confirm_tenant_ai_off", cancel_event="cancel_tenant_ai_off") %}{% endcall %}
 {% endif %}
 {{ auto_save_modal }}
 {{ role_cap_modal }}

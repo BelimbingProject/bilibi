@@ -340,7 +340,7 @@ fn no_arguments(args: serde_json::Value) -> bilibi_database::Result<serde_json::
         _ => Err(Error::Invalid),
     }
 }
-inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_queue::WORKERS, SWEEP_WORKER, crate::provenance!(), &bilibi_queue::Worker { max_attempts: 3, validate: |args| bilibi_schedule::worker::validate(args, no_arguments) }) }
+inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_queue::WORKERS, SWEEP_WORKER, crate::provenance!(), &bilibi_queue::Worker { max_attempts: 3, validate: |args| bilibi_schedule::worker::validate(args, no_arguments), on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Finish }) }
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_queue::HANDLERS, SWEEP_WORKER, crate::provenance!(), &bilibi_queue::HandlerBinding { service: SWEEP, capability: bilibi_schedule::EXECUTE }) }
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_schedule::DEFINITIONS, "base/bulk_data-file-sweep", crate::provenance!(), &bilibi_schedule::Definition {
     name: "Purge expired import and export files", expression: "41 * * * *", timezone: "Etc/UTC",

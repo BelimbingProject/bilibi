@@ -72,7 +72,7 @@ fn arguments(args: Value) -> Result<Value> {
     }
     Ok(args)
 }
-inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 5, validate: arguments }) }
+inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 5, validate: arguments, on_ai_tenant_off: bilibi_queue::OnAiTenantOff::Cancel }) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &HandlerBinding { service: HANDLER, capability: MANAGE }) }
 inventory::submit! { Contribution::new(ENDINGS, WORKER, provenance!(), &EndingBinding { service: ENDED, principal: MONITOR, capability: crate::contributions::EMAIL_FAIL }) }
 
