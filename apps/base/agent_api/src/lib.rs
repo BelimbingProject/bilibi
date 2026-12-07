@@ -463,6 +463,12 @@ pub trait WriteHandler: Send + Sync {
         true
     }
 
+    /// Optional next step when an agent plan cannot resolve a required desk.
+    /// This supplies copy only; it does not change workplace authorization.
+    fn missing_work_company_help(&self) -> Option<&'static str> {
+        None
+    }
+
     fn uses_selected_work_company(&self) -> bool {
         false
     }
