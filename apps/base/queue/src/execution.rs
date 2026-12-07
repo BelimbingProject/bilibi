@@ -877,10 +877,6 @@ impl Executor {
     }
     async fn execute(self: &Arc<Self>, claim: store::Claim) -> Result<()> {
         let id = claim.row.get("id");
-        let tenant: i64 = claim.row.get("tenant_id");
-        let worker_id: String = claim.row.get("worker_id");
-        let ai_connection: Option<i64> = claim.row.get("ai_connection_id");
-        let ai_policy = self.queue.workers().ai_policy(&worker_id);
         let attempt: i32 = claim.row.get("attempt");
         let max: i32 = claim.row.get("max_attempts");
         let token = claim.token.clone();
@@ -888,7 +884,7 @@ impl Executor {
         // are isolated, bounded, and heartbeat-protected just like owner code.
         let executor = self.clone();
         let facts = JobFacts {
-            worker_id,
+            worker_id: claim.row.get("worker_id"),
             attempt,
             max_attempts: max,
         };
@@ -985,17 +981,7 @@ impl Executor {
                 )
             }
         };
-        store::finish(
-            &mut self.pool.open(),
-            tenant,
-            id,
-            &token,
-            state,
-            code,
-            ai_connection,
-            ai_policy,
-        )
-        .await?;
+        store::finish(&self.pool.open(), id, &token, state, code).await?;
         Ok(())
     }
 }

@@ -967,13 +967,34 @@ async fn main() -> Result<()> {
         .map_err(|_| internal("inflight tx did not acquire shared lock via prove(lock=true)"))?;
 
     // 2. Turn Tenant 1 AI Connect off concurrently while inflight_tx holds the shared lock.
+    // Poll pg_stat_activity until the switch-off backend actually waits on the advisory lock
+    // (never a fixed sleep, which would pass on a slow runner even without prove's lock).
     let addr_bg = addr.clone();
     let token_bg = token_t1.clone();
     let switch_task = tokio::spawn(async move {
         api_plan_and_commit(&addr_bg, &token_bg, SWITCH_OFF_TENANT_AI, json!({})).await
     });
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    let waited_for_inflight = !switch_task.is_finished();
+    let wait_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut waited_for_inflight = false;
+    while tokio::time::Instant::now() < wait_deadline {
+        if switch_task.is_finished() {
+            break;
+        }
+        let waiting: i64 = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND wait_event = 'advisory'",
+                &[],
+            )
+            .await?
+            .get(0);
+        if waiting > 0 && !switch_task.is_finished() {
+            waited_for_inflight = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     inflight_commit.notify_one();
     let job_inflight_tx = inflight_task
         .await
@@ -1075,7 +1096,44 @@ async fn main() -> Result<()> {
                 SLICE2_RAN.load(Ordering::SeqCst)
             ),
         );
+
+        // B1(b) expired-lease claim-time hold: now that slice 1 has released the
+        // executor slot while AI Connect is still off, set a Hold-policy AI job to
+        // executing with an expired lease. The real Executor's claim loop must reap
+        // and immediately hold it without incrementing attempt or running it.
+        client
+            .execute(
+                "UPDATE base_queue_jobs
+                 SET state = 'executing',
+                     attempt = 1,
+                     attempted_at = clock_timestamp(),
+                     held_at = NULL,
+                     hold_reason = NULL,
+                     lease_token = 'expired-lease-token',
+                     lease_expires_at = clock_timestamp() - interval '1 minute'
+                 WHERE id = $1",
+                &[&job_import_retryable],
+            )
+            .await?;
     }
+    let exp_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let s_expired = loop {
+        let status = bilibi_queue::lookup(&**db.get().await?, 1, job_import_retryable).await?;
+        if status.state == State::Held || tokio::time::Instant::now() >= exp_deadline {
+            break status;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    checks.check(
+        "B1(b): Expired lease of AI job while AI Connect is off is held by claim without running",
+        s_expired.state == State::Held
+            && s_expired.hold_reason.as_deref() == Some("ai_tenant_off")
+            && s_expired.attempt == 1,
+        format!(
+            "state={:?} reason={:?} attempt={}",
+            s_expired.state, s_expired.hold_reason, s_expired.attempt
+        ),
+    );
 
     // C2: The starter resumes held slice 2 in the browser while AI Connect is
     // still off. A browser resume takes the work over: slice 2 runs, and the

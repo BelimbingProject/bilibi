@@ -423,38 +423,8 @@ pub(crate) async fn claim(
     let client = db.get_mut().await?;
     let tx = client.transaction().await?;
     tx.execute(
-        "WITH expired AS (
-            SELECT j.id,
-                   CASE
-                       WHEN j.attempt >= j.max_attempts THEN 'discarded'
-                       WHEN h.hold_reason IS NOT NULL AND j.worker_id = ANY($1) THEN 'held'
-                       WHEN h.hold_reason IS NOT NULL AND j.worker_id = ANY($2) THEN 'cancelled'
-                       ELSE 'retryable'
-                   END AS next_state,
-                   h.hold_reason
-            FROM base_queue_jobs j
-            LEFT JOIN base_queue_ai_tenant_holds h
-                ON j.ai_connection_id IS NOT NULL AND h.tenant_id = j.tenant_id
-            WHERE j.state='executing' AND j.lease_expires_at<=now()
-            ORDER BY j.lease_expires_at, j.id
-            FOR UPDATE OF j SKIP LOCKED
-            LIMIT 100
-        )
-        UPDATE base_queue_jobs j
-        SET state = e.next_state,
-            available_at = CASE WHEN e.next_state = 'retryable'
-                THEN clock_timestamp()+make_interval(secs=>LEAST(3600, power(2,LEAST(j.attempt,12))::integer))
-                ELSE j.available_at END,
-            held_at = CASE WHEN e.next_state = 'held' THEN clock_timestamp() ELSE NULL END,
-            hold_reason = CASE WHEN e.next_state = 'held' THEN e.hold_reason ELSE NULL END,
-            cancelled_at = CASE WHEN e.next_state = 'cancelled' THEN clock_timestamp() ELSE NULL END,
-            discarded_at = CASE WHEN e.next_state = 'discarded' THEN clock_timestamp() ELSE NULL END,
-            lease_token = NULL,
-            lease_expires_at = NULL,
-            failure_code = CASE WHEN e.next_state = 'cancelled' THEN e.hold_reason ELSE 'lease_expired' END,
-            updated_at = clock_timestamp()
-        FROM expired e WHERE j.id = e.id",
-        &[&hold_workers, &cancel_workers],
+        "WITH expired AS (SELECT id FROM base_queue_jobs WHERE state='executing' AND lease_expires_at<=now() ORDER BY lease_expires_at,id FOR UPDATE SKIP LOCKED LIMIT 100) UPDATE base_queue_jobs j SET state=CASE WHEN attempt>=max_attempts THEN 'discarded' ELSE 'retryable' END,available_at=clock_timestamp()+make_interval(secs=>LEAST(3600, power(2,LEAST(attempt,12))::integer)),discarded_at=CASE WHEN attempt>=max_attempts THEN clock_timestamp() ELSE NULL END,lease_token=NULL,lease_expires_at=NULL,failure_code='lease_expired',updated_at=clock_timestamp() FROM expired e WHERE j.id=e.id",
+        &[],
     )
     .await?;
     // Enforce active tenant AI-off holds before claiming any job so a lease
@@ -544,57 +514,12 @@ pub(crate) async fn heartbeat(db: &Db, id: i64, token: &str, seconds: i32) -> Re
     Ok(db.get().await?.execute("UPDATE base_queue_jobs SET lease_expires_at=clock_timestamp()+make_interval(secs=>$3::integer),updated_at=clock_timestamp() WHERE id=$1 AND state='executing' AND lease_token=$2 AND lease_expires_at>clock_timestamp()", &[&id,&token,&seconds]).await? == 1)
 }
 pub(crate) async fn finish(
-    db: &mut Db,
-    tenant: i64,
+    db: &Db,
     id: i64,
     token: &str,
     state: &str,
     code: Option<&str>,
-    ai_connection: Option<i64>,
-    ai_policy: OnAiTenantOff,
 ) -> Result<bool> {
-    if state == "retryable" && ai_connection.is_some() && ai_policy != OnAiTenantOff::Finish {
-        let client = db.get_mut().await?;
-        let tx = client.transaction().await?;
-        lock_ai_hold_shared(&tx, tenant).await?;
-        let hold_reason = ai_hold_reason(&tx, tenant).await?;
-        let updated = match (hold_reason.as_deref(), ai_policy) {
-            (Some(reason), OnAiTenantOff::Hold) => {
-                tx.execute(
-                    "UPDATE base_queue_jobs
-                     SET state='held',held_at=clock_timestamp(),hold_reason=$3,failure_code=$4,
-                         lease_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp()
-                     WHERE id=$1 AND state='executing' AND lease_token=$2 AND lease_expires_at>clock_timestamp()",
-                    &[&id, &token, &reason, &code],
-                )
-                .await?
-            }
-            (Some(reason), OnAiTenantOff::Cancel) => {
-                tx.execute(
-                    "UPDATE base_queue_jobs
-                     SET state='cancelled',cancelled_at=clock_timestamp(),failure_code=$3,
-                         held_at=NULL,hold_reason=NULL,lease_token=NULL,lease_expires_at=NULL,
-                         updated_at=clock_timestamp()
-                     WHERE id=$1 AND state='executing' AND lease_token=$2 AND lease_expires_at>clock_timestamp()",
-                    &[&id, &token, &reason],
-                )
-                .await?
-            }
-            _ => {
-                tx.execute(
-                    "UPDATE base_queue_jobs
-                     SET state='retryable',failure_code=$3,lease_token=NULL,lease_expires_at=NULL,
-                         updated_at=clock_timestamp(),
-                         available_at=clock_timestamp()+make_interval(secs=>LEAST(3600,power(2,LEAST(attempt,12))::integer))
-                     WHERE id=$1 AND state='executing' AND lease_token=$2 AND lease_expires_at>clock_timestamp()",
-                    &[&id, &token, &code],
-                )
-                .await?
-            }
-        };
-        tx.commit().await?;
-        return Ok(updated == 1);
-    }
     Ok(db.get().await?.execute("UPDATE base_queue_jobs SET state=$3,failure_code=$4,lease_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp(),available_at=CASE WHEN $3='retryable' THEN clock_timestamp()+make_interval(secs=>LEAST(3600,power(2,LEAST(attempt,12))::integer)) ELSE available_at END,completed_at=CASE WHEN $3='completed' THEN clock_timestamp() ELSE NULL END,cancelled_at=CASE WHEN $3='cancelled' THEN clock_timestamp() ELSE NULL END,discarded_at=CASE WHEN $3='discarded' THEN clock_timestamp() ELSE NULL END WHERE id=$1 AND state='executing' AND lease_token=$2 AND lease_expires_at>clock_timestamp()", &[&id,&token,&state,&code]).await? == 1)
 }
 
