@@ -6,10 +6,10 @@
 //! replier, `chat_next` PostgreSQL LISTEN/NOTIFY wait holding no pooled DB
 //! connection, at-least-once redelivery with stable IDs and ack, `chat_reply`,
 //! refusals (wrong app, wrong conversation, undelivered message, `tenant_moved`
-//! on chat + `/api/v1` + `/mcp`, impersonation, queue depth), all shutoffs
-//! (switch off, revoke, tenant AI Connect off via real contract, browser
-//! session end), audit/exchange redaction, legal-hold-respecting 90-day
-//! retention, and personal-data erasure.
+//! on chat + `/api/v1` + `/mcp`, impersonation, queue depth, reply rate limit),
+//! all shutoffs (switch off, revoke, tenant AI Connect off via real contract,
+//! browser session end), audit/exchange redaction, legal-hold-respecting 90-day
+//! retention, personal-data export, and personal-data erasure.
 use bilibi_agent::{
     AgentAccess, Decision, CHAT_MAX_QUEUED, CHAT_REPLIES_PER_MINUTE, CLIENT_ID,
     SWITCH_OFF_TENANT_AI,
@@ -1470,10 +1470,10 @@ async fn main() {
             .expect("check export records")
         {
             let records_text: String = row.get(0);
+            let want_unheld = format!("{erase_email} unheld");
+            let want_held = format!("{erase_email} held");
             ensure(
-                records_text.contains(erase_email)
-                    && records_text.contains("unheld")
-                    && records_text.contains("held"),
+                records_text.contains(&want_unheld) && records_text.contains(&want_held),
                 &format!("core/agent.chat export must include both subject messages (got={records_text})"),
             );
             export_ok = true;
