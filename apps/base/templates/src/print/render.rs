@@ -29,7 +29,7 @@ pub(super) fn document(
     accent: Accent,
 ) -> Checked<InlineDocument> {
     let mut html = Html(String::new());
-    html.document(&fragment, language, title, accent)
+    html.document(&fragment, language, title, paper, accent)
         .map_err(|_| Problem::new("layout", "The rendered print layout exceeds 4 MiB."))?;
     Ok(InlineDocument::new(html.0, paper))
 }
@@ -52,6 +52,7 @@ impl Html {
         fragment: &str,
         language: &str,
         title: &str,
+        paper: PdfPaper,
         accent: Accent,
     ) -> fmt::Result {
         static FONT: OnceLock<String> = OnceLock::new();
@@ -68,8 +69,13 @@ impl Html {
         self.escaped(language)?;
         write!(
             self,
-            "\" data-accent=\"{}\"><head><meta charset=\"utf-8\">",
-            accent.as_str()
+            "\" data-accent=\"{}\"{}><head><meta charset=\"utf-8\">",
+            accent.as_str(),
+            if matches!(paper, PdfPaper::Custom { .. }) {
+                " data-paper=\"custom\""
+            } else {
+                ""
+            }
         )?;
         self.write_str(concat!(
             "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; ",

@@ -69,15 +69,15 @@ Contribute one `PrintContract` per document type through `bilibi_templates::PRIN
 
 ### Print through Artifacts
 
-A layout may set `"paper":"letter"`. The default is A4. The compiler rejects other sizes and keeps required output in the document flow exactly once. Required labels and headings come from the contract's selected language.
+A layout may set `"paper":"letter"` or `"paper":{"custom":{"width_mm":100,"height_mm":150}}` (each dimension 20–1000 mm). The default is A4. The compiler rejects other sizes and keeps required output in the document flow exactly once. Required labels and headings come from the contract's selected language.
 
-Use `CompiledPrint::document` for authorised owner facts or `preview_document` for declared samples. It produces a complete HTML document with the contract label as its metadata title, embedded Instrument Sans, the installation accent from `Branding::accent`, and print styles for wrapping and repeating table headings. The layout holds no CSS, executable fragments or resource URLs.
+Use `CompiledPrint::document` for authorised owner facts or `preview_document` for declared samples. It produces a complete HTML document with the contract label as its metadata title, embedded Instrument Sans, the installation accent from `Branding::accent`, and print styles for wrapping and repeating table headings (plus compact custom-paper styles when `paper` is `custom`). The layout holds no CSS, executable fragments or resource URLs.
 
 For a checked business logo, supply PNG, JPEG or WebP bytes as a `Raster` field. A `QrCode` field takes a trusted HTTPS validation URL from the document's owner and generates the print mark locally. Images are inline, and only scalar fields can contain them. A field may be optional as data and required in the layout. Its block stays in the layout, and renders whenever the owner supplies the fact.
 
 Pass the document to `Artifacts::for_owner(...).render_inline_document(...)` with the source reference and provenance versions. Artifacts uses its offline Chromium renderer and private storage. The owner supplies its actual record number, issue state and values without changing the record during rendering.
 
-Run `cargo run --locked -p bilibi-templates --example print-contract-walkthrough` to exercise registry validation, packaged English and Malay selection, optional fields, escaping and repeated rows.
+Run `cargo run --locked -p bilibi-templates --example print-contract-walkthrough` to exercise registry validation, packaged English and Malay selection, optional fields, escaping, repeated rows and custom paper validation.
 
 The first tenant owner's invitation (`bilibi tenant-owner`) keeps fixed text: it is sent before the workspace exists.
 

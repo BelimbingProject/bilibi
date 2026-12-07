@@ -274,6 +274,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert!(read.bytes.starts_with(b"%PDF-"));
         std::fs::write(out.join(name), read.bytes)?;
     }
+    let custom_source = EN.replacen(
+        "{",
+        r#"{"paper":{"custom":{"width_mm":100,"height_mm":150}},"#,
+        1,
+    );
+    let custom_compiled = CONTRACT.compile("en", &custom_source)?;
+    let custom_doc = custom_compiled.document("issued", &facts[..facts.len() - 1], accent)?;
+    assert_eq!(
+        custom_doc.paper(),
+        PdfPaper::Custom {
+            width_mm: 100,
+            height_mm: 150
+        }
+    );
+    assert!(custom_doc.html().contains("data-paper=\"custom\""));
+    let custom_pdf = store.print_document(db, custom_doc).await?;
+    assert!(custom_pdf.starts_with(b"%PDF-"));
+    std::fs::write(out.join("work-sheet-custom-label.pdf"), custom_pdf)?;
     assert!(CONTRACT.compile("ms", &MS.replace("letter", "a3")).is_err());
     assert!(CONTRACT
         .compile(
