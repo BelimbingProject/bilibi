@@ -526,7 +526,7 @@ impl SetupPage {
                     && get("id") == Some("templates.language")
                     && get("value") == Some("")
                 {
-                    self.restore_setting(db, scope, credential, "templates.language")
+                    self.restore_setting(db, scope, credential, "templates.language", event)
                         .await?;
                 } else {
                     self.save_setting(db, scope, credential, value).await?;
@@ -536,7 +536,8 @@ impl SetupPage {
                 let key = get("key")
                     .filter(|key| key.len() <= 255)
                     .ok_or(Error::Invalid)?;
-                self.restore_setting(db, scope, credential, key).await?;
+                self.restore_setting(db, scope, credential, key, event)
+                    .await?;
             }
             _ => return Err(Error::Invalid),
         }

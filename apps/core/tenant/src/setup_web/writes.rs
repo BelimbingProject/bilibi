@@ -199,8 +199,13 @@ impl SetupPage {
             return Ok(());
         }
         let setup = self.setup(db, scope).await?;
-        let submitted = match get("type") {
-            Some("turn_on_setting" | "turn_off_setting") => {
+        let event = match get("type") {
+            Some("turn_on_setting") => "turn_on_setting",
+            Some("turn_off_setting") => "turn_off_setting",
+            _ => "save_setting",
+        };
+        let submitted = match event {
+            "turn_on_setting" | "turn_off_setting" => {
                 let listed = self
                     .pages
                     .contracts
@@ -216,7 +221,7 @@ impl SetupPage {
                     })
                     .and_then(|setting| setting["value"].as_bool())
                     .ok_or(Error::Invalid)?;
-                if get("type") == Some("turn_on_setting") {
+                if event == "turn_on_setting" {
                     "true"
                 } else {
                     "false"
@@ -228,7 +233,7 @@ impl SetupPage {
             scope: &setup,
             credential,
             service: SETUP_PAGES,
-            event: "save_setting",
+            event,
             contract: SETTING_SET,
         };
         let status = match self
@@ -260,6 +265,7 @@ impl SetupPage {
         scope: &Scope,
         credential: &str,
         key: &str,
+        event: &str,
     ) -> Result<()> {
         if !self.may(db, scope, bilibi_tenancy::SETUP).await? {
             self.flash(StatusKind::Error, SETTINGS_DENIED);
@@ -270,7 +276,7 @@ impl SetupPage {
             scope: &setup,
             credential,
             service: SETUP_PAGES,
-            event: "restore_setting",
+            event,
             contract: SETTING_RESTORE,
         };
         match self

@@ -202,7 +202,6 @@ impl SetupPage {
         can_switch: bool,
     ) -> Result<Html> {
         const ID: &str = "tenant-setup-roles";
-        const ABOUT: &str = "See what each role allows and how many members have it.";
         let roles = {
             let client = db.get().await?;
             bilibi_authz::authorize_key(&**client, setup, bilibi_authz::roles::LIST).await?;
@@ -250,7 +249,7 @@ impl SetupPage {
             "/authz/roles/create",
             "Switch tenant to add role",
         )?;
-        Self::section(ID, "Roles", count, ABOUT, action, table)
+        Self::section(ID, "Roles", count, "", action, table)
     }
 
     pub(super) async fn companies_section(
