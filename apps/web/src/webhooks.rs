@@ -338,7 +338,6 @@ impl Owned {
             headers: &self.headers,
             body: &self.body,
             remote_ip: self.ip,
-            tenant: self.tenant,
         }
     }
 }
@@ -363,9 +362,14 @@ async fn verify(
     handler: &WebhookService,
     owned: &Owned,
 ) -> std::result::Result<Verified, Refused> {
-    db.isolated(async |db| handler.0.verify(db, &owned.delivery()).await)
-        .await
-        .unwrap_or(Err(Refused))
+    db.isolated(async |db| {
+        handler
+            .0
+            .verify_tenant(db, &owned.delivery(), owned.tenant)
+            .await
+    })
+    .await
+    .unwrap_or(Err(Refused))
 }
 async fn handle(
     db: &mut Db,

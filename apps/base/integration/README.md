@@ -163,10 +163,10 @@ Recording is a machine measurement on an independent connection, outside the cal
 `webhooks.rs` is the contract between a module and the host's
 `/webhooks/{identifier}` boundary (`apps/web/src/webhooks.rs`). Contribute
 `Webhook { identifier, service }` to `WEBHOOKS`; the service is a
-`WebhookService(Arc<dyn WebhookHandler>)`. `verify` authenticates the raw
-delivery (exact bytes, all headers, attributed sender, resolved public-site
-`tenant` when present) and returns an opaque proof; `handle` acts on it
-idempotently. Handlers that support provider subscription verification `GET`
+`WebhookService(Arc<dyn WebhookHandler>)`. `verify` (or `verify_tenant` when
+scoped to a resolved public-site `tenant`) authenticates the raw delivery
+(exact bytes, all headers, attributed sender) and returns an opaque proof;
+`handle` acts on it idempotently. Handlers that support provider subscription
 requests (such as Meta's `hub.challenge`) also implement `challenge`, receiving
 `Challenge` (parsed query pairs, headers, sender, resolved public-site `tenant`)
 and returning the bounded ASCII challenge text (`200 OK` plain text); the

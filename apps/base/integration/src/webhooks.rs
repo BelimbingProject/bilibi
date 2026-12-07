@@ -29,14 +29,12 @@ pub struct Webhook {
 pub struct WebhookService(pub Arc<dyn WebhookHandler>);
 
 /// One delivery, immutable: exact body bytes, every header pair in order, the
-/// sender the host attributes the attempt to, the method and the public site's
-/// tenant when resolved.
+/// sender the host attributes the attempt to and the HTTP method.
 pub struct Delivery<'a> {
     pub method: &'a str,
     pub headers: &'a [(String, Vec<u8>)],
     pub body: &'a [u8],
     pub remote_ip: Option<IpAddr>,
-    pub tenant: Option<i64>,
 }
 /// A provider's subscription verification request (`GET /webhooks/{identifier}`):
 /// parsed query pairs, every header pair in order, the sender the host
@@ -106,6 +104,17 @@ pub trait WebhookHandler: Send + Sync {
         db: &'a bilibi_database::Db,
         delivery: &'a Delivery<'a>,
     ) -> WebhookFuture<'a, Verified>;
+    /// Same as [`Self::verify`], also told which public site `tenant`
+    /// received the request when resolved from the hostname. Defaults to
+    /// [`Self::verify`].
+    fn verify_tenant<'a>(
+        &'a self,
+        db: &'a bilibi_database::Db,
+        delivery: &'a Delivery<'a>,
+        _tenant: Option<i64>,
+    ) -> WebhookFuture<'a, Verified> {
+        self.verify(db, delivery)
+    }
     /// Act on an authenticated delivery, idempotently, on the delivery's unit
     /// of work (ADR 38). `Err` is a refusal.
     fn handle<'a>(
