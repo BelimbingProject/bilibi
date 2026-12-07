@@ -1,5 +1,4 @@
-{% import "components.html" as ui %}
 <div class="flex flex-wrap items-center gap-2">
-{% call ui::badge(kind=bilibi_ui::BadgeKind::Plain) %}{{ label }}{% endcall %}
+<span>{{ label }}</span>
 {{ control }}
 </div>

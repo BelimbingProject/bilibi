@@ -4,7 +4,7 @@
 **Status:** Accepted; implemented
 **Agents:** antigravity/gemini-4-neon-high (author), antigravity/claude-opus-5.5-medium (author, live proof fixes), Codex/gpt-daybreak-blue-latest/high (permissions revision)
 **Scope:** AI Connect write review, AI-specific 2FA, confirmation links and audit attribution
-**Last Updated:** 2026-12-02
+**Last Updated:** 2026-12-07
 
 ## Decision
 
@@ -18,7 +18,7 @@ Each live AI Connect app has one permission level:
 
 Actions that always need 2FA still ask for it. The third level does not bypass an operation's ordinary browser 2FA policy.
 
-New connections start at **Ask before saving**. Switching the app to another tenant or returning it home resets it to that level and cancels pending confirmations. Revoking a connection also resets the level and cancels pending confirmations.
+New connections start at **Ask before saving**. Switching tenants keeps the connection’s permission level, subject to the destination tenant’s role limits. Switching to another tenant or returning home cancels pending confirmations. Revoking a connection also resets the level and cancels pending confirmations.
 
 Switching the app off, an expired browser session or temporarily unavailable membership stops the AI from acting but preserves the stored level. The person can still see and lower that level. If the same connection becomes available again, the stored level applies unless the person lowered it. Switching the app off or transferring it to another browser session cancels pending confirmations; a pending, unexpired confirmation checked after its session expires, or submitted while its working membership is unavailable, is cancelled. An agent request made while the working tenant is unavailable is refused without changing the working tenant or stored level.
 
@@ -39,7 +39,7 @@ The same `/ai/confirm/{id}` pattern serves an ordinary `step_up_required` refusa
 ## Rejected alternatives
 
 - **Letting the AI raise its own level.** A fresh code entered by the person in Bilibi is the human proof for every raise.
-- **Carrying a level across tenant switches.** Permission in one tenant must not silently delegate work in another.
+- **Resetting a level when switching tenants.** Trust belongs to the connection. Tenant membership, company scope, capability checks, role caps and operation-level 2FA still determine what that connection can do there.
 - **A global company switch.** Trust differs by app and person; a single permission-level switch would erase the person's choice. The separate per-tenant AI Connect on/off switch (`agent_access.enabled`, [ADR 21](./21-ai-connections-need-live-session-switch.md)) stops AI Connect for a tenant without changing per-connection permission levels or role caps, preserving stored levels until AI Connect is turned back on.
 - **Bypassing operation-level 2FA.** AI Connect permission changes only AI-specific friction. The operation's normal security policy remains authoritative.
 
