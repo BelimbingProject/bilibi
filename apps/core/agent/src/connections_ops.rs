@@ -640,7 +640,7 @@ inventory::submit! {
                     "tenant_ai_on",
                     "work_here",
                 ],
-                reason: "The person approves connections, switches them on, moves a stranded connection back to the current tenant, turns tenant AI Connect back on, confirms 2FA, decides reviewed writes, edits connection handles, and sends AI chat (ADR 40).",
+                reason: "Approving, switching, or moving connections, turning tenant AI on, 2FA, reviewed writes, handle edits, and AI chat (ADR 40) are human-only.",
             },
         },
     )
