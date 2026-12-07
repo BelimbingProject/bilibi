@@ -4,7 +4,7 @@
 //! is refused `Busy`. A read that needs the whole file in memory (an export,
 //! a scan, an owner's own use) waits for one of [`MAX_LOADS`] slots.
 use crate::{
-    release_if_idle, storage, Error, FileStream, Media, Result, Stored, StreamFile, EXTERNAL,
+    release_if_idle, storage, Error, FileStream, Media, Part, Result, Stored, StreamFile, EXTERNAL,
 };
 use bilibi_database::Db;
 use serde_json::Value;
@@ -18,8 +18,8 @@ use tokio_postgres::GenericClient;
 /// Files sent at once by the media routes. Each holds an open file and a
 /// small buffer, no connection; one more is refused `Busy` (503).
 pub(crate) const MAX_STREAMS: usize = 64;
-/// Whole files in memory at once (each at most `media.max_bytes`); one more
-/// waits its turn.
+/// Whole files in memory at once (each at most `media.max_bytes`, or
+/// `media.stream_max_bytes` for a streamed attachment); one more waits its turn.
 pub(crate) const MAX_LOADS: usize = 4;
 
 fn now() -> u64 {
@@ -50,6 +50,7 @@ impl PublicAssetSource {
             filename: filename(&self.row),
             mime_type: self.row.asset.mime_type,
             len: opened.size(),
+            part: Part::Whole,
             reader: opened.into_reader(),
             permit,
         })
@@ -92,6 +93,7 @@ impl Media {
             filename: filename(row),
             mime_type: row.asset.mime_type.clone(),
             len: opened.size(),
+            part: Part::Whole,
             reader: opened.into_reader(),
             permit,
         }))

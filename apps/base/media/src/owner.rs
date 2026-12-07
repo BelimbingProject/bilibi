@@ -71,6 +71,13 @@ pub trait SubjectOwner: Send + Sync {
     ) -> ProofFuture<'a, bool> {
         Box::pin(async { Ok(false) })
     }
+    /// Whether this subject takes audio files (a call recording, a voice
+    /// note): yes adds the operator's `media.audio_allowed_types` to the
+    /// attachment types for its uploads. `Rules` may still narrow them.
+    /// Default: no, so no other subject gains audio by this.
+    fn accepts_audio(&self) -> bool {
+        false
+    }
 }
 /// Contribution payload: `Contribution::new(SUBJECTS, "orders.order", provenance, &Subject { owner: &OWNER })`.
 pub struct Subject {
@@ -143,6 +150,12 @@ impl Subjects {
         let owner = self.owners.get(key).ok_or(Error::UnknownSubject)?;
         owner.authorize(client, scope, action, subject_id).await?;
         Ok(())
+    }
+    /// Whether the registered owner of `key` takes audio files. An unknown key is no.
+    pub(crate) fn accepts_audio(&self, key: &str) -> bool {
+        self.owners
+            .get(key)
+            .is_some_and(|owner| owner.accepts_audio())
     }
     /// Whether the registered owner of `key` says `subject_id` belongs to
     /// `person`. An unknown key or an out-of-range ID is no.
