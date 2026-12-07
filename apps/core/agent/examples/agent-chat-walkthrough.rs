@@ -139,9 +139,6 @@ fn ensure(cond: bool, msg: &str) {
     }
 }
 
-#[derive(Clone)]
-struct HttpClient;
-
 fn decode_chunked(mut input: &str) -> String {
     let mut out = String::new();
     while let Some((size_hex, rest)) = input.split_once("\r\n") {
@@ -208,7 +205,6 @@ async fn send_http(
 }
 
 async fn post_json(
-    _client: &HttpClient,
     url: &str,
     bearer: &str,
     body: &Value,
@@ -218,22 +214,11 @@ async fn post_json(
     send_http("POST", url, bearer, &bytes, extra_headers).await
 }
 
-async fn get_json(
-    _client: &HttpClient,
-    url: &str,
-    bearer: &str,
-    extra_headers: &[(&str, &str)],
-) -> (u16, Value) {
+async fn get_json(url: &str, bearer: &str, extra_headers: &[(&str, &str)]) -> (u16, Value) {
     send_http("GET", url, bearer, &[], extra_headers).await
 }
 
-async fn mcp_call(
-    client: &HttpClient,
-    base: &str,
-    bearer: &str,
-    tool: &str,
-    arguments: Value,
-) -> (u16, Value) {
+async fn mcp_call(base: &str, bearer: &str, tool: &str, arguments: Value) -> (u16, Value) {
     let payload = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -243,7 +228,7 @@ async fn mcp_call(
             "arguments": arguments,
         }
     });
-    post_json(client, &format!("{base}/mcp"), bearer, &payload, &[]).await
+    post_json(&format!("{base}/mcp"), bearer, &payload, &[]).await
 }
 
 async fn connect_device_app(
@@ -545,17 +530,8 @@ async fn main() {
         .await
         .expect("send msg1");
     ensure(msg1.status == "queued", "msg1 should start queued");
-
-    let http = HttpClient;
     // Unaddressed app (@codex-cloud) gets nothing.
-    let (st, res2) = mcp_call(
-        &http,
-        &origin,
-        &token2,
-        "chat_next",
-        json!({"wait_seconds": 0}),
-    )
-    .await;
+    let (st, res2) = mcp_call(&origin, &token2, "chat_next", json!({"wait_seconds": 0})).await;
     ensure(st == 200, "codex chat_next 200");
     ensure(
         res2.pointer("/result/structuredContent/messages")
@@ -566,7 +542,6 @@ async fn main() {
 
     // Addressed app (@claude-1) collects via /api/v1/chat/next -> Delivered.
     let (st, res1) = post_json(
-        &http,
         &format!("{origin}/api/v1/chat/next"),
         &token1,
         &json!({"wait_seconds": 0}),
@@ -586,7 +561,6 @@ async fn main() {
 
     // Redelivery without ack returns same stable message_id with delivery_count=2.
     let (st, redeliv) = post_json(
-        &http,
         &format!("{origin}/api/v1/chat/next"),
         &token1,
         &json!({"wait_seconds": 0}),
@@ -605,7 +579,6 @@ async fn main() {
 
     // Ack moves status to Read and clears delivery queue.
     let (st, acked) = post_json(
-        &http,
         &format!("{origin}/api/v1/chat/next"),
         &token1,
         &json!({"wait_seconds": 0, "ack": [msg1.id]}),
@@ -624,7 +597,6 @@ async fn main() {
 
     // Wrong app cannot reply to msg1.
     let (_, wrong_app) = mcp_call(
-        &http,
         &origin,
         &token2,
         "chat_reply",
@@ -638,7 +610,6 @@ async fn main() {
 
     // Wrong conversation_id refused.
     let (st, wrong_conv) = post_json(
-        &http,
         &format!("{origin}/api/v1/chat/reply"),
         &token1,
         &json!({"message_id": msg1.id, "conversation_id": conv2_id, "text": "wrong conv"}),
@@ -653,7 +624,6 @@ async fn main() {
     // Valid reply -> Replied.
     let reply_secret = "TOP-SECRET-REPLY-BODY-8822";
     let (st, rep) = post_json(
-        &http,
         &format!("{origin}/api/v1/chat/reply"),
         &token1,
         &json!({"message_id": msg1.id, "conversation_id": conv_id, "text": reply_secret}),
@@ -673,7 +643,6 @@ async fn main() {
         "no-@ follow-up must route to last replier",
     );
     let (st, fu_res) = post_json(
-        &http,
         &format!("{origin}/api/v1/chat/next"),
         &token1,
         &json!({"wait_seconds": 0}),
@@ -689,13 +658,11 @@ async fn main() {
     // 5. Long-poll wait on PostgreSQL LISTEN/NOTIFY holds NO pooled DB connection and wakes immediately.
     db.release();
     pool.resize(1);
-    let http_wait = http.clone();
     let origin_wait = origin.clone();
     let token2_wait = token2.clone();
     let started_wait = Instant::now();
     let waiter = tokio::spawn(async move {
         mcp_call(
-            &http_wait,
             &origin_wait,
             &token2_wait,
             "chat_next",
@@ -734,7 +701,6 @@ async fn main() {
     );
     // Ack msg_notify so conn2's queue is clean for later wait checks.
     let (st, _) = mcp_call(
-        &http,
         &origin,
         &token2,
         "chat_next",
@@ -753,7 +719,6 @@ async fn main() {
         .await
         .expect("send undelivered");
     let (_, undeliv_rep) = mcp_call(
-        &http,
         &origin,
         &token2,
         "chat_reply",
@@ -769,7 +734,6 @@ async fn main() {
 
     // Verify MCP tools/list exposes chat_message_id on non-chat tools.
     let (st, tools_list) = post_json(
-        &http,
         &format!("{origin}/mcp"),
         &token2,
         &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}),
@@ -798,7 +762,6 @@ async fn main() {
         "operations": [{"key": "core.agent.tenant.switch", "input": {"tenant_id": tenant_b}}]
     });
     let (st, plan_b) = post_json(
-        &http,
         &format!("{origin}/api/v1/plans"),
         &token1,
         &switch_to_b,
@@ -810,7 +773,6 @@ async fn main() {
         &format!("plan switch conn1 to tenant B: status={st} body={plan_b}"),
     );
     let (st, commit_b) = post_json(
-        &http,
         &format!("{origin}/api/v1/plans/commit"),
         &token1,
         &switch_to_b,
@@ -834,7 +796,6 @@ async fn main() {
         "moving connection to another tenant must mark queued message Not delivered",
     );
     let (st, moved_rep) = post_json(
-        &http,
         &format!("{origin}/api/v1/chat/reply"),
         &token1,
         &json!({"message_id": msg1.id, "text": "after move"}),
@@ -846,7 +807,6 @@ async fn main() {
         "chat_reply after tenant move must return 409 tenant_moved",
     );
     let (st, moved_ack) = post_json(
-        &http,
         &format!("{origin}/api/v1/chat/next"),
         &token1,
         &json!({"wait_seconds": 0, "ack": [msg1.id]}),
@@ -858,7 +818,6 @@ async fn main() {
         "chat_next ack after tenant move must return 409 tenant_moved",
     );
     let (st, moved_hello) = get_json(
-        &http,
         &format!("{origin}/api/v1/hello"),
         &token1,
         &[(CHAT_MESSAGE_ID_HEADER, &msg1.id)],
@@ -870,18 +829,17 @@ async fn main() {
     );
 
     // Move conn2 to tenant B via real MCP core.agent.tenant.switch and verify chat_message_id gets tenant_moved.
-    let (st, mcp_plan_b) = mcp_call(&http, &origin, &token2, "plan", switch_to_b.clone()).await;
+    let (st, mcp_plan_b) = mcp_call(&origin, &token2, "plan", switch_to_b.clone()).await;
     ensure(
         st == 200 && mcp_plan_b.pointer("/result/isError") != Some(&json!(true)),
         "MCP plan switch conn2 to tenant B",
     );
-    let (st, mcp_commit_b) = mcp_call(&http, &origin, &token2, "commit", switch_to_b).await;
+    let (st, mcp_commit_b) = mcp_call(&origin, &token2, "commit", switch_to_b).await;
     ensure(
         st == 200 && mcp_commit_b.pointer("/result/isError") != Some(&json!(true)),
         "MCP commit switch conn2 to tenant B",
     );
     let (_, moved_mcp) = mcp_call(
-        &http,
         &origin,
         &token2,
         "hello",
@@ -896,12 +854,12 @@ async fn main() {
     let switch_to_a = json!({
         "operations": [{"key": "core.agent.tenant.switch", "input": {"tenant_id": tenant_a}}]
     });
-    let (st, mcp_plan_a) = mcp_call(&http, &origin, &token2, "plan", switch_to_a.clone()).await;
+    let (st, mcp_plan_a) = mcp_call(&origin, &token2, "plan", switch_to_a.clone()).await;
     ensure(
         st == 200 && mcp_plan_a.pointer("/result/isError") != Some(&json!(true)),
         "MCP plan switch conn2 back to tenant A",
     );
-    let (st, mcp_commit_a) = mcp_call(&http, &origin, &token2, "commit", switch_to_a).await;
+    let (st, mcp_commit_a) = mcp_call(&origin, &token2, "commit", switch_to_a).await;
     ensure(
         st == 200 && mcp_commit_a.pointer("/result/isError") != Some(&json!(true)),
         "MCP commit switch conn2 back to tenant A",
@@ -930,13 +888,11 @@ async fn main() {
         .set_enabled(&mut db, &scope_a, conn2, true)
         .await
         .expect("switch on conn2");
-    let http_off = http.clone();
     let origin_off = origin.clone();
     let token2_off = token2.clone();
     let t_off = Instant::now();
     let waiter_off = tokio::spawn(async move {
         mcp_call(
-            &http_off,
             &origin_off,
             &token2_off,
             "chat_next",
@@ -981,13 +937,11 @@ async fn main() {
         .send_chat_message(&mut db, &scope_a, &conv_id, "@revoke-queued before revoke")
         .await
         .expect("send before revoke");
-    let http_rev = http.clone();
     let origin_rev = origin.clone();
     let token3_rev = token3.clone();
     let t_rev = Instant::now();
     let waiter_rev = tokio::spawn(async move {
         mcp_call(
-            &http_rev,
             &origin_rev,
             &token3_rev,
             "chat_next",
@@ -1029,13 +983,11 @@ async fn main() {
         .await
         .expect("switch on conn2 for tenant off");
     // 9a. Turn tenant AI Connect off while ZERO chat messages are queued (normal case): must succeed and wake waiting chat_next.
-    let http_toff_empty = http.clone();
     let origin_toff_empty = origin.clone();
     let token2_toff_empty = token2.clone();
     let t_toff_empty = Instant::now();
     let waiter_toff_empty = tokio::spawn(async move {
         mcp_call(
-            &http_toff_empty,
             &origin_toff_empty,
             &token2_toff_empty,
             "chat_next",
@@ -1095,13 +1047,11 @@ async fn main() {
         )
         .await
         .expect("send before tenant off");
-    let http_toff = http.clone();
     let origin_toff = origin.clone();
     let token2_toff = token2.clone();
     let t_toff = Instant::now();
     let waiter_toff = tokio::spawn(async move {
         mcp_call(
-            &http_toff,
             &origin_toff,
             &token2_toff,
             "chat_next",
@@ -1229,7 +1179,6 @@ async fn main() {
         .expect("send msg_held");
     // Deliver and ack both so conn2 has an empty queue for the session-end wait check.
     let (st, _) = mcp_call(
-        &http,
         &origin,
         &token2,
         "chat_next",
@@ -1238,7 +1187,6 @@ async fn main() {
     .await;
     ensure(st == 200, "deliver privacy msgs");
     let (st, _) = mcp_call(
-        &http,
         &origin,
         &token2,
         "chat_next",
@@ -1248,13 +1196,11 @@ async fn main() {
     ensure(st == 200, "ack privacy msgs");
 
     // End browser session -> waiting chat_next ends immediately AND q1 becomes Not delivered.
-    let http_sess = http.clone();
     let origin_sess = origin.clone();
     let token2_sess = token2.clone();
     let t_sess = Instant::now();
     let waiter_sess = tokio::spawn(async move {
         mcp_call(
-            &http_sess,
             &origin_sess,
             &token2_sess,
             "chat_next",
