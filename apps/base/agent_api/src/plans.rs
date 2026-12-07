@@ -3,6 +3,8 @@
 use crate::{Error, Handler, Registry, Result, CONTENT_NOTICE};
 use bilibi_database::{Context, Db, MutationBoundary};
 use bilibi_party_ids::OrganisationId;
+pub use bilibi_session::CredentialHold;
+use bilibi_session::Sessions;
 use bilibi_settings::Settings;
 use bilibi_system::Instance;
 use bilibi_tenancy::{
@@ -62,6 +64,17 @@ pub struct PlanIdentity {
 /// credential/eligibility locks until commit. No cached request Scope suffices.
 pub trait PlanAuthority: Send + Sync {
     fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity>;
+    /// Reproves the caller's identity without taking the credential or session
+    /// row hold yet, so `Plans` can acquire caller holds and target account locks
+    /// together in canonical `delegated credentials -> sessions` ID order.
+    fn verify_unheld<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        self.verify(tx)
+    }
+    /// Identifies the caller's credential or session row to hold alongside
+    /// target account locks, given the identity returned by `verify_unheld`.
+    fn credential_hold(&self, _identity: &PlanIdentity) -> Option<CredentialHold> {
+        None
+    }
 }
 
 /// A credential owner's identity, proved again and then sealed for another
@@ -77,19 +90,36 @@ pub struct TenantSetup<'a> {
     authentication: &'a Authentication,
     tenant: i64,
 }
+impl TenantSetup<'_> {
+    async fn verify_with(
+        &self,
+        tx: &Transaction<'_>,
+        held: bool,
+    ) -> bilibi_database::Result<PlanIdentity> {
+        let identity = if held {
+            self.inner.verify(tx).await?
+        } else {
+            self.inner.verify_unheld(tx).await?
+        };
+        let scope = self
+            .authentication
+            .for_tenant_setup(tx, &identity.scope, self.tenant)
+            .await?;
+        Ok(PlanIdentity {
+            scope,
+            credential_binding: identity.credential_binding,
+        })
+    }
+}
 impl PlanAuthority for TenantSetup<'_> {
     fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
-        Box::pin(async move {
-            let identity = self.inner.verify(tx).await?;
-            let scope = self
-                .authentication
-                .for_tenant_setup(tx, &identity.scope, self.tenant)
-                .await?;
-            Ok(PlanIdentity {
-                scope,
-                credential_binding: identity.credential_binding,
-            })
-        })
+        Box::pin(self.verify_with(tx, true))
+    }
+    fn verify_unheld<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        Box::pin(self.verify_with(tx, false))
+    }
+    fn credential_hold(&self, identity: &PlanIdentity) -> Option<CredentialHold> {
+        self.inner.credential_hold(identity)
     }
 }
 
@@ -98,6 +128,7 @@ pub struct Plans {
     pub(crate) registry: Arc<Registry>,
     pub(crate) settings: Arc<Settings>,
     authentication: Arc<Authentication>,
+    sessions: Arc<Sessions>,
 }
 
 pub(crate) enum PreviewTransaction<'a, 'connection> {
@@ -124,13 +155,78 @@ impl Plans {
         registry: Arc<Registry>,
         settings: Arc<Settings>,
         authentication: Arc<Authentication>,
+        sessions: Arc<Sessions>,
     ) -> Self {
         Self {
             boundary,
             registry,
             settings,
             authentication,
+            sessions,
         }
+    }
+    async fn verify_plan_identity(
+        &self,
+        tx: &Transaction<'_>,
+        scope: &Scope,
+        authority: &dyn PlanAuthority,
+        held: bool,
+    ) -> Result<(PlanIdentity, String)> {
+        let identity = self
+            .workplace_proof(tx, async {
+                if held {
+                    authority.verify(tx).await.map_err(Error::from)
+                } else {
+                    authority.verify_unheld(tx).await.map_err(Error::from)
+                }
+            })
+            .await?;
+        if scope_binding(scope) != scope_binding(&identity.scope) {
+            return Err(bilibi_database::Error::Unauthorized.into());
+        }
+        if scope.agent().map(|agent| agent.permission())
+            != identity.scope.agent().map(|agent| agent.permission())
+        {
+            return Err(bilibi_database::Error::Conflict.into());
+        }
+        let binding = binding(&identity)?;
+        Ok((identity, binding))
+    }
+    async fn lock_plan_credentials(
+        &self,
+        tx: &Transaction<'_>,
+        scope: &Scope,
+        authority: &dyn PlanAuthority,
+        reservations: &crate::PreviewReservations<'_>,
+        initial_identity: &PlanIdentity,
+        initial_binding: &str,
+    ) -> Result<()> {
+        let accounts = reservations.take_account_credentials()?;
+        let hold = authority.credential_hold(initial_identity);
+        if accounts.is_empty() {
+            if let Some(hold) = hold.as_ref() {
+                self.workplace_proof(tx, async {
+                    self.sessions
+                        .lock_plan_credentials(tx, &[], Some(hold))
+                        .await
+                        .map_err(Error::from)
+                })
+                .await?;
+            }
+        } else {
+            self.sessions
+                .lock_plan_credentials(tx, &accounts, hold.as_ref())
+                .await?;
+        }
+        if hold.is_some() {
+            let (_, mid_binding) = self
+                .verify_plan_identity(tx, scope, authority, true)
+                .await?;
+            if initial_binding != mid_binding {
+                return Err(bilibi_database::Error::Unauthorized.into());
+            }
+        }
+        Ok(())
     }
     fn transaction_context(
         &self,
@@ -772,20 +868,9 @@ impl Plans {
             .transaction()
             .await
             .map_err(bilibi_database::Error::from)?;
-        let identity = self
-            .workplace_proof(&tx, async {
-                authority.verify(&tx).await.map_err(Error::from)
-            })
+        let (identity, binding) = self
+            .verify_plan_identity(&tx, scope, authority, false)
             .await?;
-        if scope_binding(scope) != scope_binding(&identity.scope) {
-            return Err(bilibi_database::Error::Unauthorized.into());
-        }
-        if scope.agent().map(|agent| agent.permission())
-            != identity.scope.agent().map(|agent| agent.permission())
-        {
-            return Err(bilibi_database::Error::Conflict.into());
-        }
-        let binding = binding(&identity)?;
         self.shape(&tx, operations).await?;
         let work_scope = self
             .workplace_proof(
@@ -853,6 +938,15 @@ impl Plans {
                     .await?;
             }
         }
+        self.lock_plan_credentials(
+            tx.sql(),
+            scope,
+            authority,
+            &reservations,
+            &identity,
+            &binding,
+        )
+        .await?;
         if let Some(owner) = owners
             .first()
             .filter(|_| operations.len() > 1 && owners.len() == 1)
@@ -1019,20 +1113,9 @@ impl Plans {
             owner.audit_event(&op.key).unwrap_or(&op.key),
         )?;
         let mut tx = self.boundary.begin(client, context).await?;
-        let identity = self
-            .workplace_proof(tx.sql(), async {
-                authority.verify(tx.sql()).await.map_err(Error::from)
-            })
+        let (identity, binding) = self
+            .verify_plan_identity(tx.sql(), scope, authority, false)
             .await?;
-        if scope_binding(scope) != scope_binding(&identity.scope) {
-            return Err(bilibi_database::Error::Unauthorized.into());
-        }
-        if scope.agent().map(|agent| agent.permission())
-            != identity.scope.agent().map(|agent| agent.permission())
-        {
-            return Err(bilibi_database::Error::Conflict.into());
-        }
-        let binding = binding(&identity)?;
         self.shape(tx.sql(), std::slice::from_ref(op)).await?;
         let reservations = crate::PreviewReservations::default();
         self.preview_one(
@@ -1042,6 +1125,15 @@ impl Plans {
             &crate::PlanReferences::default(),
             &reservations,
             preview_prepared,
+        )
+        .await?;
+        self.lock_plan_credentials(
+            tx.sql(),
+            scope,
+            authority,
+            &reservations,
+            &identity,
+            &binding,
         )
         .await?;
         let result = owner

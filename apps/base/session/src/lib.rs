@@ -322,16 +322,27 @@ impl RevocationAccount {
 pub type RevocationFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<Change>>> + Send + 'a>>;
 pub type LockFuture<'a> = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
 
+/// Caller credential or session hold ordered alongside target account locks
+/// by [`Sessions::lock_plan_credentials`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CredentialHold {
+    /// Holds the caller's delegated credential (`id`, `tenant`, `user`) `FOR SHARE`.
+    Delegated { id: i64, tenant: i64, user: i64 },
+    /// Holds the caller's browser session (`id` digest, `tenant`, `user`) `FOR KEY SHARE`.
+    Session { id: String, tenant: i64, user: i64 },
+}
+
 /// A delegated-credential owner joins account-wide credential revocation here.
 /// Hooks use the supplied transaction and return every affected row for audit.
 pub trait CredentialRevoker: Send + Sync {
-    /// Lock delegated credentials for `(tenant, user)` before an owner locks
-    /// the account row, preserving the global credential -> account lock order.
-    fn lock_before_account<'a>(
+    /// Lock delegated credentials for `accounts` (`FOR UPDATE`) and an optional
+    /// caller credential `(id, tenant, user)` (`FOR SHARE`) in canonical ID
+    /// order before any session or account lock.
+    fn lock_before_accounts<'a>(
         &'a self,
         _sql: &'a tokio_postgres::Transaction<'_>,
-        _tenant: i64,
-        _user: i64,
+        _accounts: &'a [(i64, i64)],
+        _hold: Option<(i64, i64, i64)>,
     ) -> LockFuture<'a> {
         Box::pin(async move { Ok(()) })
     }
@@ -399,6 +410,20 @@ impl Sessions {
             .cloned()
             .collect())
     }
+    pub(crate) async fn lock_delegated_credentials(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
+        accounts: &[(i64, i64)],
+        hold: Option<(i64, i64, i64)>,
+    ) -> Result<()> {
+        if accounts.is_empty() && hold.is_none() {
+            return Ok(());
+        }
+        for revoker in self.credential_revokers()? {
+            revoker.lock_before_accounts(sql, accounts, hold).await?;
+        }
+        Ok(())
+    }
     /// Locks an account's delegated credentials before an owner locks sessions
     /// or the account row, matching `AgentAccess::prove` and `Sessions::hold`
     /// lock ordering (`credentials -> sessions -> user`).
@@ -411,10 +436,8 @@ impl Sessions {
         if tenant <= 0 || user <= 0 {
             return Err(Error::Invalid);
         }
-        for revoker in self.credential_revokers()? {
-            revoker.lock_before_account(sql, tenant, user).await?;
-        }
-        Ok(())
+        self.lock_delegated_credentials(sql, &[(tenant, user)], None)
+            .await
     }
     /// Locks an account's live sessions (including sessions where it is the
     /// impersonating operator) in ID order. Callers must lock delegated
@@ -429,7 +452,7 @@ impl Sessions {
             return Err(Error::Invalid);
         }
         sql.query(
-            "SELECT id FROM sessions WHERE tenant_id=$1 AND (user_id=$2 OR impersonator_id=$2) ORDER BY id FOR UPDATE",
+            "SELECT id FROM sessions WHERE tenant_id=$1 AND (user_id=$2 OR impersonator_id=$2) ORDER BY id COLLATE \"C\" FOR UPDATE",
             &[&tenant, &user],
         )
         .await?;
@@ -447,6 +470,44 @@ impl Sessions {
         self.lock_account_delegated_credentials(sql, tenant, user)
             .await?;
         self.lock_account_sessions(sql, tenant, user).await
+    }
+    /// Locks target accounts' delegated credentials and sessions (`FOR UPDATE`),
+    /// together with an optional caller credential or session hold (`FOR SHARE` /
+    /// `FOR KEY SHARE`), in canonical `delegated credentials (by id) -> sessions
+    /// (by id)` order so concurrent plans targeting each other cannot deadlock.
+    pub async fn lock_plan_credentials(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
+        accounts: &[(i64, i64)],
+        hold: Option<&CredentialHold>,
+    ) -> Result<()> {
+        if accounts
+            .iter()
+            .any(|&(tenant, user)| tenant <= 0 || user <= 0)
+        {
+            return Err(Error::Invalid);
+        }
+        let mut ordered: Vec<(i64, i64)> = accounts.to_vec();
+        ordered.sort_unstable();
+        ordered.dedup();
+        let (delegated_hold, session_hold) = match hold {
+            Some(CredentialHold::Delegated { id, tenant, user }) => {
+                if *id <= 0 || *tenant <= 0 || *user <= 0 {
+                    return Err(Error::Invalid);
+                }
+                (Some((*id, *tenant, *user)), None)
+            }
+            Some(CredentialHold::Session { id, tenant, user }) => {
+                if id.is_empty() || *tenant <= 0 || *user <= 0 {
+                    return Err(Error::Invalid);
+                }
+                (None, Some((id.as_str(), *tenant, *user)))
+            }
+            None => (None, None),
+        };
+        self.lock_delegated_credentials(sql, &ordered, delegated_hold)
+            .await?;
+        self.lock_plan_sessions(sql, &ordered, session_hold).await
     }
     /// Revoke pending challenges, delegated credentials and all holder
     /// sessions in the owner's audited transaction, except the session the
