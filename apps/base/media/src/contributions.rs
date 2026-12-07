@@ -2,6 +2,7 @@
 //! its capabilities and the `media-scanner` and `media-purger` principals.
 use crate::{
     quarantine::{MANAGE as QUARANTINE_MANAGE, PURGER, REMOVE, VIEW as QUARANTINE_VIEW},
+    response::AUDIO,
     scan::{POLICY, PRINCIPAL, SCAN, TIMEOUT},
     staging::{DISK as STAGING_DISK, HOURS as STAGING_HOURS},
 };
@@ -83,6 +84,15 @@ inventory::submit! { Contribution::new(DEFINITIONS, "media.attachment_allowed_ty
     value_type: ValueType::Array, scopes: GLOBAL, default: || Value::from(ALLOWED.to_vec()), nullable: false, encrypted: false, minimum: None, maximum: None,
     validator: Some(Validator { accepts: |value| value.as_array().is_some_and(|types| types.len() <= 200 && types.iter().all(|kind| kind.as_str().is_some_and(|kind| kind.len() <= 255 && kind.contains('/')))), message: "Provide a JSON array of MIME types" }),
     editor: Some(Editor { group: "Media", label: "Attachment file types", help: "A JSON array of allowed file types, such as \"application/pdf\"; files a browser could run, such as HTML or SVG, are always refused.", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
+})) }
+inventory::submit! { Contribution::new(DEFINITIONS, "media.stream_max_bytes", provenance!(), &Setting::Definition(Definition {
+    value_type: ValueType::Integer, scopes: GLOBAL, default: || json!(268_435_456), nullable: false, encrypted: false, minimum: Some(1.0), maximum: Some(536_870_912.0), validator: None,
+    editor: Some(Editor { group: "Media", label: "Maximum streamed file bytes", help: "Largest file a module may store by streaming it straight to disk, such as a call recording a connector fetches. Such files are never held in memory whole. At most 512 MiB.", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
+})) }
+inventory::submit! { Contribution::new(DEFINITIONS, "media.audio_allowed_types", provenance!(), &Setting::Definition(Definition {
+    value_type: ValueType::Array, scopes: GLOBAL, default: || Value::from(AUDIO.to_vec()), nullable: false, encrypted: false, minimum: None, maximum: None,
+    validator: Some(Validator { accepts: |value| value.as_array().is_some_and(|types| types.len() <= 50 && types.iter().all(|kind| kind.as_str().is_some_and(|kind| kind.len() <= 255 && kind.strip_prefix("audio/").is_some_and(|subtype| !subtype.is_empty() && subtype.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-._".contains(&b)))))), message: "Provide a JSON array of audio types, such as \"audio/mpeg\"" }),
+    editor: Some(Editor { group: "Media", label: "Audio file types", help: "A JSON array of audio types, such as \"audio/mpeg\", that records which take audio (such as call recordings) accept as attachments. Other records never accept them.", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, "media.stream_ttl_seconds", provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: GLOBAL, default: || json!(300), nullable: false, encrypted: false, minimum: Some(1.0), maximum: Some(86_400.0), validator: None,
