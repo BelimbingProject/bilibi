@@ -69,7 +69,7 @@ Contribute one `PrintContract` per document type through `bilibi_templates::PRIN
 
 ### Print through Artifacts
 
-A layout may set `"paper":"letter"`. The default is A4. The compiler rejects other sizes and keeps required output in the document flow exactly once. Required labels and headings come from the contract's selected language.
+A layout may set `"paper":"letter"` or `"paper":{"custom":{"width_mm":100,"height_mm":150}}` (each dimension 20–1000 mm). The default is A4. The compiler rejects other sizes and keeps required output in the document flow exactly once. Required labels and headings come from the contract's selected language.
 
 Use `CompiledPrint::document` for authorised owner facts or `preview_document` for declared samples. It produces a complete HTML document with the contract label as its metadata title, embedded Instrument Sans, the installation accent from `Branding::accent`, and print styles for wrapping and repeating table headings. The layout holds no CSS, executable fragments or resource URLs.
 

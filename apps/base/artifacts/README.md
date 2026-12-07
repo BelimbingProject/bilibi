@@ -230,7 +230,7 @@ let metadata = documents.render_inline(db, reference, &json!({})).await?;
 let metadata = documents.render_view(db, reference, &json!({})).await?;
 ```
 
-For a business document from Base Templates, pass its compiled `InlineDocument` to `Owned::render_inline_document`. The owner authorizes the source snapshot before compilation. Artifacts checks `Create` before Chromium starts and rechecks authority at publication. The document carries a typed A4 or Letter choice into Chromium. The other rendering methods keep the installation's paper setting.
+For a business document from Base Templates, pass its compiled `InlineDocument` to `Owned::render_inline_document`. The owner authorizes the source snapshot before compilation. Artifacts checks `Create` before Chromium starts and rechecks authority at publication. The document carries a typed A4, Letter, or custom millimetre size (`PdfPaper::Custom { width_mm, height_mm }`, 20–1000 mm) into Chromium. The other rendering methods keep the installation's paper setting.
 
 The `business-print-walkthrough` stores and reads back English A4 and Bahasa Melayu Letter PDFs using 230 rows on a migrated disposable database. It uses the same environment as the HTML PDF walkthrough and needs no app listener.
 

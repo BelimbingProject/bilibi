@@ -50,3 +50,15 @@ th {
   border-bottom: 1pt solid #57534e;
   font-weight: 650;
 }
+:root[data-paper="custom"] { font-size: 8.5pt; line-height: 1.25; }
+:root[data-paper="custom"] body { padding-top: 5pt; }
+:root[data-paper="custom"] h1 { margin: 0 0 5pt; font-size: 13pt; }
+:root[data-paper="custom"] h2 { margin: 6pt 0 3pt; font-size: 10pt; }
+:root[data-paper="custom"] dl {
+  display: grid;
+  grid-template-columns: minmax(22mm, max-content) 1fr;
+  column-gap: 6pt;
+  align-items: baseline;
+  margin: 0 0 2.5pt;
+}
+:root[data-paper="custom"] .print-raster { max-width: 70mm; max-height: 22mm; }
