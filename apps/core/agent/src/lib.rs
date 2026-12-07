@@ -1,7 +1,7 @@
 //! A person's OAuth grants, never a second identity. Codes and tokens are stored
 //! only as SHA-256 digests. Row locks serialize approval, redemption, rotation,
-//! replay and revocation; spent refresh digests remain so a replay ends the
-//! grant. Authentication is proven afresh at the Web edge: this module returns
+//! replay and revocation; spent refresh digests remain so a replay after the
+//! grace period ends the grant. Authentication is proven afresh at the Web edge: this module returns
 //! claims, not an authenticated scope. A stated agent ID labels a request and
 //! never authenticates it. The granting account and its party facets are
 //! reproved through the injected Tenancy providers on every issuance
