@@ -2,7 +2,7 @@
 """List every new escape hatch a change adds, and require the pull request to say why.
 
 Reads the lines this change adds (comment lines excluded) and finds each new
-escape hatch: `#[allow(`, `#[expect(`, `Pending::Every`, `Pending::Events`, `Pending::Temporary`, `Pending::HumanOnly`,
+escape hatch: `#[allow(`, `#[expect(`, `Pending::Temporary`, `Pending::HumanOnly`,
 `begin_view_state(`, a host connection through `Independent`, `Background` or `Notifications` (its service
 lookup, or an `independent….open("…")` / `background….spawn("…", …)`,
 ADR 38), `Html::raw(` and `|safe`. Every one is
@@ -11,7 +11,7 @@ printed to the job summary, so a reviewer sees all exceptions in one place.
 The check fails only when a hatch has no line in the pull request body, under
 "## Exceptions", of the form "<path>: <hatch>: <reason>" (one line per file and
 hatch, however many times the file adds it). `<hatch>` is `allow`, `expect`,
-`Pending::Every`, `Pending::Events`, `Pending::Temporary`, `Pending::HumanOnly`, `begin_view_state`, `Independent`,
+`Pending::Temporary`, `Pending::HumanOnly`, `begin_view_state`, `Independent`,
 `Background`, `Notifications`, `Html::raw` or `safe`. Without PR_BODY (a local run) it only lists.
 `Html::raw` and `|safe` in apps/base/ui are the shared components and are not
 listed. Files under target/ are skipped.
@@ -33,8 +33,6 @@ SUFFIXES = (".rs", ".html")
 HATCHES = [
     ("allow", re.compile(r"#!?\[\s*allow\(")),
     ("expect", re.compile(r"#!?\[\s*expect\(")),
-    ("Pending::Every", re.compile(r"\bPending::Every\b")),
-    ("Pending::Events", re.compile(r"\bPending::Events\b")),
     ("Pending::Temporary", re.compile(r"\bPending::Temporary\b")),
     ("Pending::HumanOnly", re.compile(r"\bPending::HumanOnly\b")),
     ("begin_view_state", re.compile(r"(?<!fn )\bbegin_view_state\(")),

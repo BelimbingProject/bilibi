@@ -220,11 +220,7 @@ pub fn inventory(catalog: &Catalog) -> bilibi_module_registry::Result<Vec<String
                         .iter()
                         .map(|event| format!("{service}\t{event}\thuman-only\t{reason}")),
                 ),
-                Pending::Events { events, reason } => rows.extend(events.iter().map(|event| {
-                    format!("{service}\t{event}\ttemporary\t{reason}\thttps://github.com/BelimbingProject/bilibi/issues/1011")
-                })),
-                Pending::Every { reason } => rows.push(format!("{service}\t*\ttemporary\t{reason}\thttps://github.com/BelimbingProject/bilibi/issues/1011")),
-                _ => {
+                Pending::None | Pending::Multiple(_) => {
                     return Err(RegistryError::Contribution(format!(
                         "page writes {service} has an unclassified allowance"
                     )))
@@ -291,31 +287,22 @@ impl PageContracts {
             .entries()
             .iter()
             .any(|allowance| match allowance {
-                Pending::Temporary { events, .. }
-                | Pending::HumanOnly { events, .. }
-                | Pending::Events { events, .. } => events.contains(&event),
-                _ => false,
+                Pending::Temporary { events, .. } | Pending::HumanOnly { events, .. } => {
+                    events.contains(&event)
+                }
+                Pending::None | Pending::Multiple(_) => false,
             })
         {
             return Permit::Pending;
         }
-        let contracts: Vec<_> = writes
-            .contracts
-            .iter()
-            .filter(|(name, _)| *name == event)
-            .map(|(_, key)| *key)
-            .collect();
-        if contracts.is_empty()
-            && writes
-                .pending
-                .entries()
+        Permit::Contracts(
+            writes
+                .contracts
                 .iter()
-                .any(|p| matches!(p, Pending::Every { .. }))
-        {
-            Permit::Pending
-        } else {
-            Permit::Contracts(contracts)
-        }
+                .filter(|(name, _)| *name == event)
+                .map(|(_, key)| *key)
+                .collect(),
+        )
     }
 
     /// A read contract, called directly: the same validation and logged
