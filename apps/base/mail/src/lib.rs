@@ -322,6 +322,14 @@ impl Mailer {
             .and_then(|name| Address::new(Some(&name), &self.sender.email).ok())
             .unwrap_or_else(|| self.sender.clone())
     }
+    /// The display name used for installation mail, without resolving or exposing its address.
+    pub async fn installation_sender_name(
+        &self,
+        client: &tokio_postgres::Client,
+    ) -> Option<String> {
+        self.sender(client).await.name
+    }
+
     /// Renders and sends `message`. The settings reads share the caller's
     /// unit of work; its connection goes back to the pool before the relay
     /// is called, which can take seconds (ADR 38).

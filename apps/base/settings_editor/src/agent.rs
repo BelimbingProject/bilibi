@@ -189,12 +189,20 @@ impl ReadHandler for List {
                 .settings
                 .resolve_masked(client, scope, Target::Tenant, &keys)
                 .await?;
+            let inherited = core
+                .settings
+                .resolve_masked(client, scope, Target::Global, &keys)
+                .await?;
             let settings = fields
                 .iter()
                 .filter_map(|field| {
-                    resolved
-                        .remove(field.key)
-                        .map(|value| setting_json(field, &value))
+                    resolved.remove(field.key).map(|value| {
+                        let mut row = setting_json(field, &value);
+                        if let Some(default) = inherited.get(field.key) {
+                            row["default_value"] = shown(field.definition, &default.value);
+                        }
+                        row
+                    })
                 })
                 .collect::<Vec<_>>();
             Ok(Output::from(json!({"settings": settings})))
@@ -472,7 +480,7 @@ fn set_input() -> Value {
 }
 
 fn list_output() -> Value {
-    json!({"type":"object","description":"Delegated settings the caller may manage, with module, label, help, value limits, whether Set is supported, effective value, source and whether this tenant set an override. Secret values are null; only whether one is set is returned."})
+    json!({"type":"object","description":"Delegated settings the caller may manage, with module, label, help, value limits, whether Set is supported, effective value, the value restored by removing a tenant override, source and whether this tenant set an override. Secret values are null; only whether one is set is returned."})
 }
 
 fn change_output() -> Value {

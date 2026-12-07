@@ -413,6 +413,41 @@ async fn main() -> Result<(), Error> {
     let settings = registry
         .read(db, &setup, "base.settings_editor.tenant.list", &json!({}))
         .await?;
+    let directory = registry
+        .read(
+            db,
+            &operator,
+            bilibi_tenant::LIST,
+            &json!({"page_size":100}),
+        )
+        .await?;
+    let listed = directory["result"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|tenant| tenant["id"] == CUSTOMER);
+    let expected = {
+        let client = db.get().await?;
+        bilibi_company::primary_company(&**client, CUSTOMER)
+            .await?
+            .map(|company| company.display_name)
+    };
+    checks.check(
+        "tenant directory reports the explicitly assigned primary company",
+        listed.is_some_and(|tenant| tenant["primary_company"] == json!(expected)),
+    );
+    checks.check(
+        "delegated settings report a restore default and never expose secret values",
+        settings["result"]["settings"]
+            .as_array()
+            .is_some_and(|rows| {
+                !rows.is_empty()
+                    && rows.iter().all(|row| {
+                        row.get("default_value").is_some()
+                            && (row["secret"] != true || row["default_value"].is_null())
+                    })
+            }),
+    );
     let text = settings["result"]["settings"]
         .as_array()
         .into_iter()

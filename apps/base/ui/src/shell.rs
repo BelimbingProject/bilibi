@@ -367,3 +367,15 @@ pub struct StandaloneReview<'a> {
     pub csrf: &'a str,
     pub impersonating: bool,
 }
+
+/// An explicit navigation into another tenant using the same checked POST as
+/// the top-bar switcher. The destination must be a registered workspace page.
+#[derive(Template)]
+#[template(path = "tenant_switch_button.html")]
+pub struct TenantSwitchButton<'a> {
+    pub id: &'a str,
+    pub csrf: &'a str,
+    pub tenant: i64,
+    pub destination: &'a str,
+    pub label: &'a str,
+}

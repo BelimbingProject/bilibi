@@ -82,7 +82,7 @@ impl SetupPage {
             "tenant-setup-members" => "members_grid",
             "tenant-setup-roles" => "roles_grid",
             "tenant-setup-companies" => "companies_grid",
-            _ => "settings_grid",
+            _ => "companies_grid",
         };
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
@@ -96,7 +96,6 @@ impl SetupPage {
 
     pub(super) async fn owner_section(&mut self, db: &Db, setup: &Scope) -> Result<Html> {
         const ID: &str = "tenant-setup-owner";
-        const ABOUT: &str = "Who holds this tenant's Tenant Owner role.";
         let role = {
             let client = db.get().await?;
             self.roles(&**client, setup, OWNER_ROLE)
@@ -138,13 +137,12 @@ impl SetupPage {
         )?;
         let count = (!rows.is_empty()).then_some(rows.len());
         let table = Self::table(ID, "Owner", &self.owner_columns, rows, empty, false)?;
-        Self::section(ID, "Owner", count, ABOUT, Html::EMPTY, table)
+        Self::section(ID, "Tenant Owner", count, "", Html::EMPTY, table)
     }
 
     pub(super) async fn members_section(&mut self, db: &Db, setup: &Scope) -> Result<Html> {
         const ID: &str = "tenant-setup-members";
-        const ABOUT: &str =
-            "Everyone with an account in this tenant, and invitations not yet accepted.";
+        const ABOUT: &str = "People who have joined this tenant or been invited to join.";
         let page = self
             .members(db, setup, Vec::new(), self.members.page)
             .await?;
@@ -196,9 +194,15 @@ impl SetupPage {
         )
     }
 
-    pub(super) async fn roles_section(&mut self, db: &Db, setup: &Scope) -> Result<Html> {
+    pub(super) async fn roles_section(
+        &mut self,
+        db: &Db,
+        operator: &Scope,
+        setup: &Scope,
+        can_switch: bool,
+    ) -> Result<Html> {
         const ID: &str = "tenant-setup-roles";
-        const ABOUT: &str = "The roles members can hold here, and how many hold each.";
+        const ABOUT: &str = "See what each role allows and how many members have it.";
         let roles = {
             let client = db.get().await?;
             bilibi_authz::authorize_key(&**client, setup, bilibi_authz::roles::LIST).await?;
@@ -238,13 +242,27 @@ impl SetupPage {
             Html::text("This tenant has no roles."),
             false,
         )?;
-        Self::section(ID, "Roles", count, ABOUT, Html::EMPTY, table)
+        let action = switch_action(
+            operator,
+            setup,
+            can_switch,
+            "tenant-setup-add-role",
+            "/authz/roles/create",
+            "Switch tenant to add role",
+        )?;
+        Self::section(ID, "Roles", count, ABOUT, action, table)
     }
 
-    pub(super) async fn companies_section(&mut self, db: &mut Db, setup: &Scope) -> Result<Html> {
+    pub(super) async fn companies_section(
+        &mut self,
+        db: &mut Db,
+        operator: &Scope,
+        setup: &Scope,
+        can_switch: bool,
+    ) -> Result<Html> {
         const ID: &str = "tenant-setup-companies";
         const ABOUT: &str =
-            "The companies of this tenant and their own facts. Click a value to change it.";
+            "Manage this tenant’s companies. Users can switch to a company as their desk once they’re given access.";
         let listed = self
             .pages
             .contracts
@@ -341,89 +359,187 @@ impl SetupPage {
             page_event: "companies_page",
             ..Pagination::new("tenant-setup-companies-pages", counts, PAGE_SIZES)
         })?);
+        let action = switch_action(
+            operator,
+            setup,
+            can_switch,
+            "tenant-setup-add-company",
+            "/companies/create",
+            "Switch tenant to add company",
+        )?;
         Self::section(
             ID,
             "Companies",
             Some(usize::try_from(total).unwrap_or(usize::MAX)),
             ABOUT,
-            Html::EMPTY,
+            action,
             body,
         )
     }
 
     pub(super) async fn settings_section(&mut self, db: &mut Db, setup: &Scope) -> Result<Html> {
         const ID: &str = "tenant-setup-settings";
-        const ABOUT: &str =
-            "Settings this tenant's administrators manage. Click a value to change it.";
         let listed = self
             .pages
             .contracts
             .read(db, setup, SETTINGS_LIST, &json!({}))
             .await
             .map_err(crate::web::contract_error)?;
-        let mut rows = Vec::new();
-        for setting in listed["result"]["settings"]
+        let settings = listed["result"]["settings"]
             .as_array()
-            .into_iter()
-            .flatten()
+            .ok_or(Error::Internal)?;
+        let sender = if settings
+            .iter()
+            .any(|setting| setting["key"] == "mail.sender_name")
         {
+            let client = db.get().await?;
+            self.pages.mailer.installation_sender_name(&client).await
+        } else {
+            None
+        };
+        let mut groups: std::collections::BTreeMap<&str, Vec<bilibi_ui::Fact>> =
+            std::collections::BTreeMap::new();
+        for setting in settings {
             let key = setting["key"].as_str().ok_or(Error::Internal)?;
             let dom = format!("setting-{}", key.replace(['.', '_'], "-"));
-            let value = if setting["secret"] == true {
-                if setting["secret_is_set"] == true {
-                    "Set".to_owned()
-                } else {
-                    "Not set".to_owned()
+            let label = match key {
+                "mail.sender_name" => "Email sender name",
+                "templates.language" => "Language for business emails and portal notices",
+                "workflow.approvals.email_notifications" => {
+                    "Email people when they need to approve something"
                 }
+                _ => setting["label"].as_str().unwrap_or(key),
+            };
+            let group = match key {
+                "mail.sender_name" | "workflow.approvals.email_notifications" => "Email",
+                "templates.language" => "Customer messages",
+                "public.challenge" => "Public forms",
+                _ => setting["group"].as_str().unwrap_or("Other"),
+            };
+            let secret = setting["secret"] == true;
+            let editable = !secret && setting["set_supported"] == true;
+            let description = setting["help"].as_str().unwrap_or_default();
+            let default = setting_value(key, &setting["default_value"], sender.as_deref());
+            let hint = if secret {
+                description.to_owned()
             } else {
-                match &setting["value"] {
+                format!("Default: {default}. {description}")
+            };
+            let current = &setting["value"];
+            let value = setting_value(key, current, sender.as_deref());
+            let mut controls = if secret {
+                Html::text(if setting["secret_is_set"] == true {
+                    "Set"
+                } else {
+                    "Not set"
+                })
+            } else if let Some(on) = current.as_bool() {
+                let status = self.statuses.get(&dom);
+                let toggle = render(bilibi_ui::Toggle {
+                    on,
+                    label,
+                    id: &dom,
+                    event: if on {
+                        "turn_off_setting"
+                    } else {
+                        "turn_on_setting"
+                    },
+                    name: "id",
+                    value: key,
+                    disabled: !editable,
+                })?;
+                render(bilibi_ui::Cluster {
+                    parts: vec![
+                        toggle,
+                        Html::text(&hint),
+                        render(bilibi_ui::CommitOutcome {
+                            id: format!("{dom}-status"),
+                            status,
+                        })?,
+                    ],
+                })?
+            } else {
+                let raw = match current {
                     Value::Null => String::new(),
                     Value::String(text) => text.clone(),
                     other => other.to_string(),
+                };
+                let mut inline = InlineField::new(&dom, "value", label, raw)
+                    .display_value(value)
+                    .hint(&hint)
+                    .allow_empty()
+                    .status(self.statuses.get(&dom));
+                inline.id_value = key.to_owned();
+                inline.save_event = "save_setting".into();
+                if !editable {
+                    inline = inline.readonly();
+                }
+                if key == "templates.language" && editable {
+                    let selected = current.as_str().unwrap_or_default();
+                    let mut options = vec![Choice::new("Use default", "")];
+                    if !selected.is_empty() && !bilibi_locale::supports(selected) {
+                        options.push(Choice::new(selected, selected));
+                    }
+                    options.extend(
+                        bilibi_locale::SUPPORTED
+                            .iter()
+                            .map(|entry| Choice::new(entry.label, entry.code)),
+                    );
+                    let editor = render(
+                        Field::named("value")
+                            .id(format!("{dom}-language"))
+                            .label(label)
+                            .label_class("sr-only")
+                            .kind(InputKind::Select)
+                            .value(selected)
+                            .options(options),
+                    )?;
+                    render(bilibi_ui::InlineChoice {
+                        display: Html::text(&setting_value(key, current, sender.as_deref())),
+                        field: inline,
+                        editor,
+                    })?
+                } else {
+                    render(InlineEdit { field: inline })?
                 }
             };
-            let label = setting["label"].as_str().unwrap_or(key);
-            let mut inline = InlineField::new(&dom, "value", label, value)
-                .allow_empty()
-                .status(self.statuses.get(&dom));
-            inline.id_value = key.to_owned();
-            inline.save_event = "save_setting".into();
-            if setting["secret"] == true || setting["set_supported"] != true {
-                inline = inline.readonly();
-            }
-            let source = match setting["source"].as_str() {
-                Some("tenant") => "This tenant",
-                Some("global") => "The installation",
-                _ => "The default",
-            };
-            let mut row = FlexRow::new(key)
-                .slot("label", Html::text(label))
-                .slot("value", render(InlineEdit { field: inline })?)
-                .slot("source", Html::text(source));
-            if setting["set_for_tenant"] == true && setting["secret"] != true {
-                row.actions = render(IconButton {
-                    id: &format!("{dom}-restore"),
-                    title: "Use the inherited value",
-                    event: "restore_setting",
-                    name: "key",
-                    value: key,
-                    ..IconButton::new("arrow-uturn-left", &format!("Use the inherited {label}"))
+            if editable && setting["set_for_tenant"] == true {
+                controls = render(bilibi_ui::Cluster {
+                    parts: vec![
+                        controls,
+                        render(Button {
+                            id: &format!("{dom}-restore"),
+                            event: "restore_setting",
+                            name: "key",
+                            value: key,
+                            body: Html::text("Reset to default"),
+                            ..Button::default()
+                        })?,
+                    ],
                 })?;
             }
-            row.dom_id = Some(dom);
-            rows.push(row);
+            groups.entry(group).or_default().push(bilibi_ui::Fact {
+                title: label,
+                id: "",
+                value: controls,
+            });
         }
-        self.setting_columns.load(&rows, |row| row.key.clone());
-        let count = Some(rows.len());
-        let table = Self::table(
-            ID,
-            "Settings",
-            &self.setting_columns,
-            rows,
-            Html::text("This tenant has no settings its administrators manage."),
-            true,
-        )?;
-        Self::section(ID, "Settings", count, ABOUT, Html::EMPTY, table)
+        let mut body = Html::EMPTY;
+        for (index, (group, items)) in groups.into_iter().enumerate() {
+            body.push(&render(SectionHeading {
+                id: &format!("{ID}-group-{index}"),
+                title: group,
+                ..SectionHeading::default()
+            })?);
+            body.push(&render(bilibi_ui::Facts {
+                id: &format!("{ID}-values-{index}"),
+                items,
+            })?);
+        }
+        if body.is_empty() {
+            body = Html::text("No settings are available for this tenant.");
+        }
+        Self::section(ID, "Settings", Some(settings.len()), "", Html::EMPTY, body)
     }
 
     pub(super) async fn invite_dialog(&self, db: &Db, setup: &Scope) -> Result<Html> {
@@ -542,4 +658,41 @@ impl SetupPage {
             cancel_event: "cancel_revoke",
         })
     }
+}
+
+/// Use the effective terms a tenant administrator can act on, not JSON literals.
+fn setting_value(key: &str, value: &Value, installation_sender: Option<&str>) -> String {
+    match value {
+        Value::Bool(true) => "On".to_owned(),
+        Value::Bool(false) => "Off".to_owned(),
+        Value::String(text) if !text.trim().is_empty() => text.clone(),
+        Value::String(_) | Value::Null => match key {
+            "mail.sender_name" => installation_sender
+                .unwrap_or("Use the installation sender")
+                .to_owned(),
+            "templates.language" => "No tenant language preference".to_owned(),
+            _ => "Not set".to_owned(),
+        },
+        other => other.to_string(),
+    }
+}
+
+fn switch_action(
+    operator: &Scope,
+    setup: &Scope,
+    visible: bool,
+    id: &str,
+    destination: &str,
+    label: &str,
+) -> Result<Html> {
+    if !visible {
+        return Ok(Html::EMPTY);
+    }
+    render(bilibi_ui::TenantSwitchButton {
+        id,
+        csrf: &operator.csrf,
+        tenant: setup.tenant(),
+        destination,
+        label,
+    })
 }

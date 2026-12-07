@@ -17,7 +17,7 @@ use bilibi_agent_api::{
     Error as ContractError,
 };
 use bilibi_database::{Db, Error, Result};
-use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
+use bilibi_datetime::{DisplayContext, Format, Precision};
 use bilibi_tenancy::{
     Authorization, Move, OperatorProof, Scope, Suspension, TenantErrors, TenantStatus,
 };
@@ -68,15 +68,14 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     .expect("tenants list spec")
 });
 
-// The Add Tenant dialog is the only tenant view; the list and dialog share these labels.
+// The list and Add Tenant dialog share these labels.
 bilibi_ui::record_fields! { "core/tenant", pub(crate) mod fields {
     ID: bilibi_ui::RecordField::new("id", "ID", bilibi_ui::RecordFieldType::Integer),
-    NAME: bilibi_ui::RecordField::new("name", "Name", bilibi_ui::RecordFieldType::String),
+    NAME: bilibi_ui::RecordField::new("name", "Tenant name", bilibi_ui::RecordFieldType::String),
     PARENT: bilibi_ui::RecordField::new("parent_id", "Parent tenant", bilibi_ui::RecordFieldType::Integer).path("parent"),
     SUB_TENANTS: bilibi_ui::RecordField::new("sub_tenants", "Sub-tenants", bilibi_ui::RecordFieldType::Integer),
     STATUS: bilibi_ui::RecordField::new("status", "Status", bilibi_ui::RecordFieldType::String),
-    SUSPENSION: bilibi_ui::RecordField::new("suspension", "Suspension", bilibi_ui::RecordFieldType::String),
-    PRIMARY_COMPANY: bilibi_ui::RecordField::new("primary_company", "Primary company", bilibi_ui::RecordFieldType::String).excluded("Entered when the tenant is created; no tenant view reads it back"),
+    PRIMARY_COMPANY: bilibi_ui::RecordField::new("primary_company", "Primary company", bilibi_ui::RecordFieldType::String),
     ADDITIONAL_COMPANIES: bilibi_ui::RecordField::new("additional_companies", "Additional companies", bilibi_ui::RecordFieldType::Array).excluded("A list of companies, not a scalar tenant field"),
     OWNER_EMAIL: bilibi_ui::RecordField::new("owner_email", "Owner email", bilibi_ui::RecordFieldType::String).excluded("The address an owner invitation is sent to; not kept on the tenant"),
 } }
@@ -98,18 +97,16 @@ fn builtins() -> Vec<BuiltinColumn> {
     vec![
         id,
         name,
+        builtin(fields::PRIMARY_COMPANY),
         builtin(fields::PARENT),
         sub_tenants,
         status,
-        builtin(fields::SUSPENSION),
     ]
 }
 
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub struct Pages {
-    pub display: Arc<DisplayPolicy>,
-    pub locales: Arc<bilibi_locale::Locales>,
     pub contracts: Arc<PageContracts>,
     pub authorization: Arc<Authorization>,
 }
@@ -121,7 +118,7 @@ struct DirectoryTenant {
     name_version: i64,
     status: TenantStatus,
     is_platform_operator: bool,
-    suspension: Option<Suspension>,
+    primary_company: Option<String>,
     needs_owner: bool,
 }
 
@@ -134,7 +131,7 @@ struct TenantRow {
     parent_name: Option<String>,
     children_count: usize,
     status: TenantStatus,
-    suspension: Option<Suspension>,
+    primary_company: Option<String>,
     needs_owner: bool,
 }
 
@@ -164,7 +161,7 @@ fn present(
                 .map(|name| (*name).to_owned()),
             children_count: children.get(&identity.id).copied().unwrap_or(0),
             status: identity.status,
-            suspension: identity.suspension.clone(),
+            primary_company: identity.primary_company.clone(),
             needs_owner: identity.needs_owner,
         })
         .collect();
@@ -191,8 +188,8 @@ fn status_kind(status: TenantStatus) -> BadgeKind {
     }
 }
 
-/// The suspension column: since when and why, or a dash while active.
-fn suspension_text(
+/// Suspension details shown on the tenant page.
+pub(super) fn suspension_text(
     display: &DisplayContext,
     suspension: Option<&Suspension>,
     id: &str,
@@ -223,28 +220,28 @@ fn suspension_text(
 /// The Suspend or Reactivate dialog while it is open: whom it is about, the
 /// reason typed so far and its error. The reason form reports each change, so
 /// the confirm carries it.
-struct MoveDraft {
-    id: i64,
-    name: String,
-    change: Move,
-    reason: String,
-    error: Option<String>,
+pub(super) struct MoveDraft {
+    pub(super) id: i64,
+    pub(super) name: String,
+    pub(super) change: Move,
+    pub(super) reason: String,
+    pub(super) error: Option<String>,
 }
 impl MoveDraft {
-    fn event(&self) -> &'static str {
+    pub(super) fn event(&self) -> &'static str {
         match self.change {
             Move::Suspend => "confirm_suspend",
             Move::Reactivate => "confirm_reactivate",
         }
     }
-    fn contract(&self) -> &'static str {
+    pub(super) fn contract(&self) -> &'static str {
         match self.change {
             Move::Suspend => SUSPEND,
             Move::Reactivate => REACTIVATE,
         }
     }
     /// The reason to submit, or `None` with the error shown in the dialog.
-    fn ready(&mut self) -> Option<String> {
+    pub(super) fn ready(&mut self) -> Option<String> {
         let text = self.reason.trim();
         if text.is_empty() {
             self.error = Some(match self.change {
@@ -259,7 +256,7 @@ impl MoveDraft {
         }
         Some(text.to_owned())
     }
-    fn render(&self) -> Result<Html> {
+    pub(super) fn render(&self) -> Result<Html> {
         let mut field = Field::named("reason")
             .id("tenant-move-reason")
             .label("Reason")
@@ -518,21 +515,6 @@ impl TenantsPage {
         }
     }
 
-    /// The reader's clock and zone, for the suspension column.
-    async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
-        let client = db.get().await?;
-        let locale = self
-            .pages
-            .locales
-            .resolve(&**client, scope, None)
-            .await?
-            .locale;
-        self.pages
-            .display
-            .display(&**client, scope, scope.current_company(), locale)
-            .await
-    }
-
     /// The rows changed: ListColumns forgets an unfinished add box.
     fn reload(&mut self, rows: &[TenantRow]) {
         self.columns.load(rows, |row| row.id.to_string());
@@ -614,12 +596,7 @@ impl TenantsPage {
         .map_err(|_| Error::Internal)
     }
 
-    fn table(
-        &self,
-        rows: &[TenantRow],
-        display: &DisplayContext,
-        may: (bool, bool, bool, bool, bool),
-    ) -> Result<Html> {
+    fn table(&self, rows: &[TenantRow], may: (bool, bool, bool, bool, bool)) -> Result<Html> {
         let mut flex_rows = Vec::with_capacity(rows.len());
         for row in rows {
             let mut flex = FlexRow::new(row.id.to_string());
@@ -655,45 +632,41 @@ impl TenantsPage {
                     })?,
                 )
                 .slot(
-                    "suspension",
-                    suspension_text(
-                        display,
-                        row.suspension.as_ref(),
-                        &format!("tenant-{}-suspended-at", row.id),
-                    )?,
+                    "primary_company",
+                    Html::text(row.primary_company.as_deref().unwrap_or("Not set")),
                 );
-            // Another active tenant's setup opens without switching (ADR 36);
-            // the operator's own tenant is set up from its own pages, and a
-            // suspended one is reactivated first.
-            if may.4 && !row.is_platform_operator && row.status == TenantStatus::Active {
+            if may.4 && !row.is_platform_operator {
+                let label = if row.status == TenantStatus::Suspended {
+                    format!("View {}'s suspension", row.name)
+                } else {
+                    format!("Edit {}'s tenant settings", row.name)
+                };
                 flex.actions.push(&render(IconButton {
                     id: &format!("tenants-open-{}", row.id),
+                    title: &label,
                     href: &format!("/tenancy/tenants/{}", row.id),
-                    ..IconButton::new("view", &format!("Open {}'s setup", row.name))
+                    ..IconButton::new("pencil", &label)
                 })?);
-            }
-            match row.status {
-                // The operator's own tenant cannot be suspended: nobody could
-                // reactivate it, so the row offers nothing.
-                TenantStatus::Active if may.0 && !row.is_platform_operator => {
-                    flex.actions.push(&render(IconButton {
-                        id: &format!("tenants-suspend-{}", row.id),
-                        event: "request_suspend",
+            } else if !row.is_platform_operator {
+                // An operator may hold a lifecycle capability without setup.
+                // Keep that route available without giving them setup access.
+                let move_action = match row.status {
+                    TenantStatus::Active if may.0 => Some(("request_suspend", "Suspend tenant")),
+                    TenantStatus::Suspended if may.1 => {
+                        Some(("request_reactivate", "Reactivate tenant"))
+                    }
+                    _ => None,
+                };
+                if let Some((event, label)) = move_action {
+                    flex.actions.push(&render(bilibi_ui::Button {
+                        id: &format!("tenants-move-{}", row.id),
+                        event,
                         name: "id",
                         value: &row.id.to_string(),
-                        ..IconButton::new("no-symbol", &format!("Suspend {}", row.name))
+                        body: Html::text(label),
+                        ..bilibi_ui::Button::default()
                     })?);
                 }
-                TenantStatus::Suspended if may.1 => {
-                    flex.actions.push(&render(IconButton {
-                        id: &format!("tenants-reactivate-{}", row.id),
-                        event: "request_reactivate",
-                        name: "id",
-                        value: &row.id.to_string(),
-                        ..IconButton::new("lock-open", &format!("Reactivate {}", row.name))
-                    })?);
-                }
-                _ => {}
             }
             if may.3 && row.needs_owner && row.status == TenantStatus::Active {
                 flex.actions.push(&render(IconButton {
@@ -861,13 +834,7 @@ impl TenantsPage {
                     is_platform_operator: row["is_platform_operator"]
                         .as_bool()
                         .ok_or(Error::Internal)?,
-                    suspension: match row["suspension"].as_object() {
-                        Some(suspension) => Some(Suspension {
-                            at: suspension["at"].as_str().ok_or(Error::Internal)?.into(),
-                            reason: suspension["reason"].as_str().ok_or(Error::Internal)?.into(),
-                        }),
-                        None => None,
-                    },
+                    primary_company: row["primary_company"].as_str().map(str::to_owned),
                     needs_owner: row["needs_owner"].as_bool().unwrap_or(false),
                 });
             }
@@ -889,7 +856,6 @@ impl TenantsPage {
             can_create,
             self.may(db, scope, bilibi_tenancy::SETUP).await?,
         );
-        let display = self.display(db, scope).await?;
         let rows = present(
             &identities,
             self.list.sort_by.as_deref(),
@@ -921,7 +887,7 @@ impl TenantsPage {
             title_actions: Html::EMPTY,
             flash,
             actions,
-            table: self.table(&rows, &display, may)?,
+            table: self.table(&rows, may)?,
             create: self.form(scope, &identities)?,
             moving: self.moving.as_ref().map(MoveDraft::render).transpose()?,
             owning: self

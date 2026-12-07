@@ -83,7 +83,7 @@ pub use portal::{
 pub use shell::{
     company_bar, navigation, navigation_unpinned, tenant_bar, AppShell, BuildTime, CompanyChoice,
     DisplayPreferences, Framed, NavNode, ShellContext, StandaloneReview, TenantChoice,
-    VersionBadge,
+    TenantSwitchButton, VersionBadge,
 };
 
 pub use auth::{

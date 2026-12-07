@@ -192,7 +192,6 @@ impl SetupPage {
         let key = get("id")
             .filter(|key| key.len() <= 255)
             .ok_or(Error::Invalid)?;
-        let submitted = get("value").ok_or(Error::Invalid)?;
         let dom = format!("setting-{}", key.replace(['.', '_'], "-"));
         if !self.may(db, scope, bilibi_tenancy::SETUP).await? {
             self.statuses
@@ -200,6 +199,31 @@ impl SetupPage {
             return Ok(());
         }
         let setup = self.setup(db, scope).await?;
+        let submitted = match get("type") {
+            Some("turn_on_setting" | "turn_off_setting") => {
+                let listed = self
+                    .pages
+                    .contracts
+                    .read(db, &setup, SETTINGS_LIST, &json!({}))
+                    .await
+                    .map_err(crate::web::contract_error)?;
+                listed["result"]["settings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|setting| {
+                        setting["key"].as_str() == Some(key) && setting["set_supported"] == true
+                    })
+                    .and_then(|setting| setting["value"].as_bool())
+                    .ok_or(Error::Invalid)?;
+                if get("type") == Some("turn_on_setting") {
+                    "true"
+                } else {
+                    "false"
+                }
+            }
+            _ => get("value").ok_or(Error::Invalid)?,
+        };
         let call = Call {
             scope: &setup,
             credential,
@@ -228,6 +252,45 @@ impl SetupPage {
             Err(_) => CommitStatus::failure(),
         };
         self.statuses.put(dom, status);
+        Ok(())
+    }
+    pub(super) async fn restore_setting(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        key: &str,
+    ) -> Result<()> {
+        if !self.may(db, scope, bilibi_tenancy::SETUP).await? {
+            self.flash(StatusKind::Error, SETTINGS_DENIED);
+            return Ok(());
+        }
+        let setup = self.setup(db, scope).await?;
+        let call = Call {
+            scope: &setup,
+            credential,
+            service: SETUP_PAGES,
+            event: "restore_setting",
+            contract: SETTING_RESTORE,
+        };
+        match self
+            .pages
+            .contracts
+            .submit(db, &call, json!({"key":key}))
+            .await
+        {
+            Ok(_) => self.flash(
+                StatusKind::Success,
+                "The setting uses the inherited value again.",
+            ),
+            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
+                self.flash(StatusKind::Error, SETTINGS_DENIED)
+            }
+            Err(ContractError::Backend(
+                error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
+            )) => return Err(error),
+            Err(_) => self.flash(StatusKind::Error, "The setting was not restored."),
+        }
         Ok(())
     }
 }
