@@ -164,10 +164,35 @@ async fn check_deskless_contact_review(
     });
     if !matches!(
         plans.preview(db, &authority, &mixed).await,
-        Err(bilibi_agent_api::Error::Backend(Error::Forbidden))
+        Err(bilibi_agent_api::Error::InvalidInput(fields)) if fields.contains_key("work_company")
     ) {
         return Err("a mixed plan must still require the company step's desk".into());
     }
+    let load_plan = mcp::card_call(
+        db,
+        registry,
+        plans,
+        session(),
+        "plan",
+        json!({"operations":[{"key":"base.bulk_data.import.load","input":{
+            "record_type":"core/person.contacts",
+            "columns":["name"], "rows":[["Deskless bulk fixture"]],
+            "dry_run":true
+        }}]}),
+    )
+    .await?;
+    let refusal = &load_plan["structuredContent"];
+    if load_plan["isError"] != true
+        || refusal["error"] != "invalid_input"
+        || !refusal["fields"]["work_company"][0]
+            .as_str()
+            .is_some_and(|hint| hint.contains("base.bulk_data.types"))
+    {
+        return Err(
+            "deskless bulk plan must report the required desk and owner-operation fallback".into(),
+        );
+    }
+    println!("MCP deskless fast load reports work_company and owner-operation fallback");
 
     let Outcome::Reply(open) = mcp::dispatch(
         db,

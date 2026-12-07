@@ -552,6 +552,9 @@ impl WriteHandler for LoadWrite {
     fn owner(&self) -> &'static str {
         "base/bulk_data"
     }
+    fn missing_work_company_help(&self) -> Option<&'static str> {
+        Some("Bulk file imports need a company desk, including dry runs. Choose a desk you have access to. For tenant-wide records without a desk, use the owner operation listed by base.bulk_data.types and plan the entries for review.")
+    }
     fn prepares(&self) -> bool {
         true
     }
