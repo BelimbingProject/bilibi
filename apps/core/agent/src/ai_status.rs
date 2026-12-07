@@ -46,7 +46,7 @@ pub(crate) struct AiStatus {
 
 /// Latest refusal recorded for one connection, rendered in words in the panel.
 struct RefusalView {
-    label: &'static str,
+    label: String,
     when: Instant,
 }
 

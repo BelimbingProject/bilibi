@@ -320,11 +320,12 @@ async fn record(State(app): State<App>, mut request: Request, next: Next) -> Res
     let integration = &app.api.integration;
     let recorded = match &exchange.scope {
         Some(scope) => {
+            let outcome = integration.record_incoming(scope, &incoming).await;
             if let (Some(agent), Some(code)) = (scope.agent(), exchange.refusal.as_deref()) {
                 let db = app.pool.open();
                 note_refusal(&app.api.access, &db, agent.connection(), code).await;
             }
-            integration.record_incoming(scope, &incoming).await
+            outcome
         }
         None => integration.record_incoming_system(&incoming).await,
     };

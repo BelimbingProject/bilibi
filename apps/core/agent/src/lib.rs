@@ -307,30 +307,10 @@ pub(crate) fn refusal_reason(code: &str) -> &'static str {
 
 /// Plain-English label for a connection's latest refusal, shared by the
 /// status-bar AI panel and `core.agent.connection.list`.
-pub(crate) fn refusal_words(code: &str) -> &'static str {
-    match code {
-        "ai_switched_off" => "Refused: app is switched off",
-        "ai_tenant_off" => "Refused: AI Connect is turned off for this tenant",
-        "tenant_unavailable" => "Refused: working tenant is unavailable",
-        "forbidden" => "Refused: permission denied",
-        "channel_not_allowed" => "Refused: this action is not available to this AI app",
-        "review_required" => "Refused: requires review before saving",
-        "step_up_required" => "Refused: 2FA confirmation required",
-        "connection_ended:password_reset" => "Refused: connection ended (you reset your password)",
-        "connection_ended:password_changed" => {
-            "Refused: connection ended (you changed your password)"
-        }
-        "connection_ended:signed_out" => "Refused: connection ended (you signed out)",
-        "connection_ended:revoked" => "Refused: connection ended (revoked)",
-        "connection_ended:replaced" => "Refused: connection ended (replaced by a newer connection)",
-        "connection_ended:admin_action" => {
-            "Refused: connection ended (an administrator revoked it)"
-        }
-        "connection_ended:account_change" => "Refused: connection ended (your account was changed)",
-        "connection_ended:refresh_token_reused" => {
-            "Refused: connection ended (someone reused the connection credentials)"
-        }
-        _ => "Refused",
+pub(crate) fn refusal_words(code: &str) -> String {
+    match refusal_reason(code) {
+        "Refused" => "Refused".to_owned(),
+        reason => format!("Refused: {reason}"),
     }
 }
 
@@ -2217,8 +2197,8 @@ pub(crate) async fn revoke_rows(
     Ok((changes, cancelled))
 }
 
-/// Keep ended access-token digests so later bearer calls from that token's
-/// holder get the recorded end reason, then delete every live token row.
+/// Keep unexpired ended access-token digests so later bearer calls from that
+/// token's holder get the recorded end reason, then delete every live token row.
 async fn delete_connection_tokens(sql: &Transaction<'_>, ids: &[i64]) -> Result<Vec<Change>> {
     sql.execute(
         "INSERT INTO core_agent_ended_tokens(token_hash,connection_id) SELECT token_hash,connection_id FROM core_agent_tokens WHERE connection_id=ANY($1) AND kind='access' AND expires_at>now() ON CONFLICT (token_hash) DO NOTHING",
