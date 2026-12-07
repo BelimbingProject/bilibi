@@ -17,6 +17,9 @@
 //! - a filled trap field is spam the same way;
 //! - a good submission reaches the owner once, and its replay answers with
 //!   the same receipt without calling the owner again;
+//! - respelled copies of that ticket (a zero or a plus before the issue time,
+//!   an uppercase or plus-signed signature) go back expired and never reach
+//!   the owner;
 //! - the owner's refusal shows its words on the page's receipt;
 //! - past the tenant's places for the hour the answer is `?busy=1` and the
 //!   owner is not called;
@@ -400,7 +403,17 @@ async fn main() -> Result<std::process::ExitCode> {
         landed.body.contains("Thank you") && CALLS.load(Ordering::SeqCst) == 0,
     )?;
 
-    let ticket = ticket_of(&page().await?.body)?;
+    // A signature with a byte under 16, which a plus sign can also spell.
+    let (ticket, plus_at) = loop {
+        let ticket = ticket_of(&page().await?.body)?;
+        let start = ticket.rfind('~').ok_or(Error::Internal)? + 1;
+        let zero = (start..ticket.len())
+            .step_by(2)
+            .find(|&at| ticket.as_bytes()[at] == b'0');
+        if let Some(at) = zero {
+            break (ticket, at);
+        }
+    };
     tokio::time::sleep(Duration::from_secs(3)).await;
     let good = post(form(&ticket, "ana@example.test", ""), origin.clone()).await?;
     check(
@@ -412,6 +425,37 @@ async fn main() -> Result<std::process::ExitCode> {
         "its replay answers with the same receipt and does not call the owner",
         replay.location == good.location && CALLS.load(Ordering::SeqCst) == 1,
     )?;
+    let [version, subject, issued, nonce, signed] = ticket.split('~').collect::<Vec<_>>()[..]
+    else {
+        return Err(Error::Internal);
+    };
+    let mut plus_signed = ticket.clone();
+    plus_signed.replace_range(plus_at..=plus_at, "+");
+    for (label, respelled) in [
+        (
+            "a zero before the issue time",
+            format!("{version}~{subject}~0{issued}~{nonce}~{signed}"),
+        ),
+        (
+            "a plus before the issue time",
+            format!("{version}~{subject}~+{issued}~{nonce}~{signed}"),
+        ),
+        (
+            "an uppercase signature",
+            format!(
+                "{version}~{subject}~{issued}~{nonce}~{}",
+                signed.to_ascii_uppercase()
+            ),
+        ),
+        ("a plus-signed signature byte", plus_signed),
+    ] {
+        let reply = post(form(&respelled, "ana@example.test", ""), origin.clone()).await?;
+        check(
+            &format!("the ticket with {label} goes back expired, never to the owner"),
+            reply.location == format!("{PATH}?expired=1&utm_source=walkthrough")
+                && CALLS.load(Ordering::SeqCst) == 1,
+        )?;
+    }
 
     let ticket = ticket_of(&page().await?.body)?;
     tokio::time::sleep(Duration::from_secs(3)).await;

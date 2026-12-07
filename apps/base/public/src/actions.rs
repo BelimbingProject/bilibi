@@ -195,17 +195,19 @@ fn read_ticket(key: &[u8], action: &str, ticket: &str) -> Option<(String, i64)> 
         || !subject_shaped(subject)
         || nonce.len() != 32
         || signed.len() != 64
+        || !signed
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     {
         return None;
     }
-    let issued: i64 = issued.parse().ok()?;
     let mut check = Mac256::new_from_slice(key).ok()?;
     check.update(format!("{action}~{subject}~{issued}~{nonce}").as_bytes());
     let given: Vec<u8> = (0..32)
         .map(|i| u8::from_str_radix(signed.get(i * 2..i * 2 + 2)?, 16).ok())
         .collect::<Option<_>>()?;
     check.verify_slice(&given).ok()?;
-    Some((subject.to_owned(), issued))
+    Some((subject.to_owned(), issued.parse().ok()?))
 }
 
 /// The action's own path with a query: where the visitor is sent back.
