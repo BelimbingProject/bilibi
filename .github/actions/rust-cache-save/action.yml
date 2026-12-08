@@ -1,0 +1,29 @@
+# Saves this job's Rust build for the next jobs of its kind. Call it only on a
+# push to main, after a successful build: pull requests restore main's build and
+# never save. The workflow's `Drop older Rust builds` job then deletes the older
+# ones, so the repository's 10 GB of caches hold one build per kind.
+name: Save the Rust build
+description: Save this job's Rust build under the key rust-cache-restore gave
+inputs:
+  key:
+    description: The key output of rust-cache-restore
+    required: true
+  root:
+    description: The Platform checkout, relative to the workspace
+    default: '.'
+runs:
+  using: composite
+  steps:
+    - name: Record the commit and drop linked programs
+      shell: bash
+      working-directory: ${{ inputs.root }}
+      run: python3 scripts/rust-cache.py save
+    - uses: actions/cache/save@v5
+      with:
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+          ${{ inputs.root }}/target/
+          ${{ inputs.root }}/.local/dev/app.css
+        key: ${{ inputs.key }}

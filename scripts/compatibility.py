@@ -25,6 +25,20 @@ ROOT = Path(__file__).resolve().parent.parent
 _HARMLESS_PREFIXES = ('docs/', '.agents/', '.amp/', '.claude/')
 _HARMLESS_FILES = {'.gitignore', '.editorconfig', '.gitattributes', 'compose.yml'}
 
+# The signed-in shell's browser-only files, shared with select-walkthroughs.py
+# (docs/runtime-parity.md, "What a pull request runs"). bilibi-ui compiles them
+# in, so Cargo reaches most packages, but no server code or mounted page reads
+# them: they change only what the staff shell does in the browser. A pull
+# request that changes nothing else runs the shell's browser smoke and skips
+# the Domains. A pure-CSS shell asset would join this list; none exists yet.
+# Class strings in shell.js also feed the shared stylesheet, so removing a
+# utility's only Platform use there could first fail a Domain CSS check on
+# main; this gap is accepted, because Domains use shared components.
+SHELL_BROWSER_ONLY = frozenset({'apps/base/ui/assets/shell.js'})
+# The shell's server-drawn markup. Walkthroughs and mounted pages read it, so a
+# change to it is never browser-only.
+SHELL_MARKUP = 'apps/base/ui/templates/shell.html'
+
 
 def builds(event_name, ref):
     """Profiles to run: main also stores the debug cache that pull requests restore."""
@@ -112,6 +126,20 @@ def matrix(event, event_name, ref, domains_at):
                 'build': build,
                 'phase': phase,
             } for build, phase in phases)
+    # A pull request's check build restores the build main saved for its own
+    # mount. Pull requests run no release build, so one release row saves the
+    # build every mount restores: a build per mount would not fit the
+    # repository's caches. Only Finance has a lint row, on every event.
+    caches = set()
+    for entry in entries:
+        if entry['phase'] == 'lint':
+            entry['cache'] = 'domains-lint'
+        elif entry['build'] == 'check':
+            entry['cache'] = f"domains-check-{entry['id']}"
+        else:
+            entry['cache'] = f"domains-{entry['build']}"
+        entry['cache_saver'] = entry['cache'] not in caches
+        caches.add(entry['cache'])
     return {'include': entries}
 
 
@@ -139,10 +167,10 @@ def harmless(path):
 
 def affects_domains(path):
     """True when a pull request file can change a mounted Domain or Extension."""
-    if harmless(path):
+    if harmless(path) or path in SHELL_BROWSER_ONLY:
         return False
     if path.startswith('.github/'):
-        return path == '.github/workflows/domains.yml'
+        return path == '.github/workflows/domains.yml' or path.startswith('.github/actions/')
     return True
 
 
@@ -151,7 +179,8 @@ def affects_platform(path):
     if harmless(path):
         return False
     if path.startswith('.github/'):
-        return path in ('.github/workflows/ci.yml', '.github/workflows/walkthroughs.yml')
+        return (path in ('.github/workflows/ci.yml', '.github/workflows/walkthroughs.yml')
+                or path.startswith('.github/actions/'))
     return True
 
 
@@ -178,7 +207,7 @@ def decide(which, event_name, event, paths):
         shown = ', '.join(hitting[:12])
         extra = '' if len(hitting) <= 12 else f' (+{len(hitting) - 12} more)'
         return True, shown + extra
-    return False, 'only docs and other files that cannot affect this check'
+    return False, "only files that cannot affect this check (docs, CI files it ignores, the shell's browser-only code)"
 
 
 def changed_paths(event):

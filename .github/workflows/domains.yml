@@ -83,6 +83,7 @@ jobs:
       matrix: ${{ fromJSON(needs.catalogue.outputs.matrix) }}
 
     env:
+      CARGO_INCREMENTAL: '0'
       CONTAINER_ROLE: ${{ matrix.role }}
       CONTAINER_ID: ${{ matrix.id }}
       CONTAINER_REPOSITORY: ${{ matrix.repository }}
@@ -170,24 +171,17 @@ jobs:
           printf 'Mounted %s (%s) at %s\n' "$CONTAINER_REPOSITORY" "$CONTAINER_REF" "$(git -C "bilibi/apps/$CONTAINER_ROLE/$CONTAINER_ID" rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - run: rustup show active-toolchain || rustup toolchain install
-      # Set before the cache so the key matches the profile the build uses.
       - name: Keep pull-request debug builds small
         if: env.DOMAIN_CI_BUILD == 'check'
         run: echo CARGO_PROFILE_DEV_DEBUG=0 >> "$GITHUB_ENV"
-      # discover-modules rewrites the workspace before the cache hashes it,
-      # so a Domain's own manifests are part of the key.
-      - name: Register mounted modules so the cache key sees them
-        run: python3 scripts/discover-modules.py
-      # prefix-key bumps the cache so the saved blob includes workspace crates,
-      # not only dependencies. The profile is part of the key: main stores both
-      # the debug build for pull requests and the release build.
-      - uses: Swatinem/rust-cache@v2.9.2
+      # main saves a check build per mount and one release and lint build for
+      # all mounts (matrix.cache, compatibility.py); a pull request restores
+      # its mount's build and compiles only what changed.
+      - id: cache
+        uses: ./bilibi/.github/actions/rust-cache-restore
         with:
-          workspaces: bilibi
-          prefix-key: v1-workspace
-          key: ${{ matrix.role }}-${{ matrix.id }}-${{ env.DOMAIN_CI_BUILD }}${{ matrix.phase == 'lint' && '-lint' || '' }}
-          cache-workspace-crates: true
-          cache-on-failure: true
+          kind: ${{ matrix.cache }}
+          root: bilibi
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
@@ -202,6 +196,12 @@ jobs:
 
       - name: Verify the gates left the Domain or Extension clean
         run: git -C "apps/$CONTAINER_ROLE/$CONTAINER_ID" diff --exit-code
+
+      - if: matrix.cache_saver && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: ./bilibi/.github/actions/rust-cache-save
+        with:
+          key: ${{ steps.cache.outputs.key }}
+          root: bilibi
 
       - name: Report the Finance composition
         id: composition
@@ -254,6 +254,28 @@ jobs:
           echo "::error::$message"
           echo "$message" >> "$GITHUB_STEP_SUMMARY"
 
+
+  # Deletes the Domain builds older than the ones `domain` just saved. Apart
+  # from it, so no job that compiles code can write; it runs only this script.
+  drop-older-builds:
+    name: Drop older Rust builds
+    needs: domain
+    # Also after a failed row: the others have saved their builds.
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/rust-cache.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/rust-cache.py drop-older rust-domains-
 
   # One stable check for branch protection, independent of catalogue entries.
   compatibility:

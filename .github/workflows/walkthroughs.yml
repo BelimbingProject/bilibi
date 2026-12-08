@@ -2,49 +2,40 @@
 # (clippy --all-targets): a walkthrough nobody runs rots unnoticed, and the
 # refusals it proves are never executed.
 #
-# scripts/run-walkthroughs.sh holds the two lists: WALKTHROUGHS, the examples
-# that check and exit (each on its own fresh database), and NOT_RUN, the
-# examples left out with the reason. Left out are the ones that only serve the
-# app with a reference page for a person to use in a browser (dashboard-,
-# download-, flex-, list-, live-, schedule- and settings-editor-reference,
-# g3-lenses, g4-page-columns, softphone-walkthrough, u5-inline,
-# w7-workflow-reference, person-contact-panel, upload-resume-proof), the ones
-# that need something a person or another run supplies (sso-walkthrough,
-# delivery-walkthrough, import-results-walkthrough, owner-agent-standing,
-# step-up-reference). The compositions that need a fixture container mounted
-# and a rebuild (session-ended-walkthrough, and the mounted runs of
-# events-reference and ports-reference) are in WALKTHROUGHS too, in the group
-# `mounted`. The script fails while an example is in neither list.
+# scripts/run-walkthroughs.sh holds the lists: WALKTHROUGHS, the examples that
+# check and exit (each on its own fresh database), NOT_RUN, the examples left
+# out with the reason, and KNOWN_FAILURES. The script fails while an example
+# is in neither list. docs/runtime-parity.md, "Walkthroughs in CI", is the
+# contract; in short:
 #
-# Known failures: the script's KNOWN_FAILURES list names the walkthroughs
-# that fail on main today, each with its issue (#614 to #624 when the list was
-# made). A listed walkthrough still runs; when it fails it is reported with a
-# warning and does not fail the job. A listed one that passes fails the job
-# with "remove it from the known list", so the change that fixes it deletes
-# its line. A failure that is not listed fails the job.
+# - Select: scripts/select-walkthroughs.py. What a pull request runs is in
+#   docs/runtime-parity.md, "What a pull request runs"; pushes to main run
+#   every walkthrough. It spreads them over at most six jobs by the build and
+#   run times the last main run recorded, plus one job for the `mounted` group.
+# - Build once: one job restores main's Rust build, compiles the app, the
+#   fixture and every module's dependencies, and hands that build to the
+#   walkthrough jobs as an artifact. A walkthrough job only compiles and links
+#   its own examples (each is a whole linked app, too large to hand on).
+# - Run: each job runs its walkthroughs with scripts/run-walkthroughs.sh, the
+#   same thing a person runs locally, three at once (WALKTHROUGH_PARALLEL).
 #
-# Its own workflow, and five groups side by side: each group builds the app
-# and its examples (every example is a whole linked app) and runs them, which
-# would more than double the wait of ci.yml's one job. `Run the walkthroughs`
-# is the one stable check for branch protection.
+# Known failures: a KNOWN_FAILURES walkthrough still runs; when it fails it is
+# reported with a warning and does not fail the job. A listed one that passes
+# fails the job with "remove it from the known list". A failure that is not
+# listed fails the job.
 #
-# The `mounted` group mounts a reference container from fixtures/containers
-# under apps/domains, rebuilds (not --locked), runs events-reference (the
-# publisher alone, both, the subscriber alone, on one database),
-# ports-reference, watchers-walkthrough and session-ended-walkthrough, then unmounts. That changes
-# the checkout, so the script refuses to start unless nothing is mounted and no
-# tracked file is modified, and puts everything back after each walkthrough and
-# when it ends, however it ends. Bilibi is a public repository, so every group
-# runs on a GitHub-hosted runner: a disposable machine, which is why a pull
-# request from a fork may run it too and why nothing needs cleaning up after.
-# No group may run on a self-hosted runner.
-#
-# A pull request that cannot affect the build (docs, and the other paths
-# scripts/compatibility.py treats as harmless) passes without building.
+# The `mounted` job mounts reference containers from fixtures/containers under
+# apps/domains, rebuilds (not --locked), runs and unmounts; the script refuses
+# to start unless nothing is mounted and no tracked file is modified. Bilibi is
+# a public repository, so every job runs on a GitHub-hosted runner: a
+# disposable machine, which is why a pull request from a fork may run it too.
+# No job may run on a self-hosted runner. `Run the walkthroughs` is the one
+# stable check for branch protection.
 #
 # Started by hand, it can run this branch's script against another branch or
 # pull request head (`ref`), with lines for walkthroughs that branch adds
-# (`extra`), or only some walkthroughs (`only`).
+# (`extra`), only some walkthroughs (`only`), or another number at once
+# (`parallel`).
 name: Walkthroughs
 
 on:
@@ -63,6 +54,9 @@ on:
       extra:
         description: Extra WALKTHROUGHS lines for examples the script does not list yet, separated by a comma
         required: false
+      parallel:
+        description: Walkthroughs to run at once in each job (default, 3)
+        required: false
 
 permissions:
   contents: read
@@ -74,14 +68,22 @@ concurrency:
 env:
   # Debug info dominates compile and link time, and the walkthroughs do not read it.
   CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+  # The selection sizes the jobs by it, and the walkthrough jobs run that many.
+  WALKTHROUGH_PARALLEL: ${{ inputs.parallel || '3' }}
 
 jobs:
   decide:
     name: Select the walkthroughs
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
     outputs:
-      affected: ${{ steps.decide.outputs.affected }}
+      affected: ${{ steps.select.outputs.affected }}
+      walkthroughs: ${{ steps.select.outputs.walkthroughs }}
+      jobs: ${{ steps.select.outputs.jobs }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -89,23 +91,120 @@ jobs:
           # against it. The repository is small.
           fetch-depth: 0
           persist-credentials: false
-      - name: Decide whether this change affects the build
-        id: decide
-        run: python3 scripts/compatibility.py affected platform
       - name: Every example is listed as run or not run
         run: scripts/run-walkthroughs.sh --check
+      # Each walkthrough's time on the last main run, to balance the jobs.
+      # Without them every walkthrough counts as 30 seconds.
+      - name: Read the times of the last main run
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow walkthroughs.yml --branch main \
+            --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" --pattern 'walkthrough-seconds-*' --dir "$RUNNER_TEMP/seconds"
+      - name: Select the walkthroughs this change can affect
+        id: select
+        run: python3 scripts/select-walkthroughs.py --github --seconds "$RUNNER_TEMP/seconds"
 
-  walkthroughs:
-    name: Walkthroughs (${{ matrix.group }})
+  build:
+    name: Build the walkthroughs
     needs: decide
     if: needs.decide.outputs.affected == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          # rust-cache.py compares the checkout with the commit the restored
+          # build was compiled from.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out this branch's script
+        if: inputs.ref != ''
+        uses: actions/checkout@v7
+        with:
+          path: .walkthrough-script
+          sparse-checkout: |
+            scripts/run-walkthroughs.sh
+            scripts/rust-cache.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Use this branch's script on the other branch
+        if: inputs.ref != ''
+        run: |
+          install -m 755 .walkthrough-script/scripts/run-walkthroughs.sh "$RUNNER_TEMP/run-walkthroughs.sh"
+          install -m 755 .walkthrough-script/scripts/rust-cache.py "$RUNNER_TEMP/rust-cache.py"
+          rm -rf .walkthrough-script
+          {
+            echo WALKTHROUGH_ALLOW_MISSING=1
+            echo "WALKTHROUGH_SCRIPT=$RUNNER_TEMP/run-walkthroughs.sh"
+            echo "CACHE_SCRIPT=$RUNNER_TEMP/rust-cache.py"
+          } >> "$GITHUB_ENV"
+
+      # The build needs more room than a runner has free. Deleting takes
+      # minutes, so it runs beside the steps that need little room.
+      - name: Free disk space
+        run: sudo nohup rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup >/dev/null 2>&1 &
+
+      - run: rustup show active-toolchain || rustup toolchain install
+      # Another branch's checkout may predate the shared Rust build cache.
+      - id: cache
+        if: inputs.ref == ''
+        uses: ./.github/actions/rust-cache-restore
+        with:
+          kind: walkthroughs
+
+      - name: Build the app, the fixture and each module's dependencies
+        env:
+          NAMES: ${{ needs.decide.outputs.walkthroughs }}
+          EXTRA: ${{ inputs.extra }}
+        run: |
+          script=${WALKTHROUGH_SCRIPT:-scripts/run-walkthroughs.sh}
+          [[ -n ${WALKTHROUGH_SCRIPT:-} ]] && export WALKTHROUGH_ROOT="$GITHUB_WORKSPACE"
+          WALKTHROUGH_EXTRA=$(printf '%s' "$EXTRA" | tr ',' '\n')
+          export WALKTHROUGH_EXTRA
+          # shellcheck disable=SC2086 # one walkthrough name per word
+          "$script" --build ${NAMES:?no walkthrough is selected}
+
+      # The walkthrough jobs restore this exact build: target/debug without
+      # linked examples, the pin and stylesheet the build compiled in, and the
+      # crates it downloaded.
+      - name: Pack the build
+        run: |
+          python3 "${CACHE_SCRIPT:-scripts/rust-cache.py}" mark
+          rm -rf target/debug/examples target/debug/incremental
+          mkdir "$RUNNER_TEMP/build"
+          paths=()
+          for path in target/.bilibi-cache-commit target/debug .local/composition .local/dev/app.css; do
+            if [ -e "$path" ]; then paths+=("$path"); fi
+          done
+          tar --create --file "$RUNNER_TEMP/build/checkout.tar.zst" --use-compress-program 'zstd -T0 -3' "${paths[@]}"
+          tar --create --file "$RUNNER_TEMP/build/cargo.tar.zst" --use-compress-program 'zstd -T0 -3' \
+            --directory "$HOME" .cargo/registry/index .cargo/registry/cache
+          ls -l "$RUNNER_TEMP/build"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: walkthrough-build
+          path: ${{ runner.temp }}/build
+          compression-level: 0
+          retention-days: 1
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/rust-cache-save
+        with:
+          key: ${{ steps.cache.outputs.key }}
+
+  walkthroughs:
+    name: Walkthroughs (${{ matrix.job.id }})
+    needs: [decide, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
 
     strategy:
       fail-fast: false
       matrix:
-        group: [base, privacy, core, web, mounted]
+        job: ${{ fromJSON(needs.decide.outputs.jobs) }}
 
     env:
       DATABASE_URL: postgres://bilibi:bilibi@localhost:5432/bilibi
@@ -138,30 +237,35 @@ jobs:
         uses: actions/checkout@v7
         with:
           path: .walkthrough-script
-          sparse-checkout: scripts/run-walkthroughs.sh
+          sparse-checkout: |
+            scripts/run-walkthroughs.sh
+            scripts/rust-cache.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Use this branch's script on the other branch
         if: inputs.ref != ''
         run: |
           install -m 755 .walkthrough-script/scripts/run-walkthroughs.sh "$RUNNER_TEMP/run-walkthroughs.sh"
+          install -m 755 .walkthrough-script/scripts/rust-cache.py "$RUNNER_TEMP/rust-cache.py"
           rm -rf .walkthrough-script
           echo WALKTHROUGH_ALLOW_MISSING=1 >> "$GITHUB_ENV"
+          echo "CACHE_SCRIPT=$RUNNER_TEMP/rust-cache.py" >> "$GITHUB_ENV"
 
-      # The build and the example programs need more room than a runner has free.
       - name: Free disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup
+        run: sudo nohup rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup >/dev/null 2>&1 &
 
       - run: rustup show active-toolchain || rustup toolchain install
-      # One cache for the four groups: they compile the same crates. Only the
-      # web group on main saves it, because it builds every crate and a cache
-      # per group and pull request would push the other workflows' caches out.
-      - uses: Swatinem/rust-cache@v2.9.2
+      - uses: actions/download-artifact@v7
         with:
-          prefix-key: v1-walkthroughs
-          shared-key: debug
-          cache-workspace-crates: true
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.group == 'web' }}
+          name: walkthrough-build
+          path: ${{ runner.temp }}/build
+      # The build was compiled from this commit, so every crate stays compiled.
+      - name: Restore the shared build
+        run: |
+          tar --extract --file "$RUNNER_TEMP/build/checkout.tar.zst" --use-compress-program zstd
+          tar --extract --file "$RUNNER_TEMP/build/cargo.tar.zst" --use-compress-program zstd --directory "$HOME"
+          rm -rf "$RUNNER_TEMP/build"
+          python3 "${CACHE_SCRIPT:-scripts/rust-cache.py}" settle
 
       # qpdf protects PDFs, pdftotext reads exports back, and the PDF and
       # privacy walkthroughs drive the runner's own Chrome.
@@ -174,13 +278,13 @@ jobs:
           echo "WALKTHROUGH_CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
 
       - name: Restore the language model
-        if: matrix.group == 'base'
+        if: matrix.job.language_model
         uses: actions/cache@v5
         with:
           path: ~/.cache/bilibi-language-model
           key: language-model-${{ hashFiles('apps/base/language_detection/model.json') }}
       - name: Provision the pinned language model
-        if: matrix.group == 'base'
+        if: matrix.job.language_model
         run: |
           # The publisher's download failing is not a fault of this change: the
           # language walkthrough is then skipped with a warning, the rest run.
@@ -192,9 +296,8 @@ jobs:
 
       - name: Run the walkthroughs
         env:
-          WALKTHROUGH_GROUP: ${{ matrix.group }}
           WALKTHROUGH_LOGS: ${{ runner.temp }}/walkthrough-logs
-          ONLY: ${{ inputs.only }}
+          NAMES: ${{ matrix.job.walkthroughs }}
           EXTRA: ${{ inputs.extra }}
         run: |
           script=scripts/run-walkthroughs.sh
@@ -206,40 +309,71 @@ jobs:
           WALKTHROUGH_EXTRA=$(printf '%s' "$EXTRA" | tr ',' '\n')
           export WALKTHROUGH_EXTRA
           # shellcheck disable=SC2086 # one walkthrough name per word
-          "$script" $ONLY
+          "$script" ${NAMES:?no walkthrough is selected}
 
       - name: Keep the walkthrough output
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: walkthrough-logs-${{ matrix.group }}
+          name: walkthrough-logs-${{ strategy.job-index }}
           path: ${{ runner.temp }}/walkthrough-logs
           if-no-files-found: ignore
           retention-days: 14
+      # The next run's selection balances its jobs by these.
+      - name: Keep the walkthrough times
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: walkthrough-seconds-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/walkthrough-logs/seconds.tsv
+          if-no-files-found: ignore
+          retention-days: 30
 
-  # One stable check for branch protection, independent of the groups.
+  # Deletes the walkthrough builds older than the one `build` just saved. Apart
+  # from it, so no job that compiles code can write; it runs only this script.
+  drop-older-builds:
+    name: Drop older Rust builds
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/rust-cache.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/rust-cache.py drop-older rust-walkthroughs-
+
+  # One stable check for branch protection, independent of the jobs.
   required:
     name: Run the walkthroughs
-    needs: [decide, walkthroughs]
+    needs: [decide, build, walkthroughs]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require every walkthrough to pass
+      - name: Require every selected walkthrough to pass
         env:
           DECIDED: ${{ needs.decide.result }}
           AFFECTED: ${{ needs.decide.outputs.affected }}
+          BUILT: ${{ needs.build.result }}
           RAN: ${{ needs.walkthroughs.result }}
         run: |
           if [ "$DECIDED" = success ] && [ "$AFFECTED" = false ]; then
             echo 'No changed file can affect a walkthrough. Passing without building.' | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          if [ "$DECIDED" = success ] && [ "$RAN" = success ]; then
-            echo 'Every walkthrough passed.' | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$DECIDED" = success ] && [ "$BUILT" = success ] && [ "$RAN" = success ]; then
+            echo 'Every selected walkthrough passed.' | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          message='A walkthrough failed, a known failure now passes and must leave the known list, or an example is not listed. Read the failing Walkthroughs (group) job; scripts/run-walkthroughs.sh runs the same thing locally.'
+          message='A walkthrough failed or did not build, a known failure now passes and must leave the known list, or an example is not listed. Read the failing Build the walkthroughs or Walkthroughs job; scripts/run-walkthroughs.sh runs the same thing locally.'
           echo "::error::$message"
           echo "$message" >> "$GITHUB_STEP_SUMMARY"
           exit 1

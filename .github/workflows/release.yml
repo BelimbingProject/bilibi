@@ -29,6 +29,9 @@ jobs:
     name: Official compatibility at the latest releases
     needs: guard
     permissions:
+      # The ceiling for the called workflow's cache cleanup job, which does not
+      # run for a tag. Its jobs that compile code stay read-only.
+      actions: write
       contents: read
     uses: ./.github/workflows/domains.yml
     with:

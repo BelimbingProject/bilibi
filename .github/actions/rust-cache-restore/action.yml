@@ -1,0 +1,53 @@
+# Restores the newest saved Rust build of this kind (from main, for a pull
+# request) and dates the checkout so Cargo recompiles only the crates changed
+# since that build (scripts/rust-cache.py). The key holds the ISO week and a
+# push to main restores only this week's build, so each week's builds start
+# from empty. Pair it with rust-cache-save.
+# docs/runtime-parity.md, "CI build cache".
+name: Restore the Rust build
+description: Restore the newest saved Rust build of one kind and keep its unchanged crates fresh
+inputs:
+  kind:
+    description: What the build is (check, walkthroughs, domains-check-<mount>, ...); one saved build per kind
+    required: true
+  root:
+    description: The Platform checkout, relative to the workspace
+    default: '.'
+outputs:
+  key:
+    description: The key a save of this job's build uses
+    value: ${{ steps.key.outputs.key }}
+runs:
+  using: composite
+  steps:
+    - id: key
+      shell: bash
+      env:
+        PREFIX: rust-${{ inputs.kind }}-${{ runner.os }}-${{ hashFiles(format('{0}/rust-toolchain.toml', inputs.root)) }}
+      run: |
+        week=$(date -u +%G-W%V)
+        {
+          echo "key=$PREFIX-$week-$GITHUB_SHA"
+          echo 'restore<<END'
+          echo "$PREFIX-$week-"
+          if [ "$GITHUB_EVENT_NAME" != push ] || [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "$PREFIX-"
+          fi
+          echo END
+        } >> "$GITHUB_OUTPUT"
+    - uses: actions/cache/restore@v5
+      with:
+        # The generated stylesheet is an input of bilibi-ui: an unchanged copy
+        # keeps its old date, so the UI crate and its dependents stay compiled.
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+          ${{ inputs.root }}/target/
+          ${{ inputs.root }}/.local/dev/app.css
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: ${{ steps.key.outputs.restore }}
+    - name: Keep unchanged crates compiled
+      shell: bash
+      working-directory: ${{ inputs.root }}
+      run: python3 scripts/rust-cache.py settle
