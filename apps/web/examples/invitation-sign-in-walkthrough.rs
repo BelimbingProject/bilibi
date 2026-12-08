@@ -5,7 +5,8 @@
 //! swept session and stays with the account that was signed in: that person
 //! resumes it, another gets home. A link opened with no session, or an
 //! invitation link, is followed by whoever signs in. A page the person cannot
-//! open falls back to home, and sign-out drops both.
+//! open falls back to home. Sign-out drops the return page, and one asked for
+//! afterwards does not follow another person.
 //!
 //! Environment: `BILIBI_INVITATION_SIGN_IN_DEMO=disposable`, `DATABASE_URL`
 //! (a freshly migrated disposable database) and `BILIBI_MAIL_DIR` (a private
@@ -146,7 +147,10 @@ async fn main() -> Result<()> {
                  EXECUTE FUNCTION walkthrough_lock_sign_in();
                  INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
                  VALUES(1,2,'admin.system.instance.manage',true)
-                 ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=true"
+                 ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=true;
+                 -- More sign-ins than one address may make in a minute by default.
+                 INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted)
+                 VALUES('user.sign_in.per_sender_per_minute',0,'global',0,'100',false)"
             ))
             .await?;
     }
@@ -446,11 +450,34 @@ async fn main() -> Result<()> {
         &format!("csrf={csrf}"),
     )
     .await;
-    let kept = browser(&[&same, &signed_out]);
     run.expect(
-        "sign-out drops the return page and leaves no account behind",
-        signed_out.status == 303 && clears(&signed_out, "bilibi_return") && kept.is_empty(),
-        format!("status {} cookies [{kept}]", signed_out.status),
+        "sign-out drops the return page",
+        signed_out.status == 303 && clears(&signed_out, "bilibi_return"),
+        signed_out.status,
+    );
+    // Another open tab, or Back, asks for the old page again after sign-out.
+    let stale = get(
+        &addr,
+        &origin,
+        "/settings/password",
+        &browser(&[&same, &signed_out]),
+    )
+    .await;
+    let next = post(
+        &addr,
+        &origin,
+        "/login",
+        &browser(&[&same, &signed_out, &stale]),
+        &format!(
+            "login%5Bemail%5D={}&login%5Bpassword%5D={MEMBER_PASSWORD}",
+            MEMBER.replace('@', "%40")
+        ),
+    )
+    .await;
+    run.expect(
+        "a page asked for after sign-out does not follow another person",
+        next.status == 303 && location(&next) == "/dashboard",
+        location(&next),
     );
 
     if run.failures > 0 {

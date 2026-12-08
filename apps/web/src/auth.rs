@@ -323,8 +323,9 @@ pub(crate) fn clear_return(app: &App, response: &mut Response) {
     }
 }
 
-/// Remember the account signed in here; `None` forgets it at sign-out.
-pub(crate) fn set_account(app: &App, response: &mut Response, account: Option<i64>) {
+/// Remember the account signed in here. Sign-out keeps it, so a page asked for
+/// afterwards (another tab, Back) still belongs to that person.
+fn set_account(app: &App, response: &mut Response, account: Option<i64>) {
     let (value, age) = account.map_or_else(Default::default, |id| (id.to_string(), 2_592_000));
     let cookie = format!(
         "{ACCOUNT_COOKIE}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={age}{}",
