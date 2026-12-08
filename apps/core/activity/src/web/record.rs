@@ -1,7 +1,7 @@
 //! `/activities/{id}`: one activity, read first and edited in place, with
 //! its guests (add, remove, answers, Send invites) and a warning when its
-//! time overlaps another call or meeting of the same people. Close, Close
-//! and create new, Delete and Send invites ask first; every write calls its
+//! time overlaps another call or meeting of the same people. Mark done, Mark
+//! done and create new, Delete and Send invites ask first; every write calls its
 //! contract through `PageContracts`. An occurrence of a repeating series is
 //! edited in place on its own (an exception); Change series reaches it and
 //! the later ones, or all of them, and Delete asks which.
@@ -10,7 +10,7 @@ use super::{
     form::Dialog,
     guest_person::{self, PersonDialog},
     icon, label, refusal, reminder_choices, render, sentences, series_delete, status_badge,
-    BrowserZone, Clock, Pages, Refusal, Region, FIELDS,
+    BrowserZone, Clock, Pages, Refusal, Region, DONE_FAILED, DONE_FORBIDDEN, FIELDS,
 };
 use crate::{Activity, Direction, GuestRow, Kind, Priority, Reference, Response, RECORD};
 use askama::Template;
@@ -344,13 +344,14 @@ impl Detail {
         input: Value,
     ) -> Result<std::result::Result<Value, Refusal>> {
         let call = self.pages.call(scope, credential, event, contract);
+        let (forbidden, failed) = if contract == "core.activity.close" {
+            (DONE_FORBIDDEN, DONE_FAILED)
+        } else {
+            (FORBIDDEN, "The change was not saved. Try again.")
+        };
         match self.pages.contracts.submit(db, &call, input).await {
             Ok(value) => Ok(Ok(value)),
-            Err(error) => Ok(Err(refusal(
-                error,
-                FORBIDDEN,
-                "The change was not saved. Try again.",
-            )?)),
+            Err(error) => Ok(Err(refusal(error, forbidden, failed)?)),
         }
     }
 
@@ -728,6 +729,37 @@ impl Detail {
             }
             "clear_related" => self.save_related(db, scope, credential, name, None).await?,
             "request_close" => self.confirm = Some(Confirm::Close),
+            "reopen" => {
+                let activity = self.pages.activities.get(db, scope, self.id).await?;
+                let Some(status) = activity.kind.opening() else {
+                    return Err(Error::Invalid);
+                };
+                match self
+                    .submit(
+                        db,
+                        scope,
+                        credential,
+                        "reopen",
+                        "core.activity.update",
+                        json!({"id": self.id, "version": activity.version,
+                               "patch": {"status": status.code()}}),
+                    )
+                    .await?
+                {
+                    Ok(_) => {
+                        self.flash = Some((
+                            StatusKind::Success,
+                            format!("{} reopened.", activity.kind.label()),
+                        ))
+                    }
+                    Err(Refusal::Fields(fields)) => {
+                        self.flash = Some((StatusKind::Error, sentences(&fields)))
+                    }
+                    Err(Refusal::Message(message)) => {
+                        self.flash = Some((StatusKind::Error, message))
+                    }
+                }
+            }
             "request_close_and_new" => self.confirm = Some(Confirm::CloseAndNew),
             "request_delete" => {
                 let a = self.pages.activities.get(db, scope, self.id).await?;
@@ -783,15 +815,7 @@ impl Detail {
                     Ok(_) => {
                         self.flash = Some((
                             StatusKind::Success,
-                            format!(
-                                "{} {}.",
-                                activity.kind.label(),
-                                activity
-                                    .kind
-                                    .closing()
-                                    .map_or("closed", |s| s.label())
-                                    .to_lowercase()
-                            ),
+                            format!("“{}” marked done.", activity.title),
                         ));
                         if wanted == Confirm::CloseAndNew {
                             let clock =
@@ -1686,7 +1710,7 @@ impl Detail {
                 button_type: "button",
                 event: "request_close",
                 variant: ButtonVariant::Primary,
-                body: Html::text("Close"),
+                body: Html::text("Mark done"),
                 ..Button::default()
             })?);
             if self.pages.activities.may_create(db, scope).await? {
@@ -1694,10 +1718,20 @@ impl Detail {
                     id: "activity-close-and-new",
                     button_type: "button",
                     event: "request_close_and_new",
-                    body: Html::text("Close and create new"),
+                    body: Html::text("Mark done and create new"),
                     ..Button::default()
                 })?);
             }
+        }
+        if editable && a.is_closed() && a.kind.opening().is_some() {
+            actions.push(&render(Button {
+                id: "activity-reopen",
+                button_type: "button",
+                event: "reopen",
+                variant: ButtonVariant::Primary,
+                body: Html::text("Reopen"),
+                ..Button::default()
+            })?);
         }
         let ahead = a.starts_at.is_some_and(|at| at > jiff::Timestamp::now());
         if editable && a.kind.timed() && !a.is_closed() && ahead {
@@ -1886,15 +1920,15 @@ impl Detail {
                 Confirm::Close => (
                     format!("“{}” will be marked {closing}.", a.title),
                     "It moves to the history of the records it is about.",
-                    "Close",
-                    "Closing…",
+                    "Mark done",
+                    "Marking done…",
                     "close",
                 ),
                 Confirm::CloseAndNew => (
                     format!("“{}” will be marked {closing}.", a.title),
                     "A new one with the same details opens for you to save.",
-                    "Close",
-                    "Closing…",
+                    "Mark done",
+                    "Marking done…",
                     "close_and_new",
                 ),
                 Confirm::Delete => (

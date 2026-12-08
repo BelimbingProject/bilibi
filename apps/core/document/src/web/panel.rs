@@ -1,16 +1,18 @@
 //! The Documents panel on a record page: the documents linked to the record
 //! (newest revision first), read through `Documents::list`, which decides
-//! which of them the reader may see. Its one write is Quick add, which files
-//! a document already related to the record through `core.document.create`.
-//! Linking, unlinking and everything else happen on the Documents list and
-//! record page, so there is one door; the panel's other buttons lead there.
+//! which of them the reader may see. Its one write is Add document, which
+//! files a document already related to the record through
+//! `core.document.create`, from the one-step dialog or, after More details,
+//! the New document dialog. Linking, unlinking and everything else happen on
+//! the Documents list and record page, so there is one door; View all leads
+//! there.
 //!
 //! Record pages find this panel by the embeds in `contributions.rs` and pass
 //! the record in the panel path: `company_id` or `person_id` from the Core
 //! company and person pages, `kind` and `id` from a Domain's own record page
 //! (the `record.documents` slot).
 use super::{
-    dialog::{self, QuickDocument},
+    dialog::{self, NewDocument, QuickDocument},
     event, path, render, Pages, Region, INDEX,
 };
 use crate::{Filter, Reference, LIST_CATEGORY};
@@ -58,6 +60,7 @@ pub(crate) struct Panel {
     framed: bool,
     columns: ListColumns,
     quick: Option<QuickDocument>,
+    dialog: Option<NewDocument>,
     uploads: Uploads,
     notice: Option<(NoticeKind, String)>,
 }
@@ -95,12 +98,13 @@ impl Panel {
             )
             .map_err(|_| Error::Internal)?,
             quick: None,
+            dialog: None,
             uploads,
             notice: None,
         })
     }
 
-    /// The Quick add, opened for this record when the reader may see it.
+    /// The Add document dialog, opened for this record when the reader may see it.
     async fn open_quick(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         if !self.pages.documents.may_manage(db, scope).await? {
             self.notice = Some((
@@ -186,14 +190,8 @@ impl Panel {
                 id: &format!("{anchor}-quick"),
                 button_type: "button",
                 event: "quick",
-                body: Html::text("Quick add"),
-                ..Button::default()
-            })?);
-            actions.push(&render(ActionLink {
-                id: &format!("{anchor}-add"),
-                href: &list,
                 body: Html::text("Add document"),
-                ..ActionLink::default()
+                ..Button::default()
             })?);
         }
         let heading_id = format!("{anchor}-heading");
@@ -249,6 +247,22 @@ impl Panel {
                 self.framed,
             )?);
         }
+        if let Some(dialog) = &self.dialog {
+            let revision_words =
+                bilibi_grid::RecordWords::load(&**client, scope, "document_revisions").await?;
+            card.push(
+                &dialog
+                    .render(
+                        db,
+                        &self.pages,
+                        scope,
+                        &self.uploads,
+                        (&words, &revision_words),
+                        self.framed,
+                    )
+                    .await?,
+            );
+        }
         render(Region {
             id: anchor,
             target: true,
@@ -260,7 +274,7 @@ impl Panel {
 impl LiveState<Scope, Error> for Panel {
     /// Every wakeup, refresh and address change rereads with the reader's
     /// access. Its events are the table's own column and zoom controls and
-    /// the Quick add dialog.
+    /// the Add document and New document dialogs.
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if let LiveInput::Event(value) = request.input {
@@ -287,6 +301,14 @@ impl Panel {
         value: &Value,
     ) -> Result<()> {
         let name = event(value)?;
+        if let Some(dialog) = &mut self.dialog {
+            if dialog
+                .event(db, &self.pages, scope, name, value, &mut self.uploads)
+                .await?
+            {
+                return Ok(());
+            }
+        }
         if let Some(quick) = &mut self.quick {
             if quick.event(name, value)? {
                 return Ok(());
@@ -310,7 +332,13 @@ impl Panel {
                 let Some(quick) = &mut self.quick else {
                     return Ok(());
                 };
-                if let Some(added) = quick
+                if value.get("more").is_some() {
+                    let dialog = quick
+                        .expand(db, &pages, scope, &mut self.uploads, value)
+                        .await?;
+                    self.quick = None;
+                    self.dialog = Some(dialog);
+                } else if let Some(added) = quick
                     .submit(db, &pages, scope, credential, &mut self.uploads, value)
                     .await?
                 {
@@ -319,6 +347,26 @@ impl Panel {
                         NoticeKind::Success,
                         format!("Document “{}” added.", added.name),
                     ));
+                }
+            }
+            "close_modal" => {
+                if let Some(mut dialog) = self.dialog.take() {
+                    dialog.discard(db, &self.pages, scope).await;
+                }
+                self.uploads.clear(dialog::UPLOAD);
+            }
+            "create" => {
+                let pages = self.pages.shared();
+                let Some(dialog) = &mut self.dialog else {
+                    return Ok(());
+                };
+                if dialog
+                    .submit(db, &pages, scope, credential, value)
+                    .await?
+                    .is_some()
+                {
+                    self.dialog = None;
+                    self.notice = Some((NoticeKind::Success, "Document created.".into()));
                 }
             }
             "clear_notice" => self.notice = None,

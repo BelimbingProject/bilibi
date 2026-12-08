@@ -1,4 +1,4 @@
-//! Files stored but never attached. Storing a file (Upload, Quick add, Copy)
+//! Files stored but never attached. Storing a file (Upload, Add document, Copy)
 //! queues, in the transaction that reserves its ledger row, a job that runs
 //! `UNATTACHED_AFTER` later as the narrow `document-file-cleaner` principal.
 //! A file attached by then is left alone. Otherwise the job first moves the

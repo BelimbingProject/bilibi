@@ -310,7 +310,7 @@ pub enum WriteError {
     Forbidden,
     #[error("The activity changed since this edit began. Reload before saving.")]
     Stale,
-    #[error("This activity is already closed.")]
+    #[error("This activity is already done.")]
     AlreadyClosed,
     #[error("The assignee takes part until the activity is reassigned.")]
     AssigneeNotRemovable,
@@ -429,7 +429,7 @@ impl Activities {
         let scope = self.fresh(&**client, scope).await?;
         store::conflicts(&**client, &scope, starts_at, ends_at, users, except).await
     }
-    /// The unsaved copy of a closed activity Close and create new offers:
+    /// The unsaved copy of a closed activity Mark done and create new offers:
     /// its values, related record and guests, with the status reset.
     pub async fn follow_up(&self, db: &Db, scope: &Scope, id: i64) -> Result<Draft> {
         let client = db.get().await?;
@@ -592,7 +592,7 @@ impl Activities {
         store::prepare_close(client, scope, id, version).await
     }
     /// Calls and meetings to held, tasks to completed; a shared one records
-    /// `core/activity.happened`. Refused when already closed, and for a note.
+    /// `core/activity.happened`. Refused when already done, and for a note.
     pub async fn close(
         &self,
         tx: &mut MutationTransaction<'_>,

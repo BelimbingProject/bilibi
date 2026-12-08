@@ -1,13 +1,15 @@
-//! The Quick add dialog: a child of the dialogs, which it shares `State`,
+//! The Add document dialog: a child of the dialogs, which it shares `State`,
 //! the pick-list options and the details form with.
-use super::{details_form, select, Options, State, UPLOAD};
+use super::{details_form, select, NewDocument, Options, State, UPLOAD};
 use crate::web::{render, size, Pages};
 use crate::{Source, LIST_CATEGORY, LIST_TYPE};
 use bilibi_database::Db;
 use bilibi_database::Result;
 use bilibi_records::Resolved;
 use bilibi_tenancy::Scope;
-use bilibi_ui::{choices, error_sentence, page::Uploads, Html, InputKind, Modal, ModalWidth};
+use bilibi_ui::{
+    choices, error_sentence, page::Uploads, Button, Html, InputKind, Modal, ModalWidth,
+};
 use serde_json::{json, Value};
 
 /// The document a quick add filed.
@@ -103,6 +105,33 @@ impl QuickDocument {
         input
     }
 
+    /// More details: the New document dialog holding what this one holds,
+    /// with a chosen file kept as Save would keep it.
+    pub async fn expand(
+        &mut self,
+        db: &mut Db,
+        pages: &Pages,
+        scope: &Scope,
+        uploads: &mut Uploads,
+        value: &Value,
+    ) -> Result<NewDocument> {
+        self.event("document_change", value)?;
+        self.state.notice.clear();
+        let mut dialog = NewDocument::new(db, pages, scope, self.fixed.clone()).await?;
+        if self.source() == Source::Internal {
+            if let Some(file) = uploads.consume(UPLOAD).into_iter().next() {
+                self.state.keep(db, pages, scope, file).await?;
+            }
+        }
+        let state = std::mem::take(&mut self.state);
+        dialog.state.values.extend(state.values);
+        dialog.state.stored = state.stored;
+        dialog.state.duplicates = state.duplicates;
+        dialog.state.notice = state.notice;
+        dialog.load_sub_categories(db, pages, scope).await?;
+        Ok(dialog)
+    }
+
     /// Receives the file, then files the document through
     /// `core.document.create`. `Some` once it is filed; a refusal stays in
     /// the dialog, with the file kept so Save can be pressed again.
@@ -193,7 +222,6 @@ impl QuickDocument {
                 state
                     .field(words, "documents", prefix, "external_url", "Link")
                     .kind(InputKind::Url)
-                    .required()
                     .attr("maxlength", "2000")
                     .hint("An https:// address."),
             )?),
@@ -232,10 +260,19 @@ impl QuickDocument {
             "Add document",
             cancel_event,
             details,
+            render(Button {
+                id: &format!("{prefix}-more"),
+                button_type: "submit",
+                name: "more",
+                value: "1",
+                working: "Opening…",
+                body: Html::text("More details"),
+                ..Button::default()
+            })?,
         )?);
         render(Modal {
             id: &format!("{prefix}-modal"),
-            title: "Quick add",
+            title: "Add document",
             cancel_event,
             width: ModalWidth::Narrow,
             body,

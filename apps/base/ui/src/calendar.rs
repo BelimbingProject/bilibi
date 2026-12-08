@@ -58,6 +58,10 @@ const YEARS: std::ops::RangeInclusive<i16> = 1900..=2999;
 /// Minutes in one grid row.
 const ROW_MINUTES: i64 = 5;
 const ROWS: i64 = 24 * 60 / ROW_MINUTES;
+/// The rows of the shortest segment drawn: one line of text.
+const MIN_ROWS: i64 = 6;
+/// The rows from which a segment holds a second line under its title.
+const DETAIL_ROWS: i64 = 10;
 /// Items side by side in one column at most; more share the last.
 const MAX_SIDE_BY_SIDE: usize = 6;
 /// Items a month cell lists before "+N more".
@@ -453,6 +457,10 @@ pub struct Calendar {
     /// a click on an empty day, raises [`SLOT`]. Set it only when they hold
     /// the create capability.
     pub creatable: bool,
+    /// The owner draws its own add buttons above the calendar: on a phone,
+    /// where there is no free time to tap, a creatable calendar then points
+    /// to them.
+    pub add_above: bool,
 }
 
 impl Calendar {
@@ -482,6 +490,7 @@ impl Calendar {
             move_errors: Vec::new(),
             follows_browser_zone: false,
             creatable: false,
+            add_above: false,
         }
     }
 
@@ -746,6 +755,8 @@ struct ItemView {
     leads: bool,
     /// Grid classes of a segment in a time column.
     place: String,
+    /// The segment is too short for more than its title.
+    dense: bool,
     /// The segment keeps going into the next day.
     runs_on: bool,
     /// The box's border and background: the neutral one, or the urgency's.
@@ -862,6 +873,7 @@ struct View {
     cells: Vec<CellView>,
     months: Vec<YearMonthView>,
     creatable: bool,
+    add_above: bool,
     agenda: Vec<AgendaGroup>,
     mini: Option<MiniMonthView>,
     empty: bool,
@@ -1125,7 +1137,7 @@ impl View {
                         segments: Vec::new(),
                     };
                     (column.mark_class, column.mark) = mark(date);
-                    let mut occupied: Vec<(i64, i64, usize)> = Vec::new();
+                    let mut occupied: Vec<(i64, usize)> = Vec::new();
                     let mut placed = Vec::new();
                     for (item, civil) in &items {
                         if lane_key.is_some() && item.lane.as_deref() != lane_key {
@@ -1146,18 +1158,17 @@ impl View {
                                 let begin = from.duration_since(day_start).as_mins().clamp(0, 1440);
                                 let finish = to.duration_since(day_start).as_mins().clamp(0, 1440);
                                 view.runs_on = *end > day_end;
-                                let row = begin / ROW_MINUTES;
-                                let rows =
-                                    (((finish - begin) + ROW_MINUTES - 1) / ROW_MINUTES).max(1);
-                                let rows = rows.min(ROWS - row).max(1);
+                                let row = (begin / ROW_MINUTES).min(ROWS - MIN_ROWS);
+                                let rows = (((finish - begin) + ROW_MINUTES - 1) / ROW_MINUTES)
+                                    .max(MIN_ROWS)
+                                    .min(ROWS - row);
+                                view.dense = rows < DETAIL_ROWS;
                                 // The first side-by-side slot that is free.
-                                occupied.retain(|(_, until, _)| *until > begin);
+                                occupied.retain(|(until, _)| *until > row);
                                 let slot = (0..MAX_SIDE_BY_SIDE)
-                                    .find(|slot| {
-                                        !occupied.iter().any(|(_, _, taken)| taken == slot)
-                                    })
+                                    .find(|slot| !occupied.iter().any(|(_, taken)| taken == slot))
                                     .unwrap_or(MAX_SIDE_BY_SIDE - 1);
-                                occupied.push((begin, finish.max(begin + 1), slot));
+                                occupied.push((row + rows, slot));
                                 placed.push((view, row + 1, rows, slot + 1));
                             }
                         }
@@ -1397,6 +1408,7 @@ impl View {
             cells,
             months,
             creatable: calendar.creatable,
+            add_above: calendar.add_above,
             agenda,
             mini: Some(mini),
             empty,
@@ -1478,6 +1490,7 @@ impl View {
                 Civil::Timed(start, _) => start.date() == date,
             },
             place: String::new(),
+            dense: false,
             runs_on: false,
             surface: item
                 .urgency

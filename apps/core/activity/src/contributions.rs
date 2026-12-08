@@ -297,6 +297,7 @@ inventory::submit! { Contribution::new(PAGE_WRITES, "core/activity.pages", prove
         ("create_person", "core.activity.create_person_guest"),
         ("save_reminder_defaults", "core.activity.set_reminder_defaults"),
         ("save_field", "core.activity.update"),
+        ("reopen", "core.activity.update"),
         // Adding a tag to the form's own list goes through Picklists' create.
         ("tag_create", "base.picklists.value.create"),
         ("pick_related", "core.activity.update"),

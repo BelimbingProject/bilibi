@@ -21,7 +21,9 @@
 {%- else -%}
 <a href="{{ it.href }}" aria-label="{{ it.name }}" title="{{ it.name }}" class="block truncate font-medium text-ink-strong hover:underline focus-visible:outline-none">{{ it.title }}</a>
 {%- endif -%}
+{%- if !it.dense -%}
 <span aria-hidden="true" class="block truncate text-ink-muted">{{ it.time }}{% if !it.kind.is_empty() %} · {{ it.kind }}{% endif %}{% if !it.urgency.is_empty() %} · <span class="font-medium">{{ it.urgency }}</span>{% endif %}</span>
+{%- endif -%}
 {%- if it.movable && it.leads -%}
 {% call c::button(button_type="button", event="calendar_move_open", name="id", value=it.id, class="sr-only focus:not-sr-only focus:absolute focus:right-0 focus:top-0 focus:z-10", aria_label="Move {}"|format(it.title)) %}Move…{% endcall %}
 {%- endif -%}
@@ -73,7 +75,7 @@
 <div><dt class="inline font-medium text-ink">?</dt> <dd class="inline">This help</dd></div>
 </dl>
 </div>
-<p class="text-xs text-ink-muted">{{ zone_note }}{% if creatable && view != "year" && view != "agenda" %} Click or drag a free time, or tap one, to add something there.{% endif %}</p>
+<p class="text-xs text-ink-muted">{{ zone_note }}{% if creatable && view != "year" && view != "agenda" %} {% if add_above %}<span class="md:hidden">Tap a button above to add something.</span>{% endif %}<span class="hidden md:inline">Click or drag a free time, or tap one, to add something there.</span>{% endif %}</p>
 {%- if follows_browser_zone -%}
 <span id="{{ id }}-zone" data-hook="BrowserTimeZone" hidden></span>
 {%- endif -%}

@@ -28,7 +28,7 @@ Not here: pulling in outside calendars (Google, Outlook, iCalendar subscriptions
 - The same rule answers every read: `get`, the list, panels, the agent operations, `base/records` pills and the bell. A shared activity counts when the related record's owner answers `Readable` for the reader (`RecordOwner::authorize`).
 - The list without a record filter shows the activities you take part in. Shared activities on a record show on that record's panel and on `/activities?related=<kind>:<id>`, after `base/records.check` of the record for you.
 - Reports (Grid table `activities`, capability `core.activity.view`) read only the activities the reader takes part in; the shared rule needs the owner's record check, which a Grid source cannot ask.
-- Changes, Close and Delete need `core.activity.manage` and an activity you created or are assigned; with `core.activity.all.manage` as well, any activity you can see that its reach admits (by assignee, rechecked in the write with `reach_admits`). Lists drag and edit others' rows only when it reaches all; with "my team's" each activity's own page decides.
+- Changes, Mark done and Delete need `core.activity.manage` and an activity you created or are assigned; with `core.activity.all.manage` as well, any activity you can see that its reach admits (by assignee, rechecked in the write with `reach_admits`). Lists drag and edit others' rows only when it reaches all; with "my team's" each activity's own page decides.
 - Both oversight keys support record reach (`with_reach`); the assignee is the owner field (`apps/base/authz/README.md`, "Record reach").
 - An activity cannot be about another activity.
 
@@ -72,7 +72,7 @@ Every write runs in the caller's `MutationTransaction` with its sealed scope and
 | `update_series`, `delete_series` | Change or delete one occurrence and the later ones (`Apply::Following`), or every live one (`Apply::All`) |
 | `series` | The rule of the series an activity belongs to, in words and parts, and how many occurrences are live |
 | `create_system_task` | A named principal with `core.activity.system.create` creates a task for an active originating account in an explicitly checked company, within the caller's transaction. The account is the creator and defaults as assignee. |
-| `update` | Changes the fields a `Patch` names, fenced on `version`; reassigning keeps the old assignee as a guest |
+| `update` | Changes the fields a `Patch` names, fenced on `version`; reassigning keeps the old assignee as a guest. A status that is no longer a closing one clears `closed_at`, which the record page's **Reopen** does |
 | `close` | Calls and meetings to `held`, tasks to `completed` |
 | `close_and_create_new` | Closes, and returns an unsaved copy with the same values and guests |
 | `delete` | Soft delete, fenced on `version` |
@@ -103,7 +103,7 @@ Errors: `Invalid` with field errors, `Stale`, `NotFound`, `Forbidden`, `AlreadyC
 - **Wall-clock time.** The time repeats in the zone the creator gives (`timezone`; pages pass the reader's zone), so 09:00 stays 09:00 across a daylight-saving change.
 - **Working days only.** Leaves out the dates the filing company's default work calendar (`core/work_calendar`, setting `work_calendar.default`) makes rest, off or holiday; the count counts only the dates kept. Refused without a default calendar, and it reaches at most two years ahead.
 - Only a planned call or meeting and an open task with a due date repeat; a note and a held call do not. The guests, related record, assignee and sharing are the same on every occurrence.
-- **One occurrence.** Every write on one occurrence (Update, Close, Delete, guests, Send invites) touches only it: that is how a series gets an exception. Send invites invites to that occurrence.
+- **One occurrence.** Every write on one occurrence (Update, Mark done, Delete, guests, Send invites) touches only it: that is how a series gets an exception. Send invites invites to that occurrence.
 - **Change series** (`update_series`) copies the fields a patch names to one occurrence and the later ones, or to all. A new start, end or due time moves each open occurrence by the same wall-clock amount and gives it the same length; held and completed ones keep the times they happened at. Status changes one occurrence at a time. Each occurrence is checked first, so one refusal changes none.
 - **Delete series** (`delete_series`) removes one occurrence and the later ones, or all of them, held and completed ones included. A repeating row on the Activities list has a **Delete series** action (following or all) that opens the record page's dialog and calls the same contract with the same refusals; "only this one" stays the row's own Delete on the record page. On both pages the dialog names the version the occurrence had when it opened, so an edit made while it was up refuses the delete (`Stale`); close the dialog and open it again.
 - The rule itself never changes: to repeat differently, delete the later occurrences and create a new series.
@@ -123,7 +123,7 @@ Errors: `Invalid` with field errors, `Stale`, `NotFound`, `Forbidden`, `AlreadyC
 
 The New dialog keeps the time zone shown when you opened it, even if you change the top-bar setting before saving.
 
-The New dialog shows the time fields its kind saves: Starts and Ends for a call or meeting, Due for a task, none for a note. Log call opens on the last 15 minutes and New meeting on the next full hour, so a subject alone saves. Those filled-in times follow **What it is** and a call's **Status**: a held call gets the last 15 minutes, a planned call or a meeting the next full hour. Change only **Starts** and a filled-in **Ends** moves with it, keeping the same length. Times you typed, or that came from a calendar slot or Close and create new, are kept; a calendar slot's start is also the **Due** if you switch to a task. On a record's Activities panel, a held call or a note opens the History tab after the save, where the new row is.
+The New dialog shows the time fields its kind saves: Starts and Ends for a call or meeting, Due for a task, none for a note. Log call opens on the last 15 minutes and New meeting on the next full hour, so a subject alone saves. Those filled-in times follow **What it is** and a call's **Status**: a held call gets the last 15 minutes, a planned call or a meeting the next full hour. Change only **Starts** and a filled-in **Ends** moves with it, keeping the same length. Times you typed, or that came from a calendar slot or Mark done and create new, are kept; a calendar slot's start is also the **Due** if you switch to a task. On a record's Activities panel, a held call or a note opens the History tab after the save, where the new row is.
 
 ### Status tiles
 

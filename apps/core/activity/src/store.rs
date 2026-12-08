@@ -1470,7 +1470,7 @@ fn closable(activity: &Activity) -> WriteResult<Status> {
     let Some(status) = activity.kind.closing() else {
         return Err(WriteError::Invalid(vec![FieldError::new(
             "id",
-            "is a note, which has no status to close",
+            "is a note, which has no status to mark done",
         )]));
     };
     if activity.is_closed() {
@@ -1522,7 +1522,7 @@ impl Store<'_> {
     }
 }
 
-/// The unsaved copy Close and create new returns: the closed activity's
+/// The unsaved copy Mark done and create new returns: the closed activity's
 /// values, related record and guests, with the opening status.
 pub(crate) async fn follow_up(
     client: &dyn ReadClient,

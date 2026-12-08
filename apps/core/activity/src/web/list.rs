@@ -7,7 +7,7 @@
 //! calls the same change contract.
 use super::{
     event, form::Dialog, icon, refusal, render, sentences, series_delete, status_badge, urgency,
-    BrowserZone, Clock, Pages, Refusal, Region,
+    BrowserZone, Clock, Pages, Refusal, Region, DONE_FAILED, DONE_FORBIDDEN,
 };
 use crate::{Activity, Filter, Kind, Mine, Reference, Sort, State};
 use bilibi_database::Db;
@@ -565,12 +565,8 @@ impl Index {
                         .submit(db, &call, serde_json::json!({"id": id, "version": version}))
                         .await
                     {
-                        Ok(_) => (StatusKind::Success, format!("“{title}” closed.")),
-                        Err(error) => match refusal(
-                            error,
-                            "You do not have permission to close this activity.",
-                            "The activity was not closed. Try again.",
-                        )? {
+                        Ok(_) => (StatusKind::Success, format!("“{title}” marked done.")),
+                        Err(error) => match refusal(error, DONE_FORBIDDEN, DONE_FAILED)? {
                             Refusal::Message(message) => (StatusKind::Error, message),
                             Refusal::Fields(fields) => (StatusKind::Error, sentences(&fields)),
                         },
@@ -649,7 +645,8 @@ impl Index {
                 event: "request_close",
                 name: "id",
                 value: &id,
-                ..IconButton::new("check-circle", "Close")
+                class: "ui-named-action",
+                ..IconButton::new("check-circle", "Mark done")
             })?);
         }
         if activity.series_id.is_some()
@@ -886,6 +883,7 @@ impl Index {
         drawn.day_marks = marks;
         drawn.follows_browser_zone = clock.display.mode == bilibi_datetime::Mode::Local;
         drawn.creatable = may_create;
+        drawn.add_above = may_create;
         if let Some((id, zone)) = &self.moving {
             drawn.moving = Some(id.clone());
             drawn.move_timezone = Some(zone.clone());
@@ -1097,10 +1095,10 @@ impl Index {
         if let Some((_, title, _)) = &self.confirm {
             body.push(&render(ConfirmDialog {
                 id: "activities-confirm",
-                consequence: &format!("“{title}” will be closed."),
+                consequence: &format!("“{title}” will be marked done."),
                 detail: "A call or meeting is marked held, a task completed.",
-                confirm: "Close",
-                working: "Closing…",
+                confirm: "Mark done",
+                working: "Marking done…",
                 confirm_event: "close",
                 cancel_event: "cancel_close",
             })?);

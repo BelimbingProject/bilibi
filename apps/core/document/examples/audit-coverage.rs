@@ -259,7 +259,7 @@ async fn main() -> Result<()> {
         ..Draft::default()
     };
 
-    // Create, which Quick add and Copy also call.
+    // Create, which Add document and Copy also call.
     trail.start(db).await?;
     let a = write!(db, app, scope, "core.document.create", |tx| documents
         .create(

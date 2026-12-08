@@ -1,10 +1,10 @@
 //! The Activities panel on a record page: the Core company and person
 //! pages, and any record page that renders the generic `record.activities`
 //! embed for its own kind. Planned and History tabs, New call, New task and
-//! New note with the record filled in, and Close with a confirmation.
+//! New note with the record filled in, and Mark done with a confirmation.
 use super::{
     event, form::Dialog, icon, refusal, render, sentences, status_badge, BrowserZone, Clock, Pages,
-    Refusal, Region,
+    Refusal, Region, DONE_FAILED, DONE_FORBIDDEN,
 };
 use crate::{Activity, Kind, Reference, State};
 use bilibi_database::Db;
@@ -185,12 +185,8 @@ impl Panel {
                         .submit(db, &call, json!({"id": id, "version": version}))
                         .await
                     {
-                        Ok(_) => (NoticeKind::Success, format!("“{title}” closed.")),
-                        Err(error) => match refusal(
-                            error,
-                            "You do not have permission to close this activity.",
-                            "The activity was not closed. Try again.",
-                        )? {
+                        Ok(_) => (NoticeKind::Success, format!("“{title}” marked done.")),
+                        Err(error) => match refusal(error, DONE_FORBIDDEN, DONE_FAILED)? {
                             Refusal::Message(message) => (NoticeKind::Error, message),
                             Refusal::Fields(fields) => (NoticeKind::Error, sentences(&fields)),
                         },
@@ -259,7 +255,8 @@ impl Panel {
                 event: "request_close",
                 name: "id",
                 value: &id,
-                ..IconButton::new("check-circle", "Close")
+                class: "ui-named-action",
+                ..IconButton::new("check-circle", "Mark done")
             })?);
         }
         row.dom_id = Some(format!("{}-activity-{id}", self.anchor));
@@ -380,10 +377,10 @@ impl Panel {
         if let Some((_, title, _)) = &self.confirm {
             content.push(&render(ConfirmDialog {
                 id: &format!("{anchor}-confirm"),
-                consequence: &format!("“{title}” will be closed."),
+                consequence: &format!("“{title}” will be marked done."),
                 detail: "A call or meeting is marked held, a task completed.",
-                confirm: "Close",
-                working: "Closing…",
+                confirm: "Mark done",
+                working: "Marking done…",
                 confirm_event: "close",
                 cancel_event: "cancel_close",
             })?);

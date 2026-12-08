@@ -337,6 +337,9 @@ pub(crate) const STALE: &str =
 
 /// What a refused contract call says on the page. `Unauthorized` and a
 /// step-up request go back to the host unchanged.
+const DONE_FORBIDDEN: &str = "You do not have permission to mark this activity done.";
+const DONE_FAILED: &str = "The activity was not marked done. Try again.";
+
 pub(crate) enum Refusal {
     Fields(std::collections::BTreeMap<String, Vec<String>>),
     Message(String),
@@ -355,7 +358,7 @@ pub(crate) fn refusal(
         E::Backend(Error::Conflict) | E::PlanRejected(_) => Refusal::Message(STALE.into()),
         E::NotFound => Refusal::Message("The activity could not be found.".into()),
         E::InvalidInput(fields) => match fields.get("already_closed") {
-            Some(_) => Refusal::Message("This activity is already closed.".into()),
+            Some(_) => Refusal::Message("This activity is already done.".into()),
             None => Refusal::Fields(fields),
         },
         _ => Refusal::Message(failed.into()),
