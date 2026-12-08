@@ -166,7 +166,7 @@ jobs:
           WALKTHROUGH_EXTRA=$(printf '%s' "$EXTRA" | tr ',' '\n')
           export WALKTHROUGH_EXTRA
           # shellcheck disable=SC2086 # one walkthrough name per word
-          "$script" --build $NAMES
+          "$script" --build ${NAMES:?no walkthrough is selected}
 
       # The walkthrough jobs restore this exact build: target/debug without
       # linked examples, the pin and stylesheet the build compiled in, and the
@@ -309,7 +309,7 @@ jobs:
           WALKTHROUGH_EXTRA=$(printf '%s' "$EXTRA" | tr ',' '\n')
           export WALKTHROUGH_EXTRA
           # shellcheck disable=SC2086 # one walkthrough name per word
-          "$script" $NAMES
+          "$script" ${NAMES:?no walkthrough is selected}
 
       - name: Keep the walkthrough output
         if: always()

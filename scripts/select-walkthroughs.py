@@ -406,7 +406,8 @@ def jobs(chosen, seconds):
     bins = [[] for _ in range(count)]
     for entry in rest:
         min(bins, key=lambda names: sum(map(timed, names))).append(entry)
-    planned = [(f'{index} of {count}', names) for index, names in enumerate(bins, 1)]
+    bins = [names for names in bins if names]
+    planned = [(f'{index} of {len(bins)}', names) for index, names in enumerate(bins, 1)]
     mounted = [entry for entry in chosen if entry['group'] == 'mounted']
     if mounted:
         planned.append(('mounted', mounted))
