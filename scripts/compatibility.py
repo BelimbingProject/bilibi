@@ -25,6 +25,17 @@ ROOT = Path(__file__).resolve().parent.parent
 _HARMLESS_PREFIXES = ('docs/', '.agents/', '.amp/', '.claude/')
 _HARMLESS_FILES = {'.gitignore', '.editorconfig', '.gitattributes', 'compose.yml'}
 
+# The signed-in shell's browser-only files, shared with select-walkthroughs.py
+# (docs/runtime-parity.md, "What a pull request runs"). bilibi-ui compiles them
+# in, so Cargo reaches most packages, but no server code or mounted page reads
+# them: they change only what the staff shell does in the browser. A pull
+# request that changes nothing else runs the shell's browser smoke and skips
+# the Domains. A pure-CSS shell asset would join this list; none exists yet.
+SHELL_BROWSER_ONLY = frozenset({'apps/base/ui/assets/shell.js'})
+# The shell's server-drawn markup. Walkthroughs and mounted pages read it, so a
+# change to it is never browser-only.
+SHELL_MARKUP = 'apps/base/ui/templates/shell.html'
+
 
 def builds(event_name, ref):
     """Profiles to run: main also stores the debug cache that pull requests restore."""
@@ -153,7 +164,7 @@ def harmless(path):
 
 def affects_domains(path):
     """True when a pull request file can change a mounted Domain or Extension."""
-    if harmless(path):
+    if harmless(path) or path in SHELL_BROWSER_ONLY:
         return False
     if path.startswith('.github/'):
         return path == '.github/workflows/domains.yml' or path.startswith('.github/actions/')
@@ -193,7 +204,7 @@ def decide(which, event_name, event, paths):
         shown = ', '.join(hitting[:12])
         extra = '' if len(hitting) <= 12 else f' (+{len(hitting) - 12} more)'
         return True, shown + extra
-    return False, 'only docs and other files that cannot affect this check'
+    return False, "only files that cannot affect this check (docs, CI files it ignores, the shell's browser-only code)"
 
 
 def changed_paths(event):

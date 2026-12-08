@@ -178,7 +178,9 @@ impl Browser {
             )
             .await
         {
-            Ok(reply) if reply.get("exceptionDetails").is_none() => reply["result"]["value"].clone(),
+            Ok(reply) if reply.get("exceptionDetails").is_none() => {
+                reply["result"]["value"].clone()
+            }
             _ => Value::Null,
         }
     }
@@ -267,8 +269,9 @@ fn pinned_link(path: &str) -> String {
 /// the account menu's My settings link and the menu's own row.
 async fn check_pins(browser: &mut Browser, run: &mut Run, when: &str) -> Result<()> {
     let settings = "document.querySelector('#app-user-password svg')?.innerHTML";
-    let menu =
-        format!(r#"document.querySelector('#app-nav a[href="{MENU}"] svg.app-nav-icon')?.innerHTML"#);
+    let menu = format!(
+        r#"document.querySelector('#app-nav a[href="{MENU}"] svg.app-nav-icon')?.innerHTML"#
+    );
     for (path, what, oracle) in [
         (SAVED, "the My settings icon", Some(settings)),
         (REACHED, "the My settings icon", Some(settings)),
@@ -317,7 +320,10 @@ async fn drive(browser: &mut Browser, run: &mut Run, host: &str) -> Result<()> {
     println!("== the manager signs in");
     browser.go(&format!("{host}/login")).await?;
     browser
-        .until("the sign-in form", "!!document.querySelector('#login-form')")
+        .until(
+            "the sign-in form",
+            "!!document.querySelector('#login-form')",
+        )
         .await?;
     let password = bilibi_walkthrough_fixture::PASSWORD;
     browser
@@ -330,10 +336,7 @@ async fn drive(browser: &mut Browser, run: &mut Run, host: &str) -> Result<()> {
     browser
         .until(
             "the signed-in shell with the saved pin",
-            &format!(
-                "location.pathname !== '/login' && !!{}",
-                pinned_link(SAVED)
-            ),
+            &format!("location.pathname !== '/login' && !!{}", pinned_link(SAVED)),
         )
         .await?;
 
@@ -373,7 +376,9 @@ async fn drive(browser: &mut Browser, run: &mut Run, host: &str) -> Result<()> {
 #[tokio::main]
 async fn main() -> Result<()> {
     if std::env::var("BILIBI_DISPOSABLE_SHELL_BROWSER").as_deref() != Ok("yes") {
-        eprintln!("Set BILIBI_DISPOSABLE_SHELL_BROWSER=yes: this installs the walkthrough fixture.");
+        eprintln!(
+            "Set BILIBI_DISPOSABLE_SHELL_BROWSER=yes: this installs the walkthrough fixture."
+        );
         return Err(Error::Invalid);
     }
     let chromium = std::env::var("WALKTHROUGH_CHROMIUM")

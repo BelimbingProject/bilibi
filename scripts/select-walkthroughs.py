@@ -6,8 +6,9 @@ walkthrough: it runs them all. A pull request runs fewer only when it changes
 nothing but: files that cannot affect a build (compatibility.py) and CI and
 gate scripts no walkthrough runs, which run nothing; example programs, which run
 their own walkthroughs; lines of the runner's lists, which run those lines'
-walkthroughs; and the signed-in shell's front-end files, which run its browser
-smoke. Pushes, hand runs and tags run them all.
+walkthroughs; the signed-in shell's browser-only files, which run its browser
+smoke; and the shell's template, which runs that smoke and the walkthroughs
+that read the shell's markup. Pushes, hand runs and tags run them all.
 
   select-walkthroughs.py --files PATH...          print the selection for these changed files
   select-walkthroughs.py --github                 write the selection for this GitHub event
@@ -20,7 +21,7 @@ import re
 import subprocess
 import sys
 
-from compatibility import harmless
+from compatibility import SHELL_BROWSER_ONLY, SHELL_MARKUP, harmless
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNNER = 'scripts/run-walkthroughs.sh'
@@ -37,12 +38,11 @@ GATE_SCRIPTS = {
     'scripts/release.py', 'scripts/shared-helpers.py',
 }
 
-# The signed-in shell's front end. bilibi-ui compiles these in, so Cargo reaches
-# 62 packages, but they change only what the staff shell draws and does in the
-# browser; the anonymous public router never renders them. A pull request that
-# changes nothing else a walkthrough can see runs the browser smoke of the shell.
-SHELL_FRONT_END = {'apps/base/ui/assets/shell.js', 'apps/base/ui/templates/shell.html'}
+# The signed-in shell's browser smoke, and the walkthrough that checks a page
+# without a desk stays inside the shell; both run for any shell change.
 SHELL_SMOKE = 'shell-browser'
+SHELL_ALWAYS = {SHELL_SMOKE, 'no-desk'}
+SHELL = SHELL_BROWSER_ONLY | {SHELL_MARKUP}
 
 
 class Refused(Exception):
@@ -98,6 +98,34 @@ def runner_changes(base, entries):
             if any(f"|{entry['name']}|" in f'|{line.strip(chr(39))}' for line in touched)}
 
 
+def program_source(entry):
+    """The source of a walkthrough's example: `examples/<name>.rs` or its folder."""
+    program = ROOT / entry['folder'] / 'examples' / entry['example']
+    files = [program.with_suffix('.rs')] if program.with_suffix('.rs').is_file() else sorted(program.rglob('*.rs'))
+    return '\n'.join(path.read_text() for path in files)
+
+
+def shell_markup_readers(entries):
+    """The walkthroughs whose example names an id or data-role the shell template draws."""
+    markup = (ROOT / SHELL_MARKUP).read_text()
+    marks = set(re.findall(r'\b(?:id|data-role)="([A-Za-z][\w-]{2,})"', markup))
+    if not marks:
+        return None
+    # A mark counts where the example names it as markup or a selector, not as
+    # a word in code: after `#` or as an id/data-role value, and, for a
+    # hyphenated mark such as `app-sidebar`, also as a quoted string.
+    def either(names):
+        return '(?:' + '|'.join(map(re.escape, sorted(names))) + ')'
+    end = r'(?![\w-])'
+    forms = [r'#' + either(marks) + end,
+             r'(?:id|data-role)=\\?["\']' + either(marks) + end]
+    hyphenated = {mark for mark in marks if '-' in mark}
+    if hyphenated:
+        forms.append(r'\\?["\']' + either(hyphenated) + r'\\?["\']')
+    pattern = re.compile('|'.join(forms))
+    return {entry['name'] for entry in entries if pattern.search(program_source(entry))}
+
+
 def select(paths, entries, base=None):
     """Return (names, reason) for a pull request's changed paths; names None means all.
 
@@ -105,7 +133,7 @@ def select(paths, entries, base=None):
     runner's lists; without it a change to the runner selects all.
     """
     names = set()
-    for path in (path for path in paths if path not in SHELL_FRONT_END):
+    for path in (path for path in paths if path not in SHELL):
         if path == RUNNER:
             listed = runner_changes(base, entries)
             if listed is None:
@@ -124,10 +152,16 @@ def select(paths, entries, base=None):
             if not using:
                 return None, f'{path} can affect any walkthrough'
             names |= using
-    if SHELL_FRONT_END.intersection(paths):
-        if names or SHELL_SMOKE not in {entry['name'] for entry in entries}:
-            return None, 'the signed-in shell front end changed beside examples or runner lines'
-        return {SHELL_SMOKE}, "only the signed-in shell's front end changed, so its browser smoke runs"
+    if SHELL.intersection(paths):
+        if names or not SHELL_ALWAYS <= {entry['name'] for entry in entries}:
+            return None, 'the signed-in shell changed beside examples or runner lines'
+        if SHELL_MARKUP not in paths:
+            return {SHELL_SMOKE}, "only the signed-in shell's browser code changed, so its browser smoke runs"
+        readers = shell_markup_readers(entries)
+        if readers is None:
+            return None, f'{SHELL_MARKUP} names no ids, so its readers are unknown'
+        return SHELL_ALWAYS | readers, (f'{SHELL_MARKUP} changed, so the shell smoke, no-desk and the '
+                                        'walkthroughs that read its markup run')
     return names, 'only examples or runner lines changed' if names else 'no file can affect a walkthrough'
 
 
