@@ -7,10 +7,12 @@ use crate::{
     definition::Overlap,
     lock,
     occurrence::{self, Refusal, Trigger, TriggeredBy},
-    worker, Claimed, Eligibility, Reach, Schedule, EXECUTE, RESERVED_ARGUMENT, TENANT_RUN,
-    TENANT_VIEW, TENANT_WORK, VIEW,
+    worker, Claimed, Eligibility, Reach, Schedule, EXECUTE, PRINCIPAL, RESERVED_ARGUMENT,
+    TENANT_RUN, TENANT_VIEW, TENANT_WORK, VIEW,
 };
-use bilibi_authz::{authorize_key, decide_system, in_operator_tenant, SystemScope};
+use bilibi_authz::{
+    authorize_key, decide_system, effective_system, in_operator_tenant, SystemScope,
+};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use jiff::Timestamp;
@@ -161,6 +163,48 @@ impl Schedule {
             TENANT_WORK
         };
         Ok(decide_system(client, &scope, key).await?.allowed)
+    }
+
+    /// Whether the scheduler can list tenants and start the fan-out. Both
+    /// grants are in the operator tenant. A missing operator, or either grant
+    /// missing, means no each-tenant definition can run.
+    async fn fan_out_can_start(client: &impl GenericClient) -> Result<bool> {
+        let Some(operator) = bilibi_tenancy::platform_operator(client).await? else {
+            return Ok(false);
+        };
+        let held = effective_system(client, operator.id, PRINCIPAL).await?;
+        Ok(held.allowed.contains(EXECUTE) && held.allowed.contains(bilibi_tenancy::LIST))
+    }
+
+    /// Whether `key` can run in `tenant` now: reviewed and enabled, not
+    /// paused, and this tenant has granted the execution principal. An
+    /// each-tenant definition also needs the scheduler's fan-out grants in
+    /// the operator tenant (`EXECUTE` and the tenant directory list), because
+    /// without them the fan-out ends `actor_refused` and nothing runs. A
+    /// record page may ask without Schedule view. The read uses the effective
+    /// grants and writes no decision log. The answer is only that bool.
+    pub async fn runs_here(
+        &self,
+        client: &impl GenericClient,
+        key: &str,
+        tenant: i64,
+    ) -> Result<bool> {
+        let item = self.definitions.get(key).ok_or(Error::NotFound)?;
+        if self.eligibility(client, key).await? != crate::Eligibility::Eligible {
+            return Ok(false);
+        }
+        if item.definition.reach == Reach::EachTenant && !Self::fan_out_can_start(client).await? {
+            return Ok(false);
+        }
+        let grant = if in_operator_tenant(client, tenant).await? {
+            EXECUTE
+        } else {
+            TENANT_WORK
+        };
+        Ok(effective_system(client, tenant, item.execution_principal())
+            .await?
+            .allowed
+            .contains(grant))
     }
 
     /// Whether an each-tenant definition currently has an active unfinished

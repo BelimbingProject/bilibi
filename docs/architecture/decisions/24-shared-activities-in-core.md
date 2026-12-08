@@ -34,7 +34,7 @@ Core supplies one list, one record page, panels on the company and person pages,
 
 ### Reminders in the same module
 
-**The scheduled job lives with the record.** `core/activity` contributes an each-tenant schedule (ADR 17) that marks due activities reminded, rings each assignee's bell through a To do source (`base/notifications`) and, when the tenant turns it on, emails them (`base/mail`). The To do row opens the related record. Base gained one small call, `NotificationBoundary::todos_changed_for`, to wake other people's bells after commit.
+**The scheduled job lives with the record.** `core/activity` contributes an each-tenant schedule (ADR 17) that marks due activities reminded and sends the assignee a bell notification (`base/notifications`) at each reminder offset; email (`base/mail`) is an extra, off until switched on. The bell's To do lists an open task, call or meeting for its assignee as soon as it exists, through a To do source (`base/notifications`); it does not wait for that job. The To do row opens the related record. Base gained one small call, `NotificationBoundary::todos_changed_for`, to wake other people's bells after commit.
 
 ### Core never calls CX
 
@@ -53,7 +53,7 @@ Core records `core/activity.happened` (`base/events`) when a shared activity has
 
 **Core never asks a Domain directly whether it may email someone.** It declares a registry, `core/activity.invitation_gates`; a Domain that keeps contact rules contributes a gate (CX asks its consent register). Every gate must allow an address before it is emailed. With no gate, Core emails any usable address.
 
-**One reminder per activity, as before.** The sweep that reminds the assignee also puts a call or meeting on its account guests' To do, unless they declined. There is no second reminder table.
+**One reminder per activity, as before.** An open call or meeting is on its account guests' To do as soon as they are guests, unless they declined. The sweep does not keep a second list. There is no second reminder table.
 
 ### Repeating series and the calendar
 
@@ -79,7 +79,7 @@ Core records `core/activity.happened` (`base/events`) when a shared activity has
 
 `cx/activities` hands over the records, pages, panels, operations and capabilities; it keeps the timeline projection as a `core/activity.happened` subscriber. Capability, operation, route, table and record-kind names change from `cx.activities.*` to `core.activity.*` in the same change, with no aliases. A new migration converts the rows an installed site holds in the CX table before dropping it.
 
-Reminders depend on each tenant allowing the scheduler (Automation access). Without it no reminder is sent, and the To do stays empty.
+The bell lists open work without waiting for the sweep. Reminders, in the bell and by email, still depend on the operator enabling Activity reminders and each tenant allowing the scheduler (Automation access). Without that, the activity page says reminders are off, and nobody is reminded.
 
 ## Prior art
 

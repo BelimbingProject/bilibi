@@ -18,7 +18,7 @@
 {% for list in todos %}
 {% if list.count > 0 %}
 <li class="px-3 py-2 text-xs font-semibold text-ink-muted">{{ list.label }} {{ list.count }}{% if list.more %}+{% endif %}</li>
-{% for item in list.items %}<li><a href="{{ item.url }}" class="block px-3 py-2 text-sm text-link hover:bg-surface-sunken">{{ item.title }}</a></li>{% endfor %}
+{% for item in list.items %}<li><a href="{{ item.url }}" class="flex items-center gap-2 px-3 py-2 text-sm text-link hover:bg-surface-sunken"><span class="min-w-0 flex-1">{{ item.title }}</span>{% if item.overdue %}{% call ui::badge(kind=bilibi_ui::BadgeKind::Danger, dot=false) %}Overdue{% endcall %}{% endif %}</a></li>{% endfor %}
 {% if list.count > list.items.len() %}{% if let Some(url) = list.see_all %}<li><a href="{{ url }}" class="block px-3 py-2 text-sm text-link">All {{ list.count }}{% if list.more %}+{% endif %} {{ list.label|lower }}</a></li>{% endif %}{% endif %}
 {% endif %}
 {% endfor %}

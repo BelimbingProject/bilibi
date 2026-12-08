@@ -58,6 +58,7 @@ impl bilibi_notifications::TodoSource for ApprovalTodos {
                     .map(|item| bilibi_notifications::TodoItem {
                         title: item.label,
                         url: format!("/workflow/approvals/{}", item.request.id),
+                        overdue: false,
                     })
                     .collect(),
                 see_all: Some("/workflow/approvals".into()),

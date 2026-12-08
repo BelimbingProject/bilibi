@@ -1750,6 +1750,20 @@ impl Detail {
             actions,
             ..Header::default()
         })?);
+        let site_off = crate::reminders::wants_site_reminder(&a)
+            && !self
+                .pages
+                .activities
+                .site_reminders_on(&**db.get().await?, scope.tenant())
+                .await?;
+        if site_off {
+            body.push(&render(Alert {
+                kind: StatusKind::Warning,
+                id: "activity-reminders-off",
+                class: "ui-before",
+                body: Html::text(crate::reminders::SITE_OFF),
+            })?);
+        }
         let mut details = render(SectionHeading {
             id: "activity-details-heading",
             title: "Details",

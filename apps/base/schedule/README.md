@@ -181,6 +181,8 @@ repeated `suppress`/`resume` changes nothing and records nothing. `tasks` needs
 
 `Schedule::eligibility` is checked on a claim and again, under the same lock, when a job first starts. Any database error is an `Err`, never `Eligible`.
 
+`Schedule::runs_here` answers whether one definition can run in one tenant now: reviewed and enabled, not paused, and that tenant has granted the execution principal. An each-tenant definition also needs `scheduler` to hold `EXECUTE` and the tenant directory list in the operator tenant, or the fan-out never starts. The read writes no decision log. It returns no other facts, so a record page can say the work is off without Schedule view permission.
+
 ## Changing a task's time
 
 Operators with Schedule manage permission can select a fixed-time task's schedule, choose a time, and save it in the zone shown beside the picker. For example, a daily task at 03:17 UTC opens at 11:17 in Asia/Kuala_Lumpur; saving 09:30 stores `30 9 * * *` with `Asia/Kuala_Lumpur`.

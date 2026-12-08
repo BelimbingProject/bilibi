@@ -197,7 +197,9 @@ pub enum Mine {
     /// The reader takes part: creator, assignee or account guest. Never the
     /// oversight set of `core.activity.all.view` (the calendar feed).
     TakingPart,
-    /// Open, reminded activities assigned to or accepted by the reader.
+    /// Open tasks, calls and meetings assigned to the reader, or calls and
+    /// meetings they are an account guest of and have not declined. Listed
+    /// from the moment they exist, not after a reminder.
     Todo,
 }
 
@@ -327,6 +329,8 @@ pub struct Activities {
     events: Arc<Events>,
     notifications: Arc<bilibi_notifications::NotificationBoundary>,
     queue: Arc<bilibi_queue::Queue>,
+    /// Whether the reminder sweep can run in a tenant (`Schedule::runs_here`).
+    schedule: Arc<bilibi_schedule::Schedule>,
     calendars: Arc<bilibi_work_calendar::WorkCalendars>,
     settings: Arc<bilibi_settings::Settings>,
     step_up: Arc<bilibi_step_up::StepUp>,
@@ -376,6 +380,17 @@ impl Activities {
     ) -> Result<Activity> {
         let scope = self.fresh(client, scope).await?;
         store::get(client, &scope, id).await
+    }
+    /// Whether the reminder sweep can run in `tenant`
+    /// (`Schedule::runs_here`). The bell's To do does not wait for this.
+    pub(crate) async fn site_reminders_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        tenant: i64,
+    ) -> Result<bool> {
+        self.schedule
+            .runs_here(client, reminders::DEFINITION, tenant)
+            .await
     }
     /// The guests of an activity the reader may see.
     pub async fn guests(&self, db: &Db, scope: &Scope, id: i64) -> Result<Vec<GuestRow>> {
@@ -975,6 +990,7 @@ inventory::submit! { Module {
         ("core-activity-008-logical-followups", include_str!("../migrations/008-logical-followups.sql")),
         ("core-activity-009-watcher-followups", include_str!("../migrations/009-watcher-followups.sql")),
         ("core-activity-010-tags", include_str!("../migrations/010-tags.sql")),
+        ("core-activity-011-todo-index", include_str!("../migrations/011-todo-index.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| {
         let records: Arc<Records> = s.get(bilibi_records::SERVICE)?;
@@ -987,6 +1003,7 @@ inventory::submit! { Module {
             events: s.get(bilibi_events::SERVICE)?,
             notifications: s.get("base/notifications.sink")?,
             queue: s.get("base/queue.store")?,
+            schedule: s.get("base/schedule.store")?,
             calendars: s.get(bilibi_work_calendar::SERVICE)?,
             settings: s.get("base/settings.store")?,
             step_up: s.get(bilibi_step_up::SERVICE)?,
