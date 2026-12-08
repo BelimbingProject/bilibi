@@ -1,7 +1,7 @@
 //! `/activities/{id}`: one activity, read first and edited in place, with
 //! its guests (add, remove, answers, Send invites) and a warning when its
-//! time overlaps another call or meeting of the same people. Close, Close
-//! and create new, Delete and Send invites ask first; every write calls its
+//! time overlaps another call or meeting of the same people. Mark done, Mark
+//! done and create new, Delete and Send invites ask first; every write calls its
 //! contract through `PageContracts`. An occurrence of a repeating series is
 //! edited in place on its own (an exception); Change series reaches it and
 //! the later ones, or all of them, and Delete asks which.
