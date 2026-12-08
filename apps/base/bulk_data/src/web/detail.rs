@@ -462,7 +462,7 @@ impl Detail {
                     })
                     .flat_map(|(key, messages)| {
                         messages.iter().map(move |message| match key.as_str() {
-                            "company" | "run_id" => message.clone(),
+                            "company" | "company_id" | "run_id" => message.clone(),
                             key => format!("{}: {message}", key.replace('_', " ")),
                         })
                     })
