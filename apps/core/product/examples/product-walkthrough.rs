@@ -105,7 +105,10 @@ async fn main() -> Result<(), Error> {
     let viewer = login(db, &app, "viewer@example.test").await?;
     let other = login(db, &app, "manager@other.example.test").await?;
     let empty = products_html(&app, db, &manager, &HashMap::new()).await?;
-    if !empty.contains("TODO(copy)") || empty.contains("No products match") {
+    if !empty.contains("No products yet")
+        || !empty.contains("Create your first product.")
+        || empty.contains("No products match")
+    {
         return Err("unfiltered products empty state".into());
     }
     let narrowed = products_html(
@@ -117,7 +120,7 @@ async fn main() -> Result<(), Error> {
     .await?;
     if !narrowed.contains("No products match. Create a product or change the filters.")
         || !narrowed.contains("Change the search or filters.")
-        || narrowed.contains("TODO(copy)")
+        || narrowed.contains("No products yet")
     {
         return Err("filtered products empty state".into());
     }

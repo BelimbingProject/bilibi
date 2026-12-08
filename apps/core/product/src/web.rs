@@ -807,8 +807,10 @@ impl State {
                 "Change the search or filters.",
             ))
         } else {
-            // TODO(copy): a sentence for a catalogue that has no products yet.
-            TableEmpty::State(EmptyState::missing("TODO(copy)", "TODO(copy)"))
+            TableEmpty::State(EmptyState::missing(
+                "No products yet",
+                "Create your first product.",
+            ))
         });
         let mut body = render(table)?;
         body.push(&render(Pagination::new(
