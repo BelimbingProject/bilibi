@@ -190,9 +190,9 @@ impl UpdatePage {
                 "This run is waiting because AI Connect was turned off. Resume it to continue, or cancel it."
                     .to_owned(),
             )),
-            _ if run.stopped => Some((StatusKind::Warning, format!("The update stopped before it finished, after {} of {records} records: your access changed, or it failed every attempt. Records already updated stay; stop it and start again for the rest.", run.progress))),
+            _ if run.stopped => Some((StatusKind::Warning, format!("The update stopped before it finished, after {} of {records} records: the access of the person running it changed, or it failed every attempt. Records already updated stay; stop it and start again for the rest.", run.progress))),
             UpdateState::Resolving => Some((StatusKind::Info, "Finding the records, once, with the version each has now. This page follows along; you can leave it.".to_owned())),
-            UpdateState::Running => Some((StatusKind::Info, format!("{} of {records} records done. This page follows along; you can leave it, and you get a notice when it ends.", run.progress))),
+            UpdateState::Running => Some((StatusKind::Info, format!("{} of {records} records done. This page follows along; you can leave it. The person running it gets a notice when it ends.", run.progress))),
             UpdateState::Failed => Some((StatusKind::Error, run.error.clone().unwrap_or_default())),
             UpdateState::Cancelled if run.records.is_none() => Some((StatusKind::Warning, "Stopped before the records were found, so nothing was changed.".to_owned())),
             UpdateState::Cancelled => Some((StatusKind::Warning, format!("Stopped after {} of {records} records. Records already updated stay and are listed below.", run.progress))),

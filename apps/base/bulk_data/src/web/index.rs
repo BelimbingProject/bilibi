@@ -52,7 +52,7 @@ impl History {
                 "Every import in the tenant: follow progress, check results and undo created records."
             }
             Self::Exports => "Download CSV files you exported from record lists.",
-            Self::Updates => "See which records changed when you updated them together.",
+            Self::Updates => "See which records changed when you or your colleagues updated them together.",
         }
     }
 
