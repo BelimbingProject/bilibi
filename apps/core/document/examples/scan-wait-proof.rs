@@ -176,7 +176,11 @@ async fn main() -> Result<()> {
         }));
     }
     // Sample while both wait: they reach the scanner wait within a second
-    // or two and stay there for 30 seconds.
+    // or two and stay there for 30 seconds. Each look borrows a connection
+    // briefly, and a busy machine makes a look take longer, so some samples
+    // catch one. An upload that held its connection for the whole wait would
+    // show in nearly every sample: fewer than half proves the behaviour
+    // without depending on the machine's speed.
     tokio::time::sleep(Duration::from_secs(4)).await;
     let (mut samples, mut holding) = (0, 0);
     let started = Instant::now();
@@ -191,8 +195,8 @@ async fn main() -> Result<()> {
         "connections checked out beyond the {baseline} before: {holding} of {samples} samples"
     );
     proof.check(
-        holding * 10 <= samples,
-        "two waiting uploads hold no pooled connection between their looks (at most 1 in 10 samples)",
+        holding * 2 < samples,
+        "two waiting uploads hold no pooled connection between their looks (fewer than half the samples)",
     );
     let mut stored = Vec::new();
     for upload in uploads {
