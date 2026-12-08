@@ -1,10 +1,10 @@
 //! Reminders: a per-tenant scheduled sweep (ADR 17) marks each open task,
-//! call or meeting whose time has come as reminded and, when email is on for
-//! the activity (its own choice, else its creator's default, else the
-//! tenant's), emails the assignee and queues the guests' emails
-//! (`guest_reminders.rs`). An activity reminds at each of its offsets (its
-//! own, its creator's default, else the tenant's lead time). The bell's To
-//! do lists the reader's open tasks, calls and meetings from the moment they
+//! call or meeting whose time has come as reminded and sends its assignee a
+//! bell notification. When email is on for the activity (its own choice,
+//! else its creator's default, else the tenant's), it also emails the
+//! assignee and queues the guests' emails (`guest_reminders.rs`). An
+//! activity reminds at each of its offsets (its own, its creator's default,
+//! else the tenant's lead time). The bell's To do lists the reader's open tasks, calls and meetings from the moment they
 //! exist, without waiting for this sweep; a row opens the related record.
 //! README, Reminders.
 use crate::contributions::{REMINDER_EMAIL, REMINDER_MINUTES};
@@ -74,7 +74,7 @@ fn no_arguments(args: Value) -> Result<Value> {
 inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 3, validate: |args| worker::validate(args, no_arguments) }) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &HandlerBinding { service: HANDLER, capability: EXECUTE }) }
 inventory::submit! { Contribution::new(bilibi_queue::CAPABILITY_POLICIES, WORKER, provenance!(), &bilibi_schedule::TENANT_POLICY) }
-inventory::submit! { Contribution::new(DEFINITIONS, "core/activity.reminders", provenance!(), &Definition {
+inventory::submit! { Contribution::new(DEFINITIONS, DEFINITION, provenance!(), &Definition {
     name: "Remind assignees of due activities", expression: "* * * * *", timezone: "Etc/UTC",
     task_name: "Activity reminders", worker: WORKER, args: || json!({}),
     overlap: Overlap::Forbid, misfire: Misfire::Coalesce, reach: Reach::EachTenant, owner_route: None,

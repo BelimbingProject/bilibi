@@ -151,7 +151,7 @@ impl NotificationBoundary {
     }
     /// Re-read these accounts' bells, in the transaction's tenant, after it
     /// commits, without creating a notification: an owner's work (a reminder sweep, or
-    /// closing or reassigning a reminded activity) changed their to-dos. Nothing wakes on rollback.
+    /// closing or reassigning an open activity) changed their to-dos. Nothing wakes on rollback.
     pub fn todos_changed_for(
         &self,
         tx: &mut MutationTransaction<'_>,
