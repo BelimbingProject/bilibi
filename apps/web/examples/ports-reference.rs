@@ -16,7 +16,9 @@
 //! viewer is refused by the provider's own capability, another tenant's line
 //! is not found, a line written in the caller's still-open transaction is
 //! visible through that transaction only, and a request or answer of another
-//! shape is refused.
+//! shape is refused. The write port cancels a line on the caller's own write:
+//! committed with it, rolled back with it, and a refusal by the provider
+//! leaves the caller's transaction unable to commit.
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, MutationBoundary, Result};
 use bilibi_module_registry::{Contribution, Provenance, Services};
@@ -32,6 +34,7 @@ bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 const ORDER_LINE: &str = "port_reference/orders.order_line";
+const CANCEL_LINE: &str = "port_reference/orders.cancel_line";
 struct SlowFact;
 static FACTS_STARTED: std::sync::LazyLock<tokio::sync::Barrier> =
     std::sync::LazyLock::new(|| tokio::sync::Barrier::new(2));
@@ -148,6 +151,11 @@ async fn main() -> Result<()> {
     println!("mounted Domain modules: {:?}", bilibi_domains::MODULES);
     println!("mounted ports: {:?}", ports.ids().collect::<Vec<_>>());
     println!("{ORDER_LINE} available: {}", ports.available(ORDER_LINE));
+    println!(
+        "mounted write ports: {:?}",
+        ports.write_ids().collect::<Vec<_>>()
+    );
+    println!("{CANCEL_LINE} writable: {}", ports.writable(CANCEL_LINE));
 
     let client = db.get_mut().await?;
     let admin = authentication
@@ -175,6 +183,19 @@ async fn main() -> Result<()> {
                 .call::<_, Line>(&**client, &admin, ORDER_LINE, &line(1, 1))
                 .await,
         );
+        // Unmounted, a write port changes nothing and the caller's own write
+        // still commits.
+        let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
+        let mut tx = boundary
+            .begin(client, admin.mutation_context("ports.reference"))
+            .await?;
+        let unavailable = ports
+            .write::<_, Line>(&mut tx, &admin, CANCEL_LINE, &line(1, 1))
+            .await;
+        assert!(matches!(unavailable, Err(PortError::Unavailable(_))));
+        show("admin cancels line 1 of company 1", unavailable);
+        tx.commit().await?;
+        println!("PASS: an unavailable write port leaves the caller's write able to commit");
         return Ok(());
     }
 
@@ -254,5 +275,57 @@ async fn main() -> Result<()> {
             .call::<_, Receipts>(&**client, &admin, ORDER_LINE, &line(1, 1))
             .await,
     );
+
+    // The write port: the provider's audited change rides the caller's write.
+    let status = async |client: &tokio_postgres::Client| -> Result<String> {
+        Ok(client
+            .query_one(
+                "SELECT status FROM port_reference_order_lines WHERE tenant_id=1 AND id=1",
+                &[],
+            )
+            .await?
+            .get(0))
+    };
+    let mut tx = boundary
+        .begin(client, admin.mutation_context("ports.reference"))
+        .await?;
+    let cancelled = ports
+        .write::<_, Line>(&mut tx, &admin, CANCEL_LINE, &line(1, 1))
+        .await;
+    assert!(matches!(&cancelled, Ok(line) if line.status == "cancelled"));
+    show("admin cancels line 1, then rolls back", cancelled);
+    tx.rollback().await?;
+    assert_eq!(status(client).await?, "sent");
+    println!("PASS: the provider's write rolled back with the caller's");
+
+    let mut tx = boundary
+        .begin(client, viewer.mutation_context("ports.reference"))
+        .await?;
+    let refused = ports
+        .write::<_, Line>(&mut tx, &viewer, CANCEL_LINE, &line(1, 1))
+        .await;
+    assert!(matches!(refused, Err(PortError::Refused(Error::Forbidden))));
+    show("viewer cancels line 1", refused);
+    assert!(tx.commit().await.is_err());
+    println!("PASS: a refused write port leaves the caller's write unable to commit");
+
+    let mut tx = boundary
+        .begin(client, admin.mutation_context("ports.reference"))
+        .await?;
+    let cancelled = ports
+        .write::<_, Line>(&mut tx, &admin, CANCEL_LINE, &line(1, 1))
+        .await;
+    show("admin cancels line 1, then commits", cancelled);
+    tx.commit().await?;
+    assert_eq!(status(client).await?, "cancelled");
+    let audited: i64 = client
+        .query_one(
+            "SELECT COUNT(*) FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='port_reference.orders.order_line' AND auditable_id='1'",
+            &[],
+        )
+        .await?
+        .get(0);
+    assert_eq!(audited, 1);
+    println!("PASS: the provider's write committed with the caller's and was audited once");
     Ok(())
 }

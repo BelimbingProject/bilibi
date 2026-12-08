@@ -1,6 +1,6 @@
 # bilibi-ports
 
-**Use it for:** asking another Domain or Extension a question and getting the answer now, or `Unavailable` when it is not mounted.
+**Use it for:** asking another Domain or Extension a question and getting the answer now, or having it write a record of its own inside your write, or `Unavailable` when it is not mounted.
 
 **Not for:** a crate dependency between Domains or reading another module's tables.
 
@@ -122,6 +122,43 @@ The sealed scope passes through as it is, with its actor, agent facet and impers
 
 `Ports::available(id)` tells a page whether any mounted module answers a port. Use it to leave out a button or link, rather than offer one that would only answer `Unavailable`.
 
+## A port that writes
+
+Use a write port when your write needs a record another Domain owns, now: the person presses one button, the other Domain makes its record, and you keep the reference to it, all or nothing. A sales deal that raises a formal quotation in another Domain is the typical case. If the other side can react later, use an event instead.
+
+A write port has the same ID rules, the same JSON request and answer, and the same `Unavailable` as any port. Two things differ.
+
+**The provider writes on your write.** You pass your own `MutationTransaction`. The provider calls its own audited facade with it, so its changes are audited under your actor and action, and commit or roll back with yours.
+
+```rust
+struct CancelLinePort;
+impl PortWriter for CancelLinePort {
+    fn write<'a>(&'a self, tx: &'a mut MutationTransaction<'_>, scope: &'a Scope, body: Value) -> PortFuture<'a> {
+        Box::pin(async move {
+            let OrderLineRequest { company_id, line_id } = request(body)?;
+            answer(&cancel_line(tx, scope, company_id, line_id).await?)
+        })
+    }
+}
+inventory::submit! { Contribution::new(WRITE_PORTS, "supply_chain/purchasing.cancel_line", provenance!(), &WritePort { writer: &CancelLinePort }) }
+```
+
+```rust
+match ports.write::<_, OrderLine>(&mut tx, scope, "supply_chain/purchasing.cancel_line", &request).await {
+    Ok(line) => ...,                          // keep the reference, then commit
+    Err(PortError::Unavailable(_)) => ...,    // nothing changed; carry on without it
+    Err(error) => return Err(...),            // roll back
+}
+```
+
+**An error ends your write.** After `Refused` or `Shape` your transaction can no longer commit, even if you catch the error, because the provider may have written before it failed. Roll back and tell the person. `Unavailable` changes nothing, so you may carry on.
+
+A few rules follow from that:
+
+- **Provider:** check your own capability inside, as always. Answer a refusal the person can fix (a missing price, a retired customer) as part of your documented answer, decided before your first write, so the consumer can show your message. A port error carries no message.
+- **Consumer:** ask `Ports::writable(id)` before offering the control. Make the port call the last step that can fail for a reason the person could fix.
+- **One ID is one call.** Boot refuses an ID contributed both as a port and as a write port.
+
 ## When a call doesn't work
 
 A call can fail in three ways. Only one of them means "something is wrong".
@@ -135,9 +172,10 @@ A call can fail in three ways. Only one of them means "something is wrong".
 | Item | Value |
 | --- | --- |
 | Catalog providers contribute to | `PORTS` (`base/ports.ports`) |
+| Catalog providers of a write port contribute to | `WRITE_PORTS` (`base/ports.write_ports`) |
 | Service consumers look up | `SERVICE` (`base/ports.directory`) |
 | Port ID | `<module ID>.<name>`; the name starts with a lowercase letter, uses only `a-z`, `0-9` and `_`, and is at most 64 characters |
-| Clients accepted | pool connection, `Transaction`, `MutationTransaction` |
+| Clients accepted | pool connection, `Transaction`, `MutationTransaction`; a write port takes `&mut MutationTransaction` |
 | Errors | `Unavailable`, `Refused`, `Shape` |
 | Tables owned | none |
 
@@ -152,6 +190,8 @@ With nothing mounted, the example shows `Unavailable`. With the provider mounted
 - tenant isolation
 - a pending write seen only through the caller's transaction
 - refused request and answer shapes
+- a write port whose change commits and rolls back with the caller's write and is audited once
+- a refused write port leaving the caller's write unable to commit
 
 ## Where to go next
 
