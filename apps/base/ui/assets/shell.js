@@ -1123,6 +1123,12 @@
     // `<template data-pin-icon>` the shell rendered for the icon name the pin
     // was stored with. A pin with neither shows its label alone.
     pinnedIcon(pin, item) {
+      // Existing and newly pinned personal settings pages share the account glyph.
+      const settings = this.root.querySelector('#app-pinned-settings-icon');
+      const path = pin.url.split('?')[0];
+      if (settings?.dataset.pages.trim().split(/\s+/).includes(path)) {
+        return settings.content.firstElementChild?.cloneNode(true) ?? null;
+      }
       const fromSidebar = item?.querySelector('.app-nav-icon');
       if (fromSidebar) return fromSidebar.cloneNode(true);
       if (!pin.icon) return null;
