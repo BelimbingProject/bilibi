@@ -1,11 +1,14 @@
 //! Proof for #654: names and codes that PostgreSQL's text-search parser keeps
 //! as one token with their dots, dashes or slashes are found by their own
 //! text, in Base Search and in `core.company.list`, in a disposable database.
-//! Also proves the title fallback ranks and trims hits in that same search.
+//! Also proves the title fallback ranks and trims hits in that same search,
+//! and (issue #1226) that matching ignores accents and punctuation, finds a
+//! company by phone and email, and finds an activity by its subject.
 //!
 //! ```sh
 //! BILIBI_SEARCH_PUNCTUATION=disposable cargo run -p bilibi-company --example search-punctuation --locked
 //! ```
+use bilibi_activity::{Common, Reference, TaskInput};
 use bilibi_agent_api::Registry;
 use bilibi_database::Db;
 use bilibi_search::Search;
@@ -40,6 +43,213 @@ const COMPANIES: [(&str, &str); 5] = [
     ("acme/west", "pw_four"),
     ("Plainword Holdings", "pw_five"),
 ];
+
+async fn everyday_matching(
+    db: &mut Db,
+    search: &Search,
+    manager: &Scope,
+    client: &tokio_postgres::Client,
+    app: &bilibi_web::App,
+) -> Result<(), Failure> {
+    client.batch_execute(
+        "INSERT INTO companies (id,tenant_id,name,code,status,phone,email) VALUES
+         (3000030,1,'B.B. Plastics (M) Sdn Bhd','eve_bbp','active','+60 3-7722 1900','accounts@tansons.example');
+         INSERT INTO companies (id,tenant_id,name,code,status,phone) VALUES
+         (3000031,1,'Thames Müller Ltd','eve_tm','active','+44 20 7946 0958'),
+         (3000032,1,'Short Number Co','eve_short','active','12');
+         INSERT INTO persons (id,tenant_id,name,code,kind) VALUES
+         (3000030,1,'Jürgen Müller','eve_jm','human');
+         INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'core.activity.manage') ON CONFLICT DO NOTHING;
+         INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'core.activity.view') ON CONFLICT DO NOTHING;",
+    )
+    .await?;
+    client
+        .execute(
+            "INSERT INTO core_activities (id,tenant_id,company_id,kind,subject,status,priority,assignee_user_id,created_by) OVERRIDING SYSTEM VALUE VALUES
+         (3000030,1,1,'task','Quotation follow-up for Tansons','not_started','medium',$1,$1)",
+            &[&manager.user()],
+        )
+        .await?;
+    let found = async |db: &mut Db, text: &'static str, kind: &'static str| {
+        let scope = manager.clone();
+        {
+            let result = search.find(db, &scope, text, Some(kind), 1, 50).await?;
+            Ok::<_, Failure>(result.hits)
+        }
+    };
+    for (text, kind, title) in [
+        ("bb plastics", "companies", "B.B. Plastics (M) Sdn Bhd"),
+        ("muller", "persons", "Jürgen Müller"),
+        ("müller", "persons", "Jürgen Müller"),
+        ("03-7722 1900", "companies", "B.B. Plastics (M) Sdn Bhd"),
+        (
+            "accounts@tansons.example",
+            "companies",
+            "B.B. Plastics (M) Sdn Bhd",
+        ),
+        ("quotation", "activities", "Quotation follow-up for Tansons"),
+        ("020 7946 0958", "companies", "Thames Müller Ltd"),
+        ("thames muller", "companies", "Thames Müller Ltd"),
+    ] {
+        let hits = found(db, text, kind).await?;
+        println!(
+            "  {kind} {text:?}: {:?}",
+            hits.iter().map(|hit| &hit.title).collect::<Vec<_>>()
+        );
+        prove(
+            &format!("search finds {title:?} by {text:?}"),
+            hits.iter().any(|hit| hit.title == title),
+        )?;
+    }
+    let hits = found(db, "bb plastics", "companies").await?;
+    prove(
+        "a company's subline shows its phone, not a code",
+        hits.first()
+            .is_some_and(|hit| hit.detail.iter().any(|detail| detail.contains("7722"))),
+    )?;
+    prove(
+        "a typed modifier apostrophe searches without an error",
+        found(db, "O\u{2bc}brien", "companies").await?.is_empty(),
+    )?;
+    let titles: Vec<_> = found(db, "020 7946 0958", "companies")
+        .await?
+        .into_iter()
+        .map(|hit| hit.title)
+        .collect();
+    prove(
+        "a short stored number matches no phone search",
+        !titles.contains(&"Short Number Co".to_owned()),
+    )?;
+    prove(
+        "digits beside words do not match phones",
+        found(db, "invoice 79460958", "companies").await?.is_empty(),
+    )?;
+
+    let filer = login(db, app, "manager@example.test").await?;
+    client
+        .execute(
+            "INSERT INTO principal_capabilities (tenant_id,user_id,capability,is_allowed)
+             SELECT $1,$2,key,true FROM unnest(ARRAY['core.activity.view','core.activity.manage','base.search.records.list','admin.company.list','admin.company.view']) key
+             ON CONFLICT DO NOTHING",
+            &[&filer.tenant(), &filer.user()],
+        )
+        .await?;
+    let activities = app
+        .services
+        .get::<bilibi_activity::Activities>(bilibi_activity::SERVICE)?;
+    {
+        let connection = db.get_mut().await?;
+        let mut tx = app
+            .mutations
+            .begin(
+                &mut *connection,
+                filer.mutation_context("search.punctuation"),
+            )
+            .await?;
+        activities
+            .create_task(
+                &mut tx,
+                &filer,
+                &TaskInput {
+                    common: Common {
+                        title: "Send the cheque".into(),
+                        related: Some(Reference::new("company", "3000031")),
+                        ..Common::default()
+                    },
+                    due_at: Some("2026-12-09T12:00:00Z".parse()?),
+                    ..TaskInput::default()
+                },
+            )
+            .await?;
+        tx.commit().await?;
+    }
+    for (viewer_may_name, expected) in [
+        (true, &["Thames Müller Ltd", "9 Dec 2026"][..]),
+        (false, &["9 Dec 2026"][..]),
+    ] {
+        if !viewer_may_name {
+            client
+                .execute(
+                    "UPDATE principal_capabilities SET is_allowed=false
+                     WHERE tenant_id=$1 AND user_id=$2 AND capability='admin.company.view'",
+                    &[&filer.tenant(), &filer.user()],
+                )
+                .await?;
+        }
+        let hits = search
+            .find(db, &filer, "cheque", Some("activities"), 1, 20)
+            .await?
+            .hits;
+        println!(
+            "  activity sublines: {:?}",
+            hits.iter().map(|hit| &hit.detail).collect::<Vec<_>>()
+        );
+        prove(
+            "an activity names its related record only to a reader who may view it",
+            hits.first().is_some_and(|hit| hit.detail == expected),
+        )?;
+        let answered = app
+            .services
+            .get::<Registry>("base/agent_api.registry")?
+            .read(db, &filer, "base.search.records", &json!({"q": "cheque"}))
+            .await?;
+        prove(
+            "the search operation answers the same subline",
+            answered["result"]["hits"][0]["detail"] == json!(expected),
+        )?;
+    }
+    Ok(())
+}
+
+async fn migration_keeps_rows(
+    db: &mut Db,
+    search: &Search,
+    manager: &Scope,
+    client: &tokio_postgres::Client,
+) -> Result<(), Failure> {
+    // A company as an installed site holds it before the upgrade. Applying the
+    // migration again is the upgrade: it rebuilds the derived vector and must
+    // leave every stored value alone.
+    client
+        .execute(
+            "INSERT INTO companies (id,tenant_id,name,code,status,phone,email) VALUES (3000040,1,'Zoë Ünal','eve_upgrade','active','+60 12-345 6789','zoe@example.test')",
+            &[],
+        )
+        .await?;
+    let before: (String, Option<String>, Option<String>) = {
+        let row = client
+            .query_one(
+                "SELECT name,phone,email FROM companies WHERE id=3000040",
+                &[],
+            )
+            .await?;
+        (row.get(0), row.get(1), row.get(2))
+    };
+    client
+        .batch_execute(include_str!("../migrations/015-search-normalize.sql"))
+        .await?;
+    let after: (String, Option<String>, Option<String>) = {
+        let row = client
+            .query_one(
+                "SELECT name,phone,email FROM companies WHERE id=3000040",
+                &[],
+            )
+            .await?;
+        (row.get(0), row.get(1), row.get(2))
+    };
+    prove(
+        "the search migration keeps every stored company value",
+        before == after,
+    )?;
+    let hits = search
+        .find(db, manager, "zoe unal", Some("companies"), 1, 20)
+        .await?;
+    prove(
+        "the migrated company is found by its unaccented name",
+        hits.hits.iter().any(|hit| hit.id == "3000040"),
+    )?;
+    Ok(())
+}
 
 async fn title_matching(
     db: &mut Db,
@@ -244,6 +454,8 @@ async fn main() -> Result<(), Failure> {
                 .contains(&"Purchase Desk".to_owned()),
     )?;
     let viewer = login(db, &app, "viewer@example.test").await?;
+    everyday_matching(db, &search, &manager, &client, &app).await?;
+    migration_keeps_rows(db, &search, &manager, &client).await?;
     title_matching(db, &search, &manager, &viewer, &client).await?;
     println!("search-punctuation: all checks passed");
     Ok(())

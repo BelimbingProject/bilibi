@@ -84,11 +84,13 @@ inventory::submit! { Contribution::new(bilibi_custom_fields::GRID_SOURCES, "pers
 static SEARCH: bilibi_search::Searchable =
     bilibi_search::Searchable::new("persons", "name", "search_vector", "/contacts/{id}")
         .title_trigrams()
-        .subtitle(&["code", "email"])
+        .subtitle(&["email", "phone"])
         .prefix(&["code", "email", "phone"])
+        .digits(&["phone"])
         .state("identity", &["retired"])
         .updated("updated_at")
-        .custom("custom_search_vector");
+        .custom("custom_search_vector")
+        .normalized();
 bilibi_search::contribute!("core/person", "person.search", &SEARCH);
 
 // Contacts import from CSV through the person contracts (issue 133). A row

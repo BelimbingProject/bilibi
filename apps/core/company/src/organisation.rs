@@ -862,7 +862,7 @@ pub async fn search(
     // name; none of them restrictable) as Base Search reads them: each word
     // as a word prefix, all required, and a plain lookup also as PostgreSQL
     // parses the whole text, so `amazon.com` or `po-2024-001` is found.
-    let terms = bilibi_search::terms(&query.search);
+    let terms = bilibi_search::normalized_terms(&query.search);
     let (words, plain) = (terms.query, terms.plain);
     if words.is_none() && !query.search.trim().is_empty() {
         return Ok(SearchPage {
@@ -873,8 +873,8 @@ pub async fn search(
     let filter = format!(
         "c.tenant_id=$1 AND c.deleted_at IS NULL AND ($2='' OR c.status=$2) AND ($5::bigint[] IS NULL OR c.id=ANY($5)) AND {}",
         match (&words, &plain) {
-            (Some(_), Some(_)) => "c.search_vector @@ (to_tsquery('simple', $3::text) || plainto_tsquery('simple', $4::text))",
-            (Some(_), None) => "c.search_vector @@ to_tsquery('simple', $3::text) AND $4::text IS NULL",
+            (Some(_), Some(_)) => "c.search_vector @@ (to_tsquery('simple', bilibi_unaccent($3::text)) || plainto_tsquery('simple', bilibi_unaccent($4::text)))",
+            (Some(_), None) => "c.search_vector @@ to_tsquery('simple', bilibi_unaccent($3::text)) AND $4::text IS NULL",
             (None, _) => "$3::text IS NULL AND $4::text IS NULL",
         }
     );

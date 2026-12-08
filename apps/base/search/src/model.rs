@@ -10,6 +10,7 @@ use std::{collections::BTreeSet, sync::OnceLock};
 
 const MAX_SUBTITLE: usize = 2;
 const MAX_PREFIX: usize = 4;
+const MAX_DIGITS: usize = 4;
 const MAX_KINDS: usize = 64;
 const MAX_VALUE: usize = 64;
 
@@ -25,7 +26,8 @@ pub struct Searchable {
     pub title: &'static str,
     /// Match inside the protected title and accept close spellings. The
     /// owner's Grid source must expose a title indexed with `lower(title)`
-    /// and `gin_trgm_ops` in the owner's migration.
+    /// (`lower(bilibi_searchable(title))` when normalized) and `gin_trgm_ops`
+    /// in the owner's migration.
     pub title_trigrams: bool,
     /// Up to two fields shown under the title, each left out for a reader
     /// whose role restricts it.
@@ -36,6 +38,11 @@ pub struct Searchable {
     /// query (a personal email or phone). A restrictable one takes part
     /// only for a reader no held role restricts.
     pub prefix: &'static [&'static str],
+    /// Up to four text fields that also match a query's digits, ignoring
+    /// spaces, dashes and a country prefix (a phone number as it appears on
+    /// a caller display). A restrictable field takes part only for a reader
+    /// who sees it unmasked.
+    pub digits: &'static [&'static str],
     /// The record's page, a GET route of the owner with `{id}` for the key:
     /// a hit is offered only to a reader that route admits.
     pub link: &'static str,
@@ -50,6 +57,12 @@ pub struct Searchable {
     /// custom values (`jsonb_to_tsvector` over `custom_fields`), GIN-indexed.
     /// A record matches on it only through the tenant's active text fields.
     pub custom: Option<&'static str>,
+    /// The kind's vectors and title index are built with `bilibi_searchable`,
+    /// so matching ignores accents and the dots and ampersands inside names.
+    pub normalized: bool,
+    /// The fields holding a `base/records` reference (kind, id): its name, as
+    /// this reader may see it, leads the line under the title.
+    pub related: Option<(&'static str, &'static str)>,
 }
 
 /// A field whose listed values mean the record is retired or archived.
@@ -73,11 +86,14 @@ impl Searchable {
             subtitle: &[],
             vector,
             prefix: &[],
+            digits: &[],
             link,
             state: None,
             updated: None,
             default_on: true,
             custom: None,
+            normalized: false,
+            related: None,
         }
     }
     pub const fn subtitle(self, fields: &'static [&'static str]) -> Self {
@@ -98,6 +114,14 @@ impl Searchable {
             ..self
         }
     }
+    /// Also match the query's digits in these phone-like fields, ignoring
+    /// spaces, dashes and a country prefix on either side.
+    pub const fn digits(self, fields: &'static [&'static str]) -> Self {
+        Self {
+            digits: fields,
+            ..self
+        }
+    }
     pub const fn state(self, field: &'static str, inactive: &'static [&'static str]) -> Self {
         Self {
             state: Some(State { field, inactive }),
@@ -115,6 +139,20 @@ impl Searchable {
     pub const fn custom(self, field: &'static str) -> Self {
         Self {
             custom: Some(field),
+            ..self
+        }
+    }
+    /// Match ignoring accents and punctuation, over vectors built so.
+    pub const fn normalized(self) -> Self {
+        Self {
+            normalized: true,
+            ..self
+        }
+    }
+    /// Name the record these fields reference under the title.
+    pub const fn related(self, kind: &'static str, id: &'static str) -> Self {
+        Self {
+            related: Some((kind, id)),
             ..self
         }
     }
@@ -197,18 +235,25 @@ pub(crate) fn validate(entries: &[Entry]) -> Result<()> {
             .into_iter()
             .chain(decl.subtitle.iter().copied())
             .chain(decl.prefix.iter().copied())
+            .chain(decl.digits.iter().copied())
             .chain(decl.state.map(|state| state.field))
-            .chain(decl.updated);
+            .chain(decl.updated)
+            .chain(decl.related.into_iter().flat_map(|(kind, id)| [kind, id]));
         if !bilibi_grid::id_valid(decl.table) {
             return Err(invalid(at, format!("invalid table id {}", decl.table)));
         }
         if let Some(field) = fields.clone().find(|field| !bilibi_grid::id_valid(field)) {
             return Err(invalid(at, format!("invalid field id {field}")));
         }
-        if decl.subtitle.len() > MAX_SUBTITLE || decl.prefix.len() > MAX_PREFIX {
+        if decl.subtitle.len() > MAX_SUBTITLE
+            || decl.prefix.len() > MAX_PREFIX
+            || decl.digits.len() > MAX_DIGITS
+        {
             return Err(invalid(
                 at,
-                format!("at most {MAX_SUBTITLE} subtitle and {MAX_PREFIX} prefix fields"),
+                format!(
+                    "at most {MAX_SUBTITLE} subtitle, {MAX_PREFIX} prefix and {MAX_DIGITS} digits fields"
+                ),
             ));
         }
         if !link_valid(decl.link) {
@@ -325,6 +370,22 @@ fn check_fields(table: &Table, decl: &Searchable) -> std::result::Result<(), Str
         let prefix = field(id)?;
         if prefix.hidden || prefix.ty != FieldType::String {
             return Err(format!("prefix {id} must be a shown text field"));
+        }
+    }
+    for id in decl.digits {
+        let digits = field(id)?;
+        if digits.hidden || digits.ty != FieldType::String {
+            return Err(format!("digits {id} must be a shown text field"));
+        }
+    }
+    if let Some((kind, id)) = decl.related {
+        for id in [kind, id] {
+            let related = field(id)?;
+            if related.hidden || !table.is_protected(id) || related.ty != FieldType::String {
+                return Err(format!(
+                    "related {id} must be a shown text field operators cannot restrict"
+                ));
+            }
         }
     }
     if let Some(state) = decl.state {

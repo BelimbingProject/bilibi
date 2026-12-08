@@ -52,6 +52,8 @@ Four steps in the owning module.
    CREATE INDEX companies_custom_search ON companies USING gin (custom_search_vector);
    ```
 
+   A `.normalized()` search kind passes `bilibi_searchable_json(custom_fields)` instead of `custom_fields`.
+
 ## Behaviour
 
 | Rule | Detail |

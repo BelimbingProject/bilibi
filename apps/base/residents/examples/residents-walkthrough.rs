@@ -142,6 +142,14 @@ impl Resident for Specimen {
                         if reading.key() == "recycled-1" {
                             tokio::time::sleep(Duration::from_millis(500)).await;
                         }
+                        // The heartbeat can cancel the reader of the stolen
+                        // lease before its next beat: still attempt that write.
+                        if reading.key() == "steady-3"
+                            && !refused
+                            && matches!(self.beat(db, reading).await, Err(Error::Conflict))
+                        {
+                            self.note(db, reading, "refused_write").await;
+                        }
                         self.note(db, reading, "cancelled").await;
                         return Ended::Closed;
                     }

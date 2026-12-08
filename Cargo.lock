@@ -300,6 +300,7 @@ dependencies = [
  "bilibi-queue",
  "bilibi-records",
  "bilibi-schedule",
+ "bilibi-search",
  "bilibi-settings",
  "bilibi-step-up",
  "bilibi-templates",
@@ -798,6 +799,7 @@ name = "bilibi-company"
 version = "0.2.1"
 dependencies = [
  "askama",
+ "bilibi-activity",
  "bilibi-address",
  "bilibi-agent-api",
  "bilibi-artifacts",
@@ -1935,6 +1937,7 @@ dependencies = [
  "bilibi-grid",
  "bilibi-locale",
  "bilibi-module-registry",
+ "bilibi-records",
  "bilibi-settings",
  "bilibi-tenancy",
  "bilibi-ui",

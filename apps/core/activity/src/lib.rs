@@ -978,7 +978,7 @@ inventory::submit! { Contribution::new(SEEDS, "core/activity.picklists", contrib
 
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Core,
-    dependencies: &["base/agent_api", "base/authz", "base/bulk_data", "base/dashboard", "base/database", "base/datetime", "base/events", "base/grid", "base/locale", "base/mail", "base/templates", "base/menu", "base/notifications", "base/party_ids", "base/picklists", "base/principal_directory", "base/public", "base/queue", "base/records", "base/watchers", "base/schedule", "base/settings", "base/step_up", "base/tenancy", "base/ui", "core/company", "core/person", "core/user", "core/work_calendar"],
+    dependencies: &["base/agent_api", "base/authz", "base/bulk_data", "base/dashboard", "base/database", "base/datetime", "base/events", "base/grid", "base/locale", "base/mail", "base/templates", "base/menu", "base/notifications", "base/party_ids", "base/picklists", "base/principal_directory", "base/public", "base/queue", "base/records", "base/watchers", "base/schedule", "base/search", "base/settings", "base/step_up", "base/tenancy", "base/ui", "core/company", "core/person", "core/user", "core/work_calendar"],
     migrations: &[
         ("core-activity-001-activities", include_str!("../migrations/001-activities.sql")),
         ("core-activity-002-invitations", include_str!("../migrations/002-invitations.sql")),
@@ -991,6 +991,7 @@ inventory::submit! { Module {
         ("core-activity-009-watcher-followups", include_str!("../migrations/009-watcher-followups.sql")),
         ("core-activity-010-tags", include_str!("../migrations/010-tags.sql")),
         ("core-activity-011-todo-index", include_str!("../migrations/011-todo-index.sql")),
+        ("core-activity-012-search", include_str!("../migrations/012-search.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| {
         let records: Arc<Records> = s.get(bilibi_records::SERVICE)?;

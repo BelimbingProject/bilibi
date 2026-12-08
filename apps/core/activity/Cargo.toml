@@ -31,6 +31,7 @@ bilibi-queue.workspace = true
 bilibi-records.workspace = true
 bilibi-watchers.workspace = true
 bilibi-schedule.workspace = true
+bilibi-search.workspace = true
 bilibi-settings.workspace = true
 bilibi-step-up.workspace = true
 bilibi-tenancy.workspace = true

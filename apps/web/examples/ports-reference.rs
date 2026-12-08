@@ -165,6 +165,26 @@ async fn main() -> Result<()> {
         .authenticate(&**client, 1, 2, "ports".into())
         .await?;
 
+    // Each fact takes its own connection. Open both beforehand, held at once,
+    // so the shared deadline never has to cover opening one.
+    let both = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+    let warmed = db
+        .parallel(
+            [(); 2],
+            2,
+            tokio::time::Instant::now() + std::time::Duration::from_secs(30),
+            move |db, ()| {
+                let both = both.clone();
+                Box::pin(async move {
+                    let opened = db.get_mut().await.is_ok();
+                    both.wait().await;
+                    opened
+                })
+            },
+        )
+        .await
+        .unwrap_or_default();
+    assert_eq!(warmed, [true, true]);
     let facts = ports
         .record_facts(db, &admin, "walkthrough/facts", "1")
         .await;

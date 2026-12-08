@@ -6,9 +6,16 @@ set -euo pipefail
 source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/install.sh"
 
 pg=$POSTGRESQL_MAJOR
+require_unaccent() {
+    local control
+    control="$("$1" --sharedir)/extension/unaccent.control"
+    [[ -f $control ]] ||
+        fail postgresql "the unaccent extension files are missing ($control)" "install PostgreSQL $pg's contrib package"
+}
 if [[ $SETUP_PACKAGE_MANAGER == pacman ]]; then
     if pacman -Q postgresql >/dev/null 2>&1 &&
         [[ $(postgres --version | awk '{print $3}' | cut -d. -f1) == "$pg" ]]; then
+        require_unaccent pg_config
         present "postgresql-$pg"
         exit 0
     fi
@@ -18,9 +25,11 @@ if [[ $SETUP_PACKAGE_MANAGER == pacman ]]; then
     if pacman_install postgresql; then installed "postgresql-$pg"; else present "postgresql-$pg"; fi
     [[ $(postgres --version | awk '{print $3}' | cut -d. -f1) == "$pg" ]] ||
         fail postgresql "the installed PostgreSQL is not version $pg" "upgrade the installed PostgreSQL package to version $pg"
+    require_unaccent pg_config
     exit 0
 fi
 if apt_package_installed "postgresql-$pg" && apt_package_installed "postgresql-client-$pg"; then
+    require_unaccent "/usr/lib/postgresql/$pg/bin/pg_config"
     present "postgresql-$pg"
     exit 0
 fi
@@ -33,5 +42,6 @@ if ! apt_candidate "postgresql-$pg"; then
     apt_repo pgdg https://www.postgresql.org/media/keys/ACCC4CF8.asc \
         "deb [signed-by=@KEYRING@] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main"
 fi
-apt_install "postgresql-$pg" "postgresql-client-$pg" || true
+apt_install "postgresql-$pg" "postgresql-client-$pg" "postgresql-contrib-$pg" || true
+require_unaccent "/usr/lib/postgresql/$pg/bin/pg_config"
 installed "postgresql-$pg"

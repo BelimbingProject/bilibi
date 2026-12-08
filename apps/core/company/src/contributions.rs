@@ -214,10 +214,13 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_custom_fie
 static SEARCH: bilibi_search::Searchable =
     bilibi_search::Searchable::new("companies", "name", "search_vector", "/companies/{id}")
         .title_trigrams()
-        .subtitle(&["code", "legal_name"])
+        .subtitle(&["phone", "legal_name"])
+        .prefix(&["email"])
+        .digits(&["phone"])
         .state("status", &["archived"])
         .updated("updated_at")
-        .custom("custom_search_vector");
+        .custom("custom_search_vector")
+        .normalized();
 bilibi_search::contribute!("core/company", "company.search", &SEARCH);
 
 inventory::submit! {
