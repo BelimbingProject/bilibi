@@ -8,7 +8,7 @@
 
 ## Context
 
-Staff talk to their own connected AI apps inside Bilibi. Those apps already run a harness. [ADR 01](./01-agent-first-operations.md) keeps the model in that harness. [ADR 40](./40-ai-chat-is-transport-not-operation-contract.md) keeps chat as transport (`chat_next`, `chat_reply`), not as an operation contract. [ADR 34](./34-one-shot-model-calls-through-configured-providers.md) is a separate, bounded path for one-shot calls. This record does not change that path.
+Staff talk to their own connected AI bots inside Bilibi. Those apps already run a harness. [ADR 01](./01-agent-first-operations.md) keeps the model in that harness. [ADR 40](./40-ai-chat-is-transport-not-operation-contract.md) keeps chat as transport (`chat_next`, `chat_reply`), not as an operation contract. [ADR 34](./34-one-shot-model-calls-through-configured-providers.md) is a separate, bounded path for one-shot calls. This record does not change that path.
 
 The owner stated the reason first: AI is progressing very fast.
 
@@ -17,7 +17,7 @@ The owner stated the reason first: AI is progressing very fast.
 Bilibi's in-app AI chat stays a thin interface.
 Bilibi does not run an agent loop, a harness or a model of its own for that chat.
 The thinking runs in the provider's harness.
-Today that harness is the person's own connected AI app, through MCP and through `chat_next` and `chat_reply` ([ADR 01](./01-agent-first-operations.md), [ADR 40](./40-ai-chat-is-transport-not-operation-contract.md)).
+Today that harness is the person's own connected AI bot, through MCP and through `chat_next` and `chat_reply` ([ADR 01](./01-agent-first-operations.md), [ADR 40](./40-ai-chat-is-transport-not-operation-contract.md)).
 Bilibi's job is the tool door: one contract registry, and the AI acts as the person with exactly that person's access.
 
 Why:
@@ -25,7 +25,7 @@ Why:
 - Whatever Bilibi builds in-house can be obsolete in days.
 - A thin interface gets every provider improvement for free.
 - Bilibi does not custody model keys or model spend by default.
-- The path works on private, NAT and DIY installs, because the AI app needs only outbound HTTPS.
+- The path works on private, NAT and DIY installs, because the AI bot needs only outbound HTTPS.
 - Bilibi's security boundary stays at the contracts, not at prompt handling.
 
 ## Rejected alternatives
@@ -35,12 +35,12 @@ Why:
 
 ## Consequences
 
-"Always on" depends on the person's AI app listening.
+"Always on" depends on the person's AI bot listening.
 The interface must show when that app is not listening.
 Connecting an app must be effortless. See the AI Connect friction work.
 
 ## Revisit when
 
 - Providers offer a stable, standard hosted-agent API that Bilibi could relay to with little ownership.
-- Adopters cannot realistically run their own AI app.
+- Adopters cannot realistically run their own AI bot.
 - Bilibi needs unattended AI work that no person's app can do.
