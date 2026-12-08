@@ -17,7 +17,7 @@ through shared UI components.
 
 ## Record facts
 
-The Company page offers bounded counts of departments and direct sub-companies through the record facts port, shown on **Structure** with the records they count. Each count checks `admin.company.view`, is scoped to the tenant and reads at most 1,001 rows; counts above 1,000 display as `1000+`. The **Overview** strip instead shows the customer's own phone and email, each a link.
+The Company page offers bounded counts of departments and direct sub-companies through the record facts port, shown on **Structure** with the records they count. Each count checks `admin.company.view`, is scoped to the tenant and reads at most 1,001 rows; counts above 1,000 display as `1000+`. The strip above the tabs instead shows the company's own phone and email, each a link, followed by any other contributed company facts; a blank or restricted value is left out.
 
 ## Schema (K1, `migrations/004-organisation.sql`)
 
