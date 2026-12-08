@@ -476,7 +476,7 @@ pub trait WriteHandler: Send + Sync {
     /// No write needs a desk to be planned (ADR 19): an owner whose record
     /// belongs to one company and finds none refuses in its own preview.
     fn uses_selected_work_company(&self) -> bool {
-        false
+        self.requires_work_company()
     }
 
     /// Whether this operation may lower the calling connection's permission,

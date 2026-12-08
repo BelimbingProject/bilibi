@@ -219,7 +219,10 @@ impl AiStatus {
                     last_refusal: row
                         .last_refusal
                         .as_ref()
-                        .filter(|refusal| used(row.id).is_none_or(|at| at <= refusal.occurred_at))
+                        .filter(|refusal| {
+                            refusal.tenant == Some(scope.tenant())
+                                && used(row.id).is_none_or(|at| at <= refusal.occurred_at)
+                        })
                         .map(|refusal| {
                             Ok::<_, Error>(RefusalView {
                                 label: crate::refusal_words(&refusal.code),
@@ -462,10 +465,20 @@ impl AiStatus {
         }
         match (step, described) {
             (Step::Read, Some(what)) => format!("Read {what}"),
-            (Step::Plan, Some(what)) => format!("Prepared a change to {what} for you to review"),
-            (Step::Commit, Some(what)) => format!("Saved a change to {what}"),
+            (Step::Plan, Some(what)) if outcome(row).is_empty() => {
+                format!("Prepared a change to {what} for you to review")
+            }
+            (Step::Plan, Some(what)) => format!("Tried to prepare a change to {what}"),
+            (Step::Commit, Some(what)) if outcome(row).is_empty() => {
+                format!("Saved a change to {what}")
+            }
+            (Step::Commit, Some(what)) => format!("Tried to save a change to {what}"),
             (Step::Read, None) => self.titled(row, "Read records"),
+            (Step::Plan, None) if !outcome(row).is_empty() => {
+                "Tried to prepare a change".to_owned()
+            }
             (Step::Plan, None) => "Prepared a change for you to review".to_owned(),
+            (Step::Commit, None) if !outcome(row).is_empty() => "Tried to save a change".to_owned(),
             (Step::Commit, None) => "Saved a change".to_owned(),
             (Step::Other, _) => self.titled(row, "Read records"),
         }

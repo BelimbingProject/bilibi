@@ -1,5 +1,5 @@
-//! The scheduled cleanup of device receipts: hourly, once an operator enables
-//! it on the Schedule board. `POST /oauth/device_authorization` answers
+//! The scheduled cleanup of device receipts and expired refresh successors:
+//! hourly, once an operator enables it on the Schedule board. `POST /oauth/device_authorization` answers
 //! callers nobody signed in and writes one receipt per admitted request, so
 //! without this the table only grows. A receipt is useless ten minutes after
 //! it was written, whatever became of it (never approved, refused, approved
@@ -47,18 +47,27 @@ fn no_arguments(args: Value) -> Result<Value> {
 inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 5, validate: |args| worker::validate(args, no_arguments) }) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &HandlerBinding { service: SERVICE, capability: EXECUTE }) }
 inventory::submit! { Contribution::new(DEFINITIONS, "core/agent.device_retention", provenance!(), &Definition {
-    name: "Delete used and expired AI sign-in codes", expression: "41 * * * *", timezone: "Etc/UTC",
+    name: "Delete used AI sign-in codes and expired refresh successors", expression: "41 * * * *", timezone: "Etc/UTC",
     task_name: "Core Agent device code retention", worker: WORKER, args: || json!({}),
     overlap: Overlap::Forbid, misfire: Misfire::Coalesce, reach: Reach::Installation, owner_route: None,
 }) }
 
 impl AgentAccess {
-    /// Deletes device receipts that expired more than a day ago, in bounded
-    /// batches, and says how many went. Receipts are pre-authentication
+    /// Clears sealed successors past their grace window, then deletes device
+    /// receipts that expired more than a day ago, in bounded batches, and says
+    /// how many went. Receipts are pre-authentication
     /// housekeeping like registrations: they name no tenant or person, so
     /// this is no business mutation and writes no audit row.
     pub async fn prune_devices(&self, db: &Db) -> Result<u64> {
         let client = db.get().await?;
+        // A rotation's sealed successor is usable only for its grace window;
+        // clearing it bounds how long a database copy holds a live credential.
+        client
+            .execute(
+                "UPDATE core_agent_tokens SET successor_sealed=NULL,successor_expires_at=NULL WHERE successor_expires_at<=now()",
+                &[],
+            )
+            .await?;
         let mut deleted = 0;
         for _ in 0..BATCHES {
             let batch = client

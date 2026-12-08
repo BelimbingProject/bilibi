@@ -301,7 +301,7 @@ async fn read_list(
             if parsed.is_none() {
                 return Err(invalid(
                     "outcome",
-                    "must be 'success', 'http_error', 'connection_error', or 'unknown'",
+                    "must be 'success', 'refused', 'http_error', 'connection_error', or 'unknown'",
                 ));
             }
             parsed
@@ -479,7 +479,7 @@ fn list_input_schema() -> Value {
             "outcome": {
                 "type": "string",
                 "nullable": true,
-                "enum": ["success", "http_error", "connection_error", "unknown"],
+                "enum": ["success", "refused", "http_error", "connection_error", "unknown"],
                 "description": "Optional outcome filter."
             },
             "search": {
