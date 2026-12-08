@@ -374,8 +374,7 @@ async fn main() -> Result<()> {
         .user
         .accept_new_member_invitation(db, &token, PASSWORD)
         .await
-        .map_err(|_| Error::Internal)?
-        .0;
+        .map_err(|_| Error::Internal)?;
     let login = app
         .user
         .login(db, OWNER, PASSWORD)
@@ -549,8 +548,7 @@ async fn main() -> Result<()> {
         .user
         .accept_new_member_invitation(db, &new_token, PASSWORD)
         .await
-        .map_err(|error| Error::Refused(format!("Owner reissue acceptance failed: {error}")))?
-        .0;
+        .map_err(|error| Error::Refused(format!("Owner reissue acceptance failed: {error}")))?;
     println!(
         "Second reissue retained the invitation: same={} rotated={} live={} reissues={} first_invalid={} accepted={}",
         reissued.same_invitation(&original),
@@ -743,8 +741,7 @@ async fn main() -> Result<()> {
         .user
         .accept_new_member_invitation(db, &replacement_token, PASSWORD)
         .await
-        .map_err(|error| Error::Refused(format!("Replacement owner acceptance failed: {error}")))?
-        .0;
+        .map_err(|error| Error::Refused(format!("Replacement owner acceptance failed: {error}")))?;
     assert_eq!(accepted, pending.user);
     let client = db.get().await?;
     let (replacement_tenant, _) =

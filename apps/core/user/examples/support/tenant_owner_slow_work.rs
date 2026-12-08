@@ -468,7 +468,8 @@ pub async fn run(
                 "tenant_owner_lock must not be held while branding artwork loads"
             );
             probe.release();
-            app.user
+            let _accepted = app
+                .user
                 .accept_new_member_invitation(&mut probe, &pos_token, "owner-proof-password")
                 .await
                 .map_err(|e| Error::Refused(format!("concurrent acceptance failed: {e}")))?;

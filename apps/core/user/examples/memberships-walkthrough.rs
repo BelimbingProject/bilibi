@@ -755,8 +755,7 @@ async fn main() -> Result<()> {
     let new_user = users
         .accept_new_member_invitation(db, &new_token, "new-member-password")
         .await
-        .map_err(|_| Error::Invalid)?
-        .0;
+        .map_err(|_| Error::Invalid)?;
     let login = users
         .login(db, "new-member@example.test", "new-member-password")
         .await
@@ -929,8 +928,7 @@ async fn main() -> Result<()> {
         .map_err(|error| {
             println!("seated acceptance refused: {error}");
             Error::Invalid
-        })?
-        .0;
+        })?;
     let row = client
         .query_one(
             "SELECT u.person_id, EXISTS(SELECT 1 FROM user_desks d WHERE d.tenant_id=u.tenant_id AND d.person_id=u.person_id AND d.company_id=$3) FROM users u WHERE u.tenant_id=$1 AND u.id=$2",
@@ -978,8 +976,7 @@ async fn main() -> Result<()> {
         .map_err(|error| {
             println!("no-role acceptance refused: {error}");
             Error::Invalid
-        })?
-        .0;
+        })?;
     let row = client
         .query_one(
             "SELECT u.person_id, \
@@ -1065,8 +1062,7 @@ async fn main() -> Result<()> {
         .map_err(|error| {
             println!("long-name acceptance refused: {error}");
             Error::Invalid
-        })?
-        .0;
+        })?;
     let row = client
         .query_one(
             "SELECT length(u.name), length(p.name), p.name=left(u.name, 160), \

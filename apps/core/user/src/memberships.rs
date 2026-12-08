@@ -782,9 +782,22 @@ impl UserService {
     }
 
     /// Accepts an invitation for a new address and creates its home sign-in.
-    /// Returns the user and the invited address, so the host can sign the new
-    /// member in; the acceptance page never renders the address.
+    /// Returns the user. The acceptance page never renders the invited address.
     pub async fn accept_new_member_invitation(
+        &self,
+        db: &mut Db,
+        raw_token: &str,
+        password: &str,
+    ) -> std::result::Result<i64, InvitationError> {
+        Ok(self
+            .accept_new_member_invitation_with_return(db, raw_token, password)
+            .await?
+            .0)
+    }
+
+    /// Same acceptance as [`Self::accept_new_member_invitation`], also returning
+    /// the invited address so the host can sign the new member in.
+    pub async fn accept_new_member_invitation_with_return(
         &self,
         db: &mut Db,
         raw_token: &str,

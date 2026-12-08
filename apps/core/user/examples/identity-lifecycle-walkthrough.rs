@@ -80,8 +80,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(
         users
             .accept_new_member_invitation(db, &token, "replacement-password")
-            .await?
-            .0,
+            .await?,
         invited
     );
     users.login(db, retained, "replacement-password").await?;

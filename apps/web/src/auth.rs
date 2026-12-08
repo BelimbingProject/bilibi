@@ -1406,7 +1406,7 @@ pub async fn accept_invitation(
     }
     let accepted = if form.new_sign_in {
         app.user
-            .accept_new_member_invitation(db, &raw_token, &submission.password)
+            .accept_new_member_invitation_with_return(db, &raw_token, &submission.password)
             .await
             .map(|(_, email)| Some(email))
     } else {
