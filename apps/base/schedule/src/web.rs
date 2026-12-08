@@ -1141,7 +1141,7 @@ impl Board {
         // A page past the end (rows were pruned, or a stale URL) shows the last one.
         if let Some(found) = &page {
             let pages = found.total.div_ceil(self.runs.page_size);
-            // Local-mode UTC bounds are provisional until the browser reports.
+            // Local-mode bounds are provisional until the browser reports.
             // Do not destroy a bookmarked page that exists in the local day.
             if (display.mode != Mode::Local || self.browser_zone.is_some())
                 && self.runs.clamp_to_last_page(pages, false)

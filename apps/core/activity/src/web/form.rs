@@ -61,9 +61,12 @@ pub(crate) struct Dialog {
     created: usize,
     /// It edits an existing activity rather than making one.
     editing: bool,
-    /// The Starts and Ends the dialog filled in itself, and the length
-    /// between them.
-    defaulted: Option<(String, String, jiff::SignedDuration)>,
+    /// The Starts and Ends the dialog filled in itself, which a change of
+    /// kind or status fills in again.
+    defaulted: Option<(String, String)>,
+    /// How far after Starts a pre-filled Ends stays; `None` once the person
+    /// edits Ends.
+    follows: Option<jiff::SignedDuration>,
 }
 
 /// The posted field each contract input path refuses.
@@ -94,7 +97,7 @@ fn label_of(field: &str) -> &'static str {
         "assignee" => "Assigned to",
         "description" => "Description",
         "internal_notes" => "Internal notes",
-        "shared" => "Share with readers of the related record",
+        "shared" => "Who can see it",
         "reminders" => "Reminders",
         "reminder_email" => "Email reminders",
         "repeat" | "repeat_every" | "repeat_count" | "repeat_until" => "Repeats",
@@ -135,6 +138,7 @@ impl Dialog {
             created: 0,
             editing: false,
             defaulted: None,
+            follows: None,
         };
         dialog.default_times();
         dialog
@@ -146,7 +150,7 @@ impl Dialog {
     fn default_times(&mut self) {
         let (starts, ends) = (self.value("starts_at"), self.value("ends_at"));
         let untouched = match &self.defaulted {
-            Some((from, to, _)) => from == starts && to == ends,
+            Some((from, to)) => from == starts && to == ends,
             None => false,
         };
         if !untouched && !(starts.is_empty() && ends.is_empty()) {
@@ -168,33 +172,24 @@ impl Dialog {
         let (starts, ends) = (self.clock.local(Some(start)), self.clock.local(Some(end)));
         self.values.insert("starts_at".into(), starts.clone());
         self.values.insert("ends_at".into(), ends.clone());
-        self.defaulted = Some((starts, ends, end.duration_since(start)));
-    }
-    /// An Ends the dialog filled in keeps its length after Starts.
-    fn follow_start(&mut self) {
-        let Ok(Some(start)) = self.clock.parse(self.value("starts_at")) else {
-            return;
-        };
-        let Some((_, to, length)) = &mut self.defaulted else {
-            return;
-        };
-        if self.values.get("ends_at") != Some(&*to) {
-            return;
-        }
-        let Ok(end) = start.checked_add(*length) else {
-            return;
-        };
-        *to = self.clock.local(Some(end));
-        self.values.insert("ends_at".into(), to.clone());
+        self.defaulted = Some((starts, ends));
+        self.follows = Some(end.duration_since(start));
     }
     /// The dialog for a slot chosen on the calendar: a call or meeting
     /// starts and ends there (a call in the future is planned, not held), a
-    /// task falls due at its start. The slot stays if the kind changes.
-    pub fn at(mut self, start: jiff::Timestamp, end: jiff::Timestamp) -> Self {
+    /// task falls due at its start. The slot stays if the kind changes. Ends
+    /// stays `follows` after Starts, or put when `None`.
+    pub fn at(
+        mut self,
+        start: jiff::Timestamp,
+        end: jiff::Timestamp,
+        follows: Option<jiff::SignedDuration>,
+    ) -> Self {
         for (key, time) in [("starts_at", start), ("ends_at", end), ("due_at", start)] {
             self.values.insert(key.into(), self.clock.local(Some(time)));
         }
         self.defaulted = None;
+        self.follows = follows;
         if start > jiff::Timestamp::now() {
             self.values.insert("status".into(), "planned".into());
         }
@@ -204,6 +199,13 @@ impl Dialog {
     /// their lane of the shared calendar); `None` leaves it the reader's.
     pub fn assigned(mut self, assignee: Option<(i64, String)>) -> Self {
         self.assignee = assignee;
+        self
+    }
+    /// A dialog opened on a record's Activities panel or its filtered
+    /// list: readers of that record see the activity unless the person turns
+    /// sharing off. The personal calendar leaves sharing off.
+    pub fn on_record(mut self) -> Self {
+        self.shared = self.related.is_some();
         self
     }
     /// Starts the dialog with `title` already typed (a compact draft's
@@ -290,6 +292,10 @@ impl Dialog {
         // A follow-up call is planned.
         put("status", "planned".into());
         dialog.defaulted = None;
+        dialog.follows = draft
+            .starts_at
+            .zip(draft.ends_at)
+            .map(|(start, end)| end.duration_since(start));
         if let Some(user) = draft.assignee.filter(|user| *user != scope.user()) {
             let names = pages.names(db, scope, &[user]).await?;
             dialog.assignee = Some((user, names.get(&user).cloned().unwrap_or_default()));
@@ -316,6 +322,31 @@ impl Dialog {
     }
     fn value(&self, key: &str) -> &str {
         self.values.get(key).map_or("", String::as_str)
+    }
+    /// The heading follows the kind. One editor still saves every kind.
+    fn dialog_title(&self) -> &'static str {
+        if self.editing {
+            return "Edit the event";
+        }
+        match self.kind {
+            Kind::Call => "Log a call",
+            Kind::Meeting => "New meeting",
+            Kind::Task => "New task",
+            Kind::Note => "New note",
+        }
+    }
+    /// Who the box says will see it: the related record's name when sharing
+    /// is on, and the people taking part when it is off.
+    fn audience(&self) -> String {
+        match &self.related {
+            Some(record) if self.shared => {
+                match record.label.as_deref().filter(|name| !name.is_empty()) {
+                    Some(name) => format!("Everyone who can see {name} sees this"),
+                    None => "Everyone who can see the related record sees this".to_owned(),
+                }
+            }
+            _ => "Only you, the assignee and guests see this".to_owned(),
+        }
     }
 
     /// The dialog's own events; `false` for an event it does not own.
@@ -463,6 +494,7 @@ impl Dialog {
             }
             "clear_related" => {
                 self.related = None;
+                self.shared = false;
                 self.hits.clear();
                 self.query.clear();
             }
@@ -515,7 +547,11 @@ impl Dialog {
                 self.values.insert(key.into(), v.clone());
             }
         }
-        self.follow_start();
+        // The browser marks an Ends the person edited.
+        if value.get("ends_typed").is_some() {
+            self.defaulted = None;
+            self.follows = None;
+        }
         // After the posted values, which still carry the old times.
         if before != (self.kind, self.value("status") == "held") {
             self.default_times();
@@ -647,7 +683,7 @@ impl Dialog {
             input["assignee_user_id"] = json!(user);
         }
         // Always the box's answer: a note's contract default is shared.
-        input["shared"] = json!(self.shared);
+        input["shared"] = json!(self.shared && self.related.is_some());
         if !self.tags.is_empty() {
             input["tags"] = json!(self.tags);
         }
@@ -931,11 +967,17 @@ impl Dialog {
                         .required()
                         .hint(&zone),
                 );
-                fields.push(
-                    self.field(words, prefix, "ends_at", "Ends")
-                        .kind(InputKind::DatetimeLocal)
-                        .required(),
-                );
+                let mut ends = self
+                    .field(words, prefix, "ends_at", "Ends")
+                    .kind(InputKind::DatetimeLocal)
+                    .required()
+                    .attr("data-edited-marker", "ends_typed");
+                if let Some(length) = self.follows {
+                    ends = ends
+                        .attr("data-follows", "activity[starts_at]")
+                        .attr("data-follows-minutes", &length.as_mins().to_string());
+                }
+                fields.push(ends);
             }
             Kind::Task => fields.push(
                 self.field(words, prefix, "due_at", "Due")
@@ -1166,15 +1208,17 @@ impl Dialog {
             );
         }
 
-        body.push(&render(
-            Field::in_form(FORM, "shared")
-                .id(format!("{prefix}-shared"))
-                .label(words.field("shared", "Share with readers of the related record"))
-                .kind(InputKind::Checkbox)
-                .checked(self.shared)
-                .errors(self.sentences(words, "shared"))
-                .hint("Otherwise only you, the assignee and the guests see it."),
-        )?);
+        let audience = self.audience();
+        let mut sharing = Field::in_form(FORM, "shared")
+            .id(format!("{prefix}-shared"))
+            .label(words.field("shared", &audience))
+            .kind(InputKind::Checkbox)
+            .checked(self.shared)
+            .errors(self.sentences(words, "shared"));
+        if self.related.is_none() {
+            sharing = sharing.disabled();
+        }
+        body.push(&render(sharing)?);
         if !self.guests.is_empty() {
             body.push(&Html::text(&format!(
                 "{} guest{} from the closed activity will be invited again.",
@@ -1203,11 +1247,7 @@ impl Dialog {
             actions,
             body,
         })?;
-        let title = if self.editing {
-            "Edit the event"
-        } else {
-            "New event"
-        };
+        let title = self.dialog_title();
         render(Modal {
             id: &format!("{prefix}-modal"),
             title,

@@ -30,7 +30,7 @@ Core supplies one list, one record page, panels on the company and person pages,
 
 ### Private by default
 
-**An activity is seen by its creator, its assignee and its account guests.** When it is marked shared, people who may view the related record see it too, through the record owner's own read check (`RecordOwner::authorize`). Filing company, desk and the link itself grant nothing. One rule serves every door: pages, panels, agent operations, record pills, the bell and Reports. A tenant-wide oversight read (`core.activity.all.view`) exists, but no contributed role holds it.
+**An activity is seen by its creator, its assignee and its account guests.** When it is marked shared, people who may view the related record see it too, through the record owner's own read check (`RecordOwner::authorize`). Filing company, desk and the link itself grant nothing. One rule serves every door: pages, panels, agent operations, record pills, the bell and Reports. A tenant-wide oversight read (`core.activity.all.view`) exists, but no contributed role holds it. Which new-activity dialogs open with sharing already on is the module's [visibility contract](../../../apps/core/activity/README.md).
 
 ### Reminders in the same module
 

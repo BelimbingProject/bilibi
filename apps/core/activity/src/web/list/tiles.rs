@@ -44,6 +44,9 @@ pub(super) struct Slot {
     pub(super) clock: Clock,
     pub start: jiff::Timestamp,
     pub end: jiff::Timestamp,
+    /// How far after Starts the pre-filled Ends stays; `None` once the person
+    /// edits Ends.
+    pub follows: Option<jiff::SignedDuration>,
     pub assignee: Option<(i64, String)>,
     /// The title typed in the slot's compact draft, kept when the reader asks
     /// for More options so the full form opens with it.
@@ -57,6 +60,25 @@ pub(super) struct Slot {
 }
 
 impl Slot {
+    /// A just-chosen slot: an untitled meeting whose Ends follows Starts.
+    pub(super) fn new(
+        clock: Clock,
+        start: jiff::Timestamp,
+        end: jiff::Timestamp,
+        assignee: Option<(i64, String)>,
+    ) -> Self {
+        Self {
+            clock,
+            start,
+            end,
+            follows: Some(end.duration_since(start)),
+            assignee,
+            title: String::new(),
+            kind: Kind::Meeting,
+            errors: Default::default(),
+            notice: String::new(),
+        }
+    }
     /// Reads the compact draft's fields: its title, kind, all-day box and its
     /// start and end (a date in a zone, or the date the all-day box keeps).
     pub(super) fn read(&mut self, form: &std::collections::HashMap<String, String>) -> Result<()> {
@@ -355,14 +377,19 @@ impl Index {
                 .value(slot.clock.local(Some(slot.start)))
                 .hint(slot.clock.hint()),
         )?);
-        body.push(&render(
-            Field::in_form("slot", "end")
-                .id("activities-slot-end")
-                .label("Ends")
-                .kind(InputKind::DatetimeLocal)
-                .value(slot.clock.local(Some(slot.end)))
-                .errors(slot.errors.get("end").cloned().unwrap_or_default()),
-        )?);
+        let mut ends = Field::in_form("slot", "end")
+            .id("activities-slot-end")
+            .label("Ends")
+            .kind(InputKind::DatetimeLocal)
+            .value(slot.clock.local(Some(slot.end)))
+            .errors(slot.errors.get("end").cloned().unwrap_or_default())
+            .attr("data-edited-marker", "ends_typed");
+        if let Some(length) = slot.follows {
+            ends = ends
+                .attr("data-follows", "slot[start]")
+                .attr("data-follows-minutes", &length.as_mins().to_string());
+        }
+        body.push(&render(ends)?);
         let mut actions = render(Button {
             id: "activities-slot-cancel",
             button_type: "button",

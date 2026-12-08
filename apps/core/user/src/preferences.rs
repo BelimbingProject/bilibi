@@ -70,6 +70,9 @@ pub struct Presentation {
     pub language: &'static str,
     /// The account's own locale choice; empty follows the installation.
     pub own_locale: &'static str,
+    /// The shell saves `local` time display if this browser reports a zone.
+    /// True only while the person has no stored mode.
+    pub capture_timezone: bool,
 }
 
 /// The account's resolved theme, time display and locale. The locale is
@@ -103,9 +106,9 @@ pub async fn presentation(
     } else {
         ""
     };
-    let display = service
+    let (display, mode_chosen) = service
         .display
-        .display(client, scope, None, locale.locale)
+        .display_and_choice(client, scope, None, locale.locale)
         .await?;
     Ok(Presentation {
         theme,
@@ -114,6 +117,7 @@ pub async fn presentation(
         locale: locale.locale,
         language: locale.language,
         own_locale,
+        capture_timezone: !mode_chosen && scope.impersonator().is_none(),
     })
 }
 

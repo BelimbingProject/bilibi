@@ -36,6 +36,38 @@
     }
   }
 
+  // First sign-in: a device that reports a zone saves `local` as the person's
+  // time display. A saved display mode leaves the attribute off. Quiet on
+  // purpose: a "Time display saved" toast would greet every new account.
+  let captureStarted = false
+  function applySavedMode(root, mode) {
+    const label = MODE_LABELS[mode]
+    if (!root || !label) return
+    root.setAttribute('data-display-mode', mode)
+    root.removeAttribute('data-capture-timezone')
+    root.querySelectorAll('[data-mode-label]').forEach((el) => {
+      if (el.textContent !== label) el.textContent = label
+    })
+    root.querySelector('[data-timezone-toggle]')?.setAttribute('title', `Time display: ${label}`)
+    for (const button of root.querySelectorAll('[data-preference-kind="timezone"]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.preferenceValue === mode))
+    }
+    window.BilibiLive?.preferenceSaved(root, 'data-display-mode')
+    window.dispatchEvent(new CustomEvent('bilibi:display-mode', {detail: {mode}}))
+  }
+  function captureDeviceZone(root) {
+    if (captureStarted || !root?.hasAttribute('data-capture-timezone')) return
+    if (root.dataset.impersonating === 'true') return
+    let zone = ''
+    try { zone = Intl.DateTimeFormat().resolvedOptions().timeZone || '' } catch { return }
+    if (!zone) return
+    captureStarted = true
+    accountRequest('/preferences', {method: 'POST', body: JSON.stringify({kind: 'timezone', value: 'local'})})
+      .then((response) => (response.ok ? response.json() : Promise.reject(response.status)))
+      .then((reply) => applySavedMode(root, reply.mode))
+      .catch(() => { captureStarted = false })
+  }
+
   // The signed-in account's write requests: same-origin JSON with its CSRF token.
   function accountRequest(path, options = {}) {
     const csrf = document.querySelector('#app-shell input[name="csrf"]')?.value || document.querySelector('#app-shell')?.dataset.csrf || '';
@@ -709,6 +741,7 @@
       this.pagePins = new PagePins(this.root, this);
       this.controls = new ShellControls(this);
       this.search = new PageSearch(this);
+      captureDeviceZone(this.root);
       this.tenantChannel = window.parent === window && typeof BroadcastChannel === 'function'
         ? new BroadcastChannel('bilibi-tenant')
         : null;
@@ -732,6 +765,7 @@
       this.controls?.apply();
       this.search?.apply();
       this.apply();
+      captureDeviceZone(this.root);
     },
 
     destroyed() {
@@ -1328,8 +1362,8 @@
 
   // A page inside a workspace tile has no chrome; it follows the same theme.
   const FramedDisplay = {
-    mounted() { projectTheme(this.el.dataset.themeChoice); this.pagePins = new PagePins(this.el, null); },
-    updated() { projectTheme(this.el.dataset.themeChoice); this.pagePins?.apply(); },
+    mounted() { projectTheme(this.el.dataset.themeChoice); this.pagePins = new PagePins(this.el, null); captureDeviceZone(this.el); },
+    updated() { projectTheme(this.el.dataset.themeChoice); this.pagePins?.apply(); captureDeviceZone(this.el); },
     destroyed() { this.pagePins?.destroy(); },
   };
 

@@ -305,16 +305,7 @@ impl Index {
                         Ok(slot) => {
                             let (start, end) = slot_times(&slot, &clock);
                             let assignee = self.slot_assignee(db, scope, &slot).await?;
-                            self.slot = Some(Slot {
-                                clock,
-                                start,
-                                end,
-                                assignee,
-                                title: String::new(),
-                                kind: Kind::Meeting,
-                                errors: BTreeMap::new(),
-                                notice: String::new(),
-                            });
+                            self.slot = Some(Slot::new(clock, start, end, assignee));
                             self.notice = None;
                         }
                         Err(sentence) => self.notice = Some(CalendarNotice::Error(sentence)),
@@ -329,6 +320,10 @@ impl Index {
                     return Ok(None);
                 };
                 slot.read(&form)?;
+                // The browser marks an Ends the person edited.
+                if value.get("ends_typed").is_some() {
+                    slot.follows = None;
+                }
                 if !self.pages.activities.may_create(db, scope).await? {
                     self.notice = Some(CalendarNotice::Error(
                         "You do not have permission to create activities.".into(),
@@ -344,14 +339,14 @@ impl Index {
                 if form.contains_key("more") {
                     self.dialog = Some(
                         Dialog::new(slot.kind, None, &slot.clock)
-                            .at(slot.start, slot.end)
+                            .at(slot.start, slot.end, slot.follows)
                             .titled(&slot.title)
                             .assigned(slot.assignee),
                     );
                     return Ok(None);
                 }
                 let mut dialog = Dialog::new(slot.kind, None, &slot.clock)
-                    .at(slot.start, slot.end)
+                    .at(slot.start, slot.end, slot.follows)
                     .titled(&slot.title)
                     .assigned(slot.assignee.clone());
                 let pages = self.pages.shared();
@@ -515,7 +510,7 @@ impl Index {
                     self.slot = None;
                     let clock =
                         Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
-                    self.dialog = Some(Dialog::new(kind, related, &clock));
+                    self.dialog = Some(Dialog::new(kind, related, &clock).on_record());
                 } else {
                     self.flash = Some((
                         StatusKind::Error,

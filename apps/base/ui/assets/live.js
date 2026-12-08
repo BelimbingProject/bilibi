@@ -923,16 +923,17 @@
     document.addEventListener(kind, (event) => {
       const control = event.target;
       const form = control.form;
-      if (!form || !form.dataset.event || !form.hasAttribute('data-change')) return;
+      if (!form || !form.dataset.event) return;
+      if (kind === 'input' && control.dataset.editedMarker) {
+        if (!editedMarkers.has(form)) editedMarkers.set(form, new Set());
+        editedMarkers.get(form).add(control.dataset.editedMarker);
+      }
+      if (!form.hasAttribute('data-change')) return;
       if (kind === 'input') pickedControls.delete(controlKey(control));
       else if (pickedControls.delete(controlKey(control))) return;
       if (form.matches(draftSelector)) {
         editedDrafts.add(form);
         newerDrafts.set(form, ++sequence);
-      }
-      if (kind === 'input' && control.dataset.editedMarker) {
-        if (!editedMarkers.has(form)) editedMarkers.set(form, new Set());
-        editedMarkers.get(form).add(control.dataset.editedMarker);
       }
       const debounce = Number(control.dataset.debounce || 0);
       if (kind === 'input' && !debounce) return;

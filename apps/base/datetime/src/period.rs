@@ -62,7 +62,10 @@ impl Preset {
 
 /// The calendar a period is read against: the display mode's zone and the
 /// date "today" falls on there. The browser zone matters only in Local mode,
-/// is client-supplied, and so is validated; anything unusable becomes UTC.
+/// is client-supplied, and so is validated. An unusable browser zone uses the
+/// site zone (`DisplayContext::timezone`); UTC only when that name is not a
+/// zone either. A page that must not bound a range before the browser reports
+/// still waits on its own ready flag.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Clock {
     pub timezone: String,
@@ -74,7 +77,7 @@ impl Clock {
             Mode::Company => display.timezone.as_str(),
             Mode::Local => browser_zone
                 .filter(|zone| valid_timezone(zone))
-                .unwrap_or("Etc/UTC"),
+                .unwrap_or(display.timezone.as_str()),
             Mode::Utc => "Etc/UTC",
         };
         let (zone, tz) = TimeZone::get(zone)

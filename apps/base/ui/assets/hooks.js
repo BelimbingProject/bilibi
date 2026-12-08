@@ -1792,6 +1792,24 @@
     picker.value = inside ? parsed : ""
   }
 
+  // A date-time box with data-follows="<leader name>" is a filled-in default:
+  // each readable leader value sets it data-follows-minutes later on the wall
+  // clock. It dispatches no event, so the move is not taken for a hand edit.
+  const moveFollowers = (form, leader, start) => {
+    if (!form || !leader || !start) return
+    for (const box of form.querySelectorAll("[data-follows]")) {
+      if (box.dataset.follows !== leader) continue
+      const root = box.closest('[data-hook="DateInput"]')
+      const hidden = root?.querySelector("input[data-date-value]")
+      if (!hidden) continue
+      const end = Date.parse(`${start}Z`) + Number(box.dataset.followsMinutes) * 60000
+      const moved = new Date(end).toISOString().slice(0, 16)
+      hidden.value = moved
+      box.value = show("datetime-local", moved)
+      syncPicker(root.querySelector("input[data-date-picker]"), moved)
+    }
+  }
+
   window.BilibiUI.registerHook("DateInput", {
     mounted() {
       this.kind = () => this.el.dataset.dateKind || "date"
@@ -1803,18 +1821,25 @@
       this.onInput = (event) => {
         const box = this.box(), value = this.value(), picker = this.picker(), kind = this.kind()
         if (!box || !value) return
+        if (event.target !== box && event.target !== picker) return
+        const form = this.el.closest("form")
+        // Edited by hand, so no longer a default. live.js reads the marker
+        // off the event's own control, which may be the picker.
+        delete box.dataset.follows
+        if (box.dataset.editedMarker) event.target.dataset.editedMarker = box.dataset.editedMarker
         if (event.target === picker) {
           if (!picker.value) return
           value.value = picker.value
           box.value = show(kind, picker.value)
+          moveFollowers(form, value.name, picker.value)
           return
         }
-        if (event.target !== box) return
         const parsed = parse(kind, box.value)
         value.value = parsed ?? box.value.trim()
         syncPicker(picker, parsed)
         // On leaving the box (change), show what was understood.
         if (event.type === "change" && parsed) box.value = show(kind, parsed)
+        moveFollowers(form, value.name, parsed)
       }
       this.onClick = (event) => {
         const button = event.target instanceof Element ? event.target.closest("button") : null

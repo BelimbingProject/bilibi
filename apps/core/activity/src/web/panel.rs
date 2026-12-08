@@ -139,7 +139,7 @@ impl Panel {
                     .into_iter()
                     .next();
                 let clock = Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
-                self.dialog = Some(Dialog::new(kind, related, &clock));
+                self.dialog = Some(Dialog::new(kind, related, &clock).on_record());
             }
             "close_modal" => self.dialog = None,
             "save_event" => {
