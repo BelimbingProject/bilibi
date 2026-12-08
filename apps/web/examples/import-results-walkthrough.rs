@@ -332,6 +332,32 @@ async fn company_scope_proof(
             .is_err(),
         "Bulk Data import is refused in company B without its company grant",
     )?;
+    let from_b = a
+        .upload(
+            db,
+            owner::TYPE,
+            "checked-from-b.csv",
+            b"Code\r\nChecked from B\r\n",
+        )
+        .await?;
+    let checked = b
+        .pass(
+            db,
+            "base.bulk_data.import.preview",
+            from_b,
+            &json!({"fields":[{"field":"code","column":"Code"}]}),
+        )
+        .await?;
+    require(
+        checked.company == 1 && checked.preview.create == 1,
+        "a person on desk B with access to company A checks its run",
+    )?;
+    let company_b_name: String = db
+        .get()
+        .await?
+        .query_one("SELECT name FROM companies WHERE tenant_id=1 AND id=2", &[])
+        .await?
+        .get(0);
 
     require(
         a.write(
@@ -517,8 +543,8 @@ async fn company_scope_proof(
         )
         .await?;
     require(
-        named.is_ok_and(|run| run.company == 2),
-        "an upload naming a company is filed under it",
+        named.is_err_and(|why| why.contains(&company_b_name)),
+        "an upload for a company the person has no access to is refused by name",
     )?;
     Ok(())
 }

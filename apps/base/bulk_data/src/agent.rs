@@ -640,7 +640,7 @@ fn load_schema() -> Value {
         "required": ["record_type"],
         "properties": {
             "record_type": {"type": "string", "maxLength": 200, "description": "A record type key from base.bulk_data.types."},
-            "company_id": {"type": "integer", "minimum": 1, "description": "For a company-scoped record type: the company its records belong to. Defaults to your desk; required when the tenant has several companies and you have no desk. Writing them needs a desk there."},
+            "company_id": {"type": "integer", "minimum": 1, "description": "For a company-scoped record type: the company its records belong to. Defaults to your desk; required when the tenant has several companies and you have no desk. You need access to that company, whatever desk you are on."},
             "file_name": {"type": "string", "maxLength": 255, "description": "Optional display name for the run, such as companies-2026.jsonl."},
             "columns": {"type": "array", "description": "Tabular JSON (recommended to save tokens): ordered field names matching the schema from base.bulk_data.schema. Send alongside rows.", "items": {"type": "string", "maxLength": 200}},
             "rows": {"type": "array", "description": "Tabular JSON rows: array of value arrays aligned with columns. Cells may hold strings, numbers, booleans, nulls, objects or arrays.", "items": {"type": "array", "items": {}}},
