@@ -638,7 +638,10 @@ impl Values {
                     .parse()
                     .map_err(|_| Error::Invalid)?;
                 let Some(current) = self.value(code).cloned() else {
-                    self.notice = "This value no longer exists; reload the page.".into();
+                    self.flash = Some((
+                        StatusKind::Error,
+                        "This value no longer exists; reload the page.".into(),
+                    ));
                     return Ok(());
                 };
                 let mut labels = current.labels.clone();

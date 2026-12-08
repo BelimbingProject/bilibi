@@ -27,8 +27,8 @@ use bilibi_ui::{
     params, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice, ColumnsOutcome,
     Combobox, CommitStates, CommitStatus, ConfirmDialog, Field, Filter, FilterToolbar, FlexRow,
     FlexTable, Html, IconButton, IconKind, InlineEdit, InlineField, InputKind, ListColumns,
-    ListSpec, ListState, Modal, Pagination, Restricted, RestrictedField, SectionHeading, SortDir,
-    TableEmpty, ToolbarControl,
+    ListSpec, ListState, Modal, NoticeKind, Pagination, PanelNotice, Restricted, RestrictedField,
+    SectionHeading, SortDir, TableEmpty, ToolbarControl,
 };
 use serde_json::{json, Value};
 use std::{
@@ -195,7 +195,7 @@ struct Panel {
     form_notice: String,
     pending_end: Option<PendingEnd>,
     pending_unlink: Option<PendingUnlink>,
-    notice: String,
+    notice: Option<(NoticeKind, String)>,
     forwarding: Option<tokio::task::JoinHandle<()>>,
 }
 impl Drop for Panel {
@@ -288,7 +288,7 @@ impl Panel {
             form_notice: String::new(),
             pending_end: None,
             pending_unlink: None,
-            notice: String::new(),
+            notice: None,
             forwarding: None,
         })
     }
@@ -782,6 +782,15 @@ impl Panel {
             actions,
             ..SectionHeading::default()
         })?;
+        if let Some((kind, message)) = &self.notice {
+            body.push(&render(PanelNotice {
+                id: &self.dom("notice"),
+                kind: *kind,
+                dismiss_event: "clear_notice",
+                class: "mb-2",
+                body: Html::text(message),
+            })?);
+        }
         let form = self.list.filters_form();
         let filters_id = self.dom("filters");
         let mut toolbar = FilterToolbar::new(
@@ -888,7 +897,6 @@ impl Panel {
             })?
             .to_string(),
             query: self.list.to_params(),
-            notice: std::mem::take(&mut self.notice),
             rows: counts.total_entries as usize,
             ..LiveBody::default()
         })
@@ -997,6 +1005,7 @@ impl Panel {
                 }
                 ColumnsOutcome::Update | ColumnsOutcome::Noop => self.rows_changed = false,
             },
+            "clear_notice" => self.notice = None,
             "toggle_add" | "cancel_add" => {
                 self.adding = event(value)? == "toggle_add" && !self.adding;
                 self.form.clear();
@@ -1026,7 +1035,7 @@ impl Panel {
                         Ok(_) => {
                             self.adding = false;
                             self.form.clear();
-                            self.notice = "Affiliation added.".into();
+                            self.notice = Some((NoticeKind::Success, "Affiliation added.".into()));
                         }
                         Err(ContractError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. }))) => return Err(error),
                         Err(ContractError::InvalidInput(_)) => {
@@ -1133,9 +1142,10 @@ impl Panel {
                             Err(
                                 ContractError::Forbidden | ContractError::Backend(Error::Forbidden),
                             ) => {
-                                self.notice = "You do not have permission to edit this affiliation, or the field is hidden from you.".into();
+                                let message = "You do not have permission to edit this affiliation, or the field is hidden from you.";
+                                self.notice = Some((NoticeKind::Error, message.into()));
                                 self.statuses.clear_saved();
-                                CommitStatus::Error(self.notice.clone())
+                                CommitStatus::Error(message.into())
                             }
                             Err(error)
                                 if !changed(&error)
@@ -1177,7 +1187,10 @@ impl Panel {
                         });
                     }
                 } else {
-                    self.notice = "You do not have permission to end this affiliation.".into();
+                    self.notice = Some((
+                        NoticeKind::Error,
+                        "You do not have permission to end this affiliation.".into(),
+                    ));
                 }
             }
             "cancel_end" => self.pending_end = None,
@@ -1201,7 +1214,7 @@ impl Panel {
                 {
                     Ok(_) => {
                         self.pending_end = None;
-                        self.notice = "Affiliation ended. The dated record is kept.".into();
+                        self.notice = Some((NoticeKind::Success, "Affiliation ended. The dated record is kept.".into()));
                     }
                     Err(ContractError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. }))) => return Err(error),
                     Err(error) if changed(&error) => {
@@ -1234,7 +1247,10 @@ impl Panel {
                         });
                     }
                 } else {
-                    self.notice = "You do not have permission to unlink this affiliation.".into();
+                    self.notice = Some((
+                        NoticeKind::Error,
+                        "You do not have permission to unlink this affiliation.".into(),
+                    ));
                 }
             }
             "cancel_unlink" => self.pending_unlink = None,
@@ -1242,17 +1258,17 @@ impl Panel {
                 if let Some(pending) = self.pending_unlink.take() {
                     let input =
                         json!({"affiliation_id": pending.id.get(), "version": pending.version});
-                    self.notice = match self
+                    self.notice = Some(match self
                         .pages
                         .contracts
                         .submit(db, &call("unlink", "core.affiliation.unlink"), input)
                         .await
                     {
-                        Ok(_) => "Affiliation unlinked. The dated record is kept.".into(),
+                        Ok(_) => (NoticeKind::Success, "Affiliation unlinked. The dated record is kept.".into()),
                         Err(ContractError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. }))) => return Err(error),
-                        Err(error) if changed(&error) => "The affiliation changed while confirmation was open. Review it before trying again.".into(),
-                        Err(_) => "The affiliation was not unlinked. Review your permission and reload before trying again.".into(),
-                    };
+                        Err(error) if changed(&error) => (NoticeKind::Error, "The affiliation changed while confirmation was open. Review it before trying again.".into()),
+                        Err(_) => (NoticeKind::Error, "The affiliation was not unlinked. Review your permission and reload before trying again.".into()),
+                    });
                 }
             }
             _ => return Err(Error::Invalid),

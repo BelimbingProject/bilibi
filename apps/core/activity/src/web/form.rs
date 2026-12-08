@@ -61,6 +61,8 @@ pub(crate) struct Dialog {
     created: usize,
     /// It edits an existing activity rather than making one.
     editing: bool,
+    /// The Starts and Ends the dialog filled in itself.
+    defaulted: Option<(String, String)>,
 }
 
 /// The posted field each contract input path refuses.
@@ -131,16 +133,22 @@ impl Dialog {
             submitted: false,
             created: 0,
             editing: false,
+            defaulted: None,
         };
         dialog.default_times();
         dialog
     }
-    /// Fills an empty Starts and Ends, so a call or meeting saves without
-    /// typing two times: a call is logged as the last 15 minutes (a held
-    /// call has ended), a meeting is planned for the next full hour. A
-    /// time already there is kept.
+    /// Fills Starts and Ends, so a call or meeting saves without typing
+    /// two times: a call is logged as the last 15 minutes (a held call has
+    /// ended), a meeting is planned for the next full hour. A time the
+    /// dialog did not fill in itself is kept.
     fn default_times(&mut self) {
-        if !self.value("starts_at").is_empty() || !self.value("ends_at").is_empty() {
+        let (starts, ends) = (self.value("starts_at"), self.value("ends_at"));
+        let untouched = match &self.defaulted {
+            Some((from, to)) => from == starts && to == ends,
+            None => false,
+        };
+        if !untouched && !(starts.is_empty() && ends.is_empty()) {
             return;
         }
         let now = jiff::Timestamp::now();
@@ -156,10 +164,10 @@ impl Dialog {
             }
             Kind::Task | Kind::Note => return,
         };
-        self.values
-            .insert("starts_at".into(), self.clock.local(Some(start)));
-        self.values
-            .insert("ends_at".into(), self.clock.local(Some(end)));
+        let (starts, ends) = (self.clock.local(Some(start)), self.clock.local(Some(end)));
+        self.values.insert("starts_at".into(), starts.clone());
+        self.values.insert("ends_at".into(), ends.clone());
+        self.defaulted = Some((starts, ends));
     }
     /// The dialog for a slot chosen on the calendar: a call or meeting
     /// starts and ends there (a call in the future is planned, not held), a
@@ -460,15 +468,16 @@ impl Dialog {
         value: &Value,
     ) -> Result<()> {
         let form = params::form_values_checked(value, FORM, LIMIT).map_err(Error::refused)?;
+        let mut switched = false;
         if let Some(kind) = form.get("kind").and_then(|kind| Kind::parse(kind)) {
             if kind != self.kind {
                 self.kind = kind;
+                switched = true;
                 // Each kind opens in its own status and reads its own fields.
                 if kind == Kind::Task {
                     self.values.insert("status".into(), "held".into());
                     self.values.insert("priority".into(), "medium".into());
                 }
-                self.default_times();
             }
         }
         for key in [
@@ -498,6 +507,10 @@ impl Dialog {
             if let Some(v) = form.get(key) {
                 self.values.insert(key.into(), v.clone());
             }
+        }
+        // After the posted values, which still carry the old kind's times.
+        if switched {
+            self.default_times();
         }
         // The tags post as an array of codes, like the weekly days.
         if let Some(codes) = value.get("tags").and_then(Value::as_array) {

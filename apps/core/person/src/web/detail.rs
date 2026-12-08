@@ -7,8 +7,8 @@ use crate::{
 use bilibi_agent_api::Error as ContractError;
 use bilibi_ui::{
     BackLink, Badge, BadgeKind, Button, ButtonVariant, Card, CommitStates, CommitStatus,
-    ConfirmDialog, Fact, Facts, Field, Header, InlineChoice, InlineEdit, InlineField, InputKind,
-    LivePanelStack, PageVariant, Restricted, SectionHeading,
+    ConfirmDialog, Fact, Facts, Field, FlashGroup, FlashMap, Header, InlineChoice, InlineEdit,
+    InlineField, InputKind, LivePanelStack, PageVariant, Restricted, SectionHeading, StatusKind,
 };
 use std::collections::BTreeMap;
 
@@ -26,6 +26,7 @@ struct View<'a> {
     header: Html,
     sections: Html,
     dialog: Html,
+    flash: Html,
 }
 #[derive(Template)]
 #[template(path = "person_actions.html")]
@@ -41,6 +42,7 @@ pub(super) struct Detail {
     /// The person's name and reviewed input.
     pending_retire: Option<(String, Value)>,
     pub(super) notice: String,
+    flash: Option<(StatusKind, String)>,
     reveal: Option<Reveal>,
     /// Contacts revealed in this view (ADR 05), with the record version they
     /// were read at. Never stored; a new view masks again, and a value is
@@ -62,9 +64,22 @@ impl Detail {
             statuses: CommitStates::default(),
             pending_retire: None,
             notice: String::new(),
+            flash: None,
             reveal: None,
             revealed: BTreeMap::new(),
         }
+    }
+    fn flash_map(&self) -> FlashMap<'_> {
+        let mut map = FlashMap::default();
+        if let Some((kind, message)) = &self.flash {
+            match kind {
+                StatusKind::Success => map.success = message,
+                StatusKind::Error => map.error = message,
+                StatusKind::Warning => map.warning = message,
+                StatusKind::Info => map.info = message,
+            }
+        }
+        map
     }
     fn inline(
         &self,
@@ -430,6 +445,10 @@ impl Detail {
                 panel_ids: &panel_ids,
             })?,
             dialog,
+            flash: render(FlashGroup {
+                id: "person-flash",
+                flash: self.flash_map(),
+            })?,
         })?;
         Ok(LiveBody {
             html: render(bilibi_ui::Page {
@@ -740,13 +759,16 @@ impl Detail {
                             Ok(review) if review["valid"] == true => {
                                 self.pending_retire = Some((person.name, input))
                             }
-                            Ok(_) => self.notice = "The contact cannot be retired. Reload and review it before trying again.".into(),
+                            Ok(_) => self.flash = Some((StatusKind::Error, "The contact cannot be retired. Reload and review it before trying again.".into())),
                             Err(ContractError::Backend(Error::Unauthorized)) => return Err(Error::Unauthorized),
-                            Err(_) => self.notice = "The contact was not retired. Review your permission and reload before trying again.".into(),
+                            Err(_) => self.flash = Some((StatusKind::Error, "The contact was not retired. Review your permission and reload before trying again.".into())),
                         }
                     }
                 } else {
-                    self.notice = "You do not have permission to retire this contact.".into();
+                    self.flash = Some((
+                        StatusKind::Error,
+                        "You do not have permission to retire this contact.".into(),
+                    ));
                 }
             }
             "cancel_retire" => self.pending_retire = None,
@@ -763,12 +785,12 @@ impl Detail {
                             input,
                         )
                         .await;
-                    self.notice = match result {
-                    Ok(_) => "Contact retired; history preserved.".into(),
+                    self.flash = Some(match result {
+                    Ok(_) => (StatusKind::Success, "Contact retired; history preserved.".into()),
                     Err(ContractError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. }))) => return Err(error),
-                    Err(ContractError::Backend(Error::Conflict) | ContractError::PlanRejected(_)) => "The contact changed while confirmation was open. Review it before trying again.".into(),
-                    Err(_) => "The contact was not retired. Review your permission and reload before trying again.".into(),
-                };
+                    Err(ContractError::Backend(Error::Conflict) | ContractError::PlanRejected(_)) => (StatusKind::Error, "The contact changed while confirmation was open. Review it before trying again.".into()),
+                    Err(_) => (StatusKind::Error, "The contact was not retired. Review your permission and reload before trying again.".into()),
+                });
                 }
             }
             "open_reveal" => {
@@ -810,9 +832,11 @@ impl Detail {
                     Ok(result) => {
                         let full = result["result"]["value"].as_str().unwrap_or_default().to_owned();
                         self.revealed.insert(open.field, (full, version));
-                        self.notice =
+                        self.flash = Some((
+                            StatusKind::Info,
                             "Revealed for this view. The reveal is recorded with your reason."
-                                .into();
+                                .into(),
+                        ));
                     }
                     Err(ContractError::Backend(
                         error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
@@ -825,12 +849,12 @@ impl Detail {
                         });
                     }
                     Err(_) => {
-                        self.notice = "The contact could not be revealed. Your access may have changed; reload and try again.".into();
+                        self.flash = Some((StatusKind::Error, "The contact could not be revealed. Your access may have changed; reload and try again.".into()));
                     }
                 }
             }
-            // The host's success flash (a created contact) dismisses with this event.
-            "clear-flash" => {}
+            // The page's own flash, and the host's success flash (a created contact).
+            "clear-flash" => self.flash = None,
             _ => return Err(Error::Invalid),
         }
         Ok(())

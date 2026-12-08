@@ -136,7 +136,7 @@ Every page uses these distances, from the shared layout, and no others. A page d
 | Under the page title, before the first group | 12 px | `header` padding. The first group adds no margin |
 | Between groups (cards, sections, toolbars, the next group) | 16 px | Page rhythm, and `stack(wide=true)` |
 | Under a section heading, before its own group | 12 px | `section_heading` |
-| Under a dialog title, before its description or body | 12 px | `modal` |
+| Under a dialog title, before its body | 12 px | `modal`. A description sits 4 px under the title |
 | Inside a card, and between fields of a form | 12 px | Card padding; `form` |
 | Between a form's fields and its actions | 16 px | `form` |
 | Between controls on one row | 8 px | `cluster`, header actions |

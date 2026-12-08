@@ -275,7 +275,10 @@ impl Rates {
                     .parse()
                     .map_err(|_| Error::Invalid)?;
                 let Some(current) = self.rate(id).cloned() else {
-                    self.notice = "This rate no longer exists; reload the page.".into();
+                    self.flash = Some((
+                        StatusKind::Error,
+                        "This rate no longer exists; reload the page.".into(),
+                    ));
                     return Ok(());
                 };
                 let mut input = json!({
@@ -320,7 +323,12 @@ impl Rates {
                         self.flash = None;
                         self.confirm = Some(rate);
                     }
-                    None => self.notice = "This rate no longer exists; reload the page.".into(),
+                    None => {
+                        self.flash = Some((
+                            StatusKind::Error,
+                            "This rate no longer exists; reload the page.".into(),
+                        ))
+                    }
                 }
             }
             "cancel_confirm" => self.confirm = None,

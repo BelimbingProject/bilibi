@@ -65,6 +65,7 @@
           version: this.drag.dataset.version,
           from: this.drag.dataset.column,
           to: column.dataset.key,
+          write: true,
         })
       }
       this.onDragEnd = () => {

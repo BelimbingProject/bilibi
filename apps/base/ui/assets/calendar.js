@@ -100,7 +100,7 @@
           payload.minute = place.minute
           payload.length = length
         }
-        this.emit("calendar_move", payload)
+        this.emit("calendar_move", {...payload, write: true})
       }
 
       this.onDragStart = event => {
