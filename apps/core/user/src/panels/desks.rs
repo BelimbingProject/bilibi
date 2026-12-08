@@ -445,7 +445,7 @@ impl Desks {
                 })?)
             } else if self.company {
                 EmptyState::missing(
-                    "No staff have access to this company.",
+                    "No one has company access yet.",
                     if can_add {
                         "Add staff so they can choose this company and work here."
                     } else {

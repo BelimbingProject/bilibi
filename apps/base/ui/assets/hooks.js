@@ -612,6 +612,21 @@
           }
           return
         }
+        // A live patch restores the server's blank create row; refill it from
+        // the held choice so the box and the hidden value still agree.
+        const create = this.createOption()
+        const prefix = this.el.dataset.createPrefix || ""
+        if (create && prefix && this.selectedValue.startsWith(prefix)) {
+          const name = this.selectedValue.slice(prefix.length)
+          create.dataset.value = this.selectedValue
+          create.dataset.label = name
+          create.dataset.name = name
+          create.hidden = false
+          create.parentElement.hidden = false
+          const text = `${this.el.dataset.createLabel} “${name}”`
+          const span = create.querySelector("span")
+          if (span.textContent !== text) span.textContent = text
+        }
         const nameField = this.choiceNameField()
         const selected = this.options().find(option => option.dataset.value === this.selectedValue
           && (!nameField || option.dataset.name === nameField.value))

@@ -218,7 +218,7 @@ pub(super) async fn detail(
     let mut available_tabs: Vec<(&str, &str)> =
         vec![("overview", "Overview"), ("structure", "Structure")];
     if has_people {
-        available_tabs.push(("people", "People and access"));
+        available_tabs.push(("people", "Access"));
     }
     if has_activity {
         available_tabs.push(("activity", "Activity and documents"));
@@ -253,20 +253,7 @@ pub(super) async fn detail(
         }
         None => None,
     };
-    let city = key_facts
-        .iter()
-        .find(|fact| fact.label == "City")
-        .map(|fact| fact.value.clone());
-    let subtitle = legal_type_name
-        .or(city)
-        .or_else(|| {
-            company
-                .legal_name
-                .as_deref()
-                .filter(|legal| !legal.trim().is_empty() && *legal != company.name)
-                .map(str::to_owned)
-        })
-        .unwrap_or_default();
+    let subtitle = legal_type_name.unwrap_or_default();
     let mut header_actions = Html::EMPTY;
     let mut mounted_panels = Vec::new();
     if history {
@@ -332,7 +319,7 @@ pub(super) async fn detail(
             .iter()
             .map(|fact| StatItem::text(&fact.label, &fact.value)),
     );
-    if active_tab == DEFAULT_TAB && !overview_items.is_empty() {
+    if !overview_items.is_empty() {
         sections.push(render(&RecordFacts {
             id: "company-key-facts",
             items: overview_items,

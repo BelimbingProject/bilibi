@@ -77,6 +77,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 #[derive(Clone)]
 pub struct Pages {
     pub affiliations: Arc<AffiliationService>,
+    pub persons: Arc<bilibi_person::PersonService>,
     pub contracts: Arc<PageContracts>,
     pub proofs: Arc<PartyProofs>,
     pub directory: Arc<PrincipalDirectory>,
@@ -184,6 +185,12 @@ struct PendingEnd {
 enum AddPerson {
     Existing(PersonId),
     New(String),
+}
+/// What an exact typed name means among the people this viewer may see.
+enum ExactPerson {
+    None,
+    One(PersonId),
+    Many,
 }
 struct AddRequest {
     person: AddPerson,
@@ -507,6 +514,9 @@ impl Panel {
         let client = db.get().await?;
         let restricted =
             bilibi_authz::restrictions_for(&**client, scope, "person_affiliations").await?;
+        // A viewer who may not create a person is never offered that choice.
+        let can_create_person =
+            bilibi_authz::holds_proof(&**client, scope, bilibi_person::CREATE).await?;
         let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
         let errors = |key: &str| {
             self.errors
@@ -587,7 +597,7 @@ impl Panel {
             "Choose an organisation…".to_owned()
         })
         .errors(errors(&format!("{party}_id")));
-        if self.host.is_company() {
+        if self.host.is_company() && can_create_person {
             combo = combo.create(NEW_PERSON_PREFIX, "Create contact");
         }
         controls.push(render(combo)?);
@@ -974,6 +984,29 @@ impl Panel {
         }
         Ok(affiliation)
     }
+    /// The one person an exact typed name already means, when it is not
+    /// ambiguous. A viewer who may not list people gets `None`: linking a
+    /// person they cannot see would tell them that person exists.
+    async fn exact_person(&self, db: &Db, scope: &Scope, name: &str) -> Result<ExactPerson> {
+        let client = db.get().await?;
+        let query = bilibi_person::DuplicateQuery {
+            name: Some(name.to_owned()),
+            limit: 100,
+            ..bilibi_person::DuplicateQuery::default()
+        };
+        match self
+            .pages
+            .persons
+            .duplicates_on(&**client, scope, &query)
+            .await
+        {
+            Ok(found) if found.is_empty() => Ok(ExactPerson::None),
+            Ok(mut found) if found.len() == 1 => Ok(ExactPerson::One(found.remove(0).id)),
+            Ok(_) => Ok(ExactPerson::Many),
+            Err(Error::Forbidden) => Ok(ExactPerson::None),
+            Err(error) => Err(error),
+        }
+    }
     fn add_input(&mut self, posted: &HashMap<String, String>) -> Option<AddRequest> {
         self.form = posted.clone();
         self.errors.clear();
@@ -1100,7 +1133,22 @@ impl Panel {
                     .map_err(Error::refused)?;
                 if let Some(input) = self.add_input(&posted) {
                     let company = self.host.is_company();
-                    let (page_event, contract, facts) = match &input.person {
+                    let person = match &input.person {
+                        AddPerson::Existing(id) => AddPerson::Existing(*id),
+                        AddPerson::New(name) => match self.exact_person(db, scope, name).await? {
+                            ExactPerson::One(id) => AddPerson::Existing(id),
+                            ExactPerson::Many => {
+                                self.errors.insert(
+                                    "person_id".into(),
+                                    "several contacts have this name; choose one from the list"
+                                        .into(),
+                                );
+                                return Ok(());
+                            }
+                            ExactPerson::None => AddPerson::New(name.clone()),
+                        },
+                    };
+                    let (page_event, contract, facts) = match &person {
                         AddPerson::Existing(person_id) => {
                             let affiliation = AffiliationInput {
                                 person_id: *person_id,
@@ -1159,22 +1207,38 @@ impl Panel {
                                 "Affiliation added.".into()
                             };
                         }
-                        Err(ContractError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. }))) => return Err(error),
+                        Err(ContractError::Backend(
+                            error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
+                        )) => return Err(error),
                         Err(ContractError::InvalidInput(_)) => {
-                            self.form_notice = "The name, title, work contacts or dates are not accepted. Check the values and try again.".into()
+                            self.form_notice = if company {
+                                "The name, title, work contacts or dates are not accepted. Check the values and try again.".into()
+                            } else {
+                                "The title, work contacts or dates are not accepted. Check the values and try again.".into()
+                            }
                         }
                         Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => {
                             let (party, label) = self.host.party_column();
                             self.errors.insert(
                                 format!("{party}_id"),
-                                format!("is not a live {label} of this workspace"),
+                                format!("is not a live {} of this workspace", label.to_lowercase()),
                             );
                         }
-                        Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                            self.form_notice = "The contact was not added: you may not add it, a work contact is hidden from you, or the company or contact refuses new links.".into()
+                        Err(
+                            ContractError::Forbidden | ContractError::Backend(Error::Forbidden),
+                        ) => {
+                            self.form_notice = if company {
+                                "The contact was not added: you may not add it, a work contact is hidden from you, or the company or contact refuses new links.".into()
+                            } else {
+                                "The affiliation was not added: you may not add it, a work contact is hidden from you, or the company or person refuses new links.".into()
+                            }
                         }
                         Err(_) => {
-                            self.form_notice = "The contact was not added. Try again.".into()
+                            self.form_notice = if company {
+                                "The contact was not added. Try again.".into()
+                            } else {
+                                "The affiliation was not added. Try again.".into()
+                            }
                         }
                     }
                 }

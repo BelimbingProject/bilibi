@@ -174,10 +174,16 @@ a hidden work contact renders the shared restricted marker. "+ Affiliation"
 on a person (`admin.affiliation.create`, host writable) opens an add box whose
 company combobox offers up to 300 live candidates. On a company the action is
 **Add contact**: its contact box offers existing people and, when the typed
-name matches none, a create choice. Picking an existing person links them; a
-new name creates the person and the affiliation in one save through
-`core.affiliation.contact.create`, with role, work email and work phone. It
-needs `admin.affiliation.create`, and `admin.person.create` for a new name; End opens the shared modal
+name matches none, a create choice (only for a viewer with
+`admin.person.create`). Picking an existing person links them. For a typed new
+name the server looks up an exact trimmed, case-insensitive name among every
+Person the viewer may list before creating: one match is linked, several ask
+the person to choose from the list, and only no match creates the Person and
+the affiliation in one save through `core.affiliation.contact.create`, with
+role, work email and work phone. A phone-width card keeps Work phone before
+Work email. It needs `admin.affiliation.create`, and `admin.person.create` for
+a new name; the 300-row window and this lookup are proved by
+`examples/exact-contact-lookup-walkthrough.rs`. End opens the shared modal
 with an inclusive last day defaulting to today; Unlink
 (`admin.affiliation.unlink`) uses the shared confirmation. Unlinked rows are
 read-only and keep their history. A viewer sees the list only; staff see add
