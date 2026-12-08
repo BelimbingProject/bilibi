@@ -63,7 +63,7 @@ so that tick is the floor of `refresh_interval`.
 
 ## Behaviour
 
-- **Arrangement** is the per-user `ui.dashboard.layout` (grid) and `ui.dashboard.sections` settings, written in an audited transaction. Without a stored row the page shows the whole authorized contributed catalogue. A stored row keeps its order and hides ids the account can no longer see without forgetting them. Edits replace only the visible slots: reorder preserves hidden slots, removal deletes only the named visible slot, and additions append. Restoring access brings hidden entries back even after intervening edits. Migration `base-dashboard-001-home-panels` added `my-work` and `recently-opened` to the front of grids saved before those panels existed.
+- **Arrangement** is the per-user `ui.dashboard.layout` (grid) and `ui.dashboard.sections` settings, written in an audited transaction. Without a stored row the page shows the whole authorized contributed catalogue. A stored row keeps its order and hides ids the account can no longer see without forgetting them. Edits replace only the visible slots: reorder preserves hidden slots, removal deletes only the named visible slot, and additions append. Restoring access brings hidden entries back even after intervening edits. Migration `base-dashboard-001-home-panels` added `my-work` and `recently-opened` to the front of grids saved before those panels existed, where the 32 panel limit left room.
 - **Editing** (Customize/Close) is mounted state. Add, remove, move and drag
   reorder persist immediately; a drag is validated as an exact permutation of
   the current ids, so a stale or forged report changes nothing.
