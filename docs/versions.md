@@ -20,7 +20,7 @@ You may already have questions: where does a version number come from, how do yo
 
 ## What a version is
 
-**A version is a Git tag `vX.Y.Z` on the repository it belongs to.** Bilibi (the Platform) and each Domain repository (`bilibi-dom-finance`, `bilibi-dom-factory`, `bilibi-dom-supply-chain`) are versioned on their own, because an adopter picks a Platform version and a version of each Domain separately.
+**A version is a Git tag `vX.Y.Z` on the repository it belongs to.** Bilibi (the Platform) and each Domain repository listed in `catalogue.json` (for example `bilibi-dom-finance`) are versioned on their own, because an adopter picks a Platform version and a version of each Domain separately.
 
 | | Where the number lives | The tag |
 | --- | --- | --- |
@@ -79,7 +79,7 @@ To record the pair as tested before the next Platform release, run `Domains on t
 
 **Keep your application's saved composition in its own repository.** After trying a Platform clone, run `./bilibi new <name>` to create it. Domains and Extensions are optional. The [workspace guide](application-workspaces.md) explains Git ownership and migration; direct Platform, Domain and Extension clones remain supported for focused contributions.
 
-In the application root, commit and push component changes in their owning repositories, then run `./bilibi check` and `./bilibi build`. Each asks whether to use new commits since the saved record: yes uses them and saves the record; no uses the saved versions. Uncommitted source changes stop the command. Scripts can use `--yes` to accept new commits; without it, a command with no keyboard stops rather than guessing. Checks and builds use independently fetchable commits and the saved dependency lock. Checks need their own empty disposable database.
+In the application root, commit and push component changes in their owning repositories, then run `./bilibi check` and `./bilibi build` as described in [Work and release](application-workspaces.md#work-and-release).
 
 Commit `setup.toml`, `composition/manifest.txt` and `composition/Cargo.lock`, review them, and merge them into the application's default branch. Then create the protected `app-vX.Y.Z` tag through the application's release command or equivalent protected process. The build refuses a commit outside the remote default branch, uses the saved lock and publishes SHA-256 checksums. A public GitHub workflow may publish GitHub artifact attestations. A private or non-GitHub workflow may publish the operator-key proof described in [Application releases](server-install.md#application-releases).
 

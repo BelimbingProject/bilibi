@@ -96,7 +96,7 @@ database (it installs the walkthrough fixture itself):
 
 ```sh
 DATABASE_URL=… APP_ORIGIN=http://127.0.0.1:4100 BIND_ADDR=127.0.0.1:4100 \
-  cargo run -p bilibi-web --example u5-inline
+  ./bilibi cargo run -p bilibi-web --example u5-inline
 ```
 
 Sign in, open `/inline-reference`, and exercise: commit by Enter and by blur,

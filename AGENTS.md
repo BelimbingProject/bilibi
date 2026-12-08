@@ -52,7 +52,7 @@ Authoritative contracts (point to them, do not copy them): `apps/base/module_reg
 
 ## UI
 
-`DESIGN.md` is the design source; run its Page review checklist on every page you change. Interface copy follows its Writing and tone section. The words are [`docs/GLOSSARY.md`](docs/GLOSSARY.md). `apps/base/ui/AGENTS.md` holds the recurring mistakes.
+`DESIGN.md` is the design source; run its Page review checklist on every page you change. Its Joy bar says when a feature is done: a first-time person or their AI finishes the real task faster than with a spreadsheet, and a block that stops no real security, money or data-loss risk is a bug. Interface copy follows its Writing and tone section. The words are [`docs/GLOSSARY.md`](docs/GLOSSARY.md). `apps/base/ui/AGENTS.md` holds the recurring mistakes.
 
 - Use the shared Askama macros and typed models of `base/ui` for every page element. No hand-written markup or copied classes.
 - Every list uses `FlexTable` on `ListState`, never the plain `Table`.
