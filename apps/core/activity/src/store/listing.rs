@@ -262,7 +262,8 @@ pub(crate) const MY_WORK_LIMIT: i64 = 12;
 /// eight days on: tasks they are assigned, and calls and meetings they are
 /// assigned or have not declined. Overdue items are included however old they
 /// are. Notes, undated tasks and a task they only created are not. A series
-/// shows only its next open occurrence, as To do does. Ordered oldest first, so overdue leads, then today, then the next seven days.
+/// shows only its next open occurrence, as To do does. Ordered oldest first,
+/// so overdue leads, then today, then the next seven days.
 pub(crate) async fn my_work(
     client: &dyn ReadClient,
     scope: &Scope,
