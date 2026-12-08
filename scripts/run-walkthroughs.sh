@@ -6,8 +6,10 @@
 # Run it from the Platform root. DATABASE_URL names a PostgreSQL 18 role that
 # may create databases: every walkthrough gets its own empty database, dropped
 # afterwards, and its own private scratch folder. Nothing here is a secret or a
-# product seed. It builds what it runs, one module at a time, and removes each
-# module's example programs when they have run (each is a whole linked app).
+# product seed. It first builds every example it runs, so Cargo links them side
+# by side, and removes them when the run ends. Each is a whole linked app, so a
+# full run needs room for all of them at once (CARGO_PROFILE_DEV_DEBUG=0 makes
+# them much smaller).
 #
 #   scripts/run-walkthroughs.sh               every walkthrough in WALKTHROUGHS
 #   scripts/run-walkthroughs.sh visitor p6    only the named ones
@@ -19,6 +21,10 @@
 #
 # WALKTHROUGH_GROUP=base|privacy|core|web|mounted runs one group. CI instead runs the
 # walkthroughs scripts/select-walkthroughs.py picks, spread over jobs by time.
+# WALKTHROUGH_PARALLEL runs that many walkthroughs at once (default 1; CI uses
+# 3), each with its own database, port and log, and each one's output is printed
+# in one block when it ends. The mounted group always runs one at a time, after
+# the others, because it changes the checkout.
 # WALKTHROUGH_EXTRA holds extra WALKTHROUGHS lines, one per line, for a branch
 # whose new walkthrough is not listed yet. WALKTHROUGH_ALLOW_MISSING=1 skips a
 # listed example an older checkout does not have. The workflow sets both when
@@ -493,6 +499,11 @@ if [[ $build_only == 0 ]]; then
 fi
 target=${CARGO_TARGET_DIR:-$root/target}
 timeout_seconds=${WALKTHROUGH_TIMEOUT:-900}
+parallel=${WALKTHROUGH_PARALLEL:-1}
+[[ $parallel =~ ^[1-9][0-9]*$ ]] || {
+  echo "WALKTHROUGH_PARALLEL is $parallel, not a number of walkthroughs to run at once" >&2
+  exit 1
+}
 base_url=${DATABASE_URL:-}
 base_url=${base_url%/*}
 admin_url="$base_url/postgres"
@@ -507,13 +518,14 @@ model=${WALKTHROUGH_LANGUAGE_MODEL:-}
 
 step() { printf '\n== %s\n' "$*"; }
 
+# A free local port, claimed so no two walkthroughs of this run get the same one.
 free_port() {
-  python3 - <<'PY'
-import socket
-s = socket.socket()
-s.bind(("127.0.0.1", 0))
-print(s.getsockname()[1])
-PY
+  local port
+  while :; do
+    port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+    (set -C && : >"$work/port-$port") 2>/dev/null && break
+  done
+  echo "$port"
 }
 
 package_of() {
@@ -560,6 +572,65 @@ cargo_build=(cargo build)
 if [[ -x ./bilibi && $(./bilibi help) == *$'\n  cargo '* ]]; then
   cargo_build=(./bilibi cargo build)
 fi
+
+# Every walkthrough build names the same packages, whatever it selects: Cargo
+# unifies features over the named packages, so another set would compile shared
+# crates again instead of reusing the shared build.
+example_folders=()
+for entry in "${WALKTHROUGHS[@]}"; do
+  IFS='|' read -r group _ folder _ <<<"$entry"
+  [[ $group == mounted || ! -d $folder/examples || " ${example_folders[*]} " == *" $folder "* ]] && continue
+  example_folders+=("$folder")
+done
+packages=()
+for folder in "${example_folders[@]}"; do
+  packages+=(-p "$(package_of "$folder")")
+done
+
+# An example name two of those packages have (retention-walkthrough) would be
+# built into one file, so each is built alone and kept under its package's name.
+ambiguous() {
+  local folder count=0
+  for folder in "${example_folders[@]}"; do
+    if [[ -f $folder/examples/$1.rs || -f $folder/examples/$1/main.rs ]]; then
+      count=$((count + 1))
+    fi
+  done
+  ((count > 1))
+}
+# program_of FOLDER EXAMPLE: where build_examples leaves the program.
+program_of() {
+  if ambiguous "$2"; then
+    echo "$target/debug/examples/$(package_of "$1").$2"
+  else
+    echo "$target/debug/examples/$2"
+  fi
+}
+# build_examples 'FOLDER|EXAMPLE'...
+build_examples() {
+  local pair folder example flags=() alone=()
+  for pair; do
+    example=${pair#*|}
+    if ambiguous "$example"; then
+      alone+=("$pair")
+    elif [[ " ${flags[*]} " != *" --example $example "* ]]; then
+      flags+=(--example "$example")
+    fi
+  done
+  if [[ ${#flags[@]} -gt 0 ]]; then
+    "${cargo_build[@]}" --locked "${packages[@]}" "${flags[@]}"
+  fi
+  for pair in "${alone[@]}"; do
+    folder=${pair%|*}
+    example=${pair#*|}
+    "${cargo_build[@]}" --locked -p "$(package_of "$folder")" --example "$example"
+    mv "$target/debug/examples/$example" "$(program_of "$folder" "$example")"
+  done
+}
+# remove_program PROGRAM EXAMPLE
+remove_program() {
+  rm -f "$1" "$target/debug/examples/${2//-/_}"-*
+}
 
 prepare_stylesheet() {
   [[ ${cargo_build[0]} == ./bilibi ]] || return 0
@@ -612,9 +683,15 @@ restore_checkout() {
   fi
   return $failed
 }
+# The walkthroughs running now: worker process ID -> its WALKTHROUGHS line.
+declare -A running=()
 finish() {
   local status=$?
   trap - EXIT INT TERM
+  if [[ ${#running[@]} -gt 0 ]]; then
+    kill "${!running[@]}" 2>/dev/null || true
+    wait
+  fi
   restore_checkout || status=1
   exit "$status"
 }
@@ -627,7 +704,7 @@ trap 'exit 143' TERM
 rebuild_example() {
   local example=$1
   # A binary left by an earlier composition must not be mistaken for this one.
-  rm -f "$target/debug/examples/$example" "$target/debug/examples/${example//-/_}"-*
+  remove_program "$target/debug/examples/$example" "$example"
   "${cargo_build[@]}" -p "$package" --example "$example"
   [[ -x $target/debug/examples/$example ]] || {
     echo "The build left no $example" >&2
@@ -689,20 +766,28 @@ prepare_stylesheet
 # Each module's examples are built with that module's own dependencies, which
 # can compile some shared crates a second way. Building one example per module
 # compiles all of them; the job that runs a walkthrough then only compiles and
-# links its own example. The examples themselves are not kept: each is a whole
+# links its own examples. The examples themselves are not kept: each is a whole
 # linked app, too large to hand between jobs.
 if [[ $build_only == 1 ]]; then
   built=()
+  pairs=()
   for entry in "${entries[@]}"; do
     IFS='|' read -r group _ folder example _ <<<"$entry"
     # A mounted composition is rebuilt when it is mounted.
-    [[ $group == mounted || " ${built[*]} " == *" $folder "* ]] && continue
-    built+=("$folder")
-    step "Build the dependencies of $folder's walkthroughs"
-    "${cargo_build[@]}" --locked -p "$(package_of "$folder")" --example "$example"
-    rm -f "$target/debug/examples/$example" "$target/debug/examples/${example//-/_}"-*
+    [[ $group == mounted ]] && continue
+    # One built alone (see ambiguous) is compiled its own way, so build each.
+    if ! ambiguous "$example"; then
+      [[ " ${built[*]} " == *" $folder "* ]] && continue
+      built+=("$folder")
+    fi
+    pairs+=("$folder|$example")
   done
-  echo "Built the app, the fixture and the dependencies of ${#built[@]} module(s)"
+  step 'Build the dependencies of the selected walkthroughs'
+  build_examples "${pairs[@]}"
+  for pair in "${pairs[@]}"; do
+    remove_program "$(program_of "${pair%|*}" "${pair#*|}")" "${pair#*|}"
+  done
+  echo 'Built the app, the fixture and the dependencies of the selected walkthroughs'
   rm -rf "$work"
   exit 0
 fi
@@ -726,9 +811,26 @@ geonames_server() {
   return 1
 }
 
+# Stops what the walkthrough in run_one started, by process ID, and drops its
+# database and scratch folder.
+stop_walkthrough() {
+  local children
+  if [[ -n ${pid:-} ]] && kill -0 "$pid" 2>/dev/null; then
+    children=$(ps -o pid= --ppid "$pid" || true)
+    # shellcheck disable=SC2086 # one process ID per word
+    kill "$pid" $children 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  fi
+  if [[ -s $dir/helper.pid ]]; then
+    kill "$(cat "$dir/helper.pid")" 2>/dev/null || true
+  fi
+  psql "$admin_url" -qc "DROP DATABASE IF EXISTS $database WITH (FORCE)" || true
+  rm -rf "$dir"
+}
+
 # Runs one walkthrough. Sets $verdict to pass, fail, timeout or setup.
 run_one() {
-  local name=$1 example=$2 prepare=$3 environment=$4 steps=$5 kind=$6
+  local name=$1 example=$2 prepare=$3 environment=$4 steps=$5 kind=$6 program=$7
   local database="walkthrough_${name//[^a-z0-9]/_}_$$"
   local dir="$work/$name" log="$logs/$name.log"
   local port pair key value argv pid deadline
@@ -834,10 +936,10 @@ run_one() {
       echo "-- step: $example ${argv[*]}"
       mark=$(wc -c <"$log")
       if [[ $kind == serve && $index == "$last" ]]; then
-        exec "$target/debug/examples/$example" "${argv[@]}"
+        exec "$program" "${argv[@]}"
       fi
       status=0
-      "$target/debug/examples/$example" "${argv[@]}" || status=$?
+      "$program" "${argv[@]}" || status=$?
       # What this step printed, for the checks after it.
       tail -c "+$((mark + 1))" "$log" >"$dir/step.out"
       [[ $status == 0 ]] || exit "$status"
@@ -864,18 +966,7 @@ run_one() {
     sleep 1
   done
   [[ -z $verdict ]] && verdict=timeout
-  # Stop only what this walkthrough started, by process ID.
-  if kill -0 "$pid" 2>/dev/null; then
-    children=$(ps -o pid= --ppid "$pid" || true)
-    # shellcheck disable=SC2086 # one process ID per word
-    kill "$pid" $children 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
-  fi
-  if [[ -s $dir/helper.pid ]]; then
-    kill "$(cat "$dir/helper.pid")" 2>/dev/null || true
-  fi
-  psql "$admin_url" -qc "DROP DATABASE IF EXISTS $database WITH (FORCE)" || true
-  rm -rf "$dir"
+  stop_walkthrough
 }
 
 failed=()
@@ -885,92 +976,133 @@ passed=0
 summary=${GITHUB_STEP_SUMMARY:-/dev/null}
 printf '| Walkthrough | Result | Seconds |\n| --- | --- | --- |\n' >>"$summary"
 
-# One module at a time: build its examples, run them, remove them.
-folders=()
+unmounted=()
+mounted=()
+pairs=()
 for entry in "${entries[@]}"; do
-  IFS='|' read -r _ _ folder _ <<<"$entry"
-  [[ " ${folders[*]} " == *" $folder "* ]] || folders+=("$folder")
-done
-for folder in "${folders[@]}"; do
-  package=$(package_of "$folder")
-  examples=()
-  linked=0
-  for entry in "${entries[@]}"; do
-    IFS='|' read -r entry_group _ entry_folder example _ <<<"$entry"
-    [[ $entry_folder == "$folder" ]] || continue
-    # A mounted composition is built when it is mounted, not before.
-    [[ $entry_group == mounted ]] && continue
-    linked=$((linked + 1))
-    [[ " ${examples[*]} " == *" --example $example "* ]] || examples+=(--example "$example")
-  done
-  build_share=0
-  if [[ ${#examples[@]} -gt 0 ]]; then
-    step "Build the walkthroughs of $folder ($package)"
-    started=$SECONDS
-    "${cargo_build[@]}" --locked -p "$package" "${examples[@]}"
-    build_share=$(((SECONDS - started + linked - 1) / linked))
+  IFS='|' read -r group _ folder example _ <<<"$entry"
+  # A mounted composition is built when it is mounted, not before.
+  if [[ $group == mounted ]]; then
+    mounted+=("$entry")
+    continue
   fi
-  for entry in "${entries[@]}"; do
-    IFS='|' read -r entry_group name entry_folder example prepare environment steps kind <<<"$entry"
-    [[ $entry_folder == "$folder" ]] || continue
+  unmounted+=("$entry")
+  [[ " ${pairs[*]} " == *" $folder|$example "* ]] || pairs+=("$folder|$example")
+done
+build_share=0
+if [[ ${#unmounted[@]} -gt 0 ]]; then
+  step 'Build the walkthroughs'
+  started=$SECONDS
+  build_examples "${pairs[@]}"
+  build_share=$(((SECONDS - started + ${#unmounted[@]} - 1) / ${#unmounted[@]}))
+fi
+
+# Starts a walkthrough beside this script. Its output and its result wait in
+# $work until report prints them.
+launch() {
+  local entry=$1 group name folder example prepare environment steps kind program package
+  IFS='|' read -r group name folder example prepare environment steps kind <<<"$entry"
+  if [[ $steps == *@model* && ! -f $model ]]; then
+    # The model is a 131 MB download from its publisher; its absence says
+    # nothing about this repository.
     step "Walkthrough: $name ($folder/examples/$example)"
-    if [[ $steps == *@model* && ! -f $model ]]; then
-      # The model is a 131 MB download from its publisher; its absence says
-      # nothing about this repository.
-      echo "::warning title=Walkthrough $name skipped::the pinned language model is not provisioned (WALKTHROUGH_LANGUAGE_MODEL)"
-      printf '| %s | skipped: no language model | 0 |\n' "$name" >>"$summary"
-      continue
-    fi
-    started=$SECONDS
-    run_one "$name" "$example" "$prepare" "$environment" "${steps:--}" "${kind:-}"
-    elapsed=$((SECONDS - started))
-    # CI spreads the next run's walkthroughs over its jobs by these times:
-    # the run and its share of the build (a mounted one builds as it runs).
-    recorded=$elapsed
-    [[ $entry_group == mounted ]] || recorded=$((elapsed + build_share))
-    printf '%s\t%s\n' "$name" "$recorded" >>"$logs/seconds.tsv"
-    if [[ $entry_group == mounted ]]; then
-      # Whatever the verdict, the next walkthrough starts unmounted. A checkout
-      # that cannot be restored ends the run: nothing after it can be trusted.
-      restore_checkout || exit 1
-      [[ -n ${WALKTHROUGH_KEEP:-} ]] || rm -f "$target/debug/examples/$example" "$target/debug/examples/${example//-/_}"-*
-    fi
-    issue=$(known_issue "$name")
-    if [[ $verdict == pass && -n $issue ]]; then
-      echo "::error title=Walkthrough $name passes::remove its line from KNOWN_FAILURES in scripts/run-walkthroughs.sh (issue #$issue)"
-      echo "PASS $name (${elapsed}s), but it is listed as a known failure: remove it from the known list"
-      fixed+=("$name")
-      printf '| %s | **passes: remove it from the known list (#%s)** | %s |\n' "$name" "$issue" "$elapsed" >>"$summary"
-    elif [[ $verdict == pass ]]; then
-      echo "PASS $name (${elapsed}s)"
-      passed=$((passed + 1))
-      printf '| %s | pass | %s |\n' "$name" "$elapsed" >>"$summary"
-    elif [[ -n $issue ]]; then
-      echo "::warning title=Walkthrough $name still fails::known failure, issue #$issue ($folder/examples/$example)"
-      echo "KNOWN FAILURE $name ($verdict, ${elapsed}s), issue #$issue; last output:"
-      tail -n 20 "$logs/$name.log"
-      known+=("$name")
-      printf '| %s | known failure (#%s) | %s |\n' "$name" "$issue" "$elapsed" >>"$summary"
-    else
-      case "$verdict" in
-        setup) reason='its database could not be prepared' ;;
-        timeout) reason="it did not finish in ${timeout_seconds}s" ;;
-        *) reason='a step exited unsuccessfully' ;;
-      esac
-      echo "::error title=Walkthrough $name failed::$folder/examples/$example: $reason"
-      echo "FAIL $name ($verdict, ${elapsed}s); last output:"
-      tail -n 60 "$logs/$name.log"
-      failed+=("$name")
-      printf '| %s | **%s** | %s |\n' "$name" "$verdict" "$elapsed" >>"$summary"
-    fi
-  done
-  if [[ -z ${WALKTHROUGH_KEEP:-} ]]; then
-    for flag in "${examples[@]}"; do
-      [[ $flag == --example ]] && continue
-      rm -f "$target/debug/examples/$flag" "$target/debug/examples/${flag//-/_}"-*
-    done
+    echo "::warning title=Walkthrough $name skipped::the pinned language model is not provisioned (WALKTHROUGH_LANGUAGE_MODEL)"
+    printf '| %s | skipped: no language model | 0 |\n' "$name" >>"$summary"
+    return 0
   fi
+  if [[ $group == mounted ]]; then
+    # Mounting rebuilds the example in place, from its own package.
+    package=$(package_of "$folder")
+    program="$target/debug/examples/$example"
+  else
+    program=$(program_of "$folder" "$example")
+  fi
+  # Empty until its first step: its database may not even be created.
+  : >"$logs/$name.log"
+  (
+    trap 'stop_walkthrough; exit 143' TERM
+    started=$SECONDS
+    run_one "$name" "$example" "$prepare" "$environment" "${steps:--}" "${kind:-}" "$program"
+    echo "$verdict $((SECONDS - started))" >"$work/$name.result"
+  ) >"$work/$name.out" 2>&1 &
+  running[$!]=$entry
+}
+
+# Waits for one running walkthrough to end, then prints and counts its result.
+report() {
+  local worker entry='' group name folder example verdict=setup elapsed=0 recorded issue reason
+  while [[ -z $entry ]]; do
+    for worker in "${!running[@]}"; do
+      kill -0 "$worker" 2>/dev/null && continue
+      wait "$worker" || true
+      entry=${running[$worker]}
+      unset "running[$worker]"
+      break
+    done
+    [[ -n $entry ]] || sleep 1
+  done
+  IFS='|' read -r group name folder example _ <<<"$entry"
+  step "Walkthrough: $name ($folder/examples/$example)"
+  cat "$work/$name.out"
+  # A worker that ended without a result never got as far as its steps.
+  if [[ -f $work/$name.result ]]; then
+    read -r verdict elapsed <"$work/$name.result"
+  fi
+  # CI spreads the next run's walkthroughs over its jobs by these times:
+  # the run and its share of the build (a mounted one builds as it runs).
+  recorded=$elapsed
+  [[ $group == mounted ]] || recorded=$((elapsed + build_share))
+  printf '%s\t%s\n' "$name" "$recorded" >>"$logs/seconds.tsv"
+  if [[ $group == mounted ]]; then
+    # Whatever the verdict, the next walkthrough starts unmounted. A checkout
+    # that cannot be restored ends the run: nothing after it can be trusted.
+    restore_checkout || exit 1
+    [[ -n ${WALKTHROUGH_KEEP:-} ]] || remove_program "$target/debug/examples/$example" "$example"
+  fi
+  issue=$(known_issue "$name")
+  if [[ $verdict == pass && -n $issue ]]; then
+    echo "::error title=Walkthrough $name passes::remove its line from KNOWN_FAILURES in scripts/run-walkthroughs.sh (issue #$issue)"
+    echo "PASS $name (${elapsed}s), but it is listed as a known failure: remove it from the known list"
+    fixed+=("$name")
+    printf '| %s | **passes: remove it from the known list (#%s)** | %s |\n' "$name" "$issue" "$elapsed" >>"$summary"
+  elif [[ $verdict == pass ]]; then
+    echo "PASS $name (${elapsed}s)"
+    passed=$((passed + 1))
+    printf '| %s | pass | %s |\n' "$name" "$elapsed" >>"$summary"
+  elif [[ -n $issue ]]; then
+    echo "::warning title=Walkthrough $name still fails::known failure, issue #$issue ($folder/examples/$example)"
+    echo "KNOWN FAILURE $name ($verdict, ${elapsed}s), issue #$issue; last output:"
+    tail -n 20 "$logs/$name.log"
+    known+=("$name")
+    printf '| %s | known failure (#%s) | %s |\n' "$name" "$issue" "$elapsed" >>"$summary"
+  else
+    case "$verdict" in
+      setup) reason='its database could not be prepared' ;;
+      timeout) reason="it did not finish in ${timeout_seconds}s" ;;
+      *) reason='a step exited unsuccessfully' ;;
+    esac
+    echo "::error title=Walkthrough $name failed::$folder/examples/$example: $reason"
+    echo "FAIL $name ($verdict, ${elapsed}s); last output:"
+    tail -n 60 "$logs/$name.log"
+    failed+=("$name")
+    printf '| %s | **%s** | %s |\n' "$name" "$verdict" "$elapsed" >>"$summary"
+  fi
+}
+
+for entry in "${unmounted[@]}"; do
+  while ((${#running[@]} >= parallel)); do report; done
+  launch "$entry"
 done
+while ((${#running[@]} > 0)); do report; done
+for entry in "${mounted[@]}"; do
+  launch "$entry"
+  while ((${#running[@]} > 0)); do report; done
+done
+if [[ -z ${WALKTHROUGH_KEEP:-} ]]; then
+  for pair in "${pairs[@]}"; do
+    remove_program "$(program_of "${pair%|*}" "${pair#*|}")" "${pair#*|}"
+  done
+fi
 
 printf '\n%s passed' "$passed"
 [[ ${#known[@]} -gt 0 ]] && printf '; known failures, still failing: %s' "${known[*]}"

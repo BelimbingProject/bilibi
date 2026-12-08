@@ -14,7 +14,9 @@ Git ref files apps/web/build.rs watches are dated long ago too.
   rust-cache.py settle         after restoring a build, before Cargo runs
   rust-cache.py mark           record the commit the build in target was compiled from
   rust-cache.py save           before saving a build: mark it and drop linked programs
-  rust-cache.py drop-older KEY delete the saved builds of KEY's kind older than KEY (needs GH_TOKEN)
+  rust-cache.py drop-older PREFIX
+                               keep the newest saved build of each kind whose key
+                               starts with PREFIX and delete the older ones (needs GH_TOKEN)
 """
 import os
 from pathlib import Path
@@ -92,36 +94,35 @@ def save():
     print(f'Recorded the commit and dropped {removed // 2**20} MiB of linked programs')
 
 
-def drop_older(saved_key):
+def drop_older(prefix):
     repository = os.environ['GITHUB_REPOSITORY']
-    # The key ends in the ISO week (2026-W50) and the commit it was saved from;
-    # the rest names the build.
-    kind = saved_key.rsplit('-', 3)[0] + '-'
     listed = subprocess.run(
-        ['gh', 'api', '--paginate', f'repos/{repository}/actions/caches?ref=refs/heads/main&key={kind}&per_page=100',
+        ['gh', 'api', '--paginate', f'repos/{repository}/actions/caches?ref=refs/heads/main&key={prefix}&per_page=100',
          '--jq', '.actions_caches[] | [.id, .key, .created_at] | @tsv'],
         capture_output=True, text=True, check=False)
     if listed.returncode != 0:
         print(f'::warning::Could not list the saved builds: {listed.stderr.strip()}')
         return
     entries = [line.split('\t') for line in listed.stdout.splitlines()]
-    saved = next((created for _, key, created in entries if key == saved_key), None)
-    if saved is None:
-        print(f'{saved_key} was not saved: keeping the older builds')
-        return
-    for identifier, key, created in entries:
-        if created < saved:
-            deleted = subprocess.run(['gh', 'api', '-X', 'DELETE', f'repos/{repository}/actions/caches/{identifier}'],
-                                     capture_output=True, text=True, check=False)
-            print(f'Deleted {key}' if deleted.returncode == 0
-                  else f'::warning::Could not delete {key}: {deleted.stderr.strip()}')
+    newest = set()
+    for identifier, key, _ in sorted(entries, key=lambda entry: entry[2], reverse=True):
+        # A key ends in the ISO week (2026-W50) and the commit it was saved
+        # from; the rest names the build.
+        kind = key.rsplit('-', 3)[0]
+        if kind not in newest:
+            newest.add(kind)
+            continue
+        deleted = subprocess.run(['gh', 'api', '-X', 'DELETE', f'repos/{repository}/actions/caches/{identifier}'],
+                                 capture_output=True, text=True, check=False)
+        print(f'Deleted {key}' if deleted.returncode == 0
+              else f'::warning::Could not delete {key}: {deleted.stderr.strip()}')
 
 
 def main(argv):
     commands = {'settle': (settle, 0), 'mark': (mark, 0), 'save': (save, 0), 'drop-older': (drop_older, 1)}
     command, arguments = commands.get(argv[1] if len(argv) > 1 else '', (None, 0))
     if command is None or len(argv) != 2 + arguments:
-        raise SystemExit('usage: rust-cache.py settle|mark|save|drop-older KEY')
+        raise SystemExit('usage: rust-cache.py settle|mark|save|drop-older PREFIX')
     command(*argv[2:])
 
 

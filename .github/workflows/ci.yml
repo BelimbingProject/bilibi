@@ -21,9 +21,6 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    permissions:
-      actions: write
-      contents: read
     env:
       CARGO_INCREMENTAL: '0'
     steps:
@@ -87,3 +84,24 @@ jobs:
         uses: ./.github/actions/rust-cache-save
         with:
           key: ${{ steps.cache.outputs.key }}
+
+  # Deletes the check builds older than the one `check` just saved. Apart from
+  # it, so no job that compiles code can write; it runs only this script.
+  drop-older-builds:
+    name: Drop older Rust builds
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/rust-cache.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/rust-cache.py drop-older rust-check-

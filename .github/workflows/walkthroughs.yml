@@ -8,19 +8,18 @@
 # is in neither list. docs/runtime-parity.md, "Walkthroughs in CI", is the
 # contract; in short:
 #
-# - Select: on a pull request, scripts/select-walkthroughs.py picks the
-#   walkthroughs the change can affect (a module, the crates that depend on
-#   it, the examples it touched, and for any module change the walkthroughs
-#   under apps/web; everything for a change to the host, the fixture,
-#   Cargo.lock's shared crates or the runner). Pushes to main and hand runs run every
-#   walkthrough. It spreads them over at most nine jobs by the build and run
-#   times the last main run recorded, plus one job for the `mounted` group.
+# - Select: scripts/select-walkthroughs.py. A pull request runs every
+#   walkthrough, unless it changes only docs and other harmless files (none
+#   run), example programs or lines of the runner's lists (those run). Pushes to
+#   main run every walkthrough. It spreads them over at most six jobs by the
+#   build and run times the last main run recorded, plus one job for the
+#   `mounted` group.
 # - Build once: one job restores main's Rust build, compiles the app, the
 #   fixture and every module's dependencies, and hands that build to the
 #   walkthrough jobs as an artifact. A walkthrough job only compiles and links
 #   its own examples (each is a whole linked app, too large to hand on).
 # - Run: each job runs its walkthroughs with scripts/run-walkthroughs.sh, the
-#   same thing a person runs locally.
+#   same thing a person runs locally, three at once (WALKTHROUGH_PARALLEL).
 #
 # Known failures: a KNOWN_FAILURES walkthrough still runs; when it fails it is
 # reported with a warning and does not fail the job. A listed one that passes
@@ -37,7 +36,8 @@
 #
 # Started by hand, it can run this branch's script against another branch or
 # pull request head (`ref`), with lines for walkthroughs that branch adds
-# (`extra`), or only some walkthroughs (`only`).
+# (`extra`), only some walkthroughs (`only`), or another number at once
+# (`parallel`).
 name: Walkthroughs
 
 on:
@@ -56,6 +56,9 @@ on:
       extra:
         description: Extra WALKTHROUGHS lines for examples the script does not list yet, separated by a comma
         required: false
+      parallel:
+        description: Walkthroughs to run at once in each job (default, 3)
+        required: false
 
 permissions:
   contents: read
@@ -68,6 +71,8 @@ env:
   # Debug info dominates compile and link time, and the walkthroughs do not read it.
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
+  # The selection sizes the jobs by it, and the walkthrough jobs run that many.
+  WALKTHROUGH_PARALLEL: ${{ inputs.parallel || '3' }}
 
 jobs:
   decide:
@@ -110,9 +115,6 @@ jobs:
     if: needs.decide.outputs.affected == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    permissions:
-      actions: write
-      contents: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -328,6 +330,27 @@ jobs:
           path: ${{ runner.temp }}/walkthrough-logs/seconds.tsv
           if-no-files-found: ignore
           retention-days: 30
+
+  # Deletes the walkthrough builds older than the one `build` just saved. Apart
+  # from it, so no job that compiles code can write; it runs only this script.
+  drop-older-builds:
+    name: Drop older Rust builds
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/rust-cache.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/rust-cache.py drop-older rust-walkthroughs-
 
   # One stable check for branch protection, independent of the jobs.
   required:

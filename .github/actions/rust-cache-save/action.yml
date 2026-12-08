@@ -1,7 +1,7 @@
-# Saves this job's Rust build for the next jobs of its kind, then deletes that
-# kind's older builds. Call it only on a push to main, after a successful
-# build, from a job with `actions: write`: pull requests restore main's build
-# and never save, so the repository's 10 GB of caches hold one build per kind.
+# Saves this job's Rust build for the next jobs of its kind. Call it only on a
+# push to main, after a successful build: pull requests restore main's build and
+# never save. The workflow's `Drop older Rust builds` job then deletes the older
+# ones, so the repository's 10 GB of caches hold one build per kind.
 name: Save the Rust build
 description: Save this job's Rust build under the key rust-cache-restore gave
 inputs:
@@ -27,10 +27,3 @@ runs:
           ${{ inputs.root }}/target/
           ${{ inputs.root }}/.local/dev/app.css
         key: ${{ inputs.key }}
-    - name: Drop this kind's older builds
-      shell: bash
-      working-directory: ${{ inputs.root }}
-      env:
-        GH_TOKEN: ${{ github.token }}
-        KEY: ${{ inputs.key }}
-      run: python3 scripts/rust-cache.py drop-older "$KEY"
