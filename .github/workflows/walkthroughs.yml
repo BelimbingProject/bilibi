@@ -8,12 +8,10 @@
 # is in neither list. docs/runtime-parity.md, "Walkthroughs in CI", is the
 # contract; in short:
 #
-# - Select: scripts/select-walkthroughs.py. A pull request runs every
-#   walkthrough, unless it changes only docs and other harmless files (none
-#   run), example programs or lines of the runner's lists (those run). Pushes to
-#   main run every walkthrough. It spreads them over at most six jobs by the
-#   build and run times the last main run recorded, plus one job for the
-#   `mounted` group.
+# - Select: scripts/select-walkthroughs.py. What a pull request runs is in
+#   docs/runtime-parity.md, "What a pull request runs"; pushes to main run
+#   every walkthrough. It spreads them over at most six jobs by the build and
+#   run times the last main run recorded, plus one job for the `mounted` group.
 # - Build once: one job restores main's Rust build, compiles the app, the
 #   fixture and every module's dependencies, and hands that build to the
 #   walkthrough jobs as an artifact. A walkthrough job only compiles and links

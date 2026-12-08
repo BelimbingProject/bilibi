@@ -31,6 +31,9 @@ _HARMLESS_FILES = {'.gitignore', '.editorconfig', '.gitattributes', 'compose.yml
 # them: they change only what the staff shell does in the browser. A pull
 # request that changes nothing else runs the shell's browser smoke and skips
 # the Domains. A pure-CSS shell asset would join this list; none exists yet.
+# Class strings in shell.js also feed the shared stylesheet, so removing a
+# utility's only Platform use there could first fail a Domain CSS check on
+# main; this gap is accepted, because Domains use shared components.
 SHELL_BROWSER_ONLY = frozenset({'apps/base/ui/assets/shell.js'})
 # The shell's server-drawn markup. Walkthroughs and mounted pages read it, so a
 # change to it is never browser-only.

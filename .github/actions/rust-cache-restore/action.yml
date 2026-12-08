@@ -10,9 +10,6 @@ inputs:
   kind:
     description: What the build is (check, walkthroughs, domains-check-<mount>, ...); one saved build per kind
     required: true
-  fallback:
-    description: A key prefix a run other than a push to main restores from when this kind has no saved build
-    default: ''
   root:
     description: The Platform checkout, relative to the workspace
     default: '.'
@@ -27,7 +24,6 @@ runs:
       shell: bash
       env:
         PREFIX: rust-${{ inputs.kind }}-${{ runner.os }}-${{ hashFiles(format('{0}/rust-toolchain.toml', inputs.root)) }}
-        FALLBACK: ${{ inputs.fallback }}
       run: |
         week=$(date -u +%G-W%V)
         {
@@ -36,7 +32,6 @@ runs:
           echo "$PREFIX-$week-"
           if [ "$GITHUB_EVENT_NAME" != push ] || [ "$GITHUB_REF" != refs/heads/main ]; then
             echo "$PREFIX-"
-            echo "$FALLBACK"
           fi
           echo END
         } >> "$GITHUB_OUTPUT"

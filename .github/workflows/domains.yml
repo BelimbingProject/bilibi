@@ -176,13 +176,11 @@ jobs:
         run: echo CARGO_PROFILE_DEV_DEBUG=0 >> "$GITHUB_ENV"
       # main saves a check build per mount and one release and lint build for
       # all mounts (matrix.cache, compatibility.py); a pull request restores
-      # its mount's build and compiles only what changed. A mount main has not
-      # saved yet starts from another mount's check build.
+      # its mount's build and compiles only what changed.
       - id: cache
         uses: ./bilibi/.github/actions/rust-cache-restore
         with:
           kind: ${{ matrix.cache }}
-          fallback: ${{ startsWith(matrix.cache, 'domains-check-') && 'rust-domains-check-' || '' }}
           root: bilibi
       - uses: actions/setup-node@v6
         with:
