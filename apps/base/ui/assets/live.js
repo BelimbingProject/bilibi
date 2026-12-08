@@ -27,9 +27,8 @@
 //     the remount after a drop of any length shows no loading bar, so a proxy
 //     closing an idle socket goes unnoticed.
 //     Intents that were in flight when the socket dropped cannot be confirmed;
-//     the shared flash says how many of them were changes: an event the
-//     target's owner declares as a write (the reply's `writes`) or one raised
-//     under `data-saves` (a view preference). A
+//     when one of them was an event, the shared flash asks the person to check
+//     that their last change was saved. A
 //     reconnect no longer reloads the page for fresh assets (the old
 //     development reload is gone): a resumed socket patches the DOM in place,
 //     so scroll, focus and drafts stay, and a dialog the server still renders
@@ -70,8 +69,7 @@
   let reconnecting = false;
   let stopped = false; // the server cleared the page: no reconnect
   let tenantReconnectTimer = null;
-  let unconfirmed = 0; // in-flight changes lost to a dropped socket
-  const writeEvents = new Map(); // target -> the events its owner declares as writes
+  let unconfirmed = false; // an in-flight event was lost to a dropped socket
   const holders = new Set(); // hooks holding work only this page carries across a drop (BilibiLive.hold)
   let retryDelay = 500;
   let retryTimer = null;
@@ -153,12 +151,10 @@
     if (resumed) window.dispatchEvent(new CustomEvent('bilibi:remounted'));
     for (const entry of held) { queued.push(entry); }
     if (resumed) {
-      const lost = unconfirmed
-        ? `Reconnected. ${unconfirmed} change${unconfirmed === 1 ? ' was' : 's were'} not confirmed before the connection dropped. Check the page and repeat ${unconfirmed === 1 ? 'the change' : 'a change'} that is missing.`
-        : '';
+      const lost = unconfirmed ? 'Reconnected. Check that your last change was saved.' : '';
       feedback.textContent = lost;
       if (lost) showFlash('info', lost);
-      unconfirmed = 0;
+      unconfirmed = false;
     }
     flush();
   }
@@ -182,7 +178,7 @@
       settle(entry);
       entry.onReply?.({type: 'error', message: 'The connection dropped before this change was confirmed. The draft is kept; check the stored value before retrying.'});
     }
-    unconfirmed += [...inflight.values()].filter(changes).length;
+    unconfirmed ||= [...inflight.values()].some((entry) => entry.intent.type === 'event');
     inflight.clear();
     loading();
     // Hooks that carry work across the drop (upload.js) hear of it at once,
@@ -201,15 +197,6 @@
       }, dropGrace);
     }
     retry();
-  }
-
-  // A table's one event also carries its typing and column layout as `op`;
-  // of those only saving or deleting a shared view is a change.
-  function changes({intent, source}) {
-    if (intent.type !== 'event') return false;
-    const {type, op} = intent.payload;
-    if (op && op !== 'save_view' && op !== 'delete_view') return false;
-    return !!source?.closest('[data-saves]') || !!writeEvents.get(intent.target)?.has(type);
   }
 
   function retry() {
@@ -438,7 +425,6 @@
       tenantReconnectTimer = setTimeout(reconnectTenant, 400);
       return;
     }
-    if (message.writes) writeEvents.set(message.type === 'page' ? 'page' : message.target, new Set(message.writes));
     if (message.type === 'page') {
       // Consent replies can hand the browser back to an OAuth client.
       if (message.redirect) { location.assign(message.redirect); return; }
