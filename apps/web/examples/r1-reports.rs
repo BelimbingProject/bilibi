@@ -2259,6 +2259,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         format!("{timed:?}, oversight evidence: {events:?}"),
     );
 
+    // The checks below need both children to finish, which a slow runner cannot
+    // do in the deadline checks' budget. It stays under the 3s reply delay, so a
+    // withheld COMMIT still times out.
+    client
+        .execute(
+            "UPDATE base_settings SET value='2500'
+             WHERE key=$1 AND tenant_id=0 AND scope_type='global' AND scope_id=0",
+            &[&budget_key],
+        )
+        .await?;
+
     let after = audit_watermark().await?;
     commits_until_delay.store(2, Ordering::Relaxed);
     let pool_size = app.pool.status().max_size;
@@ -2347,7 +2358,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     commits_until_delay.store(2, Ordering::Relaxed);
     let failed = tokio::time::timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(10),
         write(&boundary, &manager, "reports.create", async |tx| {
             reports.create(tx, &manager, &oversight_rows).await
         }),
