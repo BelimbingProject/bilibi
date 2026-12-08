@@ -1,7 +1,7 @@
 //! Import, export and bulk-update contracts (ADR 01): the pages and agents
 //! call the same ones. Reads cover the record types a person may import,
-//! the tenant's runs and row results, their own exports and bulk updates, the fields they may
-//! set in bulk, and the saved mappings; reviewed writes map a run and start
+//! the tenant's runs and row results, their own exports, their company's bulk
+//! updates, the fields they may set in bulk, and the saved mappings; reviewed writes map a run and start
 //! its dry run or real run, cancel it, save or delete mappings, start an
 //! export of a list, and start or stop a bulk update.
 //! Uploading the file is the page's for now (agent-supplied files are a later
@@ -734,7 +734,7 @@ fn update_rows_schema() -> Value {
     }})
 }
 fn update_output() -> Value {
-    json!({"type": "object", "description": "A bulk update: record type, field and value, how the records were chosen (selected or filter), the records found, state (resolving, running, completed, cancelled or failed), progress, counts (update, skip, error), why it failed, whether its job stopped, trace ID and version. Never the filter's values."})
+    json!({"type": "object", "description": "A bulk update: record type, field and value, how the records were chosen (selected or filter), the records found, state (resolving, running, completed, cancelled or failed), progress, counts (update, skip, error), why it failed, whether its job stopped, trace ID and version. Another person's update of a field restricted for you reads value null and restricted true. Never the filter's values."})
 }
 fn export_schema() -> Value {
     json!({"type": "object", "required": ["record_type", "columns"], "properties": {

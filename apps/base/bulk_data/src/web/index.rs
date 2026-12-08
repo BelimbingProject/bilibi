@@ -1,4 +1,5 @@
-//! The tenant's import history and the person's export and bulk update histories.
+//! The tenant's import history, the person's export history and the company's
+//! bulk update history.
 use super::{banner, dismiss, render, status, view, when, Confirmation, Pages, NEW};
 use crate::{ExportRun, Run, RunState, UpdateRun, CREATE};
 use bilibi_agent_api::{page::Call, Error as ContractError};
@@ -626,10 +627,7 @@ impl Index {
                 )
                 .slot(
                     "sets",
-                    Html::text(&format!(
-                        "{field} to {}",
-                        super::update::shown_value(&run.value)
-                    )),
+                    super::update::sets(&format!("bulk-updates-sets-{key}"), field, run)?,
                 )
                 .slot("state", super::update::status(run)?)
                 .slot("updated", Html::text(&run.counts.update.to_string()))

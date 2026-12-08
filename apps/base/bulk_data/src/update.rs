@@ -42,9 +42,9 @@ pub(crate) const SERVICE: &str = "base/bulk_data.update-job";
 pub(crate) const WORKER: &str = "base/bulk_data-update";
 /// How long one attempt works before it queues its continuation.
 const SLICE: Duration = Duration::from_secs(120);
-/// Records written between wakes of the person's open pages.
+/// Records written between wakes of open pages.
 const WAKE_EVERY: usize = 25;
-const COLUMNS: &str = "id,record_type,company_id,field,value,chosen,filter,ids,except_ids,jsonb_array_length(targets) AS records,state,next_row,error,job_id,trace_id,version,floor(extract(epoch FROM created_at))::bigint AS created,floor(extract(epoch FROM finished_at))::bigint AS finished";
+const COLUMNS: &str = "id,record_type,company_id,started_by,field,value,chosen,filter,ids,except_ids,jsonb_array_length(targets) AS records,state,next_row,error,job_id,trace_id,version,floor(extract(epoch FROM created_at))::bigint AS created,floor(extract(epoch FROM finished_at))::bigint AS finished";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -92,9 +92,14 @@ pub struct UpdateRun {
     pub record_type: String,
     #[serde(skip)]
     pub company: i64,
+    #[serde(skip)]
+    started_by: i64,
     /// The field set, and the value it is set to.
     pub field: String,
     pub value: Value,
+    /// The field is restricted for the viewer, who did not start the update:
+    /// `value` is null.
+    pub restricted: bool,
     /// How the records were chosen: `selected` ticked records, or every
     /// record the list's filters matched.
     pub selection: &'static str,
@@ -140,8 +145,10 @@ impl UpdateRun {
             id: row.get("id"),
             record_type: row.get("record_type"),
             company: row.get("company_id"),
+            started_by: row.get("started_by"),
             field: row.get("field"),
             value: row.get("value"),
+            restricted: false,
             selection: if row.get::<_, &str>("chosen") == "selected" {
                 "selected"
             } else {
@@ -433,6 +440,53 @@ impl BulkData {
         Ok(Offers { export, fields })
     }
 
+    /// The bulk field of this name, unless it is restricted for the person.
+    async fn settable<'a>(
+        &self,
+        client: &impl GenericClient,
+        scope: &Scope,
+        registered: &'a Registered,
+        name: &str,
+    ) -> std::result::Result<&'a Field, WriteError> {
+        let table = registered
+            .table
+            .ok_or_else(|| refused("record_type", "cannot be updated in bulk"))?;
+        let restricted = bilibi_authz::restrictions_for(client, scope, table).await?;
+        registered
+            .bulk_fields
+            .iter()
+            .find(|offered| offered.name == name && !restricted.contains(&offered.name))
+            .ok_or_else(|| refused("field", "is not a field you may set on these records"))
+    }
+
+    /// Blanks the value of another person's update whose field is restricted
+    /// for the viewer.
+    async fn redact_values(
+        &self,
+        client: &impl GenericClient,
+        scope: &Scope,
+        runs: &mut [UpdateRun],
+    ) -> Result<()> {
+        let restricted = bilibi_authz::fields::restricted(client, scope).await?;
+        for run in runs.iter_mut().filter(|run| run.started_by != scope.user()) {
+            let table = self
+                .types
+                .get(run.record_type.as_str())
+                .and_then(|registered| registered.table);
+            let open = match table {
+                Some(table) => {
+                    !bilibi_authz::fields::for_table(table, &restricted)?.contains(&run.field)
+                }
+                None => false,
+            };
+            if !open {
+                run.value = Value::Null;
+                run.restricted = true;
+            }
+        }
+        Ok(())
+    }
+
     /// Checks an update request before it starts, and answers the value as
     /// the update contract takes it.
     pub(crate) async fn ready_update(
@@ -448,20 +502,7 @@ impl BulkData {
         bilibi_authz::authorize_key(client, scope, UPDATE_VIEW).await?;
         bilibi_authz::authorize_key(client, scope, bulk.capability).await?;
         crate::work_company(scope, "update records in bulk")?;
-        let table = registered
-            .table
-            .ok_or_else(|| refused("record_type", "cannot be updated in bulk"))?;
-        let restricted = bilibi_authz::restrictions_for(client, scope, table).await?;
-        let Some(field) = registered
-            .bulk_fields
-            .iter()
-            .find(|offered| offered.name == field && !restricted.contains(&offered.name))
-        else {
-            return Err(refused(
-                "field",
-                "is not a field you may set on these records",
-            ));
-        };
+        let field = self.settable(client, scope, registered, field).await?;
         let value = match convert(field, value) {
             Ok(Some(value)) => value,
             Ok(None) => return Err(refused("value", "give the value to set")),
@@ -595,7 +636,7 @@ impl BulkData {
             let ended = tx
                 .mutate(move |sql| {
                     Box::pin(async move {
-                        let row = sql.query_one(&format!("UPDATE base_bulk_data_updates SET state='failed',error=$3,filter=NULL,ids=NULL,except_ids=NULL,finished_at=clock_timestamp(),version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING {COLUMNS}, started_by"), &[&tenant, &id, &STRANDED]).await?;
+                        let row = sql.query_one(&format!("UPDATE base_bulk_data_updates SET state='failed',error=$3,filter=NULL,ids=NULL,except_ids=NULL,finished_at=clock_timestamp(),version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING {COLUMNS}"), &[&tenant, &id, &STRANDED]).await?;
                         let starter: i64 = row.get("started_by");
                         let run = UpdateRun::from_row(&row)?;
                         Ok(((starter, run.record_type.clone()), vec![Change { kind: "base/bulk_data.update".into(), id, old, new: run.evidence() }]))
@@ -657,7 +698,7 @@ impl BulkData {
         bilibi_authz::authorize_key(client, scope, UPDATE_VIEW).await?;
         crate::work_company(scope, "continue a bulk update")?;
         let mut run = load(client, scope, id, lock).await?;
-        let (_, bulk) = self.updatable(&run.record_type)?;
+        let (registered, bulk) = self.updatable(&run.record_type)?;
         bilibi_authz::authorize_key(client, scope, bulk.capability).await?;
         if run.version != version {
             return Err(WriteError::Stale);
@@ -665,6 +706,7 @@ impl BulkData {
         if !run.state.working() {
             return Err(refused("update_id", "has already ended"));
         }
+        self.settable(client, scope, registered, &run.field).await?;
         mark_stopped(client, scope.tenant(), std::slice::from_mut(&mut run)).await?;
         if !run.held {
             return Err(refused("update_id", "is not held"));
@@ -757,7 +799,7 @@ impl BulkData {
             }
         }
         let tenant = scope.tenant();
-        let run = tx
+        let mut run = tx
             .mutate(move |sql| {
                 Box::pin(async move {
                     let row = sql.query_one(&format!("UPDATE base_bulk_data_updates SET state='cancelled',filter=NULL,ids=NULL,except_ids=NULL,finished_at=clock_timestamp(),version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING {COLUMNS}"), &[&tenant, &id]).await?;
@@ -765,6 +807,8 @@ impl BulkData {
                     Ok((run.clone(), vec![Change { kind: "base/bulk_data.update".into(), id, old: old.evidence(), new: run.evidence() }]))
                 })
             })
+            .await?;
+        self.redact_values(tx.sql(), scope, std::slice::from_mut(&mut run))
             .await?;
         Ok(run)
     }
@@ -780,6 +824,7 @@ impl BulkData {
         let mut runs = [load(client, scope, id, false).await?];
         count(client, scope.tenant(), &mut runs).await?;
         mark_stopped(client, scope.tenant(), &mut runs).await?;
+        self.redact_values(client, scope, &mut runs).await?;
         let [run] = runs;
         Ok(run)
     }
@@ -824,6 +869,7 @@ impl BulkData {
             .collect::<Result<Vec<_>>>()?;
         count(client, scope.tenant(), &mut runs).await?;
         mark_stopped(client, scope.tenant(), &mut runs).await?;
+        self.redact_values(client, scope, &mut runs).await?;
         Ok((runs, total))
     }
 
@@ -859,7 +905,7 @@ impl BulkData {
                     row: row.get(0),
                     record_id: row.get(1),
                     outcome: Outcome::parse(row.get(2)).ok_or(Error::Internal)?,
-                    message: row.get(3),
+                    message: if run.restricted { None } else { row.get(3) },
                 })
             })
             .collect::<Result<Vec<_>>>()?;

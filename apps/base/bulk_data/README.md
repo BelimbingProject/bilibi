@@ -8,7 +8,7 @@ Bilibi uses the same operation contracts for an import as it does when you add r
 
 ## Administration › Bulk data
 
-**Imports** (`/imports`) uploads files and shows import runs. **Exports** (`/exports`) shows CSV files from record lists. **Bulk updates** (`/updates`) shows changes started on record lists. Each history has its own access grant. **Imports** lists every run in the tenant to everyone holding `admin.import.view`, and needs no desk ([ADR 19](../../../docs/architecture/decisions/19-company-work-access-and-page-scope.md)). Exports and Bulk updates list only your own, at your current desk.
+**Imports** (`/imports`) uploads files and shows import runs. **Exports** (`/exports`) shows CSV files from record lists. **Bulk updates** (`/updates`) shows changes started on record lists. Each history has its own access grant. **Imports** lists every run in the tenant to everyone holding `admin.import.view`, and needs no desk ([ADR 19](../../../docs/architecture/decisions/19-company-work-access-and-page-scope.md)). Exports lists only your own, at your current desk. Bulk updates lists every update of your current desk's company.
 
 ## Universal discovery and opting in
 
@@ -169,7 +169,7 @@ For a company-scoped Grid table, import, export and their agent operations autho
 - **Access**: each record rechecks the type's bulk-update capability; a revoked grant refuses the rest in words.
 - **Slices**: an attempt works for two minutes, then queues the rest from the next unrecorded record; a retried or resumed attempt never writes a record twice.
 - **Stopped jobs**: a job Queue ends before the update has found its records (its person lost the desk or access to Bulk updates first) cannot drop the filter, so the company's next update first ends such updates as `failed`, drops their filter and ids and tells their persons. An update stopped after it resolved keeps no filter and stays `stopped`.
-- **`/updates/{id}`** shows what it sets, its state and how many records are done, **Stop update** (with a confirmation) while it works, and each record's result in a `FlexTable`. `/updates` lists the bulk updates of the current desk's company. A bulk update is the company's (#1179): everyone holding `admin.bulk-update.view` at that desk sees it, and anyone who also holds the type's bulk-update capability can stop it or continue it when held.
+- **`/updates/{id}`** shows what it sets, its state and how many records are done, **Stop update** (with a confirmation) while it works, and each record's result in a `FlexTable`. `/updates` lists the bulk updates of the current desk's company. A bulk update is the company's (#1179): everyone holding `admin.bulk-update.view` at that desk sees it, and anyone who also holds the type's bulk-update capability can stop it or continue it when held. Nobody continues an update that sets a field restricted for them. Someone else's update that sets such a field shows them neither the value nor the row messages.
 
 ## AI Connect fast load
 
@@ -199,7 +199,7 @@ Capabilities `admin.import.view` (Imports and import reads), `admin.import.creat
 | `base.bulk_data.export.get`, `.list` | read | One of the person's exports, with its download path once ready; their newest exports |
 | `base.bulk_data.export.start` | write | Start an export of a list (filters as JSON object text, optionally `except_ids` to leave out) or of ticked ids |
 | `base.bulk_data.update.fields` | read | The fields of a record type the person may set in bulk |
-| `base.bulk_data.update.get`, `.rows`, `.list` | read | One bulk update, its records' results, the person's newest |
+| `base.bulk_data.update.get`, `.rows`, `.list` | read | One bulk update, its records' results, the company's newest |
 | `base.bulk_data.update.start`, `.cancel` | write | Start a bulk update of ticked ids or a list's filters (optionally `except_ids` to leave out); stop one |
 
 ## Storage and audit

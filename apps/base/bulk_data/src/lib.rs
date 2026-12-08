@@ -1143,12 +1143,10 @@ impl BulkData {
         };
         if let Some(answer) = started {
             let changes = self.changes.clone();
-            let (tenant, user) = (scope.tenant(), scope.user());
+            let tenant = scope.tenant();
+            let user = matches!(action, Action::Export { .. }).then(|| scope.user());
             tx.after_commit(move || {
-                let _ = changes.send(bilibi_ui::page::Change {
-                    tenant,
-                    user: Some(user),
-                });
+                let _ = changes.send(bilibi_ui::page::Change { tenant, user });
             });
             return Ok(answer);
         }
