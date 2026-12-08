@@ -259,12 +259,13 @@ impl Invite {
             .id("invitation-roles")
             .label("Roles")
             .placeholder("No roles preassigned")
-            .selection_label(":count role selected|:count roles selected")
-            .hint(if staff.is_some() && self.replacing.is_none() {
-                "Staff can work in Finance, Commerce and the other business areas, but not in Administration."
-            } else {
-                "Optional. The roles apply once the person accepts. Giving a role may ask for your 2FA code."
-            })
+            .selection_label(":count role selected|:count roles selected");
+        if staff.is_some() && self.replacing.is_none() {
+            roles_field = roles_field.hint(
+                "Staff can work in Finance, Commerce and the other business areas, but not in Administration.",
+            );
+        }
+        roles_field = roles_field
             .options(
                 roles
                     .iter()
