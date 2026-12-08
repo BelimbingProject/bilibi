@@ -799,6 +799,7 @@ name = "bilibi-company"
 version = "0.2.1"
 dependencies = [
  "askama",
+ "bilibi-activity",
  "bilibi-address",
  "bilibi-agent-api",
  "bilibi-artifacts",

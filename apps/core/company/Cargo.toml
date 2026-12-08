@@ -49,6 +49,7 @@ jiff.workspace = true
 bilibi-database-pool.workspace = true
 bilibi-base.workspace = true
 bilibi-core.workspace = true
+bilibi-activity.workspace = true
 bilibi-privacy.workspace = true
 bilibi-walkthrough-fixture = { path = "../../../fixtures/walkthrough" }
 bilibi-web = { path = "../../web" }

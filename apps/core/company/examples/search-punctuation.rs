@@ -8,8 +8,8 @@
 //! ```sh
 //! BILIBI_SEARCH_PUNCTUATION=disposable cargo run -p bilibi-company --example search-punctuation --locked
 //! ```
+use bilibi_activity::{Common, Reference, TaskInput};
 use bilibi_agent_api::Registry;
-use bilibi_core::activity::{Common, Reference, TaskInput};
 use bilibi_database::Db;
 use bilibi_search::Search;
 use bilibi_tenancy::Scope;
@@ -136,7 +136,7 @@ async fn everyday_matching(
         .await?;
     let activities = app
         .services
-        .get::<bilibi_core::activity::Activities>(bilibi_core::activity::SERVICE)?;
+        .get::<bilibi_activity::Activities>(bilibi_activity::SERVICE)?;
     {
         let connection = db.get_mut().await?;
         let mut tx = app
