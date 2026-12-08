@@ -9,24 +9,25 @@ use crate::{
 use bilibi_database::{Db, Error, MutationTransaction, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::Scope;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use tokio_postgres::GenericClient;
 
-pub(crate) const OTHER_COMPANY: &str = "This import writes records of one company. Switch to your desk there to check, import, continue or undo it. Ask a tenant owner for a desk there if you have none.";
 pub(crate) const OTHER_STARTER: &str =
     "Only the person who uploaded this file can change its mapping or check it.";
 
 pub(crate) enum FileAccess<'a> {
     /// The person's own upload: every value of it.
     Own,
-    /// Another person's upload, less the person's restricted fields.
-    Shared(&'a Registered, HashSet<String>),
+    /// Another person's upload, less the person's restricted fields, read
+    /// as this scope.
+    Shared(&'a Registered, HashSet<String>, Box<Scope>),
     Hidden,
 }
 
-/// Whether `scope` works outside the one company this run's records belong to.
-pub(crate) fn outside_run_company(scope: &Scope, company_scoped: bool, run: &Run) -> bool {
-    company_scoped && scope.current_company().map(OrganisationId::get) != Some(run.company)
+/// Whether a job's `scope` works outside the one company this run's records
+/// belong to.
+pub(crate) fn outside_company(scope: &Scope, company_scoped: bool, company: i64) -> bool {
+    company_scoped && scope.current_company().map(OrganisationId::get) != Some(company)
 }
 
 /// Releases a held job for the person continuing the run. Their own job runs
@@ -75,7 +76,7 @@ pub(crate) fn messages_readable(
 
 /// A CSV cell is judged by the fields its column was mapped to. A viewer with
 /// restrictions reads no column the mapping does not account for.
-fn cell_readable(
+pub(crate) fn cell_readable(
     registered: &Registered,
     mapping: Option<&Mapping>,
     column: &str,
@@ -110,6 +111,106 @@ fn redact_cells(
 }
 
 impl BulkData {
+    /// The scope the person imports this record type as: their own, or, for
+    /// the records of one company, one proved to work there, whatever desk
+    /// they are on. `None` when they may not.
+    pub(crate) async fn import_scope(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        registered: &Registered,
+        company: i64,
+    ) -> Result<Option<Scope>> {
+        let at = if outside_company(scope, registered.company_scoped, company) {
+            let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
+            match self
+                .authentication
+                .reprove_work_company(client, scope, company)
+                .await
+            {
+                Ok(at) => at,
+                Err(Error::Forbidden) => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        } else {
+            scope.clone()
+        };
+        match registered.authorize_import(client, &at).await {
+            Ok(()) => Ok(Some(at)),
+            Err(Error::Forbidden | Error::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// [`Self::import_scope`], refusing with the company's name.
+    pub(crate) async fn require_import_scope(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        registered: &Registered,
+        company: i64,
+    ) -> std::result::Result<Scope, WriteError> {
+        if let Some(at) = self
+            .import_scope(client, scope, registered, company)
+            .await?
+        {
+            return Ok(at);
+        }
+        if !registered.company_scoped {
+            return Err(Error::Forbidden.into());
+        }
+        let name = crate::files::company_name(client, scope, company).await?;
+        Err(crate::refused(
+            "company_id",
+            &format!(
+                "You have no access to import {} for {name}. Ask a tenant owner for a desk and a role there.",
+                registered.label.to_lowercase()
+            ),
+        ))
+    }
+
+    pub(crate) async fn run_scope(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        run: &Run,
+    ) -> Result<Option<Scope>> {
+        match self.types.get(run.record_type.as_str()) {
+            Some(registered) => {
+                self.import_scope(client, scope, registered, run.company)
+                    .await
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// By run id, the name of the company each run writes records for. A run
+    /// of a record type that belongs to no one company has none.
+    pub(crate) async fn run_companies(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        runs: &[Run],
+    ) -> Result<BTreeMap<i64, String>> {
+        let mut names = BTreeMap::new();
+        let mut by_company: BTreeMap<i64, String> = BTreeMap::new();
+        for run in runs {
+            if !self
+                .types
+                .get(run.record_type.as_str())
+                .is_some_and(|registered| registered.company_scoped)
+            {
+                continue;
+            }
+            if !by_company.contains_key(&run.company) {
+                let name = crate::files::company_name(client, scope, run.company).await?;
+                by_company.insert(run.company, name);
+            }
+            names.insert(run.id, by_company[&run.company].clone());
+        }
+        Ok(names)
+    }
+
     pub(crate) async fn file_access(
         &self,
         client: &(impl GenericClient + Sync),
@@ -122,16 +223,16 @@ impl BulkData {
         let Some(registered) = self.types.get(run.record_type.as_str()) else {
             return Ok(FileAccess::Hidden);
         };
-        if outside_run_company(scope, registered.company_scoped, run) {
-            return Ok(FileAccess::Hidden);
-        }
-        match registered.authorize_import(client, scope).await {
-            Ok(()) => Ok(FileAccess::Shared(
+        match self
+            .import_scope(client, scope, registered, run.company)
+            .await?
+        {
+            Some(at) => Ok(FileAccess::Shared(
                 registered,
-                registered.restrictions_for(client, scope).await?,
+                registered.restrictions_for(client, &at).await?,
+                Box::new(at),
             )),
-            Err(Error::Forbidden | Error::NotFound) => Ok(FileAccess::Hidden),
-            Err(error) => Err(error),
+            None => Ok(FileAccess::Hidden),
         }
     }
 
@@ -182,12 +283,12 @@ impl BulkData {
         let client = db.get().await?;
         let shared = match self.file_access(&**client, scope, run).await? {
             FileAccess::Own => None,
-            FileAccess::Shared(registered, restricted) => Some((registered, restricted)),
+            FileAccess::Shared(registered, restricted, at) => Some((registered, restricted, at)),
             FileAccess::Hidden => return Ok(SampleRows::Csv(Vec::new())),
         };
         let offered = match &shared {
-            Some((registered, _)) if run.format == Format::Jsonl => {
-                self.offered(&**client, scope, registered).await?.0
+            Some((registered, _, at)) if run.format == Format::Jsonl => {
+                self.offered(&**client, at, registered).await?.0
             }
             _ => Vec::new(),
         };
@@ -204,7 +305,7 @@ impl BulkData {
         match run.format {
             Format::Csv => match csv::sample(&document.bytes, limit) {
                 Ok(mut parsed) => {
-                    if let Some((registered, restricted)) = &shared {
+                    if let Some((registered, restricted, _)) = &shared {
                         for row in &mut parsed.rows {
                             redact_cells(
                                 registered,
@@ -222,7 +323,7 @@ impl BulkData {
             Format::Jsonl => match structured::sample_jsonl(&document.bytes, limit) {
                 Ok(parsed) => {
                     let mut rows = parsed.rows;
-                    if let Some((registered, restricted)) = &shared {
+                    if let Some((registered, restricted, _)) = &shared {
                         for row in &mut rows {
                             row.retain(|key, value| {
                                 offered.iter().any(|field| field.name == *key)
@@ -251,17 +352,17 @@ impl BulkData {
         let source = run.source.clone().ok_or(Error::NotFound)?;
         let shared = match self.file_access(&**client, scope, &run).await? {
             FileAccess::Own => None,
-            FileAccess::Shared(registered, restricted) => Some((registered, restricted)),
+            FileAccess::Shared(registered, restricted, at) => Some((registered, restricted, at)),
             FileAccess::Hidden => return Err(Error::Forbidden),
         };
         let offered = match &shared {
-            Some((registered, _)) if run.format == Format::Jsonl => {
-                self.offered(&**client, scope, registered).await?.0
+            Some((registered, _, at)) if run.format == Format::Jsonl => {
+                self.offered(&**client, at, registered).await?.0
             }
             _ => Vec::new(),
         };
         let mapping = run.produced_mapping(pass);
-        let messages = shared.as_ref().is_none_or(|(registered, restricted)| {
+        let messages = shared.as_ref().is_none_or(|(registered, restricted, _)| {
             messages_readable(registered, &run, mapping, restricted)
         });
         let company = OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
@@ -295,7 +396,7 @@ impl BulkData {
                 let rows = failed.iter().filter_map(|row| {
                     let index = usize::try_from(row.get::<_, i32>(0)).ok()?.checked_sub(1)?;
                     let mut cells = parsed.rows.get(index)?.clone();
-                    if let Some((registered, restricted)) = &shared {
+                    if let Some((registered, restricted, _)) = &shared {
                         redact_cells(registered, mapping, &parsed.header, &mut cells, restricted);
                     }
                     cells.push(reason(row));
@@ -329,7 +430,7 @@ impl BulkData {
                     .filter_map(|row| {
                         let index = usize::try_from(row.get::<_, i32>(0)).ok()?.checked_sub(1)?;
                         let mut object = parsed.rows.get(index)?.clone();
-                        if let Some((registered, restricted)) = &shared {
+                        if let Some((registered, restricted, _)) = &shared {
                             object.retain(|key, value| {
                                 !registered.value_restricted(key, value, restricted)
                                     && (restricted.is_empty()

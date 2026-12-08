@@ -50,17 +50,28 @@ pub(crate) async fn companies(
     Ok(companies)
 }
 
+pub(crate) async fn company_name(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+) -> bilibi_database::Result<String> {
+    let parties = PARTIES.get().ok_or(Error::Forbidden)?;
+    let id = OrganisationId::new(company).map_err(|_| Error::Internal)?;
+    Ok(parties
+        .organisation_name(client, scope, id)
+        .await?
+        .map_or_else(|| format!("company {company}"), |found| found.name))
+}
+
 /// The company a new run and its file are filed under. The records of a
 /// company-scoped type belong to the `named` company, else the desk's, else
-/// the tenant's only company, and a run that `starts` writing them needs the
-/// desk there. Any other run takes the desk's company or the tenant's primary
+/// the tenant's only company. Any other run takes the desk's company or the tenant's primary
 /// one: that filing is storage only, grants nothing and needs no desk (ADR 19).
 pub(crate) async fn filing_company(
     client: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
     company_scoped: bool,
     named: Option<i64>,
-    starts: bool,
 ) -> std::result::Result<OrganisationId, crate::WriteError> {
     let no_company = || {
         crate::refused(
@@ -93,9 +104,6 @@ pub(crate) async fn filing_company(
             },
         }
         .id;
-        if starts && crate::work_company(scope, "import these records")? != company {
-            return Err(crate::refused("company_id", crate::access::OTHER_COMPANY));
-        }
         return Ok(company);
     }
     if let Some(company) = desk {

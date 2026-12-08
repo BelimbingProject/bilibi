@@ -96,6 +96,7 @@ fn builtins(actions: bool) -> Vec<BuiltinColumn> {
     let mut columns = vec![
         BuiltinColumn::new("file", "File"),
         BuiltinColumn::new("type", "Records"),
+        BuiltinColumn::new("company", "Company"),
         BuiltinColumn::new("state", "Status"),
         number("rows", "Rows"),
         number("created", "Created"),
@@ -344,6 +345,7 @@ impl Index {
                 }
             }
         }
+        let companies = pages.bulk.run_companies(client, scope, &runs).await?;
         db.release();
         self.runs = runs.clone();
         if self.rows_changed {
@@ -392,6 +394,10 @@ impl Index {
                     })?,
                 )
                 .slot("type", Html::text(pages.bulk.label(&run.record_type)))
+                .slot(
+                    "company",
+                    Html::text(companies.get(&run.id).map_or("—", String::as_str)),
+                )
                 .slot("state", status(run)?)
                 .slot("rows", Html::text(&run.row_count.to_string()))
                 .slot("created", count(counts.create))

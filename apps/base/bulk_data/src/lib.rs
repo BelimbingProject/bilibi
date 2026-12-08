@@ -704,7 +704,7 @@ impl BulkData {
                     Some(registered) => Some((registered, registered.restrictions(&restricted)?)),
                     None => None,
                 },
-                access::FileAccess::Shared(registered, fields) => Some((registered, fields)),
+                access::FileAccess::Shared(registered, fields, _) => Some((registered, fields)),
                 access::FileAccess::Hidden => None,
             };
             let Some(mapping) = &mut run.mapping else {
@@ -796,20 +796,32 @@ impl BulkData {
         {
             match self.file_access(client, scope, &run).await? {
                 access::FileAccess::Own => {}
-                access::FileAccess::Shared(registered, restricted) => {
+                access::FileAccess::Shared(registered, restricted, _) => {
                     let produced = run.produced_mapping(query.pass);
                     let messages =
                         access::messages_readable(registered, &run, produced, &restricted);
                     for row in &mut rows {
-                        match produced {
-                            Some(mapping) => {
-                                if row.source_key.as_deref().is_some_and(|value| {
-                                    registered.source_key_restricted(mapping, value, &restricted)
-                                }) {
-                                    row.source_key = None;
+                        let key_readable = produced.is_some_and(|mapping| {
+                            mapping.source_key.as_deref().is_none_or(|column| {
+                                let value = row.source_key.as_deref().unwrap_or_default();
+                                match run.format {
+                                    Format::Csv => access::cell_readable(
+                                        registered,
+                                        Some(mapping),
+                                        column,
+                                        value,
+                                        &restricted,
+                                    ),
+                                    Format::Jsonl => !registered.field_restricted(
+                                        column,
+                                        Some(value),
+                                        &restricted,
+                                    ),
                                 }
-                            }
-                            None => row.source_key = None,
+                            })
+                        });
+                        if !key_readable {
+                            row.source_key = None;
                         }
                         if let Some(data) = row.data.as_mut() {
                             data.retain(|field, value| {
@@ -843,7 +855,7 @@ impl BulkData {
     /// those whose columns the file has.
     pub async fn mappings(
         &self,
-        client: &impl GenericClient,
+        client: &(impl GenericClient + Sync),
         scope: &Scope,
         record_type: &str,
         header: Option<&[String]>,
@@ -1036,7 +1048,7 @@ impl BulkData {
             }
             Action::Undo { run, version } => {
                 bilibi_authz::authorize_key(client, scope, VIEW).await?;
-                let run = self.ready_undo(client, scope, *run, *version).await?;
+                let (run, _) = self.ready_undo(client, scope, *run, *version).await?;
                 Ok(json!({
                     "summary": format!("{} the undo of {}; only records it created and nobody changed are removed", if run.state == RunState::Undoing { "Resume" } else { "Start" }, run.file_name),
                     "run_id": run.id,
@@ -1050,13 +1062,15 @@ impl BulkData {
                 name,
                 mapping,
             } => {
+                let mut at = scope.clone();
                 if let Some(id) = run {
                     let source = store::row(client, scope, *id, false).await?;
-                    self.check_mapping_source(client, scope, &source, record_type)
+                    at = self
+                        .check_mapping_source(client, scope, &source, record_type)
                         .await?;
                 }
                 let (name, existing) = self
-                    .saveable(client, scope, record_type, name, mapping, false)
+                    .saveable(client, &at, record_type, name, mapping, false)
                     .await?;
                 Ok(
                     json!({"summary": if existing.is_some() { format!("Replace the saved mapping {name}") } else { format!("Save the mapping {name}") }, "record_type": record_type, "name": name, "columns": mapping.columns(), "replaces": existing.is_some()}),
@@ -1156,13 +1170,14 @@ impl BulkData {
                     Pass::Run
                 };
                 let old = store::load(tx.sql(), scope, *run, true).await?;
-                self.ready(tx.sql(), scope, &old, *version, pass, mapping)
+                let at = self
+                    .ready(tx.sql(), scope, &old, *version, pass, mapping)
                     .await?;
                 let job = self
                     .queue
                     .enqueue_for(
                         tx,
-                        scope,
+                        &at,
                         WORKER,
                         json!({"run": old.id, "pass": pass.as_str()}),
                     )
@@ -1218,7 +1233,7 @@ impl BulkData {
             }
             Action::Resume { run, version } => {
                 let old = store::load(tx.sql(), scope, *run, true).await?;
-                let pass = self.resumable(tx.sql(), scope, &old, *version).await?;
+                let (pass, at) = self.resumable(tx.sql(), scope, &old, *version).await?;
                 let id = old.id;
                 let kept = old.held && access::release_held(tx, scope, old.job_id).await?;
                 let run = if kept {
@@ -1258,7 +1273,7 @@ impl BulkData {
                         .queue
                         .enqueue_for(
                             tx,
-                            scope,
+                            &at,
                             WORKER,
                             json!({"run": old.id, "pass": pass.as_str()}),
                         )
@@ -1319,7 +1334,7 @@ impl BulkData {
             }
             Action::Undo { run, version } => {
                 bilibi_authz::authorize_key(tx.sql(), scope, VIEW).await?;
-                let old = self.ready_undo(tx.sql(), scope, *run, *version).await?;
+                let (old, at) = self.ready_undo(tx.sql(), scope, *run, *version).await?;
                 let resuming = old.state == RunState::Undoing;
                 let id = old.id;
                 let kept =
@@ -1359,7 +1374,7 @@ impl BulkData {
                 } else {
                     let job = self
                         .queue
-                        .enqueue_for(tx, scope, undo::WORKER, json!({"run": old.id}))
+                        .enqueue_for(tx, &at, undo::WORKER, json!({"run": old.id}))
                         .await?;
                     tx.mutate(move |sql| Box::pin(async move {
                         let row = sql.query_one(&format!("UPDATE base_bulk_data_runs SET state='undoing',undo_next_row=CASE WHEN $4 THEN undo_next_row ELSE 0 END,job_id=$3,undo_started_at=CASE WHEN $4 THEN undo_started_at ELSE clock_timestamp() END,undo_finished_at=NULL,version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING {}", store::COLUMNS), &[&tenant, &id, &job.id(), &resuming]).await?;
@@ -1377,13 +1392,15 @@ impl BulkData {
             } => {
                 let registered = self.registered(record_type)?;
                 self.guard_import_copy(tx.sql(), scope, registered).await?;
+                let mut at = scope.clone();
                 if let Some(id) = run {
                     let source = store::lock(tx.sql(), scope, *id).await?;
-                    self.check_mapping_source(tx.sql(), scope, &source, record_type)
+                    at = self
+                        .check_mapping_source(tx.sql(), scope, &source, record_type)
                         .await?;
                 }
                 let (name, existing) = self
-                    .saveable(tx.sql(), scope, record_type, name, mapping, true)
+                    .saveable(tx.sql(), &at, record_type, name, mapping, true)
                     .await?;
                 let columns = json!(mapping.columns());
                 let value = serde_json::to_value(mapping).map_err(|_| Error::Internal)?;
@@ -1431,7 +1448,7 @@ impl BulkData {
         version: i64,
         pass: Pass,
         mapping: &Mapping,
-    ) -> std::result::Result<(), WriteError> {
+    ) -> std::result::Result<Scope, WriteError> {
         bilibi_authz::authorize_key(client, scope, VIEW).await?;
         if run.version != version {
             return Err(WriteError::Stale);
@@ -1447,21 +1464,21 @@ impl BulkData {
         }
         let registered = self.registered(&run.record_type)?;
         let import = registered.import()?;
-        if access::outside_run_company(scope, registered.company_scoped, run) {
-            return Err(refused("run_id", access::OTHER_COMPANY));
-        }
-        registered.authorize_import(client, scope).await?;
+        let at = self
+            .require_import_scope(client, scope, registered, run.company)
+            .await?;
         if run.started_by != scope.user()
             && (pass == Pass::Preview || run.mapping.as_ref() != Some(mapping))
         {
             return Err(refused("run_id", access::OTHER_STARTER));
         }
         if run.format == Format::Jsonl {
-            self.require_fields(client, scope, registered, run, Some(mapping))
+            self.require_fields(client, &at, registered, run, Some(mapping))
                 .await?;
-            return mapping.check_structured(&run.header, import.duplicates.is_some());
+            mapping.check_structured(&run.header, import.duplicates.is_some())?;
+            return Ok(at);
         }
-        let (offered, restricted) = self.offered(client, scope, registered).await?;
+        let (offered, restricted) = self.offered(client, &at, registered).await?;
         let restricted: Vec<&Field> = restricted.iter().collect();
         let mut errors = mapping
             .check(
@@ -1484,7 +1501,7 @@ impl BulkData {
                 continue;
             };
             let found =
-                store::completed_parent(client, scope, &self.parent_types(parent_type), parent)
+                store::completed_parent(client, &at, &self.parent_types(parent_type), parent)
                     .await?;
             if !found {
                 errors
@@ -1497,7 +1514,7 @@ impl BulkData {
             }
         }
         if errors.is_empty() {
-            Ok(())
+            Ok(at)
         } else {
             Err(WriteError::Invalid(errors))
         }
@@ -1517,7 +1534,7 @@ impl BulkData {
         scope: &Scope,
         run: &Run,
         version: i64,
-    ) -> std::result::Result<Pass, WriteError> {
+    ) -> std::result::Result<(Pass, Scope), WriteError> {
         bilibi_authz::authorize_key(client, scope, VIEW).await?;
         if run.version != version {
             return Err(WriteError::Stale);
@@ -1537,13 +1554,12 @@ impl BulkData {
             .pass
             .ok_or_else(|| refused("run_id", "has no pass to continue"))?;
         let registered = self.registered(&run.record_type)?;
-        if access::outside_run_company(scope, registered.company_scoped, run) {
-            return Err(refused("run_id", access::OTHER_COMPANY));
-        }
-        registered.authorize_import(client, scope).await?;
-        self.require_fields(client, scope, registered, run, run.mapping.as_ref())
+        let at = self
+            .require_import_scope(client, scope, registered, run.company)
             .await?;
-        Ok(pass)
+        self.require_fields(client, &at, registered, run, run.mapping.as_ref())
+            .await?;
+        Ok((pass, at))
     }
     fn cancellable(run: &Run, version: i64) -> std::result::Result<(), WriteError> {
         if run.version != version {
@@ -1566,7 +1582,7 @@ impl BulkData {
         scope: &Scope,
         run: &Run,
         record_type: &str,
-    ) -> std::result::Result<(), WriteError> {
+    ) -> std::result::Result<Scope, WriteError> {
         if run.record_type != record_type
             || run.erased
             || !run.state.open()
@@ -1577,7 +1593,9 @@ impl BulkData {
         if run.started_by != scope.user() {
             return Err(refused("run_id", access::OTHER_STARTER));
         }
-        Ok(())
+        let registered = self.registered(record_type)?;
+        self.require_import_scope(client, scope, registered, run.company)
+            .await
     }
 
     async fn saveable(

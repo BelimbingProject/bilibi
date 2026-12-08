@@ -165,17 +165,17 @@ impl BulkData {
         scope: &Scope,
         run_id: i64,
         version: i64,
-    ) -> std::result::Result<Run, crate::WriteError> {
+    ) -> std::result::Result<(Run, Scope), crate::WriteError> {
         bilibi_authz::authorize_key(client, scope, CREATE).await?;
         let run = store::load(client, scope, run_id, true).await?;
         if run.version != version {
             return Err(crate::WriteError::Stale);
         }
         let registered = self.registered(&run.record_type)?;
-        if crate::access::outside_run_company(scope, registered.company_scoped, &run) {
-            return Err(crate::refused("run_id", crate::access::OTHER_COMPANY));
-        }
-        registered.authorize_import(client, scope).await?;
+        let at = self
+            .require_import_scope(client, scope, registered, run.company)
+            .await?;
+        bilibi_authz::authorize_key(client, &at, CREATE).await?;
         let availability = self.undo_availability(client, scope, &run).await?;
         if !availability.supported {
             return Err(crate::refused("run_id", "has no owner removal operation"));
@@ -200,7 +200,7 @@ impl BulkData {
                 "is past its undo period or created no records that remain to remove",
             ));
         }
-        Ok(run)
+        Ok((run, at))
     }
 
     /// Prove that one owner record is still an untouched create result of the
@@ -222,7 +222,7 @@ impl BulkData {
         if run.erased
             || run.state != RunState::Undoing
             || run.record_type != record_type
-            || crate::access::outside_run_company(scope, registered.company_scoped, &run)
+            || crate::access::outside_company(scope, registered.company_scoped, run.company)
         {
             return Err(Error::Forbidden);
         }
@@ -256,7 +256,7 @@ impl BulkData {
         if run.erased
             || run.state != RunState::Undoing
             || run.record_type != record_type
-            || crate::access::outside_run_company(scope, registered.company_scoped, &run)
+            || crate::access::outside_company(scope, registered.company_scoped, run.company)
         {
             return Err(Error::Forbidden);
         }

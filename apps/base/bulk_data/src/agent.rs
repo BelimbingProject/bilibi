@@ -161,9 +161,14 @@ impl ReadHandler for Read {
                     let (page, size) = page(input);
                     let offset = (page - 1) * size;
                     let (runs, total) = bulk.runs(client, scope, offset, size).await?;
+                    let companies = bulk.run_companies(client, scope, &runs).await?;
                     let entries = runs
                         .iter()
-                        .map(|run| run.json(bulk.label(&run.record_type)))
+                        .map(|run| {
+                            let mut entry = run.json(bulk.label(&run.record_type));
+                            entry["company"] = json!(companies.get(&run.id));
+                            entry
+                        })
                         .collect();
                     Output::Page(Page {
                         entries: Data::Json(Value::Array(entries)),
@@ -175,13 +180,19 @@ impl ReadHandler for Read {
                 Self::Get => {
                     let run = bulk.run(client, scope, id(input, "run_id")?).await?;
                     let mut answer = run.json(bulk.label(&run.record_type));
+                    let companies = bulk
+                        .run_companies(client, scope, std::slice::from_ref(&run))
+                        .await?;
+                    answer["company"] = json!(companies.get(&run.id));
+                    let at = bulk.run_scope(client, scope, &run).await?;
+                    let viewer = at.as_ref().unwrap_or(scope);
                     let (fitting, parents) = match bulk
-                        .mappings(client, scope, &run.record_type, Some(&run.header))
+                        .mappings(client, viewer, &run.record_type, Some(&run.header))
                         .await
                     {
                         Ok(mappings) => (
                             mappings,
-                            bulk.parents(client, scope, &run.record_type).await?,
+                            bulk.parents(client, viewer, &run.record_type).await?,
                         ),
                         Err(Error::Forbidden | Error::NotFound) => Default::default(),
                         Err(error) => return Err(error.into()),

@@ -642,11 +642,13 @@ impl Detail {
                     .and_then(|id| id.parse::<i64>().ok());
                 let client = db.get().await?;
                 let run = self.pages.bulk.run(&**client, scope, self.id).await?;
+                let at = self.pages.bulk.run_scope(&**client, scope, &run).await?;
+                let viewer = at.as_ref().unwrap_or(scope);
                 let saved = if run.state.open() && !run.erased {
                     match self
                         .pages
                         .bulk
-                        .mappings(&**client, scope, &run.record_type, Some(&run.header))
+                        .mappings(&**client, viewer, &run.record_type, Some(&run.header))
                         .await
                     {
                         Ok(mappings) => mappings.into_iter().find(|saved| Some(saved.id) == chosen),
@@ -661,7 +663,7 @@ impl Detail {
                         let info = match self
                             .pages
                             .bulk
-                            .record_type(&**client, scope, &run.record_type)
+                            .record_type(&**client, viewer, &run.record_type)
                             .await
                         {
                             Ok(info) => info,
@@ -769,9 +771,16 @@ impl Detail {
         let object = db.get_mut().await?;
         let client: &tokio_postgres::Client = object;
         let mut run = pages.bulk.run(client, scope, self.id).await?;
+        let at = pages.bulk.run_scope(client, scope, &run).await?;
+        let viewer = at.as_ref().unwrap_or(scope);
+        let company = pages
+            .bulk
+            .run_companies(client, scope, std::slice::from_ref(&run))
+            .await?
+            .remove(&run.id);
         let info = match pages
             .bulk
-            .record_type(client, scope, &run.record_type)
+            .record_type(client, viewer, &run.record_type)
             .await
         {
             Ok(info) => Some(info),
@@ -786,7 +795,7 @@ impl Detail {
         if info.is_some() && run.state.open() && !run.erased {
             match pages
                 .bulk
-                .mappings(client, scope, &run.record_type, Some(&run.header))
+                .mappings(client, viewer, &run.record_type, Some(&run.header))
                 .await
             {
                 Ok(mappings) => {
@@ -794,7 +803,7 @@ impl Detail {
                         .into_iter()
                         .map(|saved| (saved.name, saved.id.to_string()))
                         .collect();
-                    self.parents = pages.bulk.parents(client, scope, &run.record_type).await?;
+                    self.parents = pages.bulk.parents(client, viewer, &run.record_type).await?;
                 }
                 Err(Error::Forbidden | Error::NotFound) => {}
                 Err(error) => return Err(error),
@@ -892,7 +901,7 @@ impl Detail {
             title_actions: status(&run)?,
             actions: header_actions,
         })?);
-        parts.push(self.facts(&run, &label, &display)?);
+        parts.push(self.facts(&run, &label, company.as_deref(), &display)?);
         if run.erased {
             parts.push(render(Alert {
                 kind: StatusKind::Info,
@@ -948,9 +957,7 @@ impl Detail {
             run.preview
         };
         if counts.done() > 0 || live_stream {
-            let readable = info.as_ref().filter(|info| {
-                own || !crate::access::outside_run_company(scope, info.company_scoped, &run)
-            });
+            let readable = info.as_ref().filter(|_| own || at.is_some());
             parts.push(self.results(&run, readable, pass, &results, total, counts)?);
         }
         if self.confirm.is_some() {
@@ -968,6 +975,7 @@ impl Detail {
         &self,
         run: &Run,
         label: &str,
+        company: Option<&str>,
         display: &bilibi_datetime::DisplayContext,
     ) -> Result<Html> {
         let progress = if run.state == RunState::Undoing {
@@ -1011,6 +1019,16 @@ impl Detail {
                 value: when(display, "import-uploaded-at", run.created_at)?,
             },
         ];
+        if let Some(company) = company {
+            items.insert(
+                1,
+                Fact {
+                    title: "Company",
+                    id: "import-company",
+                    value: Html::text(company),
+                },
+            );
+        }
         if let Some(finished) = run.finished_at {
             items.push(Fact {
                 title: "Finished",
