@@ -297,10 +297,7 @@ impl ScanJob {
             }) {
                 Some(metadata.id)
             } else {
-                let clean = self
-                    .documents
-                    .media
-                    .download_attachment(db, scope, &media_id)
+                let clean = crate::files::staged_bytes(&self.documents.media, db, scope, &media_id)
                     .await
                     .map_err(|error| Error::Refused(format!("Media download failed: {error}")))?;
                 let metadata = self
@@ -313,7 +310,7 @@ impl ScanJob {
                             subject: subject.clone(),
                             kind: crate::files::FILE_KIND.into(),
                         },
-                        &clean.bytes,
+                        &clean,
                         &content_type,
                     )
                     .await

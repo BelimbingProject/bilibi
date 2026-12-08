@@ -2,7 +2,7 @@
 //! every read passes. A stream (the Web host's media routes) is sent as it is
 //! read, never held in memory whole, and takes one of [`MAX_STREAMS`] slots or
 //! is refused `Busy`. A read that needs the whole file in memory (an export,
-//! a scan, an owner's own use) waits for one of [`MAX_LOADS`] slots.
+//! an owner's own use) waits for one of [`MAX_LOADS`] slots.
 use crate::{
     release_if_idle, storage, Error, FileStream, Media, Part, Result, Stored, StreamFile, EXTERNAL,
 };
@@ -18,8 +18,8 @@ use tokio_postgres::GenericClient;
 /// Files sent at once by the media routes. Each holds an open file and a
 /// small buffer, no connection; one more is refused `Busy` (503).
 pub(crate) const MAX_STREAMS: usize = 64;
-/// Whole files in memory at once (each at most `media.max_bytes`, or
-/// `media.stream_max_bytes` for a streamed attachment); one more waits its turn.
+/// Whole files in memory at once; one more waits its turn. `media.max_bytes`
+/// and `media.stream_max_bytes` limit a file when it is stored, not when read.
 pub(crate) const MAX_LOADS: usize = 4;
 
 fn now() -> u64 {

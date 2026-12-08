@@ -230,6 +230,8 @@ poisons the whole transaction and the outer commit fails.
 
 A queued or scheduled job, or an owner write made without a signed-in person (such as a public form creating a record), may transition or adopt a subject and may start or drive a process run with the named system principal from its sealed `Scope`. The owner declares the principal and the capabilities it may use; an administrator grants those capabilities in the same tenant. Workflow rechecks the owner policy for every operation: `Transition` or `Adopt` for status writes, and both the subject and process adapters for each run write. A transition also rechecks its edge capability and every guard. The mutation context must name the same tenant and exact principal, with no impersonator or agent. Audit, and a transition's history fact, then name `System · <principal>`. Explicit reconciliation, comments, recorded facts, approval actions and human actions still require a person.
 
+A transition is refused while an operator views as someone else (Administration › View as), before anything is written: `Error::Refused("Not while viewing as someone else.")`. View as is for seeing what someone sees, not for doing their work, and a transition's outbox delivery is a queued job, which Queue refuses from an impersonated transaction. Pages and AI Connect show the reason as it stands. An owner's preview of a write that transitions (a review or confirm step) calls `Engine::preview_transition(scope)` so it refuses the same way. `available` still lists the edges, and recorded facts and comments are not refused for this reason.
+
 Lock order is owner row, then flow and status definitions (`FOR SHARE`), then the subject binding (`FOR UPDATE`).
 
 `Request` accepts `expected_version`, `comment` (≤ 16,000 bytes),
@@ -282,7 +284,10 @@ cargo run -p bilibi-workflow --example owner -- available 4 1
 cargo run -p bilibi-workflow --example owner -- approve 4 1
 cargo run -p bilibi-workflow --example owner -- history 4 1
 cargo run -p bilibi-workflow --example owner -- history-registry 4 1
+cargo run -p bilibi-workflow --example owner -- proof-viewing-as 4/impersonator/1 21
 ```
+
+`proof-viewing-as` checks that account 4 viewed as by operator 1 is refused with "Not while viewing as someone else." in `preview_transition` and in the transition of record 21, that nothing is written (status, version, history, outbox and delivery jobs), and that account 4's own transition of the record then goes through.
 
 To prove an unattended transition, use the reference principal from this disposable fixture:
 

@@ -22,8 +22,19 @@ impl Scanner for FixtureScanner {
     fn version(&self) -> String {
         "1".into()
     }
-    fn scan<'a>(&'a self, bytes: &'a [u8], _facts: ScanFacts<'a>) -> ScanFuture<'a> {
+    fn scan<'a>(
+        &'a self,
+        file: &'a mut (dyn tokio::io::AsyncRead + Send + Unpin),
+        _facts: ScanFacts<'a>,
+    ) -> ScanFuture<'a> {
         Box::pin(async move {
+            let mut bytes = Vec::new();
+            if tokio::io::AsyncReadExt::read_to_end(file, &mut bytes)
+                .await
+                .is_err()
+            {
+                return Verdict::Unavailable;
+            }
             if bytes.starts_with(b"slow") {
                 while !self.release.exists() {
                     tokio::time::sleep(Duration::from_millis(250)).await;

@@ -7,6 +7,11 @@
 //! over the field catalog's record types), so the list never shows a value the
 //! record's own page would not.
 //!
+//! Beside the search, exact filters pick one record (`record_kind` and
+//! `record_id`, matched whole against the recorded kind and ID) and one actor
+//! (`actor_type` and `actor_id`), so record 4's trail never shows record 14 or
+//! job 4 (`exact`).
+//!
 //! The list reads one period at a time (`period::ListPeriod`, the last 30 days
 //! by default), counts its matches only up to `bilibi_audit::MAX_COUNT` and
 //! orders by time alone, because the ledger can be large.
@@ -20,11 +25,12 @@
 //! text in the diff keeps it.
 use crate::{
     diff,
+    exact::{self, ACTOR_ID, ACTOR_TYPE, RECORD_ID, RECORD_KIND},
     period::{Changed, ListPeriod},
     present,
 };
 use askama::Template;
-use bilibi_audit::{MutationEntry, MutationPage, MutationQuery, MAX_PAGE_SIZE};
+use bilibi_audit::{MutationEntry, MutationPage, MutationQuery, ACTOR_TYPES, MAX_PAGE_SIZE};
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy};
 use bilibi_locale::Locales;
@@ -42,7 +48,7 @@ use bilibi_ui::{
 };
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, LazyLock},
     time::SystemTime,
 };
@@ -59,10 +65,20 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
         default_sort: Some("occurred_at".into()),
         page_sizes: PAGE_SIZES.to_vec(),
         page_size_param: "page_size".into(),
-        filters: BTreeMap::from([(
-            "event".into(),
-            Filter::one_of(&["", "created", "updated", "deleted"], ""),
-        )]),
+        filters: BTreeMap::from([
+            (
+                "event".into(),
+                Filter::one_of(&["", "created", "updated", "deleted"], ""),
+            ),
+            (RECORD_KIND.into(), Filter::string("")),
+            (RECORD_ID.into(), Filter::string("")),
+            (ACTOR_TYPE.into(), {
+                let mut any = vec![""];
+                any.extend_from_slice(&ACTOR_TYPES);
+                Filter::one_of(&any, "")
+            }),
+            (ACTOR_ID.into(), Filter::string("")),
+        ]),
         ..ListSpec::default()
     }
     .shared()
@@ -117,6 +133,14 @@ struct Shown {
     display: DisplayContext,
     /// Why the chosen range lists nothing, when it cannot be resolved.
     range_error: Option<&'static str>,
+    /// Why an exact filter lists nothing: an ID without its kind or type.
+    filter_error: Option<&'static str>,
+}
+
+/// The exact filters as the read takes them.
+struct Exact {
+    record: (String, String),
+    actor_id: Option<i64>,
 }
 
 pub(crate) struct Mutations {
@@ -136,113 +160,6 @@ fn render(fragment: impl Template) -> Result<Html> {
     Html::render(&fragment).map_err(|_| Error::Internal)
 }
 
-/// Reads the reader's withheld fields for the kinds on this page and takes
-/// their values out of each entry, the one place a stored mutation becomes a
-/// read model for a screen.
-pub(crate) async fn withhold(
-    client: &(impl tokio_postgres::GenericClient + Sync),
-    scope: &Scope,
-    entries: &mut [MutationEntry],
-) -> Result<()> {
-    let kinds: Vec<&str> = entries
-        .iter()
-        .map(|entry| entry.auditable_type.as_str())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let withheld = bilibi_authz::fields::withheld_by_record_type(client, scope, &kinds).await?;
-    if withheld.is_empty() {
-        return Ok(());
-    }
-    // A masked field shows its partial old and new values (ADR 05); only the
-    // rest of what is restricted is taken out.
-    let masked = bilibi_authz::fields::masked_by_record_type(client, scope, &kinds).await?;
-    for entry in entries {
-        let masks = masked.get(&entry.auditable_type);
-        // A masked change whose partial values read the same (two emails at
-        // one domain) would vanish from the diff; it shows as withheld instead.
-        let mut collapsed = std::collections::HashSet::new();
-        if let Some(masks) = masks {
-            let before: Vec<(String, Option<Value>, Option<Value>)> = masks
-                .keys()
-                .map(|field| {
-                    (
-                        field.clone(),
-                        entry.old_values.get(field).cloned(),
-                        entry.new_values.get(field).cloned(),
-                    )
-                })
-                .collect();
-            bilibi_authz::fields::apply_masks(&mut entry.old_values, masks);
-            bilibi_authz::fields::apply_masks(&mut entry.new_values, masks);
-            for (field, old, new) in before {
-                if old != new && entry.old_values.get(&field) == entry.new_values.get(&field) {
-                    collapsed.insert(field);
-                }
-            }
-        }
-        if let Some(fields) = withheld.get(&entry.auditable_type) {
-            let fields: std::collections::HashSet<String> = fields
-                .iter()
-                .filter(|field| {
-                    collapsed.contains(*field) || !masks.is_some_and(|m| m.contains_key(*field))
-                })
-                .cloned()
-                .collect();
-            entry.withhold(&fields);
-            withhold_custom(entry, &fields);
-        }
-    }
-    Ok(())
-}
-
-/// Owners audit a record's tenant custom values as one `custom_fields` object
-/// (Custom Fields README), while a restriction names the field `cf_<key>`. A
-/// withheld custom field leaves that object too; a change to it still shows as
-/// a withheld `custom_fields.<key>` row, and an object left empty goes.
-fn withhold_custom(entry: &mut MutationEntry, fields: &std::collections::HashSet<String>) {
-    const NESTED: &str = "custom_fields";
-    let mut emptied = false;
-    for key in fields
-        .iter()
-        .filter_map(|field| bilibi_grid::custom_key(field))
-    {
-        let value = |values: &Value| {
-            values
-                .get(NESTED)
-                .and_then(|custom| custom.get(key))
-                .cloned()
-        };
-        let (old, new) = (value(&entry.old_values), value(&entry.new_values));
-        if old.is_none() && new.is_none() {
-            continue;
-        }
-        for values in [&mut entry.old_values, &mut entry.new_values] {
-            if let Some(Value::Object(custom)) = values.get_mut(NESTED) {
-                custom.remove(key);
-            }
-        }
-        emptied = true;
-        if entry.event != "updated" || old != new {
-            entry.withheld.push(format!("{NESTED}.{key}"));
-        }
-    }
-    if emptied {
-        for values in [&mut entry.old_values, &mut entry.new_values] {
-            if let Value::Object(object) = values {
-                if object
-                    .get(NESTED)
-                    .and_then(Value::as_object)
-                    .is_some_and(serde_json::Map::is_empty)
-                {
-                    object.remove(NESTED);
-                }
-            }
-        }
-        entry.withheld.sort();
-    }
-}
-
 impl Mutations {
     pub(crate) fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
         Ok(Self {
@@ -256,10 +173,23 @@ impl Mutations {
         })
     }
 
-    fn query(&self, since: SystemTime, until: SystemTime) -> MutationQuery {
+    /// The exact filters, or why they cannot be read.
+    fn exact(&self) -> std::result::Result<Exact, &'static str> {
+        let filter = |key: &str| self.list.filters[key].as_str();
+        Ok(Exact {
+            record: exact::record(filter(RECORD_KIND), filter(RECORD_ID))?,
+            actor_id: exact::actor_id(filter(ACTOR_TYPE), filter(ACTOR_ID))?,
+        })
+    }
+
+    fn query(&self, since: SystemTime, until: SystemTime, exact: &Exact) -> MutationQuery {
         MutationQuery {
             search: self.list.search.clone(),
             event: self.list.filters["event"].clone(),
+            auditable_type: exact.record.0.clone(),
+            auditable_id: exact.record.1.clone(),
+            actor_type: self.list.filters[ACTOR_TYPE].clone(),
+            actor_id: exact.actor_id,
             since,
             until,
             descending: self.list.sort_dir != Some(SortDir::Asc),
@@ -274,17 +204,39 @@ impl Mutations {
         let client = db.get_mut().await?;
         let display = self.pages.display(&**client, scope).await?;
         let (since, until, range_error) = self.period.resolve(&display);
-        let mut page =
-            bilibi_audit::list_mutations(&mut *client, scope, &self.query(since, until)).await?;
-        // A read that timed out has no total to clamp against.
-        if !page.timed_out
-            && self
-                .list
-                .clamp_to_last_page(page.total_entries.div_ceil(self.list.page_size), true)
-        {
-            page = bilibi_audit::list_mutations(&mut *client, scope, &self.query(since, until))
+        let (page, filter_error) = match self.exact() {
+            Ok(exact) => {
+                let mut page = bilibi_audit::list_mutations(
+                    &mut *client,
+                    scope,
+                    &self.query(since, until, &exact),
+                )
                 .await?;
-        }
+                // A read that timed out has no total to clamp against.
+                if !page.timed_out
+                    && self
+                        .list
+                        .clamp_to_last_page(page.total_entries.div_ceil(self.list.page_size), true)
+                {
+                    page = bilibi_audit::list_mutations(
+                        &mut *client,
+                        scope,
+                        &self.query(since, until, &exact),
+                    )
+                    .await?;
+                }
+                (page, None)
+            }
+            Err(message) => (
+                MutationPage {
+                    entries: Vec::new(),
+                    total_entries: 0,
+                    more: false,
+                    timed_out: false,
+                },
+                Some(message),
+            ),
+        };
         // The rows changed: ListColumns forgets an unfinished add box, and an
         // open diff belongs to a row no longer shown.
         self.columns
@@ -295,6 +247,7 @@ impl Mutations {
             page,
             display,
             range_error,
+            filter_error,
         });
         Ok(())
     }
@@ -312,7 +265,7 @@ impl Mutations {
         let mut entries = shown.page.entries.clone();
         {
             let client = db.get().await?;
-            withhold(&**client, scope, &mut entries).await?;
+            crate::withhold::withhold(&**client, scope, &mut entries).await?;
         }
         let form = self.list.filters_form();
         let mut toolbar = FilterToolbar::new(
@@ -337,6 +290,28 @@ impl Mutations {
                         ("Deleted", "deleted"),
                     ]),
                 ),
+                ToolbarControl::text(
+                    "mutations-record-kind",
+                    RECORD_KIND,
+                    "Record kind",
+                    &form[RECORD_KIND],
+                )
+                .hint("The whole kind as recorded, such as core.document.document."),
+                ToolbarControl::text(
+                    "mutations-record-id",
+                    RECORD_ID,
+                    "Record ID",
+                    &form[RECORD_ID],
+                )
+                .hint("With a record kind: the number after # under the subject."),
+                ToolbarControl::select(
+                    "mutations-actor-type",
+                    ACTOR_TYPE,
+                    "Filter by actor type",
+                    &form[ACTOR_TYPE],
+                    exact::actor_types(&[]),
+                ),
+                exact::actor_id_control("mutations", &form[ACTOR_ID]),
             ],
         );
         toolbar.class = "mb-0 min-w-0 flex-1";
@@ -396,7 +371,7 @@ impl Mutations {
         table.framed = false;
         table.caption = "Data mutations";
         if shown.page.total_entries == 0 {
-            let narrowed = !(self.list.search.is_empty() && self.list.filters["event"].is_empty());
+            let narrowed = self.list.has_filters();
             table.empty = Some(TableEmpty::Content(Html::text(if shown.page.timed_out {
                 "Nothing to show: the search was stopped before it finished."
             } else if narrowed {
@@ -418,6 +393,7 @@ impl Mutations {
             toolbar,
             period: render(self.period.filter.clone())?,
             range_error: shown.range_error,
+            filter_error: shown.filter_error,
             timed_out: shown.page.timed_out,
             more: shown.page.more,
             table: render(table)?,
@@ -434,6 +410,7 @@ struct MutationsView {
     toolbar: Html,
     period: Html,
     range_error: Option<&'static str>,
+    filter_error: Option<&'static str>,
     timed_out: bool,
     more: bool,
     table: Html,

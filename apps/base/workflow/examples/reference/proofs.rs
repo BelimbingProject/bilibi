@@ -1,4 +1,5 @@
-//! Checks that exit 1 when a delivery, maintenance or bell bound is broken.
+//! Checks that exit 1 when a delivery, maintenance, bell or View as bound is
+//! broken.
 //! Each runs real transactions on the disposable specimen database after
 //! `init`; `proof-bell` also needs `approval-init`.
 use bilibi_database::{Db, Error, MutationBoundary, Result};
@@ -102,6 +103,92 @@ pub async fn delivery(
     let _ = stop.send(true);
     running.await.map_err(|_| Error::Internal)??;
     leased
+}
+
+/// Reference record `id`'s status and version, its history facts, and every
+/// transition outbox row and delivery job.
+async fn written(db: &Db, id: i64) -> Result<(String, i64, i64, i64, i64)> {
+    let row = db.get().await?.query_one(
+        "SELECT r.status,r.version,\
+         (SELECT count(*) FROM base_workflow_status_history h JOIN base_workflow_bindings b ON b.id=h.binding_id WHERE b.tenant_id=1 AND b.subject_type='reference.record' AND b.subject_id=r.id),\
+         (SELECT count(*) FROM base_workflow_transition_outbox),\
+         (SELECT count(*) FROM base_queue_jobs WHERE worker_id='base/workflow-transition-delivery') \
+         FROM workflow_reference_records r WHERE r.tenant_id=1 AND r.id=$1",
+        &[&id],
+    ).await?;
+    Ok((row.get(0), row.get(1), row.get(2), row.get(3), row.get(4)))
+}
+
+/// A transition while viewing as someone else (Administration › View as) is
+/// refused up front with its stable reason, in the preview and in the
+/// transition, and writes nothing: no status, history, outbox row or delivery
+/// job. The same person's own transition of record `id` then goes through.
+pub async fn viewing_as(
+    db: &mut Db,
+    engine: &Engine,
+    viewing: &Scope,
+    own: &Scope,
+    id: i64,
+) -> Result<()> {
+    const REASON: &str = "Not while viewing as someone else.";
+    let refused =
+        |error: Option<&Error>| matches!(error, Some(Error::Refused(why)) if why == REASON);
+    check(
+        viewing.impersonator().is_some() && own.impersonator().is_none(),
+        "the first scope views as the account, the second is the account's own",
+    )?;
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO workflow_reference_records(id,tenant_id) VALUES($1,1) ON CONFLICT DO NOTHING",
+            &[&id],
+        )
+        .await?;
+    let before = written(db, id).await?;
+    let preview = engine.preview_transition(viewing);
+    check(
+        refused(preview.as_ref().err()),
+        &format!("the transition preview while viewing as: {preview:?}"),
+    )?;
+    let request = || Request {
+        expected_version: Some(before.1),
+        ..Request::default()
+    };
+    let moved = engine
+        .transition(db, viewing, "ReferenceRecord", id, "approved", request())
+        .await;
+    check(
+        refused(moved.as_ref().err()),
+        &format!(
+            "the transition while viewing as: {:?}",
+            moved.as_ref().map(|fact| fact.id)
+        ),
+    )?;
+    let after = written(db, id).await?;
+    check(
+        after == before,
+        &format!("nothing written while viewing as: before={before:?} after={after:?}"),
+    )?;
+    check(
+        engine.preview_transition(own).is_ok(),
+        "the transition preview of the account's own session",
+    )?;
+    let fact = engine
+        .transition(db, own, "ReferenceRecord", id, "approved", request())
+        .await?;
+    let after = written(db, id).await?;
+    check(
+        fact.status == "approved"
+            && after.0 == "approved"
+            && after.1 == before.1 + 1
+            && after.2 == before.2 + 1
+            && after.3 == before.3 + 1
+            && after.4 == before.4 + 1,
+        &format!(
+            "the account's own transition: history={} after={after:?}",
+            fact.id
+        ),
+    )
 }
 
 /// A maintenance pass leaves no Audit row for a run it did not change,

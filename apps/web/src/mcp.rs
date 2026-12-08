@@ -108,6 +108,7 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
             client_identity: None,
             targets: Vec::new(),
             refusal: None,
+            idle_poll: false,
         });
         return response;
     };
@@ -166,6 +167,7 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
                     client_identity: None,
                     targets: Vec::new(),
                     refusal: None,
+                    idle_poll: false,
                 });
                 return response;
             }
@@ -305,6 +307,11 @@ fn answer(
         }
         _ => None,
     };
+    // An idle `chat_next` leaves no exchange row (`Exchange::idle_poll`).
+    let idle_poll = operation == "mcp.chat_next"
+        && matches!(&outcome, Outcome::Reply(reply)
+            if reply.pointer("/result/isError").and_then(Value::as_bool) == Some(false)
+                && reply.pointer("/result/structuredContent").is_some_and(api::is_idle_poll));
     let mut response = match outcome {
         Outcome::Accepted => StatusCode::ACCEPTED.into_response(),
         Outcome::Reply(reply) => api::reply(StatusCode::OK, record_urls(app, reply)),
@@ -318,6 +325,7 @@ fn answer(
         client_identity: None,
         targets,
         refusal,
+        idle_poll,
     });
     response
 }

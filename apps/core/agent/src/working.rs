@@ -450,7 +450,7 @@ impl WriteHandler for SwitchTenant {
                         )
                         .await?;
                         let cancelled = crate::confirmations::cancel_pending_in(sql, &[id]).await?;
-                        let (_, chat_changes) = crate::chat::fail_queued_for_connections_in(
+                        let (_, chat_changes) = crate::chat_shutoff::fail_queued_for_connections_in(
                             sql,
                             &[id],
                             Some(from),

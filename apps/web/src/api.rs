@@ -225,6 +225,10 @@ pub(crate) struct Exchange {
     pub(crate) client_identity: Option<ClientIdentity>,
     /// What the request operated on (`agent_targets.rs`).
     pub(crate) targets: Vec<Target>,
+    /// A successful `chat_next` that delivered and acknowledged nothing: an
+    /// idle poll writes no row, so polling cannot push real requests out of the activity views or
+    /// make a connection read "just now" while it only waits.
+    pub(crate) idle_poll: bool,
     /// Policy refusal code to record on the connection, extracted by
     /// [`policy_refusal_code`].
     pub(crate) refusal: Option<String>,
@@ -286,6 +290,12 @@ async fn record(State(app): State<App>, mut request: Request, next: Next) -> Res
             gate.spend(&sender);
         }
         gate.absorb(&endpoint, status);
+        return response;
+    }
+    if exchange.idle_poll && status == StatusCode::OK {
+        if let Ok(value) = HeaderValue::from_str(&trace) {
+            response.headers_mut().insert(TRACE_HEADER, value);
+        }
         return response;
     }
     let reported = exchange.reported.unwrap_or(reported);
@@ -1014,6 +1024,7 @@ impl Agent {
             client_identity: None,
             targets,
             refusal,
+            idle_poll: false,
         });
         response
     }
@@ -1711,7 +1722,19 @@ async fn chat_next(State(app): State<App>, request: Request) -> Response {
             .map_err(chat_error)
     }
     .await;
-    agent.answer(Some("agent_api.chat_next".into()), Vec::new(), result)
+    let idle = result.as_ref().is_ok_and(is_idle_poll);
+    let mut response = agent.answer(Some("agent_api.chat_next".into()), Vec::new(), result);
+    if let Some(exchange) = response.extensions_mut().get_mut::<Exchange>() {
+        exchange.idle_poll = idle;
+    }
+    response
+}
+
+/// True when a `chat_next` answer carries empty `messages` and `acked` lists.
+pub(crate) fn is_idle_poll(answer: &Value) -> bool {
+    ["messages", "acked"]
+        .iter()
+        .all(|field| answer[*field].as_array().is_some_and(Vec::is_empty))
 }
 
 async fn chat_reply(State(app): State<App>, request: Request) -> Response {

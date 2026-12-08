@@ -223,6 +223,13 @@ async fn main() -> Result<()> {
         "proof-delivery" => {
             reference::proofs::delivery(&pool, db, &services, &engine, &scope, id).await?
         }
+        "proof-viewing-as" => {
+            let own = authentication
+                .authenticate_session(&**db.get().await?, 1, user, None, None, String::new())
+                .await?;
+            db.release();
+            reference::proofs::viewing_as(db, &engine, &scope, &own, id).await?
+        }
         "proof-maintenance" => reference::proofs::maintenance(db, &engine, &scope).await?,
         "proof-bell" => reference::proofs::bell(db, &services, &engine, &scope).await?,
         "proof-email" => reference::proofs::email(db, &services, &engine, &scope).await?,

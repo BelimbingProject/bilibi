@@ -22,7 +22,12 @@
 //!   a submission with no token;
 //! - a plain form (`/reference/plain`) whose action does not set
 //!   `Checks::challenge` and whose page never asks keeps the usual policy and
-//!   still accepts a submission with no token while the setting is on.
+//!   still accepts a submission with no token while the setting is on;
+//! - two copies of one ticket posted at once with a token the provider takes
+//!   only once both answer with its one receipt, the owner is called once and
+//!   the waiting copy waits outside the database, although the provider
+//!   releases the connection as it would before an HTTP call;
+//! - a copy still waiting after 10 seconds comes back as `?busy=1`.
 //!
 //! `--refusals` adds each wrong provider to the real catalog and prints its
 //! refusal. It needs no database.
@@ -61,6 +66,8 @@ const ONE: &str = "one.challenge.localhost";
 const TWO: &str = "two.challenge.localhost";
 const ORIGIN_HOST: &str = "https://checks.example.test";
 const PASS: &str = "reference-pass";
+const ONCE: &str = "reference-once";
+static SPENT: AtomicBool = AtomicBool::new(false);
 static CALLS: AtomicUsize = AtomicUsize::new(0);
 static LEAKED: AtomicBool = AtomicBool::new(false);
 
@@ -192,16 +199,19 @@ impl Challenge for ReferenceChallenge {
     }
     fn verify<'a>(
         &'a self,
-        _: &'a mut bilibi_database::Db,
+        db: &'a mut bilibi_database::Db,
         _: &'a PublicScope,
         token: &'a str,
     ) -> ChallengeFuture<'a, Verdict> {
         Box::pin(async move {
-            Ok(if token == PASS {
-                Verdict::Pass
-            } else {
-                Verdict::Fail
-            })
+            db.release();
+            Ok(
+                if token == PASS || (token == ONCE && !SPENT.swap(true, Ordering::SeqCst)) {
+                    Verdict::Pass
+                } else {
+                    Verdict::Fail
+                },
+            )
         })
     }
 }
@@ -634,11 +644,62 @@ async fn main() -> Result<std::process::ExitCode> {
             && !LEAKED.load(Ordering::SeqCst),
     )?;
 
+    // Writes to the receipts are held back so the first copy cannot finish
+    // while the second arrives: for a second, then past the 10 second wait.
+    for (label, token, seconds) in [
+        ("two copies of one ticket at once with a single-use token both answer with its one receipt", ONCE, 1),
+        ("a copy still waiting after 10 seconds comes back as busy while the first is accepted", PASS, 11),
+    ] {
+        let shown = request(&address, ONE, "GET", PATH, None, "").await?;
+        let body = form(&ticket_of(&shown.body)?, "dee@example.test", Some(token));
+        let calls = CALLS.load(Ordering::SeqCst);
+        let copy = || request(&address, ONE, "POST", PATH, origin.as_deref(), &body);
+        let gate = pool.open();
+        let held = gate.get().await?;
+        held.batch_execute("BEGIN; LOCK TABLE public_receipts IN EXCLUSIVE MODE")
+            .await?;
+        let release = async {
+            tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
+            let waiting: i64 = held
+                .query_one(
+                    "SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted AND pid IN (SELECT pid FROM pg_stat_activity WHERE datname=current_database())",
+                    &[],
+                )
+                .await?
+                .get(0);
+            held.batch_execute("COMMIT").await?;
+            Ok::<_, Error>(waiting)
+        };
+        let (first, second, waiting) = tokio::join!(copy(), copy(), release);
+        let (first, second) = (first?, second?);
+        println!(
+            "answers: {} {:?} and {} {:?}",
+            first.status, first.location, second.status, second.location
+        );
+        let busy = format!("{PATH}?busy=1&utm_source=walkthrough");
+        let answered = if token == ONCE {
+            first.location.contains("?receipt=") && first.location == second.location
+        } else {
+            [&first, &second].iter().any(|reply| reply.location == busy)
+                && [&first, &second]
+                    .iter()
+                    .any(|reply| reply.location.contains("?receipt="))
+        };
+        check(
+            label,
+            waiting? == 1
+                && first.status == 303
+                && second.status == 303
+                && answered
+                && CALLS.load(Ordering::SeqCst) == calls + 1,
+        )?;
+    }
+
     let _ = stop.send(());
     server
         .await
         .map_err(|_| Error::Internal)?
         .map_err(|_| Error::Internal)?;
-    println!("public challenge: setting, embed, policy, fail, pass, the plain form and the other tenant passed");
+    println!("public challenge: setting, embed, policy, fail, pass, the plain form, the other tenant and a double submit passed");
     Ok(std::process::ExitCode::SUCCESS)
 }
