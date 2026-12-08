@@ -41,9 +41,9 @@ const WORKSPACE: &str = "/dashboard";
 const FLASH_COOKIE: &str = "bilibi_flash";
 /// Short-lived browser binding for the protected page a sign-in should resume.
 const RETURN_COOKIE: &str = "bilibi_return";
-/// The portable sign-in last admitted in this browser. It outlives the
-/// session, so a return page stays with its account after expiry or a sweep.
-const ACCOUNT_COOKIE: &str = "bilibi_account";
+/// Set by an explicit sign-out until the next sign-in. A page asked for in
+/// between (another tab, Back) is not kept for whoever comes next.
+const SIGNED_OUT_COOKIE: &str = "bilibi_signed_out";
 pub const FLASH_RESET: &str = "reset";
 pub const FLASH_EXPIRED: &str = "expired";
 const FLASH_KEYS: [&str; 2] = [FLASH_RESET, FLASH_EXPIRED];
@@ -265,10 +265,17 @@ pub fn sign_in_redirect(app: &App, had_credential: bool) -> Response {
     response
 }
 
-/// Keep a same-origin GET address across sign-in.
-pub fn sign_in_redirect_to(app: &App, had_credential: bool, return_to: Option<&str>) -> Response {
+/// Keep a same-origin GET address across sign-in. After a sign-out only an
+/// invitation link is kept: it is for whoever signs in to accept it.
+pub fn sign_in_redirect_to(
+    app: &App,
+    headers: &HeaderMap,
+    had_credential: bool,
+    return_to: Option<&str>,
+) -> Response {
     let mut response = sign_in_redirect(app, had_credential);
-    if let Some(return_to) = return_to {
+    let signed_out = cookie(headers, SIGNED_OUT_COOKIE).is_some();
+    if let Some(return_to) = return_to.filter(|path| !signed_out || path.starts_with("/accept/")) {
         set_return(app, &mut response, Some(return_to));
     }
     response
@@ -313,7 +320,7 @@ fn return_destination(app: &App, headers: &HeaderMap) -> Option<String> {
     safe_return_to(app, &address).then_some(address)
 }
 
-pub(crate) fn clear_return(app: &App, response: &mut Response) {
+fn clear_return(app: &App, response: &mut Response) {
     let cookie = format!(
         "{RETURN_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{}",
         secure(app)
@@ -323,12 +330,21 @@ pub(crate) fn clear_return(app: &App, response: &mut Response) {
     }
 }
 
-/// Remember the account signed in here. Sign-out keeps it, so a page asked for
-/// afterwards (another tab, Back) still belongs to that person.
-fn set_account(app: &App, response: &mut Response, account: Option<i64>) {
-    let (value, age) = account.map_or_else(Default::default, |id| (id.to_string(), 2_592_000));
+/// Drops the return page at an explicit sign-out and keeps it dropped.
+pub(crate) fn drop_return(app: &App, response: &mut Response) {
+    clear_return(app, response);
+    set_signed_out(app, response, true);
+}
+
+fn set_signed_out(app: &App, response: &mut Response, signed_out: bool) {
+    // 400 days is the longest a browser keeps a cookie.
+    let (value, age) = if signed_out {
+        ("1", 34_560_000)
+    } else {
+        ("", 0)
+    };
     let cookie = format!(
-        "{ACCOUNT_COOKIE}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={age}{}",
+        "{SIGNED_OUT_COOKIE}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={age}{}",
         secure(app)
     );
     if let Ok(value) = HeaderValue::from_str(&cookie) {
@@ -758,7 +774,7 @@ async fn admitted(
             return Err(Error::Forbidden.into());
         }
     }
-    let account = {
+    {
         // Release the connection before `landing_route` takes its own, or
         // concurrent logins can hold the whole pool while waiting for a second.
         let client = db.get().await.map_err(Error::from)?;
@@ -781,10 +797,7 @@ async fn admitted(
         if let Some(device) = new_device {
             app.user.alert_new_device(&session.token, device);
         }
-        app.user
-            .portable_identity_of(&**client, new_scope.tenant(), new_scope.user())
-            .await?
-    };
+    }
     if let Ok(old) = token(headers) {
         if !tenant_switched {
             if let Ok(previous) = app.security.guard(db, &old).await {
@@ -795,24 +808,18 @@ async fn admitted(
             .retire_replaced_session(db, &old, &session.token)
             .await?;
     }
-    let previous = cookie(headers, ACCOUNT_COOKIE).and_then(|value| value.parse().ok());
     let cookie = format!(
         "__Host-bilibi_session={}; HttpOnly; SameSite=Lax; Secure; Path=/; Max-Age=86400",
         session.token
     );
     // The account's chosen landing page when it still may open it; else the
-    // workspace. A return page goes to it instead when this session cannot
-    // open the page, or another account was signed in here. An invitation link
-    // is for whoever signs in to accept it.
+    // workspace. A return page this session cannot open falls back to it.
     let home = app
         .user
         .landing_route(db, &session.token)
         .await?
         .unwrap_or_else(|| WORKSPACE.to_owned());
-    let return_to = return_destination(app, headers).filter(|path| {
-        resume && (path.starts_with("/accept/") || previous.is_none_or(|id| account == Some(id)))
-    });
-    let destination = match return_to {
+    let destination = match return_destination(app, headers).filter(|_| resume) {
         Some(path) if tenant_switched => {
             crate::shell::tenant_destination(db, app, &new_scope, Some(&path)).await
         }
@@ -827,7 +834,7 @@ async fn admitted(
     clear_pending(app, &mut response);
     clear_tenant_entry(&mut response);
     clear_return(app, &mut response);
-    set_account(app, &mut response, account);
+    set_signed_out(app, &mut response, false);
     Ok(response)
 }
 fn pending_ended(app: &App) -> Response {
@@ -1314,6 +1321,7 @@ pub async fn invitation_page(
         let back = format!("/accept/{raw_token}");
         return Ok(sign_in_redirect_to(
             &app,
+            &headers,
             token(&headers).is_ok(),
             Some(&back),
         ));
@@ -1372,6 +1380,7 @@ pub async fn accept_invitation(
         let back = format!("/accept/{raw_token}");
         return Ok(sign_in_redirect_to(
             &app,
+            &headers,
             token(&headers).is_ok(),
             Some(&back),
         ));

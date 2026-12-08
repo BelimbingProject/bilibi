@@ -1,12 +1,12 @@
 //! Issue 1231. Accepting a new invitation signs the person in and lands on
 //! home, including when the browser already holds someone else's session or a
 //! pending workspace switch. When that sign-in is refused, the card names the
-//! invited address and posts to sign-in. A return page survives an expired or
-//! swept session and stays with the account that was signed in: that person
-//! resumes it, another gets home. A link opened with no session, or an
-//! invitation link, is followed by whoever signs in. A page the person cannot
-//! open falls back to home. Sign-out drops the return page, and one asked for
-//! afterwards does not follow another person.
+//! invited address and posts to sign-in.
+//!
+//! After a session expires or is swept, the page asked for is followed by
+//! whoever signs in next and may open it; anyone else gets home. After an
+//! explicit sign-out, the other open pages are sent to `/` and no page asked
+//! for is kept until the next sign-in, except an invitation link.
 //!
 //! Environment: `BILIBI_INVITATION_SIGN_IN_DEMO=disposable`, `DATABASE_URL`
 //! (a freshly migrated disposable database) and `BILIBI_MAIL_DIR` (a private
@@ -15,8 +15,10 @@ use bilibi_base::session::session_id;
 use bilibi_database::{Error, Result};
 use bilibi_mail::Mailbox;
 use bilibi_user::{InvitationInput, UserService};
+use futures_util::{SinkExt, StreamExt};
 use std::{path::PathBuf, time::Duration};
 use tokio::{io::AsyncReadExt, io::AsyncWriteExt, net::TcpStream};
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -271,7 +273,7 @@ async fn main() -> Result<()> {
     );
 
     idle_session(db, &manager_session).await?;
-    let idle = get(&addr, &origin, "/users", &browser(&[&manager_http])).await;
+    let idle = get(&addr, &origin, "/users", &session_cookie(&manager_session)).await;
     let users_return = cookie(&idle, "bilibi_return");
     run.expect(
         "an expired session keeps its return page",
@@ -283,7 +285,7 @@ async fn main() -> Result<()> {
         &addr,
         &origin,
         "/settings/password",
-        &browser(&[&manager_http]),
+        &session_cookie(&manager_session),
     )
     .await;
     let password_return = cookie(&swept, "bilibi_return");
@@ -291,39 +293,6 @@ async fn main() -> Result<()> {
         "a swept session keeps its return page",
         swept.status == 303 && decode_return(&password_return) == "/settings/password",
         decode_return(&password_return),
-    );
-    let other = post(
-        &addr,
-        &origin,
-        "/login",
-        &browser(&[&manager_http, &swept]),
-        &format!(
-            "login%5Bemail%5D={}&login%5Bpassword%5D={MEMBER_PASSWORD}",
-            MEMBER.replace('@', "%40")
-        ),
-    )
-    .await;
-    run.expect(
-        "a different sign-in gets home, even for a page it may open",
-        other.status == 303 && location(&other) == "/dashboard",
-        location(&other),
-    );
-    let link = get(&addr, &origin, "/settings/password", "").await;
-    let allowed = post(
-        &addr,
-        &origin,
-        "/login",
-        &browser(&[&link]),
-        &format!(
-            "login%5Bemail%5D={}&login%5Bpassword%5D={MEMBER_PASSWORD}",
-            MEMBER.replace('@', "%40")
-        ),
-    )
-    .await;
-    run.expect(
-        "a link opened with no session is followed",
-        allowed.status == 303 && location(&allowed) == "/settings/password",
-        location(&allowed),
     );
     let denied = post(
         &addr,
@@ -341,25 +310,21 @@ async fn main() -> Result<()> {
         denied.status == 303 && location(&denied) == "/dashboard",
         location(&denied),
     );
-    let invited = get(
-        &addr,
-        &origin,
-        &format!("/accept/{joining_token}"),
-        &browser(&[&manager_http]),
-    )
-    .await;
-    let joining = post(
+    let allowed = post(
         &addr,
         &origin,
         "/login",
-        &browser(&[&manager_http, &invited]),
-        "login%5Bemail%5D=viewer%40example.test&login%5Bpassword%5D=bilibi-dev",
+        &format!("bilibi_return={password_return}"),
+        &format!(
+            "login%5Bemail%5D={}&login%5Bpassword%5D={MEMBER_PASSWORD}",
+            MEMBER.replace('@', "%40")
+        ),
     )
     .await;
     run.expect(
-        "an invitation link is followed over another account's expired session",
-        joining.status == 303 && location(&joining) == format!("/accept/{joining_token}"),
-        location(&joining),
+        "a different sign-in follows a page it may open",
+        allowed.status == 303 && location(&allowed) == "/settings/password",
+        location(&allowed),
     );
     let without_view = post(
         &addr,
@@ -431,7 +396,7 @@ async fn main() -> Result<()> {
         &addr,
         &origin,
         "/login",
-        &browser(&[&manager_http, &idle]),
+        &format!("bilibi_return={users_return}"),
         "login%5Bemail%5D=manager%40other.example.test&login%5Bpassword%5D=bilibi-dev",
     )
     .await;
@@ -442,6 +407,9 @@ async fn main() -> Result<()> {
     );
     let resumed = cookie(&same, "__Host-bilibi_session");
     let csrf = session_csrf(db, &resumed).await?;
+    db.release();
+    // A second tab, open on a page while the first one signs out.
+    let mut tab = open_page(&addr, &origin, &resumed, "/settings/password").await?;
     let signed_out = post(
         &addr,
         &origin,
@@ -455,7 +423,12 @@ async fn main() -> Result<()> {
         signed_out.status == 303 && clears(&signed_out, "bilibi_return"),
         signed_out.status,
     );
-    // Another open tab, or Back, asks for the old page again after sign-out.
+    let sent = next_frame(&mut tab)
+        .await
+        .and_then(|frame| frame["redirect"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    run.expect("sign-out sends the other tab to sign-in", sent == "/", &sent);
+    // Back, or a tab that missed the notice, asks for the old page again.
     let stale = get(
         &addr,
         &origin,
@@ -463,6 +436,31 @@ async fn main() -> Result<()> {
         &browser(&[&same, &signed_out]),
     )
     .await;
+    run.expect(
+        "a page asked for after sign-out is not kept",
+        stale.status == 303 && cookie(&stale, "bilibi_return").is_empty(),
+        decode_return(&cookie(&stale, "bilibi_return")),
+    );
+    let invited = get(
+        &addr,
+        &origin,
+        &format!("/accept/{joining_token}"),
+        &browser(&[&same, &signed_out, &stale]),
+    )
+    .await;
+    let joining = post(
+        &addr,
+        &origin,
+        "/login",
+        &browser(&[&same, &signed_out, &stale, &invited]),
+        "login%5Bemail%5D=viewer%40example.test&login%5Bpassword%5D=bilibi-dev",
+    )
+    .await;
+    run.expect(
+        "an invitation link opened after sign-out is still followed",
+        joining.status == 303 && location(&joining) == format!("/accept/{joining_token}"),
+        location(&joining),
+    );
     let next = post(
         &addr,
         &origin,
@@ -475,9 +473,24 @@ async fn main() -> Result<()> {
     )
     .await;
     run.expect(
-        "a page asked for after sign-out does not follow another person",
+        "the next person gets home, not the signed-out person's page",
         next.status == 303 && location(&next) == "/dashboard",
         location(&next),
+    );
+    let next_session = cookie(&next, "__Host-bilibi_session");
+    idle_session(db, &next_session).await?;
+    db.release();
+    let later = get(
+        &addr,
+        &origin,
+        "/settings/password",
+        &browser(&[&same, &signed_out, &stale, &next]),
+    )
+    .await;
+    run.expect(
+        "after that sign-in an expired session keeps its page again",
+        decode_return(&cookie(&later, "bilibi_return")) == "/settings/password",
+        decode_return(&cookie(&later, "bilibi_return")),
     );
 
     if run.failures > 0 {
@@ -638,6 +651,44 @@ fn browser(replies: &[&Reply]) -> String {
         .map(|(name, value)| format!("{name}={value}"))
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+type Tab = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>;
+
+/// A live socket of `session` with `path` mounted, as an open tab holds.
+async fn open_page(addr: &str, origin: &str, session: &str, path: &str) -> Result<Tab> {
+    let mut request = format!("ws://{addr}/live?framed=true")
+        .into_client_request()
+        .map_err(internal)?;
+    let headers = request.headers_mut();
+    headers.insert("Origin", origin.parse().map_err(internal)?);
+    headers.insert(
+        "Cookie",
+        session_cookie(session).parse().map_err(internal)?,
+    );
+    let (mut socket, _) = tokio_tungstenite::connect_async(request)
+        .await
+        .map_err(internal)?;
+    let mount = serde_json::json!({"type": "mount", "path": path, "params": {}, "request_id": 1});
+    socket
+        .send(Message::text(mount.to_string()))
+        .await
+        .map_err(internal)?;
+    match next_frame(&mut socket).await {
+        Some(frame) if frame["type"] == "page" => Ok(socket),
+        other => Err(internal(other)),
+    }
+}
+
+/// The next JSON frame, `None` when none came or the socket closed.
+async fn next_frame(socket: &mut Tab) -> Option<serde_json::Value> {
+    loop {
+        match tokio::time::timeout(Duration::from_secs(10), socket.next()).await {
+            Ok(Some(Ok(Message::Text(text)))) => return serde_json::from_str(&text).ok(),
+            Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
+            _ => return None,
+        }
+    }
 }
 
 fn clears(reply: &Reply, name: &str) -> bool {

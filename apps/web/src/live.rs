@@ -2234,10 +2234,11 @@ pub async fn run<S: Side>(
     // Whether the browser said its tab is out of view (`Event::Visibility`).
     let mut hidden = false;
     // A termination of this socket's session (logout elsewhere, an operator,
-    // a credential change) signs this page out at once: the browser is sent
-    // back through the page it holds, whose guard forwards it to sign-in with
-    // the expired-session message. A lagged receiver is covered by the next
-    // guarded action or refresh, which refuses an ended session anyway.
+    // a credential change) signs this page out at once. A staff page goes to
+    // `/`, so the address it held is not kept for whoever signs in next; a
+    // portal page goes back through its own address, whose guard forwards it
+    // to sign-in. A lagged receiver is covered by the next guarded action or
+    // refresh, which refuses an ended session anyway.
     let mut terminations = app.security.sessions.subscribe_terminations();
     // Endings name the stored id, the cookie's digest: hashed once here.
     let stored = bilibi_base::session::session_id(&token);
@@ -2396,7 +2397,8 @@ pub async fn run<S: Side>(
                         if event.tenant_switch {
                             reconnect_tenant_switch(&mut socket).await;
                         } else {
-                            reload(&mut socket, &session.path).await;
+                            let destination = if S::SHELL { "/" } else { &session.path };
+                            reload(&mut socket, destination).await;
                         }
                         break;
                     },

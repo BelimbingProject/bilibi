@@ -139,8 +139,9 @@ An impersonating operator, portal customer, system principal or setup operator c
 
 `subscribe_terminations()` is the broadcast the host consumes: every live
 socket subscribes once (`apps/web/src/live.rs`) and, when its own session is
-announced, sends the browser back through the page it holds and closes. The
-page's guard then forwards to sign-in with the expired-session message. A
+announced, sends the browser away and closes: a staff page to `/`, a portal
+page back through the page it holds, whose guard forwards to sign-in with the
+expired-session message. A
 lagged subscriber may miss an announcement; the next guarded action or 15 s
 refresh still refuses an ended session, so promptness, not correctness, depends
 on the broadcast. `prune_expired` announces each session it removes, so what a

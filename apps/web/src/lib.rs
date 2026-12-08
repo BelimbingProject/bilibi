@@ -888,7 +888,7 @@ async fn logout(
             "__Host-bilibi_session=; HttpOnly; SameSite=Lax; Secure; Path=/; Max-Age=0",
         ),
     );
-    auth::clear_return(&app, &mut response);
+    auth::drop_return(&app, &mut response);
     Ok(response)
 }
 

@@ -706,6 +706,7 @@ async fn dispatch(
         Err(Error::Unauthorized) if bound.route.method == Method::Get => {
             return Ok(crate::auth::sign_in_redirect_to(
                 &app,
+                &headers,
                 credential.is_some(),
                 uri.path_and_query().map(|value| value.as_str()),
             ))
@@ -1047,6 +1048,7 @@ async fn download(
         Err(Error::Unauthorized) => {
             return Ok(crate::auth::sign_in_redirect_to(
                 &app,
+                &headers,
                 credential.is_some(),
                 uri.path_and_query().map(|value| value.as_str()),
             ))
