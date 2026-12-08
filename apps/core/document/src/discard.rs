@@ -3,7 +3,9 @@
 //! `UNATTACHED_AFTER` later as the narrow `document-file-cleaner` principal.
 //! A file attached by then is left alone. Otherwise the job first moves the
 //! row to `discarding`, which no write can attach, then deletes its Artifact,
-//! then the row. A held upload's Media draft is Media's draft cleanup's.
+//! then the row. A held upload's Media draft is Media's draft cleanup's. A job
+//! that ends without finishing queues the next one an hour later while the row
+//! still waits, so no file is left in `discarding` for ever.
 use crate::contributions::DISCARD_SETTLE;
 use crate::files::{audit_values, from_row, COLUMNS, FILES};
 use crate::FILE_RECORD;
@@ -12,13 +14,20 @@ use bilibi_database::Db;
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::OrganisationId;
-use bilibi_queue::{Execution, HandlerBinding, Outcome, Worker, HANDLERS, WORKERS};
+use bilibi_queue::{
+    Ended, Ending, EndingBinding, EndingFuture, Execution, HandlerBinding, Outcome, Worker,
+    ENDINGS, HANDLERS, WORKERS,
+};
+use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::time::{Duration, SystemTime};
 
 pub(crate) const PRINCIPAL: &str = "document-file-cleaner";
 pub(crate) const WORKER: &str = "core/document-file-discard";
 pub(crate) const HANDLER: &str = "core/document.file_discard";
+pub(crate) const ENDED: &str = "core/document.file_discard_ended";
+/// When a job ended without finishing, the next one starts this much later.
+const AGAIN_AFTER: Duration = Duration::from_secs(3600);
 /// How long a stored file waits to be attached: a person may keep the New
 /// document dialog open with the file chosen for a long while.
 const UNATTACHED_AFTER: Duration = Duration::from_secs(24 * 3600);
@@ -46,6 +55,7 @@ macro_rules! provenance {
 }
 inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 20, validate: arguments }) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &HandlerBinding { service: HANDLER, capability: DISCARD_SETTLE }) }
+inventory::submit! { Contribution::new(ENDINGS, WORKER, provenance!(), &EndingBinding { service: ENDED, principal: PRINCIPAL, capability: DISCARD_SETTLE }) }
 
 /// Queues the discard of ledger row `file`, in the transaction that reserves
 /// it: a stored file always has its way out.
@@ -165,5 +175,51 @@ impl DiscardJob {
             Ok(((), vec![Change { kind: FILE_RECORD.into(), id, old, new: json!({}) }]))
         })).await?;
         tx.commit().await
+    }
+}
+
+/// Queue's ending hook for [`WORKER`] (`bilibi_queue::ENDINGS`): a discard job
+/// that ended without finishing queues the next one an hour later while the
+/// file still waits, so a stored or `discarding` row always has its job.
+pub(crate) struct DiscardEnded {
+    pub queue: std::sync::Arc<bilibi_queue::Queue>,
+}
+impl Ending for DiscardEnded {
+    fn ended<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        job: &'a Ended,
+    ) -> EndingFuture<'a> {
+        Box::pin(async move {
+            if scope.principal() != Some(PRINCIPAL) {
+                return Err(Error::Forbidden);
+            }
+            let Some(file) = job.args["file"].as_i64() else {
+                return Ok(());
+            };
+            let tenant = scope.tenant();
+            let waiting = tx
+                .sql()
+                .query_opt(
+                    "SELECT 1 FROM core_document_files WHERE tenant_id=$1 AND id=$2 AND state IN ('stored','discarding')",
+                    &[&tenant, &file],
+                )
+                .await?
+                .is_some();
+            if waiting {
+                bilibi_module_registry::server_log!(Warning,
+                    "warning: document file {file} discard job {} ended ({}); trying again in an hour",
+                    job.job_id,
+                    job.failure_code.as_deref().unwrap_or("unknown")
+                );
+                let at = SystemTime::now() + AGAIN_AFTER;
+                let system = SystemScope::rehydrate(tx.sql(), tenant, Some(PRINCIPAL)).await?;
+                self.queue
+                    .enqueue_system_at_within(tx, &system, WORKER, json!({"file": file}), at)
+                    .await?;
+            }
+            Ok(())
+        })
     }
 }

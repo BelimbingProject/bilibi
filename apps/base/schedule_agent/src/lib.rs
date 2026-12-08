@@ -228,7 +228,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/schedule_agent", prove
         Operation {
             key: TASK_RUN_NOW,
             title: "Run a scheduled task now",
-            summary: "Queue one immediate manual occurrence of an enabled, unpaused scheduled task as the operator (or fan out across consented tenants for each-tenant tasks).",
+            summary: "Queue one immediate manual occurrence of an enabled, unpaused scheduled task, run by the scheduler principal like a scheduled one (each-tenant tasks fan out across consented tenants).",
             keywords: &["schedule", "run now", "trigger", "manual", "task"],
             capability: EXECUTE,
             input: schemas::key_schema,

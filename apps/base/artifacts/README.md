@@ -359,6 +359,12 @@ the job's one unit of work (ADR 38): `pdf_request`, `render_html` and `pdf_data`
 `pdf.render_origin`, so a private host without HTTP renders `Inline` or `Document`.
 No Domain owner is wired yet: the production worker catalog stays empty.
 
+**An owner whose request waits for the document binds the ending hook**, so a job that is cancelled (refusal, AI Connect switched off, an owner cancel) or discarded (out of attempts) leaves the request in a final state, never waiting.
+
+1. Implement `QueuedPdfOwner::pdf_ended(tx, scope, &Unrendered)` (the default does nothing). `Unrendered` has `request_id`, `job_id`, `state`, `failure_code`, `company` and `reference`. Move the waiting request to a final state (failed, or ready to ask again) in `tx`, audited, and return `Ok` when nothing waits on this job any more. Key it on the request ID: a request that already has its document is not failed.
+2. Declare a narrow system principal with one tenant capability of the owner's, and a `StandingGrant` for it.
+3. Register `artifacts.pdf_ending(Arc::new(owner))` as an `EndingService` of the owner's module, and contribute `Contribution::new(ENDINGS, WORKER_ID, prov, &EndingBinding { service, principal, capability })`.
+
 `examples/queued-pdf-walkthrough.rs` is a running proof, not a test: against a
 disposable database it links a specimen owner and runs the real executor, Chromium and
 qpdf (see the variables above plus `BILIBI_PDF_QPDF`). It enqueues protected inline,
@@ -368,7 +374,7 @@ the password, an unprotected control, a completion callback that commits then fa
 (retry, one idempotent business effect), permission revoked in flight (cancelled, nothing stored),
 qpdf missing (retries then discards, nothing stored), a hanging and a failing qpdf
 (group killed, no leftover directory), `protect_with_password`, password rules, peer
-refusals, the argument allowlist, and a scan of every table for the password (only
+refusals, a cancelled render job reaching `pdf_ended` and failing its request, the argument allowlist, and a scan of every table for the password (only
 the owner's store holds it).
 
 No unit tests. `examples/artifacts-walkthrough.rs` (A1) and

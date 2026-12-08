@@ -1474,6 +1474,10 @@ inventory::submit! { Module {
         Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(discard::DiscardJob {
             artifacts: s.get("base/artifacts.store")?,
         }))))
+    }}, Service { id: discard::ENDED, factory: |s| {
+        Ok(Arc::new(bilibi_queue::EndingService(Arc::new(discard::DiscardEnded {
+            queue: s.get("base/queue.store")?,
+        }))))
     }}, Service { id: deletion::HANDLER, factory: |s| {
         Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(deletion::DeleteJob {
             documents: s.get(SERVICE)?,

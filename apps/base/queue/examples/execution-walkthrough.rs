@@ -16,7 +16,7 @@ use bilibi_database::{Change, Db, Error, MutationBoundary, Result};
 use bilibi_module_registry::{Contribution, Provenance, Services};
 use bilibi_queue::{
     self as store, Config, Execution, Executor, Handler, HandlerBinding, HandlerFuture,
-    HandlerService, Outcome, Queue, Worker, HANDLERS, WORKERS,
+    HandlerService, Identity, Outcome, Queue, Worker, HANDLERS, WORKERS,
 };
 use bilibi_tenancy::Authentication;
 use serde_json::{json, Value};
@@ -72,6 +72,8 @@ fn allowlist(args: Value) -> Result<Value> {
                     | "fenced-write"
                     | "company-write"
                     | "secret"
+                    | "next"
+                    | "queued"
             )
         })
     {
@@ -84,6 +86,9 @@ fn allowlist(args: Value) -> Result<Value> {
 struct Specimen {
     companies: Arc<bilibi_core::company::CompanyService>,
     settings: Arc<Settings>,
+    queue: Arc<Queue>,
+    authentication: Arc<Authentication>,
+    boundary: Arc<MutationBoundary>,
 }
 impl Handler for Specimen {
     fn perform<'a>(
@@ -116,6 +121,8 @@ impl Handler for Specimen {
                         return outcome;
                     }
                 }
+                "next" => return self.next(db, execution).await,
+                "queued" => return Outcome::Completed,
                 _ => {}
             }
             let result = self.effect(db, execution, mode).await;
@@ -134,6 +141,42 @@ impl Handler for Specimen {
     }
 }
 impl Specimen {
+    /// Queues user 5's job in tenant 2 from a tenant 1 execution: allowed for
+    /// a system principal's execution only.
+    async fn next(&self, db: &mut Db, execution: &Execution) -> Outcome {
+        let Ok(client) = db.get_mut().await else {
+            return Outcome::Retry("owner_unavailable");
+        };
+        let Ok(recipient) = self
+            .authentication
+            .authenticate_job(&**client, 2, 5, None)
+            .await
+        else {
+            return Outcome::Cancel("next_recipient_refused");
+        };
+        let Ok(mut tx) = self
+            .boundary
+            .begin(client, recipient.mutation_context("queue.specimen.next"))
+            .await
+        else {
+            return Outcome::Retry("owner_unavailable");
+        };
+        let queued = self
+            .queue
+            .enqueue_next(
+                &mut tx,
+                execution,
+                &recipient,
+                "queue/execution-walkthrough",
+                json!({"mode":"queued"}),
+            )
+            .await;
+        match (execution.identity(), queued) {
+            (Identity::System(_), Ok(_)) if tx.commit().await.is_ok() => Outcome::Completed,
+            (Identity::User(_), Err(Error::Forbidden)) => Outcome::Completed,
+            _ => Outcome::Cancel("next_unexpected"),
+        }
+    }
     /// SP1: the company secret through the attempt's sealed scope. Settings
     /// hands a principal the plaintext only with the definition's principal
     /// read capability granted; the value itself is never printed. `None`
@@ -414,17 +457,20 @@ async fn main() -> Result<()> {
         .set_enforced(false);
     let settings = services.get::<Settings>("base/settings.store")?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
+    let queue = services.get::<Queue>("base/queue.store")?;
+    let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
     services.provide(
         "base/queue.specimen",
         Arc::new(HandlerService(Arc::new(Specimen {
             companies: services
                 .get::<bilibi_core::company::CompanyService>(bilibi_core::company::SERVICE)?,
             settings: settings.clone(),
+            queue: queue.clone(),
+            authentication: authentication.clone(),
+            boundary: boundary.clone(),
         }))),
     )?;
     let command = std::env::args().nth(1).unwrap_or_else(|| "inspect".into());
-    let queue = services.get::<Queue>("base/queue.store")?;
-    let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     let client = db.get_mut().await?;
     client.batch_execute("CREATE TABLE IF NOT EXISTS queue_execution_effects(job_id bigint PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now()); CREATE TABLE IF NOT EXISTS queue_company_effects(job_id bigint PRIMARY KEY, company_id bigint NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())").await?;
@@ -462,6 +508,92 @@ async fn main() -> Result<()> {
     if command == "shutdown-log" {
         db.release();
         return shutdown_log(&services, &pool).await;
+    }
+    if command == "next-proof" {
+        let admin = authentication
+            .authenticate(&**client, 1, 4, String::new())
+            .await?;
+        let user = authentication
+            .authenticate(&**client, 1, 1, String::new())
+            .await?;
+        db.release();
+        grants
+            .set_system(db, &admin, PRINCIPAL, "companies.update", Some(true))
+            .await?;
+        let client = db.get_mut().await?;
+        let system = SystemScope::rehydrate(&**client, 1, Some(PRINCIPAL)).await?;
+        let mut tx = boundary
+            .begin(client, system.mutation_context("queue.specimen.next"))
+            .await?;
+        let by_system = queue
+            .enqueue_system(
+                &mut tx,
+                &system,
+                "queue/execution-walkthrough",
+                json!({"mode":"next"}),
+            )
+            .await?
+            .id();
+        tx.commit().await?;
+        let mut tx = boundary
+            .begin(client, user.mutation_context("queue.specimen.next"))
+            .await?;
+        let by_user = queue
+            .enqueue_for(
+                &mut tx,
+                &user,
+                "queue/execution-walkthrough",
+                json!({"mode":"next"}),
+            )
+            .await?
+            .id();
+        tx.commit().await?;
+        db.release();
+        let executor = Executor::from_services(
+            &services,
+            &pool,
+            Config {
+                concurrency: 1,
+                poll_interval: Duration::from_millis(100),
+                lease_seconds: 30,
+                max_runtime: Duration::from_secs(15),
+            },
+        )?;
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let running = tokio::spawn(executor.run(stopped));
+        let mut states = Vec::new();
+        for _ in 0..100 {
+            let client = db.get().await?;
+            states = vec![
+                store::lookup(&**client, 1, by_system).await?.state,
+                store::lookup(&**client, 1, by_user).await?.state,
+            ];
+            if states.iter().all(|state| state.terminal()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let _ = stop.send(true);
+        running.await.map_err(|_| Error::Internal)??;
+        let queued: Vec<(i64, i64, Option<i64>)> = db
+            .get()
+            .await?
+            .query(
+                "SELECT tenant_id,actor_id,ai_connection_id FROM base_queue_jobs WHERE worker_id='queue/execution-walkthrough' AND args->>'mode'='queued'",
+                &[],
+            )
+            .await?
+            .iter()
+            .map(|row| (row.get(0), row.get(1), row.get(2)))
+            .collect();
+        println!(
+            "system and user executions: {states:?}; jobs they queued in tenant 2: {queued:?}"
+        );
+        if states != [store::State::Completed; 2] || queued != [(2, 5, None)] {
+            return Err(Error::Internal);
+        }
+        println!("only the system execution queued another tenant's job, with no AI connection");
+        return Ok(());
     }
     if command == "inspect" {
         let rows = client.query("SELECT j.id,j.tenant_id,j.state,j.attempt,j.failure_code,j.actor_kind,j.system_principal,count(e.job_id)::bigint AS effects,(SELECT count(*) FROM queue_company_effects c WHERE c.job_id=j.id)::bigint AS company_effects FROM base_queue_jobs j LEFT JOIN queue_execution_effects e ON e.job_id=j.id WHERE j.worker_id='queue/execution-walkthrough' GROUP BY j.id ORDER BY j.id",&[]).await?;

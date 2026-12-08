@@ -267,7 +267,7 @@ macro_rules! walkthrough_module_roles {
                     "admin.address.view", "admin.address.list", "admin.address.create", "admin.address.update", "admin.address.delete",
                     "admin.user.list", "admin.user.view", "admin.user.create", "admin.user.update", "admin.user.delete", "admin.user.desk.manage",
                     "admin.import.view", "admin.import.create", "admin.export.view", "admin.bulk-update.view", "admin.person.import", "admin.person.export", "admin.person.bulk-update", "admin.affiliation.import",
-                    "grid.reference.view", "workflow.transition.deliver",
+                    "grid.reference.view",
                 ] },
                 $crate::authz::RoleDefinition { code: "clerk", name: "clerk", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
                     "admin.company.view", "admin.company.list", "admin.company.update",

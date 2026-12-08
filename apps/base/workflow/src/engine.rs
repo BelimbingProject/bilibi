@@ -135,9 +135,7 @@ impl Engine {
     /// preview (a review or a confirm step) to refuse the same way. Today that
     /// is a session viewing as someone else (Administration › View as):
     /// `Error::Refused("Not while viewing as someone else.")`. View as is for
-    /// seeing what someone sees, not for doing their work, and a transition's
-    /// outbox delivery is a queued job, which Queue refuses from an
-    /// impersonated transaction.
+    /// seeing what someone sees, not for doing their work.
     pub fn preview_transition(&self, scope: &Scope) -> Result<()> {
         viewing_as(scope.impersonator().is_some())
     }
@@ -347,32 +345,27 @@ impl Engine {
             Ok((fact,changes))
         })).await?;
         if matches!(operation, Operation::Transition) {
-            let queued = if let Some(principal) = delivery_scope.principal() {
-                let system =
-                    SystemScope::rehydrate(tx.sql(), delivery_scope.tenant(), Some(principal))
-                        .await;
-                match system {
-                    Ok(system) => {
-                        self.queue
-                            .enqueue_system(
-                                tx,
-                                &system,
-                                crate::outbox::DELIVERY_WORKER,
-                                json!({"history_id":fact.id}),
-                            )
-                            .await
-                    }
-                    Err(error) => Err(error),
+            // Delivery is Platform work, not the transition author's command,
+            // so it is enqueued as the delivery principal. This also works
+            // from a job-scoped transaction, where `enqueue_for` refuses.
+            let queued = match SystemScope::rehydrate(
+                tx.sql(),
+                delivery_scope.tenant(),
+                Some(crate::maintenance::DELIVERY_PRINCIPAL),
+            )
+            .await
+            {
+                Ok(system) => {
+                    self.queue
+                        .enqueue_system_within(
+                            tx,
+                            &system,
+                            crate::outbox::DELIVERY_WORKER,
+                            json!({"history_id":fact.id}),
+                        )
+                        .await
                 }
-            } else {
-                self.queue
-                    .enqueue_for(
-                        tx,
-                        &delivery_scope,
-                        crate::outbox::DELIVERY_WORKER,
-                        json!({"history_id":fact.id}),
-                    )
-                    .await
+                Err(error) => Err(error),
             };
             if let Err(error) = queued {
                 // Even a pre-insert queue refusal must poison the caller's

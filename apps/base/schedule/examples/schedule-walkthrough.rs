@@ -698,15 +698,26 @@ async fn execute(
     );
     poll(pool, services, db, now).await?;
     execute_for(pool, services, 3).await?;
-    println!("-- run-now by the operator is a manual occurrence, executed as that user");
+    println!("-- run-now by the operator is a manual occurrence, run by the scheduler principal");
     let client = db.get_mut().await?;
-    match schedule.run_now(client, &admin, key, now).await? {
-        Ok(claimed) => println!(
-            "  run-now claimed job={} {:?}",
-            claimed.job.id(),
-            claimed.trigger
-        ),
-        Err(refusal) => println!("  run-now refused {}", refusal.as_str()),
+    let claimed = schedule
+        .run_now(client, &admin, key, now)
+        .await?
+        .map_err(|_| Error::Internal)?;
+    let row = client
+        .query_one(
+            "SELECT actor_kind,system_principal FROM base_queue_jobs WHERE id=$1",
+            &[&claimed.job.id()],
+        )
+        .await?;
+    let (kind, principal): (String, Option<String>) = (row.get(0), row.get(1));
+    println!(
+        "  run-now claimed job={} {:?} actor={kind}:{principal:?}",
+        claimed.job.id(),
+        claimed.trigger
+    );
+    if kind != "system" || principal.as_deref() != Some(PRINCIPAL) {
+        return Err(Error::Internal);
     }
     db.release();
     execute_for(pool, services, 3).await?;

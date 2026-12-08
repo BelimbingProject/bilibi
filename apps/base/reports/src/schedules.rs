@@ -473,7 +473,7 @@ impl Reports {
     /// One sweep, as the `scheduler` principal: every tenant's due
     /// subscriptions become deliveries, and pending deliveries are queued as
     /// their recipients. Bounded per tenant; the next sweep takes the rest.
-    pub(crate) async fn sweep(&self, db: &mut Db) -> JobOutcome {
+    pub(crate) async fn sweep(&self, db: &mut Db, execution: &Execution) -> JobOutcome {
         let Ok(client) = db.get().await else {
             return JobOutcome::Retry("database_unavailable");
         };
@@ -489,7 +489,7 @@ impl Reports {
                 );
                 return JobOutcome::Retry("sweep_failed");
             }
-            self.queue_pending(db, tenant).await;
+            self.queue_pending(db, tenant, execution).await;
             if let Err(error) = self.prune(db, tenant).await {
                 bilibi_module_registry::server_log!(
                     Warning,
@@ -726,7 +726,7 @@ impl Reports {
     /// Queues each pending delivery as its recipient. A recipient whose
     /// account no longer proves, or who cannot run reports, is skipped with
     /// the reason; the rest are queued in their own audited transaction.
-    async fn queue_pending(&self, db: &mut Db, tenant: i64) {
+    async fn queue_pending(&self, db: &mut Db, tenant: i64, execution: &Execution) {
         let Ok(client) = db.get().await else {
             return;
         };
@@ -744,7 +744,7 @@ impl Reports {
             let (delivery, recipient, company): (i64, i64, i64) =
                 (row.get(0), row.get(1), row.get(2));
             if let Err(error) = self
-                .queue_one(db, tenant, delivery, recipient, company)
+                .queue_one(db, tenant, delivery, recipient, company, execution)
                 .await
             {
                 bilibi_module_registry::server_log!(
@@ -762,6 +762,7 @@ impl Reports {
         delivery: i64,
         recipient: i64,
         company: i64,
+        execution: &Execution,
     ) -> Result<(), Error> {
         let client = db.get_mut().await?;
         let scope = match self
@@ -825,7 +826,13 @@ impl Reports {
         }
         let job = self
             .queue
-            .enqueue_for(&mut tx, &scope, DELIVER, json!({"delivery": delivery}))
+            .enqueue_next(
+                &mut tx,
+                execution,
+                &scope,
+                DELIVER,
+                json!({"delivery": delivery}),
+            )
             .await?
             .id();
         tx.mutate(move |sql| {
@@ -1260,7 +1267,7 @@ impl Handler for Sweeper {
         args: Value,
     ) -> HandlerFuture<'a> {
         Box::pin(self.schedule.run(db, execution, args, async |db, _| {
-            self.reports.sweep(db).await
+            self.reports.sweep(db, execution).await
         }))
     }
 }

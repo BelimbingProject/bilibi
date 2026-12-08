@@ -1024,6 +1024,10 @@ inventory::submit! { Module {
             directory: s.get("base/principal_directory.directory")?,
             authentication: s.get("base/tenancy.authentication")?,
         }))))
+    }}, Service { id: guest_reminders::ENDED, factory: |_| {
+        Ok(Arc::new(bilibi_queue::EndingService(Arc::new(guest_reminders::GuestRemindersEnded))))
+    }}, Service { id: invitations::ENDED, factory: |_| {
+        Ok(Arc::new(bilibi_queue::EndingService(Arc::new(invitations::InvitesEnded))))
     }}, Service { id: invitations::HANDLER, factory: |s| {
         Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(invitations::InviteJob {
             mailer: s.get("base/mail.mailer")?,
