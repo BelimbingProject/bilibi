@@ -548,10 +548,14 @@ async fn main() -> Result<std::process::ExitCode> {
 
     // Two copies of one ticket at once (a double submit). Writes to the
     // receipts are held back until both copies are waiting, so both have
-    // passed the replay check before either has a receipt. On a busy machine
-    // the second copy can take seconds to arrive, and a late copy may wait in
-    // the server instead of at the lock. So the hold waits up to RACE_WAIT and
-    // the check judges only the answers and the owner's calls, never timing.
+    // passed the replay check before either has a receipt. A copy counts
+    // only when this lock holds it back, directly or behind the other copy.
+    // The count reads pg_locks, never pg_stat_activity: inside this
+    // transaction PostgreSQL keeps pg_stat_activity as it stood at the first
+    // read, so a copy still opening its connection then would never be
+    // counted. On a busy machine the second copy can take seconds to arrive,
+    // so the hold waits up to RACE_WAIT and the check judges only the answers
+    // and the owner's calls, never timing.
     db.release();
     let two_page = || async { request(&address, TWO, "GET", PATH, None, "").await };
     for (label, trap, owner_calls) in [
@@ -578,7 +582,7 @@ async fn main() -> Result<std::process::ExitCode> {
             while started.elapsed() < RACE_WAIT {
                 waiting = held
                     .query_one(
-                        "SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted AND pid IN (SELECT pid FROM pg_stat_activity WHERE datname=current_database())",
+                        "SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted AND (pg_backend_pid()=ANY(pg_blocking_pids(pid)) OR EXISTS (SELECT 1 FROM unnest(pg_blocking_pids(pid)) ahead(pid) WHERE pg_backend_pid()=ANY(pg_blocking_pids(ahead.pid))))",
                         &[],
                     )
                     .await?
