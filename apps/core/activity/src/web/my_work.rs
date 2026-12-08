@@ -159,7 +159,7 @@ impl MyWork {
         if work.total > work.entries.len() as i64 && !self.args.editing {
             body.push(&render(ActionLink {
                 id: "my-work-all",
-                href: "/activities?display=list&state=open&mine=assignee",
+                href: "/activities?display=list&mine=todo",
                 body: Html::text("View all on Calendar"),
                 ..ActionLink::default()
             })?);

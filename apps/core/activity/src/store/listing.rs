@@ -261,8 +261,8 @@ pub(crate) const MY_WORK_LIMIT: i64 = 12;
 /// The signed-in person's own open work through the start of the local day
 /// eight days on: tasks they are assigned, and calls and meetings they are
 /// assigned or have not declined. Overdue items are included however old they
-/// are. Notes, undated tasks and a task they only created are not. Ordered
-/// oldest first, so overdue leads, then today, then the next seven days.
+/// are. Notes, undated tasks and a task they only created are not. A series
+/// shows only its next open occurrence, as To do does. Ordered oldest first, so overdue leads, then today, then the next seven days.
 pub(crate) async fn my_work(
     client: &dyn ReadClient,
     scope: &Scope,
@@ -270,7 +270,8 @@ pub(crate) async fn my_work(
 ) -> Result<(Vec<crate::Activity>, i64)> {
     let reader = reader(client, scope).await?;
     let until = SystemTime::from(until);
-    let conditions = "a.tenant_id = $1 AND a.deleted_at IS NULL AND a.closed_at IS NULL
+    let conditions = format!(
+        "a.tenant_id = $1 AND a.deleted_at IS NULL AND a.closed_at IS NULL
         AND COALESCE(a.starts_at, a.due_at) IS NOT NULL
         AND COALESCE(a.starts_at, a.due_at) < $3
         AND (
@@ -283,7 +284,10 @@ pub(crate) async fn my_work(
                       AND g.guest_user_id = $2 AND g.response <> 'declined'
                 )
             ))
-        )";
+        )
+        AND {next_open}",
+        next_open = crate::reminders::NEXT_OPEN
+    );
     let params: [&(dyn ToSql + Sync); 3] = [&reader.tenant, &reader.user, &until];
     let total: i64 = client
         .query_opt(
