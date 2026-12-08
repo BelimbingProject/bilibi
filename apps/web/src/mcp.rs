@@ -107,6 +107,7 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
             reported: None,
             client_identity: None,
             targets: Vec::new(),
+            refusal: None,
             idle_poll: false,
         });
         return response;
@@ -165,6 +166,7 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
                     reported: Some(trace.reported),
                     client_identity: None,
                     targets: Vec::new(),
+                    refusal: None,
                     idle_poll: false,
                 });
                 return response;
@@ -292,6 +294,19 @@ fn answer(
     reported: &Reported,
     targets: Vec<Target>,
 ) -> Response {
+    let refusal = match &outcome {
+        Outcome::Reply(reply)
+            if reply
+                .pointer("/result/isError")
+                .and_then(Value::as_bool)
+                .unwrap_or(false) =>
+        {
+            reply
+                .pointer("/result/structuredContent")
+                .and_then(api::policy_refusal_code)
+        }
+        _ => None,
+    };
     // An idle `chat_next` leaves no exchange row (`Exchange::idle_poll`).
     let idle_poll = operation == "mcp.chat_next"
         && matches!(&outcome, Outcome::Reply(reply)
@@ -309,6 +324,7 @@ fn answer(
         reported: Some(reported.clone()),
         client_identity: None,
         targets,
+        refusal,
         idle_poll,
     });
     response

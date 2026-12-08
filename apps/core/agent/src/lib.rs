@@ -1,7 +1,7 @@
 //! A person's OAuth grants, never a second identity. Codes and tokens are stored
 //! only as SHA-256 digests. Row locks serialize approval, redemption, rotation,
-//! replay and revocation; spent refresh digests remain so a replay ends the
-//! grant. Authentication is proven afresh at the Web edge: this module returns
+//! replay and revocation; spent refresh digests remain so a replay after the
+//! grace period ends the grant. Authentication is proven afresh at the Web edge: this module returns
 //! claims, not an authenticated scope. A stated agent ID labels a request and
 //! never authenticates it. The granting account and its party facets are
 //! reproved through the injected Tenancy providers on every issuance
@@ -102,6 +102,10 @@ bilibi_step_up::declare!(
         .always()
 );
 pub const ACCESS_TOKEN_SECONDS: i64 = 3600;
+/// Seconds after a refresh token's first rotation during which the same client
+/// and resource may present it again (covering concurrent client processes
+/// racing an hourly renewal) without triggering replay revocation.
+pub const REFRESH_REUSE_GRACE_SECONDS: i64 = 10;
 pub const SEEN_LIMIT: usize = 20;
 pub const UNSTATED: &str = "(not stated)";
 /// How long a registration outlives its last use or its last connection.
@@ -149,6 +153,19 @@ pub enum OAuthError {
     InvalidScope,
     #[error("invalid_token")]
     InvalidToken,
+    /// The presented access token belongs to a connection that has ended.
+    /// Returned only to the holder of that connection's token for the matching
+    /// resource, so clients can tell the person why it ended instead of
+    /// treating it as a normal token expiry.
+    #[error("invalid_token")]
+    ConnectionEnded {
+        connection: i64,
+        end_reason: Option<String>,
+    },
+    /// The presented access token has expired while its connection is still
+    /// live, so the client should renew silently with its saved refresh token.
+    #[error("invalid_token")]
+    AccessTokenExpired,
     #[error("invalid_user_code")]
     InvalidUserCode,
     #[error("person_required")]
@@ -240,6 +257,113 @@ pub struct MembershipConnection {
     pub tenant: String,
 }
 
+/// Latest refusal recorded for an AI connection, shown in words on AI Connect
+/// and the status-bar AI panel.
+#[derive(Clone, Debug)]
+pub struct ConnectionRefusal {
+    pub code: String,
+    pub occurred_at: SystemTime,
+}
+
+/// Single source mapping recorded `end_reason` values to `(wire_category, words)`.
+fn end_reason_info(reason: Option<&str>) -> (&'static str, &'static str) {
+    match reason {
+        Some("password_reset") => ("password_reset", "you reset your password"),
+        Some("password_changed") => ("password_changed", "you changed your password"),
+        Some("signed_out") => ("signed_out", "you signed out"),
+        Some("turned_off") => ("revoked", "you turned it off"),
+        Some("replaced") => ("replaced", "replaced by a newer connection"),
+        Some("admin_action") => ("admin_action", "an administrator revoked it"),
+        Some("account_change") => ("account_change", "your account was changed"),
+        Some("security_event") => (
+            "refresh_token_reused",
+            "someone reused the connection credentials",
+        ),
+        _ => ("revoked", "it was revoked"),
+    }
+}
+
+/// Revoked connection status text for the AI Connect page.
+pub(crate) fn end_reason_status(reason: Option<&str>) -> String {
+    match reason {
+        Some(raw) => format!("Revoked: {}", end_reason_info(Some(raw)).1),
+        None => "Revoked".to_owned(),
+    }
+}
+
+/// Plain-English refusal reason in lower case (keeping proper names), for the
+/// AI Connect "Latest refusal" cell (which raises the first letter) and
+/// [`refusal_words`].
+pub(crate) fn refusal_reason(code: &str) -> &'static str {
+    match code {
+        "ai_switched_off" => "app is switched off",
+        "ai_tenant_off" => "AI Connect is turned off for this tenant",
+        "tenant_unavailable" => "working tenant is unavailable",
+        "forbidden" => "permission denied",
+        "channel_not_allowed" => "this action is not available to this AI app",
+        "review_required" => "requires review before saving",
+        "step_up_required" => "2FA confirmation required",
+        "connection_ended:password_reset" => "connection ended (you reset your password)",
+        "connection_ended:password_changed" => "connection ended (you changed your password)",
+        "connection_ended:signed_out" => "connection ended (you signed out)",
+        "connection_ended:revoked" => "connection ended (revoked)",
+        "connection_ended:replaced" => "connection ended (replaced by a newer connection)",
+        "connection_ended:admin_action" => "connection ended (an administrator revoked it)",
+        "connection_ended:account_change" => "connection ended (your account was changed)",
+        "connection_ended:refresh_token_reused" => {
+            "connection ended (someone reused the connection credentials)"
+        }
+        _ => "refused",
+    }
+}
+
+/// Plain-English label for a connection's latest refusal in the status-bar AI
+/// panel.
+pub(crate) fn refusal_words(code: &str) -> String {
+    match refusal_reason(code) {
+        "refused" => "Refused".to_owned(),
+        reason => format!("Refused: {reason}"),
+    }
+}
+
+impl OAuthError {
+    /// Structured `401 invalid_token` payload for a known-token refusal, plus
+    /// `(connection_id, refusal_code)` when the refusal should be recorded on
+    /// the connection. Ordinary access-token expiry is not recorded so healthy
+    /// connections do not appear refused during normal hourly renewal.
+    pub fn invalid_token_refusal(&self) -> Option<(Option<(i64, String)>, Value)> {
+        match self {
+            Self::ConnectionEnded {
+                connection,
+                end_reason,
+            } => {
+                let (category, words) = end_reason_info(end_reason.as_deref());
+                let code = format!("connection_ended:{category}");
+                Some((
+                    Some((*connection, code)),
+                    json!({
+                        "error": "invalid_token",
+                        "reason": "connection_ended",
+                        "end_reason": category,
+                        "error_description": format!(
+                            "This AI connection ended: {words}. Connect again to continue; keep the person's draft."
+                        ),
+                    }),
+                ))
+            }
+            Self::AccessTokenExpired => Some((
+                None,
+                json!({
+                    "error": "invalid_token",
+                    "reason": "access_token_expired",
+                    "error_description": "This access token has expired. Renew it with your saved refresh token and retry without reconnecting.",
+                }),
+            )),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ConnectionSummary {
     pub id: i64,
@@ -268,6 +392,7 @@ pub struct ConnectionSummary {
     pub working_tenant_ai_enabled: bool,
     pub revoked_at: Option<SystemTime>,
     pub end_reason: Option<String>,
+    pub last_refusal: Option<ConnectionRefusal>,
     pub created_at: SystemTime,
     /// The other tenant this connection works in (`core.agent.tenant.switch`),
     /// by name; `None` while it works in the viewer's current tenant.
@@ -304,6 +429,9 @@ async fn replace_connections(
         &[&tenant, &user, &name, &ids, &identity],
     ).await?;
     let revoked_ids: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
+    if revoked_ids.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
     let cancelled = confirmations::cancel_pending_in(sql, &revoked_ids).await?;
     let (_, chat_changes) = crate::chat_shutoff::fail_queued_for_connections_in(
         sql,
@@ -312,18 +440,16 @@ async fn replace_connections(
         crate::chat::REASON_REVOKED,
     )
     .await?;
-    let mut changes: Vec<Change> = revoked_ids
-        .into_iter()
-        .map(|id| {
-            change(
-                "agent_connection",
-                id,
-                json!({"revoked":false}),
-                json!({"revoked":true,"reason":"replaced"}),
-            )
-        })
-        .collect();
+    let mut changes = delete_connection_tokens(sql, &revoked_ids).await?;
     changes.extend(chat_changes);
+    changes.extend(revoked_ids.into_iter().map(|id| {
+        change(
+            "agent_connection",
+            id,
+            json!({"revoked":false}),
+            json!({"revoked":true,"reason":"replaced"}),
+        )
+    }));
     Ok((changes, cancelled))
 }
 enum GrantLock {
@@ -1170,8 +1296,10 @@ impl AgentAccess {
         tx.commit().await?;
         Ok(tokens)
     }
-    /// Rotates a refresh token. A spent token presented again revokes the
-    /// whole connection, and that revocation commits before the refusal.
+    /// Rotates a refresh token. A spent token presented again by the same
+    /// client and resource within `REFRESH_REUSE_GRACE_SECONDS` of its first
+    /// rotation returns a fresh pair without extending the window; any later
+    /// reuse revokes the whole connection, committing before the refusal.
     pub async fn refresh(
         &self,
         db: &mut Db,
@@ -1208,15 +1336,20 @@ impl AgentAccess {
         let token = tx
             .sql()
             .query_one(
-                "SELECT used_at IS NOT NULL AS used,expires_at>now() AS live FROM core_agent_tokens WHERE id=$1 FOR UPDATE",
-                &[&token_id],
+                "SELECT used_at IS NOT NULL AS used,used_at>=now()-make_interval(secs => $2::double precision) AS within_grace,expires_at>now() AS live FROM core_agent_tokens WHERE id=$1 FOR UPDATE",
+                &[&token_id, &(REFRESH_REUSE_GRACE_SECONDS as f64)],
             )
             .await?;
         if connection.client_id != client_id || connection.resource.as_deref() != resource {
             tx.rollback().await?;
             return Err(OAuthError::InvalidGrant);
         }
-        if token.get::<_, bool>("used") {
+        let used = token.get::<_, bool>("used");
+        if used
+            && !token
+                .get::<_, Option<bool>>("within_grace")
+                .unwrap_or(false)
+        {
             let cancelled = Self::revoke_connection(&mut tx, &connection, "security_event").await?;
             tx.commit().await?;
             self.notify_confirmations(cancelled);
@@ -1227,25 +1360,27 @@ impl AgentAccess {
             return Err(OAuthError::InvalidGrant);
         }
         self.live(tx.sql(), &connection).await?;
-        tx.mutate(move |sql| {
-            Box::pin(async move {
-                sql.execute(
-                    "UPDATE core_agent_tokens SET used_at=now() WHERE id=$1",
-                    &[&token_id],
-                )
-                .await?;
-                Ok((
-                    (),
-                    vec![change(
-                        "agent_token",
-                        token_id,
-                        json!({"used":false}),
-                        json!({"used":true}),
-                    )],
-                ))
+        if !used {
+            tx.mutate(move |sql| {
+                Box::pin(async move {
+                    sql.execute(
+                        "UPDATE core_agent_tokens SET used_at=now() WHERE id=$1",
+                        &[&token_id],
+                    )
+                    .await?;
+                    Ok((
+                        (),
+                        vec![change(
+                            "agent_token",
+                            token_id,
+                            json!({"used":false}),
+                            json!({"used":true}),
+                        )],
+                    ))
+                })
             })
-        })
-        .await?;
+            .await?;
+        }
         let tokens = self.issue(&mut tx, &connection).await?;
         tx.commit().await?;
         Ok(tokens)
@@ -1261,36 +1396,89 @@ impl AgentAccess {
         if !secret_shaped(access_token) {
             return Err(OAuthError::InvalidToken);
         }
+        let digest = secrets::digest(access_token);
         let client = db.get().await?;
-        let row = client
+        if let Some(row) = client
             .query_opt(
-                "SELECT c.id,c.tenant_id,c.user_id,c.identity_id,c.organisation_id,c.person_id,c.resource,c.enabled_session_id,t.expires_at>now() AND c.revoked_at IS NULL AS live FROM core_agent_tokens t JOIN core_agent_connections c ON c.id=t.connection_id WHERE t.token_hash=$1 AND t.kind='access'",
-                &[&secrets::digest(access_token)],
+                "SELECT c.id,c.tenant_id,c.user_id,c.identity_id,c.organisation_id,c.person_id,c.resource,c.enabled_session_id,c.revoked_at IS NOT NULL AS revoked,c.end_reason,t.expires_at>now() AS unexpired FROM core_agent_tokens t JOIN core_agent_connections c ON c.id=t.connection_id WHERE t.token_hash=$1 AND t.kind='access'",
+                &[&digest],
             )
             .await?
-            .ok_or(OAuthError::InvalidToken)?;
-        if !row.get::<_, bool>("live")
-            || row.get::<_, Option<String>>("resource").as_deref() != resource
         {
-            return Err(OAuthError::InvalidToken);
+            if row.get::<_, Option<String>>("resource").as_deref() != resource {
+                return Err(OAuthError::InvalidToken);
+            }
+            if row.get::<_, bool>("revoked") {
+                return Err(OAuthError::ConnectionEnded {
+                    connection: row.get("id"),
+                    end_reason: row.get("end_reason"),
+                });
+            }
+            if !row.get::<_, bool>("unexpired") {
+                return Err(OAuthError::AccessTokenExpired);
+            }
+            let organisation = row
+                .get::<_, Option<i64>>("organisation_id")
+                .map(|id| OrganisationId::new(id).map_err(|_| Error::Internal))
+                .transpose()?;
+            let person = row
+                .get::<_, Option<i64>>("person_id")
+                .map(|id| PersonId::new(id).map_err(|_| Error::Internal))
+                .transpose()?;
+            return Ok(AgentClaims {
+                connection: row.get("id"),
+                tenant: row.get("tenant_id"),
+                user: row.get("user_id"),
+                identity: row.get("identity_id"),
+                organisation,
+                person,
+                enabled_session: row.get("enabled_session_id"),
+            });
         }
-        let organisation = row
-            .get::<_, Option<i64>>("organisation_id")
-            .map(|id| OrganisationId::new(id).map_err(|_| Error::Internal))
-            .transpose()?;
-        let person = row
-            .get::<_, Option<i64>>("person_id")
-            .map(|id| PersonId::new(id).map_err(|_| Error::Internal))
-            .transpose()?;
-        Ok(AgentClaims {
-            connection: row.get("id"),
-            tenant: row.get("tenant_id"),
-            user: row.get("user_id"),
-            identity: row.get("identity_id"),
-            organisation,
-            person,
-            enabled_session: row.get("enabled_session_id"),
-        })
+        if let Some(ended) = client
+            .query_opt(
+                "SELECT c.id,c.resource,c.end_reason FROM core_agent_ended_tokens e JOIN core_agent_connections c ON c.id=e.connection_id WHERE e.token_hash=$1 AND c.revoked_at IS NOT NULL",
+                &[&digest],
+            )
+            .await?
+        {
+            if ended.get::<_, Option<String>>("resource").as_deref() == resource {
+                return Err(OAuthError::ConnectionEnded {
+                    connection: ended.get("id"),
+                    end_reason: ended.get("end_reason"),
+                });
+            }
+        }
+        Err(OAuthError::InvalidToken)
+    }
+    /// Record the latest refusal for a known connection (bounded to one row
+    /// per connection) and wake the owner's live AI Connect and AI panel views.
+    /// Tenant and owner are derived from `core_agent_connections` so callers
+    /// never pass raw tenant or user IDs and cross-tenant acting connections
+    /// always keep their home tenant.
+    pub async fn record_refusal(&self, db: &Db, connection: i64, code: &str) -> Result<()> {
+        let client = db.get().await?;
+        let Some(owner) = client
+            .query_opt(
+                "SELECT tenant_id,user_id,identity_id FROM core_agent_connections WHERE id=$1",
+                &[&connection],
+            )
+            .await?
+        else {
+            return Ok(());
+        };
+        let (tenant, user): (i64, i64) = (owner.get(0), owner.get(1));
+        client
+            .execute(
+                "INSERT INTO core_agent_connection_refusals(connection_id,tenant_id,reason,occurred_at) VALUES($1,$2,$3,now()) ON CONFLICT (connection_id) DO UPDATE SET tenant_id=EXCLUDED.tenant_id,reason=EXCLUDED.reason,occurred_at=EXCLUDED.occurred_at",
+                &[&connection, &tenant, &code],
+            )
+            .await?;
+        let recipients = self
+            .connection_owner_recipients(&**client, tenant, user, owner.get(2))
+            .await?;
+        self.notify_recipients(recipients);
+        Ok(())
     }
     /// Live actor proof for one bearer request: the grant named by the claims
     /// must still be live in their tenant and account, the account must still
@@ -2136,11 +2324,32 @@ pub(crate) async fn revoke_rows(
     }
     let ids: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
     let cancelled = confirmations::cancel_pending_in(sql, &ids).await?;
+    let mut changes = delete_connection_tokens(sql, &ids).await?;
     let (_, chat_changes) = crate::chat_shutoff::fail_queued_for_connections_in(
         sql,
         &ids,
         None,
         crate::chat::REASON_REVOKED,
+    )
+    .await?;
+    changes.extend(chat_changes);
+    changes.extend(ids.into_iter().map(|id| {
+        change(
+            "agent_connection",
+            id,
+            json!({"revoked": false}),
+            json!({"revoked": true, "reason": reason}),
+        )
+    }));
+    Ok((changes, cancelled))
+}
+
+/// Keep unexpired ended access-token digests so later bearer calls from that
+/// token's holder get the recorded end reason, then delete every live token row.
+async fn delete_connection_tokens(sql: &Transaction<'_>, ids: &[i64]) -> Result<Vec<Change>> {
+    sql.execute(
+        "INSERT INTO core_agent_ended_tokens(token_hash,connection_id) SELECT token_hash,connection_id FROM core_agent_tokens WHERE connection_id=ANY($1) AND kind='access' AND expires_at>now() ON CONFLICT (token_hash) DO NOTHING",
+        &[&ids],
     )
     .await?;
     let tokens = sql
@@ -2149,7 +2358,7 @@ pub(crate) async fn revoke_rows(
             &[&ids],
         )
         .await?;
-    let mut changes = tokens
+    Ok(tokens
         .into_iter()
         .map(|row| {
             change(
@@ -2163,17 +2372,7 @@ pub(crate) async fn revoke_rows(
                 json!({}),
             )
         })
-        .collect::<Vec<_>>();
-    changes.extend(chat_changes);
-    changes.extend(ids.into_iter().map(|id| {
-        change(
-            "agent_connection",
-            id,
-            json!({"revoked": false}),
-            json!({"revoked": true, "reason": reason}),
-        )
-    }));
-    Ok((changes, cancelled))
+        .collect())
 }
 
 // Tenancy reproofs use the same durable connection standing as the bearer
@@ -2258,7 +2457,7 @@ inventory::submit! {
     bilibi_module_registry::Module {
         id: "core/agent", layer: bilibi_module_registry::Layer::Core,
         dependencies: &["base/database", "base/settings", "base/session", "base/tenancy", "base/integration", "base/agent_api", "base/records", "base/audit", "base/authz", "base/party_ids", "base/ui", "base/menu", "base/personal_data", "base/datetime", "base/locale", "base/system", "base/step_up", "base/queue", "base/schedule", "core/user", "core/company"],
-        migrations: &[MIGRATION, SELF_REPORT_MIGRATION, ("core-agent-access-003-client-identity", include_str!("../migrations/003-client-identity.sql")), ("core-agent-access-004-client-registration", include_str!("../migrations/004-client-registration.sql")), ("core-agent-access-005-provider-access", include_str!("../migrations/005-provider-access.sql")), ("core-agent-access-006-session-switch", include_str!("../migrations/006-session-switch.sql")), ("core-agent-access-007-session-holder-id", include_str!("../migrations/007-session-holder-id.sql")), ("core-agent-access-008-pending-authorization", include_str!("../migrations/008-pending-authorization.sql")), ("core-agent-access-009-connection-end-reason", include_str!("../migrations/009-connection-end-reason.sql")), ("core-agent-access-010-approved-session", include_str!("../migrations/010-approved-session.sql")), ("core-agent-access-011-device-resource", include_str!("../migrations/011-device-resource.sql")), ("core-agent-access-012-device-expiry-index", include_str!("../migrations/012-device-expiry-index.sql")), ("core-agent-access-013-acting-membership", include_str!("../migrations/013-acting-membership.sql")), ("core-agent-access-014-save-without-asking", include_str!("../migrations/014-save-without-asking.sql")), ("core-agent-access-015-confirmations", include_str!("../migrations/015-confirmations.sql")), ("core-agent-access-016-connection-permissions", include_str!("../migrations/016-connection-permissions.sql")), ("core-agent-access-017-portable-identity", include_str!("../migrations/017-portable-identity.sql")), ("core-agent-access-018-confirmation-target", include_str!("../migrations/018-confirmation-target.sql")), ("core-agent-access-019-confirmation-cancelled-by", include_str!("../migrations/019-confirmation-cancelled-by.sql")), ("core-agent-access-020-agent-chat", include_str!("../migrations/020-agent-chat.sql")), ("core-agent-access-021-chat-view-grant", include_str!("../migrations/021-chat-view-grant.sql"))],
+        migrations: &[MIGRATION, SELF_REPORT_MIGRATION, ("core-agent-access-003-client-identity", include_str!("../migrations/003-client-identity.sql")), ("core-agent-access-004-client-registration", include_str!("../migrations/004-client-registration.sql")), ("core-agent-access-005-provider-access", include_str!("../migrations/005-provider-access.sql")), ("core-agent-access-006-session-switch", include_str!("../migrations/006-session-switch.sql")), ("core-agent-access-007-session-holder-id", include_str!("../migrations/007-session-holder-id.sql")), ("core-agent-access-008-pending-authorization", include_str!("../migrations/008-pending-authorization.sql")), ("core-agent-access-009-connection-end-reason", include_str!("../migrations/009-connection-end-reason.sql")), ("core-agent-access-010-approved-session", include_str!("../migrations/010-approved-session.sql")), ("core-agent-access-011-device-resource", include_str!("../migrations/011-device-resource.sql")), ("core-agent-access-012-device-expiry-index", include_str!("../migrations/012-device-expiry-index.sql")), ("core-agent-access-013-acting-membership", include_str!("../migrations/013-acting-membership.sql")), ("core-agent-access-014-save-without-asking", include_str!("../migrations/014-save-without-asking.sql")), ("core-agent-access-015-confirmations", include_str!("../migrations/015-confirmations.sql")), ("core-agent-access-016-connection-permissions", include_str!("../migrations/016-connection-permissions.sql")), ("core-agent-access-017-portable-identity", include_str!("../migrations/017-portable-identity.sql")), ("core-agent-access-018-confirmation-target", include_str!("../migrations/018-confirmation-target.sql")), ("core-agent-access-019-confirmation-cancelled-by", include_str!("../migrations/019-confirmation-cancelled-by.sql")), ("core-agent-access-020-agent-chat", include_str!("../migrations/020-agent-chat.sql")), ("core-agent-access-021-chat-view-grant", include_str!("../migrations/021-chat-view-grant.sql")), ("core-agent-access-022-refusal-details", include_str!("../migrations/022-refusal-details.sql"))],
         services: &[bilibi_module_registry::Service { id: "core/agent.grants", factory: |services| {
             let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
             let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;

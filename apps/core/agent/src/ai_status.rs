@@ -45,12 +45,20 @@ pub(crate) struct AiStatus {
     pending_permission: Option<crate::save_without_asking_ui::PendingPermission>,
 }
 
+/// Latest refusal recorded for one connection, rendered in words in the panel.
+struct RefusalView {
+    label: String,
+    when: Instant,
+}
+
 /// One live connection as the panel lists it.
 struct ConnectionView {
     id: i64,
     name: String,
     /// When it last made a request; `None` until it has.
     last_used: Option<Instant>,
+    /// Latest refusal recorded for this connection; `None` if none recorded.
+    last_refusal: Option<RefusalView>,
     approved_client: String,
     /// The other tenant it works in, by name; `None` in the person's own.
     working_in: Option<String>,
@@ -206,6 +214,21 @@ impl AiStatus {
                     last_used: used(row.id)
                         .map(|at| {
                             instant(&display, format!("app-ai-connection-{}-used", row.id), at)
+                        })
+                        .transpose()?,
+                    last_refusal: row
+                        .last_refusal
+                        .as_ref()
+                        .filter(|refusal| used(row.id).is_none_or(|at| at <= refusal.occurred_at))
+                        .map(|refusal| {
+                            Ok::<_, Error>(RefusalView {
+                                label: crate::refusal_words(&refusal.code),
+                                when: instant(
+                                    &display,
+                                    format!("app-ai-connection-{}-refusal-at", row.id),
+                                    refusal.occurred_at,
+                                )?,
+                            })
                         })
                         .transpose()?,
                     approved_client: row.approved_client.clone(),

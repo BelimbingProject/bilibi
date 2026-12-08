@@ -229,6 +229,23 @@ pub(crate) struct Exchange {
     /// idle poll writes no row, so polling cannot push real requests out of the activity views or
     /// make a connection read "just now" while it only waits.
     pub(crate) idle_poll: bool,
+    /// Policy refusal code to record on the connection, extracted by
+    /// [`policy_refusal_code`].
+    pub(crate) refusal: Option<String>,
+}
+
+/// Extract a recordable policy refusal code from a `/api/v1` or `/mcp` error body.
+pub(crate) fn policy_refusal_code(body: &Value) -> Option<String> {
+    let code = body.get("error").and_then(Value::as_str)?;
+    matches!(
+        code,
+        "ai_tenant_off"
+            | "forbidden"
+            | "channel_not_allowed"
+            | "review_required"
+            | "step_up_required"
+    )
+    .then(|| code.to_owned())
 }
 
 async fn record(State(app): State<App>, mut request: Request, next: Next) -> Response {
@@ -314,7 +331,14 @@ async fn record(State(app): State<App>, mut request: Request, next: Next) -> Res
     };
     let integration = &app.api.integration;
     let recorded = match &exchange.scope {
-        Some(scope) => integration.record_incoming(scope, &incoming).await,
+        Some(scope) => {
+            let outcome = integration.record_incoming(scope, &incoming).await;
+            if let (Some(agent), Some(code)) = (scope.agent(), exchange.refusal.as_deref()) {
+                let db = app.pool.open();
+                note_refusal(&app.api.access, &db, agent.connection(), code).await;
+            }
+            outcome
+        }
         None => integration.record_incoming_system(&incoming).await,
     };
     if let Err(error) = recorded {
@@ -843,6 +867,22 @@ pub(crate) fn refused() -> Refusal {
     }
 }
 
+fn refused_with(body: Value) -> Refusal {
+    Refusal {
+        challenge: true,
+        ..refusal(StatusCode::UNAUTHORIZED, body)
+    }
+}
+
+async fn note_refusal(access: &AgentAccess, db: &Db, connection: i64, code: &str) {
+    if let Err(error) = access.record_refusal(db, connection, code).await {
+        bilibi_module_registry::server_log!(
+            Warning,
+            "warning: agent refusal for connection {connection} was not recorded: {error}"
+        );
+    }
+}
+
 fn tenant_off_refusal() -> Refusal {
     refusal(
         StatusCode::FORBIDDEN,
@@ -883,7 +923,7 @@ pub(crate) async fn authenticate(
     let token = bearer(headers).ok_or_else(refused)?;
     let providers = headers.get_all("x-bilibi-identity-provider");
     let mut providers = providers.iter();
-    let claims = if let Some(public) = providers.next() {
+    let claims = match if let Some(public) = providers.next() {
         if providers.next().is_some() {
             return Err(refused());
         }
@@ -892,13 +932,24 @@ pub(crate) async fn authenticate(
             .await
     } else {
         access.authenticate(db, token, resource).await
-    }
-    .map_err(fail)?;
+    } {
+        Ok(claims) => claims,
+        Err(error) => {
+            if let Some((record, body)) = error.invalid_token_refusal() {
+                if let Some((connection, code)) = record {
+                    note_refusal(access, db, connection, &code).await;
+                }
+                return Err(refused_with(body));
+            }
+            return Err(fail(error));
+        }
+    };
     let allowed = access
         .session_switch_on(db, &claims)
         .await
         .map_err(|error| unavailable(&error))?;
     if !allowed {
+        note_refusal(access, db, claims.connection, "ai_switched_off").await;
         let settings_url = format!("{}/settings/ai-connections", origin(app));
         return Err(refusal(
             StatusCode::FORBIDDEN,
@@ -910,10 +961,18 @@ pub(crate) async fn authenticate(
         ));
     }
     let report = trace.reported.report();
-    let scope = access
-        .seal(db, &claims, &trace.id, report)
-        .await
-        .map_err(fail)?;
+    let scope = match access.seal(db, &claims, &trace.id, report).await {
+        Ok(scope) => scope,
+        Err(OAuthError::TenantUnavailable) => {
+            note_refusal(access, db, claims.connection, "tenant_unavailable").await;
+            return Err(fail(OAuthError::TenantUnavailable));
+        }
+        Err(OAuthError::TenantOff) => {
+            note_refusal(access, db, claims.connection, "ai_tenant_off").await;
+            return Err(fail(OAuthError::TenantOff));
+        }
+        Err(error) => return Err(fail(error)),
+    };
     access
         .observe(
             db,
@@ -949,6 +1008,11 @@ impl Agent {
         targets: Vec<Target>,
         result: Result<Value, Refusal>,
     ) -> Response {
+        let refusal = result
+            .as_ref()
+            .err()
+            .filter(|err| err.status == StatusCode::FORBIDDEN)
+            .and_then(|err| policy_refusal_code(&err.body));
         let mut response = match result {
             Ok(body) => reply(StatusCode::OK, body),
             Err(refusal) => refusal.into_response(),
@@ -959,6 +1023,7 @@ impl Agent {
             reported: None,
             client_identity: None,
             targets,
+            refusal,
             idle_poll: false,
         });
         response
