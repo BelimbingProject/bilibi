@@ -129,9 +129,6 @@ impl WriteHandler for DepartmentCreate {
     fn owner(&self) -> &'static str {
         "core/company"
     }
-    fn requires_work_company(&self) -> bool {
-        false
-    }
     fn uses_selected_work_company(&self) -> bool {
         true
     }
@@ -224,9 +221,6 @@ impl WriteHandler for DepartmentStatus {
     fn owner(&self) -> &'static str {
         "core/company"
     }
-    fn requires_work_company(&self) -> bool {
-        false
-    }
     fn uses_selected_work_company(&self) -> bool {
         true
     }
@@ -300,9 +294,6 @@ impl WriteHandler for DepartmentHead {
     }
     fn owner(&self) -> &'static str {
         "core/company"
-    }
-    fn requires_work_company(&self) -> bool {
-        false
     }
     fn uses_selected_work_company(&self) -> bool {
         true
@@ -399,9 +390,6 @@ impl WriteHandler for DepartmentDelete {
     }
     fn owner(&self) -> &'static str {
         "core/company"
-    }
-    fn requires_work_company(&self) -> bool {
-        false
     }
     fn uses_selected_work_company(&self) -> bool {
         true

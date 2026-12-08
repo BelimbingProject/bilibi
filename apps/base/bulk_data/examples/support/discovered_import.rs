@@ -521,8 +521,8 @@ async fn check_company_custom_patch(
         }
     }
     let saved: i64 = sql.query_one(
-        "INSERT INTO base_bulk_data_mappings(tenant_id,company_id,record_type,name,columns,mapping,created_by) \
-         SELECT tenant_id,company_id,record_type,'Legacy company mapping','[\"Name\"]'::jsonb,$3,started_by \
+        "INSERT INTO base_bulk_data_mappings(tenant_id,record_type,name,columns,mapping,created_by) \
+         SELECT tenant_id,record_type,'Legacy company mapping','[\"Name\"]'::jsonb,$3,started_by \
          FROM base_bulk_data_runs WHERE tenant_id=$1 AND id=$2 RETURNING id",
         &[&manager.scope.tenant(), &id, &fixed],
     ).await?.get(0);
@@ -623,8 +623,8 @@ fn choices_of(entry: &Value, name: &str) -> Vec<String> {
 
 /// Discovery, live pick lists, document fields and source-key redaction from
 /// the operation contracts. The viewer's extra grants stay; the manager's
-/// email restriction is removed before return. Imports run as the manager,
-/// who already works at a desk; the viewer has none, and a run needs one.
+/// email restriction is removed before return. Imports run as the manager;
+/// the viewer has no desk, and a run needs none (ADR 19).
 pub(super) async fn contracts(
     manager: &Person<'_>,
     viewer: &Person<'_>,
@@ -660,7 +660,7 @@ pub(super) async fn contracts(
         Ok(_) => {
             return Err("A person without the relationship-role grant could import one.".into());
         }
-        Err(why) if why.contains("Choose a desk") => {
+        Err(why) if why.contains("desk") => {
             return Err(
                 "The relationship-role refusal was a missing desk, not the missing grant.".into(),
             );

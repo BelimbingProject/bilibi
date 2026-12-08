@@ -150,16 +150,16 @@ pub trait CreationProof: Sync {
 
 /// Select a concrete adapter in trusted server code, never from request input.
 /// Check live company state and current subject permissions on every callback.
-/// Desk checks apply unless this owner explicitly authorizes cross-desk reads. Purge requires company maintenance authority. A kind-scoped purge passes a reference with an empty subject.
+/// Desk checks apply unless this owner explicitly waives them for an operation (`requires_desk`). Purge requires company maintenance authority. A kind-scoped purge passes a reference with an empty subject.
 /// Base binds both this stable owner ID and the concrete Rust adapter type.
 pub trait Owner: Send + Sync + 'static {
     fn owner_id(&self) -> &'static str;
-    /// Whether staff reads also require a desk in the filing company.
-    /// Defaults to true. An owner with explicit per-record read grants may
-    /// return false, but must prove the tenant's company and the current
-    /// record grant in `authorize` (and `authorize_all`) on every read.
-    /// This never exempts a create, delete, retain or purge from its desk check.
-    fn read_requires_desk(&self) -> bool {
+    /// Whether a staff `operation` also requires a desk in the filing company
+    /// (default: always). An owner whose own grants decide access (explicit
+    /// per-record grants, or a tenant-wide capability on tenant-wide records)
+    /// may return false, but must then prove the tenant's live company and
+    /// that grant in `authorize` (and `authorize_all`) on every such operation.
+    fn requires_desk(&self, _operation: Operation) -> bool {
         true
     }
     /// Lock the mutable owner records that `authorize` depends on for these
@@ -847,7 +847,7 @@ impl<O: Owner> Owned<'_, O> {
         }
         if live.principal().is_none()
             && live.actor().kind() == bilibi_tenancy::AccountKind::Staff
-            && (operation != Operation::Read || self.owner.read_requires_desk())
+            && self.owner.requires_desk(operation)
         {
             self.store
                 .authentication

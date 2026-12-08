@@ -10,8 +10,8 @@ use crate::{
     files::FILES,
     mapping::{FieldMap, Mapping, Policy},
     record::Registered,
-    store, structured, work_company, BulkData, Field, Format, Pass, Run, RunState, WriteError,
-    CREATE, FILE_DAYS, VIEW, WORKER,
+    store, structured, BulkData, Field, Format, Pass, Run, RunState, WriteError, CREATE, FILE_DAYS,
+    VIEW, WORKER,
 };
 use bilibi_agent_api::plans::PlanAuthority;
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
@@ -195,7 +195,6 @@ impl BulkData {
         let registered = self.registered(&request.record_type)?;
         let import = registered.import()?;
         Self::authorize_upload(client, scope, registered, true).await?;
-        work_company(scope, "import")?;
         if request.duplicates == Policy::Update && import.duplicates.is_none() {
             return Err(crate::refused(
                 "duplicates",
@@ -517,10 +516,9 @@ impl BulkData {
         request: &LoadRequest,
         authority: &dyn PlanAuthority,
     ) -> std::result::Result<Value, WriteError> {
-        let (registered, prepared) = self
-            .validate_load(&**db.get().await.map_err(Error::from)?, scope, request)
-            .await?;
-        let company = work_company(scope, "import")?;
+        let client = db.get().await.map_err(Error::from)?;
+        let (registered, prepared) = self.validate_load(&**client, scope, request).await?;
+        let company = crate::files::filing_company(&**client, scope).await?;
         let proof = UploadProof {
             bulk: self,
             scope,
@@ -678,7 +676,7 @@ impl BulkData {
         let object = db.get_mut().await?;
         let client: &mut tokio_postgres::Client = object;
         Self::authorize_upload(client, scope, registered, start_immediately).await?;
-        let company = match work_company(scope, "import") {
+        let company = match crate::files::filing_company(&*client, scope).await {
             Ok(company) => company,
             Err(WriteError::Invalid(fields)) => {
                 return Ok(Err(fields
@@ -687,6 +685,7 @@ impl BulkData {
                     .next()
                     .unwrap_or_default()))
             }
+            Err(WriteError::Backend(error)) => return Err(error),
             Err(_) => return Err(Error::Internal),
         };
         if duplicates == Policy::Update && import.duplicates.is_none() {

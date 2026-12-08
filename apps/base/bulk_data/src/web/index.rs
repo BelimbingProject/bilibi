@@ -1,5 +1,5 @@
-//! The person's import, export and bulk update histories.
-use super::{banner, dismiss, render, status, status_parts, view, when, Confirmation, Pages, NEW};
+//! The tenant's import history and the person's export and bulk update histories.
+use super::{banner, dismiss, render, status, view, when, Confirmation, Pages, NEW};
 use crate::{ExportRun, Run, RunState, UpdateRun, CREATE};
 use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_authz::effective_capabilities;
@@ -49,7 +49,7 @@ impl History {
     pub(super) fn description(self) -> &'static str {
         match self {
             Self::Imports => {
-                "Review your import history. To open files, view row details or start an import, you need access to a company desk."
+                "Every import in the tenant: follow progress, check results and undo created records."
             }
             Self::Exports => "Download CSV files you exported from record lists.",
             Self::Updates => "See which records changed when you updated them together.",
@@ -325,23 +325,12 @@ impl Index {
             return self.render_history(object, scope).await;
         }
         let display = pages.display(client, scope).await?;
-        let has_desk = scope.current_company().is_some();
-        let may_create = has_desk
-            && effective_capabilities(client, scope)
-                .await?
-                .contains(CREATE);
+        let may_create = effective_capabilities(client, scope)
+            .await?
+            .contains(CREATE);
         let offset = self.state.offset() as i64;
         let size = self.state.page_size as i64;
-        let (runs, summaries, total) = if has_desk {
-            let (runs, total) = pages.bulk.runs(client, scope, offset, size).await?;
-            (runs, Vec::new(), total)
-        } else {
-            let (summaries, total) = pages
-                .bulk
-                .run_summaries(client, scope, offset, size)
-                .await?;
-            (Vec::new(), summaries, total)
-        };
+        let (runs, total) = pages.bulk.runs(client, scope, offset, size).await?;
         let mut undoable = std::collections::HashSet::new();
         if may_create {
             for run in &runs {
@@ -421,18 +410,6 @@ impl Index {
             row.actions = self.row_actions(run, may_create, undoable.contains(&run.id))?;
             row.dom_id = Some(format!("imports-{key}"));
             rows.push(row);
-        }
-        for run in summaries {
-            let key = run.id.to_string();
-            let started_id = format!("imports-started-{key}");
-            rows.push(
-                FlexRow::new(key)
-                    .slot("file", Html::text("—"))
-                    .slot("type", Html::text(pages.bulk.label(&run.record_type)))
-                    .slot("state", status_parts(run.state, false, false)?)
-                    .slot("rows", Html::text(&run.row_count.to_string()))
-                    .slot("started", when(&display, &started_id, run.created_at)?),
-            );
         }
         let mut table = FlexTable::new("imports", self.columns.flex_columns(), rows);
         table.zoom = self.columns.zoom;

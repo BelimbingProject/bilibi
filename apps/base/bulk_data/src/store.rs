@@ -375,7 +375,7 @@ pub struct SavedMapping {
     pub version: i64,
 }
 
-/// The person's own run with its counts, optionally locked for an update.
+/// A run of the tenant with its counts, optionally locked for an update.
 pub(crate) async fn load(
     client: &impl GenericClient,
     scope: &Scope,
@@ -387,7 +387,7 @@ pub(crate) async fn load(
     Ok(run)
 }
 
-/// The person's own run, locked, without its counts. The import job takes
+/// A run of the tenant, locked, without its counts. The import job takes
 /// this once per row: `count` reads every recorded row of the run, so
 /// counting here would make an import quadratic in its rows.
 pub(crate) async fn lock(client: &impl GenericClient, scope: &Scope, id: i64) -> Result<Run> {
@@ -400,13 +400,12 @@ pub(crate) async fn row(
     id: i64,
     lock: bool,
 ) -> Result<Run> {
-    let company = scope.current_company().ok_or(Error::Forbidden)?.get();
     let sql = format!(
-        "SELECT {COLUMNS} FROM base_bulk_data_runs WHERE tenant_id=$1 AND id=$2 AND started_by=$3 AND company_id=$4{}",
+        "SELECT {COLUMNS} FROM base_bulk_data_runs WHERE tenant_id=$1 AND id=$2{}",
         if lock { " FOR UPDATE" } else { "" }
     );
     let row = client
-        .query_opt(&sql, &[&scope.tenant(), &id, &scope.user(), &company])
+        .query_opt(&sql, &[&scope.tenant(), &id])
         .await?
         .ok_or(Error::NotFound)?;
     Run::from_row(&row)
@@ -533,18 +532,17 @@ pub(crate) async fn list(
     offset: i64,
     limit: i64,
 ) -> Result<(Vec<Run>, i64)> {
-    let company = scope.current_company().ok_or(Error::Forbidden)?.get();
     let total: i64 = client
         .query_one(
-            "SELECT count(*) FROM base_bulk_data_runs WHERE tenant_id=$1 AND started_by=$2 AND company_id=$3",
-            &[&scope.tenant(), &scope.user(), &company],
+            "SELECT count(*) FROM base_bulk_data_runs WHERE tenant_id=$1",
+            &[&scope.tenant()],
         )
         .await?
         .get(0);
     let mut runs = client
         .query(
-            &format!("SELECT {COLUMNS} FROM base_bulk_data_runs WHERE tenant_id=$1 AND started_by=$2 AND company_id=$3 ORDER BY id DESC OFFSET $4 LIMIT $5"),
-            &[&scope.tenant(), &scope.user(), &company, &offset, &limit],
+            &format!("SELECT {COLUMNS} FROM base_bulk_data_runs WHERE tenant_id=$1 ORDER BY id DESC OFFSET $2 LIMIT $3"),
+            &[&scope.tenant(), &offset, &limit],
         )
         .await?
         .iter()
@@ -554,62 +552,20 @@ pub(crate) async fn list(
     Ok((runs, total))
 }
 
-/// Safe overview for an import owner without a current desk. This projection
-/// never reads file names, mappings, row data or artifact references.
-pub(crate) struct RunSummary {
-    pub id: i64,
-    pub record_type: String,
-    pub state: RunState,
-    pub row_count: i32,
-    pub created_at: Timestamp,
-}
-
-pub(crate) async fn summaries(
-    client: &impl GenericClient,
-    scope: &Scope,
-    offset: i64,
-    limit: i64,
-) -> Result<(Vec<RunSummary>, i64)> {
-    let total: i64 = client
-        .query_one(
-            "SELECT count(*) FROM base_bulk_data_runs WHERE tenant_id=$1 AND started_by=$2",
-            &[&scope.tenant(), &scope.user()],
-        )
-        .await?
-        .get(0);
-    let summaries = client
-        .query(
-            "SELECT id,record_type,state,row_count,floor(extract(epoch FROM created_at))::bigint FROM base_bulk_data_runs WHERE tenant_id=$1 AND started_by=$2 ORDER BY id DESC OFFSET $3 LIMIT $4",
-            &[&scope.tenant(), &scope.user(), &offset, &limit],
-        )
-        .await?
-        .iter()
-        .map(|row| Ok(RunSummary {
-            id: row.get(0),
-            record_type: row.get(1),
-            state: RunState::parse(row.get(2))?,
-            row_count: row.get(3),
-            created_at: instant(row.get(4)),
-        }))
-        .collect::<Result<Vec<_>>>()?;
-    Ok((summaries, total))
-}
-
 /// Use one eligibility rule for parent selection, validation and row lookup.
 /// Erased runs no longer supply source keys.
-pub(crate) const ELIGIBLE_PARENT: &str = "p.tenant_id=$1 AND p.started_by=$2 AND p.company_id=$3 AND p.record_type=ANY($4) AND p.state='completed' AND cardinality(p.erased_for)=0";
+pub(crate) const ELIGIBLE_PARENT: &str = "p.tenant_id=$1 AND p.record_type=ANY($2) AND p.state='completed' AND cardinality(p.erased_for)=0";
 
 /// List recent eligible parents for the mapping picker.
 pub(crate) async fn completed(
     client: &impl GenericClient,
     scope: &Scope,
-    company: i64,
     record_types: &[&str],
 ) -> Result<Vec<Run>> {
     client
         .query(
             &format!("SELECT {COLUMNS} FROM base_bulk_data_runs p WHERE {ELIGIBLE_PARENT} ORDER BY id DESC LIMIT 50"),
-            &[&scope.tenant(), &scope.user(), &company, &record_types],
+            &[&scope.tenant(), &record_types],
         )
         .await?
         .iter()
@@ -620,14 +576,13 @@ pub(crate) async fn completed(
 pub(crate) async fn completed_parent(
     client: &impl GenericClient,
     scope: &Scope,
-    company: i64,
     record_types: &[&str],
     id: i64,
 ) -> Result<bool> {
     Ok(client
         .query_one(
-            &format!("SELECT EXISTS(SELECT 1 FROM base_bulk_data_runs p WHERE {ELIGIBLE_PARENT} AND p.id=$5)"),
-            &[&scope.tenant(), &scope.user(), &company, &record_types, &id],
+            &format!("SELECT EXISTS(SELECT 1 FROM base_bulk_data_runs p WHERE {ELIGIBLE_PARENT} AND p.id=$3)"),
+            &[&scope.tenant(), &record_types, &id],
         )
         .await?
         .get(0))
@@ -698,13 +653,12 @@ pub(crate) async fn rows(
 pub(crate) async fn mappings(
     client: &impl GenericClient,
     scope: &Scope,
-    company: i64,
     record_type: &str,
 ) -> Result<Vec<SavedMapping>> {
     client
         .query(
-            "SELECT id,record_type,name,columns,mapping,version FROM base_bulk_data_mappings WHERE tenant_id=$1 AND company_id=$2 AND record_type=$3 ORDER BY lower(name),id LIMIT 200",
-            &[&scope.tenant(), &company, &record_type],
+            "SELECT id,record_type,name,columns,mapping,version FROM base_bulk_data_mappings WHERE tenant_id=$1 AND record_type=$2 ORDER BY lower(name),id LIMIT 200",
+            &[&scope.tenant(), &record_type],
         )
         .await?
         .iter()

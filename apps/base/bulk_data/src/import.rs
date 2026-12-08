@@ -178,7 +178,6 @@ struct Work<'a> {
     restricted: HashSet<String>,
     run: i64,
     pass: Pass,
-    company: i64,
     found: HashMap<(String, String), std::result::Result<String, String>>,
     /// Rows the real pass has written in this slice, per table.
     written: Written,
@@ -523,8 +522,8 @@ impl Work<'_> {
         let types = self.bulk.parent_types(parent_type);
         let rows = client
             .query(
-                &format!("SELECT r.record_id FROM base_bulk_data_rows r JOIN base_bulk_data_runs p ON p.tenant_id=r.tenant_id AND p.id=r.run_id WHERE {} AND p.id=$5 AND r.pass='run' AND r.source_key=$6 AND r.record_id IS NOT NULL LIMIT 2", store::ELIGIBLE_PARENT),
-                &[&self.scope.tenant(), &self.scope.user(), &self.company, &types, &parent, &key],
+                &format!("SELECT r.record_id FROM base_bulk_data_rows r JOIN base_bulk_data_runs p ON p.tenant_id=r.tenant_id AND p.id=r.run_id WHERE {} AND p.id=$3 AND r.pass='run' AND r.source_key=$4 AND r.record_id IS NOT NULL LIMIT 2", store::ELIGIBLE_PARENT),
+                &[&self.scope.tenant(), &types, &parent, &key],
             )
             .await?;
         Ok(match rows.as_slice() {
@@ -797,7 +796,6 @@ impl BulkData {
             restricted,
             run: id,
             pass,
-            company: run.company,
             found: HashMap::new(),
             written: Written::default(),
             last_wake: None,

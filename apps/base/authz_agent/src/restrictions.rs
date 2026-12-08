@@ -129,9 +129,6 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         MODULE
     }
-    fn requires_work_company(&self) -> bool {
-        false
-    }
     fn audit_event<'a>(&self, _operation: &'a str) -> Option<&'a str> {
         Some(if self.0 { REMOVED_EVENT } else { SET_EVENT })
     }

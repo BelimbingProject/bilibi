@@ -125,9 +125,6 @@ impl WriteHandler for ReferenceCreate {
     fn owner(&self) -> &'static str {
         "core/company"
     }
-    fn requires_work_company(&self) -> bool {
-        false
-    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -239,9 +236,6 @@ impl WriteHandler for ReferenceUpdate {
     fn owner(&self) -> &'static str {
         "core/company"
     }
-    fn requires_work_company(&self) -> bool {
-        false
-    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -329,9 +323,6 @@ impl WriteHandler for ReferenceToggle {
     fn owner(&self) -> &'static str {
         "core/company"
     }
-    fn requires_work_company(&self) -> bool {
-        false
-    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -418,9 +409,6 @@ impl WriteHandler for ReferenceDelete {
     }
     fn owner(&self) -> &'static str {
         "core/company"
-    }
-    fn requires_work_company(&self) -> bool {
-        false
     }
     fn preview<'a>(
         &'a self,

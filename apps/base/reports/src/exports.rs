@@ -175,7 +175,7 @@ impl Reports {
         authorize(tx.sql(), scope, EXPORT).await?;
         let company = scope.current_company().ok_or_else(|| {
             ReportError::Refused(
-                "Prepared exports are kept with your current workplace. Choose a desk before preparing one."
+                "Prepared exports are kept with a desk, and you have none. Ask a tenant owner for one."
                     .into(),
             )
         })?;

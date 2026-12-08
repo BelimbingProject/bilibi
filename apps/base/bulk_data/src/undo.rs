@@ -172,12 +172,7 @@ impl BulkData {
             return Err(crate::WriteError::Stale);
         }
         let registered = self.registered(&run.record_type)?;
-        let company = crate::work_company(scope, "import")?;
-        let live = self
-            .authentication
-            .reprove_work_company(client, scope, company)
-            .await?;
-        registered.authorize_import(client, &live).await?;
+        registered.authorize_import(client, scope).await?;
         let availability = self.undo_availability(client, scope, &run).await?;
         if !availability.supported {
             return Err(crate::refused("run_id", "has no owner removal operation"));

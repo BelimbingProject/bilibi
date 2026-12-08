@@ -461,19 +461,10 @@ pub trait WriteHandler: Send + Sync {
         false
     }
 
-    /// Whether this write requires a workplace company in an agent plan.
-    /// Tenant-wide writes without a workplace dependency return `false`;
-    /// the owner's capability, target and field checks still apply.
-    fn requires_work_company(&self) -> bool {
-        true
-    }
-
-    /// Optional next step when an agent plan cannot resolve a required desk.
-    /// This supplies copy only; it does not change workplace authorization.
-    fn missing_work_company_help(&self) -> Option<&'static str> {
-        None
-    }
-
+    /// Whether this write acts in the session's current desk rather than a
+    /// company its input names. An agent plan then re-proves that desk.
+    /// No write needs a desk to be planned (ADR 19): an owner whose record
+    /// belongs to one company and finds none refuses in its own preview.
     fn uses_selected_work_company(&self) -> bool {
         false
     }

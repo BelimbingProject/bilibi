@@ -1345,7 +1345,7 @@ impl Detail {
                 bilibi_ui::Field::in_form("save", "name")
                     .id("import-save-name")
                     .label("Save this mapping as")
-                    .hint("Shared with your company for files with these columns. Saving a name again replaces it.")
+                    .hint("Shared with everyone in the tenant for files with these columns. Saving a name again replaces it.")
                     .errors(self.errors.get("name").cloned().unwrap_or_default()),
             )?,
             actions: render(Button { id: "import-save", button_type: "submit", working: "Saving…", body: Html::text("Save mapping"), ..Button::default() })?,

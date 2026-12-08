@@ -163,11 +163,15 @@ fn distinct_ids(key: &str, ids: &[String], max: i64) -> std::result::Result<(), 
 fn typed(id: &str) -> Value {
     id.parse::<i64>().map_or_else(|_| json!(id), Value::from)
 }
-/// Runs and their queued work belong to the desk selected when requested.
+/// Exports, bulk updates and their queued work belong to the desk selected
+/// when requested. Import runs are the tenant's (`files::filing_company`).
 fn work_company(scope: &Scope, doing: &str) -> std::result::Result<OrganisationId, WriteError> {
-    scope
-        .current_company()
-        .ok_or_else(|| refused("company", &format!("Choose a desk before you {doing}.")))
+    scope.current_company().ok_or_else(|| {
+        refused(
+            "company",
+            &format!("You need a desk to {doing}, and you have none. Ask a tenant owner to give you one."),
+        )
+    })
 }
 fn refused(key: &str, message: &str) -> WriteError {
     WriteError::Invalid(FieldErrors::from([(
@@ -566,16 +570,28 @@ impl BulkData {
         scope: &Scope,
         runs: &mut [Run],
     ) -> Result<()> {
-        let Some(company) = scope.current_company() else {
-            return Ok(());
-        };
-        let ids: Vec<String> = runs.iter().filter_map(|run| run.source.clone()).collect();
-        let live = self
-            .artifacts
-            .for_owner(scope, company, &files::FILES)
-            .readable_ids(client, &ids)
-            .await
-            .map_err(artifact)?;
+        let mut live = std::collections::HashSet::new();
+        let mut companies: Vec<i64> = runs.iter().map(|run| run.company).collect();
+        companies.sort_unstable();
+        companies.dedup();
+        for company in companies {
+            let ids: Vec<String> = runs
+                .iter()
+                .filter(|run| run.company == company)
+                .filter_map(|run| run.source.clone())
+                .collect();
+            if ids.is_empty() {
+                continue;
+            }
+            let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
+            live.extend(
+                self.artifacts
+                    .for_owner(scope, company, &files::FILES)
+                    .readable_ids(client, &ids)
+                    .await
+                    .map_err(artifact)?,
+            );
+        }
         for run in runs {
             if run
                 .source
@@ -634,19 +650,6 @@ impl BulkData {
         self.keep_live_sources(client, scope, &mut runs).await?;
         self.redact_run_mappings(client, scope, &mut runs).await?;
         Ok((runs, total))
-    }
-
-    /// Read an owner's own tenant history when a desk is unavailable, without
-    /// giving that account access to any company's files or private row data.
-    pub(crate) async fn run_summaries(
-        &self,
-        client: &(impl GenericClient + Sync),
-        scope: &Scope,
-        offset: i64,
-        limit: i64,
-    ) -> Result<(Vec<store::RunSummary>, i64)> {
-        bilibi_authz::authorize_key(client, scope, VIEW).await?;
-        store::summaries(client, scope, offset, limit.clamp(1, 100)).await
     }
 
     async fn redact_run_mappings(
@@ -863,8 +866,8 @@ impl BulkData {
             },
         }
     }
-    /// Mappings saved for a record type in the current workplace; with a
-    /// header, only those whose columns the file has.
+    /// Mappings saved for a record type in the tenant; with a header, only
+    /// those whose columns the file has.
     pub async fn mappings(
         &self,
         client: &impl GenericClient,
@@ -875,10 +878,7 @@ impl BulkData {
         let registered = self.types.get(record_type).ok_or(Error::NotFound)?;
         bilibi_authz::authorize_key(client, scope, VIEW).await?;
         registered.authorize_import(client, scope).await?;
-        let Some(company) = scope.current_company() else {
-            return Ok(Vec::new());
-        };
-        let mut saved = store::mappings(client, scope, company.get(), record_type).await?;
+        let mut saved = store::mappings(client, scope, record_type).await?;
         let restricted = registered.restrictions_for(client, scope).await?;
         saved.retain(|saved| {
             saved.mapping.fields.iter().all(|entry| {
@@ -887,7 +887,7 @@ impl BulkData {
         });
         Ok(saved)
     }
-    /// The person's completed imports a field of this record type may name
+    /// The tenant's completed imports a field of this record type may name
     /// as its parent, by field.
     pub async fn parents(
         &self,
@@ -898,14 +898,9 @@ impl BulkData {
         let registered = self.types.get(record_type).ok_or(Error::NotFound)?;
         let import = registered.import()?;
         let mut parents = BTreeMap::new();
-        let Some(company) = scope.current_company() else {
-            return Ok(parents);
-        };
         for reference in import.references {
             if let Some(parent) = reference.parent {
-                let mut runs =
-                    store::completed(client, scope, company.get(), &self.parent_types(parent))
-                        .await?;
+                let mut runs = store::completed(client, scope, &self.parent_types(parent)).await?;
                 self.redact_run_mappings(client, scope, &mut runs).await?;
                 parents.insert(reference.field, runs);
             }
@@ -1501,14 +1496,13 @@ impl BulkData {
                 let (name, existing) = self
                     .saveable(tx.sql(), scope, record_type, name, mapping, true)
                     .await?;
-                let company = work_company(scope, "import")?.get();
                 let columns = json!(mapping.columns());
                 let value = serde_json::to_value(mapping).map_err(|_| Error::Internal)?;
                 let record_type = record_type.clone();
                 let saved = tx.mutate(move |sql| Box::pin(async move {
                     let row = match &existing {
                         Some(old) => sql.query_one("UPDATE base_bulk_data_mappings SET columns=$3,mapping=$4,version=version+1,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING id,record_type,name,columns,mapping,version", &[&tenant, &old.id, &columns, &value]).await?,
-                        None => sql.query_one("INSERT INTO base_bulk_data_mappings(tenant_id,company_id,record_type,name,columns,mapping,created_by) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,record_type,name,columns,mapping,version", &[&tenant, &company, &record_type, &name, &columns, &value, &user]).await?,
+                        None => sql.query_one("INSERT INTO base_bulk_data_mappings(tenant_id,record_type,name,columns,mapping,created_by) VALUES($1,$2,$3,$4,$5,$6) RETURNING id,record_type,name,columns,mapping,version", &[&tenant, &record_type, &name, &columns, &value, &user]).await?,
                     };
                     let saved = store::saved(&row)?;
                     let old = existing.as_ref().map_or(Value::Null, |old| json!({"record_type": old.record_type, "name": old.name, "columns": old.columns, "version": old.version}));
@@ -1591,19 +1585,17 @@ impl BulkData {
             ) else {
                 continue;
             };
-            let found = store::completed_parent(
-                client,
-                scope,
-                run.company,
-                &self.parent_types(parent_type),
-                parent,
-            )
-            .await?;
+            let found =
+                store::completed_parent(client, scope, &self.parent_types(parent_type), parent)
+                    .await?;
             if !found {
                 errors
                     .entry(format!("fields.{}", entry.field))
                     .or_default()
-                    .push("names a parent import that is not one of your completed imports of that record type".into());
+                    .push(
+                        "names a parent import that is not a completed import of that record type"
+                            .into(),
+                    );
             }
         }
         if errors.is_empty() {
@@ -1647,12 +1639,7 @@ impl BulkData {
             .pass
             .ok_or_else(|| refused("run_id", "has no pass to continue"))?;
         let registered = self.registered(&run.record_type)?;
-        let company = work_company(scope, "import")?;
-        let live = self
-            .authentication
-            .reprove_work_company(client, scope, company)
-            .await?;
-        registered.authorize_import(client, &live).await?;
+        registered.authorize_import(client, scope).await?;
         Ok(pass)
     }
     fn cancellable(run: &Run, version: i64) -> std::result::Result<(), WriteError> {
@@ -1698,7 +1685,6 @@ impl BulkData {
     ) -> std::result::Result<(String, Option<SavedMapping>), WriteError> {
         let registered = self.registered(record_type)?;
         registered.authorize_import(client, scope).await?;
-        let company = work_company(scope, "import")?.get();
         let name = name.trim().to_owned();
         if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
             return Err(refused("name", "must be 1 to 120 characters"));
@@ -1725,8 +1711,8 @@ impl BulkData {
         }
         let existing = client
             .query_opt(
-                &format!("SELECT id,record_type,name,columns,mapping,version FROM base_bulk_data_mappings WHERE tenant_id=$1 AND company_id=$2 AND record_type=$3 AND lower(name)=lower($4){}", if lock { " FOR UPDATE" } else { "" }),
-                &[&scope.tenant(), &company, &record_type, &name],
+                &format!("SELECT id,record_type,name,columns,mapping,version FROM base_bulk_data_mappings WHERE tenant_id=$1 AND record_type=$2 AND lower(name)=lower($3){}", if lock { " FOR UPDATE" } else { "" }),
+                &[&scope.tenant(), &record_type, &name],
             )
             .await
             .map_err(Error::from)?
@@ -1742,11 +1728,10 @@ impl BulkData {
         id: i64,
         version: i64,
     ) -> std::result::Result<SavedMapping, WriteError> {
-        let company = work_company(scope, "import")?.get();
         let saved = client
             .query_opt(
-                "SELECT id,record_type,name,columns,mapping,version FROM base_bulk_data_mappings WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE",
-                &[&scope.tenant(), &company, &id],
+                "SELECT id,record_type,name,columns,mapping,version FROM base_bulk_data_mappings WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+                &[&scope.tenant(), &id],
             )
             .await
             .map_err(Error::from)?
@@ -1805,6 +1790,7 @@ inventory::submit! { bilibi_module_registry::Module {
         ("base-bulk-data-008-preview-reservations", include_str!("../migrations/008-preview-reservations.sql")),
         ("base-bulk-data-009-universal-ai-imports", include_str!("../migrations/009-universal-ai-imports.sql")),
         ("base-bulk-data-010-pass-mappings", include_str!("../migrations/010-pass-mappings.sql")),
+        ("base-bulk-data-011-tenant-wide-mappings", include_str!("../migrations/011-tenant-wide-mappings.sql")),
     ],
     services: &[
         bilibi_module_registry::Service { id: SERVICE, factory: |services| {

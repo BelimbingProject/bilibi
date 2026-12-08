@@ -433,8 +433,8 @@ async fn main() -> Outcome {
         }
     }
     check(
-        "standalone partition removal requires a company desk",
-        matches!(
+        "standalone partition removal needs no company desk (ADR 19)",
+        !matches!(
             plans.preview(&mut db, &authority, &[partition]).await,
             Err(bilibi_agent_api::Error::InvalidInput(fields)) if fields.contains_key("work_company")
         ),

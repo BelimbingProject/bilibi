@@ -1,37 +1,45 @@
 # ADR 19: Company work access, page scope and background work
 
 **Document Type:** Architecture Decision Record
-**Status:** Accepted; implemented. A revision is proposed and not yet built (see [Proposed revision](#proposed-revision-company-is-a-field-not-a-session-gate)).
-**Agents:** codex/gpt-6 (author), grok-build/grok-4.7-high (revision)
+**Status:** Accepted. Writes and imports follow it; pages and lists that still need a desk adopt it as follow-up (see [What is built](#what-is-built)).
+**Agents:** codex/gpt-6 (author), grok-build/grok-4.7-high (revision), claude-code/opus-5.5-high (accepted revision)
 **Scope:** Assignment to a company's work, the company switcher, page scope and the company captured by background jobs
-**Last Updated:** 2026-12-05
+**Last Updated:** 2026-12-08
 
-The owner agreed this design on 2026-10-31. The Platform implements it. Official Domains adopt the route, menu and workplace contracts through companion changes. Amended 2026-11-08: an archived company stays readable to the people with desks there (see [Archived workplaces stay readable](#archived-workplaces-stay-readable)).
+The owner agreed this design on 2026-10-31 and directed its revision on 2026-12-05: let the user do things; company is just a data point about the user. On 2026-12-08 the owner decided the one-company default, shared data across a tenant's companies, and a separate tenant for true separation. Amended 2026-11-08: an archived company stays readable to the people with desks there (see [Archived workplaces stay readable](#archived-workplaces-stay-readable)).
 
-## Proposed revision: company is a field, not a session gate
+## Company is a field, not a session gate
 
-**Status of this revision:** Proposed. The owner directed it on 2026-12-05: let the user do things; company is just a data point about the user. It is not built. The sections below stay the implemented record until this revision is accepted and the code follows it.
-
-This revision replaces the rule that a company-scoped page or a write is gated on the session's current desk. Desks, the switcher, archived workplaces and the company a queued job records stay as written below, except where this revision says otherwise. The host does not create a Person or a desk so that a page can open.
-
-Company is a field on a record. A missing desk or current company never blocks a page.
+Company is a field on a record. A missing desk or current company never blocks a write.
 
 - Authorization is the tenant plus the role. A desk is not a grant.
+- A write whose record belongs to no single company (a company record, a contact, a link between them, an import run) needs no desk.
+- A write whose record belongs to one company takes the company from the record. When the record names none, it defaults to the session's desk. With neither, that owner refuses in its own preview, in words.
 - A list shows every company the actor can see. Company is a column and a filter on that list.
 - A create form carries an explicit company field. When the session has a current desk, that field defaults to the desk's company.
-- A write does not need a current desk. The company is the value on the form or the record.
 - The current desk remains a default and a convenience only. The top bar may still show it and switch it.
-- Restricting a role to one company is possible later. It is not part of this revision.
+- A tenant with one company uses that company automatically. Nobody sees or chooses a desk there, invited members included.
+- A tenant with several companies shares its data among them. Each record is labelled by company (a field, defaulting to the desk) and lists filter by it.
+- "This person works only for company X" is the role-assignment company limit ([ADR 20](./20-company-role-assignments.md)), not a desk.
+- True separation means a separate tenant: one tenant per sharing boundary. There is no segregated mode inside a tenant.
 
-A queued job records the company on the work it was given. It does not refuse because the browser later has another desk or none. Re-proving the actor's tenant and role stays.
+A queued job records the company on the work it was given, or none. It does not refuse because the browser later has another desk or none. Re-proving the actor's tenant and role stays.
 
-Rejected for this revision:
+Rejected:
 
 - Keeping the session desk as a gate keeps blocking an invited account that has a role and no desk.
+- Exempting operations from the gate one by one: each report produced one more exemption, and the next operation along still failed.
+- A segregated mode that keeps one tenant's companies apart: a separate tenant already does that, with its own users and data.
 - Hiding company-scoped menu items until a desk exists hides pages that can name a company themselves.
 - Creating a Person and a desk on invitation, so a gate can pass, invents a workplace the invitation did not assign.
 
-Pages and reads that still refuse or show an empty state when there is no desk are follow-up. This revision does not rewrite their copy. Domains change lists, filters and create forms when they adopt it. Until then they keep their current queries. Per-company roles are not introduced.
+### What is built
+
+- **Agent plans.** The door asks no write for a desk. A plan re-proves the company its input names (`company_id`, when the person works there) or, for a write that acts in the session's desk (`WriteHandler::uses_selected_work_company`), that desk; with neither, the plan runs on the tenant.
+- **Imports.** A run, its dry run and its history need no desk. Runs belong to the tenant: everyone holding the import capability sees and manages them. A run's file is filed under the starter's desk company, or the tenant's primary company; filing grants nothing ([Bulk Data](../../../apps/base/bulk_data/README.md#a-run)).
+- **Files.** An Artifacts owner whose own grants decide access waives the filing company's desk check for those operations (`Owner::requires_desk`).
+
+Follow-up: the one-company default (a member with no desk in a one-company tenant works in that company, and the top bar shows no desk). A notice when a second company is created that its data is shared with the existing companies. An owner that proves its company with `authorize_work_target` (Core Company) still asks for a desk there. Pages and reads that still show an empty state with no desk (dashboard panels, consent, shared workspaces, prepared report exports, data exports and bulk updates) say so plainly and name who can give a desk. Domains change their lists, filters and create forms when they adopt this record. Per-company roles are not introduced.
 
 ## Context
 
@@ -47,7 +55,7 @@ The top bar also shows the chosen company on pages that do not use it. A company
 
 Background work has a third mismatch. Queue captures the account's affiliation company, and Artifacts normally requires that company. Bulk Data therefore refuses imports, exports and bulk updates when the session has chosen another company.
 
-ADR 09 established the session choice; ADR 10 established background operation contracts. This decision replaces their company-reach and affiliation-only job rules. The account's identity, existing capabilities, audit attribution and tenant boundary remain authoritative.
+ADR 10 established background operation contracts. This decision replaces its affiliation-only job rule, and the earlier rule that the current company is a session choice whose reach decides work. The account's identity, existing capabilities, audit attribution and tenant boundary remain authoritative.
 
 ## Decision
 
@@ -57,13 +65,9 @@ ADR 09 established the session choice; ADR 10 established background operation c
 
 A company's existing record page has a Company access section listing staff who may work in it. Someone with desk-management and company-manage authority ([Core User: Desks](../../../apps/core/user/README.md#desks)) can add or remove a person, including assigning themselves a desk. Every change is audited. The person's or user's existing page presents the same relationship as Company access. These entry points and agent actions call one operation contract.
 
-All workplace access comes from explicit desks within the same tenant. A customer or supplier without desks remains a trading-contact record and does not appear in anyone's switcher.
+The switcher's workplaces come from explicit desks within the same tenant. A customer or supplier without desks remains a trading-contact record and does not appear in anyone's switcher.
 
 Work assignment does not create company-specific roles or decide whether a membership can use a tenant-wide operation. Company-record administration retains its current reach rules; permission to edit a record does not itself assign the editor to work there.
-
-### No desk or contact-link prerequisite for tenant-wide work
-
-The signed-in tenant membership is the actor. A link to a Person record is profile data and is not a prerequisite for an otherwise authorized tenant-wide operation. Require a desk only for operations that need a workplace. For example, creating a Person without a company affiliation works for a membership with no linked Person or desk. The owner still checks the tenant, the membership's capability and any field restrictions. A mixed plan that includes company work still requires its company proof. Do not create a Person or grant a desk to make a tenant-wide operation pass.
 
 ### Offer only assigned companies
 
@@ -98,11 +102,11 @@ The route declaration determines the shell's presentation; changing a label alon
 
 Queue captures the sealed request's chosen company separately from the account's tenant and person identity. A later switch in the browser does not move an existing job.
 
-Every attempt re-proves the account, its captured identity and its access to the captured work company. Losing work access must refuse that attempt rather than silently run it in another desk. Transactional revalidation retains the same company proof before effects commit.
+Every attempt re-proves the account and its captured identity, and the captured work company when there is one. Losing that desk refuses the attempt rather than silently running it in another desk. Work captured with no desk runs on the tenant. Transactional revalidation retains the same company proof before effects commit.
 
 Artifacts accepts a company the person may work in, subject to the owning module's existing authorization. Reads and downloads re-prove access as well as the owner's rules. Retention and system-principal work keep their existing authority model.
 
-Bulk Data files runs and artifacts under the selected company, and its jobs use that company. The affiliation-only switch-back refusal can then be removed. Exports and bulk updates continue through their existing operation contracts and field restrictions.
+Bulk Data files exports and bulk updates under the selected company, and their jobs use that company. Import runs are the tenant's; see [What is built](#what-is-built). Exports and bulk updates continue through their existing operation contracts and field restrictions.
 
 ## Alternatives
 

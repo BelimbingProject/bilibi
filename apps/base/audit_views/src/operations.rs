@@ -40,9 +40,6 @@ const RETAIN_RESERVED: &str = "base/audit_views.retention";
 const VERIFY_RESERVED: &str = "base/audit_views.verification";
 struct Retain;
 impl WriteHandler for Retain {
-    fn requires_work_company(&self) -> bool {
-        false
-    }
     fn audit_as_operation(&self) -> bool {
         true
     }
@@ -119,9 +116,6 @@ impl WriteHandler for Retain {
 }
 struct Verify;
 impl WriteHandler for Verify {
-    fn requires_work_company(&self) -> bool {
-        false
-    }
     fn audit_as_operation(&self) -> bool {
         true
     }

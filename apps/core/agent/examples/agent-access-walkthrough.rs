@@ -163,12 +163,12 @@ async fn check_deskless_contact_review(
         key: "core.affiliation.create".into(),
         input: json!({"person_id":1,"organisation_id":1,"title":"Deskless"}),
     });
-    if !matches!(
-        plans.preview(db, &authority, &mixed).await,
-        Err(bilibi_agent_api::Error::InvalidInput(fields)) if fields.contains_key("work_company")
-    ) {
-        return Err("a mixed plan must still require the company step's desk".into());
+    // ADR 19: a desk is not a grant. A contact and its link to a company
+    // belong to no one workplace, so neither step asks for a desk.
+    if let Err(error) = plans.preview(db, &authority, &mixed).await {
+        return Err(format!("a deskless contact-and-link plan was refused: {error:?}").into());
     }
+    println!("Deskless plan with a contact and a company link previews without a desk");
     let load_plan = mcp::card_call(
         db,
         registry,
@@ -182,18 +182,14 @@ async fn check_deskless_contact_review(
         }}]}),
     )
     .await?;
-    let refusal = &load_plan["structuredContent"];
-    if load_plan["isError"] != true
-        || refusal["error"] != "invalid_input"
-        || !refusal["fields"]["work_company"][0]
-            .as_str()
-            .is_some_and(|hint| hint.contains("base.bulk_data.types"))
-    {
-        return Err(
-            "deskless bulk plan must report the required desk and owner-operation fallback".into(),
-        );
+    if load_plan["isError"] == true {
+        return Err(format!(
+            "a deskless fast-load dry run was refused: {}",
+            load_plan["structuredContent"]
+        )
+        .into());
     }
-    println!("MCP deskless fast load reports work_company and owner-operation fallback");
+    println!("MCP deskless fast load plans its dry run without a desk");
 
     let Outcome::Reply(open) = mcp::dispatch(
         db,

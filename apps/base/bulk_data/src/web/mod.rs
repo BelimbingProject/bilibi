@@ -289,7 +289,7 @@ macro_rules! provenance {
         crate::provenance!()
     };
 }
-inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.index", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.index", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: Method::Get, path: INDEX, service: PAGES, operation: "index",
     access: Access::Capability(VIEW), framed: true,
 }) }
@@ -301,11 +301,11 @@ inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.updates", provena
     method: Method::Get, path: UPDATES, service: PAGES, operation: "updates",
     access: Access::Capability(crate::UPDATE_VIEW), framed: true,
 }) }
-inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.new", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.new", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: Method::Get, path: NEW, service: PAGES, operation: "new",
     access: Access::Capability(CREATE), framed: true,
 }) }
-inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.detail", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+inventory::submit! { Contribution::new(ROUTES, "base/bulk_data.detail", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: Method::Get, path: "/imports/{id}", service: PAGES, operation: "detail",
     access: Access::Capability(VIEW), framed: true,
 }) }

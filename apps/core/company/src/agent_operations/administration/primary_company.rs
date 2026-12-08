@@ -19,9 +19,6 @@ impl WriteHandler for PrimaryDesignate {
     fn owner(&self) -> &'static str {
         "core/company"
     }
-    fn requires_work_company(&self) -> bool {
-        false
-    }
     fn uses_selected_work_company(&self) -> bool {
         true
     }
@@ -91,9 +88,6 @@ impl WriteHandler for PrimaryCreate {
     }
     fn owner(&self) -> &'static str {
         "core/company"
-    }
-    fn requires_work_company(&self) -> bool {
-        false
     }
     fn preview<'a>(
         &'a self,

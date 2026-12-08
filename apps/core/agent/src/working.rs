@@ -330,9 +330,6 @@ impl WriteHandler for SwitchTenant {
     fn owner(&self) -> &'static str {
         "core/agent"
     }
-    fn requires_work_company(&self) -> bool {
-        false
-    }
     fn reduces_agent_permission(&self) -> bool {
         true
     }
@@ -544,9 +541,6 @@ struct SwitchCompany;
 impl WriteHandler for SwitchCompany {
     fn owner(&self) -> &'static str {
         "core/agent"
-    }
-    fn requires_work_company(&self) -> bool {
-        false
     }
     fn reduces_agent_permission(&self) -> bool {
         true

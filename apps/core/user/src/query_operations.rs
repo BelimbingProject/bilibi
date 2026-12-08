@@ -134,10 +134,6 @@ impl WriteHandler for Write {
         "core/user"
     }
 
-    fn requires_work_company(&self) -> bool {
-        false
-    }
-
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

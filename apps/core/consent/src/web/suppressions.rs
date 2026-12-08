@@ -150,7 +150,7 @@ impl Index {
                 let Some(company) = scope.current_company() else {
                     self.flash = Some((
                         StatusKind::Error,
-                        "No current workplace. Choose a desk in the top bar to lift suppressions."
+                        "You need a desk to lift suppressions, and you have none. Ask a tenant owner for one."
                             .into(),
                     ));
                     return Ok(());
@@ -390,7 +390,7 @@ impl Index {
                 table.empty = Some(TableEmpty::State(
                     EmptyState::missing(
                         "No current workplace.",
-                        "Choose a desk in the top bar to see suppressions here.",
+                        "Suppressions are kept per desk, and you have none. Ask a tenant owner for one.",
                     )
                     .id("consent-suppressions-no-desk"),
                 ));

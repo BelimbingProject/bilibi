@@ -5,8 +5,10 @@
 //! by the export (kind `export`, subject `export:{id}`), served the same way.
 //! Neither is read once an owner's erasure has marked its run or export
 //! (`privacy`), which also lets that erasure delete it.
-//! Only the person who started the run or export reaches its files, in the
-//! company it was filed under. Both kinds expire after `bulk_data.file_days`;
+//! Everyone in the tenant holding the import capability reaches a run's file;
+//! only the person who started an export reaches its file. Each is filed
+//! under a company (a run's is its desk's or the tenant's primary company),
+//! and no desk there is needed to reach it. Both kinds expire after `bulk_data.file_days`;
 //! each upload and each export first purges the company's expired ones
 //! (Artifacts' bounded batch, as Reports' prepared exports do), and an hourly
 //! scheduled sweep purges the rest in every tenant, so expired bytes go even
@@ -38,9 +40,39 @@ pub(crate) fn bind(parties: Arc<PartyProofs>) -> bilibi_module_registry::Result<
     })
 }
 
+/// The company a new run and its file are filed under: the desk's company
+/// when the person has one, otherwise the tenant's primary company. Filing
+/// is storage only: it grants nothing and needs no desk (ADR 19).
+pub(crate) async fn filing_company(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+) -> std::result::Result<OrganisationId, crate::WriteError> {
+    if let Some(company) = scope.current_company() {
+        return Ok(company);
+    }
+    let parties = PARTIES.get().ok_or(Error::Forbidden)?;
+    let company = parties
+        .primary_organisation(client, scope)
+        .await?
+        .ok_or_else(|| {
+            crate::refused(
+                "company",
+                "This tenant has no company yet. Add the tenant's own company first.",
+            )
+        })?;
+    parties.organisation(client, scope, company).await?;
+    Ok(company)
+}
+
 impl Owner for RunFiles {
     fn owner_id(&self) -> &'static str {
         ARTIFACT_OWNER
+    }
+    // ADR 19: the import and export capabilities are tenant-wide, so a desk
+    // in the filing company grants nothing. `authorize` proves the live
+    // company, the capability and the run or export on every operation.
+    fn requires_desk(&self, _operation: Operation) -> bool {
+        false
     }
     fn lock_for<'a>(
         &'a self,
@@ -151,11 +183,18 @@ impl Owner for RunFiles {
             let id = id.map_err(|_| Error::NotFound)?;
             let live = operation == Operation::Read
                 || (reference.kind == SOURCE && operation == Operation::Create);
+            // A run is the tenant's: everyone holding the import capability
+            // reaches its file. An export stays its starter's.
+            let starter = if table == "base_bulk_data_exports" {
+                Some(scope.user())
+            } else {
+                None
+            };
             client
                 .query_opt(
-                    &format!("SELECT 1 FROM {table} WHERE tenant_id=$1 AND id=$2 AND started_by=$3 AND company_id=$4{}",
+                    &format!("SELECT 1 FROM {table} WHERE tenant_id=$1 AND id=$2 AND ($3::bigint IS NULL OR started_by=$3) AND company_id=$4{}",
                         if live { " AND cardinality(erased_for)=0" } else { "" }),
-                    &[&scope.tenant(), &id, &scope.user(), &company.get()],
+                    &[&scope.tenant(), &id, &starter, &company.get()],
                 )
                 .await?
                 .ok_or(Error::NotFound)?;

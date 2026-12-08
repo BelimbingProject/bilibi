@@ -582,16 +582,6 @@ impl WriteHandler for Write {
         "base/authz_agent"
     }
 
-    fn requires_work_company(&self) -> bool {
-        !matches!(
-            self,
-            Self::CreateRole
-                | Self::PrincipalCapability
-                | Self::AutomationConsent
-                | Self::SystemPrincipal
-        )
-    }
-
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
