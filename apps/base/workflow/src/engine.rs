@@ -10,6 +10,10 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio_postgres::Transaction;
 
+/// The stable reason a transition is refused while an operator views as
+/// someone else (Administration › View as).
+const VIEWING_AS: &str = "Not while viewing as someone else.";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
@@ -126,6 +130,16 @@ impl Engine {
             .await?;
         tx.commit().await?;
         Ok(result)
+    }
+    /// What a transition refuses before it reads the subject, for an owner's
+    /// preview (a review or a confirm step) to refuse the same way. Today that
+    /// is a session viewing as someone else (Administration › View as):
+    /// `Error::Refused("Not while viewing as someone else.")`. View as is for
+    /// seeing what someone sees, not for doing their work, and a transition's
+    /// outbox delivery is a queued job, which Queue refuses from an
+    /// impersonated transaction.
+    pub fn preview_transition(&self, scope: &Scope) -> Result<()> {
+        viewing_as(scope.impersonator().is_some())
     }
     /// Owner facades use this when their other business writes must commit with
     /// a transition. Any failure/cancellation poisons the outer transaction,
@@ -290,6 +304,9 @@ impl Engine {
         let to = to.map(str::to_owned);
         let delivery_scope = scope.clone();
         let fact = tx.mutate(move |sql|Box::pin(async move {
+            if matches!(operation, Operation::Transition) {
+                viewing_as(context.impersonator.is_some() || scope.impersonator().is_some())?;
+            }
             request.validate()?;
             if matches!(operation, Operation::Transition) {
                 engine.writer_or_principal(&context,&scope,id)?;
@@ -506,6 +523,15 @@ impl Engine {
         sql.commit().await?;
         Ok(edges)
     }
+}
+
+/// Refuses a transition while viewing as someone else, before anything is
+/// written; see [`Engine::preview_transition`].
+fn viewing_as(impersonated: bool) -> Result<()> {
+    if impersonated {
+        return Err(Error::Refused(VIEWING_AS.into()));
+    }
+    Ok(())
 }
 
 /// Inserts one contributed flow, its statuses and edges, keeping every row an
