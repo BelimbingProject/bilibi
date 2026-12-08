@@ -701,9 +701,15 @@ impl BulkData {
         scope: &Scope,
         offset: i64,
         limit: i64,
+        company: Option<i64>,
     ) -> Result<(Vec<Run>, i64)> {
-        bilibi_authz::authorize_key(client, scope, VIEW).await?;
-        let (mut runs, total) = store::list(client, scope, offset, limit.clamp(1, 100)).await?;
+        let companies = crate::files::operating(client, scope, &[VIEW]).await?;
+        if companies.is_empty() {
+            bilibi_authz::authorize_key(client, scope, VIEW).await?;
+            return Ok((Vec::new(), 0));
+        }
+        let (mut runs, total) =
+            store::list(client, scope, offset, limit.clamp(1, 100), company).await?;
         self.keep_live_sources(client, scope, &mut runs).await?;
         self.redact_run_mappings(client, scope, &mut runs).await?;
         Ok((runs, total))

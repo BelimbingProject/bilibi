@@ -225,7 +225,17 @@ async fn context<'a>(
     let client = db.get().await?;
     let instance = bilibi_base::system::Instance::resolve(&app.settings, &**client).await?;
     let effective = authz::effective_grants(&**client, scope).await?;
-    let capabilities = effective.allowed;
+    let mut capabilities = effective.allowed;
+    if scope.current_company().is_none() {
+        let menu_keys = app.menu.capability_keys();
+        let keys: Vec<&str> = menu_keys.iter().copied().collect();
+        let held = bilibi_company::work_keys(&**client, scope, &keys).await?;
+        for key in menu_keys {
+            if held.contains(key) {
+                capabilities.insert(key);
+            }
+        }
+    }
     // Owner-only items answer the live owner proof, never a capability.
     let owner = effective.owner;
     let mut tree = app.menu.visible_staff_tree(&capabilities, owner);
@@ -545,9 +555,9 @@ async fn permits(db: &Db, scope: &Scope, access: Access) -> Result<bool> {
     let client = &**client;
     let result = match base {
         Access::SignedIn | Access::StepUp { .. } => Ok(()),
-        Access::Capability(key) => authz::authorize_key(client, scope, key).await,
+        Access::Capability(key) => crate::routes::admit_capability(client, scope, &[key]).await,
         Access::Operator => tenancy::prove_operator(client, scope).await.map(|_| ()),
-        Access::AnyOf(keys) => authz::authorize_any(client, scope, keys).await,
+        Access::AnyOf(keys) => crate::routes::admit_capability(client, scope, keys).await,
         Access::Owner => tenancy::prove_owner(client, scope).await.map(|_| ()),
         Access::OperatorCapability(key) => authz::authorize_operator(client, scope, key)
             .await

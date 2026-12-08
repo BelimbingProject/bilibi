@@ -1,8 +1,8 @@
 # ADR 19: Company work access, page scope and background work
 
 **Document Type:** Architecture Decision Record
-**Status:** Accepted. Writes and imports follow it; pages and lists that still need a desk adopt it as follow-up (see [What is built](#what-is-built)).
-**Agents:** codex/gpt-6 (author), grok-build/grok-4.7-high (revision), claude-code/opus-5.5-high (accepted revision)
+**Status:** Accepted. Writes, imports and operating-company page reach follow it (see [What is built](#what-is-built)).
+**Agents:** codex/gpt-6 (author), grok-build/grok-4.7-high (revision, implementation), claude-code/opus-5.5-high (accepted revision)
 **Scope:** Assignment to a company's work, the company switcher, page scope and the company captured by background jobs
 **Last Updated:** 2026-12-08
 
@@ -10,20 +10,24 @@ The owner agreed this design on 2026-10-31 and directed its revision on 2026-12-
 
 ## Company is a field, not a session gate
 
-Company is a field on a record. A missing desk or current company never blocks a write.
+Company is a field on a record. A missing desk or current company never blocks a write or a page.
 
 - Authorization is the tenant plus the role. A desk is not a grant.
+- A role reaches only the tenant's operating companies: the companies in the primary company's hierarchy, and every other live company of the tenant that is not a current customer, vendor or prospect. A trading partner is refused. Another tenant's company and a soft-deleted company are not found. Company 0 is invalid and is not queried.
+- The check is `authorize_work_target`. Lists and routes use `work_companies`, `reaches_work` and `work_keys`, one batch over `companies_holding_any` plus company-bound roles, not one query per company.
+- A browser session still satisfies a company that enforces SSO. A job, a principal and an impersonator do not.
 - A write whose record belongs to no single company (a company record, a contact, a link between them, an import run) needs no desk.
-- A write whose record belongs to one company takes the company from the record. When the record names none, it defaults to the session's desk. With neither, that owner refuses in its own preview, in words.
-- A list shows every company the actor can see. Company is a column and a filter on that list.
-- A create form carries an explicit company field. When the session has a current desk, that field defaults to the desk's company.
-- The current desk remains a default and a convenience only. The top bar may still show it and switch it.
+- A write whose record belongs to one company takes the company from the record. When the record names none, it defaults to the session's desk, or to the sole operating company the role reaches. With neither, that owner refuses in its own preview, in words.
+- A list shows every operating company the actor can reach. Company is a column and a filter on that list. The filter's empty choice is all of those companies.
+- A create form carries an explicit company field. When the session has a current desk and that company is reachable, the field defaults to it.
+- The current desk remains a default and a convenience only. The top bar may still show it and switch it. The switcher is still the person's desks, not a grant.
 - A tenant with one company uses that company automatically. Nobody sees or chooses a desk there, invited members included.
 - A tenant with several companies shares its data among them. Each record is labelled by company (a field, defaulting to the desk) and lists filter by it.
 - "This person works only for company X" is the role-assignment company limit ([ADR 20](./20-company-role-assignments.md)), not a desk.
 - True separation means a separate tenant: one tenant per sharing boundary. There is no segregated mode inside a tenant.
+- An archived operating company stays readable; the write still holds `require_writable`. The host does not create a Person or a desk so that a page can open.
 
-A queued job records the company on the work it was given, or none. It does not refuse because the browser later has another desk or none. Re-proving the actor's tenant and role stays.
+A queued job records the company on the work it was given, or none. It does not refuse because the browser later has another desk or none. Re-proving the actor's tenant and role stays. The job does not need a browser session to satisfy SSO.
 
 Rejected:
 
@@ -38,8 +42,9 @@ Rejected:
 - **Agent plans.** The door asks no write for a desk. A plan re-proves the company its input names (`company_id`, when the person works there) or, for a write that acts in the session's desk (`WriteHandler::uses_selected_work_company`), that desk; with neither, the plan runs on the tenant.
 - **Imports.** A run, its dry run and its history need no desk. Runs belong to the tenant; Bulk Data's capabilities say who sees and works them. A run of a company-scoped record type is for the company its upload names, else the desk's, else the sole company the person's role reaches for importing it (a tenant with one company is the simplest case; when the role reaches several, the upload asks), and is worked from any desk by a person with access to that company. Any other run's file is filed under the starter's desk company, or the tenant's primary company, and that filing grants nothing ([Bulk Data](../../../apps/base/bulk_data/README.md#a-run)).
 - **Files.** An Artifacts owner whose own grants decide access waives the filing company's desk check for those operations (`Owner::requires_desk`).
+- **Pages.** Dashboard panels, consent and suppressions, shared workspaces, approvals and prepared exports use `authorize_work_target` (or the batched list check). A route opens for an actor who holds its capability in one operating company and has no desk. A sentence that still has to be written is a `TODO(copy)` comment, not new copy.
 
-Follow-up: the one-company default (a member with no desk in a one-company tenant works in that company, and the top bar shows no desk). A notice when a second company is created that its data is shared with the existing companies. An owner that proves its company with `authorize_work_target` (Core Company) still asks for a desk there. Pages and reads that still show an empty state with no desk (dashboard panels, consent, shared workspaces, prepared report exports, data exports and bulk updates) say so plainly and name who can give a desk. Domains change their lists, filters and create forms when they adopt this record. Per-company roles are not introduced.
+Follow-up: a notice when a second company is created that its data is shared with the existing companies. Domains change their lists, filters and create forms when they adopt this record. Per-company roles are not introduced.
 
 ## Context
 

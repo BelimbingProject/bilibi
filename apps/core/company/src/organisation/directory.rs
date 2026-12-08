@@ -9,7 +9,8 @@ use bilibi_authz::{authorize_proof, decide_proof};
 use bilibi_database::{Error, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::{
-    NamedOrganisation, OrganisationDirectory, OrganisationSearch, ProofClient, ProofFuture, Scope,
+    NamedOrganisation, OrganisationDirectory, OrganisationSearch, ProofClient, ProofFuture,
+    ReadClient, Scope,
 };
 
 /// `selectable` and `target` are `Company.list_selectable_companies/2` and
@@ -248,6 +249,14 @@ impl OrganisationDirectory for Directory {
                 .map(|row| OrganisationId::new(row.get(0)).map_err(|_| Error::Internal))
                 .transpose()
         })
+    }
+    fn work_organisations<'a>(
+        &'a self,
+        client: &'a dyn ReadClient,
+        scope: &'a Scope,
+        keys: &'a [&'a str],
+    ) -> ProofFuture<'a, Vec<NamedOrganisation>> {
+        Box::pin(crate::work_companies(client, scope, keys))
     }
     fn reachable<'a>(
         &'a self,

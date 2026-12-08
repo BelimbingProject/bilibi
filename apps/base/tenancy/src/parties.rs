@@ -1,6 +1,6 @@
 //! Party proof and organisation directory bindings.
 //! Core owners supply their own facts; Base never queries Core tables.
-use crate::{PartyIdentityProvider, ProofClient, ProofFuture, Scope};
+use crate::{PartyIdentityProvider, ProofClient, ProofFuture, ReadClient, Scope};
 use bilibi_database::{Error, Result};
 use bilibi_party_ids::{OrganisationId, PersonId};
 use std::sync::{Arc, OnceLock};
@@ -125,9 +125,10 @@ pub trait OrganisationDirectory: Send + Sync {
     ) -> ProofFuture<'a, NamedOrganisation>;
     /// One company as an operational work target of `capability` (Core Company's
     /// `authorize_work_target`): `Forbidden` without the capability in that
-    /// company or without an explicit desk there, `NotFound` when missing or in
-    /// another tenant. An archived company is returned flagged so reads succeed
-    /// while writes refuse it separately.
+    /// company, or when the company is a trading partner, `NotFound` when
+    /// missing or in another tenant. A desk is not required. An archived
+    /// company is returned flagged so reads succeed while writes refuse it
+    /// separately.
     fn work_target<'a>(
         &'a self,
         _client: &'a dyn ProofClient,
@@ -152,6 +153,16 @@ pub trait OrganisationDirectory: Send + Sync {
         _scope: &'a Scope,
     ) -> ProofFuture<'a, Option<OrganisationId>> {
         Box::pin(async { Ok(None) })
+    }
+    /// Operating companies where the actor holds any of `keys`. A desk is not
+    /// a grant. The default is none, until Core Company binds the directory.
+    fn work_organisations<'a>(
+        &'a self,
+        _client: &'a dyn ReadClient,
+        _scope: &'a Scope,
+        _keys: &'a [&'a str],
+    ) -> ProofFuture<'a, Vec<NamedOrganisation>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
     /// The companies this staff actor may work in: its explicit desks, an
     /// archived one flagged (`NamedOrganisation::archived`) because it stays
@@ -288,6 +299,19 @@ impl PartyProofs {
     ) -> Result<Vec<NamedOrganisation>> {
         match self.directory.get() {
             Some(directory) => directory.find(client, scope, search).await,
+            None => Ok(Vec::new()),
+        }
+    }
+    /// Operating companies where the actor holds any of `keys`
+    /// (`OrganisationDirectory::work_organisations`). A desk is not a grant.
+    pub async fn work_organisations(
+        &self,
+        client: &dyn ReadClient,
+        scope: &Scope,
+        keys: &[&str],
+    ) -> Result<Vec<NamedOrganisation>> {
+        match self.directory.get() {
+            Some(directory) => directory.work_organisations(client, scope, keys).await,
             None => Ok(Vec::new()),
         }
     }

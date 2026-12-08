@@ -59,28 +59,76 @@ pub async fn effective_grants_in_company(
 /// the same live-tenant, audience, direct-deny, direct-allow, company-scoped
 /// vs. tenant-wide role, `grant_all`, setup-operator, system-principal and
 /// impersonator-intersection rules as [`effective_grants_in_company`].
-/// The caller still proves desk and company standing through Core Company.
+/// Core Company proves the company is one the tenant operates. A desk is not a grant.
 pub async fn companies_holding_any(
-    client: &impl GenericClient,
+    client: &dyn bilibi_tenancy::ReadClient,
     scope: &Scope,
     companies: &[i64],
     keys: &[&str],
 ) -> Result<BTreeSet<i64>> {
-    companies_holding_any_inner(client, scope, companies, keys, None).await
+    Ok(holding_pairs(client, scope, companies, keys, None)
+        .await?
+        .into_iter()
+        .map(|(company, _)| company)
+        .collect())
+}
+
+/// The keys among `keys` that [`companies_holding_any`] holds in at least one company.
+pub async fn keys_held_in_companies(
+    client: &dyn bilibi_tenancy::ReadClient,
+    scope: &Scope,
+    companies: &[i64],
+    keys: &[&str],
+) -> Result<BTreeSet<String>> {
+    Ok(holding_pairs(client, scope, companies, keys, None)
+        .await?
+        .into_iter()
+        .map(|(_, key)| key)
+        .collect())
+}
+
+/// Companies among `companies` where a role bound to that company grants any of
+/// `keys`. [`companies_holding_any`] counts a company-bound role only for a
+/// company-scoped key; `authorize_key` counts it for every key in the role
+/// once that company is the decision target. Direct denies still win, and an
+/// impersonator must hold the same key.
+pub async fn companies_bound_granting(
+    client: &dyn bilibi_tenancy::ReadClient,
+    scope: &Scope,
+    companies: &[i64],
+    keys: &[&str],
+) -> Result<BTreeSet<i64>> {
+    Ok(bound_pairs(client, scope, companies, keys)
+        .await?
+        .into_iter()
+        .map(|(company, _)| company)
+        .collect())
+}
+
+/// Keys among `keys` granted by a role bound to one of `companies`.
+pub async fn keys_bound_in_companies(
+    client: &dyn bilibi_tenancy::ReadClient,
+    scope: &Scope,
+    companies: &[i64],
+    keys: &[&str],
+) -> Result<BTreeSet<String>> {
+    Ok(bound_pairs(client, scope, companies, keys)
+        .await?
+        .into_iter()
+        .map(|(_, key)| key)
+        .collect())
 }
 
 /// Short-circuiting existence check for [`companies_holding_any`].
 pub async fn holds_any_in_companies(
-    client: &impl GenericClient,
+    client: &dyn bilibi_tenancy::ReadClient,
     scope: &Scope,
     companies: &[i64],
     keys: &[&str],
 ) -> Result<bool> {
-    Ok(
-        !companies_holding_any_inner(client, scope, companies, keys, Some(1))
-            .await?
-            .is_empty(),
-    )
+    Ok(!holding_pairs(client, scope, companies, keys, Some(1))
+        .await?
+        .is_empty())
 }
 
 const COMPANIES_HOLDING_ANY_SQL: &str = "\
@@ -162,7 +210,7 @@ allowed AS ( \
           ) \
       ) \
 ) \
-SELECT DISTINCT v.company_id \
+SELECT DISTINCT v.company_id, v.cap \
 FROM allowed v \
 WHERE NOT v.is_impersonator \
   AND ( \
@@ -176,25 +224,40 @@ WHERE NOT v.is_impersonator \
   ) \
 LIMIT $10";
 
-async fn companies_holding_any_inner(
-    client: &impl GenericClient,
+fn stamp(companies: &[i64], keys: &[&str], limit: Option<i64>) -> Vec<(i64, String)> {
+    let mut pairs = Vec::new();
+    for &company in companies {
+        for key in keys {
+            pairs.push((company, (*key).to_owned()));
+            if limit == Some(1) {
+                return pairs;
+            }
+        }
+    }
+    pairs
+}
+
+async fn holding_pairs(
+    client: &dyn bilibi_tenancy::ReadClient,
     scope: &Scope,
     companies: &[i64],
     keys: &[&str],
     limit: Option<i64>,
-) -> Result<BTreeSet<i64>> {
+) -> Result<Vec<(i64, String)>> {
     if companies.is_empty() || keys.is_empty() {
-        return Ok(BTreeSet::new());
+        return Ok(Vec::new());
     }
     if let Some(principal) = scope.principal() {
-        let effective = effective_system(client, scope.tenant(), principal).await?;
-        if keys.iter().any(|key| effective.allowed.contains(key)) {
-            return Ok(match limit {
-                Some(1) => companies.first().copied().into_iter().collect(),
-                _ => companies.iter().copied().collect(),
-            });
-        }
-        return Ok(BTreeSet::new());
+        let Some(sql) = client.connection() else {
+            return Ok(Vec::new());
+        };
+        let effective = effective_system(sql, scope.tenant(), principal).await?;
+        let held: Vec<&str> = keys
+            .iter()
+            .copied()
+            .filter(|key| effective.allowed.contains(key))
+            .collect();
+        return Ok(stamp(companies, &held, limit));
     }
     let vocabulary = crate::vocabulary()?;
     if let Some(operator) = scope.setup_operator() {
@@ -205,7 +268,7 @@ async fn companies_holding_any_inner(
                 .is_some_and(|cap| cap.definition.setup)
         });
         if !has_setup_key {
-            return Ok(BTreeSet::new());
+            return Ok(Vec::new());
         }
         let live = client
             .query_opt(
@@ -215,19 +278,29 @@ async fn companies_holding_any_inner(
             .await?
             .is_some();
         if !live {
-            return Ok(BTreeSet::new());
+            return Ok(Vec::new());
         }
-        let held = Box::pin(effective_grants(client, operator))
+        let Some(sql) = client.connection() else {
+            return Ok(Vec::new());
+        };
+        let held = Box::pin(effective_grants(sql, operator))
             .await?
             .allowed
             .contains(bilibi_tenancy::SETUP);
         if held {
-            return Ok(match limit {
-                Some(1) => companies.first().copied().into_iter().collect(),
-                _ => companies.iter().copied().collect(),
-            });
+            let setup_keys: Vec<&str> = keys
+                .iter()
+                .copied()
+                .filter(|key| {
+                    vocabulary
+                        .capabilities
+                        .get(key)
+                        .is_some_and(|cap| cap.definition.setup)
+                })
+                .collect();
+            return Ok(stamp(companies, &setup_keys, limit));
         }
-        return Ok(BTreeSet::new());
+        return Ok(Vec::new());
     }
     let impersonator = scope.impersonator().map(|operator| operator.user());
     let kind = scope.actor().kind();
@@ -248,7 +321,7 @@ async fn companies_holding_any_inner(
         candidates.push(owned);
     }
     if candidates.is_empty() {
-        return Ok(BTreeSet::new());
+        return Ok(Vec::new());
     }
     let needs_operator = candidates.iter().any(|owned| {
         owned.definition.is_platform()
@@ -258,7 +331,10 @@ async fn companies_holding_any_inner(
             )
     });
     let operator = if needs_operator {
-        crate::is_operator(client, scope.tenant()).await?
+        let Some(sql) = client.connection() else {
+            return Ok(Vec::new());
+        };
+        crate::is_operator(sql, scope.tenant()).await?
     } else {
         false
     };
@@ -271,7 +347,7 @@ async fn companies_holding_any_inner(
             )
         });
     let owner = if needs_owner {
-        match bilibi_tenancy::prove_owner(client.client(), scope).await {
+        match bilibi_tenancy::prove_owner(client, scope).await {
             Ok(_) => true,
             Err(bilibi_database::Error::Forbidden | bilibi_database::Error::Unauthorized) => false,
             Err(error) => return Err(error),
@@ -304,7 +380,7 @@ async fn companies_holding_any_inner(
         );
     }
     if cap_keys.is_empty() {
-        return Ok(BTreeSet::new());
+        return Ok(Vec::new());
     }
     let rows = client
         .query(
@@ -323,7 +399,88 @@ async fn companies_holding_any_inner(
             ],
         )
         .await?;
-    Ok(rows.iter().map(|row| row.get(0)).collect())
+    Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+}
+
+const BOUND_GRANT_SQL: &str = "\
+SELECT DISTINCT p.company_id, rc.capability \
+FROM effective_principal_roles p \
+JOIN role_capabilities rc ON rc.tenant_id=p.tenant_id AND rc.role_id=p.role_id \
+WHERE p.tenant_id=$1 AND p.user_id=$2 \
+  AND p.company_id = ANY($3::bigint[]) \
+  AND rc.capability = ANY($4::text[]) \
+  AND NOT EXISTS ( \
+      SELECT 1 FROM principal_capabilities d \
+      WHERE d.tenant_id=$1 AND d.user_id=$2 AND d.capability=rc.capability AND NOT d.is_allowed \
+  ) \
+  AND ( \
+      $5::bigint IS NULL \
+      OR ( \
+          NOT EXISTS ( \
+              SELECT 1 FROM principal_capabilities d \
+              WHERE d.tenant_id=$1 AND d.user_id=$5 AND d.capability=rc.capability AND NOT d.is_allowed \
+          ) \
+          AND ( \
+              EXISTS ( \
+                  SELECT 1 FROM principal_capabilities a \
+                  WHERE a.tenant_id=$1 AND a.user_id=$5 AND a.capability=rc.capability AND a.is_allowed \
+              ) \
+              OR EXISTS ( \
+                  SELECT 1 FROM effective_principal_roles op \
+                  JOIN roles r ON r.tenant_id=op.tenant_id AND r.id=op.role_id \
+                  WHERE op.tenant_id=$1 AND op.user_id=$5 AND op.company_id IS NULL AND r.grant_all \
+              ) \
+              OR EXISTS ( \
+                  SELECT 1 FROM effective_principal_roles op \
+                  JOIN role_capabilities orc ON orc.tenant_id=op.tenant_id AND orc.role_id=op.role_id \
+                  WHERE op.tenant_id=$1 AND op.user_id=$5 \
+                    AND (op.company_id IS NULL OR op.company_id=p.company_id) \
+                    AND orc.capability=rc.capability \
+              ) \
+          ) \
+      ) \
+  )";
+
+async fn bound_pairs(
+    client: &dyn bilibi_tenancy::ReadClient,
+    scope: &Scope,
+    companies: &[i64],
+    keys: &[&str],
+) -> Result<Vec<(i64, String)>> {
+    if companies.is_empty() || keys.is_empty() || scope.principal().is_some() {
+        return Ok(Vec::new());
+    }
+    if scope.setup_operator().is_some() {
+        return Ok(Vec::new());
+    }
+    let vocabulary = crate::vocabulary()?;
+    let kind = scope.actor().kind();
+    let admitted: Vec<&str> = keys
+        .iter()
+        .copied()
+        .filter(|key| {
+            vocabulary.capabilities.get(key).is_some_and(|cap| {
+                cap.definition.admits(kind) && cap.definition.audience == crate::Audience::Tenant
+            })
+        })
+        .collect();
+    if admitted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let impersonator = scope.impersonator().map(|operator| operator.user());
+    let rows = client
+        .query(
+            BOUND_GRANT_SQL,
+            &[
+                &scope.tenant(),
+                &scope.user(),
+                &companies,
+                &admitted,
+                &impersonator,
+            ],
+        )
+        .await?;
+    Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
 }
 
 /// What a named system principal holds in `tenant` right now (SP1): its

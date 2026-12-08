@@ -20,7 +20,28 @@ use bilibi_queue::{
 use bilibi_tenancy::{ProofFuture, Scope};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
+static PARTIES: OnceLock<Arc<bilibi_tenancy::PartyProofs>> = OnceLock::new();
+
+pub(crate) fn bind_parties(
+    parties: Arc<bilibi_tenancy::PartyProofs>,
+) -> bilibi_module_registry::Result<()> {
+    PARTIES.set(parties).map_err(|_| {
+        bilibi_module_registry::RegistryError::Service("duplicate report parties binding".into())
+    })
+}
+
+async fn export_companies(
+    client: &dyn bilibi_tenancy::ReadClient,
+    scope: &Scope,
+) -> Result<Vec<i64>, Error> {
+    let parties = PARTIES.get().ok_or(Error::Forbidden)?;
+    let named = parties.work_organisations(client, scope, &[EXPORT]).await?;
+    Ok(named.into_iter().map(|company| company.id.get()).collect())
+}
 
 /// The queue worker that prepares one export.
 pub const WORKER: &str = "base/reports-export";
@@ -133,7 +154,8 @@ impl Owner for ExportOwner {
         reference: Option<&'a Reference>,
     ) -> ProofFuture<'a, ()> {
         Box::pin(async move {
-            if scope.current_company() != Some(company) {
+            let companies = export_companies(client, scope).await?;
+            if !companies.contains(&company.get()) {
                 return Err(Error::Forbidden);
             }
             let state = match operation {
@@ -173,12 +195,20 @@ impl Reports {
         format: Format,
     ) -> Result<i64, ReportError> {
         authorize(tx.sql(), scope, EXPORT).await?;
-        let company = scope.current_company().ok_or_else(|| {
-            ReportError::Refused(
-                "Prepared exports are kept with a desk, and you have none. Ask a tenant owner for one."
-                    .into(),
-            )
-        })?;
+        let companies = export_companies(tx.sql(), scope).await?;
+        let company = scope
+            .current_company()
+            .map(|company| company.get())
+            .filter(|id| companies.contains(id))
+            .or_else(|| (companies.len() == 1).then(|| companies[0]))
+            .ok_or_else(|| {
+                // TODO(copy): several reachable companies and no current company.
+                ReportError::Refused(
+                    "Prepared exports are kept with a desk, and you have none. Ask a tenant owner for one."
+                        .into(),
+                )
+            })?;
+        let company = OrganisationId::new(company).map_err(|_| Error::Internal)?;
         let report = match store::read(tx.sql(), scope.tenant(), scope.user(), id, false).await {
             Err(Error::NotFound) => return Err(ReportError::NotFound),
             other => other?,
@@ -267,11 +297,11 @@ impl Reports {
     ) -> Result<Vec<Prepared>, ReportError> {
         let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, EXPORT).await?;
-        let company = scope.current_company().ok_or(ReportError::NotFound)?.get();
+        let companies = export_companies(&**client, scope).await?;
         let rows = client
             .query(
-                &format!("SELECT {COLUMNS} FROM base_report_exports WHERE tenant_id=$1 AND requester_id=$2 AND company_id=$3 AND ($4::bigint IS NULL OR report_id=$4) ORDER BY created_at DESC, id DESC LIMIT {LISTED}"),
-                &[&scope.tenant(), &scope.user(), &company, &report],
+                &format!("SELECT {COLUMNS} FROM base_report_exports WHERE tenant_id=$1 AND requester_id=$2 AND company_id = ANY($3) AND ($4::bigint IS NULL OR report_id=$4) ORDER BY created_at DESC, id DESC LIMIT {LISTED}"),
+                &[&scope.tenant(), &scope.user(), &companies, &report],
             )
             .await
             .map_err(Error::from)?;
@@ -289,11 +319,11 @@ impl Reports {
     ) -> Result<crate::File, ReportError> {
         let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, EXPORT).await?;
-        let current = scope.current_company().ok_or(ReportError::NotFound)?.get();
+        let companies = export_companies(&**client, scope).await?;
         let row = client
             .query_opt(
-                "SELECT artifact_id, filename, format, rows, company_id, report_id, access, reference_names, answers FROM base_report_exports WHERE tenant_id=$1 AND id=$2 AND requester_id=$3 AND company_id=$4 AND state='ready' AND (expires_at IS NULL OR expires_at > now())",
-                &[&scope.tenant(), &export, &scope.user(), &current],
+                "SELECT artifact_id, filename, format, rows, company_id, report_id, access, reference_names, answers FROM base_report_exports WHERE tenant_id=$1 AND id=$2 AND requester_id=$3 AND company_id = ANY($4) AND state='ready' AND (expires_at IS NULL OR expires_at > now())",
+                &[&scope.tenant(), &export, &scope.user(), &companies],
             )
             .await
             .map_err(Error::from)?

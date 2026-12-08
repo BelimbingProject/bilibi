@@ -181,6 +181,7 @@ WALKTHROUGHS=(
   'core|company-caller-reads|apps/core/company|caller-reads-walkthrough|seed|BILIBI_CALLER_READS=disposable|-'
   'core|company-organisation|apps/core/company|k1-organisation-walkthrough|migrate|BILIBI_COMPANY_DEMO=disposable|-'
   'core|company-lifecycle|apps/core/company|k2-lifecycle-walkthrough|migrate|BILIBI_COMPANY_DEMO=disposable|-'
+  'core|operating-company|apps/core/company|operating-company-walkthrough|migrate|BILIBI_OPERATING_COMPANY=disposable|-'
   'core|company-relationships|apps/core/company|k5-relationships-walkthrough|migrate|BILIBI_COMPANY_DEMO=disposable|-'
   'core|company-directory-bounds|apps/core/company|directory-bounds-proof|migrate|BILIBI_COMPANY_DEMO=disposable|-'
   'core|company-relationship-scale|apps/core/company|relationship-scale-proof|migrate|BILIBI_COMPANY_DEMO=disposable|-'

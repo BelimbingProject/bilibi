@@ -60,7 +60,7 @@ The registry is process-local. One person has one current window, the latest tab
 
 Pin the current tiles with **Pin this layout** in the top bar. Give the pin a name; the default joins the tile titles. The pin stores the workspace address, which holds its tree, and opens that snapshot from the top bar. Unpin it from the top bar like any other page.
 
-The shared-workspaces control lists layouts published for the current workplace. `/workspace/shared-layouts` (System › Shared workspaces) lets an authorized person publish the current tree for the company or selected roles. Each tile checks the viewer's access to its page. Shared layouts live only in `ui.workspace.shared_layouts` at company scope through Settings; without a current desk `/workspace` and `/workspace/shared-layouts` still open with an empty shared list and a hint that shared workspaces belong to a desk, while publishing and the agent operations require a current desk.
+The shared-workspaces control lists layouts published for every operating company the role reaches. `/workspace/shared-layouts` (System › Shared workspaces) lets an authorized person publish the current tree for a company or selected roles. Each tile checks the viewer's access to its page. Shared layouts live only in `ui.workspace.shared_layouts` at company scope through Settings. A missing desk does not empty the list. Publishing names the company: the current desk when that company is reachable, otherwise the company the form or the existing entry names.
 
 ### Agent operations
 

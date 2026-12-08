@@ -58,6 +58,7 @@ bilibi-address = { path = "../address" }
 hmac.workspace = true
 sha1.workspace = true
 tokio.workspace = true
+axum.workspace = true
 zip.workspace = true
 
 [lints]

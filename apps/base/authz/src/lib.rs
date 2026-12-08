@@ -22,9 +22,10 @@ mod web;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, Scope};
 pub use effective::{
-    companies_holding_any, effective_capabilities, effective_capabilities_in_company,
-    effective_capabilities_of, effective_grants, effective_grants_in_company, effective_system,
-    has_effective_role, holder_page, holders, holds_any_in_companies, holds_everything_of,
+    companies_bound_granting, companies_holding_any, effective_capabilities,
+    effective_capabilities_in_company, effective_capabilities_of, effective_grants,
+    effective_grants_in_company, effective_system, has_effective_role, holder_page, holders,
+    holds_any_in_companies, holds_everything_of, keys_bound_in_companies, keys_held_in_companies,
     role_page, Effective, RoleChoice,
 };
 pub use reach::{reach_admits, reach_proof, Reach, TEAM_SOURCE};

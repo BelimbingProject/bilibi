@@ -80,8 +80,13 @@ impl SharedPage {
             .get("t")
             .and_then(|tree| layouts::clean_tree(tree))
             .unwrap_or_default();
-        let has_company = scope.current_company().is_some();
         let client = db.get().await?;
+        let companies = core
+            .layouts
+            .parties
+            .work_organisations(&**client, scope, &[layouts::PUBLISH])
+            .await?;
+        let has_company = !companies.is_empty();
         let entries = core.layouts.shared(&**client, scope).await?;
         let role_options = layouts::role_options(&**client, scope).await?;
         Ok(Self {
@@ -99,12 +104,24 @@ impl SharedPage {
 
     async fn reload(&mut self, db: &Db, core: &Core, scope: &Scope) -> Result<()> {
         let client = db.get().await?;
-        self.has_company = scope.current_company().is_some();
+        self.has_company = !core
+            .layouts
+            .parties
+            .work_organisations(&**client, scope, &[layouts::PUBLISH])
+            .await?
+            .is_empty();
         self.entries = core.layouts.shared(&**client, scope).await?;
         self.role_options = layouts::role_options(&**client, scope).await?;
         Ok(())
     }
 
+    fn chosen_company(&self, scope: &Scope) -> Option<bilibi_party_ids::OrganisationId> {
+        scope.current_company().or_else(|| {
+            self.entries
+                .first()
+                .and_then(|entry| bilibi_party_ids::OrganisationId::new(entry.company_id).ok())
+        })
+    }
     fn flash(&mut self, kind: StatusKind, message: impl Into<String>) {
         self.flash = Some((kind, message.into()));
     }
@@ -133,7 +150,9 @@ impl SharedPage {
                     .as_deref()
                     .map(|name| layouts::publish_slug(name, current, &self.entries))
                     .unwrap_or_default();
-                let Some(company) = scope.current_company() else {
+                let company = self.chosen_company(scope);
+                let Some(company) = company else {
+                    // TODO(copy): several reachable companies and no current company.
                     self.flash(
                         StatusKind::Error,
                         "You need a desk to share a workspace, and you have none. Ask a tenant owner for one.",
@@ -171,13 +190,8 @@ impl SharedPage {
             }
             Event::DeleteLayout { slug } => {
                 if let Some(entry) = self.entries.iter().find(|entry| entry.slug == slug) {
-                    let Some(company) = scope.current_company() else {
-                        self.flash(
-                            StatusKind::Error,
-                            "You need a desk to manage shared workspaces, and you have none. Ask a tenant owner for one.",
-                        );
-                        return Ok(());
-                    };
+                    let company = bilibi_party_ids::OrganisationId::new(entry.company_id)
+                        .map_err(|_| Error::Invalid)?;
                     self.pending_delete = Some((company.get(), entry.clone()));
                 }
             }
@@ -303,6 +317,7 @@ impl SharedPage {
         table.framed = false;
         if self.entries.is_empty() {
             table.empty = Some(TableEmpty::State(if !self.has_company {
+                // TODO(copy): shared workspaces when no operating company is reachable.
                 EmptyState::missing(
                     "No current workplace.",
                     "Shared workspaces belong to a desk, and you have none. Ask a tenant owner for one.",
@@ -389,6 +404,7 @@ pub(crate) fn layouts_dialog(
     shared.actions = true;
     if list.is_empty() {
         shared.empty = Some(TableEmpty::State(if entries.is_none() {
+            // TODO(copy): shared workspaces when no operating company is reachable.
             EmptyState::missing(
                 "No current workplace.",
                 "Shared workspaces belong to a desk, and you have none. Ask a tenant owner for one.",

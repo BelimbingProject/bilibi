@@ -42,6 +42,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
                 "state".into(),
                 ListFilter::one_of(&["active", "lifted", "all"], "active"),
             ),
+            ("company".into(), ListFilter::string("")),
         ]),
         omit_blank: vec!["search".into()],
         ..ListSpec::default()
@@ -55,6 +56,7 @@ fn columns() -> Result<ListColumns> {
         "consent-suppressions",
         vec![
             BuiltinColumn::new("subject", "Address or person"),
+            BuiltinColumn::new("company", "Company"),
             BuiltinColumn::new("channel", "Channel"),
             BuiltinColumn::new("reason", "Reason"),
             BuiltinColumn::new("suppressed", "Suppressed"),
@@ -77,6 +79,7 @@ pub(crate) struct Index {
     framed: bool,
     confirm: Option<LiftDraft>,
     flash: Option<(StatusKind, String)>,
+    company_names: HashMap<i64, String>,
 }
 impl Index {
     pub fn new(pages: Pages, query: &HashMap<String, String>, framed: bool) -> Result<Self> {
@@ -87,6 +90,7 @@ impl Index {
             framed,
             confirm: None,
             flash: None,
+            company_names: HashMap::new(),
         })
     }
     fn filter(&self) -> SuppressionFilter {
@@ -123,6 +127,7 @@ impl Index {
                     ("channel".into(), "all".into()),
                     ("reason".into(), "all".into()),
                     ("state".into(), "all".into()),
+                    ("company".into(), String::new()),
                 ]));
             }
             "page" => self
@@ -147,20 +152,7 @@ impl Index {
                     ));
                     return Ok(());
                 }
-                let Some(company) = scope.current_company() else {
-                    self.flash = Some((
-                        StatusKind::Error,
-                        "You need a desk to lift suppressions, and you have none. Ask a tenant owner for one."
-                            .into(),
-                    ));
-                    return Ok(());
-                };
-                let company = company.get();
-                let suppression = self
-                    .pages
-                    .consent
-                    .suppression(db, scope, company, id)
-                    .await?;
+                let suppression = self.pages.consent.suppression_held(db, scope, id).await?;
                 let name = match suppression.contact.person {
                     Some(person) => self
                         .pages
@@ -239,6 +231,15 @@ impl Index {
         };
         let mut row = FlexRow::new(&id)
             .slot("subject", subject)
+            .slot(
+                "company",
+                Html::text(
+                    self.company_names
+                        .get(&suppression.company_id)
+                        .map(String::as_str)
+                        .unwrap_or("—"),
+                ),
+            )
             .slot("channel", Html::text(suppression.channel.label()))
             .slot("reason", Html::text(suppression.reason.label()))
             .slot(
@@ -264,20 +265,32 @@ impl Index {
     }
 
     async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
-        let company = scope.current_company().map(|company| company.get());
-        let (rows, total) = if let Some(company) = company {
+        let client = db.get().await?;
+        let named =
+            bilibi_company::work_companies(&**client, scope, &[crate::SUPPRESSIONS_VIEW]).await?;
+        self.company_names = named
+            .iter()
+            .map(|company| (company.id.get(), company.name.clone()))
+            .collect();
+        let company = self
+            .list
+            .filters
+            .get("company")
+            .and_then(|value| value.parse().ok())
+            .filter(|id| self.company_names.contains_key(id));
+        let (rows, total) = if !named.is_empty() {
             let display = self.pages.display(db, scope).await?;
             let mut page = self
                 .pages
                 .consent
-                .suppressions(db, scope, company, &self.filter())
+                .suppressions_reached(db, scope, company, &self.filter())
                 .await?;
             let total_pages = (page.total.max(0) as u64).div_ceil(self.list.page_size);
             if self.list.clamp_to_last_page(total_pages, true) {
                 page = self
                     .pages
                     .consent
-                    .suppressions(db, scope, company, &self.filter())
+                    .suppressions_reached(db, scope, company, &self.filter())
                     .await?;
             }
             let people: Vec<Reference> = page
@@ -328,6 +341,12 @@ impl Index {
             ..Header::default()
         })?);
         let form = self.list.filters_form();
+        let mut company_choices = vec![("All companies".to_owned(), String::new())];
+        company_choices.extend(
+            named
+                .iter()
+                .map(|company| (company.name.clone(), company.id.get().to_string())),
+        );
         let mut channels = vec![("All channels".to_owned(), "all".to_owned())];
         channels.extend(
             Channel::SENDING
@@ -349,6 +368,13 @@ impl Index {
                     "Search suppressions",
                     &form["search"],
                     "Search by address or person ID...",
+                ),
+                ToolbarControl::select(
+                    "consent-suppressions-company",
+                    "company",
+                    "Company",
+                    &form["company"],
+                    choices(&company_choices),
                 ),
                 ToolbarControl::select(
                     "consent-suppressions-channel",
@@ -386,7 +412,8 @@ impl Index {
         table.actions = true;
         table.framed = false;
         if row_count == 0 {
-            if company.is_none() {
+            if named.is_empty() {
+                // TODO(copy): an empty suppressions list when no company is reachable.
                 table.empty = Some(TableEmpty::State(
                     EmptyState::missing(
                         "No current workplace.",

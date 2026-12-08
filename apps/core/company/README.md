@@ -66,7 +66,7 @@ company reach. The generic field editor never accepts `status`.
 
 **Contacts you trade with, workplaces you work in.** The top bar's **Switch desk** lists the person's explicit desks. Someone who may manage desks (`admin.user.desk.manage`) and manage the company can grant or remove workplace access, including their own, on **Company access** on the company record (`Access` tab) or **Company access** on the person's record. Managing the company alone (as the Staff role does) shows both lists read-only. Both call `core.user.desk.set`; Core User owns the staff-only assignments and their audit ([Core User: Desks](../user/README.md#desks)). Workplace access grants no action capabilities.
 
-`Scope::current_company()` is the chosen company while the person still has access, else their remembered or first valid desk, or no desk. Tenant-wide management still permits managing company records but adds no desks. Use `authorize_target` for company-record administration, and `authorize_work_target` plus the owner's capability for company-owned operational records. `authorize_work_target` accepts the caller's object-safe `ProofClient`, so owner transactions and proof callbacks keep the same connection; an explicit browser target also satisfies that company's sign-in policy, while trusted nonbrowser callers and captured Queue jobs retain desk proof. Decision: [ADR 19](../../../docs/architecture/decisions/19-company-work-access-and-page-scope.md).
+`Scope::current_company()` is the chosen desk while the person still has one, else their remembered or first valid desk, or no desk. It is the default company on a create form and a list filter. It is not a grant. Tenant-wide management still permits managing company records but adds no desks. Use `authorize_target` for company-record administration, and `authorize_work_target` plus the owner's capability for company-owned operational records. `authorize_work_target` admits an operating company where the role holds the capability, with or without a desk. A current customer, vendor or prospect is refused unless it is in the primary company's hierarchy. A missing, soft-deleted or other-tenant company is not found. Company 0 is invalid and is not queried. It accepts the caller's object-safe `ProofClient`, so owner transactions and proof callbacks keep the same connection. A browser session also satisfies that company's sign-in policy. A job, a principal and an impersonator do not. Lists use `work_companies`, `reaches_work` and `work_keys` (one batch). Decision: [ADR 19](../../../docs/architecture/decisions/19-company-work-access-and-page-scope.md).
 
 | Piece | Owner | Contract |
 | --- | --- | --- |
@@ -86,8 +86,8 @@ The dashboard's Companies strip and Current company card follow `current_company
 
 | Who | Reads | Writes |
 | --- | --- | --- |
-| A person with a desk there and the owner's capability | Allowed: `authorize_work_target` passes | Refused by `require_writable`: `WriteError::Archived`, a Domain's `CompanyArchived` |
-| Anyone without a desk there | Refused, as before archiving | Refused |
+| A role that reaches that operating company and holds the owner's capability | Allowed: `authorize_work_target` passes, with or without a desk | Refused by `require_writable`: `WriteError::Archived`, a Domain's `CompanyArchived` |
+| A role that does not reach it | Refused | Refused |
 
 - Archiving keeps desks, provider-sourced roles and sessions; it changes the status only.
 - No new desk is given in an archived company, on any path. A desk there can still be removed.

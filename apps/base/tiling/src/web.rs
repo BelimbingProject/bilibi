@@ -119,11 +119,7 @@ impl Core {
             Err(Error::Forbidden) => false,
             Err(error) => return Err(error),
         };
-        let shared = if scope.current_company().is_some() {
-            Some(self.layouts.shared_visible(&**client, scope).await?)
-        } else {
-            None
-        };
+        let shared = Some(self.layouts.shared_visible(&**client, scope).await?);
         Ok(Standing {
             capabilities,
             operator,

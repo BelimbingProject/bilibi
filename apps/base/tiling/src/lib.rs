@@ -35,7 +35,11 @@ inventory::submit! {
                 let routes = catalog.entries::<Route>(ROUTES)?.iter()
                     .map(|entry| Ok((entry.provenance.module, entry.get::<Route>()?)))
                     .collect::<bilibi_module_registry::Result<Vec<_>>>()?;
-                let layouts = Arc::new(layouts::Layouts::new(services.get("base/settings.store")?, routes));
+                let layouts = Arc::new(layouts::Layouts::new(
+                    services.get("base/settings.store")?,
+                    services.get("base/tenancy.parties")?,
+                    routes,
+                ));
                 agent::bind(layouts.clone())?;
                 Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(web::Pages::new(
                     Arc::new(menu), layouts, services.get(bilibi_agent_api::page::SERVICE)?,

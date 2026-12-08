@@ -39,6 +39,7 @@ struct Draft {
     purpose: String,
     channel: Channel,
     granted: String,
+    company: String,
     captured_on: String,
     evidence: String,
     errors: BTreeMap<String, Vec<String>>,
@@ -52,6 +53,9 @@ pub struct Panel {
     statuses: CommitStates,
     lift: Option<LiftDraft>,
     notice: Option<(NoticeKind, String)>,
+    /// Operating companies the actor may record in, and the one this panel shows.
+    companies: Vec<(i64, String)>,
+    company: Option<i64>,
 }
 impl Panel {
     pub fn new(pages: Pages, request: &PageRequest<'_, Scope>) -> Result<Self> {
@@ -77,6 +81,8 @@ impl Panel {
             statuses: CommitStates::default(),
             lift: None,
             notice: None,
+            companies: Vec::new(),
+            company: None,
         })
     }
 
@@ -115,19 +121,13 @@ impl Panel {
                         .put(&key, CommitStatus::Error(FORBIDDEN.into()));
                     return Ok(());
                 }
-                if scope.current_company().is_none() {
-                    self.notice = Some((
-                        NoticeKind::Error,
-                        "You need a desk to record consent, and you have none. Ask a tenant owner for one."
-                            .into(),
-                    ));
-                    return Ok(());
-                }
+                let company = self.company.map(|id| id.to_string()).unwrap_or_default();
                 // Nothing is preselected: a save records what the operator
                 // chose, never a default that could override a decision the
                 // cell inherits.
                 self.draft = Some(Draft {
                     granted: String::new(),
+                    company,
                     captured_on: String::new(),
                     evidence: String::new(),
                     errors: BTreeMap::new(),
@@ -141,6 +141,7 @@ impl Panel {
                     return Ok(());
                 };
                 draft.granted = value["granted"].as_str().unwrap_or_default().to_owned();
+                draft.company = value["company"].as_str().unwrap_or_default().to_owned();
                 draft.captured_on = value["captured_on"].as_str().unwrap_or_default().to_owned();
                 draft.evidence = value["evidence"].as_str().unwrap_or_default().to_owned();
                 draft.errors.clear();
@@ -149,6 +150,15 @@ impl Panel {
                     "withdrawn" => Some(false),
                     _ => None,
                 };
+                let company_id = draft
+                    .company
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|id| self.companies.iter().any(|(company, _)| company == id));
+                if company_id.is_none() {
+                    // TODO(copy): a sentence when the consent company was not chosen.
+                    draft.errors.entry("company".into()).or_default();
+                }
                 if granted.is_none() {
                     draft
                         .errors
@@ -166,9 +176,13 @@ impl Panel {
                 let Some(granted) = granted.filter(|_| draft.errors.is_empty()) else {
                     return Ok(());
                 };
+                let Some(company_id) = company_id else {
+                    return Ok(());
+                };
                 let key = Self::key(&draft.purpose, draft.channel);
                 let input = json!({
                     "person_id": self.person.get(),
+                    "company_id": company_id,
                     "purpose": draft.purpose,
                     "channel": draft.channel.code(),
                     "granted": granted,
@@ -190,7 +204,7 @@ impl Panel {
                             Refusal::Fields(fields) => {
                                 let mut other = Vec::new();
                                 for (field, messages) in fields {
-                                    if ["granted", "captured_on", "evidence"]
+                                    if ["granted", "captured_on", "evidence", "company"]
                                         .contains(&field.as_str())
                                     {
                                         draft.errors.insert(field, messages);
@@ -225,20 +239,7 @@ impl Panel {
                     ));
                     return Ok(());
                 }
-                let Some(company) = scope.current_company() else {
-                    self.notice = Some((
-                        NoticeKind::Error,
-                        "You need a desk to lift suppressions, and you have none. Ask a tenant owner for one."
-                            .into(),
-                    ));
-                    return Ok(());
-                };
-                let company = company.get();
-                let suppression = self
-                    .pages
-                    .consent
-                    .suppression(db, scope, company, id)
-                    .await?;
+                let suppression = self.pages.consent.suppression_held(db, scope, id).await?;
                 if suppression.contact.person != Some(self.person) {
                     return Err(Error::Invalid);
                 }
@@ -265,6 +266,12 @@ impl Panel {
                 });
             }
             "dismiss_notice" => self.notice = None,
+            "choose_company" => {
+                self.company = value["company"]
+                    .as_str()
+                    .and_then(|id| id.parse().ok())
+                    .filter(|id| self.companies.iter().any(|(company, _)| company == id));
+            }
             _ => return Err(Error::Invalid),
         }
         Ok(())
@@ -321,7 +328,21 @@ impl Panel {
             .attr("maxlength", "2000")
             .hint("A reference, or the wording the person agreed to.");
         evidence.errors = errors("evidence");
-        let mut body = render(granted)?;
+        let mut company = Field::named("company")
+            .id(format!("{dom}-company"))
+            .label("Company")
+            .kind(InputKind::Select)
+            .value(&draft.company)
+            .options(
+                self.companies
+                    .iter()
+                    .map(|(id, name)| Choice::new(name, id.to_string()))
+                    .collect(),
+            )
+            .required();
+        company.errors = errors("company");
+        let mut body = render(company)?;
+        body.push(&render(granted)?);
         body.push(&render(captured)?);
         body.push(&render(evidence)?);
         let mut actions = render(Button {
@@ -581,13 +602,35 @@ impl Panel {
                 ..PanelNotice::default()
             })?);
         }
-        let empty = render(
-            EmptyState::missing(
-                "No current workplace.",
-                "Consent is kept per desk, and you have none. Ask a tenant owner for one.",
-            )
-            .id(format!("{}-no-desk", self.anchor)),
-        )?;
+        let empty = if self.companies.is_empty() {
+            // TODO(copy): consent when no operating company is reachable.
+            render(
+                EmptyState::missing(
+                    "No current workplace.",
+                    "Consent is kept per desk, and you have none. Ask a tenant owner for one.",
+                )
+                .id(format!("{}-no-desk", self.anchor)),
+            )?
+        } else {
+            let field = Field::named("company")
+                .id(format!("{}-company", self.anchor))
+                .label("Company")
+                .kind(InputKind::Select)
+                .options(
+                    self.companies
+                        .iter()
+                        .map(|(id, name)| Choice::new(name, id.to_string()))
+                        .collect(),
+                )
+                .required();
+            render(Form {
+                id: &format!("{}-company-form", self.anchor),
+                event: "choose_company",
+                change: true,
+                body: render(field)?,
+                ..Form::default()
+            })?
+        };
         let content = render(Stack {
             parts: vec![top, empty],
         })?;
@@ -611,12 +654,25 @@ impl Panel {
 
     async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
         let consent = &self.pages.consent;
-        let Some(company) = scope.current_company() else {
+        let client = db.get().await?;
+        let named =
+            bilibi_company::work_companies(&**client, scope, &[crate::VIEW, crate::RECORD]).await?;
+        self.companies = named
+            .iter()
+            .map(|company| (company.id.get(), company.name.clone()))
+            .collect();
+        if self.company.is_none() {
+            self.company = scope
+                .current_company()
+                .map(|id| id.get())
+                .filter(|id| self.companies.iter().any(|(company, _)| company == id))
+                .or_else(|| (self.companies.len() == 1).then(|| self.companies[0].0));
+        }
+        let Some(company) = self.company else {
             self.draft = None;
             self.lift = None;
             return self.no_desk();
         };
-        let company = company.get();
         let standing = consent.for_person(db, scope, company, self.person).await?;
         let versions = consent
             .history(db, scope, company, self.person, None, None)

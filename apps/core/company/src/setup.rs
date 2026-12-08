@@ -18,6 +18,24 @@ const OWN_SQL: &str = "WITH RECURSIVE primary_company AS (\
  SELECT ARRAY(SELECT id FROM up UNION SELECT id FROM down \
  UNION SELECT c.id FROM companies c WHERE c.tenant_id=$1 AND c.deleted_at IS NULL AND c.id=ANY($2::bigint[]) ORDER BY 1)";
 
+const HIERARCHY_SQL: &str = "WITH RECURSIVE primary_company AS (\
+ SELECT company_id AS id FROM tenant_primary_companies WHERE tenant_id=$1), \
+ up(id,parent_id) AS (SELECT c.id,c.parent_id FROM companies c JOIN primary_company p ON p.id=c.id WHERE c.tenant_id=$1 AND c.deleted_at IS NULL \
+ UNION SELECT c.id,c.parent_id FROM companies c JOIN up ON c.id=up.parent_id WHERE c.tenant_id=$1 AND c.deleted_at IS NULL), \
+ down(id) AS (SELECT c.id FROM companies c JOIN primary_company p ON p.id=c.id WHERE c.tenant_id=$1 AND c.deleted_at IS NULL \
+ UNION SELECT c.id FROM companies c JOIN down ON c.parent_id=down.id WHERE c.tenant_id=$1 AND c.deleted_at IS NULL) \
+ SELECT ARRAY(SELECT id FROM up UNION SELECT id FROM down ORDER BY 1)";
+
+/// The primary company and its parent chain and descendants. Empty when the
+/// tenant has no primary company. This is the group the tenant trades as.
+pub(crate) async fn hierarchy_ids(client: &dyn ProofClient, scope: &Scope) -> Result<Vec<i64>> {
+    let row = client
+        .query_opt(HIERARCHY_SQL, &[&scope.tenant()])
+        .await?
+        .ok_or(Error::Internal)?;
+    Ok(row.get(0))
+}
+
 /// The tenant's own company ids for a tenant-setup scope, or `None` for any
 /// other scope (no bound beyond its own capabilities and reach).
 pub(crate) async fn own_companies(

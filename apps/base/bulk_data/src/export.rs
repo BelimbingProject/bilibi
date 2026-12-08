@@ -195,13 +195,20 @@ pub(crate) async fn load(
     id: i64,
     lock: bool,
 ) -> Result<ExportRun> {
-    let company = scope.current_company().ok_or(Error::Forbidden)?.get();
+    let companies = if scope.channel() == bilibi_tenancy::Channel::Job {
+        vec![scope.current_company().ok_or(Error::Forbidden)?.get()]
+    } else {
+        crate::files::operating(client, scope, &[EXPORT_VIEW]).await?
+    };
+    if companies.is_empty() {
+        return Err(Error::NotFound);
+    }
     let sql = format!(
-        "SELECT {COLUMNS} FROM base_bulk_data_exports WHERE tenant_id=$1 AND id=$2 AND started_by=$3 AND company_id=$4{}",
+        "SELECT {COLUMNS} FROM base_bulk_data_exports WHERE tenant_id=$1 AND id=$2 AND started_by=$3 AND company_id = ANY($4){}",
         if lock { " FOR UPDATE" } else { "" }
     );
     client
-        .query_opt(&sql, &[&scope.tenant(), &id, &scope.user(), &company])
+        .query_opt(&sql, &[&scope.tenant(), &id, &scope.user(), &companies])
         .await?
         .map(|row| ExportRun::from_row(&row))
         .transpose()?
@@ -555,7 +562,11 @@ impl BulkData {
         scope: &Scope,
         id: i64,
     ) -> Result<ExportRun> {
-        bilibi_authz::authorize_key(client, scope, EXPORT_VIEW).await?;
+        let companies = crate::files::operating(client, scope, &[EXPORT_VIEW]).await?;
+        if companies.is_empty() {
+            bilibi_authz::authorize_key(client, scope, EXPORT_VIEW).await?;
+            return Err(Error::NotFound);
+        }
         let mut runs = [load(client, scope, id, false).await?];
         self.mark(client, scope, &mut runs).await?;
         let [run] = runs;
@@ -1212,7 +1223,7 @@ impl BulkData {
         scope: &Scope,
         limit: i64,
     ) -> Result<Vec<ExportRun>> {
-        self.export_history(client, scope, 0, limit)
+        self.export_history(client, scope, 0, limit, None)
             .await
             .map(|(runs, _)| runs)
     }
@@ -1223,13 +1234,16 @@ impl BulkData {
         scope: &Scope,
         offset: i64,
         limit: i64,
+        company: Option<i64>,
     ) -> Result<(Vec<ExportRun>, i64)> {
         let tx = client
             .build_transaction()
             .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
             .start()
             .await?;
-        let runs = self.export_history_in(&tx, scope, offset, limit).await;
+        let runs = self
+            .export_history_in(&tx, scope, offset, limit, company)
+            .await;
         end_read(tx, runs).await
     }
 
@@ -1240,7 +1254,7 @@ impl BulkData {
         scope: &Scope,
         limit: i64,
     ) -> Result<Vec<ExportRun>> {
-        self.export_history_in(tx, scope, 0, limit)
+        self.export_history_in(tx, scope, 0, limit, None)
             .await
             .map(|(runs, _)| runs)
     }
@@ -1251,18 +1265,25 @@ impl BulkData {
         scope: &Scope,
         offset: i64,
         limit: i64,
+        company: Option<i64>,
     ) -> Result<(Vec<ExportRun>, i64)> {
-        bilibi_authz::authorize_key(tx, scope, EXPORT_VIEW).await?;
+        let mut companies = crate::files::operating(tx, scope, &[EXPORT_VIEW]).await?;
+        if let Some(company) = company {
+            companies.retain(|id| *id == company);
+        }
+        if companies.is_empty() {
+            bilibi_authz::authorize_key(tx, scope, EXPORT_VIEW).await?;
+            return Ok((Vec::new(), 0));
+        }
         let tenant = scope.tenant();
         let user = scope.user();
-        let company = scope.current_company().ok_or(Error::Forbidden)?.get();
         let total = tx.query_one(
-            "SELECT count(*) FROM base_bulk_data_exports WHERE tenant_id=$1 AND started_by=$2 AND company_id=$3",
-            &[&tenant, &user, &company],
+            "SELECT count(*) FROM base_bulk_data_exports WHERE tenant_id=$1 AND started_by=$2 AND company_id = ANY($3)",
+            &[&tenant, &user, &companies],
         ).await?.get(0);
         let mut runs = tx.query(
-            &format!("SELECT {COLUMNS} FROM base_bulk_data_exports WHERE tenant_id=$1 AND started_by=$2 AND company_id=$3 ORDER BY id DESC LIMIT $4 OFFSET $5"),
-            &[&tenant, &user, &company, &limit.clamp(1,100), &offset.max(0)],
+            &format!("SELECT {COLUMNS} FROM base_bulk_data_exports WHERE tenant_id=$1 AND started_by=$2 AND company_id = ANY($3) ORDER BY id DESC LIMIT $4 OFFSET $5"),
+            &[&tenant, &user, &companies, &limit.clamp(1,100), &offset.max(0)],
         ).await?.iter().map(ExportRun::from_row).collect::<Result<Vec<_>>>()?;
         self.mark(tx, scope, &mut runs).await?;
         Ok((runs, total))
