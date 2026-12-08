@@ -1,6 +1,7 @@
 //! A fresh tenant lists an open task in the bell before any reminder runs,
 //! marks one that is already late, and says on the task when the reminder
-//! schedule is still off. Explicit disposable database: this migrates
+//! schedule is still off. A calendar slot's Ends typed by hand stays put
+//! through More options. Explicit disposable database: this migrates
 //! `DATABASE_URL` and installs the walkthrough fixture.
 //!
 //! BILIBI_DISPOSABLE_ACTIVITY_TODO=yes cargo run -p bilibi-web --example activity-todo-walkthrough
@@ -11,7 +12,7 @@ use bilibi_authz::grants::Grants;
 use bilibi_database::{Db, MutationBoundary};
 use bilibi_notifications::NotificationBoundary;
 use bilibi_tenancy::Scope;
-use bilibi_ui::page::{PageRequest, PageService};
+use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use jiff::{SignedDuration, Timestamp};
 use std::collections::HashMap;
 
@@ -371,11 +372,97 @@ async fn main() -> Result<(), Failure> {
         "the to-do index exists and the reminded index is gone",
         indexes == (1, 0),
     )?;
+    // Choose 14:00-15:00 on the calendar, then submit the compact form. The
+    // Ends box follows Starts in the browser while it carries data-follows.
+    let slot = |start: &str, end: &str, more: bool, typed: bool| {
+        let mut event = serde_json::json!({
+            "type": "slot_save",
+            "slot[title]": "Visit the customer",
+            "slot[kind]": "meeting",
+            "slot[start]": start,
+            "slot[end]": end,
+        });
+        if more {
+            event["slot[more]"] = "true".into();
+        }
+        if typed {
+            event["ends_typed"] = true.into();
+        }
+        event
+    };
+    let (two, three, five) = ("2030-01-07T14:00", "2030-01-07T15:00", "2030-01-07T17:00");
+    let refused = proof
+        .slot(db, &manager, slot("soon", three, false, false))
+        .await?;
+    prove(
+        "a refused slot save keeps an untouched Ends following",
+        refused.contains(r#"data-follows="slot[start]""#)
+            && refused.contains(r#"data-follows-minutes="60""#),
+    )?;
+    let untouched = proof
+        .slot(db, &manager, slot(two, three, true, false))
+        .await?;
+    prove(
+        "More options keeps an untouched Ends following",
+        untouched.contains(r#"data-follows="activity[starts_at]""#)
+            && untouched.contains(r#"data-follows-minutes="60""#),
+    )?;
+    let typed = proof
+        .slot(db, &manager, slot(two, five, true, true))
+        .await?;
+    prove(
+        "More options keeps a typed Ends put",
+        typed.contains(five) && !typed.contains("data-follows="),
+    )?;
     println!("activity to-do walkthrough passed");
     Ok(())
 }
 
 impl Proof {
+    /// Mounts the Activities list, chooses a free slot and sends `event`.
+    async fn slot(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        event: serde_json::Value,
+    ) -> Result<String, Failure> {
+        let (path, query) = (HashMap::new(), HashMap::new());
+        let mut page = self
+            .pages
+            .0
+            .mount(PageRequest {
+                db,
+                operation: "list",
+                scope: Some(scope),
+                path: &path,
+                query: &query,
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .ok_or("the Activities list is not live")?;
+        let choose = serde_json::json!({
+            "type": "calendar_slot",
+            "timezone": "UTC",
+            "date": "2030-01-07",
+            "minute": 840,
+            "length": 60,
+        });
+        let mut html = String::new();
+        for value in [choose, event] {
+            html = page
+                .update(LiveRequest {
+                    db,
+                    scope,
+                    credential: "",
+                    input: LiveInput::Event(&value),
+                })
+                .await?
+                .html;
+        }
+        Ok(html)
+    }
+
     async fn list(&self, db: &mut Db, scope: &Scope) -> Result<Vec<String>, Failure> {
         let page = self
             .activities

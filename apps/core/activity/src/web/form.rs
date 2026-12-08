@@ -177,13 +177,19 @@ impl Dialog {
     }
     /// The dialog for a slot chosen on the calendar: a call or meeting
     /// starts and ends there (a call in the future is planned, not held), a
-    /// task falls due at its start. The slot stays if the kind changes.
-    pub fn at(mut self, start: jiff::Timestamp, end: jiff::Timestamp) -> Self {
+    /// task falls due at its start. The slot stays if the kind changes. Ends
+    /// stays `follows` after Starts, or put when `None`.
+    pub fn at(
+        mut self,
+        start: jiff::Timestamp,
+        end: jiff::Timestamp,
+        follows: Option<jiff::SignedDuration>,
+    ) -> Self {
         for (key, time) in [("starts_at", start), ("ends_at", end), ("due_at", start)] {
             self.values.insert(key.into(), self.clock.local(Some(time)));
         }
         self.defaulted = None;
-        self.follows = Some(end.duration_since(start));
+        self.follows = follows;
         if start > jiff::Timestamp::now() {
             self.values.insert("status".into(), "planned".into());
         }

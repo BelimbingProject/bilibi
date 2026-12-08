@@ -44,6 +44,9 @@ pub(super) struct Slot {
     pub(super) clock: Clock,
     pub start: jiff::Timestamp,
     pub end: jiff::Timestamp,
+    /// How far after Starts the pre-filled Ends stays; `None` once the person
+    /// edits Ends.
+    pub follows: Option<jiff::SignedDuration>,
     pub assignee: Option<(i64, String)>,
     /// The title typed in the slot's compact draft, kept when the reader asks
     /// for More options so the full form opens with it.
@@ -360,11 +363,9 @@ impl Index {
             .label("Ends")
             .kind(InputKind::DatetimeLocal)
             .value(slot.clock.local(Some(slot.end)))
-            .errors(slot.errors.get("end").cloned().unwrap_or_default());
-        // Only the first draw is pre-filled: after a refused save Ends may be
-        // the person's own, and stays put.
-        if slot.errors.is_empty() && slot.notice.is_empty() {
-            let length = slot.end.duration_since(slot.start);
+            .errors(slot.errors.get("end").cloned().unwrap_or_default())
+            .attr("data-edited-marker", "ends_typed");
+        if let Some(length) = slot.follows {
             ends = ends
                 .attr("data-follows", "slot[start]")
                 .attr("data-follows-minutes", &length.as_mins().to_string());

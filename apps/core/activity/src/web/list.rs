@@ -309,6 +309,7 @@ impl Index {
                                 clock,
                                 start,
                                 end,
+                                follows: Some(end.duration_since(start)),
                                 assignee,
                                 title: String::new(),
                                 kind: Kind::Meeting,
@@ -329,6 +330,10 @@ impl Index {
                     return Ok(None);
                 };
                 slot.read(&form)?;
+                // The browser marks an Ends the person edited.
+                if value.get("ends_typed").is_some() {
+                    slot.follows = None;
+                }
                 if !self.pages.activities.may_create(db, scope).await? {
                     self.notice = Some(CalendarNotice::Error(
                         "You do not have permission to create activities.".into(),
@@ -344,14 +349,14 @@ impl Index {
                 if form.contains_key("more") {
                     self.dialog = Some(
                         Dialog::new(slot.kind, None, &slot.clock)
-                            .at(slot.start, slot.end)
+                            .at(slot.start, slot.end, slot.follows)
                             .titled(&slot.title)
                             .assigned(slot.assignee),
                     );
                     return Ok(None);
                 }
                 let mut dialog = Dialog::new(slot.kind, None, &slot.clock)
-                    .at(slot.start, slot.end)
+                    .at(slot.start, slot.end, slot.follows)
                     .titled(&slot.title)
                     .assigned(slot.assignee.clone());
                 let pages = self.pages.shared();
