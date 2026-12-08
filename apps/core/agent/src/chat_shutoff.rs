@@ -1,7 +1,8 @@
-//! Shutoff and orphan cleanup for AI Chat: marks queued staff messages
-//! `not_delivered` when an app is switched off, revoked, moved, or its
-//! session ends (ADR 40). The transport is `chat_transport.rs`, the staff
-//! facade `chat.rs`.
+//! Shutoff and orphan cleanup for AI Chat: marks queued and
+//! delivered-but-unacknowledged staff messages `not_delivered` when an app is
+//! switched off, revoked, moved, its session ends, or tenant AI Connect is
+//! turned off (ADR 40). The transport is `chat_transport.rs`, the staff facade
+//! `chat.rs`.
 use crate::chat::{
     CHAT_NOTIFY_CHANNEL, REASON_REVOKED, REASON_SESSION_ENDED, REASON_SWITCHED_OFF,
     REASON_TENANT_MOVED,

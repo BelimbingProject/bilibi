@@ -1,7 +1,8 @@
 //! Personal-data store and scheduled tenant retention for AI Connect chat
-//! messages (`core_agent_chat_messages`).
+//! messages (`core_agent_chat_messages`) and conversation titles
+//! (`core_agent_chat_conversations`).
 //!
-//! Message text stays out of audit and the exchange log, and is subject to
+//! Message text stays out of audit and the exchange log. Both are subject to
 //! data-subject access/erasure requests, legal holds, and the per-tenant
 //! retention setting `agent_chat.retention_days` (default 90 days).
 use crate::{chat::CHAT_RETENTION_DAYS, AgentAccess};
