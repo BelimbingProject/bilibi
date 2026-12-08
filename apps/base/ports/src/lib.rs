@@ -11,6 +11,10 @@
 //! writes and takes part in its locks), acts for the caller's actor, and checks
 //! its own capability as every facade does: a consumer that holds its own
 //! capability but not the provider's is refused by the provider.
+//!
+//! A port that writes is a `WritePort`: the consumer calls `Ports::write` with
+//! its own `MutationTransaction`, and the provider's audited write commits or
+//! rolls back with the consumer's.
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_module_registry::{
     Catalog, Consumer, Entry, Layer, Module, RegistryError, Result as RegistryResult, Service,
@@ -26,6 +30,9 @@ use tokio_postgres::{Client, Transaction};
 pub const PORTS: &str = "base/ports.ports";
 /// The `Ports` service consumers resolve, after declaring `base/ports`.
 pub const SERVICE: &str = "base/ports.directory";
+/// The catalog providers of a port that writes contribute to:
+/// `Contribution::new(WRITE_PORTS, "<module>.<name>", provenance, &WritePort { writer: &WRITER })`.
+pub const WRITE_PORTS: &str = "base/ports.write_ports";
 /// Contributions of bounded facts for record pages.
 pub const RECORD_FACTS: &str = "base/ports.record_facts";
 
@@ -129,6 +136,26 @@ pub struct Port {
     pub provider: &'static dyn PortProvider,
 }
 
+/// Implement on the provider's own type for a port that writes. The provider
+/// calls its own audited facade with the consumer's `tx`, so its `Change`s are
+/// captured on the consumer's write and commit or roll back with it. Check the
+/// provider's own capability against `scope` inside, as for [`PortProvider`].
+/// An error leaves the consumer's transaction unable to commit, so answer a
+/// refusal the consumer should show (a field the person must correct) as part
+/// of the documented answer, decided before the first write.
+pub trait PortWriter: Send + Sync {
+    fn write<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        request: Value,
+    ) -> PortFuture<'a>;
+}
+/// Contribution payload of a port that writes.
+pub struct WritePort {
+    pub writer: &'static dyn PortWriter,
+}
+
 /// The provider's documented request, or `Invalid` for any other shape.
 pub fn request<T: DeserializeOwned>(request: Value) -> Result<T> {
     serde_json::from_value(request).map_err(|_| Error::Invalid)
@@ -166,9 +193,9 @@ fn port_name(module: &str, id: &str) -> bool {
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
         })
 }
-fn validate(entries: &[Entry]) -> RegistryResult<()> {
+fn validate<T: 'static>(entries: &[Entry]) -> RegistryResult<()> {
     for entry in entries {
-        entry.get::<Port>()?;
+        entry.get::<T>()?;
         if !port_name(entry.provenance.module, entry.id) {
             return Err(RegistryError::Contribution(format!(
                 "port {} at {}:{} must be named {}.<snake_case name>",
@@ -178,30 +205,50 @@ fn validate(entries: &[Entry]) -> RegistryResult<()> {
     }
     Ok(())
 }
-inventory::submit! { Consumer::new::<Port>(PORTS, "base/ports", validate) }
+inventory::submit! { Consumer::new::<Port>(PORTS, "base/ports", validate::<Port>) }
+inventory::submit! { Consumer::new::<WritePort>(WRITE_PORTS, "base/ports", validate::<WritePort>) }
 
 /// The mounted ports, built once from the catalog.
 #[derive(Default)]
 pub struct Ports {
     providers: BTreeMap<&'static str, &'static dyn PortProvider>,
+    writers: BTreeMap<&'static str, &'static dyn PortWriter>,
     facts: Vec<&'static RecordFact>,
 }
 impl Ports {
     /// A provider must depend on `base/ports`, so the graph shows which
     /// modules answer ports.
     pub fn from_catalog(catalog: &Catalog, modules: &[&Module]) -> RegistryResult<Self> {
-        let mut providers = BTreeMap::new();
-        for entry in catalog.entries::<Port>(PORTS)? {
+        let declared = |entry: &Entry| {
             let depends = modules.iter().any(|module| {
                 module.id == entry.provenance.module && module.dependencies.contains(&"base/ports")
             });
-            if !depends {
-                return Err(RegistryError::Contribution(format!(
+            if depends {
+                Ok(())
+            } else {
+                Err(RegistryError::Contribution(format!(
                     "port {} at {}:{} is contributed by a module that does not depend on base/ports",
+                    entry.id, entry.provenance.source, entry.provenance.line
+                )))
+            }
+        };
+        let mut providers = BTreeMap::new();
+        for entry in catalog.entries::<Port>(PORTS)? {
+            declared(entry)?;
+            providers.insert(entry.id, entry.get::<Port>()?.provider);
+        }
+        // One ID is one call: a consumer must never have to guess whether a
+        // name reads or writes.
+        let mut writers = BTreeMap::new();
+        for entry in catalog.entries::<WritePort>(WRITE_PORTS)? {
+            declared(entry)?;
+            if providers.contains_key(entry.id) {
+                return Err(RegistryError::Contribution(format!(
+                    "port {} at {}:{} is contributed both as a port and as a write port",
                     entry.id, entry.provenance.source, entry.provenance.line
                 )));
             }
-            providers.insert(entry.id, entry.get::<Port>()?.provider);
+            writers.insert(entry.id, entry.get::<WritePort>()?.writer);
         }
         let mut facts = Vec::new();
         for entry in catalog.entries::<RecordFact>(RECORD_FACTS)? {
@@ -214,7 +261,11 @@ impl Ports {
             }
             facts.push(fact);
         }
-        Ok(Self { providers, facts })
+        Ok(Self {
+            providers,
+            writers,
+            facts,
+        })
     }
     /// Read facts concurrently within one 100 ms deadline, omitting failures.
     pub async fn record_facts(
@@ -296,6 +347,48 @@ impl Ports {
     /// control rather than offering one that would answer `Unavailable`.
     pub fn available(&self, id: &str) -> bool {
         self.providers.contains_key(id)
+    }
+    /// Whether a mounted module provides write port `id`, for a page that
+    /// withholds its control when nothing would answer.
+    pub fn writable(&self, id: &str) -> bool {
+        self.writers.contains_key(id)
+    }
+    /// Every mounted write port ID, sorted.
+    pub fn write_ids(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.writers.keys().copied()
+    }
+    /// Calls write port `id` on the caller's own write: the provider's
+    /// changes are audited on `tx` and commit or roll back with the caller's.
+    /// `Unavailable` changes nothing. Any other error leaves `tx` unable to
+    /// commit, even if the caller catches it, because the provider may have
+    /// written before it failed: roll back and report it.
+    pub async fn write<Req: Serialize, Res: DeserializeOwned>(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        id: &str,
+        request: &Req,
+    ) -> std::result::Result<Res, PortError> {
+        let writer = self
+            .writers
+            .get(id)
+            .ok_or_else(|| PortError::Unavailable(id.to_owned()))?;
+        let shape = |detail: serde_json::Error| PortError::Shape {
+            port: id.to_owned(),
+            detail: detail.to_string(),
+        };
+        let request = serde_json::to_value(request).map_err(shape)?;
+        let answer = match writer.write(tx, scope, request).await {
+            Ok(answer) => answer,
+            Err(error) => {
+                tx.poison();
+                return Err(error.into());
+            }
+        };
+        serde_json::from_value(answer).map_err(|detail| {
+            tx.poison();
+            shape(detail)
+        })
     }
     /// Every mounted port ID, sorted.
     pub fn ids(&self) -> impl Iterator<Item = &'static str> + '_ {
