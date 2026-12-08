@@ -48,13 +48,13 @@ jobs:
         run: python3 scripts/base-capabilities.py --check
       - run: rustup show active-toolchain || rustup toolchain install
         if: steps.decide.outputs.affected == 'true'
-      - uses: Swatinem/rust-cache@v2.9.2
+      # main saves the build (Clippy and the release build) that pull
+      # requests restore; only crates changed since then are rechecked.
+      - id: cache
         if: steps.decide.outputs.affected == 'true'
+        uses: ./.github/actions/rust-cache-restore
         with:
-          # New prefix so the saved cache includes workspace crates.
-          prefix-key: v1-workspace
-          cache-workspace-crates: true
-          cache-on-failure: true
+          kind: check
       - if: steps.decide.outputs.affected == 'true'
         run: python3 scripts/discover-modules.py --check
       - if: steps.decide.outputs.affected == 'true'
@@ -70,4 +70,35 @@ jobs:
         if: >-
           steps.decide.outputs.affected == 'true' &&
           (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
+        # The stylesheet ./bilibi prepared for Clippy: the UI crate then does
+        # not rebuild it, nor recompile whenever any file under apps changes.
+        env:
+          BILIBI_DEV_CSS: ${{ github.workspace }}/.local/dev/app.css
         run: cargo build --workspace --release --locked
+      - if: >-
+          steps.decide.outputs.affected == 'true' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/rust-cache-save
+        with:
+          key: ${{ steps.cache.outputs.key }}
+
+  # Keeps one saved Rust build per kind (check, walkthroughs, domains-…):
+  # each push to main saves new ones, and the repository holds 10 GB of caches.
+  caches:
+    name: Drop older Rust builds
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/rust-cache.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/rust-cache.py drop-older

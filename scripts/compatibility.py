@@ -112,6 +112,20 @@ def matrix(event, event_name, ref, domains_at):
                 'build': build,
                 'phase': phase,
             } for build, phase in phases)
+    # A pull request's check build restores the build main saved for its own
+    # mount. Release and lint run on main only, so one row of each saves the
+    # build the other mounts restore: a build per mount would not fit the
+    # repository's caches.
+    caches = set()
+    for entry in entries:
+        if entry['phase'] == 'lint':
+            entry['cache'] = 'domains-lint'
+        elif entry['build'] == 'check':
+            entry['cache'] = f"domains-check-{entry['id']}"
+        else:
+            entry['cache'] = f"domains-{entry['build']}"
+        entry['cache_saver'] = entry['cache'] not in caches
+        caches.add(entry['cache'])
     return {'include': entries}
 
 
@@ -142,7 +156,7 @@ def affects_domains(path):
     if harmless(path):
         return False
     if path.startswith('.github/'):
-        return path == '.github/workflows/domains.yml'
+        return path == '.github/workflows/domains.yml' or path.startswith('.github/actions/')
     return True
 
 
@@ -151,7 +165,8 @@ def affects_platform(path):
     if harmless(path):
         return False
     if path.startswith('.github/'):
-        return path in ('.github/workflows/ci.yml', '.github/workflows/walkthroughs.yml')
+        return (path in ('.github/workflows/ci.yml', '.github/workflows/walkthroughs.yml')
+                or path.startswith('.github/actions/'))
     return True
 
 

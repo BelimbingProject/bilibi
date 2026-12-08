@@ -26,6 +26,10 @@ fi
 # Share build output across the composed workspace and any standalone walkthrough workspace.
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}"
 step() { printf '\n== %s\n' "$*"; }
+# The stylesheet is built once here, as ./bilibi does. Without it the UI crate
+# builds it itself and recompiles, with every crate that uses it, whenever any
+# file under apps changes, a mounted checkout included.
+export BILIBI_DEV_CSS="${BILIBI_DEV_CSS:-$root/.local/dev/app.css}"
 
 check_walkthroughs() {
   local shopt_nullglob
@@ -101,7 +105,7 @@ python3 scripts/discover-modules.py
 python3 scripts/discover-modules.py --check
 
 step 'CSS compiles reproducibly and Platform utilities cover the mounted container'
-./scripts/build-assets.sh --check
+./scripts/build-assets.sh --check --output "$BILIBI_DEV_CSS"
 
 # --locked cannot add the mounted crates to Cargo.lock; plain metadata does, and
 # --pin then proves the lock resolves and the mounted composition is pinnable.
