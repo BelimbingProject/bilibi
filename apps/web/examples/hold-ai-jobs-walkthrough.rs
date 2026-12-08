@@ -25,8 +25,9 @@
 //! 6. Audit (`base_audit_mutations`) records switch-off holds and cancels,
 //!    continuation slices queued while AI Connect is off, and browser resumes.
 //! 7. Activity's ending hooks leave nothing waiting: the invitation job the
-//!    switch-off cancels clears the guest's `invited_at`, and an ended guest
-//!    reminder job is recorded on the activity as not sent.
+//!    switch-off cancels clears a never-emailed guest's `invited_at`, a
+//!    cancelled second invitation keeps the one already emailed, and an ended
+//!    guest reminder job is recorded on the activity as not sent.
 //!
 //! Pass `--serve` with `APP_ORIGIN` and `BIND_ADDR` to serve a disposable
 //! instance with held AI-queued import and bulk-update runs for browser proof.
@@ -34,6 +35,7 @@
 //! Environment: BILIBI_DISPOSABLE_HOLD_AI_JOBS_DEMO=yes and DATABASE_URL.
 use bilibi_base::agent_api::page::{Call, PageContracts};
 use bilibi_base::bulk_data::{BulkData, RunState, UpdateState};
+use bilibi_core::activity::{Activities, Patch};
 use bilibi_core::agent::{
     AgentAccess, Decision, OAuthError, CLIENT_ID, MANAGE_TENANT_SWITCH, SWITCH_OFF_TENANT_AI,
 };
@@ -1352,6 +1354,110 @@ async fn main() -> Result<()> {
         "Executor completes browser-queued import while leaving held jobs untouched",
         browser_final == RunState::Completed,
         format!("browser={browser_final:?}"),
+    );
+
+    // A second invitation that ends unsent must not erase the first, which the
+    // guest was emailed: invite, move the meeting, invite again and cancel.
+    let activities = app
+        .services
+        .get::<Activities>(bilibi_core::activity::SERVICE)?;
+    {
+        let client = db.get_mut().await?;
+        let mut tx = mutations
+            .begin(client, browser_t1.mutation_context("walkthrough.invite"))
+            .await?;
+        activities
+            .send_invites(&mut tx, &browser_t1, meeting_id)
+            .await
+            .map_err(internal)?;
+        tx.commit().await?;
+    }
+    let guest_state = "SELECT invited_at::text, invite_sent_at::text, COALESCE(invite_sent_at >= invited_at, false) FROM core_activity_guests WHERE tenant_id=1 AND activity_id=$1 AND guest_email='guest@example.test'";
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let first_sent: String = loop {
+        let row = db
+            .get()
+            .await?
+            .query_one(guest_state, &[&meeting_id])
+            .await?;
+        if row.get(2) {
+            break row.get(1);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(internal("the first invitation was not emailed"));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    {
+        let version: i64 = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT version FROM core_activities WHERE tenant_id=1 AND id=$1",
+                &[&meeting_id],
+            )
+            .await?
+            .get(0);
+        let client = db.get_mut().await?;
+        let mut tx = mutations
+            .begin(client, browser_t1.mutation_context("walkthrough.reinvite"))
+            .await?;
+        let moved = Patch {
+            starts_at: Some("2099-01-06T10:00:00Z".parse().map_err(internal)?),
+            ends_at: Some("2099-01-06T11:00:00Z".parse().map_err(internal)?),
+            ..Patch::default()
+        };
+        activities
+            .update(&mut tx, &browser_t1, meeting_id, version, &moved)
+            .await
+            .map_err(internal)?;
+        activities
+            .send_invites(&mut tx, &browser_t1, meeting_id)
+            .await
+            .map_err(internal)?;
+        let job: i64 = tx
+            .sql()
+            .query_one(
+                "SELECT max(id) FROM base_queue_jobs WHERE tenant_id=1 AND worker_id='core/activity-invites'",
+                &[],
+            )
+            .await?
+            .get(0);
+        bilibi_queue::cancel_for(&mut tx, &browser_t1, job).await?;
+        tx.commit().await?;
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let (invited, sent) = loop {
+        let row = db
+            .get()
+            .await?
+            .query_one(guest_state, &[&meeting_id])
+            .await?;
+        let state: (Option<String>, Option<String>) = (row.get(0), row.get(1));
+        if state.0 == state.1 || tokio::time::Instant::now() >= deadline {
+            break state;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let activity_page = send_http(
+        &addr,
+        "GET",
+        &format!("/activities/{meeting_id}"),
+        &[("Cookie", &format!("__Host-bilibi_session={session_t1_raw}"))],
+        b"",
+    )
+    .await?;
+    checks.check(
+        "A cancelled second invitation keeps the one already emailed, with nothing pending",
+        invited.as_ref() == Some(&first_sent)
+            && sent.as_ref() == Some(&first_sent)
+            && activity_page.status == 200
+            && activity_page.body.contains("email sent")
+            && !activity_page.body.contains("email pending"),
+        format!(
+            "invited_at={invited:?} invite_sent_at={sent:?} first_sent={first_sent} page={}",
+            activity_page.status
+        ),
     );
 
     if serve {

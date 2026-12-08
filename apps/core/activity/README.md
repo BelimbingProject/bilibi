@@ -177,7 +177,7 @@ For each guest without an account invited at that moment and not yet sent, the w
 
 Delivery is outside any transaction: a crash between sending and stamping sends that guest's invitation once more. A relay refusal retries the unsent guests.
 
-**An invitation job that ends without finishing leaves nobody waiting.** When it is cancelled (the sender can no longer send it, AI Connect was switched off) or discarded (out of attempts), Queue's ending hook clears `invited_at` on the guests without an account it had not emailed, as the system principal `activity-mail-monitor` (`core.activity.mail.settle`, a standing grant). The page then shows no pending email, and Send invites can run again.
+**An invitation job that ends without finishing leaves nobody waiting.** When it is cancelled (the sender can no longer send it, AI Connect was switched off) or discarded (out of attempts), Queue's ending hook sets `invited_at` back to `invite_sent_at` on the guests without an account it had not emailed, as the system principal `activity-mail-monitor` (`core.activity.mail.settle`, a standing grant): a guest emailed before keeps that invitation, one never emailed is no longer marked invited. The page then shows no pending email, and Send invites can run again.
 
 ### Create a person from a guest
 

@@ -288,8 +288,9 @@ impl Schedule {
         .await
     }
 
-    /// Operator run-now: one manual occurrence at `now`, queued as the operator
-    /// (never executed inline) and audited as `schedule.run.queued`. It goes
+    /// Operator run-now: one manual occurrence at `now`, queued as the
+    /// `scheduler` principal (never executed inline) and audited as the
+    /// operator, `schedule.run.queued`. It goes
     /// through the same review, suppression, overlap and claim path as the
     /// scheduler; an overlap refusal is recorded as a skipped run naming who asked.
     pub async fn run_now(
@@ -401,12 +402,6 @@ impl Schedule {
             Enqueuer::Scheduler(scope) => scope.tenant(),
             Enqueuer::Operator(scope) => scope.tenant(),
         };
-        let fan_out_scheduler = match by {
-            Enqueuer::Operator(scope) if item.definition.reach == Reach::EachTenant => {
-                Some(SystemScope::rehydrate(tx.sql(), scope.tenant(), Some(PRINCIPAL)).await?)
-            }
-            _ => None,
-        };
         lock(tx.sql(), key).await?;
         let refusal = match self.eligibility(tx.sql(), key).await? {
             Eligibility::Eligible => None,
@@ -470,27 +465,23 @@ impl Schedule {
             item.args.clone()
         };
         args[RESERVED_ARGUMENT] = metadata.to_json();
-        let job = match (by, fan_out_scheduler) {
-            (Enqueuer::Scheduler(scope), _) if each_tenant => {
-                self.queue
-                    .enqueue_system(tx, scope, crate::fan_out::WORKER, args)
-                    .await?
+        let worker = if each_tenant {
+            crate::fan_out::WORKER
+        } else {
+            item.definition.worker
+        };
+        let job = match by {
+            Enqueuer::Scheduler(scope) => {
+                self.queue.enqueue_system(tx, scope, worker, args).await?
             }
-            // The operator asked, but every tenant's work is the scheduler's:
-            // the fan-out runs as the principal each tenant has consented to.
-            (Enqueuer::Operator(_), Some(scheduler)) => {
+            // The operator asked, but the work is the scheduler's, as at its
+            // scheduled time: a sweep reaches other tenants, and each tenant has
+            // consented to the principal, not to the operator.
+            Enqueuer::Operator(scope) => {
+                let scheduler =
+                    SystemScope::rehydrate(tx.sql(), scope.tenant(), Some(PRINCIPAL)).await?;
                 self.queue
-                    .enqueue_system_within(tx, &scheduler, crate::fan_out::WORKER, args)
-                    .await?
-            }
-            (Enqueuer::Scheduler(scope), _) => {
-                self.queue
-                    .enqueue_system(tx, scope, item.definition.worker, args)
-                    .await?
-            }
-            (Enqueuer::Operator(scope), None) => {
-                self.queue
-                    .enqueue_for(tx, scope, item.definition.worker, args)
+                    .enqueue_system_within(tx, &scheduler, worker, args)
                     .await?
             }
         };

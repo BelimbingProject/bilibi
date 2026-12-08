@@ -91,7 +91,7 @@ Administrators review these named grants on the shared **Automation access** pag
 
 The handler still contributes `TENANT_POLICY`, enters `Schedule::run`, and takes the real sealed scope from `Execution::scope()`. Use `Execution::begin` for the lease fence and call the ordinary owner facade with that scope, retaining the fence while a standalone facade opens its short transaction. Queue re-proves the selected principal, tenant and schedule grant on every attempt and at the fence. The facade rechecks its business capabilities in its own mutation transaction; direct denies, live grant/declaration removal, tenant suspension, field restrictions, Workflow subject authorization and locked-record rules still apply. A principal has no staff account, desk or approval vote. Do not reconstruct a staff scope, change tenants on a scope, or introduce a worker-only business bypass.
 
-Every attempt also checks that its captured principal is still the definition's selected identity. An owner-principal job whose reviewed definition or timing version changed is cancelled with `schedule_changed`, including a retry that had already started; a fresh reviewed occurrence must start the new version. Disabling an otherwise unchanged definition retains the established started-run retry rule. A person's manual run continues to use their own ordinary authority.
+Every attempt also checks that its captured principal is still the definition's selected identity. An owner-principal job whose reviewed definition or timing version changed is cancelled with `schedule_changed`, including a retry that had already started; a fresh reviewed occurrence must start the new version. Disabling an otherwise unchanged definition retains the established started-run retry rule. A person's Tenant Run now continues to use their own ordinary authority.
 
 ### Disposable owner proof
 
@@ -121,9 +121,11 @@ is claimed. Declaration grants nothing: an operator must grant the principal `EX
 `admin.authz.system-principal.grant`). Queue re-proves the principal, its
 declaration and that grant on every attempt (`Queue::enqueue_system`,
 `Execution::identity`); an ungranted principal's jobs cancel with
-`actor_refused`. Run-now (`Schedule::run_now`) queues a `manual` occurrence as
-the operator who asked, after `authorize_operator(EXECUTE)`, so that job runs as
-that user and its run row names them.
+`actor_refused`. Run-now (`Schedule::run_now`) queues a `manual` occurrence
+after `authorize_operator(EXECUTE)`, and its job runs as `scheduler` exactly like
+a scheduled one (`Queue::enqueue_system_within`), so it needs the same grant and
+reaches the same tenants. The operator stays the audit actor, and the run row
+names them.
 
 ## Claims, coalescing and overlap
 
@@ -223,7 +225,7 @@ cargo run -p bilibi-schedule --example schedule-walkthrough -- prepare   # opera
 cargo run -p bilibi-schedule --example schedule-walkthrough -- coalesce  # one claim after five missed hours
 cargo run -p bilibi-schedule --example schedule-walkthrough -- race 2026-06-03T10:00:00Z   # two processes, one row
 cargo run -p bilibi-schedule --example schedule-walkthrough -- overlap   # lease refuses, skipped run, cancel releases
-cargo run -p bilibi-schedule --example schedule-walkthrough -- execute 2026-06-04T12:00:10Z # scheduler/user/stale review
+cargo run -p bilibi-schedule --example schedule-walkthrough -- execute 2026-06-04T12:00:10Z # scheduled run, Run now, stale review
 cargo run -p bilibi-schedule --example schedule-walkthrough -- worker    # live, real clock; run it in two terminals
 cargo run -p bilibi-schedule --example schedule-walkthrough -- inspect
 ```

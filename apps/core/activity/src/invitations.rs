@@ -8,8 +8,9 @@
 //! (a Domain's consent check). One refusal skips the guest. A guest's
 //! `invite_sent_at` is stamped after its message has gone, so a retried job
 //! skips it; a crash between the two sends it once more (at least once).
-//! A job that ends without finishing clears `invited_at` on the guests it had
-//! not emailed, so none is left waiting and Send invites can run again.
+//! A job that ends without finishing puts `invited_at` on the guests it had
+//! not emailed back to their last sent invitation (empty if none), so none is
+//! left waiting and Send invites can run again.
 //! README, Invitations.
 use crate::contributions::{MAIL_MONITOR, MAIL_SETTLE};
 use crate::model::email_shape;
@@ -119,9 +120,9 @@ inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker {
 inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &HandlerBinding { service: HANDLER, capability: MANAGE }) }
 inventory::submit! { Contribution::new(ENDINGS, WORKER, provenance!(), &EndingBinding { service: ENDED, principal: MAIL_MONITOR, capability: MAIL_SETTLE }) }
 
-/// Queue's ending hook for [`WORKER`]: the guests this job had still to email
-/// are no longer invited. A later Send invites, a removed guest or a deleted
-/// activity leaves nothing waiting.
+/// Queue's ending hook for [`WORKER`]: each guest this job had still to email
+/// is back to the invitation last sent to them, or not invited. A later Send
+/// invites, a removed guest or a deleted activity leaves nothing waiting.
 pub(crate) struct InvitesEnded;
 impl Ending for InvitesEnded {
     fn ended<'a>(
@@ -159,20 +160,23 @@ impl Ending for InvitesEnded {
             }
             tx.mutate(move |sql| {
                 Box::pin(async move {
-                    sql.execute(
-                        "UPDATE core_activity_guests SET invited_at=NULL WHERE tenant_id=$1 AND id=ANY($2)",
-                        &[&tenant, &waiting],
-                    )
-                    .await?;
-                    let changes = waiting
+                    let rows = sql
+                        .query(
+                            "UPDATE core_activity_guests SET invited_at=invite_sent_at WHERE tenant_id=$1 AND id=ANY($2) RETURNING id,invited_at",
+                            &[&tenant, &waiting],
+                        )
+                        .await?;
+                    let changes = rows
                         .iter()
-                        .map(|guest| Change {
-                            kind: GUEST_RECORD.into(),
-                            id: *guest,
-                            old: json!({"activity_id": id, "invited_at": invited_at.to_string()}),
-                            new: json!({"activity_id": id, "invited_at": null}),
+                        .map(|row| {
+                            Ok(Change {
+                                kind: GUEST_RECORD.into(),
+                                id: row.get(0),
+                                old: json!({"activity_id": id, "invited_at": invited_at.to_string()}),
+                                new: json!({"activity_id": id, "invited_at": store::time(row.get(1))?.map(|at| at.to_string())}),
+                            })
                         })
-                        .collect();
+                        .collect::<Result<_>>()?;
                     Ok(((), changes))
                 })
             })
