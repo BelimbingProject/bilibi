@@ -1,7 +1,7 @@
 //! The Activities panel on a record page: the Core company and person
 //! pages, and any record page that renders the generic `record.activities`
 //! embed for its own kind. Planned and History tabs, New call, New task and
-//! New note with the record filled in, and Close with a confirmation.
+//! New note with the record filled in, and Mark done with a confirmation.
 use super::{
     event, form::Dialog, icon, refusal, render, sentences, status_badge, BrowserZone, Clock, Pages,
     Refusal, Region, DONE_FAILED, DONE_FORBIDDEN,

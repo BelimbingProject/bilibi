@@ -1522,7 +1522,7 @@ impl Store<'_> {
     }
 }
 
-/// The unsaved copy Close and create new returns: the closed activity's
+/// The unsaved copy Mark done and create new returns: the closed activity's
 /// values, related record and guests, with the opening status.
 pub(crate) async fn follow_up(
     client: &dyn ReadClient,

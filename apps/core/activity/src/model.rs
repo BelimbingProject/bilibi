@@ -301,7 +301,7 @@ pub(crate) fn offsets(mut minutes: Vec<i32>) -> Vec<i32> {
 }
 
 /// An activity's values before it is saved: a reviewed create, the unsaved
-/// copy Close and create new returns, or an activity's values before and
+/// copy Mark done and create new returns, or an activity's values before and
 /// after a change. The field rules and every write work on this.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Draft {

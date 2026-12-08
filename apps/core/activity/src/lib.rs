@@ -429,7 +429,7 @@ impl Activities {
         let scope = self.fresh(&**client, scope).await?;
         store::conflicts(&**client, &scope, starts_at, ends_at, users, except).await
     }
-    /// The unsaved copy of a closed activity Close and create new offers:
+    /// The unsaved copy of a closed activity Mark done and create new offers:
     /// its values, related record and guests, with the status reset.
     pub async fn follow_up(&self, db: &Db, scope: &Scope, id: i64) -> Result<Draft> {
         let client = db.get().await?;

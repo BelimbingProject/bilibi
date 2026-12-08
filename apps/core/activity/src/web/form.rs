@@ -1,5 +1,5 @@
 //! The Log call, New meeting, New task and New note dialog, shared by the list, the
-//! record page (Close and create new) and the record panels. Changes keep the
+//! record page (Mark done and create new) and the record panels. Changes keep the
 //! server's draft; Enter or Save submits it to the kind's create contract.
 use super::{refusal, reminder_choices, render, Clock, Pages, Refusal};
 use crate::{Draft, Guest, Kind, Priority, Reference, RECORD};
@@ -243,7 +243,7 @@ impl Dialog {
             && self.value("repeat") != "none"
             && !self.value("repeat").is_empty()
     }
-    /// The dialog filled from a draft (Close and create new's copy).
+    /// The dialog filled from a draft (Mark done and create new's copy).
     pub async fn from_draft(
         db: &mut Db,
         pages: &Pages,
