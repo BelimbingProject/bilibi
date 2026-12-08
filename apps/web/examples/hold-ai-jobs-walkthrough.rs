@@ -33,9 +33,9 @@
 //! instance with held AI-queued import and bulk-update runs for browser proof.
 //!
 //! Environment: BILIBI_DISPOSABLE_HOLD_AI_JOBS_DEMO=yes and DATABASE_URL.
+use bilibi_activity::{Activities, Patch};
 use bilibi_base::agent_api::page::{Call, PageContracts};
 use bilibi_base::bulk_data::{BulkData, RunState, UpdateState};
-use bilibi_core::activity::{Activities, Patch};
 use bilibi_core::agent::{
     AgentAccess, Decision, OAuthError, CLIENT_ID, MANAGE_TENANT_SWITCH, SWITCH_OFF_TENANT_AI,
 };
@@ -1358,9 +1358,7 @@ async fn main() -> Result<()> {
 
     // A second invitation that ends unsent must not erase the first, which the
     // guest was emailed: invite, move the meeting, invite again and cancel.
-    let activities = app
-        .services
-        .get::<Activities>(bilibi_core::activity::SERVICE)?;
+    let activities = app.services.get::<Activities>(bilibi_activity::SERVICE)?;
     {
         let client = db.get_mut().await?;
         let mut tx = mutations
