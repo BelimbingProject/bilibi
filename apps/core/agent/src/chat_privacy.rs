@@ -22,7 +22,7 @@ use bilibi_schedule::{
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::sync::Arc;
-use tokio_postgres::{Client, GenericClient};
+use tokio_postgres::Client;
 
 pub const KIND: &str = "core/agent.chat_message";
 pub const CONVERSATION_KIND: &str = "core/agent.chat_conversation";
@@ -50,32 +50,10 @@ fn title_matching() -> &'static str {
     "tenant_id=$1 AND (title ILIKE ANY($2) OR regexp_replace(title,'[^0-9]','','g') LIKE ANY($3))"
 }
 
-/// Conversations whose derived title copies one of `messages`, their first.
-async fn titles_derived_from(
-    sql: &impl GenericClient,
-    tenant: i64,
-    messages: &[i64],
-) -> Result<Vec<i64>> {
-    Ok(sql
-        .query(
-            "SELECT c.seq FROM core_agent_chat_messages m \
-             JOIN core_agent_chat_conversations c \
-               ON c.id=m.conversation_id AND c.tenant_id=m.tenant_id \
-             WHERE m.tenant_id=$1 AND m.seq=ANY($2) AND c.title_derived \
-               AND NOT EXISTS ( \
-                   SELECT 1 FROM core_agent_chat_messages earlier \
-                   WHERE earlier.tenant_id=m.tenant_id \
-                     AND earlier.conversation_id=m.conversation_id \
-                     AND earlier.seq < m.seq \
-               ) \
-             ORDER BY c.seq",
-            &[&tenant, &messages],
-        )
-        .await?
-        .into_iter()
-        .map(|row| row.get(0))
-        .collect())
-}
+/// Joins conversation `c` to the message `m` its derived title copies: one
+/// transaction creates both, so they share `created_at`.
+const TITLE_SOURCE: &str =
+    "m.tenant_id=c.tenant_id AND m.conversation_id=c.id AND m.created_at=c.created_at";
 
 struct ChatStore;
 static CHAT_STORE: ChatStore = ChatStore;
@@ -276,46 +254,60 @@ impl Handler for ChatStore {
             }
             let tenant = scope.tenant();
             if !ids.is_empty() {
-                let rows: Vec<i64> = tx
+                let rows = tx
                     .sql()
                     .query(
-                        "SELECT seq FROM core_agent_chat_messages \
-                     WHERE tenant_id=$1 AND seq=ANY($2) AND erased_at IS NULL \
-                     ORDER BY seq FOR UPDATE",
+                        "SELECT seq, erased_at IS NULL FROM core_agent_chat_messages \
+                         WHERE tenant_id=$1 AND seq=ANY($2) \
+                         ORDER BY seq FOR UPDATE",
                         &[&tenant, &ids],
+                    )
+                    .await?;
+                let seqs: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
+                let held = holds.records(tx.sql(), grant, KIND, &seqs).await?;
+                let mut unheld = Vec::new();
+                let mut erase = Vec::new();
+                for row in &rows {
+                    let seq: i64 = row.get(0);
+                    match held.get(&seq) {
+                        Some(hold) => erased.kept.push(Kept::held(KIND, seq, *hold)),
+                        None => {
+                            unheld.push(seq);
+                            if row.get(1) {
+                                erase.push(seq);
+                            }
+                        }
+                    }
+                }
+                let titled: Vec<i64> = tx
+                    .sql()
+                    .query(
+                        &format!(
+                            "SELECT c.seq FROM core_agent_chat_conversations c \
+                             JOIN core_agent_chat_messages m ON {TITLE_SOURCE} \
+                             WHERE c.tenant_id=$1 AND c.title_derived AND m.seq=ANY($2) \
+                             ORDER BY c.seq"
+                        ),
+                        &[&tenant, &unheld],
                     )
                     .await?
                     .iter()
                     .map(|row| row.get(0))
+                    .filter(|seq| !conv_ids.contains(seq))
                     .collect();
-                let held = holds.records(tx.sql(), grant, KIND, &rows).await?;
-                let mut erase = Vec::new();
-                for seq in rows {
-                    match held.get(&seq) {
-                        Some(hold) => erased.kept.push(Kept::held(KIND, seq, *hold)),
-                        None => erase.push(seq),
+                let held_titles = holds
+                    .records(tx.sql(), grant, CONVERSATION_KIND, &titled)
+                    .await?;
+                let mut retitle = Vec::new();
+                for seq in titled {
+                    match held_titles.get(&seq) {
+                        Some(hold) => erased.kept.push(Kept::held(CONVERSATION_KIND, seq, *hold)),
+                        None => retitle.push(seq),
                     }
                 }
-                if !erase.is_empty() {
-                    let count = erase.len() as i64;
-                    let titled: Vec<i64> = titles_derived_from(tx.sql(), tenant, &erase)
-                        .await?
-                        .into_iter()
-                        .filter(|seq| !conv_ids.contains(seq))
-                        .collect();
-                    let held_titles = holds
-                        .records(tx.sql(), grant, CONVERSATION_KIND, &titled)
-                        .await?;
-                    let mut retitle = Vec::new();
-                    for seq in titled {
-                        match held_titles.get(&seq) {
-                            Some(hold) => {
-                                erased.kept.push(Kept::held(CONVERSATION_KIND, seq, *hold))
-                            }
-                            None => retitle.push(seq),
-                        }
-                    }
-                    let retitled_count = retitle.len() as i64;
+                let count = erase.len() as i64;
+                let retitled_count = retitle.len() as i64;
+                if !erase.is_empty() || !retitle.is_empty() {
                     tx.mutate(move |sql| {
                 Box::pin(async move {
                     let rows = sql
@@ -365,9 +357,9 @@ impl Handler for ChatStore {
                 })
             })
             .await?;
-                    erased.count(KIND, Action::Anonymised, count);
-                    erased.count(CONVERSATION_KIND, Action::Anonymised, retitled_count);
                 }
+                erased.count(KIND, Action::Anonymised, count);
+                erased.count(CONVERSATION_KIND, Action::Anonymised, retitled_count);
             }
             if !conv_ids.is_empty() {
                 let rows: Vec<i64> = tx
@@ -472,9 +464,9 @@ impl AgentAccess {
     /// Deletes unheld chat messages in `scope.tenant()` older than the
     /// tenant's `agent_chat.retention_days` setting (default 90 days) in
     /// bounded batches under the personal-data hold guard, recording a
-    /// metadata-only `Change` per deleted message. A title derived from a
-    /// conversation's first message expires with it. Also deletes unheld empty conversations
-    /// older than the retention period.
+    /// metadata-only `Change` per deleted message. A derived title expires once
+    /// its source message is gone and no hold names the conversation. Also
+    /// deletes unheld empty conversations older than the retention period.
     pub async fn prune_chat_messages(&self, db: &mut Db, scope: &Scope) -> Result<u64> {
         let tenant = scope.tenant();
         let client = db.get_mut().await?;
@@ -516,14 +508,6 @@ impl AgentAccess {
                 .filter(|seq| !held.contains_key(seq))
                 .collect();
             if !unheld.is_empty() {
-                let titled = titles_derived_from(&*hold_guard.client(), tenant, &unheld).await?;
-                let held_titles = holds
-                    .records(hold_guard.client(), CONVERSATION_KIND, &titled)
-                    .await?;
-                let expired_titles: Vec<i64> = titled
-                    .into_iter()
-                    .filter(|seq| !held_titles.contains_key(seq))
-                    .collect();
                 let mut tx = self
                     .mutations
                     .begin(
@@ -546,7 +530,7 @@ impl AgentAccess {
                                     &[&tenant, &unheld],
                                 )
                                 .await?;
-                            let mut changes: Vec<Change> = removed
+                            let changes: Vec<Change> = removed
                                 .iter()
                                 .map(|row| Change {
                                     kind: "agent_chat_message".into(),
@@ -556,20 +540,6 @@ impl AgentAccess {
                                 })
                                 .collect();
                             let count = changes.len() as u64;
-                            let retitled = sql
-                                .query(
-                                    "UPDATE core_agent_chat_conversations SET title=$3, title_derived=false \
-                                     WHERE tenant_id=$1 AND seq=ANY($2) AND title_derived \
-                                     RETURNING seq",
-                                    &[&tenant, &expired_titles, &EXPIRED_TITLE],
-                                )
-                                .await?;
-                            changes.extend(retitled.iter().map(|row| Change {
-                                kind: "agent_chat_conversation".into(),
-                                id: row.get(0),
-                                old: json!({"title": "kept"}),
-                                new: json!({"title_expired": true}),
-                            }));
                             Ok((count, changes))
                         })
                     })
@@ -612,12 +582,33 @@ impl AgentAccess {
             .into_iter()
             .map(|row| row.get(0))
             .collect();
-        let held = holds.records(tx.sql(), CONVERSATION_KIND, &empty).await?;
-        let empty_seqs: Vec<i64> = empty
+        let orphaned: Vec<i64> = tx
+            .sql()
+            .query(
+                &format!(
+                    "SELECT c.seq FROM core_agent_chat_conversations c \
+                     WHERE c.tenant_id=$1 AND c.title_derived \
+                       AND NOT EXISTS (SELECT 1 FROM core_agent_chat_messages m WHERE {TITLE_SOURCE}) \
+                     FOR UPDATE"
+                ),
+                &[&tenant],
+            )
+            .await?
             .into_iter()
-            .filter(|seq| !held.contains_key(seq))
+            .map(|row| row.get(0))
             .collect();
-        if !empty_seqs.is_empty() {
+        let candidates: Vec<i64> = empty.iter().chain(&orphaned).copied().collect();
+        let held = holds
+            .records(tx.sql(), CONVERSATION_KIND, &candidates)
+            .await?;
+        let unheld = |seqs: Vec<i64>| -> Vec<i64> {
+            seqs.into_iter()
+                .filter(|seq| !held.contains_key(seq))
+                .collect()
+        };
+        let empty_seqs = unheld(empty);
+        let expired_titles = unheld(orphaned);
+        if !empty_seqs.is_empty() || !expired_titles.is_empty() {
             tx.mutate(move |sql| {
                 Box::pin(async move {
                     let removed = sql
@@ -628,7 +619,7 @@ impl AgentAccess {
                             &[&tenant, &empty_seqs],
                         )
                         .await?;
-                    let changes: Vec<Change> = removed
+                    let mut changes: Vec<Change> = removed
                         .iter()
                         .map(|row| Change {
                             kind: "agent_chat_conversation".into(),
@@ -637,6 +628,20 @@ impl AgentAccess {
                             new: json!({"expired": true}),
                         })
                         .collect();
+                    let retitled = sql
+                        .query(
+                            "UPDATE core_agent_chat_conversations SET title=$3, title_derived=false \
+                             WHERE tenant_id=$1 AND seq=ANY($2) \
+                             RETURNING seq",
+                            &[&tenant, &expired_titles, &EXPIRED_TITLE],
+                        )
+                        .await?;
+                    changes.extend(retitled.iter().map(|row| Change {
+                        kind: "agent_chat_conversation".into(),
+                        id: row.get(0),
+                        old: json!({"title": "kept"}),
+                        new: json!({"title_expired": true}),
+                    }));
                     Ok(((), changes))
                 })
             })

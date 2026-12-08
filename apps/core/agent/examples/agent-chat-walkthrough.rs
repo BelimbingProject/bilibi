@@ -1761,6 +1761,32 @@ async fn main() {
         (seqs[0], seqs[1])
     };
 
+    let sourceless = "d".repeat(32);
+    let title_hold = {
+        let c = db.get_mut().await.expect("db");
+        let seq: i64 = c
+            .query_one(
+                "INSERT INTO core_agent_chat_conversations(id, tenant_id, user_id, title, title_derived) \
+                 VALUES($1, $2, $3, 'Copied first message', true) RETURNING seq",
+                &[&sourceless, &scope_a.tenant(), &scope_a.user()],
+            )
+            .await
+            .expect("conversation whose first message is gone")
+            .get(0);
+        privacy
+            .place_hold(
+                c,
+                &scope_a,
+                HoldTarget::Record {
+                    kind: "core/agent.chat_conversation".into(),
+                    id: seq,
+                },
+                "Walkthrough legal hold on a derived title",
+            )
+            .await
+            .expect("hold the derived title")
+    };
+
     // Retention deletes the unheld >90d messages and skips legally held msg_held.
     let deleted = access
         .prune_chat_messages(&mut db, &scope_a)
@@ -1819,6 +1845,44 @@ async fn main() {
             .expect("typed title after retention")
             .get(0);
         ensure(typed == "Typed name", "retention must keep a typed title");
+        let held_title: String = c
+            .query_one(
+                "SELECT title FROM core_agent_chat_conversations WHERE id=$1",
+                &[&sourceless],
+            )
+            .await
+            .expect("held derived title")
+            .get(0);
+        ensure(
+            held_title == "Copied first message",
+            "retention must keep a held derived title",
+        );
+    }
+    {
+        let c = db.get_mut().await.expect("db");
+        privacy
+            .release_hold(c, &scope_a, title_hold.id, "Walkthrough hold released")
+            .await
+            .expect("release the title hold");
+    }
+    access
+        .prune_chat_messages(&mut db, &scope_a)
+        .await
+        .expect("prune after release");
+    {
+        let c = db.get().await.expect("db");
+        let released_title: String = c
+            .query_one(
+                "SELECT title FROM core_agent_chat_conversations WHERE id=$1",
+                &[&sourceless],
+            )
+            .await
+            .expect("released derived title")
+            .get(0);
+        ensure(
+            released_title == "[expired]",
+            "a derived title expires once its conversation hold is released",
+        );
     }
 
     // Run a real personal-data erasure request: erases msg_erase, keeps legally held msg_held.
