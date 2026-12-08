@@ -114,7 +114,7 @@ Bulk Data files exports and bulk updates under the selected company, and their j
 - Giving every company its own roles would expand this change beyond assignment; existing capabilities already govern actions.
 - Showing the switcher on every page would continue to imply that it filters tenant-wide pages.
 - Falling back to the affiliation company inside a queued job could execute reviewed work under a different company.
-- Backfilling assignments from management grants would preserve the unwanted access. Development databases are disposable, and the project has no production users during this change.
+- Backfilling assignments from management grants would preserve the unwanted access.
 
 ## Consequences
 
