@@ -521,7 +521,8 @@
           // The typed name becomes a choice only when no option already
           // carries it, so an existing contact is always linked instead.
           const exact = options.some(option => option !== create
-            && (option.dataset.label || "").toLocaleLowerCase() === query)
+            && [option.dataset.name, option.dataset.label]
+              .some(text => (text || "").toLocaleLowerCase() === query))
           const show = !this.serverSearch && query !== "" && !exact
           create.hidden = !show
           create.parentElement.hidden = !show
@@ -723,6 +724,13 @@
         this.emit(this.el.dataset.cancelEvent)
       }
 
+      this.leave = () => {
+        const create = this.createOption()
+        const filtered = this.filteredOptions()
+        if (create && filtered.length === 1 && filtered[0] === create) this.commit(create)
+        else this.cancel()
+      }
+
       this.onInput = event => {
         if (!this.serverSearch) event.stopPropagation()
         // Text edited after choosing to create a name no longer means it.
@@ -787,13 +795,13 @@
       }
 
       this.onDocumentPointerDown = event => {
-        if (!this.el.contains(event.target) && this.open) this.cancel()
+        if (!this.el.contains(event.target) && this.open) this.leave()
       }
 
       this.onFocusOut = event => {
         if (event.relatedTarget && this.el.contains(event.relatedTarget)) return
         requestAnimationFrame(() => {
-          if (this.open && !this.el.contains(document.activeElement)) this.cancel()
+          if (this.open && !this.el.contains(document.activeElement)) this.leave()
         })
       }
 

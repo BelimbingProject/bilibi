@@ -1,6 +1,6 @@
 //! Exact contact-name lookup past the panel's 300-row window on a disposable
-//! DB. The company panel offers the first 300 people; the server must still
-//! link an exact name it did not show instead of creating a duplicate.
+//! DB. The company panel offers the first 300 people; the owner's name query
+//! must still find a person outside them.
 use bilibi_person::{DuplicateQuery, PersonInput, PersonKind, PersonService};
 use bilibi_tenancy::Scope;
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -53,7 +53,7 @@ async fn main() -> Result<(), Failure> {
 
     // Case-insensitive, trimmed, and the 301st name is outside a 300 window.
     let query = DuplicateQuery {
-        name: Some("  scale CONTACT 300  ".trim().to_owned()),
+        name: Some("  scale CONTACT 300  ".to_owned()),
         limit: 100,
         ..DuplicateQuery::default()
     };
@@ -64,6 +64,6 @@ async fn main() -> Result<(), Failure> {
         .map_err(|error| format!("duplicates: {error}"))?;
     assert_eq!(found.len(), 1, "one exact contact beyond the first 300");
     assert_eq!(Some(found[0].id), last);
-    println!("exact contact past 300 linked: {:?}", found[0].id);
+    println!("exact contact past 300 found: {:?}", found[0].id);
     Ok(())
 }

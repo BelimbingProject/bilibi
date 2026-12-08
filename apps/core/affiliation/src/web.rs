@@ -190,7 +190,7 @@ enum AddPerson {
 enum ExactPerson {
     None,
     One(PersonId),
-    Many,
+    Many(Vec<bilibi_person::Person>),
 }
 struct AddRequest {
     person: AddPerson,
@@ -218,6 +218,7 @@ struct Panel {
     form: HashMap<String, String>,
     errors: HashMap<String, String>,
     form_notice: String,
+    namesakes: Vec<bilibi_person::Person>,
     pending_end: Option<PendingEnd>,
     pending_unlink: Option<PendingUnlink>,
     notice: String,
@@ -248,6 +249,28 @@ fn event(event: &Value) -> Result<&str> {
 }
 fn optional(value: Option<&String>) -> Option<String> {
     value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+}
+fn linkable(person: &bilibi_person::Person) -> bool {
+    person.retired_at.is_none() && person.system_key.is_none()
+}
+/// A name that several listed people carry shows each one's code.
+fn contact_choices(people: Vec<bilibi_person::Person>) -> Vec<Choice> {
+    let mut names: HashMap<String, usize> = HashMap::new();
+    for person in &people {
+        *names.entry(person.name.to_lowercase()).or_default() += 1;
+    }
+    people
+        .into_iter()
+        .map(|person| {
+            let shared = names[&person.name.to_lowercase()] > 1;
+            let choice = Choice::new(person.name, person.id.get().to_string());
+            if shared {
+                choice.detail(person.code)
+            } else {
+                choice
+            }
+        })
+        .collect()
 }
 fn parse_date(text: Option<&String>) -> std::result::Result<Option<CalendarDate>, ()> {
     match optional(text) {
@@ -311,6 +334,7 @@ impl Panel {
             form: HashMap::new(),
             errors: HashMap::new(),
             form_notice: String::new(),
+            namesakes: Vec::new(),
             pending_end: None,
             pending_unlink: None,
             notice: String::new(),
@@ -504,6 +528,10 @@ impl Panel {
         }
         field
     }
+    async fn may_create_person(&self, db: &Db, scope: &Scope) -> Result<bool> {
+        let client = db.get().await?;
+        bilibi_authz::holds_proof(&**client, scope, bilibi_person::CREATE).await
+    }
     async fn add_form(
         &self,
         db: &Db,
@@ -515,8 +543,7 @@ impl Panel {
         let restricted =
             bilibi_authz::restrictions_for(&**client, scope, "person_affiliations").await?;
         // A viewer who may not create a person is never offered that choice.
-        let can_create_person =
-            bilibi_authz::holds_proof(&**client, scope, bilibi_person::CREATE).await?;
+        let can_create_person = self.may_create_person(db, scope).await?;
         let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
         let errors = |key: &str| {
             self.errors
@@ -527,7 +554,7 @@ impl Panel {
         };
         let mut controls = Vec::new();
         let (party, party_label) = self.host.party_column();
-        let mut options: Vec<Choice> = match self.host {
+        let options: Vec<Choice> = match self.host {
             Host::Person(_) => {
                 match bilibi_company::search(
                     &**client,
@@ -562,39 +589,30 @@ impl Panel {
                 )
                 .await
                 {
-                    Ok(page) => page
-                        .entries
-                        .into_iter()
-                        .filter(|person| person.system_key.is_none())
-                        .map(|person| Choice::new(person.name, person.id.get().to_string()))
-                        .collect(),
+                    Ok(page) => {
+                        let mut people = self.namesakes.clone();
+                        people.extend(page.entries.into_iter().filter(|person| {
+                            linkable(person) && !self.namesakes.iter().any(|n| n.id == person.id)
+                        }));
+                        contact_choices(people)
+                    }
                     Err(Error::Forbidden) => Vec::new(),
                     Err(error) => return Err(error),
                 }
             }
         };
-        // A refused save keeps the typed new name visible as its own choice.
-        let chosen_value = value(&format!("{party}_id"));
-        if self.host.is_company() {
-            if let Some(name) = chosen_value.strip_prefix(NEW_PERSON_PREFIX) {
-                options.insert(
-                    0,
-                    Choice::new(name.to_owned(), format!("{NEW_PERSON_PREFIX}{name}")),
-                );
-            }
-        }
         let mut combo = Combobox::new(
             self.dom(&format!("add-{party}")),
             format!("affiliation[{party}_id]"),
         )
         .label(party_label)
         .grid_field(format!("person_affiliations.{party}_id"))
-        .value(chosen_value)
+        .value(value(&format!("{party}_id")))
         .options(options)
-        .placeholder(if self.host.is_company() {
-            "Search a contact or type a new name…".to_owned()
-        } else {
-            "Choose an organisation…".to_owned()
+        .placeholder(match self.host {
+            Host::Person(_) => "Choose an organisation…",
+            Host::Organisation(_) if can_create_person => "Search a contact or type a new name…",
+            Host::Organisation(_) => "Search a contact…",
         })
         .errors(errors(&format!("{party}_id")));
         if self.host.is_company() && can_create_person {
@@ -805,8 +823,6 @@ impl Panel {
         } else {
             "Affiliations"
         };
-        // On a phone card the number to call matters more than the email.
-        table = table.phone_columns(&[party, "status", "work_phone", "work_email"]);
         table.framed = false;
         table.actions = editable || can_unlink;
         if counts.total_entries == 0 {
@@ -994,20 +1010,29 @@ impl Panel {
             limit: 100,
             ..bilibi_person::DuplicateQuery::default()
         };
-        match self
+        let mut found = match self
             .pages
             .persons
             .duplicates_on(&**client, scope, &query)
             .await
         {
-            Ok(found) if found.is_empty() => Ok(ExactPerson::None),
-            Ok(mut found) if found.len() == 1 => Ok(ExactPerson::One(found.remove(0).id)),
-            Ok(_) => Ok(ExactPerson::Many),
-            Err(Error::Forbidden) => Ok(ExactPerson::None),
-            Err(error) => Err(error),
-        }
+            Ok(found) => found,
+            // The create contract words the refusal of an unacceptable name.
+            Err(Error::Forbidden | Error::Invalid) => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        found.retain(linkable);
+        Ok(match found.as_slice() {
+            [] => ExactPerson::None,
+            [person] => ExactPerson::One(person.id),
+            _ => ExactPerson::Many(found),
+        })
     }
-    fn add_input(&mut self, posted: &HashMap<String, String>) -> Option<AddRequest> {
+    fn add_input(
+        &mut self,
+        posted: &HashMap<String, String>,
+        can_create_person: bool,
+    ) -> Option<AddRequest> {
         self.form = posted.clone();
         self.errors.clear();
         self.form_notice.clear();
@@ -1038,10 +1063,10 @@ impl Panel {
             ),
         };
         if person.is_none() || organisation_id.is_none() {
-            let message = if self.host.is_company() {
-                "choose a contact or type a new name"
-            } else {
-                "choose an organisation"
+            let message = match self.host {
+                Host::Person(_) => "choose an organisation",
+                Host::Organisation(_) if can_create_person => "choose a contact or type a new name",
+                Host::Organisation(_) => "Choose a contact.",
             };
             self.errors.insert(party_key, message.into());
         }
@@ -1124,6 +1149,7 @@ impl Panel {
                 self.form.clear();
                 self.errors.clear();
                 self.form_notice.clear();
+                self.namesakes.clear();
             }
             "add_affiliation" => {
                 if !self.adding {
@@ -1131,13 +1157,16 @@ impl Panel {
                 }
                 let posted = params::form_values_checked(value, "affiliation", params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
-                if let Some(input) = self.add_input(&posted) {
+                let can_create_person = self.may_create_person(db, scope).await?;
+                if let Some(input) = self.add_input(&posted, can_create_person) {
                     let company = self.host.is_company();
                     let person = match &input.person {
                         AddPerson::Existing(id) => AddPerson::Existing(*id),
                         AddPerson::New(name) => match self.exact_person(db, scope, name).await? {
                             ExactPerson::One(id) => AddPerson::Existing(id),
-                            ExactPerson::Many => {
+                            ExactPerson::Many(namesakes) => {
+                                self.namesakes = namesakes;
+                                self.form.remove("person_id");
                                 self.errors.insert(
                                     "person_id".into(),
                                     "several contacts have this name; choose one from the list"
