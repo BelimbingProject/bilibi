@@ -17,6 +17,7 @@ use std::{
 };
 
 mod actions;
+mod allowance;
 mod budget;
 mod challenge;
 mod contributions;
@@ -24,11 +25,16 @@ pub mod link;
 mod operations;
 mod resolve;
 mod sites;
+mod sweep;
 mod web;
 
 pub use actions::{
     Acted, Action, ActionFuture, ActionRequest, ActionService, Receipt, Submission, Tally, Ticket,
     SUBJECT_MAX, TICKET_SECONDS,
+};
+pub use allowance::{
+    policy_with_allowance, Allow, AllowanceFuture, AllowanceRequest, AllowanceService, Destination,
+    Framing, Origin, PublicAllowance, PUBLIC_ALLOWANCES,
 };
 pub use budget::{Counter, SenderBudget};
 pub use challenge::{
@@ -101,6 +107,8 @@ pub struct Public {
     actions: std::sync::RwLock<HashMap<String, Checks>>,
     /// The Extension that answers the challenge port, when one is mounted.
     challenge: std::sync::RwLock<Option<challenge::Bound>>,
+    /// Allowances by public page path (`allowance.rs`).
+    allowances: std::sync::RwLock<HashMap<String, Arc<allowance::AllowanceService>>>,
     /// Abuse counts waiting to be written (`actions.rs`).
     tallies: Mutex<actions::Tallies>,
     /// One lock per challenge ticket being submitted (`actions.rs`). It is
@@ -139,6 +147,7 @@ impl Public {
             mutations,
             actions: Default::default(),
             challenge: std::sync::RwLock::default(),
+            allowances: std::sync::RwLock::default(),
             tallies: Mutex::default(),
             turns: Mutex::default(),
             listener: Counter::with_capacity(LISTENER_SENDERS),
@@ -266,10 +275,11 @@ impl Public {
 inventory::submit! {
     Module {
         id: "base/public", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/module_registry", "base/database", "base/settings", "base/ui", "base/authz", "base/media", "base/tenancy", "base/agent_api", "base/menu"],
+        dependencies: &["base/module_registry", "base/database", "base/settings", "base/ui", "base/authz", "base/media", "base/tenancy", "base/agent_api", "base/menu", "base/queue", "base/schedule"],
         migrations: &[
             ("base-public-001-sites", include_str!("../migrations/001-sites.sql")),
             ("base-public-002-actions", include_str!("../migrations/002-actions.sql")),
+            ("base-public-003-receipt-redirect", include_str!("../migrations/003-receipt-redirect.sql")),
         ],
         services: &[
             Service { id: SERVICE, factory: |services| {
@@ -280,6 +290,12 @@ inventory::submit! {
                 ));
                 operations::bind(public.clone())?;
                 Ok(public)
+            } },
+            Service { id: sweep::SERVICE, factory: |services| {
+                Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(sweep::Sweep {
+                    public: services.get(SERVICE)?,
+                    schedule: services.get("base/schedule.store")?,
+                }))))
             } },
             Service { id: PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, Error>(Arc::new(web::Pages {
                 public: services.get(SERVICE)?,

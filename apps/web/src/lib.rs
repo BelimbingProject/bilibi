@@ -675,7 +675,7 @@ async fn response_headers(
         Site::Staff => "'self'",
         Site::Public => "'none'",
     };
-    let csp = format!("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors {frame_ancestors}; form-action 'self'; base-uri 'none'");
+    let csp = public::document_policy(frame_ancestors);
     for (key, value) in [
         ("cache-control", "no-store"),
         ("x-content-type-options", "nosniff"),

@@ -1,18 +1,19 @@
 //! Public actions: a POST from the public site's own pages that makes a
 //! record with no session behind it. Before the owner is called, this module
-//! proves a signed one-time ticket the page showed (a replay answers with the
-//! first receipt), the trap field a person never fills, the time a person
+//! proves a signed one-time ticket the page showed (a replay answers as the
+//! first did), the trap field a person never fills, the time a person
 //! takes to fill the form, the challenge token when the action and the tenant ask for one,
 //! and a place in the subject's hour, counted in
 //! PostgreSQL under the subject's lock so every server shares it. A request
 //! caught as spam never reaches the owner: it gets a receipt whose page reads
 //! as accepted, so a robot learns nothing.
 //!
-//! A receipt keeps a ticket's digest, the outcome and the words a refusal
-//! shows, never a typed value. Abuse counts (trap, too fast, busy, expired)
-//! are kept per subject and hour, written at most once a minute per subject
-//! by each server.
+//! A receipt keeps a ticket's digest, the outcome, the words a refusal shows
+//! and any external thank-you, never a typed value. Abuse counts (trap, too
+//! fast, busy, expired) are kept per subject and hour, written at most once a
+//! minute per subject by each server.
 use crate::{
+    allowance::{server_fault, Destination},
     challenge::{Verdict, CHALLENGE_FIELD},
     contributions::PublicAction,
     Local, Public, PublicScope,
@@ -45,17 +46,15 @@ const RECEIPT_HOURS: i32 = 24;
 /// Receipts are kept this long, then removed by later actions in batches.
 const KEEP_DAYS: i32 = 7;
 /// Abuse counts are kept this long, then removed by later writes in batches.
-const COUNT_DAYS: i32 = 30;
-const PRUNE_BATCH: i64 = 100;
+pub(crate) const COUNT_DAYS: i32 = 30;
+pub(crate) const PRUNE_BATCH: i64 = 100;
 /// The longest subject a page may name.
 pub const SUBJECT_MAX: usize = 100;
 /// Posted fields one action reads at most; more are refused.
 const FIELDS_MAX: usize = 100;
-/// The audit kinds of a receipt and of an hour of abuse counts.
 const RECEIPT_KIND: &str = "public.receipt";
-const ABUSE_KIND: &str = "public.abuse";
-/// Who audit names for a receipt or a count: this module, for a visitor.
-const PRINCIPAL: &str = "public-site";
+pub(crate) const ABUSE_KIND: &str = "public.abuse";
+pub(crate) const PRINCIPAL: &str = "public-site";
 
 pub type ActionFuture<'a, Error> =
     Pin<Box<dyn Future<Output = std::result::Result<Acted, Error>> + Send + 'a>>;
@@ -212,7 +211,6 @@ fn read_ticket(key: &[u8], action: &str, ticket: &str) -> Option<(String, i64)> 
     Some((subject.to_owned(), issued.parse().ok()?))
 }
 
-/// The action's own path with a query: where the visitor is sent back.
 fn back(path: &str, query: &str) -> Result<Local> {
     Local::parse(&format!("{path}?{query}")).ok_or(Error::Invalid)
 }
@@ -396,7 +394,6 @@ impl Public {
                     },
                     new: counts(trap, too_fast, busy, expired),
                 }];
-                // Old hours go, a batch at a time.
                 for row in sql
                     .query(
                         "DELETE FROM public_abuse_counts WHERE id IN (SELECT id FROM public_abuse_counts WHERE tenant_id=$1 AND hour<now()-make_interval(days => $2) ORDER BY hour LIMIT $3) RETURNING id,action,subject,to_char(hour AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:00Z')",
@@ -427,6 +424,7 @@ impl Public {
         ticket: &Used<'_>,
         outcome: &'static str,
         reason: Option<&'static str>,
+        redirect_to: Option<&str>,
         places: Option<i64>,
     ) -> Result<Option<i64>> {
         let Used {
@@ -444,8 +442,6 @@ impl Public {
                 Context::system(tenant, PRINCIPAL, "base.public.receipt"),
             )
             .await?;
-        // One copy of a ticket at a time: a later one finds the first's
-        // receipt here, before it counts a place or writes nothing.
         tx.sql()
             .execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
@@ -467,7 +463,6 @@ impl Public {
             return Ok(None);
         }
         if let Some(limit) = places {
-            // Every server counts the subject's hour under one lock.
             tx.sql()
                 .execute(
                     "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
@@ -486,16 +481,16 @@ impl Public {
                 return Err(Error::Refused(BUSY.into()));
             }
         }
-        let (action, subject, ticket_hash, receipt_hash) = (
+        let (action, subject, ticket_hash, receipt_hash, redirect_to) = (
             action.to_owned(),
             subject.to_owned(),
             ticket_hash.to_vec(),
             receipt_hash.to_vec(),
+            redirect_to.map(str::to_owned),
         );
         let id = tx
             .mutate(move |sql| {
                 Box::pin(async move {
-                    // Old receipts go, a batch at a time.
                     let mut changes: Vec<Change> = sql
                         .query(
                             "DELETE FROM public_receipts WHERE id IN (SELECT id FROM public_receipts WHERE tenant_id=$1 AND created_at<now()-make_interval(days => $2) ORDER BY created_at LIMIT $3) RETURNING id,action,subject,outcome",
@@ -512,8 +507,8 @@ impl Public {
                         .collect();
                     let row = sql
                         .query_one(
-                            "INSERT INTO public_receipts(tenant_id,action,subject,ticket_hash,receipt_hash,outcome,reason,settled_at) VALUES($1,$2,$3,$4,$5,$6,$7,CASE WHEN $6='pending' THEN NULL ELSE now() END) RETURNING id",
-                            &[&tenant, &action, &subject, &ticket_hash, &receipt_hash, &outcome, &reason],
+                            "INSERT INTO public_receipts(tenant_id,action,subject,ticket_hash,receipt_hash,outcome,reason,redirect_to,settled_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $6='pending' THEN NULL ELSE now() END) RETURNING id",
+                            &[&tenant, &action, &subject, &ticket_hash, &receipt_hash, &outcome, &reason, &redirect_to],
                         )
                         .await?;
                     let id: i64 = row.get(0);
@@ -531,7 +526,14 @@ impl Public {
         Ok(Some(id))
     }
 
-    async fn settle(&self, db: &mut Db, tenant: i64, id: i64, acted: &Acted) -> Result<()> {
+    async fn settle(
+        &self,
+        db: &mut Db,
+        tenant: i64,
+        id: i64,
+        acted: &Acted,
+        redirect_to: Option<&str>,
+    ) -> Result<()> {
         let (outcome, message) = match acted {
             Acted::Accepted => ("accepted", None),
             Acted::Refused(message) => (
@@ -540,6 +542,7 @@ impl Public {
                     .filter(|m| !m.trim().is_empty()),
             ),
         };
+        let redirect_to = redirect_to.map(str::to_owned);
         let client = db.get_mut().await?;
         let mut tx = self
             .mutations
@@ -551,8 +554,8 @@ impl Public {
         tx.mutate(move |sql| {
             Box::pin(async move {
                 sql.execute(
-                    "UPDATE public_receipts SET outcome=$3,message=$4,reason=CASE WHEN $3='refused' THEN 'owner' END,settled_at=now() WHERE tenant_id=$1 AND id=$2 AND outcome='pending'",
-                    &[&tenant, &id, &outcome, &message],
+                    "UPDATE public_receipts SET outcome=$3,message=$4,redirect_to=$5,reason=CASE WHEN $3='refused' THEN 'owner' END,settled_at=now() WHERE tenant_id=$1 AND id=$2 AND outcome='pending'",
+                    &[&tenant, &id, &outcome, &message, &redirect_to],
                 )
                 .await?;
                 let change = Change {
@@ -568,7 +571,6 @@ impl Public {
         tx.commit().await
     }
 
-    /// Whether the ticket already has a receipt.
     async fn replayed(
         &self,
         db: &mut Db,
@@ -605,7 +607,7 @@ impl Public {
 
     /// The host's call for a POST to an action: every check in order, then
     /// the owner, and the address the visitor is sent back to.
-    pub async fn submit(&self, db: &mut Db, submission: Submission<'_>) -> Result<Local> {
+    pub async fn submit(&self, db: &mut Db, submission: Submission<'_>) -> Result<Destination> {
         let Submission {
             scope,
             id,
@@ -631,7 +633,7 @@ impl Public {
             .unwrap_or_default();
         let challenge = fields.remove(CHALLENGE_FIELD).unwrap_or_default();
         fields.retain(|name, _| !name.starts_with("public["));
-        // The form is shown again with the visit's carried fields.
+        let stay = |local: Result<Local>| local.map(Destination::Stay);
         let again = |what: &str| -> Result<Local> {
             let mut query = url::form_urlencoded::Serializer::new(String::new());
             query.append_pair(what, "1");
@@ -648,7 +650,7 @@ impl Public {
         };
         let Some((subject, issued)) = read_ticket(&key, id, &ticket) else {
             self.count(db, tenant, id, "-", Abuse::Expired).await?;
-            return again("expired");
+            return stay(again("expired"));
         };
         let token = mac(&key, &format!("receipt~{ticket}"))?;
         let (ticket_hash, receipt_hash) = (digest(&ticket), digest(&token));
@@ -660,17 +662,14 @@ impl Public {
             ticket_hash: &ticket_hash,
             receipt_hash: &receipt_hash,
         };
-        // A ticket used before keeps its first answer.
         if self.replayed(db, tenant, id, &ticket_hash).await? {
-            return receipt();
+            return self.first_answer(db, &used, action.path, receipt()?).await;
         }
         let age = now() - issued;
         if !(0..=TICKET_SECONDS).contains(&age) {
             self.count(db, tenant, id, &subject, Abuse::Expired).await?;
-            return again("expired");
+            return stay(again("expired"));
         }
-        // Spam is decided before the hour's places, so it never spends a
-        // visitor's place: a marker that uses its ticket up, and a count.
         let spam = if action.checks.trap_field && !trap.trim().is_empty() {
             Some(("trap", Abuse::Trap))
         } else if age < i64::from(action.checks.min_fill_seconds) {
@@ -679,38 +678,39 @@ impl Public {
             None
         };
         if let Some((reason, abuse)) = spam {
-            if self
-                .record(db, &used, "spam", Some(reason), None)
-                .await?
-                .is_some()
-            {
-                self.count(db, tenant, id, &subject, abuse).await?;
+            let answer = self
+                .leave_or(db, scope, action.path, path, receipt()?)
+                .await;
+            let recorded = self
+                .record(db, &used, "spam", Some(reason), answer.external(), None)
+                .await?;
+            if recorded.is_none() {
+                return self.first_answer(db, &used, action.path, receipt()?).await;
             }
-            return receipt();
+            self.count(db, tenant, id, &subject, abuse).await?;
+            return Ok(answer);
         }
-        // Copies of one ticket take turns at an active challenge, so a
-        // single-use token is spent once. A waiting copy holds no connection.
         let turn = if action.checks.challenge && self.challenge_active(db, scope).await? {
             db.release();
             let turn = self.turn(&ticket_hash).await;
             if self.replayed(db, tenant, id, &ticket_hash).await? {
-                return receipt();
+                drop(turn);
+                return self.first_answer(db, &used, action.path, receipt()?).await;
             }
             Some(turn)
         } else {
             None
         };
-        // A failed challenge spends no place and does not use the ticket up,
-        // so the visitor can send the same form again with a new token.
         if action.checks.challenge
             && self.verify_challenge(db, scope, &challenge).await? == Verdict::Fail
         {
             // Another server process may have passed the challenge for this
             // ticket meanwhile: its receipt is the answer, not a failure.
             if self.replayed(db, tenant, id, &ticket_hash).await? {
-                return receipt();
+                drop(turn);
+                return self.first_answer(db, &used, action.path, receipt()?).await;
             }
-            return again("challenge");
+            return stay(again("challenge"));
         }
         let places = match action.checks.places_per_hour {
             Some(setting) => {
@@ -725,13 +725,16 @@ impl Public {
             }
             None => None,
         };
-        let receipt_id = match self.record(db, &used, "pending", None, places).await {
+        let recorded = self.record(db, &used, "pending", None, None, places);
+        let receipt_id = match recorded.await {
             Ok(Some(receipt_id)) => receipt_id,
-            // The same ticket was used meanwhile: its receipt stands.
-            Ok(None) => return receipt(),
+            Ok(None) => {
+                drop(turn);
+                return self.first_answer(db, &used, action.path, receipt()?).await;
+            }
             Err(Error::Refused(why)) if why == BUSY => {
                 self.count(db, tenant, id, &subject, Abuse::Busy).await?;
-                return again("busy");
+                return stay(again("busy"));
             }
             Err(error) => return Err(error),
         };
@@ -748,31 +751,35 @@ impl Public {
             })
             .await;
         match acted {
-            Ok(acted) => self.settle(db, tenant, receipt_id, &acted).await?,
-            Err(error) => {
-                // The visitor gets the page's own words; the fault is logged
-                // by the host when it is the server's.
-                self.settle(db, tenant, receipt_id, &Acted::Refused(String::new()))
+            Ok(Acted::Accepted) => {
+                let answer = self
+                    .leave_or(db, scope, action.path, path, receipt()?)
+                    .await;
+                self.settle(db, tenant, receipt_id, &Acted::Accepted, answer.external())
                     .await?;
-                if !matches!(
-                    error,
-                    Error::Invalid | Error::NotFound | Error::Forbidden | Error::Refused(_)
-                ) {
+                return Ok(answer);
+            }
+            Ok(acted) => {
+                self.settle(db, tenant, receipt_id, &acted, None).await?;
+            }
+            Err(error) => {
+                let refused = Acted::Refused(String::new());
+                self.settle(db, tenant, receipt_id, &refused, None).await?;
+                if server_fault(&error) {
                     return Err(error);
                 }
             }
         }
-        receipt()
+        stay(receipt())
     }
 }
 
-/// A ticket that passed its signature, as its receipt names it.
 #[derive(Clone, Copy)]
-struct Used<'a> {
-    tenant: i64,
-    action: &'a str,
+pub(crate) struct Used<'a> {
+    pub(crate) tenant: i64,
+    pub(crate) action: &'a str,
     subject: &'a str,
-    ticket_hash: &'a [u8],
+    pub(crate) ticket_hash: &'a [u8],
     receipt_hash: &'a [u8],
 }
 
@@ -790,5 +797,4 @@ pub struct Submission<'a> {
     pub posted: Vec<(String, String)>,
 }
 
-/// The refusal a full hour answers with, inside this module.
 const BUSY: &str = "base/public.busy";
