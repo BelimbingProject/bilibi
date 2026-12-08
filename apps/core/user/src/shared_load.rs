@@ -68,13 +68,34 @@ pub async fn has_shared_room(
 /// is never refused). A refusal writes nothing. The tenant's own routing
 /// decides what `total` is; this keeps no record of the work and grants no
 /// access. A person's claims are serialised on one lock, so two tenants asking
-/// at once cannot both take the last of it. Only the transaction's own tenant
-/// is written, and a change is audited in that tenant as `user_shared_load`
+/// at once cannot both take the last of it. This waits for that lock.
+/// [`try_claim_shared_load`] does not. Only the transaction's own tenant is
+/// written, and a change is audited in that tenant as `user_shared_load`
 /// (the account's share, a number only); the caller has authorized the account.
 pub async fn claim_shared_load(
     tx: &mut MutationTransaction<'_>,
     user: i64,
     total: i64,
+) -> Result<bool> {
+    set_share(tx, user, total, true).await
+}
+
+/// [`claim_shared_load`] without waiting. When another transaction already
+/// holds this person's lock, answers `false` and writes nothing, the same
+/// answer as a share that does not fit.
+pub async fn try_claim_shared_load(
+    tx: &mut MutationTransaction<'_>,
+    user: i64,
+    total: i64,
+) -> Result<bool> {
+    set_share(tx, user, total, false).await
+}
+
+async fn set_share(
+    tx: &mut MutationTransaction<'_>,
+    user: i64,
+    total: i64,
+    wait: bool,
 ) -> Result<bool> {
     if total < 0 {
         return Err(Error::Invalid);
@@ -84,11 +105,24 @@ pub async fn claim_shared_load(
         return Ok(true);
     };
     let sql = tx.sql();
-    sql.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended('core/user.shared_load:' || ($1::bigint)::text, 0))",
-        &[&identity],
-    )
-    .await?;
+    let held = if wait {
+        sql.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended('core/user.shared_load:' || ($1::bigint)::text, 0))",
+            &[&identity],
+        )
+        .await?;
+        true
+    } else {
+        sql.query_one(
+            "SELECT pg_try_advisory_xact_lock(hashtextextended('core/user.shared_load:' || ($1::bigint)::text, 0))",
+            &[&identity],
+        )
+        .await?
+        .get(0)
+    };
+    if !held {
+        return Ok(false);
+    }
     let reported: i64 = sql
         .query_opt(
             "SELECT percent::bigint FROM user_shared_load WHERE identity_id=$1 AND tenant_id=$2",

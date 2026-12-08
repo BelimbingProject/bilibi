@@ -4,7 +4,7 @@
 //! tenant's change is audited in that tenant alone. Run it against a migrated
 //! disposable database with `BILIBI_SHARED_LOAD_DEMO=disposable`.
 use bilibi_database::{Error, MutationBoundary, Result};
-use bilibi_user::{claim_shared_load, has_shared_room, UserService};
+use bilibi_user::{has_shared_room, try_claim_shared_load, UserService};
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -71,7 +71,7 @@ async fn main() -> Result<()> {
         async move {
             let mut client = bilibi_walkthrough_fixture::checking().await?;
             let mut tx = boundary.begin(&mut client, context).await?;
-            let granted = claim_shared_load(&mut tx, user, total).await?;
+            let granted = try_claim_shared_load(&mut tx, user, total).await?;
             tx.commit().await?;
             Ok::<_, Error>(granted)
         }

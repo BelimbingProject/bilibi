@@ -444,12 +444,13 @@ Each account follows its company's settings, and a notification its recipient's;
 
 | Call | Use |
 | --- | --- |
-| `claim_shared_load(tx, user, total)` | In the caller's transaction, sets what `user` (an account of the transaction's tenant) holds there to `total` percent; 0 clears it. Answers `true` (taken) or `false` (the person's other tenants leave no room; nothing is written) |
+| `claim_shared_load(tx, user, total)` | In the caller's transaction, sets what `user` (an account of the transaction's tenant) holds there to `total` percent; 0 clears it. Answers `true` (taken) or `false` (the person's other tenants leave no room; nothing is written). Waits for the person's lock |
+| `try_claim_shared_load(tx, user, total)` | The same claim, without waiting. When another transaction already holds the person's lock, answers `false` and writes nothing |
 | `has_shared_room(client, tenant, user, total)` | The same yes or no without writing, for choosing who to offer work to |
 
 - **A number, not a record.** `user_shared_load` keeps one row per identity and tenant: the account and its percent. The tenant keeps what the share is made of; the other tenants learn only the yes or no.
 - **Whole person is 100.** A claim is taken when `total` plus the live memberships' shares in other tenants is at most 100, or when it does not raise what the tenant already reported, so keeping or shrinking work is never refused and lowering a limit under held work takes nothing away.
-- **At the same moment.** A person's claims take one advisory lock, so two tenants asking for the last of it cannot both get it; the loser is told `false`.
+- **At the same moment.** A person's claims take one advisory lock, so two tenants asking for the last of it cannot both get it; the loser is told `false`. `claim_shared_load` waits for that lock. `try_claim_shared_load` does not: a lock already held is `false`, and nothing is written.
 - **Self-healing.** A tenant sets its total, never adds or subtracts, so a missed update is corrected by the next one. A removed membership holds nothing: the sum counts only live accounts. Customer accounts and accounts of no portable staff identity always have room and write nothing.
 - **Audit.** A change is audited in the caller's tenant as `user_shared_load` (account id; old and new percent). A claim writes only the caller's tenant's row.
 - **Not here:** what the work is, queues, offers, capacity settings. The caller (for the contact centre, `cx/routing`) decides its own total and authorizes the account first; this grants no access.
