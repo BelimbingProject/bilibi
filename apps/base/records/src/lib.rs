@@ -4,10 +4,12 @@
 //! audit kind, Grid table, page path and an access check. A holder stores
 //! `(record_kind, record_id)` and names, links and checks references through
 //! [`Records`]. Contract: `README.md`.
+mod dashboard;
 mod declaration;
 mod drops;
 mod matching;
 mod operations;
+mod recents;
 mod records;
 mod visibility;
 
@@ -233,14 +235,20 @@ fn build(services: &bilibi_module_registry::Services) -> bilibi_module_registry:
 inventory::submit! {
     Module {
         id: "base/records", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/grid", "base/ui", "base/settings", "base/agent_api", "base/step_up"],
-        migrations: &[("base-records-001-redirects", include_str!("../migrations/001-redirects.sql"))],
+        dependencies: &["base/module_registry", "base/database", "base/dashboard", "base/tenancy", "base/authz", "base/grid", "base/ui", "base/settings", "base/agent_api", "base/step_up"],
+        migrations: &[
+            ("base-records-001-redirects", include_str!("../migrations/001-redirects.sql")),
+            ("base-records-002-recents", include_str!("../migrations/002-recents.sql")),
+        ],
         services: &[Service { id: SERVICE, factory: |services| {
             let records = Arc::new(build(services)?);
             // Grid reads a table's subject as its survivor (#877).
             bilibi_grid::bind_survivors(bilibi_grid::Survivors { relation: matching::SURVIVORS_SQL, access: records.clone() })?;
             operations::bind(records.clone())?;
             Ok(records)
+        } }, Service { id: dashboard::SERVICE, factory: |services| {
+            let records: Arc<Records> = services.get(SERVICE)?;
+            Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(dashboard::Pages::new(records)))))
         } }],
     }
 }

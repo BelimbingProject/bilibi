@@ -25,7 +25,7 @@ use tokio_postgres::{types::ToSql, Row, Transaction};
 
 mod listing;
 mod visibility;
-pub(crate) use listing::{day_counts, list};
+pub(crate) use listing::{day_counts, list, my_work};
 use visibility::shared_readable;
 pub(crate) use visibility::{readable_proof, readable_proof_many};
 

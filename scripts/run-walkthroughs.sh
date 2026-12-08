@@ -164,6 +164,7 @@ WALKTHROUGHS=(
   'privacy|document-privacy|apps/core/document|privacy-walkthrough|none|BILIBI_DISPOSABLE_PRIVACY_DEMO=yes BILIBI_PRIVACY_DEMO_ROOT=@/privacy BILIBI_PRIVACY_DEMO_CHROMIUM=@chromium|seed;-'
   'privacy|company-privacy|apps/core/company|company-privacy-walkthrough|none|BILIBI_DISPOSABLE_PRIVACY_DEMO=yes BILIBI_PRIVACY_DEMO_ROOT=@/privacy BILIBI_PRIVACY_DEMO_CHROMIUM=@chromium|seed;-'
 
+  'core|activity-home|apps/core/activity|home-work-walkthrough|migrate|BILIBI_HOME_WORK=disposable|-'
   'core|address|apps/core/address|address-walkthrough|geonames|BILIBI_ADDRESS_DEMO=disposable|-'
   'core|address-hidden-phone|apps/core/address|address-hidden-phone|none|BILIBI_ADDRESS_PROOF=disposable|-'
   'core|affiliation|apps/core/affiliation|affiliation-walkthrough|migrate|BILIBI_AFFILIATION_DEMO=disposable|-'

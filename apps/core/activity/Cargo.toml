@@ -11,6 +11,7 @@ bilibi-agent-api.workspace = true
 bilibi-authz.workspace = true
 bilibi-bulk-data.workspace = true
 bilibi-company.workspace = true
+bilibi-dashboard.workspace = true
 bilibi-database.workspace = true
 bilibi-datetime.workspace = true
 bilibi-events.workspace = true
@@ -45,6 +46,14 @@ sha2.workspace = true
 thiserror.workspace = true
 tokio-postgres.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+bilibi-database-pool.workspace = true
+bilibi-records.workspace = true
+bilibi-walkthrough-fixture = { path = "../../../fixtures/walkthrough" }
+bilibi-web = { path = "../../web" }
+jiff.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

@@ -269,6 +269,10 @@ pub trait Side: Send + Sync + 'static {
         context: &Self::Context,
     ) -> impl std::future::Future<Output = Result<()>> + Send;
     fn scope(context: &Self::Context) -> &Scope;
+    /// Whether opening a record page on this side is remembered for home.
+    fn records_opens() -> bool {
+        false
+    }
     /// Whether this page's chrome places the page body directly inside
     /// `<main id="app-content">` so same-path `params` updates can patch
     /// `#app-content` without re-rendering the shell.
@@ -329,6 +333,9 @@ impl Side for Staff {
     }
     fn scope(context: &Scope) -> &Scope {
         context
+    }
+    fn records_opens() -> bool {
+        true
     }
     fn supports_body_only(app: &App, path: &str, framed: bool) -> bool {
         framed
@@ -1042,6 +1049,9 @@ impl<S: Side> Session<S> {
             ));
             self.step_up = step_up;
             self.path = path;
+            if S::records_opens() {
+                crate::recents::remember(app, db, S::scope(&scope), &self.path).await?;
+            }
             self.route = bound.route.path.to_owned();
             self.page_route = Some(bound.route);
             self.query = query.clone();
@@ -1089,6 +1099,9 @@ impl<S: Side> Session<S> {
             .await?;
         let scope = self.bound(scope)?;
         self.path = path.to_owned();
+        if S::records_opens() {
+            crate::recents::remember(app, db, S::scope(&scope), path).await?;
+        }
         self.route = bound.route.path.to_owned();
         self.page_route = Some(bound.route);
         Ok(Some((bound.params, scope)))
@@ -1203,8 +1216,12 @@ impl<S: Side> Session<S> {
         reply: PageReply,
     ) -> Result<Vec<Value>> {
         if target == "page" {
+            let opened = matches!(input, LiveInput::Event(_));
             let page = self.page.as_mut().ok_or(Error::Invalid)?;
             let mut body = update_state::<S>(db, app, page, scope, token, input).await?;
+            if opened && S::records_opens() {
+                crate::recents::remember(app, db, S::scope(scope), &self.path).await?;
+            }
             hold_flash(app, token, &mut body);
             let moved = body.path.as_deref().is_some_and(|path| path != self.path);
             // A page may move only among its own routes; any other path is a

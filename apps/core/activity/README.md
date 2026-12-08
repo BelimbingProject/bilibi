@@ -7,6 +7,7 @@
 - Activities and their guests (`core_activities`, `core_activity_guests`).
 - Repeating series: the rule (`core_activity_series`) and one activity per occurrence.
 - One Calendar page at `/activities`, opening on the week from the Core menu, with a list and task status tiles, one record page (`/activities/{id}`) and the Activities panel on record pages.
+- The home panel **My work** (`my-work`): the signed-in person's open tasks (assignee only) and planned calls and meetings (assignee, or a guest who has not declined), overdue first, then today, then the next 7 days. Each row links to the activity and names the related record. Close uses `core.activity.close`. A person who cannot view activities is not offered the panel.
 - Reminders: the bell's To do lists an open task, call or meeting as soon as it exists. A per-tenant scheduled sweep then reminds the assignee with a new bell notification at the activity's own offsets (else the creator's default, else the tenant's) and, when email is on, also emails the assignee and guests without an account. The Activities list's “My to-do activities” filter shows the same open work as the bell.
 - Invitations: Send invites, the bell notice to colleagues, the invitation email worker, and the `core/activity.invitation_gates` registry a Domain contributes its contact rules to.
 - The calendar feed: one read-only iCalendar link per person, and its key ([Calendar feed](#calendar-feed)).

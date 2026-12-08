@@ -281,7 +281,9 @@ dependencies = [
  "bilibi-authz",
  "bilibi-bulk-data",
  "bilibi-company",
+ "bilibi-dashboard",
  "bilibi-database",
+ "bilibi-database-pool",
  "bilibi-datetime",
  "bilibi-events",
  "bilibi-grid",
@@ -304,7 +306,9 @@ dependencies = [
  "bilibi-tenancy",
  "bilibi-ui",
  "bilibi-user",
+ "bilibi-walkthrough-fixture",
  "bilibi-watchers",
+ "bilibi-web",
  "bilibi-work-calendar",
  "getrandom 0.4.3",
  "inventory",
@@ -313,6 +317,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "thiserror",
+ "tokio",
  "tokio-postgres",
  "uuid",
 ]
@@ -1781,8 +1786,10 @@ dependencies = [
 name = "bilibi-records"
 version = "0.2.1"
 dependencies = [
+ "askama",
  "bilibi-agent-api",
  "bilibi-authz",
+ "bilibi-dashboard",
  "bilibi-database",
  "bilibi-grid",
  "bilibi-module-registry",

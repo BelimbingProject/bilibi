@@ -10,6 +10,7 @@ One way for any module to point at a record that another module owns, including 
 - **Names follow the reader's own permissions.** A record the reader cannot see stays unnamed; the pill, the picker and linking all follow the owner's own access check.
 - **Portal step-up follows the record owner.** A kind whose portal page conditionally asks for Base Step-up contributes one batched `PortalStepUp`; holders can then hide references to protected records until that portal session holds the same operation.
 - **Every page shows a reference the same way,** with the `RelatedRecord` pill and `RecordPicker` from `base/ui`. Why a Base module, and why one key per kind: [ADR 11](../../../docs/architecture/decisions/11-record-references.md).
+- **Recently opened** (`record_recents`, home panel `recently-opened`) is navigation state, not a business change. The host calls `Records::remember_open` when a staff member loads a record page or changes it in place. The write is one upsert. It does not go through `MutationBoundary` and it does not write an audit action, so opening a page does not flood the audit log. An impersonated session does not write. A repeat inside a minute does not move the row. The latest 20 are kept. The panel names only records the reader may see. Core User adds the foreign key to `users` (`core-user-041-record-recents-user`), because that table does not exist when Base migrations run.
 
 ## Register a kind (owner)
 
