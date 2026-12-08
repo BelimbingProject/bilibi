@@ -30,7 +30,7 @@ runs:
           echo "key=$PREFIX-$week-$GITHUB_SHA"
           echo 'restore<<END'
           echo "$PREFIX-$week-"
-          if [ "$GITHUB_EVENT_NAME" != push ] || [ "$GITHUB_REF" != refs/heads/main ]; then
+          if [ "$GITHUB_EVENT_NAME" != push ] || [ "$GITHUB_REF" != refs/heads/main ] && [ "$GITHUB_REF" != refs/heads/fm/p-1207-trial3 ]; then
             echo "$PREFIX-"
           fi
           echo END

@@ -80,7 +80,7 @@ jobs:
         run: cargo build --workspace --release --locked
       - if: >-
           steps.decide.outputs.affected == 'true' &&
-          github.event_name == 'push' && github.ref == 'refs/heads/main'
+          github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fm/p-1207-trial3')
         uses: ./.github/actions/rust-cache-save
         with:
           key: ${{ steps.cache.outputs.key }}
@@ -90,7 +90,7 @@ jobs:
   drop-older-builds:
     name: Drop older Rust builds
     needs: check
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fm/p-1207-trial3')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

@@ -43,6 +43,7 @@ on:
   push:
     branches:
       - main
+      - fm/p-1207-trial3
   workflow_dispatch:
     inputs:
       ref:
@@ -100,7 +101,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow walkthroughs.yml --branch main \
+          run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow walkthroughs.yml --branch fm/p-1207-trial3 \
             --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId')
           gh run download "$run" --repo "$GITHUB_REPOSITORY" --pattern 'walkthrough-seconds-*' --dir "$RUNNER_TEMP/seconds"
       - name: Select the walkthroughs this change can affect
@@ -190,7 +191,7 @@ jobs:
           path: ${{ runner.temp }}/build
           compression-level: 0
           retention-days: 1
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fm/p-1207-trial3')
         uses: ./.github/actions/rust-cache-save
         with:
           key: ${{ steps.cache.outputs.key }}
@@ -334,7 +335,7 @@ jobs:
   drop-older-builds:
     name: Drop older Rust builds
     needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fm/p-1207-trial3')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

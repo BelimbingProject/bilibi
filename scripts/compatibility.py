@@ -44,6 +44,8 @@ def builds(event_name, ref):
     """Profiles to run: main also stores the debug cache that pull requests restore."""
     if event_name == 'pull_request':
         return ['check']
+    if event_name == 'push' and ref == 'refs/heads/fm/p-1207-trial3':
+        return ['check']
     if event_name == 'push' and ref == 'refs/heads/main':
         return ['check', 'release']
     return ['release']

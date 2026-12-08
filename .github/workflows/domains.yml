@@ -8,6 +8,7 @@ on:
   push:
     branches:
       - main
+      - fm/p-1207-trial3
   workflow_dispatch:
     inputs:
       domains_at:
@@ -197,7 +198,7 @@ jobs:
       - name: Verify the gates left the Domain or Extension clean
         run: git -C "apps/$CONTAINER_ROLE/$CONTAINER_ID" diff --exit-code
 
-      - if: matrix.cache_saver && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - if: matrix.cache_saver && github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fm/p-1207-trial3')
         uses: ./bilibi/.github/actions/rust-cache-save
         with:
           key: ${{ steps.cache.outputs.key }}
@@ -261,7 +262,7 @@ jobs:
     name: Drop older Rust builds
     needs: domain
     # Also after a failed row: the others have saved their builds.
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fm/p-1207-trial3') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
