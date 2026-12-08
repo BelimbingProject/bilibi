@@ -1,0 +1,22 @@
+{%- import "components.html" as ui -%}
+{%- import "feedback.html" as feedback -%}
+{% call feedback::flash_group(messages=flash) %}{% endcall %}
+{% call ui::page(id="ai-chat-detail-page", variant=bilibi_ui::PageVariant::Detail) %}
+{{ back }}
+{% call ui::header(actions=header_actions) %}{{ title }}{% endcall %}
+{% if unavailable %}
+{% call feedback::alert(kind=bilibi_ui::StatusKind::Info, id="ai-chat-detail-impersonating") %}AI Chat is not available while viewing as someone else.{% endcall %}
+{% else %}
+{% if !tenant_ai_enabled %}
+{% call feedback::alert(kind=bilibi_ui::StatusKind::Info, id="ai-chat-detail-tenant-off") %}An administrator turned AI Connect off in this tenant. Sending is disabled until AI Connect is turned back on.{% endcall %}
+{% endif %}
+{% call ui::card(id="chat-thread-card", title="Messages") %}
+{{ thread }}
+{% endcall %}
+{% if can_send %}
+{% call ui::card(id="chat-composer-card", title="Send a message") %}
+{{ composer }}
+{% endcall %}
+{% endif %}
+{% endif %}
+{% endcall %}

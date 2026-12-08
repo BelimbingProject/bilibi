@@ -278,6 +278,7 @@ async fn main() -> Result<()> {
         ("GET", "/api/v1/hello", 401, 404),
         ("GET", "/visitor/v1/client.js", 404, 200),
         ("POST", "/webhooks/integration-reference", 404, 403),
+        ("GET", "/webhooks/integration-reference", 404, 403),
     ] {
         assert_eq!(
             status(staff_port, &staff_host, method, path, None).await?,

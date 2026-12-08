@@ -95,8 +95,6 @@ Official components (the catalogue's repositories under BelimbingProject) are tr
 
 The trust list is `.local/update-trust.txt` in your Platform clone. It is ignored by Git and never leaves the computer. Each line is a repository address as `host/owner/repo`; the scheme, `.git` and any user name or token in the address are left out, so no credential is stored. Trust is for the repository, not a particular branch or commit.
 
-An application created before `update` was available needs the deliberate tooling update below first. Its wrapper belongs to the application repository.
-
 ## Update application tooling
 
 The application owns its wrapper, scripts and workflows after creation. `setup` obtains component sources; it does not overwrite application automation from a moving template branch.

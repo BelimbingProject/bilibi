@@ -1014,6 +1014,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             authority: &delegated_browser,
             step_up: &step_up,
             reviews: &reviews,
+            chat: None,
         }),
         &json!({
             "jsonrpc": "2.0",
@@ -1706,6 +1707,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 authority: &delegated_browser,
                 step_up: &step_up,
                 reviews: &reviews,
+                chat: None,
             }),
             &json!({
                 "jsonrpc": "2.0",
@@ -1751,6 +1753,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 authority: &delegated_browser,
                 step_up: &step_up,
                 reviews: &reviews,
+                chat: None,
             }),
             &json!({
                 "jsonrpc": "2.0",
@@ -1820,6 +1823,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 authority: &operator_browser,
                 step_up: &step_up,
                 reviews: &reviews,
+                chat: None,
             }),
             &json!({
                 "jsonrpc": "2.0",

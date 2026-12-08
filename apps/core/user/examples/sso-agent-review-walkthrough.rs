@@ -75,6 +75,7 @@ impl ReviewAgent<'_> {
                 authority: self.authority,
                 step_up: self.step_up,
                 reviews: self.reviews,
+                chat: None,
             }),
             &message,
         )

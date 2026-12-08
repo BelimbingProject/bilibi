@@ -1,6 +1,6 @@
 # Set up selling and invoicing
 
-Set up a company to go from a quotation to a sales order, delivery and invoice. These guides assume Commerce and Finance are installed and you can administer the workspace and work in the company.
+Set up a company to go from a quotation to a sales order, delivery and invoice. These guides assume Commerce and Finance are installed and you can administer the tenant and work in the company.
 
 Follow these steps in order:
 
@@ -10,4 +10,4 @@ Follow these steps in order:
 4. [People and roles](people.md): invite staff and make a narrower role when needed.
 5. [Doing this with AI](ai.md): connect an AI, review its work and check readiness together.
 
-You can use these guides yourself or give them to an AI connected to your Bilibi workspace. Ask an accountant to help choose accounts and taxes for your business and jurisdiction.
+You can use these guides yourself or give them to an AI connected to your Bilibi tenant. Ask an accountant to help choose accounts and taxes for your business and jurisdiction.

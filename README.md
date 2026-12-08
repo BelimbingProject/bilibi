@@ -6,7 +6,7 @@ Bilibi is a rewrite of Belimbing, built in Rust. Belimbing was the first, in Lar
 
 Bilibi is MIT-licensed, like the earlier iterations. The architecture is the same four roots: Base, Core, Domains, and Extensions. Base and Core contain shared modules for the app that you want to build. The difference between Base and Core is that Base has no business logic, whereas the modules in Core deal with business records, such as companies, people and products. Because every business is unique, Core modules are on demand: you take only the Core modules used by the Domains and Extensions in your app. This is where the [Bilibi app maker](https://github.com/BelimbingProject/bilibi-app-maker) comes in. It packages your Bilibi app into the smallest footprint possible, with no bloat, and serves exactly what you need. Domains are business areas, this is where the domain experts work with AI to build what they want. Extensions are company-specific changes, such as a custom report or a new feature. You own what you build, you can share it, sell it, or keep it to yourself. Bilibi is also the framework for building them: Domains and Extensions plug into its foundation and follow its rules.
 
-**Status:** version 0.1, in active development.
+**Status:** version 0.2, in active development.
 
 - Security built in from the start: per-tenant isolation in every query, fine-grained permissions, append-only audit, two-factor step-up. Not certified for any compliance standard yet.
 - Agent-operable: people and AI agents act through the same checks.
@@ -160,7 +160,7 @@ The launcher's Rust build ends with its elapsed time, the number of crates Cargo
 | `DATABASE_URL` | PostgreSQL 18. Unset: this checkout's private instance under `.local/postgres18`, on a port chosen once (5438 when free) and remembered in `.local/postgres18/port` |
 | `APP_ORIGIN` | The exact staff origin, no trailing slash. Staging and Production refuse to start unless it is HTTPS; see [HTTPS for OAuth](docs/server-install.md#https-for-oauth) |
 | `BIND_ADDR` | Staff listen address, default `127.0.0.1:3000` |
-| `PUBLIC_ORIGIN` | The public listener's origin: its scheme and port. Each request's hostname names a workspace's public site (`base/public`; the launcher binds `shop.<name>.localhost` to tenant 1). Omit it together with `PUBLIC_BIND_ADDR` to serve no public routes |
+| `PUBLIC_ORIGIN` | The public listener's origin: its scheme and port. Each request's hostname names a tenant's public site (`base/public`; the launcher binds `shop.<name>.localhost` to tenant 1). Omit it together with `PUBLIC_BIND_ADDR` to serve no public routes |
 | `PUBLIC_BIND_ADDR` | Public listen address. Required with `PUBLIC_ORIGIN` and different from `BIND_ADDR` |
 | `DATABASE_POOL_SIZE` | Database connections one app process may hold, 1 to 1000, default 16. System Info shows it as Pool Size. Keep the total of every process under PostgreSQL's `max_connections` |
 | `DATABASE_POOL_WAIT_SECONDS` | How long a request or job waits for a free connection before it is refused (a page answers 503, a job retries), 1 to 300, default 5 |

@@ -392,6 +392,7 @@ name = "bilibi-agent"
 version = "0.2.1"
 dependencies = [
  "askama",
+ "axum",
  "base64 0.23.1",
  "bilibi-agent-api",
  "bilibi-audit",
@@ -404,8 +405,10 @@ dependencies = [
  "bilibi-datetime",
  "bilibi-integration",
  "bilibi-locale",
+ "bilibi-menu",
  "bilibi-module-registry",
  "bilibi-party-ids",
+ "bilibi-personal-data",
  "bilibi-queue",
  "bilibi-records",
  "bilibi-schedule",

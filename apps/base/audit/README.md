@@ -105,9 +105,9 @@ capability/actor refusals through this same rows-free payload builder.
 Core User checks access before calling this executor from the query editor. See [Saved database queries](../../core/user/README.md#saved-database-queries).
 
 `src/read.rs` holds the bounded tenant reads the Audit screens use:
-`list_actions` (period, search, actor type, event family, result, diagnostics,
+`list_actions` (period, search, actor type, one actor, event family, result, diagnostics,
 bounded page), `toggle_retained` (the mutable bookmark; the recorded bit never
-changes), `recent_mutations`, `list_mutations` (period, search, event, bounded
+changes), `recent_mutations`, `list_mutations` (period, search, event, one record, actor type, one actor, bounded
 page), `subject_history` (one record's latest mutations under any of its
 kinds) and `kinds_history` (the latest mutations of every record under a set
 of kinds, for a page that lists a whole set such as Company customisations; a kind given filters counts only the mutations whose values before or after contain one of them). `lock_action` locks one action as `toggle_retained` does, so a caller changing several in one transaction takes them in ID order. `MutationEntry::withhold` takes a reader's withheld fields out of an
@@ -128,6 +128,20 @@ the checks and which fields are withheld.
 
 - Both take `&mut tokio_postgres::Client`, because the timeout is local to a transaction.
 - `examples/bounded-evidence.rs` (`base/audit_views`) checks each bound.
+
+### Exact filters
+
+**Search matches parts of words (`4` finds job 4 and document 14); these match whole recorded values, so a list shows one record's or one actor's rows and no other.**
+
+| Field | Matches |
+| --- | --- |
+| `MutationQuery.auditable_type` + `auditable_id` | One record: the recorded kind and ID, each equal. An ID without a kind is `Invalid` |
+| `actor_type` + `actor_id` (both queries) | One actor: an actor type from `ACTOR_TYPES` and its ID. An ID without one of those types (empty, or Actions' `ai`) is `Invalid`, because an ID alone names an actor of every type |
+| `MutationQuery.actor_type` alone | Every actor of that type |
+
+- Each is a bound parameter inside the tenant predicate; capability checks stay with the caller.
+- The record trail uses the kind-and-ID index (`auditable_type, auditable_id, occurred_at`), one actor the actor index (`actor_type, actor_id, occurred_at`), both within the period and the bounds above.
+- `examples/exact-filters.rs` (`base/audit_views`) checks both against look-alike rows and on the rendered pages.
 
 ## Personal-data erasure
 

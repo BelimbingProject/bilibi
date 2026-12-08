@@ -217,6 +217,8 @@ An unrecovered agent transaction returns `{"error":"transaction_unrecovered","me
 
 An optional `X-Bilibi-Identity-Provider` header selects a company's explicitly enabled provider-token trust instead of Bilibi OAuth. Duplicate selectors refuse the request. Core User verifies the provider signature, resource audience, scopes and exact existing company/account link; Core Agent Access records a digest-only revocable grant and uses the same sealing, plan authority, step-up and audit path. API and MCP audiences are distinct. See [company sign-in](../core/user/sso.md#provider-access-tokens) for opt-in, token shape and revocation limits.
 
+`POST /api/v1/chat/next` and `POST /api/v1/chat/reply` expose AI Chat transport over the same bearer authentication (`apps/core/agent/README.md`). Requests to `/api/v1` may also pass `X-Bilibi-Chat-Message-Id` to verify the connection has not switched tenants since that chat message was delivered, returning `409 tenant_moved` if it moved.
+
 Before dispatch, `record` holds unauthenticated traffic to a per-sender budget (`src/api_gate.rs`); a sender is its IPv4 address or the /64 network of its IPv6 address, as on the visitor edge. A request with no bearer token spends one of the sender's `agent_access.oauth_requests_per_minute`; a request whose token is refused (`401`) spends one of a second, separate budget of the same size, so sign-in traffic from an office address never blocks the valid tokens behind it. A sender out of either budget gets `429 {"error":"rate_limited"}` with `Retry-After: 60` before any handler or token lookup runs. The setting is read once a minute.
 
 A refusal that proved no credential (`401`, `404`, `405` or `429` with no sealed scope) writes no exchange row, since a caller with nothing could otherwise add rows without limit. The edge counts them by endpoint group (`/api/v1`, `/mcp`, `/oauth`, `/.well-known`) and status, and each minute becomes one audit action `agent_edge.refused` per group and status, as guest/0 with a `count`, like the webhook boundary's absorbed refusals. `apps/web/examples/agent-edge-walkthrough.rs` proves the budgets, the counts and a concurrent load.
@@ -246,12 +248,12 @@ in. Every other message passes `api::authenticate` with the MCP resource
 (`APP_ORIGIN/mcp`) as audience; a missing, invalid or no-longer-eligible bearer gets `401 invalid_token` with
 `WWW-Authenticate: Bearer resource_metadata="…/.well-known/oauth-protected-resource/mcp"`. An authenticated request refused because its connection switch is off returns `ai_switched_off`, a plain instruction, and the exact AI Connect settings URL. An authenticated request (including `/mcp`, `/api/v1`, `POST /api/v1/bulk-data/uploads`, and `core.agent.tenant.switch` into that tenant) refused because an administrator turned AI Connect off in the working or target tenant returns `403 ai_tenant_off` saying an administrator turned it off. A connection whose other tenant ([Core Agent](../core/agent/README.md#working-in-another-tenant-or-company)) is no longer available answers `409 tenant_unavailable` until access returns, without changing the working tenant or permission.
 The protocol adapter is `bilibi_base::agent_api::mcp`: generic tools
-(`hello`, `search`, `describe`, `guide`, `read`, `plan`, `commit`, `review_entries` and
-`review_status`) over the one Agent
+(`hello`, `search`, `describe`, `guide`, `read`, `plan`, `commit`, `review_entries`,
+`review_status`, `chat_next` and `chat_reply`) over the one Agent
 API, so permission and domain decisions happen exactly where `/api/v1` makes
 them, plus one tool per registered MCP App (`open_software`), which is that
 module's read operation under the tool's name and points the host at the
-card's `ui://` resource (`apps/base/agent_api/README.md`, "MCP Apps"). Business refusals are tool results with `isError: true` and these
+card's `ui://` resource (`apps/base/agent_api/README.md`, "MCP Apps"). Every non-chat tool schema also accepts an optional `chat_message_id` argument that checks whether the connection switched tenants since that chat message was delivered (`tenant_moved`). Business refusals are tool results with `isError: true` and these
 bodies (`invalid_input`, `forbidden`/`missing_capability`, `writes_not_enabled`,
 `plan_already_used`, `review_required`, `step_up_required`, …); wrong tool arguments and unknown tools are JSON-RPC
 `-32602`. A grant that stops proving live inside a write transaction is `401`,
@@ -283,28 +285,28 @@ See `apps/core/agent/README.md`.
 
 # Webhooks (`src/webhooks.rs`)
 
-`POST /webhooks/{identifier}` is the only signed machine namespace. Register a
+`POST /webhooks/{identifier}` is the signed machine delivery boundary, and `GET /webhooks/{identifier}` handles provider subscription verification challenges (such as Meta's `hub.challenge`) when the handler implements `challenge`. Register a
 handler with `Contribution::new(WEBHOOKS, …, &Webhook { identifier, service })`
 from `bilibi_base::integration::webhooks`; the service must resolve to a
-`WebhookService` wrapping a `WebhookHandler` (`verify`, then `handle`). Boot
+`WebhookService` wrapping a `WebhookHandler` (`verify`, `handle`, and optionally `challenge`). Boot
 fails when it does not. Owners decide signatures, credentials, replay and
-idempotency; `apps/base/integration/src/reference_webhook.rs` is the complete
+idempotency (and receive the resolved public-site `tenant` when present); `apps/base/integration/src/reference_webhook.rs` is the complete
 specimen (`/webhooks/integration-reference`). Do not add a per-provider route,
 parser or verifier to the host.
 
 The host reads the exact bytes up to `webhooks.max_bytes` whatever
 `Content-Length` says, within `webhooks.read_timeout_ms`, for any content type
-and without cookies, CSRF or Origin. It admits attempts per sender per handler
+and without cookies, CSRF or Origin. It admits attempts per sender per handler per tenant
 (`webhooks.sender_rate_limit`) before the body is read and verified deliveries
-per handler (`webhooks.rate_limit`) within a fixed `webhooks.window_ms` window
+per handler per tenant (`webhooks.rate_limit`) within a fixed `webhooks.window_ms` window
 whose settings are read once when it opens; failed verifications never consume
 verified capacity. The sender is the peer, or the forwarded client behind a
 loopback proxy, as for OAuth. A panicking callback refuses that delivery.
-Responses are fixed: `202 {"status":"accepted"}` or `403 {"error":"delivery_refused"}`.
+Responses are fixed: `202 {"status":"accepted"}` (`200` `text/plain` challenge for verified `GET`) or `403 {"error":"delivery_refused"}`.
 
 Every attempt is one audit action `webhook.delivery` as guest/0 with the
-registered identifier (or `unknown`) and a host reason (`accepted`,
-`verification_refused`, `handler_refused`, `body_too_large`, `body_unreadable`,
+registered identifier (or `unknown`), `kind` (`delivery` or `challenge`), `method` (`POST` or `GET`), and a host reason (`accepted`,
+`verification_refused`, `handler_refused`, `body_too_large`, `query_too_large`, `body_unreadable`,
 `host_unavailable`); refusals the limiter absorbs (`rate_limited`,
 `unknown_handler`) become one row per identifier and reason with a `count` when
 the window closes. No body, header, signature, callback error or verified

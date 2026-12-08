@@ -1,4 +1,5 @@
 //! Trusted transport lifecycle SQL, separate from audited owner business writes.
+use crate::registry::{OnAiTenantOff, Workers};
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use serde_json::json;
@@ -117,15 +118,64 @@ fn valid_reason(reason: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'_')
 }
 
-/// Moves every not-yet-started job queued through an AI connection in
-/// `scope.tenant()` to `held` inside the caller's audited transaction.
-/// Running jobs (`executing`), retried/deferred jobs (`attempt > 0` or
-/// `attempted_at IS NOT NULL`) and non-AI jobs are untouched.
-pub async fn hold_ai_for_tenant(
+/// Outcome of applying per-worker AI switch-off policies for a tenant.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AiSwitchOffOutcome {
+    pub held: Vec<i64>,
+    pub cancelled: Vec<i64>,
+}
+
+pub(crate) async fn lock_ai_hold_exclusive(
+    sql: &tokio_postgres::Transaction<'_>,
+    tenant: i64,
+) -> Result<()> {
+    let key = format!("base/queue.ai-hold:{tenant}");
+    sql.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        &[&key],
+    )
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn lock_ai_hold_shared(
+    sql: &tokio_postgres::Transaction<'_>,
+    tenant: i64,
+) -> Result<()> {
+    let key = format!("base/queue.ai-hold:{tenant}");
+    sql.execute(
+        "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))",
+        &[&key],
+    )
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn ai_hold_reason(
+    sql: &tokio_postgres::Transaction<'_>,
+    tenant: i64,
+) -> Result<Option<String>> {
+    Ok(sql
+        .query_opt(
+            "SELECT hold_reason FROM base_queue_ai_tenant_holds WHERE tenant_id = $1",
+            &[&tenant],
+        )
+        .await?
+        .map(|row| row.get(0)))
+}
+
+/// Records the tenant AI-off hold marker and applies each worker's
+/// [`OnAiTenantOff`] policy to every non-executing AI-queued job
+/// (`available`, `scheduled`, `retryable`) in `scope.tenant()`, inside the
+/// caller's audited transaction. Running jobs (`executing`) finish their
+/// current attempt; continuation slices, retries, deferrals and expired
+/// leases follow the worker's policy while the tenant hold marker is present.
+pub(crate) async fn hold_ai_for_tenant(
+    workers: &Workers,
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     reason: &str,
-) -> Result<Vec<i64>> {
+) -> Result<AiSwitchOffOutcome> {
     if !valid_reason(reason) {
         return Err(Error::Invalid);
     }
@@ -133,6 +183,16 @@ pub async fn hold_ai_for_tenant(
         return Err(Error::Forbidden);
     }
     let tenant = scope.tenant();
+    lock_ai_hold_exclusive(tx.sql(), tenant).await?;
+    tx.sql()
+        .execute(
+            "INSERT INTO base_queue_ai_tenant_holds (tenant_id, hold_reason, held_at)
+             VALUES ($1, $2, clock_timestamp())
+             ON CONFLICT (tenant_id) DO UPDATE
+             SET hold_reason = EXCLUDED.hold_reason, held_at = EXCLUDED.held_at",
+            &[&tenant, &reason],
+        )
+        .await?;
     let targets: Vec<(i64, String, String, i64)> = tx
         .sql()
         .query(
@@ -140,9 +200,7 @@ pub async fn hold_ai_for_tenant(
              FROM base_queue_jobs
              WHERE tenant_id = $1
                AND ai_connection_id IS NOT NULL
-               AND state IN ('available', 'scheduled')
-               AND attempt = 0
-               AND attempted_at IS NULL
+               AND state IN ('available', 'scheduled', 'retryable')
              ORDER BY id
              FOR UPDATE",
             &[&tenant],
@@ -158,41 +216,102 @@ pub async fn hold_ai_for_tenant(
             )
         })
         .collect();
-    if targets.is_empty() {
-        return Ok(Vec::new());
+    let mut to_hold = Vec::new();
+    let mut to_cancel = Vec::new();
+    for target in targets {
+        match workers.ai_policy(&target.2) {
+            OnAiTenantOff::Hold => to_hold.push(target),
+            OnAiTenantOff::Cancel => to_cancel.push(target),
+            OnAiTenantOff::Finish => {}
+        }
+    }
+    if to_hold.is_empty() && to_cancel.is_empty() {
+        return Ok(AiSwitchOffOutcome::default());
     }
     let reason = reason.to_owned();
     tx.mutate(move |sql| {
         Box::pin(async move {
-            let ids: Vec<i64> = targets.iter().map(|(id, _, _, _)| *id).collect();
-            sql.execute(
-                "UPDATE base_queue_jobs
-                 SET state = 'held',
-                     held_at = clock_timestamp(),
-                     hold_reason = $2,
-                     updated_at = clock_timestamp()
-                 WHERE tenant_id = $1 AND id = ANY($3)",
-                &[&tenant, &reason, &ids],
-            )
-            .await?;
-            let changes = targets
-                .into_iter()
-                .map(|(id, old_state, worker, ai_connection)| Change {
-                    kind: "base/queue.job".into(),
-                    id,
-                    old: json!({"state": old_state}),
-                    new: json!({"state": "held", "hold_reason": reason, "worker": worker, "ai_connection_id": ai_connection}),
-                })
-                .collect();
-            Ok((ids, changes))
+            let mut changes = Vec::with_capacity(to_hold.len() + to_cancel.len());
+            let held: Vec<i64> = to_hold.iter().map(|(id, _, _, _)| *id).collect();
+            if !held.is_empty() {
+                sql.execute(
+                    "UPDATE base_queue_jobs
+                     SET state = 'held',
+                         held_at = clock_timestamp(),
+                         hold_reason = $2,
+                         updated_at = clock_timestamp()
+                     WHERE tenant_id = $1 AND id = ANY($3)",
+                    &[&tenant, &reason, &held],
+                )
+                .await?;
+                for (id, old_state, worker, ai_connection) in to_hold {
+                    changes.push(Change {
+                        kind: "base/queue.job".into(),
+                        id,
+                        old: json!({"state": old_state}),
+                        new: json!({"state": "held", "hold_reason": reason, "worker": worker, "ai_connection_id": ai_connection}),
+                    });
+                }
+            }
+            let cancelled: Vec<i64> = to_cancel.iter().map(|(id, _, _, _)| *id).collect();
+            if !cancelled.is_empty() {
+                sql.execute(
+                    "UPDATE base_queue_jobs
+                     SET state = 'cancelled',
+                         cancelled_at = clock_timestamp(),
+                         failure_code = $2,
+                         held_at = NULL,
+                         hold_reason = NULL,
+                         lease_token = NULL,
+                         lease_expires_at = NULL,
+                         updated_at = clock_timestamp()
+                     WHERE tenant_id = $1 AND id = ANY($3)",
+                    &[&tenant, &reason, &cancelled],
+                )
+                .await?;
+                for (id, old_state, worker, ai_connection) in to_cancel {
+                    changes.push(Change {
+                        kind: "base/queue.job".into(),
+                        id,
+                        old: json!({"state": old_state}),
+                        new: json!({"state": "cancelled", "failure_code": reason, "worker": worker, "ai_connection_id": ai_connection}),
+                    });
+                }
+            }
+            Ok((AiSwitchOffOutcome { held, cancelled }, changes))
         })
     })
     .await
 }
 
+/// Clears the tenant AI-off hold marker when AI Connect turns back on.
+/// Already-held jobs stay `held` until their starter resumes or cancels them
+/// in the browser.
+pub(crate) async fn clear_ai_hold_for_tenant(
+    tx: &MutationTransaction<'_>,
+    scope: &Scope,
+) -> Result<()> {
+    if !actor_matches(tx, scope) {
+        return Err(Error::Forbidden);
+    }
+    let tenant = scope.tenant();
+    lock_ai_hold_exclusive(tx.sql(), tenant).await?;
+    tx.sql()
+        .execute(
+            "DELETE FROM base_queue_ai_tenant_holds WHERE tenant_id = $1",
+            &[&tenant],
+        )
+        .await?;
+    Ok(())
+}
+
 /// Resumes a `held` job in the browser so the executor can claim it.
 /// Refuses AI agent scopes so turning AI Connect back on cannot auto-resume
 /// held jobs without the person who started them acting in the browser.
+/// The person takes the work over: `ai_connection_id` is cleared so its
+/// continuation slices, retries and deferrals are no longer AI work and are
+/// not held again while AI Connect stays off. The audit change keeps the old
+/// connection ID so history still shows that an AI started it.
 pub async fn resume_for(tx: &mut MutationTransaction<'_>, scope: &Scope, id: i64) -> Result<State> {
     if id <= 0 {
         return Err(Error::Invalid);
@@ -218,7 +337,7 @@ pub async fn resume_for(tx: &mut MutationTransaction<'_>, scope: &Scope, id: i64
             let worker: String = row.get("worker_id");
             let ai_connection: Option<i64> = row.get("ai_connection_id");
             sql.execute(
-                "UPDATE base_queue_jobs SET state='available',held_at=NULL,hold_reason=NULL,available_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1",
+                "UPDATE base_queue_jobs SET state='available',held_at=NULL,hold_reason=NULL,ai_connection_id=NULL,available_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1",
                 &[&id],
             )
             .await?;
@@ -227,8 +346,8 @@ pub async fn resume_for(tx: &mut MutationTransaction<'_>, scope: &Scope, id: i64
                 vec![Change {
                     kind: "base/queue.job".into(),
                     id,
-                    old: json!({"state": old, "hold_reason": hold_reason}),
-                    new: json!({"state": "available", "worker": worker, "ai_connection_id": ai_connection}),
+                    old: json!({"state": old, "hold_reason": hold_reason, "ai_connection_id": ai_connection}),
+                    new: json!({"state": "available", "worker": worker, "ai_connection_id": null}),
                 }],
             ))
         })
@@ -295,21 +414,61 @@ pub(crate) struct Claim {
 /// poll would read every running or waiting job; with `now()` a poll reads
 /// only the expired leases and the due jobs (`base_queue_expired_leases`,
 /// `base_queue_claim`). The times written still come from the clock.
-pub(crate) async fn claim(db: &mut Db, lease_seconds: i32) -> Result<Option<Claim>> {
+pub(crate) async fn claim(
+    db: &mut Db,
+    lease_seconds: i32,
+    hold_workers: &[String],
+    cancel_workers: &[String],
+) -> Result<Option<Claim>> {
     let client = db.get_mut().await?;
     let tx = client.transaction().await?;
-    tx.execute("WITH expired AS (SELECT id FROM base_queue_jobs WHERE state='executing' AND lease_expires_at<=now() ORDER BY lease_expires_at,id FOR UPDATE SKIP LOCKED LIMIT 100) UPDATE base_queue_jobs j SET state=CASE WHEN attempt>=max_attempts THEN 'discarded' ELSE 'retryable' END,available_at=clock_timestamp()+make_interval(secs=>LEAST(3600, power(2,LEAST(attempt,12))::integer)),discarded_at=CASE WHEN attempt>=max_attempts THEN clock_timestamp() ELSE NULL END,lease_token=NULL,lease_expires_at=NULL,failure_code='lease_expired',updated_at=clock_timestamp() FROM expired e WHERE j.id=e.id", &[]).await?;
+    tx.execute(
+        "WITH expired AS (SELECT id FROM base_queue_jobs WHERE state='executing' AND lease_expires_at<=now() ORDER BY lease_expires_at,id FOR UPDATE SKIP LOCKED LIMIT 100) UPDATE base_queue_jobs j SET state=CASE WHEN attempt>=max_attempts THEN 'discarded' ELSE 'retryable' END,available_at=clock_timestamp()+make_interval(secs=>LEAST(3600, power(2,LEAST(attempt,12))::integer)),discarded_at=CASE WHEN attempt>=max_attempts THEN clock_timestamp() ELSE NULL END,lease_token=NULL,lease_expires_at=NULL,failure_code='lease_expired',updated_at=clock_timestamp() FROM expired e WHERE j.id=e.id",
+        &[],
+    )
+    .await?;
+    // Enforce active tenant AI-off holds before claiming any job so a lease
+    // reaped concurrently with a switch-off transaction can never be claimed
+    // while AI Connect is off.
+    tx.execute(
+        "WITH ai_off AS (
+            SELECT j.id,
+                   CASE
+                       WHEN j.worker_id = ANY($1) THEN 'held'
+                       WHEN j.worker_id = ANY($2) THEN 'cancelled'
+                   END AS next_state,
+                   h.hold_reason
+            FROM base_queue_jobs j
+            JOIN base_queue_ai_tenant_holds h ON h.tenant_id = j.tenant_id
+            WHERE j.ai_connection_id IS NOT NULL
+              AND j.state IN ('available', 'scheduled', 'retryable')
+              AND (j.worker_id = ANY($1) OR j.worker_id = ANY($2))
+            ORDER BY j.id
+            FOR UPDATE OF j SKIP LOCKED
+            LIMIT 100
+        )
+        UPDATE base_queue_jobs j
+        SET state = a.next_state,
+            held_at = CASE WHEN a.next_state = 'held' THEN clock_timestamp() ELSE NULL END,
+            hold_reason = CASE WHEN a.next_state = 'held' THEN a.hold_reason ELSE NULL END,
+            cancelled_at = CASE WHEN a.next_state = 'cancelled' THEN clock_timestamp() ELSE NULL END,
+            failure_code = CASE WHEN a.next_state = 'cancelled' THEN a.hold_reason ELSE j.failure_code END,
+            updated_at = clock_timestamp()
+        FROM ai_off a WHERE j.id = a.id",
+        &[&hold_workers, &cancel_workers],
+    )
+    .await?;
     let token = uuid::Uuid::new_v4().to_string();
     let row = tx.query_opt(
         "WITH RECURSIVE heads AS (
             (SELECT tenant_id,worker_id,fifo_key,id,state,available_at,attempt,max_attempts FROM base_queue_jobs
-             WHERE fifo_key IS NOT NULL AND state IN ('available','scheduled','retryable','executing')
+             WHERE fifo_key IS NOT NULL AND state IN ('available','scheduled','retryable','executing','held')
              ORDER BY tenant_id,worker_id,fifo_key,id LIMIT 1)
             UNION ALL
             SELECT successor.* FROM heads h CROSS JOIN LATERAL (
                 SELECT tenant_id,worker_id,fifo_key,id,state,available_at,attempt,max_attempts FROM base_queue_jobs
                 WHERE (tenant_id,worker_id,fifo_key) > (h.tenant_id,h.worker_id,h.fifo_key)
-                    AND fifo_key IS NOT NULL AND state IN ('available','scheduled','retryable','executing')
+                    AND fifo_key IS NOT NULL AND state IN ('available','scheduled','retryable','executing','held')
                 ORDER BY tenant_id,worker_id,fifo_key,id LIMIT 1
             ) successor
         ), fifo AS (
@@ -322,13 +481,23 @@ pub(crate) async fn claim(db: &mut Db, lease_seconds: i32) -> Result<Option<Clai
                 SELECT q.id FROM base_queue_jobs q WHERE q.id=h.id
                     AND q.state IN ('available','scheduled','retryable') AND q.available_at<=now()
                     AND q.attempt<q.max_attempts
+                    AND NOT (
+                        q.ai_connection_id IS NOT NULL
+                        AND (q.worker_id = ANY($3) OR q.worker_id = ANY($4))
+                        AND EXISTS (SELECT 1 FROM base_queue_ai_tenant_holds ah WHERE ah.tenant_id = q.tenant_id)
+                    )
                 FOR UPDATE SKIP LOCKED
             ) locked ORDER BY h.available_at,h.id LIMIT 1
         ), ordinary AS (
-            SELECT id,available_at FROM base_queue_jobs
-            WHERE fifo_key IS NULL AND state IN ('available','scheduled','retryable') AND available_at<=now()
-                AND attempt<max_attempts
-            ORDER BY available_at,id FOR UPDATE SKIP LOCKED LIMIT 1
+            SELECT id,available_at FROM base_queue_jobs q
+            WHERE q.fifo_key IS NULL AND q.state IN ('available','scheduled','retryable') AND q.available_at<=now()
+                AND q.attempt<q.max_attempts
+                AND NOT (
+                    q.ai_connection_id IS NOT NULL
+                    AND (q.worker_id = ANY($3) OR q.worker_id = ANY($4))
+                    AND EXISTS (SELECT 1 FROM base_queue_ai_tenant_holds ah WHERE ah.tenant_id = q.tenant_id)
+                )
+            ORDER BY q.available_at,q.id FOR UPDATE SKIP LOCKED LIMIT 1
         ), candidate AS (
             SELECT id,available_at FROM fifo UNION ALL SELECT id,available_at FROM ordinary
             ORDER BY available_at,id LIMIT 1
@@ -336,7 +505,7 @@ pub(crate) async fn claim(db: &mut Db, lease_seconds: i32) -> Result<Option<Clai
         UPDATE base_queue_jobs j SET state='executing',attempt=attempt+1,attempted_at=clock_timestamp(),
             updated_at=clock_timestamp(),lease_token=$1,lease_expires_at=clock_timestamp()+make_interval(secs=>$2::integer)
         FROM candidate c WHERE j.id=c.id RETURNING j.*",
-        &[&token, &lease_seconds],
+        &[&token, &lease_seconds, &hold_workers, &cancel_workers],
     ).await?;
     tx.commit().await?;
     Ok(row.map(|row| Claim { row, token }))

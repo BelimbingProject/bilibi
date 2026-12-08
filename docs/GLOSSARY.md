@@ -25,7 +25,7 @@ Use the term in the first column for that thing. A word in the last column is a 
 | consent | The tenant's decision that schedules or event subscriptions may run. | Platform. Automation access. | choice, approval, permission |
 | grant | Giving a capability, a role or a consent. The button is Grant. | Platform. Access, Automation access. | choice, assign |
 | approval | A person's decision on a waiting workflow case. | Platform. Workflow. | consent, grant |
-| book | A company's accounting book. It has a currency and accounts. | Domain (Finance). Onboarding guide Company books. | ledger, set of books |
+| book | A company's accounting book. It has a currency and accounts. | Domain (Finance). Finance → Company books. Onboarding guide [Company and book](guides/onboard/company-and-book.md). | ledger, set of books |
 | journal | One accounting document of debits and credits. | Domain (Finance). | journal entry, voucher |
 | posting | Recording a journal in the book. | Domain (Finance). | booking |
 | SST | Sales and service tax, in the short form readers of that screen already use. | Domain (Finance). | sales tax, service tax, GST |

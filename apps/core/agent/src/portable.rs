@@ -18,7 +18,7 @@ use serde_json::json;
 use std::time::SystemTime;
 use tokio_postgres::{GenericClient, Row, Transaction};
 
-const SUMMARY_SELECT: &str = "SELECT c.id,c.agent_id,COALESCE(c.display_label,c.agent_id),c.seen_agent_ids,c.revoked_at,c.end_reason,c.self_reported_agents,c.observed_clients,c.created_at,c.approved_client,c.enabled_session_id,wt.name,c.permission_level,c.acting_tenant_id,c.acting_user_id,c.acting_company_id,c.tenant_id,c.user_id,c.identity_id FROM core_agent_connections c LEFT JOIN tenants wt ON wt.id=COALESCE(c.acting_tenant_id,c.tenant_id) AND COALESCE(c.acting_tenant_id,c.tenant_id)<>$1";
+const SUMMARY_SELECT: &str = "SELECT c.id,c.agent_id,COALESCE(c.display_label,c.agent_id),c.seen_agent_ids,c.revoked_at,c.end_reason,c.self_reported_agents,c.observed_clients,c.created_at,c.approved_client,c.enabled_session_id,wt.name,c.permission_level,c.acting_tenant_id,c.acting_user_id,c.acting_company_id,c.tenant_id,c.user_id,c.identity_id,COALESCE(c.handle,'') FROM core_agent_connections c LEFT JOIN tenants wt ON wt.id=COALESCE(c.acting_tenant_id,c.tenant_id) AND COALESCE(c.acting_tenant_id,c.tenant_id)<>$1";
 
 /// Which AI connections a verified caller may read and control.
 #[derive(Clone, Copy, Debug)]
@@ -363,6 +363,12 @@ impl AgentAccess {
             Err(error) => return Err(error),
         };
         let working_available = working_scope.is_some();
+        let working_tenant = working_scope.as_ref().map_or(
+            working_target.acting.map_or(conn_tenant, |(t, _)| t),
+            Scope::tenant,
+        );
+        let working_tenant_ai_enabled =
+            crate::tenant_switch::is_enabled(client, &self.settings, working_tenant).await?;
         let permission_cap = match working_scope.as_ref() {
             Some(cap_scope) => {
                 crate::role_caps::effective_cap(client, &self.settings, cap_scope).await?
@@ -370,10 +376,13 @@ impl AgentAccess {
             None => bilibi_tenancy::AgentPermission::Full,
         };
         let permission = stored_permission.min(permission_cap);
+        let label: String = row.get(2);
+        let handle: String = row.get(19);
         Ok(ConnectionSummary {
             id: row.get(0),
             agent_id: row.get(1),
-            label: row.get(2),
+            label,
+            handle,
             seen_agent_ids: serde_json::from_value(row.get(3)).unwrap_or_default(),
             revoked_at,
             end_reason: row.get(5),
@@ -386,6 +395,7 @@ impl AgentAccess {
             stored_permission,
             permission_cap,
             working_available,
+            working_tenant_ai_enabled,
             working_in: row.get(11),
         })
     }
@@ -393,7 +403,7 @@ impl AgentAccess {
     /// Turn one owned connection on for this exact browser session, or off
     /// regardless of which session currently holds it. Enabling a portable
     /// connection in another tenant sets its working membership there and
-    /// resets permissions to Ask before saving when the working tenant changed.
+    /// keeps the stored permission when the working tenant changes.
     pub async fn set_enabled(
         &self,
         db: &mut Db,
@@ -434,16 +444,11 @@ impl AgentAccess {
                     let conn_user: i64 = row.get(1);
                     let conn_identity: Option<i64> = row.get(2);
                     let previous: Option<String> = row.get(3);
-                    let old_permission: String = row.get(4);
+                    let permission: String = row.get(4);
                     let acting_tenant: Option<i64> = row.get(5);
                     let old_working = acting_tenant.unwrap_or(conn_tenant);
                     let move_working = enabled && conn_identity.is_some();
                     let tenant_changed = move_working && old_working != scope_tenant;
-                    let new_permission = if tenant_changed {
-                        "review".to_owned()
-                    } else {
-                        old_permission.clone()
-                    };
                     if tenant_changed {
                         let (next_acting_t, next_acting_u) = if conn_tenant == scope_tenant {
                             (None, None)
@@ -451,7 +456,7 @@ impl AgentAccess {
                             (Some(scope_tenant), Some(scope_user))
                         };
                         sql.execute(
-                            "UPDATE core_agent_connections SET enabled_session_id=$2,previous_tenant_id=acting_tenant_id,previous_user_id=acting_user_id,previous_company_id=acting_company_id,acting_tenant_id=$3,acting_user_id=$4,acting_company_id=NULL,permission_level='review',switched_at=clock_timestamp(),updated_at=now() WHERE id=$1",
+                            "UPDATE core_agent_connections SET enabled_session_id=$2,previous_tenant_id=acting_tenant_id,previous_user_id=acting_user_id,previous_company_id=acting_company_id,acting_tenant_id=$3,acting_user_id=$4,acting_company_id=NULL,switched_at=clock_timestamp(),updated_at=now() WHERE id=$1",
                             &[&id, &updated_session, &next_acting_t, &next_acting_u],
                         )
                         .await?;
@@ -480,14 +485,34 @@ impl AgentAccess {
                     } else {
                         Vec::new()
                     };
+                    let mut changes = vec![change(
+                        "agent_connection",
+                        id,
+                        json!({"enabled":was_enabled,"permission":permission}),
+                        json!({"enabled":is_enabled,"session_bound":is_enabled,"permission":permission}),
+                    )];
+                    if !is_enabled {
+                        let (_, chat_changes) = crate::chat::fail_queued_for_connections_in(
+                            sql,
+                            &[id],
+                            None,
+                            crate::chat::REASON_SWITCHED_OFF,
+                        )
+                        .await?;
+                        changes.extend(chat_changes);
+                    } else if tenant_changed {
+                        let (_, chat_changes) = crate::chat::fail_queued_for_connections_in(
+                            sql,
+                            &[id],
+                            Some(old_working),
+                            crate::chat::REASON_TENANT_MOVED,
+                        )
+                        .await?;
+                        changes.extend(chat_changes);
+                    }
                     Ok((
                         (previous, conn_tenant, conn_user, conn_identity, cancelled),
-                        vec![change(
-                            "agent_connection",
-                            id,
-                            json!({"enabled":was_enabled,"permission":old_permission}),
-                            json!({"enabled":is_enabled,"session_bound":is_enabled,"permission":new_permission}),
-                        )],
+                        changes,
                     ))
                 })
             })
@@ -508,6 +533,117 @@ impl AgentAccess {
                     &previous_session,
                     None,
                     "The AI connection switch changed.",
+                )
+                .await;
+        }
+        self.notify_recipients(recipients);
+        Ok(())
+    }
+
+    /// Moves one owned live connection from another working tenant back to the
+    /// viewer's current tenant (clearing `acting_tenant_id` when returning to
+    /// its home tenant). If the connection is currently switched on, rebinds
+    /// its live session switch to this browser session so a connection approved
+    /// under a single-tenant sign-in is not left unavailable. Keeps the stored
+    /// permission (subject to the target tenant's role cap) and cancels
+    /// pending confirmations so a connection stranded in a switched-off or
+    /// unavailable tenant can recover from the browser without bypassing the
+    /// agent tenant gate.
+    pub async fn work_in_current_tenant(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: i64,
+    ) -> std::result::Result<(), OAuthError> {
+        self_service(scope)?;
+        if id <= 0 {
+            return Err(OAuthError::InvalidRequest);
+        }
+        let client = db.get_mut().await?;
+        let owner = self.viewer_connections_owner(&**client, scope).await?;
+        let current_session = self.sessions.client(&**client, scope).await?.id;
+        let mut tx = self
+            .mutations
+            .begin(
+                &mut *client,
+                scope.mutation_context("agent_access.connection.work_here"),
+            )
+            .await?;
+        let (scope_tenant, scope_user) = (scope.tenant(), scope.user());
+        let (owner_tenant, owner_user, owner_identity) =
+            (owner.tenant(), owner.user(), owner.portable_identity());
+        let next_session = current_session.clone();
+        let (previous_session, conn_tenant, conn_user, conn_identity, cancelled) = tx
+            .mutate(move |sql| {
+                Box::pin(async move {
+                    let row = sql
+                        .query_opt(
+                            "SELECT tenant_id,user_id,identity_id,enabled_session_id,permission_level,acting_tenant_id,acting_user_id FROM core_agent_connections WHERE id=$1 AND (($4::bigint IS NOT NULL AND identity_id=$4) OR (identity_id IS NULL AND tenant_id=$2 AND user_id=$3)) AND revoked_at IS NULL FOR UPDATE",
+                            &[&id, &owner_tenant, &owner_user, &owner_identity],
+                        )
+                        .await?
+                        .ok_or(Error::NotFound)?;
+                    let conn_tenant: i64 = row.get(0);
+                    let conn_user: i64 = row.get(1);
+                    let conn_identity: Option<i64> = row.get(2);
+                    let previous: Option<String> = row.get(3);
+                    let permission: String = row.get(4);
+                    let acting_tenant: Option<i64> = row.get(5);
+                    let old_working = acting_tenant.unwrap_or(conn_tenant);
+                    if conn_identity.is_none() && conn_tenant != scope_tenant {
+                        return Err(Error::Forbidden);
+                    }
+                    if old_working == scope_tenant {
+                        return Ok((
+                            (None, conn_tenant, conn_user, conn_identity, Vec::new()),
+                            Vec::new(),
+                        ));
+                    }
+                    let (next_acting_t, next_acting_u) = if conn_tenant == scope_tenant {
+                        (None, None)
+                    } else {
+                        (Some(scope_tenant), Some(scope_user))
+                    };
+                    let updated_session = previous.as_ref().map(|_| next_session.as_str());
+                    sql.execute(
+                        "UPDATE core_agent_connections SET enabled_session_id=$2,previous_tenant_id=acting_tenant_id,previous_user_id=acting_user_id,previous_company_id=acting_company_id,acting_tenant_id=$3,acting_user_id=$4,acting_company_id=NULL,switched_at=clock_timestamp(),updated_at=now() WHERE id=$1",
+                        &[&id, &updated_session, &next_acting_t, &next_acting_u],
+                    )
+                    .await?;
+                    let cancelled = confirmations::cancel_pending_in(sql, &[id]).await?;
+                    Ok((
+                        (previous, conn_tenant, conn_user, conn_identity, cancelled),
+                        vec![change(
+                            "agent_connection",
+                            id,
+                            json!({"working_tenant_id": old_working, "permission": permission}),
+                            json!({"working_tenant_id": scope_tenant, "permission": permission}),
+                        )],
+                    ))
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                Error::NotFound => OAuthError::NotFound,
+                Error::Forbidden => OAuthError::AccessDenied,
+                other => OAuthError::Other(other),
+            })?;
+        let recipients = self
+            .connection_owner_recipients(tx.sql(), conn_tenant, conn_user, conn_identity)
+            .await?;
+        tx.commit().await?;
+        self.notify_confirmations(cancelled);
+        if let Some(previous_session) =
+            previous_session.filter(|previous| previous != &current_session)
+        {
+            let _ = self
+                .reviews
+                .cancel_connection_session(
+                    db,
+                    id,
+                    &previous_session,
+                    None,
+                    "The AI connection moved to another tenant.",
                 )
                 .await;
         }
@@ -564,9 +700,11 @@ impl TenantSessionSwitch for AgentAccess {
                                 )
                             })
                             .collect();
+                        let detached_ids = affected_ids.clone();
+                        let mut moved_ids = Vec::new();
                         let portable_rows = sql
                             .query(
-                                "SELECT id,tenant_id,acting_tenant_id,permission_level FROM core_agent_connections WHERE identity_id=$1 AND enabled_session_id=$2 AND revoked_at IS NULL ORDER BY id FOR UPDATE",
+                                "SELECT id,tenant_id,acting_tenant_id FROM core_agent_connections WHERE identity_id=$1 AND enabled_session_id=$2 AND revoked_at IS NULL ORDER BY id FOR UPDATE",
                                 &[&identity, &old_session],
                             )
                             .await?;
@@ -574,24 +712,19 @@ impl TenantSessionSwitch for AgentAccess {
                             let id: i64 = row.get(0);
                             let conn_tenant: i64 = row.get(1);
                             let acting_tenant: Option<i64> = row.get(2);
-                            let old_permission: String = row.get(3);
                             let old_working = acting_tenant.unwrap_or(conn_tenant);
                             let (next_acting_t, next_acting_u) = if conn_tenant == target_tenant {
                                 (None, None)
                             } else {
                                 (Some(target_tenant), Some(target_user))
                             };
-                            let new_permission = if old_working == target_tenant {
-                                old_permission.clone()
-                            } else {
-                                "review".to_owned()
-                            };
                             if old_working != target_tenant {
                                 sql.execute(
-                                    "UPDATE core_agent_connections SET enabled_session_id=$2,previous_tenant_id=acting_tenant_id,previous_user_id=acting_user_id,previous_company_id=acting_company_id,acting_tenant_id=$3,acting_user_id=$4,acting_company_id=NULL,permission_level='review',switched_at=clock_timestamp(),updated_at=now() WHERE id=$1",
+                                    "UPDATE core_agent_connections SET enabled_session_id=$2,previous_tenant_id=acting_tenant_id,previous_user_id=acting_user_id,previous_company_id=acting_company_id,acting_tenant_id=$3,acting_user_id=$4,acting_company_id=NULL,switched_at=clock_timestamp(),updated_at=now() WHERE id=$1",
                                     &[&id, &new_session, &next_acting_t, &next_acting_u],
                                 )
                                 .await?;
+                                moved_ids.push(id);
                             } else {
                                 sql.execute(
                                     "UPDATE core_agent_connections SET enabled_session_id=$2,acting_tenant_id=$3,acting_user_id=$4,updated_at=now() WHERE id=$1",
@@ -600,16 +733,30 @@ impl TenantSessionSwitch for AgentAccess {
                                 .await?;
                             }
                             affected_ids.push(id);
-                            let mut old = json!({"working_tenant_id": old_working});
-                            let mut new = json!({"working_tenant_id": target_tenant, "session_rotated": true});
-                            if old_permission != new_permission {
-                                old["permission"] = json!(old_permission);
-                                new["permission"] = json!(new_permission);
-                            }
+                            let old = json!({"working_tenant_id": old_working});
+                            let new = json!({"working_tenant_id": target_tenant, "session_rotated": true});
                             changes.push(change("agent_connection", id, old, new));
                         }
                         let cancelled =
                             confirmations::cancel_pending_in(sql, &affected_ids).await?;
+                        let (_, detached_chat_changes) =
+                            crate::chat::fail_queued_for_connections_in(
+                                sql,
+                                &detached_ids,
+                                Some(from_tenant),
+                                crate::chat::REASON_SWITCHED_OFF,
+                            )
+                            .await?;
+                        changes.extend(detached_chat_changes);
+                        let (_, moved_chat_changes) =
+                            crate::chat::fail_queued_for_connections_in(
+                                sql,
+                                &moved_ids,
+                                Some(from_tenant),
+                                crate::chat::REASON_TENANT_MOVED,
+                            )
+                            .await?;
+                        changes.extend(moved_chat_changes);
                         Ok((cancelled, changes))
                     })
                 })

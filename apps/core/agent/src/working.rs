@@ -330,6 +330,9 @@ impl WriteHandler for SwitchTenant {
     fn owner(&self) -> &'static str {
         "core/agent"
     }
+    fn requires_work_company(&self) -> bool {
+        false
+    }
     fn reduces_agent_permission(&self) -> bool {
         true
     }
@@ -362,14 +365,14 @@ impl WriteHandler for SwitchTenant {
                     vec![
                         "Every later request of this AI connection reads and writes in this tenant, with that membership's permissions.",
                         "The connection stays switched on by the same browser sign-in; switching it off or revoking it in the browser still stops it.",
-                        "Permissions returns to Ask before saving when switching tenants.",
+                        "The connection keeps its permission level, subject to the destination tenant’s role limits.",
                     ],
                 ),
                 None => (
                     format!("{} ({})", scope.user_name, scope.email),
                     vec![
                         "Every later request of this AI connection works in its own tenant again.",
-                        "Permissions returns to Ask before saving when switching tenants.",
+                        "The connection keeps its permission level, subject to the destination tenant’s role limits.",
                     ],
                 ),
             };
@@ -406,7 +409,7 @@ impl WriteHandler for SwitchTenant {
                         .await?
                 }
             };
-            let acting = {
+            let (acting, permission) = {
                 let agent = scope.agent().ok_or(Error::Forbidden)?;
                 let mut entering = entering
                     .for_agent(
@@ -428,36 +431,37 @@ impl WriteHandler for SwitchTenant {
                     .users
                     .record_agent_tenant_switch(tx.sql(), &entering, scope.tenant())
                     .await?;
-                if returning_home {
+                let cap =
+                    crate::role_caps::effective_cap(tx.sql(), &access.settings, &entering).await?;
+                let acting = if returning_home {
                     None
                 } else {
                     Some((entering.tenant(), entering.user()))
-                }
+                };
+                (acting, connection.permission.min(cap))
             };
             let (id, from) = (connection.id, scope.tenant());
             let cancelled = tx
                 .mutate(move |sql| {
                     Box::pin(async move {
-                        let prior = sql
-                            .query_one(
-                                "SELECT permission_level FROM core_agent_connections WHERE id=$1",
-                                &[&id],
-                            )
-                            .await?;
-                        let old_permission: String = prior.get(0);
                         sql.execute(
-                            "UPDATE core_agent_connections SET previous_tenant_id=acting_tenant_id,previous_user_id=acting_user_id,previous_company_id=acting_company_id,acting_tenant_id=$2,acting_user_id=$3,acting_company_id=NULL,permission_level='review',switched_at=clock_timestamp() WHERE id=$1",
+                            "UPDATE core_agent_connections SET previous_tenant_id=acting_tenant_id,previous_user_id=acting_user_id,previous_company_id=acting_company_id,acting_tenant_id=$2,acting_user_id=$3,acting_company_id=NULL,switched_at=clock_timestamp() WHERE id=$1",
                             &[&id, &acting.map(|(tenant, _)| tenant), &acting.map(|(_, user)| user)],
                         )
                         .await?;
                         let cancelled = crate::confirmations::cancel_pending_in(sql, &[id]).await?;
-                        let mut old = json!({"working_tenant_id": from});
-                        let mut new = json!({"working_tenant_id": target, "acting_user_id": acting.map(|(_, user)| user)});
-                        if old_permission != "review" {
-                            old["permission"] = json!(old_permission);
-                            new["permission"] = json!("review");
-                        }
-                        Ok((cancelled, vec![change("agent_connection", id, old, new)]))
+                        let (_, chat_changes) = crate::chat::fail_queued_for_connections_in(
+                            sql,
+                            &[id],
+                            Some(from),
+                            crate::chat::REASON_TENANT_MOVED,
+                        )
+                        .await?;
+                        let old = json!({"working_tenant_id": from});
+                        let new = json!({"working_tenant_id": target, "acting_user_id": acting.map(|(_, user)| user)});
+                        let mut changes = vec![change("agent_connection", id, old, new)];
+                        changes.extend(chat_changes);
+                        Ok((cancelled, changes))
                     })
                 })
                 .await?;
@@ -497,9 +501,9 @@ impl WriteHandler for SwitchTenant {
             let name = tenant_name(tx.sql(), target).await?;
             Ok(json!({
                 "tenant": {"id": target, "name": name},
-                "permission": "review",
-                "permission_label": bilibi_tenancy::AgentPermission::Review.label(),
-                "summary": format!("This connection now works in “{name}”. Your next request runs there with Ask before saving; raise the permission again in “{name}” if needed.")
+                "permission": permission.code(),
+                "permission_label": permission.label(),
+                "summary": format!("This connection now works in “{name}” with {}.", permission.label())
             })
             .into())
         })
@@ -666,7 +670,7 @@ fn switch_output() -> Value {
 inventory::submit! { Contribution::new(DEFINITIONS,"core/agent.working",Provenance { module:"core/agent",source:file!(),line:line!() },&Definitions {
     operations:&[
         Operation { key:TENANTS,title:"List the tenants you can work in",summary:"The tenants your person belongs to, which one this AI connection works in now, and which one it was approved in.",keywords:&["tenant","switch","workspace","membership","customer","current"],capability:SIGNED_IN,input:empty_schema,output:tenants_output,handler:Handler::Read(&Tenants),channels:AGENT_ONLY,step_up:&[] },
-        Operation { key:SWITCH_TENANT,title:"Switch the tenant this AI works in",summary:"Move this AI connection into another tenant your person belongs to (core.agent.tenant.list). Plan and commit only, never a review_entries card. If step_up_required returns confirm_url, ask the person to confirm there, wait with core.agent.confirm.status and retry. Switching tenants resets Permissions to Ask before saving; own tenant_id moves back. The target tenant's sign-in 2FA policy applies at every permission level. If refused for sign-in, sign in to that tenant in the browser first.",keywords:&["tenant","switch","workspace","membership","change","enter","move"],capability:SIGNED_IN,input:tenant_schema,output:switch_output,handler:Handler::SafeWrite(&SwitchTenant),channels:AGENT_ONLY,step_up:&[bilibi_user::SIGN_IN] },
+        Operation { key:SWITCH_TENANT,title:"Switch the tenant this AI works in",summary:"Move this AI connection into another tenant your person belongs to (core.agent.tenant.list). Plan and commit only, never a review_entries card. If step_up_required returns confirm_url, ask the person to confirm there, wait with core.agent.confirm.status and retry. Keeps the connection level, capped by the destination role. Use own tenant_id to return. The target tenant's sign-in 2FA policy applies at every permission level. If refused for sign-in, sign in to that tenant in the browser first.",keywords:&["tenant","switch","workspace","membership","change","enter","move"],capability:SIGNED_IN,input:tenant_schema,output:switch_output,handler:Handler::SafeWrite(&SwitchTenant),channels:AGENT_ONLY,step_up:&[bilibi_user::SIGN_IN] },
         Operation { key:SWITCH_COMPANY,title:"Switch the company this AI works in",summary:"Choose the company of the current tenant this AI connection works in, as the top-bar company switcher does in the browser. Plan and commit only, never a review_entries card.",keywords:&["company","switch","desk","workplace","current","change"],capability:SIGNED_IN,input:company_schema,output:switch_output,handler:Handler::SafeWrite(&SwitchCompany),channels:AGENT_ONLY,step_up:&[] },
     ],
         guides: &[],

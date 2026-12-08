@@ -134,14 +134,14 @@ webhook_setting!(
     120,
     1_000_000.0,
     "Webhook delivery limit",
-    "Most webhooks each receiver accepts per rate window, on each server."
+    "Most webhooks each receiver accepts per tenant per rate window, on each server."
 );
 webhook_setting!(
     WEBHOOK_SETTINGS.sender_rate_limit,
     120,
     1_000_000.0,
     "Webhook sender limit",
-    "Most webhook attempts one sender can make to each receiver per rate window, on each server."
+    "Most webhook attempts one sender can make to each receiver per tenant per rate window, on each server."
 );
 webhook_setting!(
     WEBHOOK_SETTINGS.window_ms,

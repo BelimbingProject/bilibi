@@ -17,11 +17,16 @@
 //! - a filled trap field is spam the same way;
 //! - a good submission reaches the owner once, and its replay answers with
 //!   the same receipt without calling the owner again;
+//! - respelled copies of that ticket (a zero or a plus before the issue time,
+//!   an uppercase or plus-signed signature) go back expired and never reach
+//!   the owner;
 //! - the owner's refusal shows its words on the page's receipt;
 //! - past the tenant's places for the hour the answer is `?busy=1` and the
 //!   owner is not called;
 //! - tenant 1's ticket posted to tenant 2's hostname is not accepted there;
-//! - the abuse counts (trap, too fast, busy, expired) were written.
+//! - the abuse counts (trap, too fast, busy, expired) were written;
+//! - on tenant 2's site, two copies of one ticket posted at once both answer
+//!   with its one receipt: spam, a free place and the hour's last place.
 use bilibi_base::public::{
     Acted, Action, ActionFuture, ActionRequest, ActionService, Checks, Public, PublicAction,
     PublicPage, PublicScope, Receipt, SenderBudget, PUBLIC_ACTIONS, PUBLIC_PAGES,
@@ -398,7 +403,17 @@ async fn main() -> Result<std::process::ExitCode> {
         landed.body.contains("Thank you") && CALLS.load(Ordering::SeqCst) == 0,
     )?;
 
-    let ticket = ticket_of(&page().await?.body)?;
+    // A signature with a byte under 16, which a plus sign can also spell.
+    let (ticket, plus_at) = loop {
+        let ticket = ticket_of(&page().await?.body)?;
+        let start = ticket.rfind('~').ok_or(Error::Internal)? + 1;
+        let zero = (start..ticket.len())
+            .step_by(2)
+            .find(|&at| ticket.as_bytes()[at] == b'0');
+        if let Some(at) = zero {
+            break (ticket, at);
+        }
+    };
     tokio::time::sleep(Duration::from_secs(3)).await;
     let good = post(form(&ticket, "ana@example.test", ""), origin.clone()).await?;
     check(
@@ -410,6 +425,37 @@ async fn main() -> Result<std::process::ExitCode> {
         "its replay answers with the same receipt and does not call the owner",
         replay.location == good.location && CALLS.load(Ordering::SeqCst) == 1,
     )?;
+    let [version, subject, issued, nonce, signed] = ticket.split('~').collect::<Vec<_>>()[..]
+    else {
+        return Err(Error::Internal);
+    };
+    let mut plus_signed = ticket.clone();
+    plus_signed.replace_range(plus_at..=plus_at, "+");
+    for (label, respelled) in [
+        (
+            "a zero before the issue time",
+            format!("{version}~{subject}~0{issued}~{nonce}~{signed}"),
+        ),
+        (
+            "a plus before the issue time",
+            format!("{version}~{subject}~+{issued}~{nonce}~{signed}"),
+        ),
+        (
+            "an uppercase signature",
+            format!(
+                "{version}~{subject}~{issued}~{nonce}~{}",
+                signed.to_ascii_uppercase()
+            ),
+        ),
+        ("a plus-signed signature byte", plus_signed),
+    ] {
+        let reply = post(form(&respelled, "ana@example.test", ""), origin.clone()).await?;
+        check(
+            &format!("the ticket with {label} goes back expired, never to the owner"),
+            reply.location == format!("{PATH}?expired=1&utm_source=walkthrough")
+                && CALLS.load(Ordering::SeqCst) == 1,
+        )?;
+    }
 
     let ticket = ticket_of(&page().await?.body)?;
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -498,11 +544,69 @@ async fn main() -> Result<std::process::ExitCode> {
         receipts == 4,
     )?;
 
+    // Two copies of one ticket at once (a double submit). Writes to the
+    // receipts are held back until both copies are waiting, so both have
+    // passed the replay check before either has a receipt.
+    db.release();
+    let two_page = || async { request(&address, TWO, "GET", PATH, None, "").await };
+    for (label, trap, owner_calls) in [
+        ("two copies of one spam ticket at once", "I am a robot", 0),
+        ("two copies of one ticket at once, a place free", "", 1),
+        (
+            "two copies of one ticket at once, for the last place",
+            "",
+            1,
+        ),
+    ] {
+        let ticket = ticket_of(&two_page().await?.body)?;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let calls = CALLS.load(Ordering::SeqCst);
+        let body = form(&ticket, "dee@example.test", trap);
+        let copy = || request(&address, TWO, "POST", PATH, Some(&two), &body);
+        let gate = pool.open();
+        let held = gate.get().await?;
+        held.batch_execute("BEGIN; LOCK TABLE public_receipts IN EXCLUSIVE MODE")
+            .await?;
+        let release = async {
+            let mut waiting = 0_i64;
+            for _ in 0..100 {
+                waiting = held
+                    .query_one(
+                        "SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted AND pid IN (SELECT pid FROM pg_stat_activity WHERE datname=current_database())",
+                        &[],
+                    )
+                    .await?
+                    .get(0);
+                if waiting == 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            held.batch_execute("COMMIT").await?;
+            Ok::<_, Error>(waiting)
+        };
+        let (first, second, waiting) = tokio::join!(copy(), copy(), release);
+        let (first, second) = (first?, second?);
+        println!(
+            "answers: {} {:?} and {} {:?}",
+            first.status, first.location, second.status, second.location
+        );
+        check(
+            &format!("{label}: both answer with its one receipt"),
+            waiting? == 2
+                && first.status == 303
+                && second.status == 303
+                && first.location.contains("?receipt=")
+                && first.location == second.location
+                && CALLS.load(Ordering::SeqCst) == calls + owner_calls,
+        )?;
+    }
+
     let _ = stop.send(());
     server
         .await
         .map_err(|_| Error::Internal)?
         .map_err(|_| Error::Internal)?;
-    println!("public actions: ticket, Origin, fill time, trap field, replay, refusal, places, cross-tenant and abuse counts passed");
+    println!("public actions: ticket, Origin, fill time, trap field, replay, refusal, places, cross-tenant, abuse counts and double submits passed");
     Ok(std::process::ExitCode::SUCCESS)
 }

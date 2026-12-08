@@ -5,18 +5,25 @@
 //! Proves:
 //! 1. Queue records `ai_connection_id` on AI-queued jobs (historical reference,
 //!    no Core FK) and leaves it NULL on browser-queued jobs.
-//! 2. Turning AI Connect off (`core.agent.tenant_ai.switch_off`) moves that
-//!    tenant's not-yet-started AI-queued jobs to `held` (`hold_reason =
-//!    'ai_tenant_off'`) in the same transaction, while an already-running
-//!    (`executing`) AI job, browser-queued jobs, and other tenants' AI jobs are
-//!    untouched.
+//! 2. Turning AI Connect off (`core.agent.tenant_ai.switch_off`) waits for
+//!    in-flight AI write transactions (`AgentAccess::prove(lock = true)`),
+//!    holds Hold-policy AI-started jobs (`available`, `scheduled`, `retryable`,
+//!    later continuation slices queued via `Queue::enqueue_next`, and expired
+//!    leases caught at claim time) with `hold_reason = 'ai_tenant_off'`, and
+//!    cancels default Cancel-policy workers with `failure_code = 'ai_tenant_off'`
+//!    in the same transaction, while running attempts finish their current slice
+//!    and browser-queued and other-tenant AI jobs stay untouched.
 //! 3. Turning AI Connect back on in the browser resumes nothing by itself, and
 //!    an AI app cannot resume a held job.
 //! 4. Bulk Data import (`/imports/{id}`) and update (`/updates/{id}`) pages
 //!    show a held run as waiting because AI Connect was turned off and let its
 //!    starter resume or cancel it in the browser; resumed runs finish cleanly
 //!    through the real Queue executor.
-//! 5. Audit (`base_audit_mutations`) records each hold and each resume.
+//! 5. A browser resume takes the work over: a held multi-slice job resumed
+//!    while AI Connect is still off loses `ai_connection_id`, so its next
+//!    slice is available, not held.
+//! 6. Audit (`base_audit_mutations`) records switch-off holds and cancels,
+//!    continuation slices queued while AI Connect is off, and browser resumes.
 //!
 //! Pass `--serve` with `APP_ORIGIN` and `BIND_ADDR` to serve a disposable
 //! instance with held AI-queued import and bulk-update runs for browser proof.
@@ -27,13 +34,161 @@ use bilibi_base::bulk_data::{BulkData, RunState, UpdateState};
 use bilibi_core::agent::{
     AgentAccess, Decision, OAuthError, CLIENT_ID, MANAGE_TENANT_SWITCH, SWITCH_OFF_TENANT_AI,
 };
-use bilibi_database::{Db, Error, Result};
-use bilibi_queue::{Config, Executor, State};
+use bilibi_database::{Db, Error, MutationBoundary, Result};
+use bilibi_module_registry::{Contribution, Layer, Module, Provenance, Service};
+use bilibi_queue::{
+    Config, Execution, Executor, Handler, HandlerBinding, HandlerFuture, HandlerService,
+    OnAiTenantOff, Outcome, Queue, State, Worker, AI_TENANT_OFF_POLICIES, HANDLERS, WORKERS,
+};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::sync::{
+    atomic::{AtomicBool, AtomicI64, Ordering},
+    Arc, OnceLock,
+};
 use std::time::Duration;
-use tokio::{io::AsyncReadExt, io::AsyncWriteExt, net::TcpStream, sync::watch};
+use tokio::{
+    io::AsyncReadExt,
+    io::AsyncWriteExt,
+    net::TcpStream,
+    sync::{watch, Notify},
+};
+
+const SLICE_MODULE: &str = "base/hold_ai_jobs_slice";
+const SLICE_WORKER: &str = "base/hold-ai-jobs-slice";
+const SLICE_SERVICE: &str = "base/hold_ai_jobs_slice.handler";
+
+static SLICE1_STARTED: OnceLock<Arc<Notify>> = OnceLock::new();
+static SLICE1_PROCEED: OnceLock<Arc<Notify>> = OnceLock::new();
+static SLICE2_JOB_ID: AtomicI64 = AtomicI64::new(0);
+static SLICE2_RAN: AtomicBool = AtomicBool::new(false);
+static SLICE3_JOB_ID: AtomicI64 = AtomicI64::new(0);
+static SLICE3_RAN: AtomicBool = AtomicBool::new(false);
+
+fn slice1_started() -> &'static Arc<Notify> {
+    SLICE1_STARTED.get_or_init(|| Arc::new(Notify::new()))
+}
+fn slice1_proceed() -> &'static Arc<Notify> {
+    SLICE1_PROCEED.get_or_init(|| Arc::new(Notify::new()))
+}
+
+struct SliceHandler {
+    queue: Arc<Queue>,
+}
+
+impl Handler for SliceHandler {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
+        Box::pin(async move {
+            let slice = args["slice"].as_i64().unwrap_or(0);
+            if slice == 3 {
+                SLICE3_RAN.store(true, Ordering::SeqCst);
+                return Outcome::Completed;
+            }
+            if slice == 2 {
+                SLICE2_RAN.store(true, Ordering::SeqCst);
+            } else {
+                slice1_started().notify_one();
+                db.release();
+                slice1_proceed().notified().await;
+            }
+            let Some(scope) = execution.scope() else {
+                return Outcome::Cancel("missing_scope");
+            };
+            let Ok(client) = db.get_mut().await else {
+                return Outcome::Retry("db_unavailable");
+            };
+            let Ok(mut tx) = execution
+                .begin(client, "web.hold_ai_jobs.slice_continue")
+                .await
+            else {
+                return Outcome::Retry("tx_unavailable");
+            };
+            let Ok(next) = self
+                .queue
+                .enqueue_next(
+                    &mut tx,
+                    execution,
+                    scope,
+                    SLICE_WORKER,
+                    json!({"slice": slice + 1}),
+                )
+                .await
+            else {
+                return Outcome::Retry("enqueue_failed");
+            };
+            if tx.commit().await.is_err() {
+                return Outcome::Retry("commit_failed");
+            }
+            let next_id = if slice == 2 {
+                &SLICE3_JOB_ID
+            } else {
+                &SLICE2_JOB_ID
+            };
+            next_id.store(next.id(), Ordering::SeqCst);
+            Outcome::Completed
+        })
+    }
+}
+
+fn slice_args(args: Value) -> Result<Value> {
+    if args["slice"].as_i64().is_some_and(|n| (1..=3).contains(&n)) {
+        Ok(args)
+    } else {
+        Err(Error::Invalid)
+    }
+}
+
+inventory::submit! {
+    Module {
+        id: SLICE_MODULE,
+        layer: Layer::Base,
+        dependencies: &["base/queue", "base/database"],
+        migrations: &[],
+        services: &[Service {
+            id: SLICE_SERVICE,
+            factory: |services| {
+                let queue = services.get::<Queue>(bilibi_queue::SERVICE)?;
+                Ok(Arc::new(HandlerService(Arc::new(SliceHandler { queue }))))
+            },
+        }],
+    }
+}
+inventory::submit! {
+    Contribution::new(
+        WORKERS,
+        SLICE_WORKER,
+        Provenance { module: SLICE_MODULE, source: file!(), line: line!() },
+        &Worker {
+            max_attempts: 3,
+            validate: slice_args,
+        },
+    )
+}
+inventory::submit! {
+    Contribution::new(
+        AI_TENANT_OFF_POLICIES,
+        SLICE_WORKER,
+        Provenance { module: SLICE_MODULE, source: file!(), line: line!() },
+        &OnAiTenantOff::Hold,
+    )
+}
+inventory::submit! {
+    Contribution::new(
+        HANDLERS,
+        SLICE_WORKER,
+        Provenance { module: SLICE_MODULE, source: file!(), line: line!() },
+        &HandlerBinding {
+            service: SLICE_SERVICE,
+            capability: "admin.import.create",
+        },
+    )
+}
 
 fn internal(error: impl std::fmt::Display) -> Error {
     eprintln!("walkthrough error: {error}");
@@ -305,6 +460,10 @@ async fn main() -> Result<()> {
     let contracts = app
         .services
         .get::<PageContracts>(bilibi_base::agent_api::page::SERVICE)?;
+    let queue = app.services.get::<Queue>(bilibi_queue::SERVICE)?;
+    let mutations = app
+        .services
+        .get::<MutationBoundary>("base/database.mutations")?;
 
     let server_app = app.clone();
     tokio::spawn(async move {
@@ -375,6 +534,8 @@ async fn main() -> Result<()> {
             MANAGE_TENANT_SWITCH,
             "admin.import.view",
             "admin.import.create",
+            "admin.export.view",
+            "admin.person.export",
             "admin.bulk-update.view",
             "admin.person.list",
             "admin.person.view",
@@ -508,20 +669,41 @@ async fn main() -> Result<()> {
     );
     let update_cancel_id = op_result(&c4)["id"].as_i64().unwrap_or(0);
 
-    // Queue an AI fast-load import that we simulate as already executing (started before shutoff).
-    let (_, c_exec) = api_plan_and_commit(
+    // Queue an AI fast-load import that we simulate as retryable (attempt = 1, attempted_at set)
+    // before shutoff to prove B1(b): retryable AI jobs are held too.
+    let (_, c_retry) = api_plan_and_commit(
         &addr,
         &token_t1,
         "base.bulk_data.import.load",
         json!({
             "record_type": "core.product.create",
-            "file_name": "ai-already-running.json",
+            "file_name": "ai-retryable.json",
             "columns": ["code", "name", "kind", "base_unit"],
-            "rows": [["HOLD-RUN-1", "Already Running Item", "goods", "pcs"]]
+            "rows": [["HOLD-RETRY-1", "Retryable Item", "goods", "pcs"]]
         }),
     )
     .await?;
-    let import_running_id = op_result(&c_exec)["id"].as_i64().unwrap_or(0);
+    let import_retryable_id = op_result(&c_retry)["id"].as_i64().unwrap_or(0);
+
+    // Queue an AI bulk export (OnAiTenantOff::Cancel) to prove B3: non-hold workers are
+    // cancelled with failure_code = ai_tenant_off instead of getting stuck in held.
+    let (p_exp, c_exp) = api_plan_and_commit(
+        &addr,
+        &token_t1,
+        "base.bulk_data.export.start",
+        json!({
+            "record_type": "core/person.contacts",
+            "columns": ["name", "code"],
+            "filter": "{}"
+        }),
+    )
+    .await?;
+    checks.check(
+        "AI bulk export (Cancel policy) queued",
+        p_exp.status == 200 && c_exp.status == 200,
+        format!("plan={} commit={}", p_exp.status, c_exp.status),
+    );
+    let export_cancel_id = op_result(&c_exp)["id"].as_i64().unwrap_or(0);
 
     // Queue a Tenant 2 AI fast-load import (must be unaffected by Tenant 1 shutoff).
     let (_, c_t2) = api_plan_and_commit(
@@ -580,11 +762,20 @@ async fn main() -> Result<()> {
         .await?
         .job_id
         .ok_or(Error::Internal)?;
-    let job_import_running: i64 = bulk
-        .run(&**db.get().await?, &browser_t1, import_running_id)
+    let job_import_retryable: i64 = bulk
+        .run(&**db.get().await?, &browser_t1, import_retryable_id)
         .await?
         .job_id
         .ok_or(Error::Internal)?;
+    let job_export_cancel: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT job_id FROM base_bulk_data_exports WHERE tenant_id=1 AND id=$1",
+            &[&export_cancel_id],
+        )
+        .await?
+        .get(0);
     let job_import_browser: i64 = bulk
         .run(&**db.get().await?, &browser_t1, import_browser_id)
         .await?
@@ -595,6 +786,51 @@ async fn main() -> Result<()> {
         .await?
         .job_id
         .ok_or(Error::Internal)?;
+
+    // N2: Verify base.bulk_data.update.resume is not offered to AI connections.
+    let ops_reply = send_http(
+        &addr,
+        "GET",
+        "/api/v1/search?q=bulk_data.update",
+        &[("Authorization", &format!("Bearer {token_t1}"))],
+        b"",
+    )
+    .await?;
+    let desc_reply = send_http(
+        &addr,
+        "GET",
+        "/api/v1/operations/base.bulk_data.update.resume",
+        &[("Authorization", &format!("Bearer {token_t1}"))],
+        b"",
+    )
+    .await?;
+    checks.check(
+        "N2: base.bulk_data.update.resume is absent from AI search and describe",
+        ops_reply.status == 200
+            && !ops_reply.body.contains("base.bulk_data.update.resume")
+            && desc_reply.status == 404,
+        format!("search={} describe={}", ops_reply.status, desc_reply.status),
+    );
+
+    // Enqueue slice 1 of our AI-started walkthrough slice worker so the real executor
+    // is actively executing it when AI Connect turns off (B1a).
+    let ai_scope_t1 = browser_t1.clone().for_agent(
+        conn_t1,
+        Some(session_t1_id.as_str()),
+        "walkthrough-slice".into(),
+        None,
+    );
+    let job_slice1 = {
+        let client = db.get_mut().await?;
+        let mut tx = mutations
+            .begin(client, ai_scope_t1.mutation_context("walkthrough.slice1"))
+            .await?;
+        let j = queue
+            .enqueue_for(&mut tx, &ai_scope_t1, SLICE_WORKER, json!({"slice": 1}))
+            .await?;
+        tx.commit().await?;
+        j.id()
+    };
 
     {
         let client = db.get().await?;
@@ -637,23 +873,147 @@ async fn main() -> Result<()> {
             ),
         );
 
-        // Mark job_import_running as already executing (in-flight when shutoff happens).
+        // Mark job_import_retryable as retryable with attempt=1, attempted_at set (B1b).
         client
             .execute(
-                "UPDATE base_queue_jobs SET state='executing', attempt=1, attempted_at=clock_timestamp(), lease_token='in-flight-token', lease_expires_at=clock_timestamp()+interval '5 minutes' WHERE id=$1",
-                &[&job_import_running],
+                "UPDATE base_queue_jobs SET state='retryable', attempt=1, attempted_at=clock_timestamp(), available_at=clock_timestamp()+interval '10 minutes' WHERE id=$1",
+                &[&job_import_retryable],
+            )
+            .await?;
+        // Keep the 4 browser-testable held jobs + export scheduled 10 minutes out briefly
+        // so starting the executor to claim slice 1 does not run them before switch-off.
+        client
+            .execute(
+                "UPDATE base_queue_jobs SET state='scheduled', available_at=clock_timestamp()+interval '10 minutes' WHERE id = ANY($1)",
+                &[&vec![job_import_resume, job_import_cancel, job_update_resume, job_update_cancel, job_export_cancel, job_import_t2]],
             )
             .await?;
     }
 
-    // 2. Turn Tenant 1 AI Connect off through the reviewed operation.
-    let (sp, sc) = api_plan_and_commit(&addr, &token_t1, SWITCH_OFF_TENANT_AI, json!({})).await?;
+    // Start the real Queue executor now so slice 1 is genuinely executing when switch-off runs.
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let executor = Executor::from_services(
+        &app.services,
+        &pool,
+        Config {
+            concurrency: 1,
+            poll_interval: Duration::from_millis(100),
+            ..Config::default()
+        },
+    )
+    .map_err(|e| internal(format!("executor: {e:?}")))?;
+    let exec_handle = tokio::spawn(async move {
+        let _ = executor.run(shutdown_rx).await;
+    });
+
+    // Wait for slice 1 to be actively executing inside the real executor.
+    tokio::time::timeout(Duration::from_secs(10), slice1_started().notified())
+        .await
+        .map_err(|_| internal("slice 1 did not start"))?;
+
+    // B2: Open a concurrent AI write transaction on its own task (ADR 38) through
+    // AgentAccess::prove(lock = true) with NO job inserted before switch-off starts
+    // (so Queue's own hold lock is not held yet). Switch-off must wait on the
+    // Settings shared lock acquired by prove(lock = true), then hold the job once
+    // the in-flight transaction inserts it and commits.
+    let inflight_ready = Arc::new(Notify::new());
+    let inflight_commit = Arc::new(Notify::new());
+    let inflight_ready_bg = inflight_ready.clone();
+    let inflight_commit_bg = inflight_commit.clone();
+    let pool_bg = pool.clone();
+    let mutations_bg = mutations.clone();
+    let grants_bg = grants.clone();
+    let token_inflight = token_t1.clone();
+    let ai_scope_bg = ai_scope_t1.clone();
+    let queue_bg = queue.clone();
+    let inflight_task = tokio::spawn(async move {
+        let mut inflight_db = pool_bg.open();
+        let claims = grants_bg
+            .authenticate(&inflight_db, &token_inflight, None)
+            .await
+            .map_err(|e| internal(format!("inflight authenticate: {e:?}")))?;
+        let inflight_client = inflight_db.get_mut().await?;
+        let mut inflight_tx = mutations_bg
+            .begin(
+                inflight_client,
+                ai_scope_bg.mutation_context("walkthrough.inflight_ai"),
+            )
+            .await?;
+        let proved_scope = grants_bg
+            .prove(
+                inflight_tx.sql(),
+                &claims,
+                true,
+                "walkthrough-inflight-b2",
+                None,
+            )
+            .await
+            .map_err(|e| internal(format!("inflight prove: {e:?}")))?;
+        inflight_ready_bg.notify_one();
+        inflight_commit_bg.notified().await;
+        let job_id = queue_bg
+            .enqueue_for(
+                &mut inflight_tx,
+                &proved_scope,
+                SLICE_WORKER,
+                json!({"slice": 3}),
+            )
+            .await?
+            .id();
+        inflight_tx.commit().await?;
+        Ok::<i64, Error>(job_id)
+    });
+    tokio::time::timeout(Duration::from_secs(10), inflight_ready.notified())
+        .await
+        .map_err(|_| internal("inflight tx did not acquire shared lock via prove(lock=true)"))?;
+
+    // 2. Turn Tenant 1 AI Connect off concurrently while inflight_tx holds the shared lock.
+    // Poll pg_stat_activity until the switch-off backend actually waits on the advisory lock
+    // (never a fixed sleep, which would pass on a slow runner even without prove's lock).
+    let addr_bg = addr.clone();
+    let token_bg = token_t1.clone();
+    let switch_task = tokio::spawn(async move {
+        api_plan_and_commit(&addr_bg, &token_bg, SWITCH_OFF_TENANT_AI, json!({})).await
+    });
+    let wait_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut waited_for_inflight = false;
+    while tokio::time::Instant::now() < wait_deadline {
+        if switch_task.is_finished() {
+            break;
+        }
+        let waiting: i64 = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND wait_event = 'advisory'",
+                &[],
+            )
+            .await?
+            .get(0);
+        if waiting > 0 && !switch_task.is_finished() {
+            waited_for_inflight = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    inflight_commit.notify_one();
+    let job_inflight_tx = inflight_task
+        .await
+        .map_err(|e| internal(format!("inflight task: {e}")))??;
+    let (sp, sc) = switch_task
+        .await
+        .map_err(|e| internal(format!("switch task: {e}")))??;
     let held_count = op_result(&sc)["held_jobs"].as_u64().unwrap_or(999);
+    let cancelled_count = op_result(&sc)["cancelled_jobs"].as_u64().unwrap_or(999);
     checks.check(
-        "Tenant switch off holds the 4 not-yet-started AI jobs in the same transaction",
-        sp.status == 200 && sc.status == 200 && held_count == 4,
+        "B2 & B3: Switch-off waits for in-flight AI tx, holds 6 Hold-policy jobs (incl. retryable & in-flight) and cancels 1 Cancel-policy export",
+        waited_for_inflight
+            && sp.status == 200
+            && sc.status == 200
+            && held_count == 6
+            && cancelled_count == 1,
         format!(
-            "plan={} commit={} held_jobs={held_count}",
+            "waited={waited_for_inflight} plan={} commit={} held_jobs={held_count} cancelled_jobs={cancelled_count}",
             sp.status, sc.status
         ),
     );
@@ -664,75 +1024,194 @@ async fn main() -> Result<()> {
         let s_imp_can = bilibi_queue::lookup(&**client, 1, job_import_cancel).await?;
         let s_upd_res = bilibi_queue::lookup(&**client, 1, job_update_resume).await?;
         let s_upd_can = bilibi_queue::lookup(&**client, 1, job_update_cancel).await?;
-        let s_running = bilibi_queue::lookup(&**client, 1, job_import_running).await?;
-        let s_browser = bilibi_queue::lookup(&**client, 1, job_import_browser).await?;
+        let s_retry = bilibi_queue::lookup(&**client, 1, job_import_retryable).await?;
+        let s_inflight = bilibi_queue::lookup(&**client, 1, job_inflight_tx).await?;
+        let s_export = bilibi_queue::lookup(&**client, 1, job_export_cancel).await?;
+        let s_slice1 = bilibi_queue::lookup(&**client, 1, job_slice1).await?;
         let s_t2 = bilibi_queue::lookup(&**client, 2, job_import_t2).await?;
         checks.check(
-            "Not-yet-started Tenant 1 AI jobs are held with ai_tenant_off",
+            "Hold-policy AI jobs (including retryable B1b and in-flight B2) are held with ai_tenant_off",
             s_imp_res.state == State::Held
                 && s_imp_res.hold_reason.as_deref() == Some("ai_tenant_off")
                 && s_imp_can.state == State::Held
                 && s_upd_res.state == State::Held
                 && s_upd_res.hold_reason.as_deref() == Some("ai_tenant_off")
-                && s_upd_can.state == State::Held,
+                && s_upd_can.state == State::Held
+                && s_retry.state == State::Held
+                && s_retry.hold_reason.as_deref() == Some("ai_tenant_off")
+                && s_inflight.state == State::Held
+                && s_inflight.hold_reason.as_deref() == Some("ai_tenant_off"),
             format!(
-                "imp_res={:?}({:?}) imp_can={:?} upd_res={:?}({:?}) upd_can={:?}",
-                s_imp_res.state,
-                s_imp_res.hold_reason,
-                s_imp_can.state,
-                s_upd_res.state,
-                s_upd_res.hold_reason,
-                s_upd_can.state
+                "imp_res={:?} retry={:?} inflight={:?}",
+                s_imp_res.state, s_retry.state, s_inflight.state
             ),
         );
         checks.check(
-            "Running AI job, browser job, and Tenant 2 AI job are untouched",
-            s_running.state == State::Executing
-                && s_browser.state == State::Available
-                && s_t2.state == State::Available,
+            "B3: Cancel-policy AI export is cancelled with failure_code=ai_tenant_off",
+            s_export.state == State::Cancelled
+                && s_export.failure_code.as_deref() == Some("ai_tenant_off"),
+            format!("export={:?}({:?})", s_export.state, s_export.failure_code),
+        );
+        checks.check(
+            "Running AI slice 1 and Tenant 2 AI job are untouched by Tenant 1 switch-off",
+            s_slice1.state == State::Executing && s_t2.state == State::Scheduled,
+            format!("slice1={:?} t2={:?}", s_slice1.state, s_t2.state),
+        );
+    }
+
+    // B1(a): Let running slice 1 finish and call Queue::enqueue_next for slice 2 while AI is off.
+    // Slice 2 must preserve ai_connection_id and land directly in held (never run while AI is off).
+    slice1_proceed().notify_one();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let job_slice2 = loop {
+        let id = SLICE2_JOB_ID.load(Ordering::SeqCst);
+        if id > 0 {
+            break id;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(internal("slice 1 did not enqueue slice 2"));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    {
+        let client = db.get().await?;
+        let s_slice2 = bilibi_queue::lookup(&**client, 1, job_slice2).await?;
+        let slice2_conn: Option<i64> = client
+            .query_one(
+                "SELECT ai_connection_id FROM base_queue_jobs WHERE id=$1",
+                &[&job_slice2],
+            )
+            .await?
+            .get(0);
+        checks.check(
+            "B1(a): Continuation slice queued after switch-off keeps ai_connection_id and is immediately held",
+            slice2_conn == Some(conn_t1)
+                && s_slice2.state == State::Held
+                && s_slice2.hold_reason.as_deref() == Some("ai_tenant_off")
+                && !SLICE2_RAN.load(Ordering::SeqCst),
             format!(
-                "running={:?} browser={:?} t2={:?}",
-                s_running.state, s_browser.state, s_t2.state
+                "slice2_id={job_slice2} conn={slice2_conn:?} state={:?} reason={:?} ran={}",
+                s_slice2.state,
+                s_slice2.hold_reason,
+                SLICE2_RAN.load(Ordering::SeqCst)
+            ),
+        );
+
+        // B1(b) expired-lease claim-time hold: now that slice 1 has released the
+        // executor slot while AI Connect is still off, set a Hold-policy AI job to
+        // executing with an expired lease. The real Executor's claim loop must reap
+        // and immediately hold it without incrementing attempt or running it.
+        client
+            .execute(
+                "UPDATE base_queue_jobs
+                 SET state = 'executing',
+                     attempt = 1,
+                     attempted_at = clock_timestamp(),
+                     held_at = NULL,
+                     hold_reason = NULL,
+                     lease_token = 'expired-lease-token',
+                     lease_expires_at = clock_timestamp() - interval '1 minute'
+                 WHERE id = $1",
+                &[&job_import_retryable],
+            )
+            .await?;
+    }
+    let exp_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let s_expired = loop {
+        let status = bilibi_queue::lookup(&**db.get().await?, 1, job_import_retryable).await?;
+        if status.state == State::Held || tokio::time::Instant::now() >= exp_deadline {
+            break status;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    checks.check(
+        "B1(b): Expired lease of AI job while AI Connect is off is held by claim without running",
+        s_expired.state == State::Held
+            && s_expired.hold_reason.as_deref() == Some("ai_tenant_off")
+            && s_expired.attempt == 1,
+        format!(
+            "state={:?} reason={:?} attempt={}",
+            s_expired.state, s_expired.hold_reason, s_expired.attempt
+        ),
+    );
+
+    // C2: The starter resumes held slice 2 in the browser while AI Connect is
+    // still off. A browser resume takes the work over: slice 2 runs, and the
+    // slice 3 it queues is no longer AI work, so it is available, not held.
+    {
+        let client = db.get_mut().await?;
+        let mut tx = mutations
+            .begin(
+                client,
+                browser_t1.mutation_context("walkthrough.resume_slice2"),
+            )
+            .await?;
+        bilibi_queue::resume_for(&mut tx, &browser_t1, job_slice2).await?;
+        tx.commit().await?;
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let job_slice3 = loop {
+        let id = SLICE3_JOB_ID.load(Ordering::SeqCst);
+        if id > 0 {
+            break id;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(internal("resumed slice 2 did not enqueue slice 3"));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let mut s_slice3 = bilibi_queue::lookup(&**db.get().await?, 1, job_slice3).await?;
+    let first_slice3_state = s_slice3.state;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while s_slice3.state != State::Completed
+        && s_slice3.state != State::Held
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        s_slice3 = bilibi_queue::lookup(&**db.get().await?, 1, job_slice3).await?;
+    }
+    {
+        let client = db.get().await?;
+        let conns: Vec<Option<i64>> = client
+            .query(
+                "SELECT ai_connection_id FROM base_queue_jobs WHERE id = ANY($1) ORDER BY id",
+                &[&vec![job_slice2, job_slice3]],
+            )
+            .await?
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        let audit_conn: Option<i64> = client
+            .query_opt(
+                "SELECT (old_values->>'ai_connection_id')::bigint FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='base/queue.job' AND auditable_id=$1 AND old_values->>'state'='held' AND new_values->>'state'='available'",
+                &[&job_slice2.to_string()],
+            )
+            .await?
+            .and_then(|row| row.get(0));
+        checks.check(
+            "C2: Browser resume of a held slice while AI Connect is off clears ai_connection_id; its next slice is available, not held, and runs",
+            SLICE2_RAN.load(Ordering::SeqCst)
+                && conns == vec![None, None]
+                && first_slice3_state != State::Held
+                && s_slice3.state == State::Completed
+                && s_slice3.hold_reason.is_none()
+                && SLICE3_RAN.load(Ordering::SeqCst)
+                && audit_conn == Some(conn_t1),
+            format!(
+                "slice3_id={job_slice3} first_state={first_slice3_state:?} state={:?} reason={:?} conns={conns:?} slice3_ran={} audit_old_conn={audit_conn:?}",
+                s_slice3.state,
+                s_slice3.hold_reason,
+                SLICE3_RAN.load(Ordering::SeqCst)
             ),
         );
     }
 
-    // Release the simulated in-flight lease back to retryable so it finishes when executor runs
-    // (or complete it via normal executor rules; here we restore it to available with attempt=1
-    // so the executor finishes it cleanly).
-    {
-        db.get()
-            .await?
-            .execute(
-                "UPDATE base_queue_jobs SET state='retryable', lease_token=NULL, lease_expires_at=NULL, available_at=clock_timestamp() WHERE id=$1",
-                &[&job_import_running],
-            )
-            .await?;
-    }
-
-    // Start the real Queue executor now: it must run browser_import and import_running to completion
-    // while leaving all 4 held jobs untouched in `held`.
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let executor = Executor::from_services(
-        &app.services,
-        &pool,
-        Config {
-            concurrency: 2,
-            poll_interval: Duration::from_millis(100),
-            ..Config::default()
-        },
-    )
-    .map_err(|e| internal(format!("executor: {e:?}")))?;
-    let exec_handle = tokio::spawn(async move {
-        let _ = executor.run(shutdown_rx).await;
-    });
-
     let browser_final = wait_for_import_done(db, &bulk, &browser_t1, import_browser_id).await?;
-    let running_final = wait_for_import_done(db, &bulk, &browser_t1, import_running_id).await?;
     checks.check(
-        "Executor completes browser-queued and already-started jobs while leaving held jobs untouched",
-        browser_final == RunState::Completed && running_final == RunState::Completed,
-        format!("browser={browser_final:?} already_started={running_final:?}"),
+        "Executor completes browser-queued import while leaving held jobs untouched",
+        browser_final == RunState::Completed,
+        format!("browser={browser_final:?}"),
     );
 
     if serve {
@@ -833,7 +1312,10 @@ async fn main() -> Result<()> {
     checks.check(
         "AI app cannot resume held import or held bulk update",
         (ai_res_imp.status == 403 || ai_res_imp.json()["valid"] == false)
-            && (ai_res_upd.status == 403 || ai_res_upd.json()["valid"] == false),
+            && (ai_res_upd.status == 400
+                || ai_res_upd.status == 403
+                || ai_res_upd.status == 404
+                || ai_res_upd.json()["valid"] == false),
         format!(
             "import_resume={}({}) update_resume={}({})",
             ai_res_imp.status,
@@ -905,19 +1387,8 @@ async fn main() -> Result<()> {
         ),
     );
 
-    // 7. Browser starter resumes held bulk update #1 and cancels held bulk update #2.
-    contracts
-        .submit(
-            db,
-            &Call {
-                scope: &browser_t1,
-                credential: session_t1_raw,
-                service: "base/bulk_data.pages",
-                event: "resume_update",
-                contract: "base.bulk_data.update.resume",
-            },
-            json!({"update_id": update_resume_id, "version": upd_ver}),
-        )
+    // 7. Browser starter resumes held bulk update #1 (Pending::HumanOnly) and cancels held bulk update #2.
+    bulk.resume_update_in_browser(db, &browser_t1, update_resume_id, upd_ver)
         .await
         .map_err(|e| internal(format!("resume update: {e:?}")))?;
     let resumed_update_state =
@@ -961,12 +1432,20 @@ async fn main() -> Result<()> {
         ),
     );
 
-    // 8. Audit records each hold and each resume.
+    // 8. Audit records each hold (6 from switch-off + 1 continuation slice = 7),
+    // each AI-off cancel (1), and each resume (import, update and slice 2 = 3).
     {
         let client = db.get().await?;
         let held_audit_count: i64 = client
             .query_one(
                 "SELECT count(*) FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='base/queue.job' AND new_values->>'state'='held' AND new_values->>'hold_reason'='ai_tenant_off'",
+                &[],
+            )
+            .await?
+            .get(0);
+        let cancelled_audit_count: i64 = client
+            .query_one(
+                "SELECT count(*) FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='base/queue.job' AND new_values->>'state'='cancelled' AND new_values->>'failure_code'='ai_tenant_off'",
                 &[],
             )
             .await?
@@ -979,9 +1458,9 @@ async fn main() -> Result<()> {
             .await?
             .get(0);
         checks.check(
-            "Audit records every hold (4) and every resume (2)",
-            held_audit_count == 4 && resumed_audit_count == 2,
-            format!("held_mutations={held_audit_count} resumed_mutations={resumed_audit_count}"),
+            "Audit records switch-off and off-slice holds (7), AI-off cancel (1) and resumes (3)",
+            held_audit_count == 7 && cancelled_audit_count == 1 && resumed_audit_count == 3,
+            format!("held_mutations={held_audit_count} cancelled_mutations={cancelled_audit_count} resumed_mutations={resumed_audit_count}"),
         );
     }
 

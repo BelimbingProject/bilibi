@@ -8,7 +8,7 @@ Bilibi uses the same operation contracts for an import as it does when you add r
 
 ## Administration › Bulk data
 
-**Imports** (`/imports`) uploads files and shows import runs. **Exports** (`/exports`) shows CSV files from record lists. **Bulk updates** (`/updates`) shows changes started on record lists. Each history has its own access grant and lists only your runs at your current desk.
+**Imports** (`/imports`) uploads files and shows import runs. **Exports** (`/exports`) shows CSV files from record lists. **Bulk updates** (`/updates`) shows changes started on record lists. Each history has its own access grant and lists only your runs at your current desk. Without a desk, Imports still shows a summary of the runs you started in the current tenant: record type, last recorded status, row count and time. Files, mappings, row details and import actions still require the run’s desk.
 
 ## Universal discovery and opting in
 
@@ -109,7 +109,7 @@ This seam supports [CX lead import 117](https://github.com/cx2027/bilibi-dom-cx/
 | `previewing`, `previewed` | The dry run is working or finished. The owner's preview checks each row before any import writes. |
 | `running`, `completed` | Rows are being written, or all are done; the person gets a notice |
 | `paused` | Temporarily paused by its person (`base.bulk_data.import.pause`); rows already written stay, and **Continue** (`base.bulk_data.import.resume`) picks up from `next_row` without duplicates |
-| `held` (display state) | An AI-queued run whose job had not begun when AI Connect was turned off for the tenant. Turning AI Connect back on does not resume it; the person who started it can **Resume** (`base.bulk_data.import.resume`) or cancel it in the browser |
+| `held` (display state) | An AI-started run whose current or continuation job was held when AI Connect was turned off for the tenant. Turning AI Connect back on does not resume it; the person who started it can **Resume** (`base.bulk_data.import.resume`) or cancel it in the browser |
 | `undoing`, `undone` | Created records are being checked and removed, or the undo has finished; changed and protected records stay and are listed |
 | `cancelled` | Stopped during the import; rows already written stay and can still be undone when the type supports `ImportUndo`. A cancelled check returns to `draft` |
 | `stopped` (display state) | The job ended before finishing. Use **Continue** to retry from the next unprocessed row once you have access and the source file is available, or cancel the run. |
@@ -157,7 +157,7 @@ For a company-scoped Grid table, import, export and their agent operations autho
 | `cancelled` | Stopped by its person; records already updated stay and are listed |
 | `failed` | Ended before updating anything (too many records, none matched, access lost), in words |
 | `stopped` (read only) | The job ended without finishing; records already updated stay |
-| `held` (display state) | An AI-queued update whose job had not begun when AI Connect was turned off for the tenant. The person who started it can **Resume** (`base.bulk_data.update.resume`) or cancel it in the browser; turning AI Connect back on does not resume it |
+| `held` (display state) | An AI-started update whose current or continuation job was held when AI Connect was turned off for the tenant. The person who started it can **Resume** (`Pending::HumanOnly`, browser-only) or cancel it in the browser; turning AI Connect back on does not resume it |
 
 - **Start** from the list's selection bar (Contacts: tick rows, or tick the page and **Select all N matching**, then **Set kind…**) or `base.bulk_data.update.start`: the field, the value as text (converted as an import converts a cell), and either the ticked `ids` or the list's `filter` (`{}` for every record; naming neither, or both, is refused), with `except_ids` for the rows unticked after "Select all N matching", which the bar counts as "599 of 600". Unticked rows are left out before `bulk_data.update_max_records` counts, and are bounded only by what a selection holds (`Selection::MAX_KEYS`). It needs `admin.bulk-update.view` and the type's bulk-update capability, and is filed under the company the person works in now; fields restricted for the person are not offered. More than `bulk_data.update_max_records` records are refused.
 - **Resolve once**: the job reads the list (until two full reads hold the same records, as an export does) or each ticked record, as the person, and keeps each record's id and its version in the last read; the filter's values are then dropped. A record edited after that is reported stale on its row, so a busy list still resolves. Records of another tenant or company are never found.
@@ -171,6 +171,8 @@ For a company-scoped Grid table, import, export and their agent operations autho
 
 Use `base.bulk_data.types` to find targets you can import. Ask `base.bulk_data.schema` for the specific target before preparing your data. The schema supplies field keys, available custom fields, current limits and supported formats. Both operations read the tenant's current pick-list codes on each call, including a code added or retired since the last read. For an annotated pick-list the schema includes codes and labels. A dependent list names its parent list, and each choice names the parent codes it belongs to.
 
+A fast load needs a company desk, even in dry-run mode, because the staged file and background run belong to that desk. With no desk, an agent plan returns `invalid_input` on `work_company`. For tenant-wide entries, check the record type’s `operation` from `base.bulk_data.types` and prepare a plan using the owner’s record operation instead. Its own authorization and the normal review still apply.
+
 Submit one source to `base.bulk_data.import.load` through the normal plan and commit flow. Tabular JSON uses `columns` for field keys and `rows` for arrays of values in that order. JSONL uses one object per line. Both can carry nested objects, arrays and explicit nulls where the owner contract allows them. For CSV, send `csv` and optionally a `mapping`. Without a mapping, Bilibi matches exact headers to offered field keys.
 
 Bilibi stages the private file before opening the commit transaction. The commit links the file to the run and queues the job. Set `dry_run: true` to queue a check instead. The response includes the run page in `path` for following progress. `undo_available` describes whether the target supports undo. The run must still meet the [undo conditions](#letting-people-undo-an-import). For a CSV or JSONL source too large for a plan, use the [raw upload endpoint](../../web/README.md#agent-edge-srcapirs). A raw upload can open a draft for mapping before you start it.
@@ -183,7 +185,7 @@ Capabilities `admin.import.view` (Imports and import reads), `admin.import.creat
 | --- | --- | --- |
 | `base.bulk_data.types` | read | Record types (explicit and auto-discovered) the person may import, with available fields, supported formats, limits and undo support |
 | `base.bulk_data.schema` | read | The current input schema and supported formats for one target. See [AI Connect fast load](#ai-connect-fast-load). |
-| `base.bulk_data.import.list`, `.get`, `.rows` | read | Their runs, one run (with fitting saved mappings and possible parents), a pass's row results |
+| `base.bulk_data.import.list`, `.get`, `.rows` | read | Their runs, one run (with fitting saved mappings and possible parents), a pass's row results. Without a current desk, only `.list` works and returns safe metadata marked `summary_only`. |
 | `base.bulk_data.mapping.list` | read | Saved mappings of a record type |
 | `base.bulk_data.import.load` | write | Stage and queue one prepared file. See [AI Connect fast load](#ai-connect-fast-load). |
 | `base.bulk_data.import.preview`, `.start` | write | Map a run and start the dry run or the real run |
@@ -194,7 +196,7 @@ Capabilities `admin.import.view` (Imports and import reads), `admin.import.creat
 | `base.bulk_data.export.start` | write | Start an export of a list (filters as JSON object text, optionally `except_ids` to leave out) or of ticked ids |
 | `base.bulk_data.update.fields` | read | The fields of a record type the person may set in bulk |
 | `base.bulk_data.update.get`, `.rows`, `.list` | read | One bulk update, its records' results, the person's newest |
-| `base.bulk_data.update.start`, `.cancel`, `.resume` | write | Start a bulk update of ticked ids or a list's filters (optionally `except_ids` to leave out); stop one; resume a held one in the browser |
+| `base.bulk_data.update.start`, `.cancel` | write | Start a bulk update of ticked ids or a list's filters (optionally `except_ids` to leave out); stop one |
 
 ## Storage and audit
 

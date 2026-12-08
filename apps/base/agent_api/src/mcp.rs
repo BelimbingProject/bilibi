@@ -11,6 +11,7 @@
 //! that hand the host the card's HTML. The card then calls the same generic
 //! tools through the host, so it adds no permission path of its own.
 use crate::{
+    chat::{ChatError, ChatNextInput, ChatReplyInput, ChatTransport, CHAT_MESSAGE_ID_ARGUMENT},
     plans::{PlanAuthority, PlannedOperation, Plans},
     App, AppSource, Error, Registry, Reviews, SearchOptions, APP_MIME_TYPE,
 };
@@ -26,7 +27,7 @@ pub const VERSIONS: [&str; 2] = ["2025-11-25", "2025-06-18"];
 pub const REQUESTS_PER_MINUTE: &str = "agent_api.mcp_requests_per_minute";
 const NOTIFICATIONS: [&str; 2] = ["notifications/initialized", "notifications/cancelled"];
 /// Generic tools; an [`App`] tool may not take one of these names.
-pub const GENERIC_TOOLS: [&str; 9] = [
+pub const GENERIC_TOOLS: [&str; 11] = [
     "hello",
     "search",
     "describe",
@@ -36,6 +37,8 @@ pub const GENERIC_TOOLS: [&str; 9] = [
     "commit",
     "review_status",
     "review_outcome",
+    "chat_next",
+    "chat_reply",
 ];
 /// JSON-RPC: the resource does not exist (MCP `resources/read`).
 const RESOURCE_NOT_FOUND: i64 = -32_002;
@@ -57,6 +60,15 @@ fn self_report_schema() -> Value {
     })
 }
 
+/// Optional chat message ID argument on non-chat tools, guarding against `tenant_moved`.
+fn chat_message_id_schema() -> Value {
+    json!({
+        "type": "string",
+        "pattern": "^[0-9a-f]{32}$",
+        "description": "Optional 32-character hex chat message_id this call acts on; refused with tenant_moved if the connection now works in a different tenant than that message."
+    })
+}
+
 /// A private message's proven caller: the sealed scope, the message's unit
 /// of work (ADR 38) and the credential authority plans reprove inside their
 /// own transaction.
@@ -66,6 +78,8 @@ pub struct Session<'a> {
     /// Read-only presentation of the caller's enrolled 2FA methods.
     pub step_up: &'a bilibi_step_up::StepUp,
     pub reviews: &'a Reviews,
+    /// Transport for `chat_next`, `chat_reply`, and `chat_message_id` tenant checks.
+    pub chat: Option<&'a dyn ChatTransport>,
 }
 
 pub enum Outcome {
@@ -262,6 +276,22 @@ impl From<Error> for Invoke {
         Self::Failed(error)
     }
 }
+impl From<ChatError> for Invoke {
+    fn from(error: ChatError) -> Self {
+        match error {
+            ChatError::Refusal(refusal) => {
+                Self::Refusal(json!({"error": refusal.code, "message": refusal.message}))
+            }
+            ChatError::Unauthorized => {
+                Self::Failed(Error::Backend(bilibi_database::Error::Unauthorized))
+            }
+            ChatError::NotFound => Self::Failed(Error::NotFound),
+            ChatError::Forbidden => Self::Failed(Error::Forbidden),
+            ChatError::Invalid { field, message } => Self::Failed(crate::invalid(&field, message)),
+            ChatError::Backend(error) => Self::Failed(Error::Backend(error)),
+        }
+    }
+}
 /// Business refusals the tool reports as `isError`; these are storage faults.
 fn storage(error: &bilibi_database::Error) -> bool {
     use bilibi_database::Error as E;
@@ -299,6 +329,16 @@ async fn invoke(
     let string = |args: &Map<String, Value>, key: &str| {
         args.get(key).and_then(Value::as_str).map(str::to_owned)
     };
+    // Optional chat message guard: if the app carries the message_id it is
+    // acting on and has since switched tenants, refuse with `tenant_moved`.
+    if !matches!(name, "chat_next" | "chat_reply") {
+        if let Some(raw_msg) = args.remove(CHAT_MESSAGE_ID_ARGUMENT) {
+            let msg_id = raw_msg.as_str().ok_or_else(mismatch)?;
+            let chat = session.chat.ok_or(Invoke::Failed(Error::NotFound))?;
+            chat.verify_message_tenant(db, session.scope, msg_id)
+                .await?;
+        }
+    }
     // The platform operator's `read`, `plan` or `commit` on another tenant's
     // setup (ADR 36): taken out first, so the arms below keep one shape.
     let tenant = match matches!(name, "read" | "plan" | "commit")
@@ -483,6 +523,77 @@ async fn invoke(
                 .await?;
             Ok(json!({"review_id":review_id,"status":status}))
         }
+        "chat_next" => {
+            let chat = session.chat.ok_or(Invoke::Failed(Error::NotFound))?;
+            let wait_seconds = match args.remove("wait_seconds") {
+                None => 0,
+                Some(value) => value.as_u64().ok_or_else(mismatch)?,
+            };
+            let ack = match args.remove("ack") {
+                None => Vec::new(),
+                Some(Value::Array(items)) => {
+                    let mut ids = Vec::with_capacity(items.len());
+                    for item in items {
+                        ids.push(item.as_str().ok_or_else(mismatch)?.to_owned());
+                    }
+                    ids
+                }
+                Some(_) => return Err(mismatch()),
+            };
+            let limit = match args.remove("limit") {
+                None => None,
+                Some(value) => Some(
+                    value
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .ok_or_else(mismatch)?,
+                ),
+            };
+            if !args.is_empty() {
+                return Err(mismatch());
+            }
+            Ok(chat
+                .next(
+                    db,
+                    session.scope,
+                    ChatNextInput {
+                        wait_seconds,
+                        ack,
+                        limit,
+                    },
+                )
+                .await?)
+        }
+        "chat_reply" => {
+            let chat = session.chat.ok_or(Invoke::Failed(Error::NotFound))?;
+            let message_id = args
+                .remove("message_id")
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .ok_or_else(mismatch)?;
+            let text = args
+                .remove("text")
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .ok_or_else(mismatch)?;
+            let conversation_id = match args.remove("conversation_id") {
+                None => None,
+                Some(Value::String(cid)) => Some(cid),
+                Some(_) => return Err(mismatch()),
+            };
+            if !args.is_empty() {
+                return Err(mismatch());
+            }
+            Ok(chat
+                .reply(
+                    db,
+                    session.scope,
+                    ChatReplyInput {
+                        message_id,
+                        conversation_id,
+                        text,
+                    },
+                )
+                .await?)
+        }
         _ if GENERIC_TOOLS.contains(&name) => Err(mismatch()),
         // An app's tool is its module's read operation under the tool's
         // name: the registry validates the input and checks the capability.
@@ -623,6 +734,7 @@ pub fn app_tools(registry: &Registry) -> Vec<Value> {
                 .map(|schema| schema.entry("properties").or_insert_with(|| json!({})))
             {
                 properties[SelfReport::MCP_ARGUMENT] = self_report_schema();
+                properties[CHAT_MESSAGE_ID_ARGUMENT] = chat_message_id_schema();
             }
             let mut tool = json!({
                 "name": app.tool,
@@ -746,6 +858,26 @@ pub fn tools() -> Vec<Value> {
             json!({"review_id": {"type":"string","pattern":"^[0-9a-f]{32}$"}, "wait_seconds":{"type":"integer","minimum":0,"maximum":25}}),
             true,
         ),
+        tool(
+            "chat_next",
+            "Collect staff chat messages addressed to this AI connection in its current working tenant. Waits up to 25 seconds for a new message without holding a database connection; delivers at least once with stable message_ids until acknowledged in ack (at most 100 IDs per call).",
+            json!({
+                "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 25, "description": "Wait up to 25 seconds for a new message before returning."},
+                "ack": {"type": "array", "maxItems": 100, "items": {"type": "string", "pattern": "^[0-9a-f]{32}$"}, "description": "Optional message_ids previously delivered to this connection to acknowledge as Read (at most 100 per call)."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 20, "description": "Maximum messages to return in one call (default 10)."}
+            }),
+            false,
+        ),
+        tool(
+            "chat_reply",
+            "Reply to one delivered staff chat message addressed to this AI connection (at most 5 replies per staff message; further replies return 409 reply_limit). Refused for undelivered messages, other conversations, or after switching tenants.",
+            json!({
+                "message_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "The 32-character hex message_id returned by chat_next."},
+                "text": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "Plain-text reply (1 to 4,000 characters)."},
+                "conversation_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Optional conversation_id; when provided it must match the message."}
+            }),
+            false,
+        ),
         app_tool(
             "review_outcome",
             "Record what the shared review card showed its person.",
@@ -767,8 +899,12 @@ fn tool(name: &str, description: &str, mut properties: Value, read: bool) -> Val
                             | "review_id"
                             | "review_rows"
                             | "wait_seconds"
+                            | "ack"
+                            | "limit"
+                            | "conversation_id"
                             | "message"
                             | crate::TENANT_ARGUMENT
+                            | crate::chat::CHAT_MESSAGE_ID_ARGUMENT
                     )
                 })
                 .cloned()
@@ -777,6 +913,9 @@ fn tool(name: &str, description: &str, mut properties: Value, read: bool) -> Val
         .unwrap_or_default();
     required.sort_unstable();
     properties[SelfReport::MCP_ARGUMENT] = self_report_schema();
+    if !matches!(name, "chat_next" | "chat_reply") {
+        properties[CHAT_MESSAGE_ID_ARGUMENT] = chat_message_id_schema();
+    }
     json!({
         "name": name,
         "description": format!("{description} Include agent_self_report when known; ask your user for unknown parts and never guess."),
