@@ -261,9 +261,9 @@ impl Invite {
             .placeholder("No roles preassigned")
             .selection_label(":count role selected|:count roles selected")
             .hint(if staff.is_some() && self.replacing.is_none() {
-                "Staff opens every Domain and no Administration; it is selected to start with. Clear the roles to send without one. Giving a role may ask for your second factor."
+                "Staff can work in Finance, Commerce and the other business areas, but not in Administration."
             } else {
-                "Optional. The selected access starts when the invitation is accepted. Giving a role may ask for your second factor."
+                "Optional. The roles apply once the person accepts. Giving a role may ask for your 2FA code."
             })
             .options(
                 roles

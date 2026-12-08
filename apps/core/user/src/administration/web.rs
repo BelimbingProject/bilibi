@@ -846,6 +846,16 @@ impl Index {
             .columns
             .flex_table("users", rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+        // The reset column is only useful when a listed user has one pending.
+        if page
+            .entries
+            .iter()
+            .all(|user| user.reset_requested_at.is_none())
+        {
+            table
+                .columns
+                .retain(|column| column.id != "reset_requested");
+        }
         table.caption = "Workspace users";
         table.framed = false;
         table.actions = grants.delete
