@@ -127,15 +127,24 @@ pub(crate) async fn allocate_handle_in(
     Ok(format!("app-{}", &random_hex_id()[..8]))
 }
 
+/// Bytes of `text` that belong to the handle following an `@`.
+fn handle_len(text: &str) -> usize {
+    text.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .unwrap_or(text.len())
+}
+
 /// Title of a conversation started from its first message: drop one leading
-/// `@handle`, collapse whitespace, and keep at most [`MAX_TITLE_CHARS`].
+/// `@handle` and a following `:` or `,`, collapse whitespace, and keep at most
+/// [`MAX_TITLE_CHARS`].
 pub(crate) fn conversation_title_from_message(body: &str) -> String {
     let trimmed = body.trim();
     let rest = if let Some(after_at) = trimmed.strip_prefix('@') {
-        let handle_end = after_at.find(char::is_whitespace).unwrap_or(after_at.len());
+        let handle_end = handle_len(after_at);
         let handle = after_at[..handle_end].to_ascii_lowercase();
         if valid_handle(&handle) {
-            after_at[handle_end..].trim_start()
+            after_at[handle_end..]
+                .trim_start_matches([':', ','])
+                .trim_start()
         } else {
             trimmed
         }
@@ -201,14 +210,7 @@ pub fn extract_mentions(text: &str) -> Vec<String> {
                     || bytes[i - 1] == b'.');
             if !preceded_by_word {
                 let start = i + 1;
-                let mut end = start;
-                while end < bytes.len()
-                    && (bytes[end].is_ascii_alphanumeric()
-                        || bytes[end] == b'-'
-                        || bytes[end] == b'_')
-                {
-                    end += 1;
-                }
+                let end = start + handle_len(&text[start..]);
                 if end > start {
                     let handle = text[start..end].to_ascii_lowercase();
                     if valid_handle(&handle) && seen.insert(handle.clone()) {
@@ -592,8 +594,8 @@ impl AgentAccess {
             Box::pin(async move {
                 let seq: i64 = sql
                     .query_one(
-                        "INSERT INTO core_agent_chat_conversations(id, tenant_id, user_id, title) \
-                         VALUES($1, $2, $3, $4) RETURNING seq",
+                        "INSERT INTO core_agent_chat_conversations(id, tenant_id, user_id, title, title_derived) \
+                         VALUES($1, $2, $3, $4, true) RETURNING seq",
                         &[&conv_for_mut, &tenant, &user, &title],
                     )
                     .await?

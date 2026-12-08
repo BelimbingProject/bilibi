@@ -1254,7 +1254,24 @@ async fn main() {
         )
         .await
         .expect("send msg_held");
-    // Deliver and ack both so conn2 has an empty queue for the session-end wait check.
+    let titled_id = access
+        .start_conversation(
+            &mut db,
+            &scope_a,
+            &format!("@codex-cloud: write to {erase_email} first"),
+        )
+        .await
+        .expect("start a conversation naming the subject");
+    let (titled_detail, titled_msgs, _) = access
+        .get_conversation(&mut db, &scope_a, &titled_id, None)
+        .await
+        .expect("titled thread");
+    ensure(
+        titled_detail.title == format!("write to {erase_email} first"),
+        "the title drops a punctuated leading handle",
+    );
+    let msg_titled = &titled_msgs[0];
+    // Deliver and ack all so conn2 has an empty queue for the session-end wait check.
     let (st, _) = mcp_call(
         &origin,
         &token2,
@@ -1267,7 +1284,7 @@ async fn main() {
         &origin,
         &token2,
         "chat_next",
-        json!({"wait_seconds": 0, "ack": [msg_erase.id, msg_held.id]}),
+        json!({"wait_seconds": 0, "ack": [msg_erase.id, msg_held.id, msg_titled.id]}),
     )
     .await;
     ensure(st == 200, "ack privacy msgs");
@@ -1682,10 +1699,16 @@ async fn main() {
             .await
             .expect("erase_seq")
             .get(0);
-        // Backdate both unheld msg1 and held msg_held by 95 days.
         c.execute(
-            "UPDATE core_agent_chat_messages SET created_at = now() - interval '95 days' WHERE id IN ($1, $2)",
-            &[&msg1.id, &msg_held.id],
+            "UPDATE core_agent_chat_conversations SET title='Typed name', title_derived=false WHERE id=$1",
+            &[&conv2_id],
+        )
+        .await
+        .expect("a typed name");
+        // Backdate unheld msg1 and the typed conversation's message, and held msg_held.
+        c.execute(
+            "UPDATE core_agent_chat_messages SET created_at = now() - interval '95 days' WHERE id IN ($1, $2, $3)",
+            &[&msg1.id, &msg_held.id, &other[0].id],
         )
         .await
         .expect("backdate messages");
@@ -1738,14 +1761,14 @@ async fn main() {
         (seqs[0], seqs[1])
     };
 
-    // Retention deletes unheld >90d msg1 and skips legally held msg_held.
+    // Retention deletes the unheld >90d messages and skips legally held msg_held.
     let deleted = access
         .prune_chat_messages(&mut db, &scope_a)
         .await
         .expect("prune_chat_messages");
     ensure(
-        deleted == 1,
-        "retention must delete only the unheld expired message",
+        deleted == 2,
+        "retention must delete only the unheld expired messages",
     );
     {
         let c = db.get().await.expect("db");
@@ -1785,8 +1808,17 @@ async fn main() {
             .get(0);
         ensure(
             title == "[expired]",
-            "a title expires with the conversation's first message",
+            "a derived title expires with the conversation's first message",
         );
+        let typed: String = c
+            .query_one(
+                "SELECT title FROM core_agent_chat_conversations WHERE id=$1",
+                &[&conv2_id],
+            )
+            .await
+            .expect("typed title after retention")
+            .get(0);
+        ensure(typed == "Typed name", "retention must keep a typed title");
     }
 
     // Run a real personal-data erasure request: erases msg_erase, keeps legally held msg_held.
@@ -1799,6 +1831,17 @@ async fn main() {
         Executor::from_services(&app.services, &pool, QueueConfig::default()).expect("executor");
     let workers = tokio::spawn(executor.run(stop_rx));
 
+    let titled_seq: i64 = db
+        .get()
+        .await
+        .expect("db")
+        .query_one(
+            "SELECT seq FROM core_agent_chat_messages WHERE id=$1",
+            &[&msg_titled.id],
+        )
+        .await
+        .expect("titled_seq")
+        .get(0);
     let conv_seq: i64 = {
         let c = db.get_mut().await.expect("db");
         let title = format!("{erase_email} conversation");
@@ -1976,6 +2019,11 @@ async fn main() {
                     },
                     ConfirmedRecord {
                         store: "core/agent.chat".into(),
+                        kind: "core/agent.chat_message".into(),
+                        id: titled_seq.to_string(),
+                    },
+                    ConfirmedRecord {
+                        store: "core/agent.chat".into(),
                         kind: "core/agent.chat_conversation".into(),
                         id: conv_seq.to_string(),
                     },
@@ -2084,6 +2132,19 @@ async fn main() {
                 title == "[erased]",
                 "erasure sets the conversation title to [erased]",
             );
+            let replaced: String = c
+                .query_one(
+                    "SELECT title FROM core_agent_chat_conversations WHERE id=$1",
+                    &[&titled_id],
+                )
+                .await
+                .expect("replaced title")
+                .get(0);
+            ensure(
+                !replaced.contains(erase_email) && replaced != "[erased]",
+                "erasing a first message replaces the title derived from it",
+            );
+            println!("title after erasing its first message: {replaced}");
             erased_ok = true;
             break;
         }

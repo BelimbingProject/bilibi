@@ -43,9 +43,8 @@ pub(crate) async fn fail_queued_for_connections_in(
             .await?
         }
         None => {
-            // Installation shutoff for one session's connections: a portable
-            // connection can hold open messages in more than one tenant, and
-            // the caller passes every connection the ended session enabled.
+            // Switch-off and revoke end a connection's open messages in every
+            // tenant: a portable connection can hold them in more than one.
             sql.query(
                 &format!(
                     "UPDATE core_agent_chat_messages \

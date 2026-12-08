@@ -380,10 +380,7 @@ impl ChatTransport for AgentAccess {
             let conn_id = scope.agent().ok_or(ChatError::Forbidden)?.connection();
             let acked = if input.ack.is_empty() {
                 let client = db.get().await.map_err(db_err)?;
-                let checked = self.check_agent_chat_ready(&**client, scope).await?;
-                if checked != conn_id {
-                    return Err(ChatError::Unauthorized);
-                }
+                self.check_agent_chat_ready(&**client, scope).await?;
                 Vec::new()
             } else {
                 self.ack_messages(db, scope, conn_id, &input.ack).await?
