@@ -38,11 +38,14 @@ compare a credential yourself.
   returns the same successor pair the first rotation issued, without extending
   the window and without starting another chain, so several concurrent client
   processes racing an hourly renewal end with one chain and do not revoke each
-  other. That pair is held in memory by the process that rotated it and never
-  stored: a copied token replayed inside the window gains nothing the first
-  renewal did not already give its holder, and after a restart or in another
-  process the reuse is refused with `invalid_grant` (the client reconnects)
-  rather than starting a second chain. Any refresh token reuse after 10
+  other. The pair is sealed with `BILIBI_SETTINGS_KEY` on the spent token with
+  the window's expiry, so any server process can return it; a copied token
+  replayed inside the window gains nothing the first renewal did not already
+  give its holder. Without a settings key renewal still works but a concurrent
+  reuse is refused with `invalid_grant` (the client reconnects) instead of
+  starting a second chain. The sealed pair is ignored once expired, cleared on
+  the connection's next rotation and by `core/agent.device_retention`, and
+  deleted with the tokens on revocation. Any refresh token reuse after 10
   seconds, or any spent authorization code presented again, revokes the whole
   connection, and that revocation commits before the refusal is returned. Old
   access tokens stay valid until they expire unless the connection is revoked.

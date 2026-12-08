@@ -320,8 +320,9 @@ async fn record(State(app): State<App>, mut request: Request, next: Next) -> Res
         return response;
     }
     if exchange.idle_poll && status == StatusCode::OK {
-        // A successful idle poll proves the app works again: drop the refusal
-        // recorded in this tenant so the views stop showing a recovered one.
+        // A successful idle poll proves the app works again: drop the
+        // connection's refusal, whichever tenant stored it, so the views stop
+        // showing a recovered one.
         if let Some(scope) = exchange.scope.as_ref() {
             let db = app.pool.open();
             if let Err(error) = app.api.access.clear_refusal(&db, scope).await {

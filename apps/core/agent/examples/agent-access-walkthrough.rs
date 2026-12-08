@@ -3704,7 +3704,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     {
         return Err(Error::Internal.into());
     }
-    // 6. A successful idle poll clears the refusal it recorded in that tenant.
+    // 6. A successful idle poll clears the connection's refusal, whichever
+    //    tenant stored it.
     let (clear_id, clear_tokens) = connect(db, &grants, &actor, "Recovered check agent").await?;
     grants
         .record_refusal(db, clear_id, "ai_switched_off")
@@ -3714,6 +3715,24 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?;
     let clear_scope = grants.seal(db, &clear_claims, "xt-clear", None).await?;
     grants.clear_refusal(db, &clear_scope).await?;
+    if grants
+        .list_connections(db, &actor)
+        .await?
+        .iter()
+        .find(|row| row.id == clear_id)
+        .and_then(|row| row.last_refusal.as_ref())
+        .is_some()
+    {
+        return Err(Error::Internal.into());
+    }
+    // 7. A tenant_unavailable refusal is cleared by the connection's next
+    //    successful seal, even when the request is in another tenant.
+    grants
+        .record_refusal(db, clear_id, "tenant_unavailable")
+        .await?;
+    let _ = grants
+        .seal(db, &clear_claims, "xt-clear-again", None)
+        .await?;
     if grants
         .list_connections(db, &actor)
         .await?

@@ -167,8 +167,8 @@ impl Direction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Outcome {
     Success,
-    /// The caller answered but refused the request (an MCP `isError` result
-    /// or a JSON-RPC error over HTTP 200), so the connection itself worked.
+    /// Bilibi answered and refused the caller's request (an MCP `isError`
+    /// result or a JSON-RPC error over HTTP 200), so the connection worked.
     Refused,
     HttpError,
     ConnectionError,
