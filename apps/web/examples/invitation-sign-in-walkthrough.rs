@@ -5,8 +5,8 @@
 //!
 //! After a session expires or is swept, the page asked for is followed by
 //! whoever signs in next and may open it; anyone else gets home. After an
-//! explicit sign-out, the other open pages are sent to `/` and no page asked
-//! for is kept until the next sign-in, except an invitation link.
+//! explicit sign-out, the other open pages are sent to `/` and, for ten
+//! minutes, no page asked for is kept except an invitation link.
 //!
 //! Environment: `BILIBI_INVITATION_SIGN_IN_DEMO=disposable`, `DATABASE_URL`
 //! (a freshly migrated disposable database) and `BILIBI_MAIL_DIR` (a private
@@ -438,6 +438,15 @@ async fn main() -> Result<()> {
         signed_out.status == 303 && clears(&signed_out, "bilibi_return"),
         signed_out.status,
     );
+    run.expect(
+        "the sign-out marker lasts ten minutes, not past them",
+        signed_out.headers.iter().any(|line| {
+            line.to_ascii_lowercase()
+                .starts_with("set-cookie: bilibi_signed_out=1;")
+                && line.contains("Max-Age=600")
+        }),
+        signed_out.status,
+    );
     let sent = next_frame(&mut tab)
         .await
         .and_then(|frame| frame["redirect"].as_str().map(str::to_owned))
@@ -510,6 +519,59 @@ async fn main() -> Result<()> {
         "after that sign-in an expired session keeps its page again",
         decode_return(&cookie(&later, "bilibi_return")) == "/settings/password",
         decode_return(&cookie(&later, "bilibi_return")),
+    );
+    let ended = users
+        .login(db, MEMBER, MEMBER_PASSWORD)
+        .await
+        .map_err(|_| Error::Unauthorized)?;
+    db.release();
+    let mut tab = open_page(&addr, &origin, &ended.token, "/settings/password").await?;
+    {
+        let operator = users
+            .login(
+                db,
+                "manager@other.example.test",
+                bilibi_walkthrough_fixture::PASSWORD,
+            )
+            .await
+            .map_err(|_| Error::Unauthorized)?;
+        let scope = app.security.guard(db, &operator.token).await?;
+        let client = db.get_mut().await?;
+        let mut tx = app
+            .mutations
+            .begin(client, scope.mutation_context("session.terminate"))
+            .await?;
+        app.security
+            .sessions
+            .terminate_maybe_current(
+                &mut tx,
+                &session_id(&ended.token),
+                Some(&session_id(&operator.token)),
+            )
+            .await?;
+        tx.commit().await?;
+    }
+    db.release();
+    let sent = next_frame(&mut tab)
+        .await
+        .and_then(|frame| frame["redirect"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    run.expect(
+        "an operator ending a session sends its tab back through its page",
+        sent == "/settings/password",
+        &sent,
+    );
+    let reloaded = get(&addr, &origin, &sent, &session_cookie(&ended.token)).await;
+    run.expect(
+        "that reload says the session expired and keeps the page",
+        reloaded.status == 303
+            && cookie(&reloaded, "bilibi_flash") == "expired"
+            && decode_return(&cookie(&reloaded, "bilibi_return")) == "/settings/password",
+        format!(
+            "flash {} return {}",
+            cookie(&reloaded, "bilibi_flash"),
+            decode_return(&cookie(&reloaded, "bilibi_return"))
+        ),
     );
 
     if run.failures > 0 {

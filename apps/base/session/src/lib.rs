@@ -102,9 +102,10 @@ pub struct Terminated {
     /// pages reconnect once the replacement cookie is in place and resolve
     /// their active page against the new tenant.
     pub tenant_switch: bool,
-    /// The session lapsed and the sweep removed it; nobody ended it, so the
-    /// address its pages held may be kept for the next sign-in.
-    pub expired: bool,
+    /// The holder signed this session out ([`Sessions::delete`]): its staff
+    /// pages leave for `/`, so the address they held is not kept for the next
+    /// sign-in. Every other ending returns through the page it held.
+    pub signed_out: bool,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CredentialRevocationReason {
@@ -1072,7 +1073,7 @@ impl Sessions {
                 id,
                 tenant,
                 tenant_switch: false,
-                expired: false,
+                signed_out: false,
             });
         }
     }
@@ -1086,7 +1087,7 @@ impl Sessions {
             id: session_id(token),
             tenant,
             tenant_switch: true,
-            expired: false,
+            signed_out: false,
         });
     }
     /// The host subscribes once per live socket and closes the socket whose

@@ -41,9 +41,12 @@ const WORKSPACE: &str = "/dashboard";
 const FLASH_COOKIE: &str = "bilibi_flash";
 /// Short-lived browser binding for the protected page a sign-in should resume.
 const RETURN_COOKIE: &str = "bilibi_return";
-/// Set by an explicit sign-out until the next sign-in. A page asked for in
-/// between (another tab, Back) is not kept for whoever comes next.
+/// Set by an explicit sign-out for [`RETURN_SECONDS`], or until the next
+/// sign-in. A page asked for meanwhile (another tab, Back) is not kept for
+/// whoever comes next.
 const SIGNED_OUT_COOKIE: &str = "bilibi_signed_out";
+/// How long the browser keeps a return page, and a sign-out refuses a new one.
+const RETURN_SECONDS: u32 = 600;
 pub const FLASH_RESET: &str = "reset";
 pub const FLASH_EXPIRED: &str = "expired";
 const FLASH_KEYS: [&str; 2] = [FLASH_RESET, FLASH_EXPIRED];
@@ -265,8 +268,8 @@ pub fn sign_in_redirect(app: &App, had_credential: bool) -> Response {
     response
 }
 
-/// Keep a same-origin GET address across sign-in. After a sign-out only an
-/// invitation link is kept: it is for whoever signs in to accept it.
+/// Keep a same-origin GET address across sign-in. Shortly after a sign-out only
+/// an invitation link is kept: it is for whoever signs in to accept it.
 pub fn sign_in_redirect_to(
     app: &App,
     headers: &HeaderMap,
@@ -285,7 +288,7 @@ pub(crate) fn set_return(app: &App, response: &mut Response, return_to: Option<&
     if let Some(return_to) = return_to.filter(|address| safe_return_to(app, address)) {
         let value = url::form_urlencoded::byte_serialize(return_to.as_bytes()).collect::<String>();
         let cookie = format!(
-            "{RETURN_COOKIE}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600{}",
+            "{RETURN_COOKIE}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={RETURN_SECONDS}{}",
             secure(app)
         );
         if let Ok(value) = HeaderValue::from_str(&cookie) {
@@ -330,16 +333,15 @@ fn clear_return(app: &App, response: &mut Response) {
     }
 }
 
-/// Drops the return page at an explicit sign-out and keeps it dropped.
+/// Drops the return page at an explicit sign-out and refuses a stale one.
 pub(crate) fn drop_return(app: &App, response: &mut Response) {
     clear_return(app, response);
     set_signed_out(app, response, true);
 }
 
 fn set_signed_out(app: &App, response: &mut Response, signed_out: bool) {
-    // 400 days is the longest a browser keeps a cookie.
     let (value, age) = if signed_out {
-        ("1", 34_560_000)
+        ("1", RETURN_SECONDS)
     } else {
         ("", 0)
     };
