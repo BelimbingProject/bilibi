@@ -18,8 +18,8 @@ use tokio_postgres::GenericClient;
 /// Files sent at once by the media routes. Each holds an open file and a
 /// small buffer, no connection; one more is refused `Busy` (503).
 pub(crate) const MAX_STREAMS: usize = 64;
-/// Whole files in memory at once (each at most `media.max_bytes`, or
-/// `media.stream_max_bytes` for a streamed attachment); one more waits its turn.
+/// Whole files in memory at once; one more waits its turn. `media.max_bytes`
+/// and `media.stream_max_bytes` limit a file when it is stored, not when read.
 pub(crate) const MAX_LOADS: usize = 4;
 
 fn now() -> u64 {
