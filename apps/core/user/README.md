@@ -438,6 +438,24 @@ Record classes (`src/retention.rs`, `bilibi_privacy::record_class!`), off until 
 
 Each account follows its company's settings, and a notification its recipient's; accounts of no company follow the primary company. Every class keeps a held record and everything of a held person, so a held accepted invitation keeps its closed account and a held prepared account keeps its lapsed invitation.
 
+## Shared load across tenants (`src/shared_load.rs`)
+
+**One person who works in several tenants is never given more than a whole person of work between them.** A staff sign-in is one installation-wide identity with one membership per tenant ([ADR 21](../../../docs/architecture/decisions/21-one-sign-in-several-tenant-memberships.md)); each tenant counts the work its own membership holds, and this is how the tenants stay inside one person without seeing each other's records.
+
+| Call | Use |
+| --- | --- |
+| `claim_shared_load(tx, user, total)` | In the caller's transaction, sets what `user` (an account of the transaction's tenant) holds there to `total` percent; 0 clears it. Answers `true` (taken) or `false` (the person's other tenants leave no room; nothing is written) |
+| `has_shared_room(client, tenant, user, total)` | The same yes or no without writing, for choosing who to offer work to |
+
+- **A number, not a record.** `user_shared_load` keeps one row per identity and tenant: the account and its percent. The tenant keeps what the share is made of; the other tenants learn only the yes or no.
+- **Whole person is 100.** A claim is taken when `total` plus the live memberships' shares in other tenants is at most 100, or when it does not raise what the tenant already reported, so keeping or shrinking work is never refused and lowering a limit under held work takes nothing away.
+- **At the same moment.** A person's claims take one advisory lock, so two tenants asking for the last of it cannot both get it; the loser is told `false`.
+- **Self-healing.** A tenant sets its total, never adds or subtracts, so a missed update is corrected by the next one. A removed membership holds nothing: the sum counts only live accounts. Customer accounts and accounts of no portable staff identity always have room and write nothing.
+- **Audit.** A change is audited in the caller's tenant as `user_shared_load` (account id; old and new percent). A claim writes only the caller's tenant's row.
+- **Not here:** what the work is, queues, offers, capacity settings. The caller (for the contact centre, `cx/routing`) decides its own total and authorizes the account first; this grants no access.
+
+Run `examples/shared-load-walkthrough.rs` against a disposable database (`BILIBI_SHARED_LOAD_DEMO=disposable`).
+
 ## Known gaps
 
 Authorization of the link commands is tenant-scoped (K15).
