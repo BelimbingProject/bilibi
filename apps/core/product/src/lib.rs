@@ -1,4 +1,4 @@
-//! Shared product identity and dated selling prices. Contract: README.md; ADR 22.
+//! Shared product identity and dated selling prices. Contract: README.md; ADR 22. (CI timing trial for #1207; not for merge.)
 mod facade;
 mod operations;
 mod records;
