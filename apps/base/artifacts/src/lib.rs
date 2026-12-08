@@ -15,7 +15,7 @@ mod sweep;
 pub use protect::{PdfArtifact, PdfOptions, Secret};
 pub use queued::{
     validate_args as validate_render_job, CompletionFuture, PdfMode, PdfRenderHandler, PdfRequest,
-    QueuedPdfOwner, Rendered, RequestFuture, RENDER_WORKER,
+    QueuedPdfOwner, Rendered, RequestFuture, Unrendered, RENDER_WORKER,
 };
 pub use retention::{PurgeHold, Retention, RetentionEvent, RetentionStatus};
 

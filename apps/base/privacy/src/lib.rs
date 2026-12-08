@@ -238,15 +238,12 @@ inventory::submit! { Contribution::new(VOCABULARY, "base/privacy.vocabulary", pr
         CapabilityDefinition::portal(PORTAL_REQUEST),
     ],
     roles: &[],
-    system_principals: &[SystemPrincipalDefinition { name: MONITOR, capabilities: &[REQUEST_FAIL, TRANSITION_DELIVER] }],
+    system_principals: &[SystemPrincipalDefinition { name: MONITOR, capabilities: &[REQUEST_FAIL] }],
 }) }
-/// Workflow's key for delivering a transition event at once (its outbox job
-/// runs as whoever moved the subject).
-const TRANSITION_DELIVER: &str = "workflow.transition.deliver";
 // Recording that a request's job is gone is the way out of `running`: no
-// tenant should have to switch it on, and its transition event is delivered
-// at once. A tenant that denies it keeps such a request `running`, as before.
-inventory::submit! { Contribution::new(STANDING_GRANTS, MONITOR, provenance!(), &StandingGrant { principal: MONITOR, capabilities: &[REQUEST_FAIL, TRANSITION_DELIVER] }) }
+// tenant should have to switch it on. A tenant that denies it keeps such a
+// request `running`, as before.
+inventory::submit! { Contribution::new(STANDING_GRANTS, MONITOR, provenance!(), &StandingGrant { principal: MONITOR, capabilities: &[REQUEST_FAIL] }) }
 bilibi_step_up::declare!(
     "base/privacy",
     // The owner's rule: a fresh 2FA check on every erasure decision, on every

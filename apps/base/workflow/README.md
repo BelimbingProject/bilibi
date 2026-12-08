@@ -297,7 +297,7 @@ cargo run -p bilibi-workflow --example owner -- approve system/reference-workflo
 cargo run -p bilibi-workflow --example owner -- attribution system/reference-workflow 1
 ```
 
-The transition passes the same `companies.update` owner and edge checks as the person-driven command. `attribution` prints `system` and `reference-workflow` for Workflow history, and prints the same principal with actor ID `0` for the mutation audit. The fixture gives this reference-only principal standing grants for `companies.update` and `workflow.transition.deliver`; production owners declare their principal and an administrator grants it in each tenant.
+The transition passes the same `companies.update` owner and edge checks as the person-driven command. `attribution` prints `system` and `reference-workflow` for Workflow history, and prints the same principal with actor ID `0` for the mutation audit. The fixture gives this reference-only principal a standing grant for `companies.update`; production owners declare their principal and an administrator grants it in each tenant.
 
 To prove an adoption without a person, as an owner's create transaction would make it:
 

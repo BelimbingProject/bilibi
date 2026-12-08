@@ -8,7 +8,10 @@
 //! (a Domain's consent check). One refusal skips the guest. A guest's
 //! `invite_sent_at` is stamped after its message has gone, so a retried job
 //! skips it; a crash between the two sends it once more (at least once).
+//! A job that ends without finishing clears `invited_at` on the guests it had
+//! not emailed, so none is left waiting and Send invites can run again.
 //! README, Invitations.
+use crate::contributions::{MAIL_MONITOR, MAIL_SETTLE};
 use crate::model::email_shape;
 use crate::store::{self, system};
 use crate::{Activity, GuestRow, GUEST_RECORD, MANAGE};
@@ -19,7 +22,8 @@ use bilibi_module_registry::{Consumer, Contribution, Entry, Provenance};
 use bilibi_party_ids::{OrganisationId, PersonId};
 use bilibi_principal_directory::{PrincipalDirectory, PrincipalKind, PrincipalRef, Query};
 use bilibi_queue::{
-    Execution, Handler, HandlerBinding, HandlerFuture, Outcome, Worker, HANDLERS, WORKERS,
+    Ended, Ending, EndingBinding, EndingFuture, Execution, Handler, HandlerBinding, HandlerFuture,
+    Outcome, Worker, ENDINGS, HANDLERS, WORKERS,
 };
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, ReadClient, Scope};
@@ -31,6 +35,7 @@ use std::{collections::HashMap, future::Future, pin::Pin, sync::Arc};
 pub const INVITATION_GATES: &str = "core/activity.invitation_gates";
 pub(crate) const WORKER: &str = "core/activity-invites";
 pub(crate) const HANDLER: &str = "core/activity.invites";
+pub(crate) const ENDED: &str = "core/activity.invites_ended";
 
 /// Who an invitation email would go to: the guest's person, when it is one,
 /// and the address it would be sent to.
@@ -112,6 +117,69 @@ fn arguments(args: Value) -> Result<Value> {
 }
 inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 5, validate: arguments }) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &HandlerBinding { service: HANDLER, capability: MANAGE }) }
+inventory::submit! { Contribution::new(ENDINGS, WORKER, provenance!(), &EndingBinding { service: ENDED, principal: MAIL_MONITOR, capability: MAIL_SETTLE }) }
+
+/// Queue's ending hook for [`WORKER`]: the guests this job had still to email
+/// are no longer invited. A later Send invites, a removed guest or a deleted
+/// activity leaves nothing waiting.
+pub(crate) struct InvitesEnded;
+impl Ending for InvitesEnded {
+    fn ended<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        job: &'a Ended,
+    ) -> EndingFuture<'a> {
+        Box::pin(async move {
+            if scope.principal() != Some(MAIL_MONITOR) {
+                return Err(Error::Forbidden);
+            }
+            let id = job.args["activity_id"].as_i64().ok_or(Error::Invalid)?;
+            let invited_at: Timestamp = job.args["invited_at"]
+                .as_str()
+                .and_then(|at| at.parse().ok())
+                .ok_or(Error::Invalid)?;
+            let tenant = scope.tenant();
+            let waiting: Vec<i64> = tx
+                .sql()
+                .query(
+                    "SELECT g.id FROM core_activity_guests g
+                     JOIN core_activities a ON a.tenant_id=g.tenant_id AND a.id=g.activity_id AND a.deleted_at IS NULL
+                     WHERE g.tenant_id=$1 AND g.activity_id=$2 AND g.invited_at=$3 AND g.guest_user_id IS NULL
+                       AND (g.invite_sent_at IS NULL OR g.invite_sent_at < g.invited_at)
+                     ORDER BY g.id FOR UPDATE OF g",
+                    &[&tenant, &id, &system(Some(invited_at))],
+                )
+                .await?
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
+            if waiting.is_empty() {
+                return Ok(());
+            }
+            tx.mutate(move |sql| {
+                Box::pin(async move {
+                    sql.execute(
+                        "UPDATE core_activity_guests SET invited_at=NULL WHERE tenant_id=$1 AND id=ANY($2)",
+                        &[&tenant, &waiting],
+                    )
+                    .await?;
+                    let changes = waiting
+                        .iter()
+                        .map(|guest| Change {
+                            kind: GUEST_RECORD.into(),
+                            id: *guest,
+                            old: json!({"activity_id": id, "invited_at": invited_at.to_string()}),
+                            new: json!({"activity_id": id, "invited_at": null}),
+                        })
+                        .collect();
+                    Ok(((), changes))
+                })
+            })
+            .await
+        })
+    }
+}
 
 /// A person's email as the reader may read it: none when restricted or
 /// masked for them, retired, or not an address.

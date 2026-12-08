@@ -24,6 +24,9 @@
 //!    slice is available, not held.
 //! 6. Audit (`base_audit_mutations`) records switch-off holds and cancels,
 //!    continuation slices queued while AI Connect is off, and browser resumes.
+//! 7. Activity's ending hooks leave nothing waiting: the invitation job the
+//!    switch-off cancels clears the guest's `invited_at`, and an ended guest
+//!    reminder job is recorded on the activity as not sent.
 //!
 //! Pass `--serve` with `APP_ORIGIN` and `BIND_ADDR` to serve a disposable
 //! instance with held AI-queued import and bulk-update runs for browser proof.
@@ -557,6 +560,8 @@ async fn main() -> Result<()> {
             "admin.person.bulk-update",
             "products.manage",
             "products.view",
+            "core.activity.view",
+            "core.activity.manage",
         ] {
             client
                 .execute(
@@ -755,6 +760,51 @@ async fn main() -> Result<()> {
         .map_err(|msg| internal(format!("browser upload_raw: {msg}")))?
         .id;
 
+    // An AI app schedules a meeting with an email guest and sends the invites
+    // (Cancel policy), so the switch-off cancels the invitation job.
+    let meeting_start = "2099-01-05T10:00:00Z";
+    let (_, c_meeting) = api_plan_and_commit(
+        &addr,
+        &token_t1,
+        "core.activity.create_meeting",
+        json!({"title": "AI invitation meeting", "starts_at": meeting_start, "ends_at": "2099-01-05T11:00:00Z"}),
+    )
+    .await?;
+    let meeting_id: i64 = db
+        .get()
+        .await?
+        .query_opt(
+            "SELECT id FROM core_activities WHERE tenant_id=1 AND subject='AI invitation meeting'",
+            &[],
+        )
+        .await?
+        .ok_or_else(|| internal(format!("create_meeting: {}", c_meeting.body)))?
+        .get(0);
+    api_plan_and_commit(
+        &addr,
+        &token_t1,
+        "core.activity.add_guest",
+        json!({"id": meeting_id, "guest": {"email": "guest@example.test"}}),
+    )
+    .await?;
+    let (_, c_invites) = api_plan_and_commit(
+        &addr,
+        &token_t1,
+        "core.activity.send_invites",
+        json!({"id": meeting_id}),
+    )
+    .await?;
+    let job_invites: i64 = db
+        .get()
+        .await?
+        .query_opt(
+            "SELECT id FROM base_queue_jobs WHERE tenant_id=1 AND worker_id='core/activity-invites'",
+            &[],
+        )
+        .await?
+        .ok_or_else(|| internal(format!("send_invites: {}", c_invites.body)))?
+        .get(0);
+
     // Inspect recorded ai_connection_id values before shutoff.
     let job_import_resume: i64 = bulk
         .run(&**db.get().await?, &browser_t1, import_resume_id)
@@ -899,7 +949,7 @@ async fn main() -> Result<()> {
         client
             .execute(
                 "UPDATE base_queue_jobs SET state='scheduled', available_at=clock_timestamp()+interval '10 minutes' WHERE id = ANY($1)",
-                &[&vec![job_import_resume, job_import_cancel, job_update_resume, job_update_cancel, job_export_cancel, job_import_t2]],
+                &[&vec![job_import_resume, job_import_cancel, job_update_resume, job_update_cancel, job_export_cancel, job_import_t2, job_invites]],
             )
             .await?;
     }
@@ -1020,12 +1070,12 @@ async fn main() -> Result<()> {
     let held_count = op_result(&sc)["held_jobs"].as_u64().unwrap_or(999);
     let cancelled_count = op_result(&sc)["cancelled_jobs"].as_u64().unwrap_or(999);
     checks.check(
-        "B2 & B3: Switch-off waits for in-flight AI tx, holds 6 Hold-policy jobs (incl. retryable & in-flight) and cancels 1 Cancel-policy export",
+        "B2 & B3: Switch-off waits for in-flight AI tx, holds 6 Hold-policy jobs (incl. retryable & in-flight) and cancels 2 Cancel-policy jobs",
         waited_for_inflight
             && sp.status == 200
             && sc.status == 200
             && held_count == 6
-            && cancelled_count == 1,
+            && cancelled_count == 2,
         format!(
             "waited={waited_for_inflight} plan={} commit={} held_jobs={held_count} cancelled_jobs={cancelled_count}",
             sp.status, sc.status
@@ -1072,6 +1122,77 @@ async fn main() -> Result<()> {
             format!("slice1={:?} t2={:?}", s_slice1.state, s_t2.state),
         );
     }
+
+    // The ending hooks, told by the executor's endings loop.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let uninvited = loop {
+        let uninvited: bool = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT invited_at IS NULL FROM core_activity_guests WHERE tenant_id=1 AND activity_id=$1 AND guest_email='guest@example.test'",
+                &[&meeting_id],
+            )
+            .await?
+            .get(0);
+        if uninvited || tokio::time::Instant::now() >= deadline {
+            break uninvited;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    checks.check(
+        "The cancelled invitation job leaves no guest waiting for an email",
+        uninvited,
+        format!("job={job_invites} invited_at_cleared={uninvited}"),
+    );
+
+    // A reminder job is never AI-started, so end one as its starter would,
+    // for a guest who was sent the invitation.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_activity_guests SET invite_sent_at=now() WHERE tenant_id=1 AND activity_id=$1",
+            &[&meeting_id],
+        )
+        .await?;
+    {
+        let client = db.get_mut().await?;
+        let mut tx = mutations
+            .begin(client, browser_t1.mutation_context("walkthrough.reminder"))
+            .await?;
+        let job = queue
+            .enqueue_for(
+                &mut tx,
+                &browser_t1,
+                "core/activity-guest-reminders",
+                json!({"activity_id": meeting_id, "at": meeting_start, "minutes": 15}),
+            )
+            .await?
+            .id();
+        bilibi_queue::cancel_for(&mut tx, &browser_t1, job).await?;
+        tx.commit().await?;
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let not_sent = loop {
+        let not_sent: i64 = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT count(*) FROM base_audit_mutations WHERE tenant_id=1 AND auditable_type='core.activity.activity' AND auditable_id=$1 AND new_values->>'guest_reminder'='not_sent'",
+                &[&meeting_id.to_string()],
+            )
+            .await?
+            .get(0);
+        if not_sent > 0 || tokio::time::Instant::now() >= deadline {
+            break not_sent;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    checks.check(
+        "The cancelled guest reminder job is recorded on the activity as not sent",
+        not_sent == 1,
+        format!("audit_rows={not_sent}"),
+    );
 
     // B1(a): Let running slice 1 finish and call Queue::enqueue_next for slice 2 while AI is off.
     // Slice 2 must preserve ai_connection_id and land directly in held (never run while AI is off).
@@ -1477,8 +1598,8 @@ async fn main() -> Result<()> {
             .await?
             .get(0);
         checks.check(
-            "Audit records switch-off and off-slice holds (7), AI-off cancel (1) and resumes (3)",
-            held_audit_count == 7 && cancelled_audit_count == 1 && resumed_audit_count == 3,
+            "Audit records switch-off and off-slice holds (7), AI-off cancels (2) and resumes (3)",
+            held_audit_count == 7 && cancelled_audit_count == 2 && resumed_audit_count == 3,
             format!("held_mutations={held_audit_count} cancelled_mutations={cancelled_audit_count} resumed_mutations={resumed_audit_count}"),
         );
     }

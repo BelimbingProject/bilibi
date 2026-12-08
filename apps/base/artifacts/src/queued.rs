@@ -8,7 +8,8 @@
 //! the owner resolves data and passwords live in `pdf_request`. The owner is
 //! fixed by the worker ID, selected in trusted server code and never by a job.
 //! Delivery is at least once, completion callbacks included: key business
-//! effects on the request ID.
+//! effects on the request ID. A job that ends without finishing reaches the
+//! owner's `pdf_ended` through Queue's ending hook ([`Artifacts::pdf_ending`]).
 use crate::{
     bounded, Artifacts, Error, HtmlOwner, Operation, Owned, PdfArtifact, PdfOptions, PdfOwner,
     Reference,
@@ -16,7 +17,11 @@ use crate::{
 use bilibi_database::Db;
 use bilibi_database::MutationTransaction;
 use bilibi_party_ids::OrganisationId;
-use bilibi_queue::{Execution, Handler, HandlerFuture, HandlerService, JobRef, Outcome, Worker};
+use bilibi_queue::{
+    Ended, Ending, EndingFuture, EndingService, Execution, Handler, HandlerFuture, HandlerService,
+    JobRef, Outcome, State, Worker,
+};
+use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::{future::Future, pin::Pin, sync::Arc};
 
@@ -97,6 +102,17 @@ pub struct Rendered {
     pub artifact: PdfArtifact,
     pub metadata: Value,
 }
+/// A render that ended without finishing: no document was delivered for it.
+#[derive(Debug)]
+pub struct Unrendered {
+    pub request_id: String,
+    pub job_id: i64,
+    /// `State::Cancelled` or `State::Discarded` (out of attempts).
+    pub state: State,
+    pub failure_code: Option<String>,
+    pub company: OrganisationId,
+    pub reference: Reference,
+}
 pub type RequestFuture<'a> = Pin<Box<dyn Future<Output = crate::Result<PdfRequest>> + Send + 'a>>;
 pub type CompletionFuture<'a> = Pin<Box<dyn Future<Output = crate::Result<()>> + Send + 'a>>;
 
@@ -134,6 +150,22 @@ pub trait QueuedPdfOwner: PdfOwner + HtmlOwner {
         reference: &'a Reference,
         rendered: Rendered,
     ) -> CompletionFuture<'a>;
+    /// The render job for a request ended without finishing. An owner that
+    /// keeps the request waiting moves it to a final state here, in `tx`, as
+    /// the principal of `scope`, and returns `Ok` when nothing waits on this
+    /// job any more. Called only when the owner binds the hook: it declares a
+    /// system principal with one capability and a standing grant, registers
+    /// `Artifacts::pdf_ending` as a service of its module, and contributes an
+    /// `EndingBinding` naming that service under `bilibi_queue::ENDINGS` with
+    /// its worker ID.
+    fn pdf_ended<'a>(
+        &'a self,
+        _tx: &'a mut MutationTransaction<'_>,
+        _scope: &'a Scope,
+        _ended: &'a Unrendered,
+    ) -> EndingFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 impl<O: QueuedPdfOwner> Owned<'_, O> {
@@ -169,6 +201,34 @@ impl Artifacts {
             artifacts: self.clone(),
             owner,
         }))
+    }
+    /// The owner's ending service, calling `QueuedPdfOwner::pdf_ended`.
+    pub fn pdf_ending<O: QueuedPdfOwner>(&self, owner: Arc<O>) -> EndingService {
+        EndingService(Arc::new(PdfEnding { owner }))
+    }
+}
+struct PdfEnding<O> {
+    owner: Arc<O>,
+}
+impl<O: QueuedPdfOwner> Ending for PdfEnding<O> {
+    fn ended<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        job: &'a Ended,
+    ) -> EndingFuture<'a> {
+        Box::pin(async move {
+            let parsed = Job::parse(&job.args).ok_or(bilibi_database::Error::Invalid)?;
+            let ended = Unrendered {
+                request_id: parsed.request_id,
+                job_id: job.job_id,
+                state: job.state,
+                failure_code: job.failure_code.clone(),
+                company: parsed.company,
+                reference: parsed.reference,
+            };
+            self.owner.pdf_ended(tx, scope, &ended).await
+        })
     }
 }
 pub struct PdfRenderHandler<O> {

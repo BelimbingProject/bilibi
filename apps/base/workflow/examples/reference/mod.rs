@@ -438,7 +438,7 @@ inventory::submit! { Registration::new(
         domains:&[],verbs:&[],capabilities:&[],roles:&[],
         system_principals:&[bilibi_authz::SystemPrincipalDefinition {
             name:SYSTEM_PRINCIPAL,
-            capabilities:&["companies.update","workflow.transition.deliver"],
+            capabilities:&["companies.update"],
         }],
     }
 ) }
@@ -448,7 +448,7 @@ inventory::submit! { Registration::new(
     Provenance {module:"extensions/workflow_reference",source:file!(),line:line!()},
     &bilibi_authz::StandingGrant {
         principal:SYSTEM_PRINCIPAL,
-        capabilities:&["companies.update","workflow.transition.deliver"],
+        capabilities:&["companies.update"],
     }
 ) }
 // The reference flow's production seed: `seed` inserts it without the
