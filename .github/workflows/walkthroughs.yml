@@ -96,7 +96,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow walkthroughs.yml --branch main \
+          run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow walkthroughs.yml --branch fm/p-1207-trial-base \
             --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId')
           gh run download "$run" --repo "$GITHUB_REPOSITORY" --pattern 'walkthrough-seconds-*' --dir "$RUNNER_TEMP/seconds"
       - name: Select the walkthroughs this change can affect
