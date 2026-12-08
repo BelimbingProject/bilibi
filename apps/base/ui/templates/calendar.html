@@ -75,7 +75,7 @@
 <div><dt class="inline font-medium text-ink">?</dt> <dd class="inline">This help</dd></div>
 </dl>
 </div>
-<p class="text-xs text-ink-muted">{{ zone_note }}{% if creatable && view != "year" && view != "agenda" %} <span class="md:hidden">Tap a button above to add something.</span><span class="hidden md:inline">Click or drag a free time, or tap one, to add something there.</span>{% endif %}</p>
+<p class="text-xs text-ink-muted">{{ zone_note }}{% if creatable && view != "year" && view != "agenda" %} {% if add_above %}<span class="md:hidden">Tap a button above to add something.</span>{% endif %}<span class="hidden md:inline">Click or drag a free time, or tap one, to add something there.</span>{% endif %}</p>
 {%- if follows_browser_zone -%}
 <span id="{{ id }}-zone" data-hook="BrowserTimeZone" hidden></span>
 {%- endif -%}

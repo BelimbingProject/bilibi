@@ -457,6 +457,10 @@ pub struct Calendar {
     /// a click on an empty day, raises [`SLOT`]. Set it only when they hold
     /// the create capability.
     pub creatable: bool,
+    /// The owner draws its own add buttons above the calendar: on a phone,
+    /// where there is no free time to tap, a creatable calendar then points
+    /// to them.
+    pub add_above: bool,
 }
 
 impl Calendar {
@@ -486,6 +490,7 @@ impl Calendar {
             move_errors: Vec::new(),
             follows_browser_zone: false,
             creatable: false,
+            add_above: false,
         }
     }
 
@@ -868,6 +873,7 @@ struct View {
     cells: Vec<CellView>,
     months: Vec<YearMonthView>,
     creatable: bool,
+    add_above: bool,
     agenda: Vec<AgendaGroup>,
     mini: Option<MiniMonthView>,
     empty: bool,
@@ -1402,6 +1408,7 @@ impl View {
             cells,
             months,
             creatable: calendar.creatable,
+            add_above: calendar.add_above,
             agenda,
             mini: Some(mini),
             empty,

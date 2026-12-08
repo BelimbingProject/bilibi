@@ -883,6 +883,7 @@ impl Index {
         drawn.day_marks = marks;
         drawn.follows_browser_zone = clock.display.mode == bilibi_datetime::Mode::Local;
         drawn.creatable = may_create;
+        drawn.add_above = may_create;
         if let Some((id, zone)) = &self.moving {
             drawn.moving = Some(id.clone());
             drawn.move_timezone = Some(zone.clone());

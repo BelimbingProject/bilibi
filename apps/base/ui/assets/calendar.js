@@ -78,7 +78,7 @@
         const lane = target.dataset.lane || ""
         const allDay = item.hasAttribute("data-all-day")
         if (target.matches("[data-cal-column]") && !allDay) {
-          const minute = Math.max(0, this.minuteAt(target, clientY) - this.drag.grab)
+          const minute = Math.min(Math.max(0, this.minuteAt(target, clientY) - this.drag.grab), DAY_MINUTES - this.snap())
           return {date: target.dataset.date, minute, lane, column: target}
         }
         return {date: target.dataset.date, minute: number(item.dataset.startMinute), lane, column: null}
@@ -112,9 +112,9 @@
         const column = item.closest("[data-cal-column]")
         const snap = this.snap()
         const grab = column
-          ? Math.round(((event.clientY - item.getBoundingClientRect().top) / column.getBoundingClientRect().height * DAY_MINUTES) / snap) * snap
+          ? Math.round((this.minuteAt(column, event.clientY) - number(item.dataset.startMinute)) / snap) * snap
           : 0
-        this.drag = {item, timezone: this.el.dataset.timezone, grab: Math.max(0, grab)}
+        this.drag = {item, timezone: this.el.dataset.timezone, grab}
         event.dataTransfer.effectAllowed = "move"
         event.dataTransfer.setData("text/plain", item.dataset.itemId)
         item.classList.add("opacity-40")
@@ -166,7 +166,8 @@
         if (!item || !column || column.dataset.date !== item.dataset.startDate) return
         event.preventDefault()
         try { handle.setPointerCapture(event.pointerId) } catch { /* a synthetic or ended pointer */ }
-        this.resize = {item, column, handle, timezone: this.el.dataset.timezone, pointer: event.pointerId, length: number(item.dataset.length)}
+        const down = event.clientY - column.getBoundingClientRect().top
+        this.resize = {item, column, handle, down, timezone: this.el.dataset.timezone, pointer: event.pointerId, length: number(item.dataset.length)}
       }
       // Create: press on a free part of a time column and drag down.
       this.creatable = () => this.el.hasAttribute("data-creatable")
@@ -222,7 +223,10 @@
         if (!state || event.pointerId !== state.pointer) return
         const start = number(state.item.dataset.startMinute)
         const snap = this.snap()
-        const end = Math.max(start + snap, this.minuteAt(state.column, event.clientY, Math.round))
+        const box = state.column.getBoundingClientRect()
+        const moved = Math.round(((event.clientY - box.top - state.down) / box.height) * DAY_MINUTES / snap) * snap
+        const length = number(state.item.dataset.length)
+        const end = start + Math.max(Math.min(snap, length), length + moved)
         state.length = Math.min(end, DAY_MINUTES) - start
         this.showGhost(state.column, start, state.length)
       }

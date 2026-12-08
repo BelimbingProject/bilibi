@@ -76,14 +76,11 @@ impl NavNode {
 pub fn navigation(nodes: &[NavNode], tileable: bool) -> askama::Result<Html> {
     // With no page of the menu active (the dashboard and other pages outside
     // it), open the group that holds the home modules, so they are one click
-    // away. Core is that group; without it, the first group with children.
+    // away. Core is that group.
     let open = if nodes.iter().any(NavNode::contains_active) {
         None
     } else {
-        nodes
-            .iter()
-            .position(|node| node.id == "core" && !node.children.is_empty())
-            .or_else(|| nodes.iter().position(|node| !node.children.is_empty()))
+        nodes.iter().position(|node| node.id == "core")
     };
     navigation_options(nodes, tileable, true, open)
 }
