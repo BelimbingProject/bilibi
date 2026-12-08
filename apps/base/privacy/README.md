@@ -91,7 +91,7 @@ Stores, record kinds, grants and the hold guard are contracts in [`base/personal
 
 | Document | Kept | Read |
 | --- | --- | --- |
-| Export: one ZIP, `export.json` with every store's records, how many email or phone matches it left unconfirmed (`unconfirmed_matches`) and the stores no longer installed (`stores_not_installed`), plus each listed file, read through its store; a file its store withholds (not past its malware check, or its bytes gone) is listed with `withheld` and its reason instead of a `path` | `privacy.export_days`, then removed by the export purge schedule | `GET /privacy/requests/{id}/document`, through `Artifacts::read` |
+| Export: one ZIP, `export.json` with every store's records, how many email or phone matches it left unconfirmed (`unconfirmed_matches`) and the stores no longer installed (`stores_not_installed`), plus each listed file, read through its store; a file its store withholds (not past its malware check, or its bytes gone) is listed with `withheld` and its reason instead of a `path`. The ZIP is built on disk and stored from that file | `privacy.export_days`, then removed by the export purge schedule | `GET /privacy/requests/{id}/document`, through `Artifacts::read` |
 | Certificate: A4 PDF (`render_inline`): each store the request ran in, action and counts, matches left unconfirmed, every record kept with reason and end date, the holds that kept them, receiver, verifier and approver; never the identity note | Retained for `privacy.certificate_years` | Same route |
 
 - An export larger than `artifacts.max_bytes` fails as `export_too_large`, never shorter.

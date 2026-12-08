@@ -1,8 +1,11 @@
-//! Reading stored bytes back: signed single-asset links, and the two bounds
-//! every read passes. A stream (the Web host's media routes) is sent as it is
-//! read, never held in memory whole, and takes one of [`MAX_STREAMS`] slots or
-//! is refused `Busy`. A read that needs the whole file in memory (an export,
-//! an owner's own use) waits for one of [`MAX_LOADS`] slots.
+//! Reading stored bytes back: signed single-asset links, and the bounds every
+//! read passes. A stream (the Web host's media routes) is sent as it is read,
+//! never held in memory whole, and takes one of [`MAX_STREAMS`] slots or is
+//! refused `Busy`. A read that needs the whole file in memory (an owner's own
+//! use, such as an image in a PDF) waits for one of [`MAX_LOADS`] slots. A
+//! clean upload's settlement waits for one of [`MAX_SETTLEMENTS`] slots
+//! instead, so reader load can never fail or delay it. A privacy export
+//! streams the file, takes no slot and does not hold it whole.
 use crate::{
     release_if_idle, storage, Error, FileStream, Media, Part, Result, Stored, StreamFile, EXTERNAL,
 };
@@ -21,6 +24,17 @@ pub(crate) const MAX_STREAMS: usize = 64;
 /// Whole files in memory at once; one more waits its turn. `media.max_bytes`
 /// and `media.stream_max_bytes` limit a file when it is stored, not when read.
 pub(crate) const MAX_LOADS: usize = 4;
+/// Clean-upload settlements reading a staged file whole. Separate from
+/// [`MAX_STREAMS`] and [`MAX_LOADS`], so downloads and other whole-file reads
+/// neither fail nor delay one. One more waits its turn.
+pub(crate) const MAX_SETTLEMENTS: usize = 4;
+
+/// The process's settlement slots. One Media serves the process, and the bound
+/// is about copies in memory, so every settlement in the process shares them.
+pub(crate) fn settlements() -> &'static Semaphore {
+    static SLOTS: std::sync::OnceLock<Semaphore> = std::sync::OnceLock::new();
+    SLOTS.get_or_init(|| Semaphore::new(MAX_SETTLEMENTS))
+}
 
 fn now() -> u64 {
     SystemTime::now()

@@ -5,6 +5,7 @@
 //! certificate, a retained A4 PDF listing every store's answer and every
 //! record kept, with why and until when. No trail stores an erased value.
 use crate::{
+    bundle::Bundle,
     holds,
     requests::{RequestView, BOUND},
     runner::Answer,
@@ -19,12 +20,8 @@ use bilibi_personal_data::{Erasure, File, FileRef, KeptReason};
 use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{
-    io::{Cursor, Write},
-    time::{Duration, SystemTime},
-};
+use std::time::{Duration, SystemTime};
 use tokio_postgres::Client;
-use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
 /// The stable Artifacts owner ID of request documents.
 pub const ARTIFACT_OWNER: &str = "base.privacy";
@@ -325,11 +322,9 @@ pub(crate) async fn export(
             .collect();
         (limit, rows, unmounted)
     };
-    let options = SimpleFileOptions::default()
-        .compression_method(CompressionMethod::Deflated)
-        .unix_permissions(0o600);
-    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-    let (mut stores, mut size) = (Vec::with_capacity(rows.len()), 0_usize);
+    let scratch = privacy.artifacts.scratch_file(db).await;
+    let mut zip = Bundle::new(scratch.map_err(artifact_error)?, limit);
+    let mut stores = Vec::with_capacity(rows.len());
     for row in rows {
         let store: String = row.get(0);
         let unconfirmed: i64 = row.get(3);
@@ -344,31 +339,24 @@ pub(crate) async fn export(
         let folder = key.replace(['/', '.'], "-");
         let mut files = Vec::with_capacity(refs.len());
         for (index, file) in refs.iter().enumerate() {
-            let (content_type, bytes) = match data
+            // Listed without bytes: a file that has not cleared its malware
+            // check never leaves, and a removed one cannot.
+            match data
                 .handler
                 .file(db, scope, &grant, &file.reference)
                 .await?
             {
-                File::Read {
-                    content_type,
-                    bytes,
-                } => (content_type, bytes),
-                // Listed without bytes: a file that has not cleared its
-                // malware check never leaves, and a removed one cannot.
                 File::Withheld(reason) => {
                     files.push(json!({"name": file.name, "withheld": reason.as_str()}));
-                    continue;
                 }
-            };
-            size += bytes.len();
-            if size > limit {
-                return Err(Error::Invalid);
+                read => {
+                    let path = format!("files/{folder}/{}-{}", index + 1, bundle_name(&file.name));
+                    let content_type = zip.add(&path, read).await?;
+                    files.push(
+                        json!({"name": file.name, "path": path, "content_type": content_type}),
+                    );
+                }
             }
-            let path = format!("files/{folder}/{}-{}", index + 1, bundle_name(&file.name));
-            zip.start_file(path.as_str(), options)
-                .map_err(|_| Error::Internal)?;
-            zip.write_all(&bytes).map_err(|_| Error::Internal)?;
-            files.push(json!({"name": file.name, "path": path, "content_type": content_type}));
         }
         stores.push(json!({"store": key, "label": data.label, "records": row.get::<_, Value>(1), "files": files,
             "unconfirmed_matches": unconfirmed}));
@@ -389,17 +377,12 @@ pub(crate) async fn export(
         "generated_at": generated, "stores": stores, "stores_not_installed": unmounted,
     });
     let json = serde_json::to_vec_pretty(&bundle).map_err(|_| Error::Internal)?;
-    size += json.len();
-    if size > limit {
-        return Err(Error::Invalid);
-    }
-    zip.start_file("export.json", options)
-        .map_err(|_| Error::Internal)?;
-    zip.write_all(&json).map_err(|_| Error::Internal)?;
-    let bytes = zip.finish().map_err(|_| Error::Internal)?.into_inner();
-    if bytes.len() > limit {
-        return Err(Error::Invalid);
-    }
+    let manifest = File::Read {
+        content_type: "application/json".into(),
+        bytes: json,
+    };
+    zip.add("export.json", manifest).await?;
+    let file = zip.finish()?;
     let days = setting(
         privacy,
         &**db.get().await?,
@@ -412,13 +395,13 @@ pub(crate) async fn export(
     let metadata = privacy
         .artifacts
         .for_owner(scope, request.company, &DOCUMENTS)
-        .put_expiring(
+        .put_file_expiring(
             db,
             Reference {
                 subject: format!("request:{}", request.id),
                 kind: EXPORT.into(),
             },
-            &bytes,
+            file,
             "application/zip",
             days,
         )

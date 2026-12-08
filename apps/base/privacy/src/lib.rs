@@ -9,6 +9,7 @@
 mod agent;
 mod approval;
 mod audit_actions;
+mod bundle;
 mod documents;
 mod due;
 mod holds;

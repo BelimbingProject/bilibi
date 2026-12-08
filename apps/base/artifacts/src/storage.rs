@@ -4,11 +4,12 @@
 //! immutable UUID path inside the locked publication transaction via `linkat`
 //! (non-following, non-overwriting), so a paused or cancelled writer can never
 //! recreate a purged path.
-use crate::{digest, Error, Result};
+use crate::{Error, Result};
+use sha2::{Digest, Sha256};
 use std::{
     ffi::CString,
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::{Read, Seek},
     os::unix::{
         fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
         io::{AsRawFd, FromRawFd},
@@ -116,10 +117,76 @@ pub(crate) async fn prepare_root(root: String) -> Result<()> {
     blocking(move || prepare_root_sync(&root)).await
 }
 
-pub(crate) async fn prepare_and_hash(root: String, bytes: Arc<[u8]>) -> Result<String> {
+/// Bytes to store: held in memory, or already in a file.
+#[derive(Clone)]
+pub(crate) enum Payload {
+    Bytes(Arc<[u8]>),
+    File(Arc<File>),
+}
+impl From<&[u8]> for Payload {
+    fn from(bytes: &[u8]) -> Self {
+        Self::Bytes(bytes.into())
+    }
+}
+impl Payload {
+    pub(crate) fn len(&self) -> Result<u64> {
+        Ok(match self {
+            Self::Bytes(bytes) => bytes.len() as u64,
+            Self::File(file) => file.metadata()?.len(),
+        })
+    }
+    /// From the first byte, every time.
+    fn reader(&self) -> Result<Box<dyn Read + '_>> {
+        Ok(match self {
+            Self::Bytes(bytes) => Box::new(&bytes[..]),
+            Self::File(file) => {
+                let mut file: &File = file;
+                file.rewind()?;
+                Box::new(file)
+            }
+        })
+    }
+}
+
+fn digest(mut reader: impl Read) -> Result<String> {
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; 64 * 1024];
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+pub(crate) async fn prepare_and_hash(root: String, payload: Payload) -> Result<String> {
     blocking(move || {
         prepare_root_sync(&root)?;
-        Ok(digest(&bytes))
+        digest(payload.reader()?)
+    })
+    .await
+}
+
+/// A private file in the root whose name is removed at once, so the system
+/// frees it when the handle drops, also after a crash.
+pub(crate) async fn scratch(root: String) -> Result<File> {
+    blocking(move || {
+        prepare_root_sync(&root)?;
+        let path = Path::new(&root).join(format!(".scratch-{}", uuid::Uuid::new_v4()));
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        fs::remove_file(&path)?;
+        Ok(file)
     })
     .await
 }
@@ -247,7 +314,7 @@ fn unlink_at(dir: &File, name: &CString) -> Result<()> {
 
 /// Write and fsync private bytes to a unique `.staging-<id>-<attempt>` file
 /// inside the validated root directory, completely outside any DB checkout.
-pub(crate) async fn stage_write(root: String, id: String, bytes: Arc<[u8]>) -> Result<StagedWrite> {
+pub(crate) async fn stage_write(root: String, id: String, payload: Payload) -> Result<StagedWrite> {
     let cancelled = Arc::new(AtomicBool::new(false));
     let guard = CancelOnDrop::new(Arc::clone(&cancelled));
     let staged = blocking(move || {
@@ -259,7 +326,7 @@ pub(crate) async fn stage_write(root: String, id: String, bytes: Arc<[u8]>) -> R
         let final_name = CString::new(id.as_bytes()).map_err(|_| Error::Invalid)?;
         let mut file = create_at(&dir, &staging_name)?;
         let write_result = (|| -> Result<()> {
-            file.write_all(&bytes)?;
+            std::io::copy(&mut payload.reader()?, &mut file)?;
             if cancelled.load(Ordering::Acquire) {
                 return Err(Error::Storage(std::io::Error::other(
                     "storage write cancelled",
@@ -319,7 +386,7 @@ pub(crate) async fn finish_staged(mut staged: StagedWrite, sync_dir: bool) -> Re
     .await
 }
 
-fn read_sync(root: &str, id: &str, size: usize) -> Result<Vec<u8>> {
+fn open_sync(root: &str, id: &str, size: usize) -> Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -332,6 +399,11 @@ fn read_sync(root: &str, id: &str, size: usize) -> Result<Vec<u8>> {
     {
         return Err(Error::Integrity);
     }
+    Ok(file)
+}
+
+fn read_sync(root: &str, id: &str, size: usize) -> Result<Vec<u8>> {
+    let file = open_sync(root, id, size)?;
     let mut bytes = Vec::with_capacity(size);
     file.take(size as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() != size {
@@ -348,10 +420,28 @@ pub(crate) async fn read_and_verify(
 ) -> Result<Vec<u8>> {
     blocking(move || {
         let bytes = read_sync(&root, &id, size)?;
-        if digest(&bytes) != expected_sha256 {
+        if digest(&bytes[..])? != expected_sha256 {
             return Err(Error::Integrity);
         }
         Ok(bytes)
+    })
+    .await
+}
+
+/// `read_and_verify` leaving the verified bytes on disk, positioned at the start.
+pub(crate) async fn open_and_verify(
+    root: String,
+    id: String,
+    size: usize,
+    expected_sha256: String,
+) -> Result<tokio::fs::File> {
+    blocking(move || {
+        let mut file = open_sync(&root, &id, size)?;
+        if digest(&file)? != expected_sha256 {
+            return Err(Error::Integrity);
+        }
+        file.rewind()?;
+        Ok(tokio::fs::File::from_std(file))
     })
     .await
 }

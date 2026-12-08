@@ -34,7 +34,7 @@ inventory::submit! { Contribution::new(PERSONAL_DATA, "core/person.people", prov
 | --- | --- | --- |
 | `locate` | caller transaction | Counts per kind (by person, by identifier only) and identifier-only `Candidate`s |
 | `export` | plain connection, `Disclosure` | Every record (never a first page) and `FileRef`s |
-| `file` | unit of work (`&mut Db`), `Disclosure` | One listed file's bytes, read through its owner (`File::Read`), or `File::Withheld` with a reason (`not_cleared`: not past its malware check; `missing`: bytes no longer stored), which the bundle lists without bytes instead of failing |
+| `file` | unit of work (`&mut Db`), `Disclosure` | One listed file, read through its owner: `File::Stream` for a stored file (a media attachment or an artifact), which the bundle copies in chunks, or `File::Read` for bytes the owner already holds in memory. `File::Withheld` gives a reason (`not_cleared`: not past its malware check; `missing`: bytes no longer stored), which the bundle lists without bytes instead of failing |
 | `erase` | the erasure `MutationTransaction`, `Erasure`, `Holds` | Actions, erased records, kept records with reason and hold |
 | `after_erase` | unit of work (`&mut Db`), `Erasure`, `Holds`, `Progress` | Work after commit (files, documents), each step recorded through `Progress` |
 

@@ -7,7 +7,7 @@
 //! `base_media_assets`. Filesystem and database work cannot share a rollback,
 //! so calls that write, read, stream or remove stored bytes take `&mut Db`:
 //! Media owns its transactions (preventing a rolled-back file write) and
-//! releases any idle pooled connection across disk I/O and load-slot waits.
+//! releases any idle pooled connection across disk I/O and slot waits.
 //! `register_*` only records metadata for bytes an owner already placed, and
 //! composes into the owner's `MutationTransaction`.
 mod agent;

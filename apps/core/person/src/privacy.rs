@@ -331,15 +331,16 @@ impl Handler for People {
                 .ok()
                 .and_then(|c| OrganisationId::new(c).ok())
                 .ok_or(Error::NotFound)?;
-            let read = files
+            let (metadata, file) = files
                 .artifacts
                 .for_disclosure(scope, company, &FILES, grant, &id)
-                .read(db, document)
+                .open(db, document)
                 .await
                 .map_err(artifact_error)?;
-            Ok(File::Read {
-                content_type: read.metadata.content_type,
-                bytes: read.bytes,
+            Ok(File::Stream {
+                content_type: metadata.content_type,
+                len: metadata.byte_size as u64,
+                reader: Box::pin(file),
             })
         })
     }

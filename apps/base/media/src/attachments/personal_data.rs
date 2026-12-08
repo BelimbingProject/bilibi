@@ -186,15 +186,14 @@ impl Media {
         }
     }
 
-    /// The bytes of one of `subject`'s live attachments, for an approved
-    /// access request's bundle, read whole once a load slot is free. A file
-    /// that is not readable (the scan rule every download passes, purged
+    /// One of `subject`'s live attachments, for an approved access request's
+    /// bundle, returned as a stream. The bundle copies it in chunks, so the
+    /// export does not hold the file. A file that is not readable (the scan rule every download passes, purged
     /// included) is [`File::Withheld`] `NotCleared`, one whose bytes are gone
     /// `Missing`: the bundle lists it instead of failing. Another subject's
     /// file is `NotFound`; a disk that cannot be read is an error, never a
-    /// shorter export. Releases any idle pooled checkout across the load-slot
-    /// wait and disk read, then rechecks the disclosure and scan rules before
-    /// returning bytes.
+    /// shorter export. Releases any idle pooled checkout across the open, then
+    /// rechecks the disclosure and scan rules before returning the stream.
     pub async fn disclosed_attachment(
         &self,
         db: &mut Db,
@@ -217,7 +216,7 @@ impl Media {
             }
         };
         crate::release_if_idle(db);
-        let bytes = self.load(&roots, &asset.disk, &asset.key).await?;
+        let opened = storage::open(&roots, &asset.disk, &asset.key).await?;
         let live = {
             let client = db.get().await?;
             self.disclosed_asset(&**client, scope, grant, subject, public_id)
@@ -231,15 +230,17 @@ impl Media {
         if live_id != asset_id || live_asset.disk != asset.disk || live_asset.key != asset.key {
             return Err(Error::NotFound);
         }
-        let Some(bytes) = bytes else {
+        let Some(opened) = opened else {
             return Ok(File::Withheld(Withheld::Missing));
         };
-        Ok(File::Read {
+        let len = opened.size();
+        Ok(File::Stream {
             content_type: live_asset
                 .asset
                 .mime_type
                 .unwrap_or_else(|| "application/octet-stream".into()),
-            bytes,
+            len,
+            reader: Box::pin(opened.into_reader()),
         })
     }
 
