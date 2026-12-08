@@ -95,7 +95,7 @@ Form authors follow [Shared UI's form-size rule](../apps/base/ui/README.md#form-
 
 ## Browser adapter
 
-`apps/base/ui/assets/live.js` is the browser half. It owns four behaviours:
+`apps/base/ui/assets/live.js` is the browser half. It owns five behaviours:
 
 - **Queue and request IDs.** Every intent is appended to a queue and sent in
   order with the next `request_id`; nothing waits for or is dropped by an
@@ -153,9 +153,8 @@ Form authors follow [Shared UI's form-size rule](../apps/base/ui/README.md#form-
   the connection banner and the status text appear only when the outage lasts
   longer. The remount after a drop never shows the loading bar, however long
   the outage was. Intents that were in flight when the socket dropped
-  cannot be confirmed; the status region reports their count. A reconnect no
-  longer reloads the page for fresh assets (the old development reload is
-  gone): the remount patches the existing DOM and keeps scroll, focus and
+  cannot be confirmed; the status region reports their count. A reconnect does
+  not reload the page: the remount patches the existing DOM and keeps scroll, focus and
   drafts, and a dialog the server still renders stays open. The server can
   still send the page back through its address when the session ended or its
   company changed. A `clear` error on the page removes
@@ -320,7 +319,7 @@ Use an isolated migrated database as described in
 ```sh
 DATABASE_URL='<isolated database URL>' \
 APP_ORIGIN='http://127.0.0.1:4315' BIND_ADDR='127.0.0.1:4315' \
-cargo run -p bilibi-web --example live-reference
+./bilibi cargo run -p bilibi-web --example live-reference
 ```
 
 Log in with a walkthrough fixture account, visit `/live-reference`, increment either panel and
@@ -342,13 +341,6 @@ is keyed by id and never replaced.
 
 `apps/web/examples/live-wake-walkthrough.rs` is the running proof of who a `Change` wakes and of the keep-alive. With a disposable, migrated `DATABASE_URL` and `BILIBI_DISPOSABLE_LIVE_WAKE_DEMO=yes`:
 
-    cargo run -p bilibi-web --example live-wake-walkthrough   # every case, exits non-zero on a FAIL
+    ./bilibi cargo run -p bilibi-web --example live-wake-walkthrough   # every case, exits non-zero on a FAIL
 
 It opens three sockets (two accounts of one tenant, one of another) on a fixture page that counts its refreshes, then announces one person's change, a tenant-wide one, another tenant's, 100 at once and 4,000 in a burst, and last a change for a person whose session has expired (the guard still runs and sends the page back through sign-in). It goes on to a second fixture page whose body never changes: a wake and the 15-second timer render it and send nothing, a tab reported out of view is not refreshed on the timer, and coming back into view refreshes it at once. It ends with the keep-alive, which takes about two minutes: an open page is pinged about every 30 seconds without sending anything, a page that never answers is closed by the server, and the page that answers stays open.
-
-F5 runtime evidence lives outside the repository in the task evidence directory.
-Company list/filter/Back/save, targeted panel identity, subscription wakes,
-independent permission loss and unchanged background `last_activity` were
-observed through Chrome and the disposable database. An equal-fixture visual comparison
-could not be completed. No visual-parity claim is made by this transport slice;
-its Company HTML/templates/styles are unchanged.
