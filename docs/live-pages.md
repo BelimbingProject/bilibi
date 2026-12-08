@@ -109,7 +109,7 @@ Form authors follow [Shared UI's form-size rule](../apps/base/ui/README.md#form-
   unkeyed siblings pair by position, and only attributes and text that differ
   are written. The browser's own dirty flags keep typed values, so an unfinished
   draft survives any patch, and the hidden inputs of a form holding a draft keep
-  their values (a record version still conflicts on save). The form whose submission was accepted is reset to the stored values unless it holds a newer refused draft. A refused draft stays protected from older replies, uploads and button actions until a later complete form snapshot is accepted; an older reply's redirect also stays on the draft. On an existing element
+  their values (a record version still conflicts on save); a date box's posted value is the exception and follows the server whenever the box does. The form whose submission was accepted is reset to the stored values unless it holds a newer refused draft. A refused draft stays protected from older replies, uploads and button actions until a later complete form snapshot is accepted; an older reply's redirect also stays on the draft. On an existing element
   the patcher leaves an iframe's `src`, a `<details>`/`<dialog>` `open` and a
   `data-live-ignore` subtree (except its `data-*` attributes) alone, keeps the
   `aria-expanded` a person gave the trigger of a `data-live-expanded`
@@ -153,7 +153,8 @@ Form authors follow [Shared UI's form-size rule](../apps/base/ui/README.md#form-
   the connection banner and the status text appear only when the outage lasts
   longer. The remount after a drop never shows the loading bar, however long
   the outage was. Intents that were in flight when the socket dropped
-  cannot be confirmed; the status region reports their count. A reconnect does
+  cannot be confirmed; when one of them was an event, the shared flash asks the
+  person to check that their last change was saved. A reconnect does
   not reload the page: the remount patches the existing DOM and keeps scroll, focus and
   drafts, and a dialog the server still renders stays open. The server can
   still send the page back through its address when the session ended or its

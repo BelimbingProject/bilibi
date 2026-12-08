@@ -156,8 +156,10 @@ impl Panel {
                     .is_some()
                 {
                     self.notice = Some((NoticeKind::Success, dialog.created_message()));
+                    // Show the tab the new activity is on: a held call
+                    // and a note are History, the rest Planned.
+                    self.history = dialog.saves_closed();
                     self.dialog = None;
-                    self.history = false;
                 }
             }
             "request_close" => {
@@ -238,9 +240,15 @@ impl Panel {
                         .map_or("—", String::as_str),
                 ),
             );
+        // A task without a due date has no time: the day it was created is
+        // not when it happens.
         row.cells.insert(
             "when".into(),
-            bilibi_ui::flex_table::Cell::instant(clock.instant(activity.when())),
+            if activity.kind == Kind::Task && activity.due_at.is_none() {
+                bilibi_ui::flex_table::Cell::text("No due date")
+            } else {
+                bilibi_ui::flex_table::Cell::instant(clock.instant(activity.when()))
+            },
         );
         if !activity.is_closed()
             && activity.kind.closing().is_some()

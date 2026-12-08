@@ -136,6 +136,7 @@ Every page uses these distances, from the shared layout, and no others. A page d
 | Under the page title, before the first group | 12 px | `header` padding. The first group adds no margin |
 | Between groups (cards, sections, toolbars, the next group) | 16 px | Page rhythm, and `stack(wide=true)` |
 | Under a section heading, before its own group | 12 px | `section_heading` |
+| Under a dialog title, before its body | 12 px | `modal`. A description sits 4 px under the title |
 | Inside a card, and between fields of a form | 12 px | Card padding; `form` |
 | Between a form's fields and its actions | 16 px | `form` |
 | Between controls on one row | 8 px | `cluster`, header actions |
@@ -187,6 +188,8 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 - After a refused save, `ErrorSummary` lists the problems above the form, each linking to its field. Inline errors stay.
 - Keep rarely used parts out of the way: `Fold` folds a part under a one-line summary of what it holds and opens itself on an error; `AddMore` ("+ Add address line 2") reveals one more optional field.
 - A greyed field says why, in one line near the field that unlocks it.
+- **Show only what saves.** A form that serves several kinds shows the fields the chosen kind saves, and no others. A value typed into a shown field is never dropped (a task once showed Starts and Ends, and saved neither).
+- **Open with the likely answer.** A required date or time opens filled with the usual case (a logged call: the last 15 minutes), so the common task saves without typing it.
 - **Coded choices are a searchable `Combobox`** showing code and name ("MYR · Malaysian ringgit"), never a plain select of codes. Typing also finds the common name people use (RMB for CNY, RM for MYR); the field stores the standard code.
 - **A field that picks another record uses the same combobox,** with no separate search field. It needs no hint telling people to type. See [Record references](apps/base/ui/README.md#record-references) for how `RecordPicker` displays matches.
 - **Show results live.** A calculator or preview updates as the person types or chooses; no Convert or Calculate button.
@@ -236,7 +239,7 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 - **Named actions on phones:** Header icon actions show their names beside the icons below `sm` (640 px) or on a coarse pointer, with targets at least 44 × 44 px. The same controls keep their events, links, disabled states and destructive colours; no action depends on a hover tooltip.
 
 - A detail page is the header plus a stack of sections. See the [live panel layout contract](docs/live-pages.md#server-declared-panels-and-background-updates).
-- A section is a card with a heading, optional count, description and actions, then its facts or table.
+- A section is a card with a heading, optional count, description and actions, then its facts or table. When the actions do not fit beside the heading (four buttons on a phone), they move to their own row under it; they never cover the heading.
 - Facts wrap long identifiers without changing the copied text. They read like the filled-in form without its boxes: a small muted label (the floated label's size and ink) over the value, no dividers. They flow on a grid that follows the card's width: one column on a phone, two on a normal screen, three on a wide one. A long text or `pre` value takes the whole row. Split a card's facts into several `Facts` to start a new row, as Address Details does for its street lines.
 - An inline editor opens as the floating field in the fact's place and size, so nothing moves between reading and editing (`[data-fact]` in `assets/css/app.css`).
 - **Text facts:** `InlineEdit`. Enter or leaving commits. Escape cancels.
@@ -282,7 +285,7 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 | Success | Only for a completed write |
 | Info | Informs without confirming a write |
 | Panel notice | Where a panel cannot reach the page flash |
-| Connection | One "Connection interrupted" banner announces a dropped socket that stays down longer than two seconds; a shorter drop resumes quietly. The page reconnects with backoff and remounts in place |
+| Connection | One "Connection interrupted" banner announces a dropped socket that stays down longer than two seconds; a shorter drop resumes quietly. The page reconnects with backoff and remounts in place. When a page event was still unanswered at the drop, the shared flash says after the reconnect: "Reconnected. Check that your last change was saved." |
 | Error pages | A signed-in staff page shows the error card inside the workspace shell (`apps/web/src/page_outcome.rs`). Signed-out visitors and requests that are not pages keep the standalone card from `apps/web/src/errors.rs`. Debug detail only in debug builds, and a debug server error stays that standalone page |
 | Which Bilibi | The status bar shows the configured server role and label. Staging also shows the top-bar badge. Sign-in shows the role. Reviews and confirmations on Staging and Production show the server label and canonical address, with the stored role when it differs from the label. Production uses plain text. See [Server Instance](apps/base/system/README.md#instance-identity-srcinstancers) for role settings and access |
 

@@ -123,6 +123,8 @@ Errors: `Invalid` with field errors, `Stale`, `NotFound`, `Forbidden`, `AlreadyC
 
 The New dialog keeps the time zone shown when you opened it, even if you change the top-bar setting before saving.
 
+The New dialog shows the time fields its kind saves: Starts and Ends for a call or meeting, Due for a task, none for a note. Log call opens on the last 15 minutes and New meeting on the next full hour, so a subject alone saves. Those filled-in times follow **What it is** and a call's **Status**: a held call gets the last 15 minutes, a planned call or a meeting the next full hour. Change only **Starts** and a filled-in **Ends** moves with it, keeping the same length. Times you typed, or that came from a calendar slot or Close and create new, are kept; a calendar slot's start is also the **Due** if you switch to a task. On a record's Activities panel, a held call or a note opens the History tab after the save, where the new row is.
+
 ### Status tiles
 
 `/activities?display=board`: the tasks the reader may see as tiles in a column for each status (not started, in progress, pending input, completed, deferred), through base/ui `Board`. Search and "whose" filter it; the kind and open-or-closed filters are hidden, because the tiles are tasks and closed ones have their own columns. A tile shows its subject, an Overdue or Due soon mark, the due time and the assignee. Dragging a tile (or Move…) calls `core.activity.update` with the status and the tile's version, after checking the task is still in the column it was drawn in; a stale or refused move says why and leaves the tile. It reads the first 300 open tasks (by due time) and the latest 100 closed ones, and says when there are more.

@@ -419,7 +419,7 @@ pub(super) fn activities_fact<'a>(
             )
             .version(company.version)
             .status(status)
-            .placeholder("Add activity");
+            .placeholder("Add business activity");
             field.id_value = company.id.to_string();
             field.save_event = "add_activity".into();
             field.editable = true;

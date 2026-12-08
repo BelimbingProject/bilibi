@@ -27,7 +27,8 @@
 //     the remount after a drop of any length shows no loading bar, so a proxy
 //     closing an idle socket goes unnoticed.
 //     Intents that were in flight when the socket dropped cannot be confirmed;
-//     the status region says how many, so nothing is discarded silently. A
+//     when one of them was an event, the shared flash asks the person to check
+//     that their last change was saved. A
 //     reconnect no longer reloads the page for fresh assets (the old
 //     development reload is gone): a resumed socket patches the DOM in place,
 //     so scroll, focus and drafts stay, and a dialog the server still renders
@@ -65,7 +66,7 @@
   let reconnecting = false;
   let stopped = false; // the server cleared the page: no reconnect
   let tenantReconnectTimer = null;
-  let unconfirmed = 0; // in-flight intents lost to a dropped socket
+  let unconfirmed = false; // an in-flight event was lost to a dropped socket
   const holders = new Set(); // hooks holding work only this page carries across a drop (BilibiLive.hold)
   let retryDelay = 500;
   let retryTimer = null;
@@ -147,10 +148,11 @@
     if (resumed) window.dispatchEvent(new CustomEvent('bilibi:remounted'));
     for (const entry of held) { queued.push(entry); }
     if (resumed) {
-      feedback.textContent = unconfirmed
-        ? `Reconnected. ${unconfirmed} request${unconfirmed === 1 ? ' was' : 's were'} not confirmed before the connection dropped; the page shows the server's current state.`
-        : '';
-      unconfirmed = 0;
+      const lost = unconfirmed ? 'Reconnected. Check that your last change was saved.' : '';
+      // Through the shared flash where the page has one: as plain text in
+      // #feedback, after the shell, the line pushed the whole page up.
+      feedback.textContent = lost && !showFlash('info', lost) ? lost : '';
+      unconfirmed = false;
     }
     flush();
   }
@@ -174,7 +176,7 @@
       settle(entry);
       entry.onReply?.({type: 'error', message: 'The connection dropped before this change was confirmed. The draft is kept; check the stored value before retrying.'});
     }
-    unconfirmed += inflight.size;
+    unconfirmed ||= [...inflight.values()].some((entry) => entry.intent.type === 'event');
     inflight.clear();
     loading();
     // Hooks that carry work across the drop (upload.js) hear of it at once,
@@ -332,22 +334,26 @@
   }
 
   function showError(message, link = null) {
-    // Render through the shared flash template. The outlet is outside #app,
-    // so a background refresh cannot remove a refusal before it is dismissed.
+    if (showFlash('error', message, link)) return;
+    feedback.setAttribute('role', 'alert');
+    feedback.textContent = message;
+    if (link) feedback.append(' ', link);
+  }
+
+  // Render through the shared flash template. The outlet is outside #app,
+  // so a background refresh cannot remove a message before it is dismissed.
+  // False where the document has no flash group.
+  function showFlash(kind, message, link = null) {
     const region = document.getElementById('live-feedback');
-    const template = region?.querySelector('[data-local-flash-template="error"]');
+    const template = region?.querySelector(`[data-local-flash-template="${kind}"]`);
     const outlet = region?.querySelector('[data-local-flash-outlet]');
-    if (!template || !outlet) {
-      feedback.setAttribute('role', 'alert');
-      feedback.textContent = message;
-      if (link) feedback.append(' ', link);
-      return;
-    }
+    if (!template || !outlet) return false;
     const flash = template.content.cloneNode(true);
     const text = flash.querySelector('[data-flash-message]');
     text.textContent = message;
     if (link) text.append(' ', link);
     outlet.replaceChildren(flash);
+    return true;
   }
 
   function receive(message) {
@@ -640,7 +646,11 @@
     if (name === 'aria-expanded' && el.hasAttribute('aria-controls') && el.parentElement && el.parentElement.hasAttribute('data-live-expanded')) return true;
     // A draft keeps the context it was written in (its form's hidden values,
     // such as a record version) so a concurrent change still conflicts on save.
-    if (name === 'value' && el.tagName === 'INPUT' && el.type === 'hidden' && el.form && drafting(el.form, context)) return true;
+    // A date box's posted value is not context: it follows the server whenever
+    // the box before it does, so a form never posts other than it shows.
+    if (name === 'value' && el.tagName === 'INPUT' && el.type === 'hidden' && el.form && drafting(el.form, context)) {
+      return !el.hasAttribute('data-date-value') || dirty(el.previousElementSibling);
+    }
     return false;
   }
 
