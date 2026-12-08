@@ -106,6 +106,8 @@ pub(crate) fn text_summary(value: &Value) -> String {
 /// agent facet. No session credential enters a URL or card payload.
 pub struct Reviews {
     pub(crate) changed: broadcast::Sender<String>,
+    /// Wakes a live page that shows this person's open review cards.
+    pages: broadcast::Sender<bilibi_ui::page::Change>,
 }
 
 #[derive(Clone)]
@@ -132,7 +134,45 @@ impl Reviews {
     pub fn new() -> Self {
         Self {
             changed: broadcast::channel(128).0,
+            pages: broadcast::channel(64).0,
         }
+    }
+
+    fn wake_page(&self, tenant: i64, user: i64) {
+        let _ = self.pages.send(bilibi_ui::page::Change {
+            tenant,
+            user: Some(user),
+        });
+    }
+
+    /// The chat page subscribes so a new review card appears without waiting
+    /// for the live refresh.
+    pub fn watch_pages(&self) -> bilibi_ui::page::Subscription {
+        bilibi_ui::page::Subscription {
+            receiver: self.pages.subscribe(),
+        }
+    }
+
+    /// Open and refused reviews for the signed-in person, newest first.
+    /// Empty while viewing as someone else. Titles are the card's own words.
+    pub async fn open_for(
+        &self,
+        db: &Db,
+        scope: &bilibi_tenancy::Scope,
+    ) -> Result<Vec<(String, String)>> {
+        if scope.impersonator().is_some() {
+            return Ok(Vec::new());
+        }
+        self.end_orphaned(db, scope.tenant(), scope.user()).await?;
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        let rows = client
+            .query(
+                "SELECT id,COALESCE(card#>>'{operation,title}','AI changes') FROM base_agent_api_reviews WHERE tenant_id=$1 AND user_id=$2 AND status IN ('open','refused') ORDER BY created_at DESC LIMIT 5",
+                &[&scope.tenant(), &scope.user()],
+            )
+            .await
+            .map_err(bilibi_database::Error::from)?;
+        Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
     }
 
     /// Store a new review and, in the same transaction, end the pending
@@ -200,6 +240,7 @@ impl Reviews {
             None => false,
         };
         tx.commit().await.map_err(bilibi_database::Error::from)?;
+        self.wake_page(scope.tenant(), scope.user());
         if let (true, Some(old)) = (replaced, replaces) {
             let _ = self.changed.send(old.to_owned());
         }
@@ -313,6 +354,7 @@ impl Reviews {
             .map_err(bilibi_database::Error::from)?;
         tx.commit().await.map_err(bilibi_database::Error::from)?;
         let _ = self.changed.send(id.to_owned());
+        self.wake_page(scope.tenant(), scope.user());
         Ok(row.get(0))
     }
 
@@ -394,6 +436,9 @@ impl Reviews {
             "UPDATE base_agent_api_reviews r SET status='cancelled',outcome=jsonb_build_object('reason','The browser session ended.'),ended_at=clock_timestamp(),card='{}'::jsonb,original_operations='[]'::jsonb,committed_batches='[]'::jsonb WHERE r.tenant_id=$1 AND r.user_id=$2 AND r.status IN ('open','refused') AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.expires_at>now() AND sha256(convert_to(s.id,'UTF8'))=r.browser_session_hash) RETURNING r.id",
             &[&tenant, &user],
         ).await.map_err(bilibi_database::Error::from)?;
+        if !rows.is_empty() {
+            self.wake_page(tenant, user);
+        }
         for row in rows {
             let _ = self.changed.send(row.get(0));
         }

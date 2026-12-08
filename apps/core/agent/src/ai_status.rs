@@ -98,16 +98,13 @@ struct AiStatusView {
     activity: Vec<ActivityView>,
     /// Only the person's own account gets the connect steps.
     show_connect: bool,
-    prompt_text: String,
-    address: String,
+    /// The prompt and address, rendered with ids under `app-ai`.
+    connect: Html,
+    /// The chat page the AI tag opens beside the current page. Empty when
+    /// this person cannot open AI Chat; the tag then keeps the panel.
+    chat_href: String,
     /// Internet AI apps cannot reach this Bilibi: say to use a local program.
     local_only: bool,
-    /// Offer the ChatGPT plugin ZIP; see `offers_plugin`.
-    plugin: bool,
-    plugin_href: &'static str,
-    device_href: &'static str,
-    /// `/settings/ai-connections`, for the manual steps under Connect.
-    manage: &'static str,
     /// Footer links (`/ai/chat` and `/settings/ai-connections`) rendered in a cluster.
     footer_links: Vec<Html>,
     /// The link to the page listing every request, beside the activity
@@ -392,13 +389,14 @@ impl AiStatus {
             connections,
             activity,
             show_connect: prompt.is_some(),
-            prompt_text: prompt.unwrap_or_default(),
+            connect: connect_block(
+                "app-ai",
+                &prompt.unwrap_or_default(),
+                &address,
+                own_account && crate::offers_plugin(scope, &instance.origin),
+            )?,
+            chat_href: chat_target(db, scope, &self.pages, chat_open).await,
             local_only: !instance.public_address(),
-            plugin: own_account && crate::offers_plugin(scope, &instance.origin),
-            plugin_href: crate::PLUGIN_DOWNLOAD,
-            device_href: crate::DEVICE_PAGE,
-            address,
-            manage: MANAGE,
         })
     }
 
@@ -719,6 +717,50 @@ const EXCLUDED_ACTIVITY_OPERATIONS: &[&str] = &[
     "mcp.invalid_request",
     "/api/v1/search",
 ];
+
+#[derive(Template)]
+#[template(path = "ai_status_connect.html")]
+struct ConnectPrompt<'a> {
+    id_prefix: &'a str,
+    prompt_text: &'a str,
+    address: &'a str,
+    device_href: &'static str,
+    manage: &'static str,
+    plugin: bool,
+    plugin_href: &'static str,
+}
+
+pub(crate) fn connect_block(
+    id_prefix: &str,
+    prompt_text: &str,
+    address: &str,
+    plugin: bool,
+) -> Result<Html> {
+    Html::render(&ConnectPrompt {
+        id_prefix,
+        prompt_text,
+        address,
+        device_href: crate::DEVICE_PAGE,
+        manage: MANAGE,
+        plugin,
+        plugin_href: crate::PLUGIN_DOWNLOAD,
+    })
+    .map_err(|_| Error::Internal)
+}
+
+/// The latest conversation, or the list when there is none.
+async fn chat_target(db: &mut Db, scope: &Scope, pages: &Pages, chat_open: bool) -> String {
+    if !chat_open {
+        return String::new();
+    }
+    match pages.access.list_conversations(db, scope, "", 1, 0).await {
+        Ok((rows, _)) => rows
+            .first()
+            .map(|row| format!("{}/{}", crate::chat_web::CHAT_LIST_PATH, row.id))
+            .unwrap_or_else(|| crate::chat_web::CHAT_LIST_PATH.to_owned()),
+        Err(_) => crate::chat_web::CHAT_LIST_PATH.to_owned(),
+    }
+}
 
 /// Whether the short list shows a request. The protocol's own rows
 /// (initialize, ping, listing the tools, the `hello` check), looking an action up, reading how

@@ -4,6 +4,7 @@
 {% call ui::page(id="ai-chat-detail-page", variant=bilibi_ui::PageVariant::Detail) %}
 {{ back }}
 {% call ui::header(actions=header_actions) %}{{ title }}{% endcall %}
+{{ aside }}
 {% if unavailable %}
 {% call feedback::alert(kind=bilibi_ui::StatusKind::Info, id="ai-chat-detail-impersonating") %}AI Chat is not available while viewing as someone else.{% endcall %}
 {% else %}

@@ -423,6 +423,7 @@ dependencies = [
  "bilibi-step-up",
  "bilibi-system",
  "bilibi-tenancy",
+ "bilibi-tiling",
  "bilibi-ui",
  "bilibi-user",
  "bilibi-walkthrough-fixture",
@@ -2332,6 +2333,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "tokio",
  "tokio-postgres",
 ]
 

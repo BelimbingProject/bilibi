@@ -205,9 +205,12 @@ impl Page<Scope, Error> for Pages {
     }
 }
 
-struct BrowserReviewPage {
+pub(crate) struct BrowserReviewPage {
     pages: Pages,
     review: String,
+    /// The App frame this card answers. The review page uses `review-card`;
+    /// the chat page uses one id per open review.
+    frame: String,
 }
 
 impl BrowserReviewPage {
@@ -222,7 +225,20 @@ impl BrowserReviewPage {
             })
             .cloned()
             .ok_or(Error::NotFound)?;
-        Ok(Self { pages, review })
+        Ok(Self {
+            pages,
+            review,
+            frame: "review-card".into(),
+        })
+    }
+
+    /// A review card drawn on the chat page, answered through that page.
+    pub(crate) fn for_frame(pages: Pages, review: String, frame: String) -> Self {
+        Self {
+            pages,
+            review,
+            frame,
+        }
     }
 
     async fn html(&self, db: &Db, scope: &Scope, review: &BrowserReview) -> Result<String> {
@@ -257,7 +273,7 @@ impl BrowserReviewPage {
         let content = if open {
             let src = bilibi_ui::Assets::url("/assets/review-entries-v1.html");
             Html::render(&bilibi_ui::AppFrame {
-                id: "review-card",
+                id: &self.frame,
                 src,
                 title: "Review entries",
             })
@@ -343,7 +359,7 @@ impl BrowserReviewPage {
             html: self.html(db, scope, review).await?,
             events: vec![(
                 "app-frame",
-                json!({"frame":"review-card","message":message}),
+                json!({"frame": self.frame, "message": message}),
             )],
             ..LiveBody::default()
         })
@@ -355,7 +371,7 @@ impl BrowserReviewPage {
             events.push((
                 "app-frame",
                 json!({
-                    "frame": "review-card",
+                    "frame": self.frame,
                     "message": {
                         "jsonrpc": "2.0",
                         "id": id,
@@ -474,125 +490,132 @@ impl LiveState<Scope, Error> for BrowserReviewPage {
             if event.get("type").and_then(Value::as_str) != Some("app-frame") {
                 return Err(Error::Invalid);
             }
-            let wire = event
-                .get("bridge")
-                .and_then(Value::as_str)
-                .ok_or(Error::Invalid)?;
-            let message: Value = serde_json::from_str(wire).map_err(|_| Error::Invalid)?;
-            let review = self
-                .pages
-                .reviews
-                .browser(request.db, request.scope, &self.review)
-                .await
-                .map_err(review_error)?;
-            if !review.pending() {
-                return Ok(LiveBody {
-                    html: self.html(request.db, request.scope, &review).await?,
-                    ..LiveBody::default()
-                });
-            }
-            let claims = match self
-                .pages
-                .access
-                .review_claims(
-                    request.db,
-                    request.scope,
-                    review.connection,
-                    review.tenant,
-                    review.user,
+            return self.answer(request.db, request.scope, event).await;
+        })
+    }
+}
+
+impl BrowserReviewPage {
+    /// The review card's bridge. The chat page calls this and keeps its own
+    /// HTML; the events address `self.frame`.
+    pub(crate) async fn answer(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        event: &Value,
+    ) -> Result<LiveBody> {
+        let wire = event
+            .get("bridge")
+            .and_then(Value::as_str)
+            .ok_or(Error::Invalid)?;
+        let message: Value = serde_json::from_str(wire).map_err(|_| Error::Invalid)?;
+        let review = self
+            .pages
+            .reviews
+            .browser(db, scope, &self.review)
+            .await
+            .map_err(review_error)?;
+        if !review.pending() {
+            return Ok(LiveBody {
+                html: self.html(db, scope, &review).await?,
+                ..LiveBody::default()
+            });
+        }
+        let claims = match self
+            .pages
+            .access
+            .review_claims(db, scope, review.connection, review.tenant, review.user)
+            .await
+        {
+            Ok(claims) => claims,
+            Err(OAuthError::TenantOff) => return self.tenant_off_event(&review, &message),
+            Err(error) => return Err(oauth_error(error)),
+        };
+        let report = review
+            .agent_self_report
+            .as_deref()
+            .and_then(SelfReport::parse);
+        let client = review
+            .client_identity
+            .as_deref()
+            .and_then(ClientIdentity::parse);
+        let trace = format!("review-{}", self.review);
+        let authority = BrowserReviewAuthority {
+            access: self.pages.access.clone(),
+            claims: claims.clone(),
+            tenant: review.tenant,
+            user: review.user,
+            trace: trace.clone(),
+            report: report.clone(),
+            client: client.clone(),
+        };
+        let agent_scope = match self
+            .pages
+            .access
+            .seal(db, &claims, &trace, report.as_ref())
+            .await
+        {
+            Ok(scope) => scope.with_client_identity(client),
+            Err(OAuthError::TenantOff) => return self.tenant_off_event(&review, &message),
+            Err(error) => return Err(oauth_error(error)),
+        };
+        if (agent_scope.tenant(), agent_scope.user()) != (review.tenant, review.user) {
+            return Err(Error::Forbidden);
+        }
+        if message.get("method").and_then(Value::as_str) == Some("open") {
+            return self
+                .event(
+                    db,
+                    scope,
+                    &review,
+                    json!({
+                        "jsonrpc":"2.0",
+                        "method":"ui/notifications/tool-result",
+                        "params":mcp::tool_result(review.card.clone(), false)
+                    }),
                 )
-                .await
-            {
-                Ok(claims) => claims,
-                Err(OAuthError::TenantOff) => return self.tenant_off_event(&review, &message),
-                Err(error) => return Err(oauth_error(error)),
-            };
-            let report = review
-                .agent_self_report
-                .as_deref()
-                .and_then(SelfReport::parse);
-            let client = review
-                .client_identity
-                .as_deref()
-                .and_then(ClientIdentity::parse);
-            let trace = format!("review-{}", self.review);
-            let authority = BrowserReviewAuthority {
-                access: self.pages.access.clone(),
-                claims: claims.clone(),
-                tenant: review.tenant,
-                user: review.user,
-                trace: trace.clone(),
-                report: report.clone(),
-                client: client.clone(),
-            };
-            let agent_scope = match self
-                .pages
-                .access
-                .seal(request.db, &claims, &trace, report.as_ref())
-                .await
-            {
-                Ok(scope) => scope.with_client_identity(client),
-                Err(OAuthError::TenantOff) => return self.tenant_off_event(&review, &message),
-                Err(error) => return Err(oauth_error(error)),
-            };
-            if (agent_scope.tenant(), agent_scope.user()) != (review.tenant, review.user) {
-                return Err(Error::Forbidden);
-            }
-            if message.get("method").and_then(Value::as_str) == Some("open") {
-                return self
-                    .event(
-                        request.db,
-                        request.scope,
-                        &review,
-                        json!({
-                            "jsonrpc":"2.0",
-                            "method":"ui/notifications/tool-result",
-                            "params":mcp::tool_result(review.card.clone(), false)
-                        }),
-                    )
-                    .await;
-            }
-            let id = message.get("id").cloned().ok_or(Error::Invalid)?;
-            if message.get("method").and_then(Value::as_str) != Some("tools/call") {
-                return self.event(request.db,
-                    request.scope,
+                .await;
+        }
+        let id = message.get("id").cloned().ok_or(Error::Invalid)?;
+        if message.get("method").and_then(Value::as_str) != Some("tools/call") {
+            return self.event(db,
+                    scope,
                     &review,
                     json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}}),
                 )
                 .await;
-            }
-            let name = message
-                .pointer("/params/name")
-                .and_then(Value::as_str)
-                .ok_or(Error::Invalid)?;
-            let arguments = message
-                .pointer("/params/arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            let session = mcp::Session {
-                scope: &agent_scope,
-                authority: &authority,
-                step_up: &self.pages.step_up,
-                reviews: &self.pages.reviews,
-                chat: None,
-            };
-            let result = mcp::card_call(
-                request.db,
-                &self.pages.registry,
-                &self.pages.plans,
-                session,
-                name,
-                arguments,
-            )
-            .await?;
-            self.event(
-                request.db,
-                request.scope,
-                &review,
-                json!({"jsonrpc":"2.0","id":id,"result":result}),
-            )
-            .await
-        })
+        }
+        let name = message
+            .pointer("/params/name")
+            .and_then(Value::as_str)
+            .ok_or(Error::Invalid)?;
+        let arguments = message
+            .pointer("/params/arguments")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let session = mcp::Session {
+            scope: &agent_scope,
+            authority: &authority,
+            step_up: &self.pages.step_up,
+            reviews: &self.pages.reviews,
+            chat: None,
+        };
+        let result = mcp::card_call(
+            db,
+            &self.pages.registry,
+            &self.pages.plans,
+            session,
+            name,
+            arguments,
+        )
+        .await?;
+        self.event(
+            db,
+            scope,
+            &review,
+            json!({"jsonrpc":"2.0","id":id,"result":result}),
+        )
+        .await
     }
 }
 

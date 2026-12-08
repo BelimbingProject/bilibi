@@ -9,7 +9,7 @@
 {%- import "feedback.html" as fb -%}
 {%- import "forms.html" as forms -%}
 {%- import "datetime.html" as time -%}
-<div id="app-ai" data-target="app-ai" class="relative flex shrink-0 items-center">
+<div id="app-ai" data-target="app-ai"{% if !chat_href.is_empty() %} data-ai-chat="{{ chat_href }}"{% endif %} class="relative flex shrink-0 items-center">
 {{ tag }}
 {% call fb::statusbar_panel(id="app-ai-panel", label="AI") %}
 <div class="flex items-center justify-between border-b border-line bg-surface-muted/50 px-3 py-2">
@@ -52,12 +52,12 @@
 {% if show_connect %}
 {% if connected %}
 {% call ui::fold(id="app-ai-connect", title="Connect another AI app") %}
-{% include "ai_status_connect.html" %}
+{{ connect }}
 {% endcall %}
 {% else %}
 <section id="app-ai-connect" aria-labelledby="app-ai-connect-heading">
 {% call ui::section_heading(id="app-ai-connect-heading", title="Connect your AI app") %}{% endcall %}
-{% include "ai_status_connect.html" %}
+{{ connect }}
 </section>
 {% endif %}
 {% endif %}

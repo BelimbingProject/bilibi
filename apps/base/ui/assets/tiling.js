@@ -74,6 +74,9 @@
   // server checks a fact again (base/ui `src/workspace.rs`).
   const FOLLOWS = 'bilibi:workspace:follows';
   const FACT = 'bilibi:workspace:fact';
+  // A Show link in a tile asks the workspace to open that page in the main
+  // tile. The page does not post this itself; this file owns the channel.
+  const SHOW = 'bilibi:workspace:show';
   // A tile started or ended dragging records (drops.js): the workspace tells
   // every tile, so each one that accepts them lights up at once.
   const CARRYING = 'bilibi:workspace:drag';
@@ -138,6 +141,15 @@
       window.addEventListener('resize', this.onViewport);
       window.addEventListener('message', this.onMessage);
       window.addEventListener('bilibi:tile_navigate', this.onNavigate);
+      this.onShow = (event) => {
+        const path = samePath(event.detail?.path);
+        if (!path) return;
+        const place = event.detail?.place === 'tile' ? 'tile' : 'main';
+        const anchor = typeof event.detail?.anchor === 'string' ? event.detail.anchor : '';
+        // No history flag: this is the one Back step for the move.
+        this.emit('show_page', {path, place, anchor});
+      };
+      window.addEventListener('bilibi:show_page', this.onShow);
 
       this.place();
       this.bindFrames();
@@ -172,6 +184,7 @@
       window.removeEventListener('resize', this.onViewport);
       window.removeEventListener('message', this.onMessage);
       window.removeEventListener('bilibi:tile_navigate', this.onNavigate);
+      window.removeEventListener('bilibi:show_page', this.onShow);
       window.removeEventListener('pointermove', this.onPointerMove);
       window.removeEventListener('pointerup', this.onPointerUp);
       window.removeEventListener('pointermove', this.onTilePointerMove);
@@ -247,6 +260,15 @@
 
       const id = frame.dataset.tileFrame;
       doc.addEventListener('keydown', this.onKey, true);
+      doc.addEventListener('click', (event) => {
+        const link = event.target instanceof Element && event.target.closest('[data-workspace-show]');
+        if (!link || !doc.contains(link)) return;
+        const path = samePath(link.getAttribute('data-workspace-show'));
+        if (!path) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        win.parent.postMessage({type: SHOW, path}, location.origin);
+      }, true);
       doc.addEventListener('focusin', () => this.focusTile(id));
       doc.addEventListener('pointerdown', () => this.focusTile(id));
       win.addEventListener('bilibi:location', () => this.report(frame));
@@ -317,6 +339,13 @@
     receive(event) {
       if (event.origin !== location.origin) return;
       const data = event.data;
+      if (data && data.type === SHOW && typeof data.path === 'string') {
+        const frame = this.frames().find((item) => item.contentWindow === event.source);
+        const path = samePath(data.path);
+        if (!frame || !path) return;
+        this.emit('show_page', {path, place: 'main', from: frame.dataset.tileFrame || '', anchor: ''});
+        return;
+      }
       if (data && data.type === CARRYING) {
         if (this.frames().some((frame) => frame.contentWindow === event.source)) this.relayDrag(data);
         return;

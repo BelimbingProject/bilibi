@@ -9,7 +9,13 @@ mod agent;
 mod layout;
 mod layouts;
 mod shared_web;
+mod show;
 mod web;
+
+pub use show::{
+    admit_page, deliver, offers, page_target, queued, subscribe, Admit, Delivery, Desk, Offer,
+    Place,
+};
 
 use bilibi_module_registry::contributions::{Access, Catalog, Method, Route, ROUTES};
 use std::sync::Arc;
