@@ -236,6 +236,7 @@ impl Sessions {
                     id,
                     tenant,
                     tenant_switch: false,
+                    expired: false,
                 });
             }
         });
@@ -836,9 +837,23 @@ impl Sessions {
             .map(|row| (row.get(1), Ending::stored(row.get(2))))
             .collect();
         self.notify(&mut tx, ended).await?;
-        let ids: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
-        let count = ids.len() as u64;
-        self.announce_after(&mut tx, tenant, ids);
+        // A marked row was ended on purpose; only an unmarked one lapsed.
+        let announced: Vec<Terminated> = rows
+            .iter()
+            .map(|row| Terminated {
+                id: row.get(0),
+                tenant,
+                tenant_switch: false,
+                expired: row.get::<_, Option<&str>>(2).is_none(),
+            })
+            .collect();
+        let count = announced.len() as u64;
+        let sessions = self.terminations.clone();
+        tx.after_commit(move || {
+            for event in announced {
+                let _ = sessions.send(event);
+            }
+        });
         tx.commit().await?;
         Ok(count)
     }

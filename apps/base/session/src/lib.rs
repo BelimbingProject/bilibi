@@ -88,8 +88,8 @@ impl Default for Policy {
     }
 }
 
-/// A session ended on purpose: logout, an operator's termination or a user's
-/// other sessions ending after a credential change. Carries the stored id
+/// A session ended: logout, an operator's termination, a user's other
+/// sessions ending after a credential change, or the expiry sweep. Carries the stored id
 /// ([`session_id`] of the cookie) so the host can match the sockets it holds
 /// for it; never a display value.
 #[derive(Clone, Debug)]
@@ -100,9 +100,11 @@ pub struct Terminated {
     pub tenant: i64,
     /// The session ended because the browser moved to another tenant: its
     /// pages reconnect once the replacement cookie is in place and resolve
-    /// their active page against the new tenant. Ordinary endings return
-    /// through the page they held.
+    /// their active page against the new tenant.
     pub tenant_switch: bool,
+    /// The session lapsed and the sweep removed it; nobody ended it, so the
+    /// address its pages held may be kept for the next sign-in.
+    pub expired: bool,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CredentialRevocationReason {
@@ -1070,6 +1072,7 @@ impl Sessions {
                 id,
                 tenant,
                 tenant_switch: false,
+                expired: false,
             });
         }
     }
@@ -1083,6 +1086,7 @@ impl Sessions {
             id: session_id(token),
             tenant,
             tenant_switch: true,
+            expired: false,
         });
     }
     /// The host subscribes once per live socket and closes the socket whose

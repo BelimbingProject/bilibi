@@ -21,7 +21,9 @@ and closes the socket. A session ended on purpose (logout, an operator's
 termination, a credential change) is announced by Base Session; every socket of
 that session is told to leave and closed: a staff page goes to `/`, and a portal
 page goes back through the page it holds, whose guard forwards the browser to
-sign-in with the expired-session message (`apps/base/session/README.md`).
+sign-in with the expired-session message. A session the expiry sweep removes was
+not ended on purpose, so its staff pages also go back through the page they hold
+(`apps/base/session/README.md`).
 
 The socket boundary is bounded per server by Base Session's operator settings, on `/live` and `/portal/live` alike (`live::Limits`). A session may keep `session.live.sockets_per_session` sockets open (default 16); a portal customer may keep `session.live.sockets_per_customer` across all their sign-ins (default 16). Staff and portal each have an independent `session.live.sockets_total` capacity (default 5,000 each), so portal traffic cannot take staff places. One more upgrade is refused with 429; closing a socket releases its session, account and side places. A session may send `session.live.messages_per_minute` text messages across its sockets (default 240); an excess one is answered with a non-clearing error before it is decoded, so it reaches no route admission, Authz decision, owner or session activity, and a socket that keeps sending past the budget is closed after 100 refusals in a row. Binary upload chunks have their own `session.live.chunks_per_minute` budget (default 6,000); exceeding it closes the sending socket before storage or owner work. The upload bytes every page on a server holds in memory, staff and portal together, fit `session.live.upload_buffer_bytes` (default 1 GiB): a chunk that would pass it marks its entry `busy`. Empty chunks and completed-entry replays do no work and never re-run owner refreshes; zero-byte files finish at registration.
 

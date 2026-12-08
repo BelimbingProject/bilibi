@@ -272,6 +272,8 @@ async fn main() -> Result<()> {
         location(&unlocked),
     );
 
+    // A hidden tab: it hears of the expiry only from the sweep.
+    let mut tab = open_page(&addr, &origin, &manager_session, "/settings/password").await?;
     idle_session(db, &manager_session).await?;
     let idle = get(&addr, &origin, "/users", &session_cookie(&manager_session)).await;
     let users_return = cookie(&idle, "bilibi_return");
@@ -280,7 +282,20 @@ async fn main() -> Result<()> {
         idle.status == 303 && location(&idle) == "/" && decode_return(&users_return) == "/users",
         decode_return(&users_return),
     );
-    sweep_session(db, &manager_session).await?;
+    let boundary = app
+        .services
+        .get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
+    app.security.sessions.prune_expired(db, &boundary).await?;
+    db.release();
+    let sent = next_frame(&mut tab)
+        .await
+        .and_then(|frame| frame["redirect"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    run.expect(
+        "the sweep sends an open tab back through its page",
+        sent == "/settings/password",
+        &sent,
+    );
     let swept = get(
         &addr,
         &origin,
@@ -550,14 +565,6 @@ async fn idle_session(db: &mut bilibi_database::Db, token: &str) -> Result<()> {
             "UPDATE sessions SET last_activity = now() - interval '30 days' WHERE id=$1",
             &[&session_id(token)],
         )
-        .await?;
-    Ok(())
-}
-
-async fn sweep_session(db: &mut bilibi_database::Db, token: &str) -> Result<()> {
-    let client = db.get().await?;
-    client
-        .execute("DELETE FROM sessions WHERE id=$1", &[&session_id(token)])
         .await?;
     Ok(())
 }
