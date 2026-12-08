@@ -1352,7 +1352,7 @@
         if (!this.dragged) return
         this.dragged.classList.remove("opacity-40")
         this.dragged = null
-        this.emit("reorder_widgets", {ids: this.widgetIds(), write: true})
+        this.emit("reorder_widgets", {ids: this.widgetIds()})
       }
       this.widgetIds = () => {
         const columns = [...this.el.querySelectorAll("[data-dashboard-column]")]
@@ -1435,7 +1435,7 @@
             this.pending.label = this.el.dataset.sending
             this.hold()
           }
-          this.emit(this.el.dataset.event, {...this.values(), ...values, write: true, onReply: () => {
+          this.emit(this.el.dataset.event, {...this.values(), ...values, onReply: () => {
             if (current()) this.settle()
           }})
         }

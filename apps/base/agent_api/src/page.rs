@@ -273,6 +273,29 @@ impl PageContracts {
         })
     }
 
+    /// The events `service` declares as writes: its contracts, its listed
+    /// exceptions and the owner writes bound into it.
+    pub fn write_events(&self, service: &str) -> BTreeSet<&'static str> {
+        let mut events: BTreeSet<&'static str> = self
+            .bindings
+            .extensions
+            .keys()
+            .filter(|(owner, _)| *owner == service)
+            .map(|(_, event)| *event)
+            .collect();
+        if let Some(writes) = self.bindings.writes.get(service) {
+            events.extend(writes.contracts.iter().map(|(event, _)| *event));
+            for allowance in writes.pending.entries() {
+                if let Pending::Temporary { events: listed, .. }
+                | Pending::HumanOnly { events: listed, .. } = allowance
+                {
+                    events.extend(listed.iter().copied());
+                }
+            }
+        }
+        events
+    }
+
     /// What the host lets a page event write. An undeclared service or
     /// event may write nothing.
     pub fn permit(&self, service: &str, event: &str) -> Permit {

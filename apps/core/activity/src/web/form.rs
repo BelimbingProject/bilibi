@@ -183,6 +183,7 @@ impl Dialog {
                     .insert("starts_at".into(), self.clock.local(Some(start)));
                 self.values
                     .insert("ends_at".into(), self.clock.local(Some(end)));
+                self.defaulted = None;
                 if self.kind == Kind::Call && start > jiff::Timestamp::now() {
                     self.values.insert("status".into(), "planned".into());
                 }
@@ -280,6 +281,7 @@ impl Dialog {
         }
         // A follow-up call is planned.
         put("status", "planned".into());
+        dialog.defaulted = None;
         if let Some(user) = draft.assignee.filter(|user| *user != scope.user()) {
             let names = pages.names(db, scope, &[user]).await?;
             dialog.assignee = Some((user, names.get(&user).cloned().unwrap_or_default()));

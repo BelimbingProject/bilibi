@@ -27,8 +27,9 @@
 //     the remount after a drop of any length shows no loading bar, so a proxy
 //     closing an idle socket goes unnoticed.
 //     Intents that were in flight when the socket dropped cannot be confirmed;
-//     the shared flash says how many of them were writes (a submitted form,
-//     inline save, toggle, confirmation or drag), so none is lost silently. A
+//     the shared flash says how many of them were changes: an event the
+//     target's owner declares as a write (the reply's `writes`) or one raised
+//     under `data-saves` (a view preference). A
 //     reconnect no longer reloads the page for fresh assets (the old
 //     development reload is gone): a resumed socket patches the DOM in place,
 //     so scroll, focus and drafts stay, and a dialog the server still renders
@@ -59,7 +60,7 @@
   // ---- Transport, queue and acknowledgement --------------------------------
   let socket = null;
   let sequence = 0;
-  const queued = []; // intents not yet sent: {intent, source, form, loading, write}
+  const queued = []; // intents not yet sent: {intent, source, form, loading}
   const inflight = new Map(); // request_id -> entry awaiting the server's echo
   // Change forms normally follow server values outside the focused field.
   // A transport refusal/disconnect must keep their entire draft until retry.
@@ -69,7 +70,8 @@
   let reconnecting = false;
   let stopped = false; // the server cleared the page: no reconnect
   let tenantReconnectTimer = null;
-  let unconfirmed = 0; // in-flight writes lost to a dropped socket
+  let unconfirmed = 0; // in-flight changes lost to a dropped socket
+  const writeEvents = new Map(); // target -> the events its owner declares as writes
   const holders = new Set(); // hooks holding work only this page carries across a drop (BilibiLive.hold)
   let retryDelay = 500;
   let retryTimer = null;
@@ -180,7 +182,7 @@
       settle(entry);
       entry.onReply?.({type: 'error', message: 'The connection dropped before this change was confirmed. The draft is kept; check the stored value before retrying.'});
     }
-    unconfirmed += [...inflight.values()].filter((entry) => entry.write).length;
+    unconfirmed += [...inflight.values()].filter(changes).length;
     inflight.clear();
     loading();
     // Hooks that carry work across the drop (upload.js) hear of it at once,
@@ -199,6 +201,15 @@
       }, dropGrace);
     }
     retry();
+  }
+
+  // A table's one event also carries its typing and column layout as `op`;
+  // of those only saving or deleting a shared view is a change.
+  function changes({intent, source}) {
+    if (intent.type !== 'event') return false;
+    const {type, op} = intent.payload;
+    if (op && op !== 'save_view' && op !== 'delete_view') return false;
+    return !!source?.closest('[data-saves]') || !!writeEvents.get(intent.target)?.has(type);
   }
 
   function retry() {
@@ -244,7 +255,7 @@
 
   function enqueue(intent, meta = {}) {
     const entry = {intent, source: meta.source || null, form: meta.form || null,
-      loading: !!meta.loading, navigation: !!meta.navigation, write: !!meta.write, onReply: meta.onReply,
+      loading: !!meta.loading, navigation: !!meta.navigation, onReply: meta.onReply,
       prepareOriginal: meta.prepareOriginal,
       history: meta.history === 'replace' ? 'replace' : null};
     entry.ownerForm = entry.form || (entry.source?.tagName === 'FORM' ? entry.source : entry.source?.closest('form'));
@@ -427,6 +438,7 @@
       tenantReconnectTimer = setTimeout(reconnectTenant, 400);
       return;
     }
+    if (message.writes) writeEvents.set(message.type === 'page' ? 'page' : message.target, new Set(message.writes));
     if (message.type === 'page') {
       // Consent replies can hand the browser back to an OAuth client.
       if (message.redirect) { location.assign(message.redirect); return; }
@@ -859,9 +871,9 @@
     if (type === 'params') {
       enqueue({type: 'params', params: values}, {source, form, loading: true});
     } else if (type === 'save') {
-      enqueue({type: 'event', target, payload: {type, edit: {...values, id: Number(values.id), version: Number(values.version)}}}, {source, form, write: true});
+      enqueue({type: 'event', target, payload: {type, edit: {...values, id: Number(values.id), version: Number(values.version)}}}, {source, form});
     } else {
-      enqueue({type: 'event', target, payload: {type, ...values}}, {source, form, write: true});
+      enqueue({type: 'event', target, payload: {type, ...values}}, {source, form});
     }
   });
 
@@ -956,8 +968,7 @@
       }
       if (button.name) payload[button.name] = button.value;
     }
-    const write = button.matches('[role="switch"], [role="alertdialog"] button[data-working]');
-    enqueue({type: 'event', target, payload}, {source: button, write});
+    enqueue({type: 'event', target, payload}, {source: button});
   });
 
   // Back and Forward remount the historical URL, except within a page that
@@ -1048,7 +1059,7 @@
     const detail = event.detail || {};
     let payload = detail.payload;
     if (!payload) {
-      const {event: type, target: _target, onReply: _onReply, history: _history, prepareOriginal: _prepareOriginal, write: _write, ...values} = detail;
+      const {event: type, target: _target, onReply: _onReply, history: _history, prepareOriginal: _prepareOriginal, ...values} = detail;
       if (!type) return;
       payload = {type, ...values};
     }
@@ -1056,7 +1067,6 @@
     const owner = origin && origin.closest('[data-target]');
     enqueue({type: 'event', target: detail.target || (owner && owner.dataset.target) || 'page', payload},
       {onReply: typeof detail.onReply === 'function' ? detail.onReply : null, history: detail.history,
-        write: !!(detail.write || detail.prepareOriginal),
         prepareOriginal: typeof detail.prepareOriginal === 'function' ? detail.prepareOriginal : null});
   });
 

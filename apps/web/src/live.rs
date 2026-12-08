@@ -836,6 +836,27 @@ enum PageReply {
 }
 
 impl<S: Side> Session<S> {
+    /// Adds to a page or panel reply the events its owner declares as writes,
+    /// so the browser can tell which unanswered events were changes.
+    fn name_writes(&self, app: &App, message: &mut Value) {
+        let mounted = match message["type"].as_str() {
+            Some("page") => self.page.as_ref(),
+            Some("fragment") => {
+                let target = message["target"].as_str().unwrap_or_default();
+                self.panels
+                    .get(target)
+                    .or_else(|| self.shell.get(target))
+                    .map(|panel| &panel.mounted)
+            }
+            _ => None,
+        };
+        let pages = app
+            .services
+            .get::<PageContracts>(bilibi_base::agent_api::page::SERVICE);
+        if let (Some(mounted), Ok(pages)) = (mounted, pages) {
+            message["writes"] = json!(pages.write_events(mounted.service));
+        }
+    }
     /// Whether the browser needs `message`. A panel fragment nobody asked for
     /// that equals what its target already shows is dropped; an unchanged
     /// page body never becomes a message (`update`).
@@ -2483,6 +2504,7 @@ pub async fn run<S: Side>(
             if !session.changed(message) {
                 continue;
             }
+            session.name_writes(&app, message);
             message["request_id"] = json!(request_id);
             if message["type"] == "page" || message["type"] == "fragment" {
                 message["history"] = json!(history);
