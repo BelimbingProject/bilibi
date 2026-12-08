@@ -651,6 +651,9 @@
             field.dispatchEvent(new Event('change', {bubbles: true}))
             return
           }
+          // The pick is the one event for this choice: the query typed to find
+          // the record must not also reach a change form (live.js).
+          document.dispatchEvent(new CustomEvent("bilibi:picked", {detail: this.input}))
           this.emit(this.el.dataset.pickEvent, {record: option.dataset.value, key: this.el.dataset.key})
           return
         }
