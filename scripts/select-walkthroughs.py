@@ -6,8 +6,8 @@ depends on every crate. The selection reads each example's own source instead:
 a walkthrough is selected when its module, or a crate its source names
 (`bilibi_<crate>`, `bilibi_base::<module>`, `bilibi_core::<module>`, or the
 owner of a file it includes), is a changed crate or depends on one, or when a
-changed crate or one depending on it depends on the walkthrough's business
-module (not a Base one) and so can extend it at runtime. A
+changed crate or one depending on it depends on the walkthrough's module and so
+can extend it at runtime. A
 walkthrough that drives the composed app by URL or operation key names no crate
 for what it reaches, so any module change selects it: those under apps/web (all
 but the mounted group), and any example that takes the app's router or agent
@@ -366,12 +366,10 @@ def select(paths, entries, crates, base=None):
             return None, f'{path} is in {package}, which every walkthrough runs'
         changed.add(package)
     reached = dependents(changed, crates)
-    # A business module extends another at runtime (Affiliation adds the Grid path
-    # Person's search reads), so its change also runs the walkthroughs of each
-    # business module it depends on. Not of Base ones: nearly every module
-    # depends on those, which would leave almost nothing unselected.
-    extended = {used for name in reached for used in crates[name][1]
-                if crates[used][0].startswith(('apps/core/', 'apps/domains/', 'apps/extensions/'))}
+    # A module extends the ones it depends on at runtime (Affiliation adds the
+    # Grid path Person's search reads, Portal adds a sweeper Base privacy runs),
+    # so its change also runs their walkthroughs.
+    extended = {used for name in reached for used in crates[name][1]}
     names = {entry['name'] for entry in entries
              if entry['proves'] & reached or entry['package'] in extended} | direct
     if any(crates[name][0].startswith(MODULE_FOLDERS) for name in changed):
