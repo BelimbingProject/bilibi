@@ -1587,10 +1587,15 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   color: var(--color-brand-strong);
 }
 
-/* Sidebar rows. The type stays 12px; the padding makes the link 24px tall. */
+/* Sidebar rows: 14px line height + 5px on each side keeps the entire
+ * 24px target clickable without making each row taller than its controls. */
 .app-nav-menu .app-nav-item,
 .app-nav-menu .app-nav-parent-link,
-.app-nav-menu .app-nav-container,
+.app-nav-menu .app-nav-container {
+  padding-block: 0.3125rem;
+  min-height: 1.5rem;
+}
+
 #app-pinned .app-pinned-link {
   padding-block: 0.375rem;
   min-height: 1.5rem;
