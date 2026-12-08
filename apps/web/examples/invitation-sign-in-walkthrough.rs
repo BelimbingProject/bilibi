@@ -2,8 +2,10 @@
 //! home, including when the browser already holds someone else's session or a
 //! pending workspace switch. When that sign-in is refused, the card names the
 //! invited address and posts to sign-in. A return page survives an expired or
-//! swept session, is followed by whoever signs in and may open it, falls back
-//! to home otherwise, and is cleared on sign-out.
+//! swept session and stays with the account that was signed in: that person
+//! resumes it, another gets home. A link opened with no session, or an
+//! invitation link, is followed by whoever signs in. A page the person cannot
+//! open falls back to home, and sign-out drops both.
 //!
 //! Environment: `BILIBI_INVITATION_SIGN_IN_DEMO=disposable`, `DATABASE_URL`
 //! (a freshly migrated disposable database) and `BILIBI_MAIL_DIR` (a private
@@ -114,6 +116,21 @@ async fn main() -> Result<()> {
         .await
         .map_err(|error| Error::Refused(format!("invite failed: {error}")))?;
     let locked_token = invitation_token(&mailbox, locked_before).await?;
+    let joining_before = mailbox.entries().map(|entries| entries.len()).unwrap_or(0);
+    users
+        .invite_member(
+            db,
+            &inviter,
+            &InvitationInput {
+                name: "Joining Viewer".into(),
+                email: "viewer@example.test".into(),
+                roles: Vec::new(),
+                company: None,
+            },
+        )
+        .await
+        .map_err(|error| Error::Refused(format!("invite failed: {error}")))?;
+    let joining_token = invitation_token(&mailbox, joining_before).await?;
     {
         let client = db.get().await?;
         client
@@ -250,7 +267,7 @@ async fn main() -> Result<()> {
     );
 
     idle_session(db, &manager_session).await?;
-    let idle = get(&addr, &origin, "/users", &session_cookie(&manager_session)).await;
+    let idle = get(&addr, &origin, "/users", &browser(&[&manager_http])).await;
     let users_return = cookie(&idle, "bilibi_return");
     run.expect(
         "an expired session keeps its return page",
@@ -262,7 +279,7 @@ async fn main() -> Result<()> {
         &addr,
         &origin,
         "/settings/password",
-        &session_cookie(&manager_session),
+        &browser(&[&manager_http]),
     )
     .await;
     let password_return = cookie(&swept, "bilibi_return");
@@ -270,6 +287,39 @@ async fn main() -> Result<()> {
         "a swept session keeps its return page",
         swept.status == 303 && decode_return(&password_return) == "/settings/password",
         decode_return(&password_return),
+    );
+    let other = post(
+        &addr,
+        &origin,
+        "/login",
+        &browser(&[&manager_http, &swept]),
+        &format!(
+            "login%5Bemail%5D={}&login%5Bpassword%5D={MEMBER_PASSWORD}",
+            MEMBER.replace('@', "%40")
+        ),
+    )
+    .await;
+    run.expect(
+        "a different sign-in gets home, even for a page it may open",
+        other.status == 303 && location(&other) == "/dashboard",
+        location(&other),
+    );
+    let link = get(&addr, &origin, "/settings/password", "").await;
+    let allowed = post(
+        &addr,
+        &origin,
+        "/login",
+        &browser(&[&link]),
+        &format!(
+            "login%5Bemail%5D={}&login%5Bpassword%5D={MEMBER_PASSWORD}",
+            MEMBER.replace('@', "%40")
+        ),
+    )
+    .await;
+    run.expect(
+        "a link opened with no session is followed",
+        allowed.status == 303 && location(&allowed) == "/settings/password",
+        location(&allowed),
     );
     let denied = post(
         &addr,
@@ -287,21 +337,25 @@ async fn main() -> Result<()> {
         denied.status == 303 && location(&denied) == "/dashboard",
         location(&denied),
     );
-    let allowed = post(
+    let invited = get(
+        &addr,
+        &origin,
+        &format!("/accept/{joining_token}"),
+        &browser(&[&manager_http]),
+    )
+    .await;
+    let joining = post(
         &addr,
         &origin,
         "/login",
-        &format!("bilibi_return={password_return}"),
-        &format!(
-            "login%5Bemail%5D={}&login%5Bpassword%5D={MEMBER_PASSWORD}",
-            MEMBER.replace('@', "%40")
-        ),
+        &browser(&[&manager_http, &invited]),
+        "login%5Bemail%5D=viewer%40example.test&login%5Bpassword%5D=bilibi-dev",
     )
     .await;
     run.expect(
-        "a different sign-in follows a page it may open",
-        allowed.status == 303 && location(&allowed) == "/settings/password",
-        location(&allowed),
+        "an invitation link is followed over another account's expired session",
+        joining.status == 303 && location(&joining) == format!("/accept/{joining_token}"),
+        location(&joining),
     );
     let without_view = post(
         &addr,
@@ -373,7 +427,7 @@ async fn main() -> Result<()> {
         &addr,
         &origin,
         "/login",
-        &format!("bilibi_return={users_return}"),
+        &browser(&[&manager_http, &idle]),
         "login%5Bemail%5D=manager%40other.example.test&login%5Bpassword%5D=bilibi-dev",
     )
     .await;
@@ -392,11 +446,11 @@ async fn main() -> Result<()> {
         &format!("csrf={csrf}"),
     )
     .await;
-    let cleared = clears(&signed_out, "bilibi_return");
+    let kept = browser(&[&same, &signed_out]);
     run.expect(
-        "sign-out drops the return page",
-        signed_out.status == 303 && cleared,
-        signed_out.status,
+        "sign-out drops the return page and leaves no account behind",
+        signed_out.status == 303 && clears(&signed_out, "bilibi_return") && kept.is_empty(),
+        format!("status {} cookies [{kept}]", signed_out.status),
     );
 
     if run.failures > 0 {
@@ -531,6 +585,32 @@ fn cookie(reply: &Reply, name: &str) -> String {
                 .map(|rest| rest.split(';').next().unwrap_or("").trim().to_owned())
         })
         .unwrap_or_default()
+}
+
+/// The `Cookie` header a browser sends after these replies, in order.
+fn browser(replies: &[&Reply]) -> String {
+    let mut jar = std::collections::BTreeMap::new();
+    for line in replies.iter().flat_map(|reply| &reply.headers) {
+        let Some((header, value)) = line.split_once(':') else {
+            continue;
+        };
+        if !header.trim().eq_ignore_ascii_case("set-cookie") {
+            continue;
+        }
+        let pair = value.split(';').next().unwrap_or("").trim();
+        let Some((name, content)) = pair.split_once('=') else {
+            continue;
+        };
+        if value.contains("Max-Age=0") {
+            jar.remove(name);
+        } else {
+            jar.insert(name.to_owned(), content.to_owned());
+        }
+    }
+    jar.iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn clears(reply: &Reply, name: &str) -> bool {

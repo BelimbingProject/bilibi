@@ -889,6 +889,7 @@ async fn logout(
         ),
     );
     auth::clear_return(&app, &mut response);
+    auth::set_account(&app, &mut response, None);
     Ok(response)
 }
 
