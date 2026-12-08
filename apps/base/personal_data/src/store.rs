@@ -181,8 +181,8 @@ pub struct FileRef {
     pub content_type: String,
 }
 /// One file a store's export listed, read through its owner. `Read` is bytes
-/// the owner already holds (an artifact). `Stream` is read from disk as the
-/// bundle copies it, so the export does not also hold that file. A withheld
+/// the owner already holds in memory. A stored file is a `Stream`, read from
+/// disk as the bundle copies it, so the export does not hold it. A withheld
 /// file is listed in the bundle with its reason and no bytes, so it never
 /// fails the export.
 pub enum File {

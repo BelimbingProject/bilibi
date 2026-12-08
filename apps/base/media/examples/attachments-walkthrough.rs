@@ -446,7 +446,7 @@ async fn main() -> DbResult<()> {
         media.open_attachment(db, &actor, &receipt.public_id).await,
         Err(bilibi_media::Error::Busy)
     );
-    let bytes_match = matches!(settled, Ok(ref bytes) if bytes.as_slice() == PNG);
+    let bytes_match = matches!(settled, Ok((ref bytes, _)) if bytes.as_slice() == PNG);
     drop(held);
     if !full || slots < 2 || !still_busy || !bytes_match {
         println!(

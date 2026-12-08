@@ -235,7 +235,7 @@ impl Opened {
     pub fn into_reader(self) -> tokio::io::Take<fs::File> {
         self.file.take(self.len)
     }
-    /// The whole file in memory. Callers hold a load permit (`Media::load`).
+    /// The whole file in memory. Callers hold a load or settlement permit.
     pub async fn read_all(self) -> Result<Vec<u8>> {
         let len = self.len;
         let mut bytes = Vec::with_capacity(len as usize);

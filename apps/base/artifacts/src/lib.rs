@@ -10,6 +10,7 @@ mod queued;
 mod render;
 mod retention;
 mod storage;
+mod stream;
 mod sweep;
 
 pub use protect::{PdfArtifact, PdfOptions, Secret};
@@ -31,7 +32,6 @@ pub use render::{
     RENDER_HEADERS, RENDER_ROUTE,
 };
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{any::type_name, future::Future, pin::Pin, sync::Arc};
 use tokio_postgres::{Client, GenericClient, Row};
 
@@ -342,12 +342,6 @@ fn evidence(row: &Stored) -> Value {
     // Deliberately exclude subject, kind, content, MIME, digest and path.
     json!({"artifact_id":row.metadata.id,"ready":row.ready,"deleted":row.deleted,"purged":row.purged,
         "retain_until":row.metadata.retain_until,"legal_hold":row.on_hold(),"purge_held":row.held_at.is_some()})
-}
-fn digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 fn bounded(text: &str, max: usize) -> bool {
     !text.is_empty() && text.len() <= max && !text.chars().any(char::is_control)
@@ -734,7 +728,7 @@ impl<O: Owner> Owned<'_, O> {
             .store(
                 db,
                 reference,
-                &encrypted,
+                encrypted.as_slice().into(),
                 PDF,
                 (None, None),
                 Some(&document.metadata),

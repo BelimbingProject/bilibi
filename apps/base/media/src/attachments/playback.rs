@@ -79,18 +79,20 @@ impl Media {
         self.open_attachment_range(db, scope, public_id, None).await
     }
 
-    /// The whole file, for a clean upload's settlement (Artifacts stores it
-    /// whole). Waits for one of [`streams::MAX_SETTLEMENTS`] slots and never a
-    /// browser stream slot, so open downloads cannot fail or delay it, and
-    /// concurrent settlements stay at four copies. The same owner and scan
-    /// checks as [`Media::open_attachment`], and the same download audit when
-    /// the bytes are returned. `Busy` is not an answer.
+    /// The whole file, for upload settlement only (Artifacts stores it
+    /// whole); every other reader uses [`Media::open_attachment`]. Waits for
+    /// one of [`streams::MAX_SETTLEMENTS`] slots and never a browser stream
+    /// slot, so open downloads cannot fail or delay it. Keep the returned slot
+    /// until the bytes are stored, so at most that many settlements hold a
+    /// file at once. The same owner and scan checks as
+    /// [`Media::open_attachment`], and the same download audit when the bytes
+    /// are returned. `Busy` is not an answer.
     pub async fn read_attachment(
         &self,
         db: &mut Db,
         scope: &Scope,
         public_id: &str,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<(Vec<u8>, tokio::sync::SemaphorePermit<'static>)> {
         let (asset, roots) = {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
             let (asset, _) = self.downloadable(&**client, scope, public_id).await?;
@@ -98,7 +100,7 @@ impl Media {
             (asset, roots)
         };
         release_if_idle(db);
-        let _slot = streams::settlements()
+        let slot = streams::settlements()
             .acquire()
             .await
             .map_err(|_| Error::StorageUnavailable)?;
@@ -120,7 +122,7 @@ impl Media {
             }
         }
         release_if_idle(db);
-        bytes.ok_or(Error::StorageUnavailable)
+        Ok((bytes.ok_or(Error::StorageUnavailable)?, slot))
     }
 
     /// [`Media::open_attachment`] narrowed to one byte range, for a player that

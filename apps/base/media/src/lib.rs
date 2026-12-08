@@ -260,7 +260,7 @@ pub struct Media {
     scanner: OnceLock<Arc<dyn scan::Scanner>>,
     /// Stream slots and whole-file load slots (`streams.rs`).
     streams: Arc<Semaphore>,
-    loads: Arc<Semaphore>,
+    loads: Semaphore,
 }
 impl Media {
     async fn setting(&self, client: &(impl GenericClient + Sync), key: &str) -> Result<Value> {
@@ -1001,7 +1001,7 @@ inventory::submit! {
                     authentication: services.get("base/tenancy.authentication")?,
                     scanner: OnceLock::new(),
                     streams: Arc::new(Semaphore::new(streams::MAX_STREAMS)),
-                    loads: Arc::new(Semaphore::new(streams::MAX_LOADS)),
+                    loads: Semaphore::new(streams::MAX_LOADS),
                 }))
             }},
             Service { id: scan::HANDLER, factory: |services| {

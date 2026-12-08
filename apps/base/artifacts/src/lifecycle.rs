@@ -9,7 +9,7 @@ use crate::{
 };
 use bilibi_database::{Change, Db, MutationTransaction};
 use serde_json::{json, Value};
-use std::{any::type_name, sync::Arc};
+use std::{any::type_name, future::Future};
 use tokio_postgres::GenericClient;
 
 /// Release the pooled connection unless the caller marked session state
@@ -101,8 +101,15 @@ impl<O: Owner> Owned<'_, O> {
         bytes: &[u8],
         content_type: &str,
     ) -> Result<Metadata> {
-        self.store(db, reference, bytes, content_type, (None, None), None)
-            .await
+        self.store(
+            db,
+            reference,
+            bytes.into(),
+            content_type,
+            (None, None),
+            None,
+        )
+        .await
     }
 
     /// Like `put`, for a document wanted only briefly (a prepared report
@@ -120,7 +127,8 @@ impl<O: Owner> Owned<'_, O> {
         if days <= 0 {
             return Err(Error::Invalid);
         }
-        self.store(db, reference, bytes, content_type, (None, Some(days)), None)
+        let policy = (None, Some(days));
+        self.store(db, reference, bytes.into(), content_type, policy, None)
             .await
     }
 
@@ -141,7 +149,7 @@ impl<O: Owner> Owned<'_, O> {
         self.store(
             db,
             reference,
-            bytes,
+            bytes.into(),
             content_type,
             (Some(retention), None),
             None,
@@ -153,17 +161,18 @@ impl<O: Owner> Owned<'_, O> {
         &self,
         db: &mut Db,
         reference: Reference,
-        bytes: &[u8],
+        payload: storage::Payload,
         content_type: &str,
         policy: (Option<Retention>, Option<i64>),
         source: Option<&Metadata>,
     ) -> Result<Metadata> {
         let (retention, expiry_days) = policy;
+        let size = payload.len()?;
         if !bounded(&reference.subject, 255)
             || !bounded(&reference.kind, 100)
             || !bounded(content_type, 255)
-            || bytes.is_empty()
-            || bytes.len() > storage::MAX_BYTES
+            || size == 0
+            || size > storage::MAX_BYTES as u64
         {
             return Err(Error::Invalid);
         }
@@ -177,17 +186,16 @@ impl<O: Owner> Owned<'_, O> {
                     .await?;
             }
             let (root, _, max) = self.storage_policy(&**client, expiry_days).await?;
-            if bytes.len() as u64 > max {
+            if size > max {
                 return Err(Error::Invalid);
             }
             root
         };
         release_if_idle(db);
-        let payload: Arc<[u8]> = Arc::from(bytes);
-        let sha256 = storage::prepare_and_hash(prepared_root.clone(), Arc::clone(&payload)).await?;
+        let sha256 = storage::prepare_and_hash(prepared_root.clone(), payload.clone()).await?;
 
         // Reserve metadata durably without doing filesystem work inside the tx.
-        let size = bytes.len() as i64;
+        let byte_size = size as i64;
         let reserved = {
             let mut attempt = 0;
             loop {
@@ -208,7 +216,7 @@ impl<O: Owner> Owned<'_, O> {
                         .await?;
                 }
                 let (root, days, max) = self.storage_policy(tx.sql(), expiry_days).await?;
-                if bytes.len() as u64 > max {
+                if size > max {
                     tx.rollback().await?;
                     return Err(Error::Invalid);
                 }
@@ -238,7 +246,7 @@ impl<O: Owner> Owned<'_, O> {
                             &reference.subject,
                             &reference.kind,
                             &content_type,
-                            &size,
+                            &byte_size,
                             &sha256,
                             &root,
                             &days,
@@ -382,8 +390,17 @@ impl<O: Owner> Owned<'_, O> {
     /// evidence before returning any bytes. Never cache this result for another
     /// caller.
     pub async fn read(&self, db: &mut Db, id: &str) -> Result<Document> {
-        self.read_in(db, false, id, &(), |_, _| Box::pin(async { Ok(()) }))
-            .await
+        let (metadata, bytes) = self
+            .read_in(
+                db,
+                false,
+                id,
+                &(),
+                |_, _| Box::pin(async { Ok(()) }),
+                storage::read_and_verify,
+            )
+            .await?;
+        Ok(Document { metadata, bytes })
     }
 
     pub async fn read_checked<C: Sync>(
@@ -398,7 +415,9 @@ impl<O: Owner> Owned<'_, O> {
     ) -> Result<Document> {
         let mut retries_left = 2;
         loop {
-            let result = self.read_in(db, true, id, context, check).await;
+            let result = self
+                .read_in(db, true, id, context, check, storage::read_and_verify)
+                .await;
             let serialization_failure = match &result {
                 Err(Error::Database(error)) => error.is_serialization_failure(),
                 Err(Error::Sql(error)) => {
@@ -408,14 +427,15 @@ impl<O: Owner> Owned<'_, O> {
                 _ => false,
             };
             if !serialization_failure || retries_left == 0 {
-                return result;
+                return result.map(|(metadata, bytes)| Document { metadata, bytes });
             }
             retries_left -= 1;
         }
     }
 
     /// `repeatable` reads in one repeatable-read snapshot, for `read_checked`.
-    async fn read_in<C: Sync>(
+    /// `load` verifies the stored file and returns what the caller gets of it.
+    pub(crate) async fn read_in<C: Sync, T, F: Future<Output = Result<T>>>(
         &self,
         db: &mut Db,
         repeatable: bool,
@@ -425,7 +445,8 @@ impl<O: Owner> Owned<'_, O> {
             &'a C,
             &'a tokio_postgres::Transaction<'_>,
         ) -> bilibi_tenancy::ProofFuture<'a, ()>,
-    ) -> Result<Document> {
+        load: impl FnOnce(String, String, usize, String) -> F,
+    ) -> Result<(Metadata, T)> {
         // Phase 1: check authorization and metadata before reading bytes off disk.
         let reference_hint = self.lookup_reference(db, id).await?;
         let (root, expected) = {
@@ -482,7 +503,7 @@ impl<O: Owner> Owned<'_, O> {
         release_if_idle(db);
 
         // Phase 2: read bytes and verify SHA-256 completely outside the checkout.
-        let bytes = match storage::read_and_verify(
+        let loaded = match load(
             root,
             id.to_owned(),
             expected.byte_size as usize,
@@ -490,7 +511,7 @@ impl<O: Owner> Owned<'_, O> {
         )
         .await
         {
-            Ok(bytes) => bytes,
+            Ok(loaded) => loaded,
             Err(Error::Storage(error)) if error.kind() == std::io::ErrorKind::NotFound => {
                 let client = db.get().await.map_err(bilibi_database::Error::from)?;
                 let row = self.find(&**client, id, "").await?;
@@ -562,7 +583,7 @@ impl<O: Owner> Owned<'_, O> {
             row.metadata
         };
         release_if_idle(db);
-        Ok(Document { metadata, bytes })
+        Ok((metadata, loaded))
     }
 
     /// A tombstone commits before unlink. Failed unlink/commit is retried

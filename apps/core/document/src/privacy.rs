@@ -402,12 +402,13 @@ impl Handler for DocumentData {
             match bound()?
                 .artifacts
                 .for_disclosure(scope, company, &FILES, grant, &subject)
-                .read(db, reference)
+                .open(db, reference)
                 .await
             {
-                Ok(document) => Ok(File::Read {
-                    content_type: document.metadata.content_type.clone(),
-                    bytes: document.bytes,
+                Ok((metadata, file)) => Ok(File::Stream {
+                    content_type: metadata.content_type,
+                    len: metadata.byte_size as u64,
+                    reader: Box::pin(file),
                 }),
                 Err(bilibi_artifacts::Error::NotFound) => Ok(File::Withheld(Withheld::Missing)),
                 Err(error) => Err(artifact_error(error)),

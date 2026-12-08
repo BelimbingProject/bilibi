@@ -5,7 +5,7 @@
 //! use, such as an image in a PDF) waits for one of [`MAX_LOADS`] slots. A
 //! clean upload's settlement waits for one of [`MAX_SETTLEMENTS`] slots
 //! instead, so reader load can never fail or delay it. A privacy export
-//! streams the file under a load slot and does not hold it whole.
+//! streams the file, takes no slot and does not hold it whole.
 use crate::{
     release_if_idle, storage, Error, FileStream, Media, Part, Result, Stored, StreamFile, EXTERNAL,
 };

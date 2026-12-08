@@ -297,7 +297,10 @@ impl ScanJob {
             }) {
                 Some(metadata.id)
             } else {
-                let clean = crate::files::staged_bytes(&self.documents.media, db, scope, &media_id)
+                let (clean, _slot) = self
+                    .documents
+                    .media
+                    .read_attachment(db, scope, &media_id)
                     .await
                     .map_err(|error| Error::Refused(format!("Media download failed: {error}")))?;
                 let metadata = self

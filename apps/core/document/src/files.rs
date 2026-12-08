@@ -580,18 +580,6 @@ pub(crate) async fn upload_limit(
     Ok(tenant.min(operator))
 }
 
-/// A staged upload's bytes. Artifacts stores the file whole, so this waits
-/// for one of Media's settlement slots. It never takes a browser stream slot,
-/// so open downloads cannot fail or delay a clean upload.
-pub(crate) async fn staged_bytes(
-    media: &Media,
-    db: &mut Db,
-    scope: &Scope,
-    public_id: &str,
-) -> bilibi_media::Result<Vec<u8>> {
-    media.read_attachment(db, scope, public_id).await
-}
-
 /// Checks the upload, commits its reserved ledger row, stores the bytes
 /// through `base/artifacts` and marks the row stored. It takes the pool, not
 /// a connection: while the scanner works it holds none between its looks.
@@ -716,7 +704,8 @@ pub(crate) async fn store(
         }
     }
     let metadata = if verdict == MediaScanState::Clean {
-        let clean = staged_bytes(media, db, scope, &staged.public_id)
+        let (clean, _slot) = media
+            .read_attachment(db, scope, &staged.public_id)
             .await
             .map_err(media_error)?;
         let metadata = artifacts

@@ -9,29 +9,7 @@ use bilibi_party_ids::PersonId;
 use bilibi_personal_data::{Cause, Disclosure, Erasure, File, Holds, Withheld};
 use bilibi_tenancy::{ProofClient, Scope};
 use serde_json::json;
-use std::{
-    pin::Pin,
-    task::{Context, Poll},
-};
-use tokio::fs::File as DiskFile;
-use tokio::io::{AsyncRead, ReadBuf, Take};
 use tokio_postgres::{Client, GenericClient};
-
-/// An export file opened under a load slot. The slot is held until the bundle
-/// drops the reader, and the reader never buffers the whole file.
-struct ExportReader {
-    inner: Take<DiskFile>,
-    _permit: tokio::sync::OwnedSemaphorePermit,
-}
-impl AsyncRead for ExportReader {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        context: &mut Context<'_>,
-        buffer: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.inner).poll_read(context, buffer)
-    }
-}
 
 /// The audit record kinds of an attachment row and of its asset.
 pub const ATTACHMENT_KIND: &str = "base/media/attachment";
@@ -209,15 +187,13 @@ impl Media {
     }
 
     /// One of `subject`'s live attachments, for an approved access request's
-    /// bundle, opened once a load slot is free and returned as a stream. The
-    /// bundle copies it in chunks, so the export does not hold the file. A
-    /// file that is not readable (the scan rule every download passes, purged
+    /// bundle, returned as a stream. The bundle copies it in chunks, so the
+    /// export does not hold the file. A file that is not readable (the scan rule every download passes, purged
     /// included) is [`File::Withheld`] `NotCleared`, one whose bytes are gone
     /// `Missing`: the bundle lists it instead of failing. Another subject's
     /// file is `NotFound`; a disk that cannot be read is an error, never a
-    /// shorter export. Releases any idle pooled checkout across the load-slot
-    /// wait and the open, then rechecks the disclosure and scan rules before
-    /// returning the stream. The slot stays held until that stream is dropped.
+    /// shorter export. Releases any idle pooled checkout across the open, then
+    /// rechecks the disclosure and scan rules before returning the stream.
     pub async fn disclosed_attachment(
         &self,
         db: &mut Db,
@@ -240,12 +216,6 @@ impl Media {
             }
         };
         crate::release_if_idle(db);
-        let permit = self
-            .loads
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| Error::StorageUnavailable)?;
         let opened = storage::open(&roots, &asset.disk, &asset.key).await?;
         let live = {
             let client = db.get().await?;
@@ -270,10 +240,7 @@ impl Media {
                 .mime_type
                 .unwrap_or_else(|| "application/octet-stream".into()),
             len,
-            reader: Box::pin(ExportReader {
-                inner: opened.into_reader(),
-                _permit: permit,
-            }),
+            reader: Box::pin(opened.into_reader()),
         })
     }
 
