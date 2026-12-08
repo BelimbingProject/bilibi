@@ -355,14 +355,21 @@ impl Index {
                 .value(slot.clock.local(Some(slot.start)))
                 .hint(slot.clock.hint()),
         )?);
-        body.push(&render(
-            Field::in_form("slot", "end")
-                .id("activities-slot-end")
-                .label("Ends")
-                .kind(InputKind::DatetimeLocal)
-                .value(slot.clock.local(Some(slot.end)))
-                .errors(slot.errors.get("end").cloned().unwrap_or_default()),
-        )?);
+        let mut ends = Field::in_form("slot", "end")
+            .id("activities-slot-end")
+            .label("Ends")
+            .kind(InputKind::DatetimeLocal)
+            .value(slot.clock.local(Some(slot.end)))
+            .errors(slot.errors.get("end").cloned().unwrap_or_default());
+        // Only the first draw is pre-filled: after a refused save Ends may be
+        // the person's own, and stays put.
+        if slot.errors.is_empty() && slot.notice.is_empty() {
+            let length = slot.end.duration_since(slot.start);
+            ends = ends
+                .attr("data-follows", "slot[start]")
+                .attr("data-follows-minutes", &length.as_mins().to_string());
+        }
+        body.push(&render(ends)?);
         let mut actions = render(Button {
             id: "activities-slot-cancel",
             button_type: "button",
