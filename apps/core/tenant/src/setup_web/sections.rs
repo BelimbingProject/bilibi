@@ -396,7 +396,7 @@ impl SetupPage {
             .any(|setting| setting["key"] == "mail.sender_name")
         {
             let client = db.get().await?;
-            self.pages.mailer.installation_sender_name(&client).await
+            self.pages.mailer.installation_sender_name(client).await
         } else {
             None
         };
