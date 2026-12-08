@@ -630,9 +630,15 @@ impl Index {
                         .map_or("—", String::as_str),
                 ),
             );
+        // A task without a due date has no time: the day it was created is
+        // not when it happens.
         row.cells.insert(
             "when".into(),
-            bilibi_ui::flex_table::Cell::instant(clock.instant(activity.when())),
+            if activity.kind == Kind::Task && activity.due_at.is_none() {
+                bilibi_ui::flex_table::Cell::text("No due date")
+            } else {
+                bilibi_ui::flex_table::Cell::instant(clock.instant(activity.when()))
+            },
         );
         if !activity.is_closed()
             && activity.kind.closing().is_some()

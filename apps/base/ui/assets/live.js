@@ -50,6 +50,9 @@
   const feedback = document.createElement('div');
   feedback.id = 'feedback';
   feedback.setAttribute('role', 'status');
+  // Where the shared flash group draws messages, this region only announces
+  // them: drawn as plain text after the shell it pushed the whole page up.
+  if (document.getElementById('live-feedback')) feedback.className = 'sr-only';
   document.body.append(feedback);
 
   // ---- Transport, queue and acknowledgement --------------------------------
@@ -147,9 +150,11 @@
     if (resumed) window.dispatchEvent(new CustomEvent('bilibi:remounted'));
     for (const entry of held) { queued.push(entry); }
     if (resumed) {
-      feedback.textContent = unconfirmed
-        ? `Reconnected. ${unconfirmed} request${unconfirmed === 1 ? ' was' : 's were'} not confirmed before the connection dropped; the page shows the server's current state.`
+      const lost = unconfirmed
+        ? `Reconnected. ${unconfirmed} change${unconfirmed === 1 ? ' was' : 's were'} not confirmed before the connection dropped. Check the page and repeat ${unconfirmed === 1 ? 'the change' : 'a change'} that is missing.`
         : '';
+      feedback.textContent = lost;
+      if (lost) showFlash('info', lost);
       unconfirmed = 0;
     }
     flush();
@@ -332,22 +337,26 @@
   }
 
   function showError(message, link = null) {
-    // Render through the shared flash template. The outlet is outside #app,
-    // so a background refresh cannot remove a refusal before it is dismissed.
+    if (showFlash('error', message, link)) return;
+    feedback.setAttribute('role', 'alert');
+    feedback.textContent = message;
+    if (link) feedback.append(' ', link);
+  }
+
+  // Render through the shared flash template. The outlet is outside #app,
+  // so a background refresh cannot remove a message before it is dismissed.
+  // False where the document has no flash group.
+  function showFlash(kind, message, link = null) {
     const region = document.getElementById('live-feedback');
-    const template = region?.querySelector('[data-local-flash-template="error"]');
+    const template = region?.querySelector(`[data-local-flash-template="${kind}"]`);
     const outlet = region?.querySelector('[data-local-flash-outlet]');
-    if (!template || !outlet) {
-      feedback.setAttribute('role', 'alert');
-      feedback.textContent = message;
-      if (link) feedback.append(' ', link);
-      return;
-    }
+    if (!template || !outlet) return false;
     const flash = template.content.cloneNode(true);
     const text = flash.querySelector('[data-flash-message]');
     text.textContent = message;
     if (link) text.append(' ', link);
     outlet.replaceChildren(flash);
+    return true;
   }
 
   function receive(message) {

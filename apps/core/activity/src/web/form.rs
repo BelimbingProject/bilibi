@@ -111,7 +111,7 @@ impl Dialog {
         values.insert("repeat_every".into(), "1".into());
         values.insert("repeat_end".into(), "count".into());
         values.insert("repeat_count".into(), "10".into());
-        Self {
+        let mut dialog = Self {
             clock: clock.clone(),
             kind,
             values,
@@ -131,7 +131,35 @@ impl Dialog {
             submitted: false,
             created: 0,
             editing: false,
+        };
+        dialog.default_times();
+        dialog
+    }
+    /// Fills an empty Starts and Ends, so a call or meeting saves without
+    /// typing two times: a call is logged as the last 15 minutes (a held
+    /// call has ended), a meeting is planned for the next full hour. A
+    /// time already there is kept.
+    fn default_times(&mut self) {
+        if !self.value("starts_at").is_empty() || !self.value("ends_at").is_empty() {
+            return;
         }
+        let now = jiff::Timestamp::now();
+        let minutes = jiff::SignedDuration::from_mins;
+        let (start, end) = match self.kind {
+            Kind::Call => (now - minutes(15), now),
+            Kind::Meeting => {
+                // The next full hour on the reader's own clock.
+                let local = now.to_zoned(self.clock.tz());
+                let past = i64::from(local.minute()) * 60 + i64::from(local.second());
+                let start = now + jiff::SignedDuration::from_secs(3600 - past);
+                (start, start + minutes(60))
+            }
+            Kind::Task | Kind::Note => return,
+        };
+        self.values
+            .insert("starts_at".into(), self.clock.local(Some(start)));
+        self.values
+            .insert("ends_at".into(), self.clock.local(Some(end)));
     }
     /// The dialog for a slot chosen on the calendar: a call or meeting
     /// starts and ends there (a call in the future is planned, not held), a
@@ -182,6 +210,15 @@ impl Dialog {
             format!("{noun} created, repeating {} times.", self.created)
         } else {
             format!("{noun} created.")
+        }
+    }
+    /// Whether the save made something already over (a held call, a
+    /// note), which a list shows under History and not under Planned.
+    pub fn saves_closed(&self) -> bool {
+        match self.kind {
+            Kind::Call => self.value("status") == "held",
+            Kind::Note => true,
+            Kind::Meeting | Kind::Task => false,
         }
     }
     fn repeats(&self) -> bool {
@@ -431,6 +468,7 @@ impl Dialog {
                     self.values.insert("status".into(), "held".into());
                     self.values.insert("priority".into(), "medium".into());
                 }
+                self.default_times();
             }
         }
         for key in [
@@ -861,22 +899,32 @@ impl Dialog {
                     ("A note", "note"),
                 ])),
         );
-        fields.push(
-            self.field(words, prefix, "starts_at", "Starts")
-                .kind(InputKind::DatetimeLocal)
-                .hint(&zone),
-        );
-        fields.push(
-            self.field(words, prefix, "ends_at", "Ends")
-                .kind(InputKind::DatetimeLocal),
-        );
-        let mut details = Vec::new();
-        if self.kind == Kind::Task {
-            details.push(
+        // When it is: a call or meeting starts and ends, a task falls due,
+        // a note has no time. A time field the kind cannot save is not
+        // shown, so nothing typed is dropped.
+        match self.kind {
+            Kind::Call | Kind::Meeting => {
+                fields.push(
+                    self.field(words, prefix, "starts_at", "Starts")
+                        .kind(InputKind::DatetimeLocal)
+                        .required()
+                        .hint(&zone),
+                );
+                fields.push(
+                    self.field(words, prefix, "ends_at", "Ends")
+                        .kind(InputKind::DatetimeLocal)
+                        .required(),
+                );
+            }
+            Kind::Task => fields.push(
                 self.field(words, prefix, "due_at", "Due")
                     .kind(InputKind::DatetimeLocal)
                     .hint(&zone),
-            );
+            ),
+            Kind::Note => {}
+        }
+        let mut details = Vec::new();
+        if self.kind == Kind::Task {
             details.push(
                 self.field(words, prefix, "start_at", "Start")
                     .kind(InputKind::DatetimeLocal),

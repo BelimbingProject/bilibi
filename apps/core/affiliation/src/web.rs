@@ -581,6 +581,11 @@ impl Panel {
                 .value(value(key))
                 .errors(errors(key));
             if key == "effective_from" {
+                // The one date format of every page ("8 Dec 2026"), not ISO.
+                let today = match today.parse::<jiff::civil::Date>() {
+                    Ok(date) => self.pages.display(db, scope).await?.render_date(date),
+                    Err(_) => today.to_owned(),
+                };
                 field = field.hint(format!(
                     "The affiliation starts on this day. Today is {today}."
                 ));
