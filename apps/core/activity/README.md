@@ -143,7 +143,7 @@ The New dialog shows the time fields its kind saves: Starts and Ends for a call 
 
 ## Reminders
 
-**A scheduled sweep runs every minute in each tenant that lets the scheduler work there** (`core/activity.reminders`, `Reach::EachTenant`, ADR 17). A tenant administrator allows it on Administration › Security › Access › Automation access.
+**A scheduled sweep runs every minute in each tenant where it can** (`core/activity.reminders`, `Reach::EachTenant`, ADR 17). It is off on a fresh site; the conditions are under **What must be true for a reminder to fire** below.
 
 **Which offsets an activity reminds at**, first that is set:
 

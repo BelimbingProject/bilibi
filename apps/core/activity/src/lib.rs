@@ -381,9 +381,8 @@ impl Activities {
         let scope = self.fresh(client, scope).await?;
         store::get(client, &scope, id).await
     }
-    /// Whether reminders can run in `tenant`: the Activity reminders
-    /// schedule is reviewed and enabled, and this tenant has allowed it.
-    /// The bell's To do does not wait for this.
+    /// Whether the reminder sweep can run in `tenant`
+    /// (`Schedule::runs_here`). The bell's To do does not wait for this.
     pub(crate) async fn site_reminders_on(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),

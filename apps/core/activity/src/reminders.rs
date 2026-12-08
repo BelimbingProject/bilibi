@@ -26,8 +26,8 @@ use serde_json::{json, Value};
 use std::{sync::Arc, time::SystemTime};
 
 pub(crate) const HANDLER: &str = "core/activity.reminders";
-/// The schedule definition this sweep is. Review and the tenant's grant
-/// decide whether it runs; the bell does not wait for it.
+/// The schedule definition this sweep is. `Schedule::runs_here` says whether
+/// it can run in a tenant; the bell does not wait for it.
 pub(crate) const DEFINITION: &str = "core/activity.reminders";
 /// Shown on an open activity that would be reminded, when the sweep cannot
 /// run here. The schedule review is the risk: the job writes and can email
