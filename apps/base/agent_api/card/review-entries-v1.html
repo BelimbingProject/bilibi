@@ -439,7 +439,7 @@ async function opened(answer) {
   if(answer?.isError||!data.operation)throw new Error(data.error||'Bilibi could not open this review.');
   data.importing=browserReview&&!data.linked&&data.entries?.length>1&&/\.create$/.test(data.key);
   state.nextIndex=0;
-  const rows=data.operations?data.operations.map((op,index)=>({...newRow(op.input,data.descriptions[index],state.nextIndex++),key:op.key,operation:data.descriptions[index],originalInput:inputSignature(op.input)})):data.entries.map(input=>newRow(input,data.operation,state.nextIndex++));
+  const rows=data.operations?data.operations.map((op,index)=>{const operation=data.descriptions?.[index]||data.operation;return {...newRow(op.input,operation,state.nextIndex++),key:op.key,operation,originalInput:inputSignature(op.input)};}):data.entries.map(input=>newRow(input,data.operation,state.nextIndex++));
   delete data.entries;delete data.operations;
   const committedBatches=Array.isArray(data.committed_batches)?data.committed_batches:[];
   delete data.committed_batches;

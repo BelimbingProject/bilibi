@@ -96,7 +96,7 @@ impl Person<'_> {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|hit| hit["kind"] == "persons")
+            .filter(|hit| hit["kind"] == "person")
             .filter_map(|hit| hit["id"].as_str().map(str::to_owned))
             .collect())
     }
