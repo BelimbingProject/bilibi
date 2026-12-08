@@ -11,15 +11,17 @@
 //! fails), each leaving no file behind, then opens the recording whole and in
 //! byte ranges, an unsatisfiable range, the inline audio headers, the
 //! download audit for ranged reads, and an owner refusal that yields nothing.
-//! It ends by printing the recording's id. `serve` then runs the real Bilibi
+//! With both size settings lowered it then reads the recording back and has a
+//! scanner read it, measuring peak memory again. It ends by printing the recording's id. `serve` then runs the real Bilibi
 //! host with the same fixture owners, so `/media/attachments/{public_id}`
 //! can be played and fetched in byte ranges with a session cookie.
 use bilibi_database::{MutationBoundary, Result as DbResult};
 use bilibi_media::{
-    AttachmentSubject, ByteRange, Media, Part, Rules, StreamUpload, Subject, SubjectAction,
-    SubjectOwner, SUBJECTS,
+    AttachmentSubject, ByteRange, Media, Part, Rules, ScanFacts, ScanFuture, Scanner, StreamUpload,
+    Subject, SubjectAction, SubjectOwner, Verdict, SUBJECTS,
 };
 use bilibi_module_registry::{Contribution, Provenance, Services};
+use bilibi_queue::{Config, Executor};
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, Scope};
 use serde_json::json;
@@ -180,6 +182,49 @@ impl AsyncRead for Wav {
         buffer.put_slice(&bytes);
         self.at = end;
         Poll::Ready(Ok(()))
+    }
+}
+
+/// The SHA-256 of everything `reader` yields, held one chunk at a time.
+async fn digest_of(reader: &mut (impl AsyncRead + Unpin + ?Sized)) -> io::Result<[u8; 32]> {
+    let mut hasher = Sha256::new();
+    let mut chunk = vec![0; 65_536];
+    loop {
+        let read = reader.read(&mut chunk).await?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&chunk[..read]);
+    }
+    let mut out = [0; 32];
+    out.copy_from_slice(&hasher.finalize());
+    Ok(out)
+}
+
+/// Fixture scanner, not a production adapter: it hashes what it reads and
+/// calls it clean.
+struct Hashing(std::sync::Arc<std::sync::OnceLock<[u8; 32]>>);
+impl Scanner for Hashing {
+    fn name(&self) -> &str {
+        "fixture-hashing"
+    }
+    fn version(&self) -> String {
+        "1.0 (walkthrough)".into()
+    }
+    fn scan<'a>(
+        &'a self,
+        file: &'a mut (dyn AsyncRead + Send + Unpin),
+        _facts: ScanFacts<'a>,
+    ) -> ScanFuture<'a> {
+        Box::pin(async move {
+            match digest_of(file).await {
+                Ok(digest) => {
+                    let _ = self.0.set(digest);
+                    Verdict::Clean
+                }
+                Err(_) => Verdict::Unavailable,
+            }
+        })
     }
 }
 
@@ -854,7 +899,7 @@ async fn main() -> DbResult<()> {
     tx.commit().await?;
     check(&mut failed, "the recording is submitted", submitted.is_ok());
 
-    println!("== lowering the size limits keeps a stored file readable");
+    println!("== a stored recording is read and scanned as a stream, whatever the limits");
     for key in ["media.max_bytes", "media.stream_max_bytes"] {
         let mut tx = boundary
             .begin(
@@ -867,14 +912,73 @@ async fn main() -> DbResult<()> {
             .await?;
         tx.commit().await?;
     }
-    let lowered = media
-        .download_attachment(db, &peer, &recording.public_id)
-        .await
-        .map(|file| file.bytes.len() as u64);
+    let expected = Wav::digest(size);
+    let before = peak_memory();
+    let read = match media.open_attachment(db, &peer, &recording.public_id).await {
+        Ok(file) => digest_of(&mut file.into_reader()).await.ok(),
+        Err(_) => None,
+    };
+    let grown = peak_memory().saturating_sub(before);
     check(
         &mut failed,
-        "the 200 MiB recording is still read whole with both limits at 16 bytes",
-        lowered.is_ok_and(|len| len == size),
+        &format!(
+            "all 200 MiB read back with both limits at 16 bytes; peak memory grew {} KiB",
+            grown / 1024
+        ),
+        read == Some(expected) && grown < MEMORY_BUDGET,
+    );
+
+    let scanned = std::sync::Arc::new(std::sync::OnceLock::new());
+    media.bind_scanner(std::sync::Arc::new(Hashing(scanned.clone())))?;
+    let asset: i64 = client
+        .query_one(
+            "SELECT media_asset_id FROM base_media_attachments WHERE public_id=$1",
+            &[&recording.public_id],
+        )
+        .await?
+        .get(0);
+    let admin = authentication
+        .authenticate(&**client, 1, 6, "walkthrough".into())
+        .await?; // quarantine manager
+    let before = peak_memory();
+    let mut tx = boundary
+        .begin(
+            &mut client,
+            admin.mutation_context("base.media.quarantine.rescan"),
+        )
+        .await?;
+    media
+        .rescan(&mut tx, &admin, asset)
+        .await
+        .map_err(internal)?;
+    tx.commit().await?;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let executor = Executor::from_services(&services, &pool, Config::default())?;
+    let running = tokio::spawn(executor.run(stopped));
+    let mut state = String::new();
+    for _ in 0..600 {
+        state = client
+            .query_one(
+                "SELECT scan_state FROM base_media_assets WHERE id=$1",
+                &[&asset],
+            )
+            .await?
+            .get(0);
+        if state != "pending" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    let grown = peak_memory().saturating_sub(before);
+    let _ = stop.send(true);
+    let _ = running.await;
+    check(
+        &mut failed,
+        &format!(
+            "the scanner read all 200 MiB and found it {state}; peak memory grew {} KiB",
+            grown / 1024
+        ),
+        state == "clean" && scanned.get() == Some(&expected) && grown < MEMORY_BUDGET,
     );
     for key in ["media.max_bytes", "media.stream_max_bytes"] {
         let mut tx = boundary

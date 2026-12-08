@@ -189,13 +189,12 @@ impl Media {
     /// The bytes of one of `subject`'s live attachments, for an approved
     /// access request's bundle, read whole once a load slot is free. A file
     /// that is not readable (the scan rule every download passes, purged
-    /// included) is [`File::Withheld`] `NotCleared`, one larger on disk than
-    /// both `media.stream_max_bytes` and the size it was stored with
-    /// `TooLarge`, one whose bytes are gone `Missing`: the bundle lists it
-    /// instead of failing. Another subject's file is `NotFound`; a disk that
-    /// cannot be read is an error, never a shorter export. Releases any idle
-    /// pooled checkout across the load-slot wait and disk read, then rechecks
-    /// the disclosure and scan rules before returning bytes.
+    /// included) is [`File::Withheld`] `NotCleared`, one whose bytes are gone
+    /// `Missing`: the bundle lists it instead of failing. Another subject's
+    /// file is `NotFound`; a disk that cannot be read is an error, never a
+    /// shorter export. Releases any idle pooled checkout across the load-slot
+    /// wait and disk read, then rechecks the disclosure and scan rules before
+    /// returning bytes.
     pub async fn disclosed_attachment(
         &self,
         db: &mut Db,
@@ -204,7 +203,7 @@ impl Media {
         subject: AttachmentSubject<'_>,
         public_id: &str,
     ) -> Result<File> {
-        let (asset_id, asset, roots, max) = {
+        let (asset_id, asset, roots) = {
             let client = db.get().await?;
             match self
                 .disclosed_asset(&**client, scope, grant, subject, public_id)
@@ -212,17 +211,13 @@ impl Media {
             {
                 Ok((asset_id, asset)) => {
                     let roots = self.disks(&**client).await?;
-                    let max = self.load_bound(&**client, &asset).await?;
-                    (asset_id, asset, roots, max)
+                    (asset_id, asset, roots)
                 }
                 Err(withheld) => return Ok(File::Withheld(withheld)),
             }
         };
         crate::release_if_idle(db);
-        let (bytes, too_large) = match self.load(&roots, &asset.disk, &asset.key, max).await {
-            Err(Error::TooLargeToLoad) => (None, true),
-            other => (other?, false),
-        };
+        let bytes = self.load(&roots, &asset.disk, &asset.key).await?;
         let live = {
             let client = db.get().await?;
             self.disclosed_asset(&**client, scope, grant, subject, public_id)
@@ -235,9 +230,6 @@ impl Media {
         };
         if live_id != asset_id || live_asset.disk != asset.disk || live_asset.key != asset.key {
             return Err(Error::NotFound);
-        }
-        if too_large {
-            return Ok(File::Withheld(Withheld::TooLarge));
         }
         let Some(bytes) = bytes else {
             return Ok(File::Withheld(Withheld::Missing));

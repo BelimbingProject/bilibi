@@ -65,10 +65,11 @@ async fn claim(
 }
 
 impl Media {
-    /// [`Media::download_attachment`] opened for the Web host to send as it
-    /// reads: releases the pooled checkout before opening storage, then
-    /// rechecks live owner permission and scan state and records the audit
-    /// action before returning the stream (`Busy` when no stream slot is free).
+    /// One attachment, after the subject's owner allows `Download` for this
+    /// scope *now*, as a stream read from disk and never held whole: releases
+    /// the pooled checkout before opening storage, then rechecks live owner
+    /// permission and scan state and records the audit action before returning
+    /// the stream (`Busy` when no stream slot is free).
     pub async fn open_attachment(
         &self,
         db: &mut Db,

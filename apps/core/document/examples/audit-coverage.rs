@@ -44,7 +44,11 @@ impl Scanner for Clean {
     fn version(&self) -> String {
         "1.0 (example)".into()
     }
-    fn scan<'a>(&'a self, _bytes: &'a [u8], _facts: ScanFacts<'a>) -> ScanFuture<'a> {
+    fn scan<'a>(
+        &'a self,
+        _file: &'a mut (dyn tokio::io::AsyncRead + Send + Unpin),
+        _facts: ScanFacts<'a>,
+    ) -> ScanFuture<'a> {
         Box::pin(async { Verdict::Clean })
     }
 }

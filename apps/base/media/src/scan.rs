@@ -8,7 +8,8 @@
 //! `failed` for a quarantine manager to rescan. Each job carries the file's
 //! scan generation, which a rescan raises: only the newest job may decide.
 use crate::{
-    quarantine::MANAGE, stored, Error, Media, Result, Stored, ASSET_BY_ID, COLUMNS, EXTERNAL,
+    quarantine::MANAGE, storage, stored, Error, Media, Result, Stored, ASSET_BY_ID, COLUMNS,
+    EXTERNAL,
 };
 use bilibi_authz::SystemScope;
 use bilibi_database::Db;
@@ -17,7 +18,15 @@ use bilibi_notifications::{Notice, MAX_RECIPIENTS};
 use bilibi_queue::{Execution, Handler, HandlerFuture, Outcome};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
-use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    io,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
+use tokio::io::{AsyncRead, ReadBuf, Take};
 use tokio_postgres::{types::ToSql, GenericClient, Row};
 
 /// The system principal scans run as. Media holds [`SCAN`] for it in every
@@ -50,8 +59,8 @@ pub enum Verdict {
     /// No answer now (the daemon is down, the service refused); the job retries.
     Unavailable,
 }
-/// All a scanner learns besides the bytes: never the tenant, the record, the
-/// filename or who uploaded it.
+/// All a scanner learns besides the file's bytes: never the tenant, the
+/// record, the filename or who uploaded it.
 #[derive(Clone, Copy, Debug)]
 pub struct ScanFacts<'a> {
     /// The type libmagic detected when the file was stored.
@@ -64,20 +73,51 @@ pub type ScanFuture<'a> = Pin<Box<dyn Future<Output = Verdict> + Send + 'a>>;
 /// factory. `scan` runs outside every transaction and is cut off after
 /// `media.scan.timeout_seconds`; do network IO through `base/integration` or
 /// a local socket, with the connection settings and secrets your own.
+///
+/// `file` yields the stored bytes as they are read from disk: pass them on in
+/// chunks, never collect them, and read to the end before answering `Clean`.
+/// A read that fails leaves the attempt without a verdict.
 pub trait Scanner: Send + Sync {
     /// Kept with each verdict as evidence: 1–64 printable characters.
     fn name(&self) -> &str;
     /// The engine and signature version now; it may change between calls.
     fn version(&self) -> String;
     /// The largest file it accepts. A larger file is never sent: it is
-    /// `failed` under the `required` policy and `unscanned` otherwise. The
-    /// default sets no limit of its own; Media's whole-file bound
-    /// (`media.stream_max_bytes`, or the size the file was stored with when
-    /// larger) still applies.
+    /// `failed` under the `required` policy and `unscanned` otherwise.
     fn max_bytes(&self) -> Option<u64> {
         None
     }
-    fn scan<'a>(&'a self, bytes: &'a [u8], facts: ScanFacts<'a>) -> ScanFuture<'a>;
+    fn scan<'a>(
+        &'a self,
+        file: &'a mut (dyn AsyncRead + Send + Unpin),
+        facts: ScanFacts<'a>,
+    ) -> ScanFuture<'a>;
+}
+
+/// The stored file as a scanner reads it. A read that fails, or a file that
+/// ends before the size it had when opened, is remembered.
+struct ScannedFile {
+    file: Take<tokio::fs::File>,
+    failed: bool,
+}
+impl AsyncRead for ScannedFile {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let (filled, room) = (buffer.filled().len(), buffer.remaining());
+        let read = match Pin::new(&mut self.file).poll_read(context, buffer) {
+            Poll::Ready(Ok(()))
+                if room > 0 && buffer.filled().len() == filled && self.file.limit() > 0 =>
+            {
+                Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()))
+            }
+            read => read,
+        };
+        self.failed |= matches!(read, Poll::Ready(Err(_)));
+        read
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -334,7 +374,7 @@ impl Media {
         Ok(())
     }
 
-    /// One attempt of the job: read the bytes, ask the scanner with no
+    /// One attempt of the job: open the file, let the scanner read it with no
     /// connection held, then record the verdict under the job's fenced lease.
     /// An attempt after [`SCAN_ATTEMPTS`] asks no scanner and settles the file
     /// `failed` (`scan_error`).
@@ -376,27 +416,34 @@ impl Media {
             .as_u64()
             .ok_or(Error::InvalidRules)?;
         let roots = self.disks(&**client).await?;
-        let bound = self.load_bound(&**client, &row).await?;
         db.release();
         let scanner = self.scanner.get().cloned();
         let (finding, name, version) = match &scanner {
             None => (Finding::NoAnswer("scanner_unavailable"), None, None),
             Some(scanner) => {
-                let max = scanner.max_bytes().map_or(bound, |own| own.min(bound));
-                let finding = match self.load(&roots, &row.disk, &row.key, max).await {
-                    Err(Error::TooLargeToLoad) => Finding::TooLarge,
-                    Err(_) | Ok(None) => Finding::NoAnswer("file_unavailable"),
-                    Ok(Some(bytes)) => {
+                let finding = match storage::open(&roots, &row.disk, &row.key).await {
+                    // Measured on disk, never the size an owner declared.
+                    Ok(Some(opened))
+                        if scanner.max_bytes().is_some_and(|max| opened.size() > max) =>
+                    {
+                        Finding::TooLarge
+                    }
+                    Ok(Some(opened)) => {
                         let facts = ScanFacts {
                             mime_type: row.asset.mime_type.as_deref(),
-                            size: bytes.len() as u64,
+                            size: opened.size(),
                         };
-                        match tokio::time::timeout(
+                        let mut file = ScannedFile {
+                            file: opened.into_reader(),
+                            failed: false,
+                        };
+                        let answer = tokio::time::timeout(
                             Duration::from_secs(timeout),
-                            scanner.scan(&bytes, facts),
+                            scanner.scan(&mut file, facts),
                         )
-                        .await
-                        {
+                        .await;
+                        match answer {
+                            _ if file.failed => Finding::NoAnswer("file_unavailable"),
                             Ok(Verdict::Clean) => Finding::Clean,
                             Ok(Verdict::Infected { signature: found }) => {
                                 Finding::Infected(signature(&found))
@@ -406,6 +453,7 @@ impl Media {
                             }
                         }
                     }
+                    Ok(None) | Err(_) => Finding::NoAnswer("file_unavailable"),
                 };
                 (
                     finding,

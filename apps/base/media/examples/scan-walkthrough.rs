@@ -51,6 +51,7 @@ use std::{
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio_postgres::Client;
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -118,9 +119,14 @@ impl Scanner for FixtureScanner {
     fn max_bytes(&self) -> Option<u64> {
         Some(SCAN_LIMIT as u64)
     }
-    fn scan<'a>(&'a self, bytes: &'a [u8], _facts: ScanFacts<'a>) -> ScanFuture<'a> {
+    fn scan<'a>(
+        &'a self,
+        file: &'a mut (dyn AsyncRead + Send + Unpin),
+        facts: ScanFacts<'a>,
+    ) -> ScanFuture<'a> {
         Box::pin(async move {
-            self.largest.fetch_max(bytes.len(), Ordering::Relaxed);
+            self.largest
+                .fetch_max(facts.size as usize, Ordering::Relaxed);
             if self.down.exists() {
                 return Verdict::Unavailable;
             }
@@ -133,6 +139,10 @@ impl Scanner for FixtureScanner {
                 return Verdict::Infected {
                     signature: "Stale-Signature".into(),
                 };
+            }
+            let mut bytes = Vec::new();
+            if file.read_to_end(&mut bytes).await.is_err() {
+                return Verdict::Unavailable;
             }
             let test = eicar();
             if bytes.windows(test.len()).any(|window| window == test) {
@@ -498,9 +508,9 @@ async fn no_scanner(
     show(
         "download unscanned",
         media
-            .download_attachment(db, &manager, &note.public_id)
+            .open_attachment(db, &manager, &note.public_id)
             .await
-            .map(|file| file.bytes.len()),
+            .map(|file| file.len),
     );
     println!("== no scanner, policy required");
     setting(&setup, client, "media.scan.policy", json!("required")).await?;
@@ -527,9 +537,9 @@ async fn no_scanner(
     show(
         "download the earlier unscanned file",
         media
-            .download_attachment(db, &manager, &note.public_id)
+            .open_attachment(db, &manager, &note.public_id)
             .await
-            .map(|file| file.bytes.len()),
+            .map(|file| file.len),
     );
     let files = std::fs::read_dir(PathBuf::from(&setup.root).join("tenants/1/attachments"))
         .map(|dir| dir.count())
@@ -681,9 +691,9 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
     show(
         "download receipt.txt while pending",
         media
-            .download_attachment(db, &manager, &clean.public_id)
+            .open_attachment(db, &manager, &clean.public_id)
             .await
-            .map(|file| file.bytes.len()),
+            .map(|file| file.len),
     );
     show(
         "stream link for logo.png while pending",
@@ -763,16 +773,16 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
     show(
         "download receipt.txt",
         media
-            .download_attachment(db, &manager, &clean.public_id)
+            .open_attachment(db, &manager, &clean.public_id)
             .await
-            .map(|file| file.bytes.len()),
+            .map(|file| file.len),
     );
     show(
         "download invoice.txt",
         media
-            .download_attachment(db, &manager, &infected.public_id)
+            .open_attachment(db, &manager, &infected.public_id)
             .await
-            .map(|file| file.bytes.len()),
+            .map(|file| file.len),
     );
     show(
         "stream link for logo.png",
@@ -913,9 +923,9 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
     show(
         "download statement.txt",
         media
-            .download_attachment(db, &manager, &stalled.public_id)
+            .open_attachment(db, &manager, &stalled.public_id)
             .await
-            .map(|file| file.bytes.len()),
+            .map(|file| file.len),
     );
 
     println!("== the scanner is back: rescan");
@@ -939,9 +949,9 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
     show(
         "download statement.txt",
         media
-            .download_attachment(db, &manager, &stalled.public_id)
+            .open_attachment(db, &manager, &stalled.public_id)
             .await
-            .map(|file| file.bytes.len()),
+            .map(|file| file.len),
     );
 
     println!("== a rescan while an older scan is still running");
@@ -1095,9 +1105,9 @@ async fn prepare(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db
     show(
         "download ledger.txt",
         media
-            .download_attachment(db, &manager, &ledger.public_id)
+            .open_attachment(db, &manager, &ledger.public_id)
             .await
-            .map(|file| file.bytes.len()),
+            .map(|file| file.len),
     );
 
     println!("== a purge that cannot be recorded");
@@ -1305,25 +1315,25 @@ async fn system_principal(
     show(
         "manager downloads it while pending",
         media
-            .download_attachment(db, &manager, &mail.public_id)
+            .open_attachment(db, &manager, &mail.public_id)
             .await
-            .map(|file| file.bytes.len()),
+            .map(|file| file.len),
     );
     let mail_id = asset_of(client, &mail.public_id).await?;
     println!("scanner: {}", settled(client, mail_id, 30).await?);
     show(
         "manager downloads it through the ticket owner",
         media
-            .download_attachment(db, &manager, &mail.public_id)
+            .open_attachment(db, &manager, &mail.public_id)
             .await
-            .map(|file| (file.filename.clone(), file.bytes.len())),
+            .map(|file| (file.filename.clone(), file.len)),
     );
     show(
         "tenant 2 user asks for it",
         media
-            .download_attachment(db, &other, &mail.public_id)
+            .open_attachment(db, &other, &mail.public_id)
             .await
-            .map(|file| file.bytes.len()),
+            .map(|file| file.len),
     );
 
     println!("== the principal gets no more trust than a person");
@@ -1418,9 +1428,9 @@ async fn system_principal(
     show(
         "manager downloads it",
         media
-            .download_attachment(db, &manager, &infected.public_id)
+            .open_attachment(db, &manager, &infected.public_id)
             .await
-            .map(|file| file.bytes.len()),
+            .map(|file| file.len),
     );
     for row in client
         .query(

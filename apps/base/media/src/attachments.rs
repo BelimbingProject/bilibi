@@ -11,8 +11,7 @@
 //! transactions and release idle connections across I/O; `submit_attachments`,
 //! `retain_drafts` and `release_drafts` compose into `MutationTransaction`.
 use crate::{
-    audit, release_if_idle, storage, Error, Media, Result, ScanState, Stored, StreamFile,
-    SubjectAction,
+    audit, release_if_idle, storage, Error, Media, Result, ScanState, Stored, SubjectAction,
 };
 use bilibi_database::{Change, Db, MutationTransaction};
 use bilibi_personal_data::RecordHolds;
@@ -461,53 +460,9 @@ impl Media {
         Ok(row)
     }
 
-    /// Bytes for one attachment, after the subject's owner allows `Download` for
-    /// this scope *now*. Releases the pooled checkout while waiting for a load
-    /// slot and reading storage, then rechecks live owner permission and scan
-    /// state and records `media.attachment.downloaded` before returning bytes.
-    /// A file larger on disk than both `media.stream_max_bytes` and the size
-    /// it was stored with is refused `TooLargeToLoad` and nothing is recorded.
-    pub async fn download_attachment(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        public_id: &str,
-    ) -> Result<StreamFile> {
-        let (asset, roots, max) = {
-            let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            let (asset, _) = self.downloadable(&**client, scope, public_id).await?;
-            let roots = self.disks(&**client).await?;
-            let max = self.load_bound(&**client, &asset).await?;
-            (asset, roots, max)
-        };
-        release_if_idle(db);
-        let bytes = self.load(&roots, &asset.disk, &asset.key, max).await?;
-        {
-            let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            let (current, trail) = self.downloadable(&**client, scope, public_id).await?;
-            if current.asset.id != asset.asset.id
-                || current.disk != asset.disk
-                || current.key != asset.key
-            {
-                return Err(Error::NotFound);
-            }
-            if bytes.is_some() {
-                audit_download(&**client, scope, DOWNLOADED, trail).await?;
-            }
-        }
-        release_if_idle(db);
-        let bytes = bytes.ok_or(Error::StorageUnavailable)?;
-        Ok(StreamFile {
-            bytes,
-            filename: asset
-                .asset
-                .original_filename
-                .unwrap_or_else(|| asset.key.rsplit('/').next().unwrap_or("download").into()),
-            mime_type: asset.asset.mime_type,
-        })
-    }
-    /// The one check of both downloads: the tenant's row, the owner's
-    /// `Download` (a refusal is audited), a private asset, then the scan rule.
+    /// A download's check, before and after the file opens: the tenant's row,
+    /// the owner's `Download` (a refusal is audited), a private asset, then
+    /// the scan rule.
     async fn downloadable(
         &self,
         client: &(impl GenericClient + Sync),

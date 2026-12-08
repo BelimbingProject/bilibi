@@ -105,8 +105,6 @@ pub enum Error {
     SigningUnavailable,
     #[error("Not found")]
     NotFound,
-    #[error("The file is too large to read whole: open it as a stream")]
-    TooLargeToLoad,
     #[error("The record was removed, but some files could not be deleted; reconcile the disk")]
     CleanupFailed,
     #[error("No registered owner for this subject")]

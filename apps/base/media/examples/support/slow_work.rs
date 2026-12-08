@@ -659,7 +659,7 @@ pub async fn run(media: Arc<Media>, actor: Scope, root: &str, png: &[u8]) -> DbR
         );
     }
 
-    // 7. open_attachment and download_attachment release the 1-slot pool AND
+    // 7. open_attachment releases the 1-slot pool AND
     //    concurrent owner Download revocation returns Forbidden, audits refusal
     //    (zero downloaded rows), and leaks no bytes/stream.
     let draft = {
@@ -680,7 +680,7 @@ pub async fn run(media: Arc<Media>, actor: Scope, root: &str, png: &[u8]) -> DbR
         db.release();
         att
     };
-    for (label, buffered) in [("open_attachment", false), ("download_attachment", true)] {
+    {
         SLOW_TICKETS.allow_download.store(true, Ordering::SeqCst);
         SLOW_TICKETS.download_calls.store(0, Ordering::SeqCst);
         let mark: i64 = {
@@ -701,17 +701,10 @@ pub async fn run(media: Arc<Media>, actor: Scope, root: &str, png: &[u8]) -> DbR
         let pub_id = draft.public_id.clone();
         let task = handle.spawn(async move {
             let mut db = pool_w.open();
-            if buffered {
-                media_w
-                    .download_attachment(&mut db, &actor_w, &pub_id)
-                    .await
-                    .map(|_| ())
-            } else {
-                media_w
-                    .open_attachment(&mut db, &actor_w, &pub_id)
-                    .await
-                    .map(|_| ())
-            }
+            media_w
+                .open_attachment(&mut db, &actor_w, &pub_id)
+                .await
+                .map(|_| ())
         });
         wait_counter(
             &SLOW_TICKETS.download_calls,
@@ -722,7 +715,7 @@ pub async fn run(media: Arc<Media>, actor: Scope, root: &str, png: &[u8]) -> DbR
         tokio::time::sleep(Duration::from_millis(80)).await;
         unrelated_query(&pool).await?;
         SLOW_TICKETS.allow_download.store(false, Ordering::SeqCst);
-        ensure(!task.is_finished(), "attachment open/read paused on disk")?;
+        ensure(!task.is_finished(), "attachment open paused on disk")?;
         pause.release();
         let result = task.await.map_err(|_| bilibi_database::Error::Internal)?;
         ensure(
@@ -730,11 +723,11 @@ pub async fn run(media: Arc<Media>, actor: Scope, root: &str, png: &[u8]) -> DbR
                 result,
                 Err(Error::Database(bilibi_database::Error::Forbidden))
             ),
-            "attachment open/read refused after live Download revocation",
+            "attachment open refused after live Download revocation",
         )?;
         ensure(
             SLOW_TICKETS.download_calls.load(Ordering::SeqCst) == 2,
-            "attachment open/read rechecked owner before delivery",
+            "attachment open rechecked owner before delivery",
         )?;
         let (delivered, refused): (i64, i64) = {
             let mut db = pool.open();
@@ -757,7 +750,7 @@ pub async fn run(media: Arc<Media>, actor: Scope, root: &str, png: &[u8]) -> DbR
         )?;
         SLOW_TICKETS.allow_download.store(true, Ordering::SeqCst);
         println!(
-            "  ok: {label} released 1-slot pool, refused revoked Download live, and audited refusal only"
+            "  ok: open_attachment released 1-slot pool, refused revoked Download live, and audited refusal only"
         );
     }
 
