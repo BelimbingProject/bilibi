@@ -467,10 +467,10 @@ fn what(kind: Kind) -> &'static str {
 
 /// Open work this reader is part of. A repeating series contributes only its
 /// next open occurrence for them, never every future one.
-pub(crate) const NEXT_OPEN: &str = "(a.series_id IS NULL OR a.id=(SELECT n.id FROM core_activities n \
-     WHERE n.tenant_id=a.tenant_id AND n.series_id=a.series_id AND n.deleted_at IS NULL AND n.closed_at IS NULL AND n.kind<>'note' \
+pub(crate) const NEXT_OPEN: &str = "(a.series_id IS NULL OR a.id IN (SELECT DISTINCT ON (n.series_id) n.id FROM core_activities n \
+     WHERE n.tenant_id=$1 AND n.series_id IS NOT NULL AND n.deleted_at IS NULL AND n.closed_at IS NULL AND n.kind<>'note' \
        AND (n.assignee_user_id=$2 OR (n.kind IN ('call','meeting') AND EXISTS (SELECT 1 FROM core_activity_guests g WHERE g.tenant_id=n.tenant_id AND g.activity_id=n.id AND g.guest_user_id=$2 AND g.response<>'declined'))) \
-     ORDER BY COALESCE(n.starts_at, n.due_at) NULLS LAST, n.id LIMIT 1))";
+     ORDER BY n.series_id, COALESCE(n.starts_at, n.due_at) NULLS LAST, n.id))";
 
 /// The bell's To do: the reader's open tasks, calls and meetings, soonest
 /// first, from the moment they exist. Those assigned to them, and calls and
