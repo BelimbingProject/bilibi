@@ -61,8 +61,9 @@ pub(crate) struct Dialog {
     created: usize,
     /// It edits an existing activity rather than making one.
     editing: bool,
-    /// The Starts and Ends the dialog filled in itself.
-    defaulted: Option<(String, String)>,
+    /// The Starts and Ends the dialog filled in itself, and the length
+    /// between them.
+    defaulted: Option<(String, String, jiff::SignedDuration)>,
 }
 
 /// The posted field each contract input path refuses.
@@ -145,7 +146,7 @@ impl Dialog {
     fn default_times(&mut self) {
         let (starts, ends) = (self.value("starts_at"), self.value("ends_at"));
         let untouched = match &self.defaulted {
-            Some((from, to)) => from == starts && to == ends,
+            Some((from, to, _)) => from == starts && to == ends,
             None => false,
         };
         if !untouched && !(starts.is_empty() && ends.is_empty()) {
@@ -167,21 +168,33 @@ impl Dialog {
         let (starts, ends) = (self.clock.local(Some(start)), self.clock.local(Some(end)));
         self.values.insert("starts_at".into(), starts.clone());
         self.values.insert("ends_at".into(), ends.clone());
-        self.defaulted = Some((starts, ends));
+        self.defaulted = Some((starts, ends, end.duration_since(start)));
+    }
+    /// An Ends the dialog filled in keeps its length after Starts.
+    fn follow_start(&mut self) {
+        let Ok(Some(start)) = self.clock.parse(self.value("starts_at")) else {
+            return;
+        };
+        let Some((_, to, length)) = &mut self.defaulted else {
+            return;
+        };
+        if self.values.get("ends_at") != Some(&*to) {
+            return;
+        }
+        let Ok(end) = start.checked_add(*length) else {
+            return;
+        };
+        *to = self.clock.local(Some(end));
+        self.values.insert("ends_at".into(), to.clone());
     }
     /// The dialog for a slot chosen on the calendar: a call or meeting
     /// starts and ends there (a call in the future is planned, not held), a
     /// task falls due at its start. The slot stays if the kind changes.
     pub fn at(mut self, start: jiff::Timestamp, end: jiff::Timestamp) -> Self {
-        self.values
-            .insert("starts_at".into(), self.clock.local(Some(start)));
-        self.values
-            .insert("ends_at".into(), self.clock.local(Some(end)));
-        self.defaulted = None;
-        if self.kind == Kind::Task {
-            self.values
-                .insert("due_at".into(), self.clock.local(Some(start)));
+        for (key, time) in [("starts_at", start), ("ends_at", end), ("due_at", start)] {
+            self.values.insert(key.into(), self.clock.local(Some(time)));
         }
+        self.defaulted = None;
         if start > jiff::Timestamp::now() {
             self.values.insert("status".into(), "planned".into());
         }
@@ -469,9 +482,7 @@ impl Dialog {
         if let Some(kind) = form.get("kind").and_then(|kind| Kind::parse(kind)) {
             if kind != self.kind {
                 self.kind = kind;
-                // Each kind opens in its own status and reads its own fields.
                 if kind == Kind::Task {
-                    self.values.insert("status".into(), "held".into());
                     self.values.insert("priority".into(), "medium".into());
                 }
             }
@@ -504,6 +515,7 @@ impl Dialog {
                 self.values.insert(key.into(), v.clone());
             }
         }
+        self.follow_start();
         // After the posted values, which still carry the old times.
         if before != (self.kind, self.value("status") == "held") {
             self.default_times();
