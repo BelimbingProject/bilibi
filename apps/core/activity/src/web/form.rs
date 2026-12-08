@@ -61,9 +61,12 @@ pub(crate) struct Dialog {
     created: usize,
     /// It edits an existing activity rather than making one.
     editing: bool,
-    /// The Starts and Ends the dialog filled in itself, and the length
-    /// between them; `None` once Ends is the person's or came from elsewhere.
-    defaulted: Option<(String, String, jiff::SignedDuration)>,
+    /// The Starts and Ends the dialog filled in itself, which a change of
+    /// kind or status fills in again.
+    defaulted: Option<(String, String)>,
+    /// How far after Starts a pre-filled Ends stays; `None` once the person
+    /// edits Ends.
+    follows: Option<jiff::SignedDuration>,
 }
 
 /// The posted field each contract input path refuses.
@@ -135,6 +138,7 @@ impl Dialog {
             created: 0,
             editing: false,
             defaulted: None,
+            follows: None,
         };
         dialog.default_times();
         dialog
@@ -146,7 +150,7 @@ impl Dialog {
     fn default_times(&mut self) {
         let (starts, ends) = (self.value("starts_at"), self.value("ends_at"));
         let untouched = match &self.defaulted {
-            Some((from, to, _)) => from == starts && to == ends,
+            Some((from, to)) => from == starts && to == ends,
             None => false,
         };
         if !untouched && !(starts.is_empty() && ends.is_empty()) {
@@ -168,7 +172,8 @@ impl Dialog {
         let (starts, ends) = (self.clock.local(Some(start)), self.clock.local(Some(end)));
         self.values.insert("starts_at".into(), starts.clone());
         self.values.insert("ends_at".into(), ends.clone());
-        self.defaulted = Some((starts, ends, end.duration_since(start)));
+        self.defaulted = Some((starts, ends));
+        self.follows = Some(end.duration_since(start));
     }
     /// The dialog for a slot chosen on the calendar: a call or meeting
     /// starts and ends there (a call in the future is planned, not held), a
@@ -178,6 +183,7 @@ impl Dialog {
             self.values.insert(key.into(), self.clock.local(Some(time)));
         }
         self.defaulted = None;
+        self.follows = Some(end.duration_since(start));
         if start > jiff::Timestamp::now() {
             self.values.insert("status".into(), "planned".into());
         }
@@ -280,6 +286,10 @@ impl Dialog {
         // A follow-up call is planned.
         put("status", "planned".into());
         dialog.defaulted = None;
+        dialog.follows = draft
+            .starts_at
+            .zip(draft.ends_at)
+            .map(|(start, end)| end.duration_since(start));
         if let Some(user) = draft.assignee.filter(|user| *user != scope.user()) {
             let names = pages.names(db, scope, &[user]).await?;
             dialog.assignee = Some((user, names.get(&user).cloned().unwrap_or_default()));
@@ -534,6 +544,7 @@ impl Dialog {
         // The browser marks an Ends the person edited.
         if value.get("ends_typed").is_some() {
             self.defaulted = None;
+            self.follows = None;
         }
         // After the posted values, which still carry the old times.
         if before != (self.kind, self.value("status") == "held") {
@@ -955,7 +966,7 @@ impl Dialog {
                     .kind(InputKind::DatetimeLocal)
                     .required()
                     .attr("data-edited-marker", "ends_typed");
-                if let Some((_, _, length)) = &self.defaulted {
+                if let Some(length) = self.follows {
                     ends = ends
                         .attr("data-follows", "activity[starts_at]")
                         .attr("data-follows-minutes", &length.as_mins().to_string());
