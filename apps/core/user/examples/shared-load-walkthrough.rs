@@ -4,7 +4,7 @@
 //! tenant's change is audited in that tenant alone. Run it against a migrated
 //! disposable database with `BILIBI_SHARED_LOAD_DEMO=disposable`.
 use bilibi_database::{Error, MutationBoundary, Result};
-use bilibi_user::{UserService, claim_shared_load, has_shared_room};
+use bilibi_user::{claim_shared_load, has_shared_room, UserService};
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
