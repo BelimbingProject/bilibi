@@ -170,7 +170,7 @@ unlinked records. The panel reads at most 300 rows before filtering in memory.
 With `admin.affiliation.update`, title, work contacts and ISO dates edit in
 place through the shared inline editors with per-fact commit outcomes:
 refused shapes, stale versions and hidden contacts keep the stored value, and
-a hidden work contact renders the shared restricted marker. "+ Affiliation"
+a hidden work contact renders the shared restricted marker. **Add affiliation**
 on a person (`admin.affiliation.create`, host writable) opens an add box whose
 company combobox offers up to 300 live candidates. On a company the action is
 **Add contact**: its contact box offers existing people and, when the typed
@@ -219,7 +219,7 @@ BILIBI_AFFILIATION_DEMO=disposable cargo run -p bilibi-affiliation --example k19
 ```
 
 It prints discovery/describe/guide, a viewer's read-only reach, reviewed
-create/update/end/unlink commits, replay refusal, day-filtered lists and the
+create/update/end/unlink and contact-creation commits, replay refusal, day-filtered lists and the
 reversed-date, stale-version, missing-company and missing-capability refusals
 a reviewer sees before anything is written. For the screens, run the app,
 open a person from `/contacts` and use the Affiliations card, or a company from
