@@ -102,12 +102,12 @@ async fn fetch(
     db: &mut bilibi_database::Db,
     scope: &Scope,
     public_id: &str,
-) -> Result<(String, usize, String, String), bilibi_media::Error> {
-    let file = media.download_attachment(db, scope, public_id).await?;
+) -> Result<(String, u64, String, String), bilibi_media::Error> {
+    let file = media.open_attachment(db, scope, public_id).await?;
     let delivery = file.delivery(true);
     Ok((
         file.filename.clone(),
-        file.bytes.len(),
+        file.len,
         delivery.content_type,
         delivery.headers[0].1.clone(),
     ))

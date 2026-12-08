@@ -87,7 +87,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "media.attachment_allowed_ty
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, "media.stream_max_bytes", provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: GLOBAL, default: || json!(268_435_456), nullable: false, encrypted: false, minimum: Some(1.0), maximum: Some(536_870_912.0), validator: None,
-    editor: Some(Editor { group: "Media", label: "Maximum streamed file bytes", help: "Largest file a module may store by streaming it straight to disk, such as a call recording a connector fetches. Such files are never held in memory whole. At most 512 MiB.", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "Media", label: "Maximum streamed file bytes", help: "Largest file a module may store by streaming it straight to disk, such as a call recording a connector fetches. Lowering this never makes a stored file unreadable. A privacy export still holds each file in memory. At most 512 MiB.", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, "media.audio_allowed_types", provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Array, scopes: GLOBAL, default: || Value::from(AUDIO.to_vec()), nullable: false, encrypted: false, minimum: None, maximum: None,

@@ -10,26 +10,30 @@
 //! it is for the invitation, so a Domain's contact rules (a suppression, a
 //! consent) can still refuse a guest. `core_activity_guest_reminders` holds
 //! one row per guest and reminder sent, so a retried job emails nobody twice.
-//! README, Reminders.
+//! A job that ends without finishing records on the activity that the
+//! reminder was not sent. README, Reminders.
+use crate::contributions::{MAIL_MONITOR, MAIL_SETTLE};
 use crate::invitations::{allowed, gates, person_email, sender_label, when, Invitee};
 use crate::store::{self, system};
-use crate::{GUEST_RECORD, MANAGE};
-use bilibi_database::{Change, Db, Error, Result};
+use crate::{GUEST_RECORD, MANAGE, RECORD};
+use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_mail::{Address, Mailer, Message};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::PersonId;
 use bilibi_principal_directory::PrincipalDirectory;
 use bilibi_queue::{
-    Execution, Handler, HandlerBinding, HandlerFuture, Outcome, Worker, HANDLERS, WORKERS,
+    Ended, Ending, EndingBinding, EndingFuture, Execution, Handler, HandlerBinding, HandlerFuture,
+    Outcome, Worker, ENDINGS, HANDLERS, WORKERS,
 };
 use bilibi_settings::Settings;
-use bilibi_tenancy::Authentication;
+use bilibi_tenancy::{Authentication, Scope};
 use jiff::Timestamp;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
 pub(crate) const WORKER: &str = "core/activity-guest-reminders";
 pub(crate) const HANDLER: &str = "core/activity.guest_reminders";
+pub(crate) const ENDED: &str = "core/activity.guest_reminders_ended";
 
 macro_rules! provenance {
     () => {
@@ -59,6 +63,67 @@ fn arguments(args: Value) -> Result<Value> {
 }
 inventory::submit! { Contribution::new(WORKERS, WORKER, provenance!(), &Worker { max_attempts: 5, validate: arguments }) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, provenance!(), &HandlerBinding { service: HANDLER, capability: MANAGE }) }
+inventory::submit! { Contribution::new(ENDINGS, WORKER, provenance!(), &EndingBinding { service: ENDED, principal: MAIL_MONITOR, capability: MAIL_SETTLE }) }
+
+/// Queue's ending hook for [`WORKER`]: while the open activity still starts at
+/// the job's time and a guest has not had this reminder, records on it that
+/// the reminder was not sent. The offset stays marked reminded: re-arming it
+/// would ring and email the assignee again each time the job ended.
+pub(crate) struct GuestRemindersEnded;
+impl Ending for GuestRemindersEnded {
+    fn ended<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        job: &'a Ended,
+    ) -> EndingFuture<'a> {
+        Box::pin(async move {
+            if scope.principal() != Some(MAIL_MONITOR) {
+                return Err(Error::Forbidden);
+            }
+            let id = job.args["activity_id"].as_i64().ok_or(Error::Invalid)?;
+            let at: Timestamp = job.args["at"]
+                .as_str()
+                .and_then(|at| at.parse().ok())
+                .ok_or(Error::Invalid)?;
+            let minutes = job.args["minutes"]
+                .as_i64()
+                .and_then(|m| i32::try_from(m).ok())
+                .ok_or(Error::Invalid)?;
+            let waiting = tx
+                .sql()
+                .query_opt(
+                    "SELECT 1 FROM core_activities a
+                     WHERE a.tenant_id=$1 AND a.id=$2 AND a.deleted_at IS NULL AND a.closed_at IS NULL AND a.starts_at=$3
+                       AND EXISTS (SELECT 1 FROM core_activity_guests g
+                                   WHERE g.tenant_id=a.tenant_id AND g.activity_id=a.id AND g.guest_user_id IS NULL AND g.response<>'declined'
+                                     AND g.invite_sent_at IS NOT NULL
+                                     AND NOT EXISTS (SELECT 1 FROM core_activity_guest_reminders r WHERE r.tenant_id=g.tenant_id AND r.guest_id=g.id AND r.at=$3 AND r.minutes=$4))",
+                    &[&scope.tenant(), &id, &system(Some(at)), &minutes],
+                )
+                .await?
+                .is_some();
+            if !waiting {
+                return Ok(());
+            }
+            let code = job.failure_code.clone();
+            tx.mutate(move |_| {
+                Box::pin(async move {
+                    Ok((
+                        (),
+                        vec![Change {
+                            kind: RECORD.into(),
+                            id,
+                            old: json!({"guest_reminder": "queued"}),
+                            new: json!({"guest_reminder": "not_sent", "at": at.to_string(), "minutes": minutes, "failure_code": code}),
+                        }],
+                    ))
+                })
+            })
+            .await
+        })
+    }
+}
 
 pub(crate) struct GuestReminderJob {
     pub mailer: Arc<Mailer>,

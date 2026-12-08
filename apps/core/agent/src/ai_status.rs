@@ -45,12 +45,20 @@ pub(crate) struct AiStatus {
     pending_permission: Option<crate::save_without_asking_ui::PendingPermission>,
 }
 
+/// Latest refusal recorded for one connection, rendered in words in the panel.
+struct RefusalView {
+    label: String,
+    when: Instant,
+}
+
 /// One live connection as the panel lists it.
 struct ConnectionView {
     id: i64,
     name: String,
     /// When it last made a request; `None` until it has.
     last_used: Option<Instant>,
+    /// Latest refusal recorded for this connection; `None` if none recorded.
+    last_refusal: Option<RefusalView>,
     approved_client: String,
     /// The other tenant it works in, by name; `None` in the person's own.
     working_in: Option<String>,
@@ -139,7 +147,7 @@ impl AiStatus {
             .collect();
         // One connection at a time: naming records (below) takes connections
         // of its own, so none is held across it.
-        let (instance, display, tenant_ai_enabled, last_use, rows, all_activity) = {
+        let (instance, display, tenant_ai_enabled, last_use, rows, all_activity, chat_open) = {
             let client = db.get().await?;
             let client = &**client;
             let instance = Instance::resolve(&self.pages.settings, client).await?;
@@ -167,6 +175,10 @@ impl AiStatus {
                 && bilibi_authz::holds_proof(client, scope, bilibi_integration::LIST)
                     .await
                     .unwrap_or(false);
+            let chat_open = own_account
+                && bilibi_authz::holds_proof(client, scope, crate::contributions::CHAT_VIEW)
+                    .await
+                    .unwrap_or(false);
             (
                 instance,
                 display,
@@ -174,6 +186,7 @@ impl AiStatus {
                 last_use,
                 rows,
                 all_activity,
+                chat_open,
             )
         };
         let used = |id: i64| last_use.get(&id.to_string()).copied();
@@ -201,6 +214,21 @@ impl AiStatus {
                     last_used: used(row.id)
                         .map(|at| {
                             instant(&display, format!("app-ai-connection-{}-used", row.id), at)
+                        })
+                        .transpose()?,
+                    last_refusal: row
+                        .last_refusal
+                        .as_ref()
+                        .filter(|refusal| used(row.id).is_none_or(|at| at <= refusal.occurred_at))
+                        .map(|refusal| {
+                            Ok::<_, Error>(RefusalView {
+                                label: crate::refusal_words(&refusal.code),
+                                when: instant(
+                                    &display,
+                                    format!("app-ai-connection-{}-refusal-at", row.id),
+                                    refusal.occurred_at,
+                                )?,
+                            })
                         })
                         .transpose()?,
                     approved_client: row.approved_client.clone(),
@@ -311,24 +339,27 @@ impl AiStatus {
                 },
                 quiet: !any_working_enabled,
             }))?,
-            footer_links: vec![
-                render(Html::render(&ActionLink {
-                    id: "app-ai-chat",
-                    icon: "chat-bubble-left-right",
-                    title: "Open AI Chat",
-                    href: crate::chat_web::CHAT_LIST_PATH,
-                    method: "",
-                    body: Html::text("AI Chat"),
-                }))?,
-                render(Html::render(&ActionLink {
+            footer_links: chat_open
+                .then(|| {
+                    render(Html::render(&ActionLink {
+                        id: "app-ai-chat",
+                        icon: "chat-bubble-left-right",
+                        title: "Open AI Chat",
+                        href: crate::chat_web::CHAT_LIST_PATH,
+                        method: "",
+                        body: Html::text("AI Chat"),
+                    }))
+                })
+                .into_iter()
+                .chain([render(Html::render(&ActionLink {
                     id: "app-ai-manage",
                     icon: "manage",
                     title: "Manage AI Connect",
                     href: MANAGE,
                     method: "",
                     body: Html::text("AI Connect settings"),
-                }))?,
-            ],
+                }))])
+                .collect::<Result<Vec<_>>>()?,
             all_activity_link: if all_activity {
                 render(Html::render(&ActionLink {
                     id: "app-ai-all-activity",

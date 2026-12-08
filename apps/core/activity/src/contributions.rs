@@ -1,5 +1,8 @@
 use crate::MODULE;
-use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
+use bilibi_authz::{
+    CapabilityDefinition as C, RoleDefinition, StandingGrant, SystemPrincipalDefinition,
+    VocabularyContribution, STANDING_GRANTS, VOCABULARY,
+};
 use bilibi_database::Error;
 use bilibi_grid::{Field, FieldType, GridContribution, Source, TableDecl};
 use bilibi_module_registry::contributions::{
@@ -25,6 +28,10 @@ pub const MANAGE: &str = "core.activity.manage";
 /// With `MANAGE`: change, reassign, close and delete anyone's activities the
 /// actor may see. Alone it grants nothing.
 pub const MANAGE_ALL: &str = "core.activity.all.manage";
+/// Record that a queued invitation or guest reminder email ended unsent. Only
+/// [`MAIL_MONITOR`] holds it (a standing grant), and it belongs to no role.
+pub(crate) const MAIL_SETTLE: &str = "core.activity.mail.settle";
+pub(crate) const MAIL_MONITOR: &str = "activity-mail-monitor";
 /// What the tenant owner gets: their own work, never everyone's.
 const OWNER_CAPABILITIES: &[&str] = &[VIEW, MANAGE];
 
@@ -46,13 +53,14 @@ macro_rules! provenance {
 pub(crate) use bilibi_module_registry::Provenance;
 pub(crate) use provenance;
 
-// `view` and `manage` are the Platform's verbs.
+// `view` and `manage` are the Platform's verbs; `settle` is ours.
 inventory::submit! { Contribution::new(VOCABULARY, MODULE, provenance!(), &VocabularyContribution {
-    domains: &["core"], verbs: &[],
-    capabilities: &[C::tenant(VIEW), C::tenant(VIEW_ALL).with_reach(), C::tenant(MANAGE), C::tenant(MANAGE_ALL).with_reach(), C::tenant(crate::MANAGE_FEEDS), C::tenant(crate::SYSTEM_CREATE)],
+    domains: &["core"], verbs: &["settle"],
+    capabilities: &[C::tenant(VIEW), C::tenant(VIEW_ALL).with_reach(), C::tenant(MANAGE), C::tenant(MANAGE_ALL).with_reach(), C::tenant(crate::MANAGE_FEEDS), C::tenant(crate::SYSTEM_CREATE), C::tenant(MAIL_SETTLE)],
     roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: OWNER_CAPABILITIES }, RoleDefinition::staff(OWNER_CAPABILITIES)],
-    system_principals: &[],
+    system_principals: &[SystemPrincipalDefinition { name: MAIL_MONITOR, capabilities: &[MAIL_SETTLE] }],
 }) }
+inventory::submit! { Contribution::new(STANDING_GRANTS, MAIL_MONITOR, provenance!(), &StandingGrant { principal: MAIL_MONITOR, capabilities: &[MAIL_SETTLE] }) }
 
 inventory::submit! { Contribution::new(DEFINITIONS, REMINDER_MINUTES, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: &[ScopeKind::Global, ScopeKind::Tenant], default: || json!(15),

@@ -39,6 +39,7 @@ use bilibi_tenancy::{AccountKind, PartyProofs, ProofClient, ProofFuture, ReadCli
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, OnceLock};
+use tokio::io::AsyncReadExt;
 use tokio_postgres::{Client, Row};
 
 /// The stable Artifacts owner id; Base also binds the adapter type.
@@ -580,6 +581,26 @@ pub(crate) async fn upload_limit(
     Ok(tenant.min(operator))
 }
 
+/// A staged upload's bytes, all of them: Artifacts takes the file whole.
+pub(crate) async fn staged_bytes(
+    media: &Media,
+    db: &mut Db,
+    scope: &Scope,
+    public_id: &str,
+) -> bilibi_media::Result<Vec<u8>> {
+    let file = media.open_attachment(db, scope, public_id).await?;
+    let len = file.len;
+    let mut bytes = Vec::new();
+    file.into_reader()
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|_| bilibi_media::Error::StorageUnavailable)?;
+    if bytes.len() as u64 != len {
+        return Err(bilibi_media::Error::StorageUnavailable);
+    }
+    Ok(bytes)
+}
+
 /// Checks the upload, commits its reserved ledger row, stores the bytes
 /// through `base/artifacts` and marks the row stored. It takes the pool, not
 /// a connection: while the scanner works it holds none between its looks.
@@ -704,8 +725,7 @@ pub(crate) async fn store(
         }
     }
     let metadata = if verdict == MediaScanState::Clean {
-        let clean = media
-            .download_attachment(db, scope, &staged.public_id)
+        let clean = staged_bytes(media, db, scope, &staged.public_id)
             .await
             .map_err(media_error)?;
         let metadata = artifacts
@@ -716,7 +736,7 @@ pub(crate) async fn store(
                     subject: subject.clone(),
                     kind: FILE_KIND.into(),
                 },
-                &clean.bytes,
+                &clean,
                 content_type,
             )
             .await

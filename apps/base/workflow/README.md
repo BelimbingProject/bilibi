@@ -230,7 +230,7 @@ poisons the whole transaction and the outer commit fails.
 
 A queued or scheduled job, or an owner write made without a signed-in person (such as a public form creating a record), may transition or adopt a subject and may start or drive a process run with the named system principal from its sealed `Scope`. The owner declares the principal and the capabilities it may use; an administrator grants those capabilities in the same tenant. Workflow rechecks the owner policy for every operation: `Transition` or `Adopt` for status writes, and both the subject and process adapters for each run write. A transition also rechecks its edge capability and every guard. The mutation context must name the same tenant and exact principal, with no impersonator or agent. Audit, and a transition's history fact, then name `System · <principal>`. Explicit reconciliation, comments, recorded facts, approval actions and human actions still require a person.
 
-A transition is refused while an operator views as someone else (Administration › View as), before anything is written: `Error::Refused("Not while viewing as someone else.")`. View as is for seeing what someone sees, not for doing their work, and a transition's outbox delivery is a queued job, which Queue refuses from an impersonated transaction. Pages and AI Connect show the reason as it stands. An owner's preview of a write that transitions (a review or confirm step) calls `Engine::preview_transition(scope)` so it refuses the same way. `available` still lists the edges, and recorded facts and comments are not refused for this reason.
+A transition is refused while an operator views as someone else (Administration › View as), before anything is written: `Error::Refused("Not while viewing as someone else.")`. View as is for seeing what someone sees, not for doing their work. Pages and AI Connect show the reason as it stands. An owner's preview of a write that transitions (a review or confirm step) calls `Engine::preview_transition(scope)` so it refuses the same way. `available` still lists the edges, and recorded facts and comments are not refused for this reason.
 
 Lock order is owner row, then flow and status definitions (`FOR SHARE`), then the subject binding (`FOR UPDATE`).
 
@@ -297,7 +297,7 @@ cargo run -p bilibi-workflow --example owner -- approve system/reference-workflo
 cargo run -p bilibi-workflow --example owner -- attribution system/reference-workflow 1
 ```
 
-The transition passes the same `companies.update` owner and edge checks as the person-driven command. `attribution` prints `system` and `reference-workflow` for Workflow history, and prints the same principal with actor ID `0` for the mutation audit. The fixture gives this reference-only principal standing grants for `companies.update` and `workflow.transition.deliver`; production owners declare their principal and an administrator grants it in each tenant.
+The transition passes the same `companies.update` owner and edge checks as the person-driven command. `attribution` prints `system` and `reference-workflow` for Workflow history, and prints the same principal with actor ID `0` for the mutation audit. The fixture gives this reference-only principal a standing grant for `companies.update`; production owners declare their principal and an administrator grants it in each tenant.
 
 To prove an adoption without a person, as an owner's create transaction would make it:
 
@@ -521,7 +521,10 @@ using `TransitionEvent::event_key` for remote idempotency.
 
 A transition atomically writes owner effects, history, one
 `base_workflow_transition_outbox` row keyed by history ID and an immediate
-`base/workflow-transition-delivery` queue job. Initial records and comments
+`base/workflow-transition-delivery` queue job. The job is Platform delivery,
+not the transition author's command, so it is enqueued as the
+`workflow-delivery` system principal (standing grant for
+`workflow.transition.deliver`), from a job-scoped transaction too. Initial records and comments
 produce no transition event. Event facts contain the stored edge and immutable
 history, including status, version, attribution, comments and time. Delivery
 resolves tenant, subject, flow and owner through history's proven binding;
@@ -535,9 +538,10 @@ for up to five minutes) or the event is not due yet, the job retries with
 `transition_delivery_deferred` instead of completing. It has ten attempts,
 which Queue spreads over about 17 minutes, so a retry arrives after the lease
 has run out.
-The immediate job needs `workflow.transition.deliver`, which no product role
-carries: grant it to the roles that deliver (`core_admin`'s grant-all permits
-it; the walkthrough fixture's manager holds it).
+The immediate job needs `workflow.transition.deliver`. It runs as
+`workflow-delivery`, which holds it by standing grant so no tenant has to
+switch delivery on; a tenant's deny still wins, and the maintenance pass
+delivers the event anyway.
 
 `base/workflow-maintenance` appears on `/system/schedule` with a once-per-minute
 UTC recurrence, coalesced downtime and forbidden overlap. It stays unreviewed

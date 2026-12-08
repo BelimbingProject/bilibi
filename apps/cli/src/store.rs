@@ -6,7 +6,7 @@
 //! folder is `0700` and each file `0600`; a file anyone else can read is
 //! refused rather than used. Writes replace the file whole (a new `0600` file,
 //! then a rename), and every read-refresh-write runs under one lock file, so
-//! two commands at once never spend the same single-use refresh token.
+//! two commands at once never spend the same rotating refresh token.
 use serde_json::{json, Value};
 use std::{
     fs::{self, File, OpenOptions},

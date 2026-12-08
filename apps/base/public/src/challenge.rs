@@ -285,6 +285,11 @@ impl Public {
             == Some(true))
     }
 
+    /// Whether this tenant's tokens go to a provider.
+    pub(crate) async fn challenge_active(&self, db: &Db, scope: &PublicScope) -> Result<bool> {
+        Ok(self.provider().is_some() && self.challenge_on(db, scope).await?)
+    }
+
     fn provider(&self) -> Option<Arc<ChallengeService>> {
         self.challenge
             .read()

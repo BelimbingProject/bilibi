@@ -261,7 +261,6 @@ pub struct Media {
     /// Stream slots and whole-file load slots (`streams.rs`).
     streams: Arc<Semaphore>,
     loads: Semaphore,
-    playbacks: attachments::Playbacks,
 }
 impl Media {
     async fn setting(&self, client: &(impl GenericClient + Sync), key: &str) -> Result<Value> {
@@ -985,6 +984,7 @@ inventory::submit! {
             ("base-media-007-release-draft", include_str!("../migrations/007-release-draft.sql")),
             ("base-media-008-scan-listing-index", include_str!("../migrations/008-scan-listing-index.sql")),
             ("base-media-009-filename-trigram", include_str!("../migrations/009-filename-trigram.sql")),
+            ("base-media-010-playback-window", include_str!("../migrations/010-playback-window.sql")),
         ],
         services: &[
             Service { id: "base/media.install-policy", factory: |_| Ok(Arc::new(bilibi_database::seeds::SeedService(Arc::new(install::InstallPolicy)))) },
@@ -1002,7 +1002,6 @@ inventory::submit! {
                     scanner: OnceLock::new(),
                     streams: Arc::new(Semaphore::new(streams::MAX_STREAMS)),
                     loads: Semaphore::new(streams::MAX_LOADS),
-                    playbacks: attachments::Playbacks::default(),
                 }))
             }},
             Service { id: scan::HANDLER, factory: |services| {

@@ -1102,6 +1102,7 @@ pub struct ConnectionRow {
     pub self_report: String,
     pub client_identity: String,
     pub last_used: Html,
+    pub latest_refusal: Html,
     pub revoked: bool,
 }
 #[derive(Template)]
@@ -1116,6 +1117,15 @@ struct AutoSaveCell {
     ext = "html"
 )]
 struct ConnectionInstant {
+    instant: Instant,
+}
+#[derive(Template)]
+#[template(
+    source = r#"{% import "datetime.html" as time %}<span class="inline-block min-w-0 first-letter:uppercase"><span class="text-danger">{{ reason }}</span> <span class="text-ink-subtle">· {% call time::datetime(instant=instant) %}{% endcall %}</span></span>"#,
+    ext = "html"
+)]
+struct ConnectionRefusalCell {
+    reason: &'static str,
     instant: Instant,
 }
 
@@ -1178,6 +1188,7 @@ impl ConnectionsPage {
                     BuiltinColumn::new("approved_client", "Approved from"),
                     BuiltinColumn::new("last_used", "Last used"),
                     BuiltinColumn::new("status", "Status"),
+                    BuiltinColumn::new("latest_refusal", "Latest refusal"),
                     BuiltinColumn::new("permission", "Permissions"),
                 ],
             )
@@ -1297,6 +1308,26 @@ impl ConnectionsPage {
                         })
                         .transpose()?
                         .unwrap_or_else(|| Html::text("Not used yet")),
+                    latest_refusal: row
+                        .last_refusal
+                        .as_ref()
+                        .filter(|refusal| {
+                            last_use
+                                .get(&row.id.to_string())
+                                .is_none_or(|at| *at <= refusal.occurred_at)
+                        })
+                        .map(|refusal| {
+                            let instant = instant(
+                                &display,
+                                format!("connection-{}-refusal", row.id),
+                                refusal.occurred_at,
+                            )?;
+                            let reason = crate::refusal_reason(&refusal.code);
+                            Html::render(&ConnectionRefusalCell { reason, instant })
+                                .map_err(|_| Error::Internal)
+                        })
+                        .transpose()?
+                        .unwrap_or_else(|| Html::text("None")),
                     id: row.id.to_string(),
                     dom_id: format!("connections-{}", row.id),
                     toggle_id: format!("connection-toggle-{}", row.id),
@@ -1323,20 +1354,7 @@ impl ConnectionsPage {
                         .map_err(|_| Error::Internal)?
                     },
                     status: if row.revoked_at.is_some() {
-                        match row.end_reason.as_deref() {
-                            Some("password_changed") => "Revoked: you changed your password",
-                            Some("password_reset") => "Revoked: you reset your password",
-                            Some("signed_out") => "Revoked: you signed out",
-                            Some("turned_off") => "Revoked: you turned it off",
-                            Some("replaced") => "Revoked: replaced by a newer connection",
-                            Some("admin_action") => "Revoked: an administrator revoked it",
-                            Some("account_change") => "Revoked: your account was changed",
-                            Some("security_event") => {
-                                "Revoked: someone reused the connection credentials"
-                            }
-                            _ => "Revoked",
-                        }
-                        .to_owned()
+                        crate::end_reason_status(row.end_reason.as_deref())
                     } else {
                         // A connection moved by `core.agent.tenant.switch`
                         // still answers to this page's switch and Revoke.
@@ -1448,6 +1466,7 @@ impl ConnectionsPage {
                     .slot("approved_client", Html::text(&row.approved_client))
                     .slot("last_used", row.last_used)
                     .slot("status", status)
+                    .slot("latest_refusal", row.latest_refusal)
                     .slot("permission", row.permission)
                     .slot(
                         "seen",
@@ -1500,7 +1519,12 @@ impl ConnectionsPage {
             }));
         }
         let columns = self.columns.flex_columns();
-        let mut table = FlexTable::new("agent-connections", columns, rows);
+        let mut table = FlexTable::new("agent-connections", columns, rows).phone_columns(&[
+            "agent",
+            "status",
+            "latest_refusal",
+            "permission",
+        ]);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;

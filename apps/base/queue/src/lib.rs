@@ -49,6 +49,14 @@ impl Queue {
         worker_id: &str,
         args: Value,
     ) -> Result<JobRef> {
+        // A job's next slice must keep its `ai_connection_id`; only
+        // [`Queue::enqueue_next`] does, so a handler may not start one with
+        // this method by mistake.
+        if scope.channel() == bilibi_tenancy::Channel::Job {
+            return Err(Error::Refused(
+                "A job's next slice uses enqueue_next, not enqueue_for.".into(),
+            ));
+        }
         if scope.principal().is_some()
             || tx.context().tenant != scope.tenant()
             || tx.context().actor.kind != "user"
@@ -71,6 +79,10 @@ impl Queue {
     /// Enqueues a continuation job from inside a running [`Execution`],
     /// preserving the originating `ai_connection_id` so slice 2+ of AI-started
     /// work stays subject to the tenant's AI Connect switch.
+    ///
+    /// `scope` is the person the job runs as, in the execution's tenant. Only a
+    /// system principal's execution (an installation-wide sweep) may queue it in
+    /// another tenant.
     pub async fn enqueue_next(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -79,8 +91,9 @@ impl Queue {
         worker_id: &str,
         args: Value,
     ) -> Result<JobRef> {
+        let foreign = execution.tenant() != scope.tenant();
         if scope.principal().is_some()
-            || execution.tenant() != scope.tenant()
+            || (foreign && !matches!(execution.identity(), Identity::System(_)))
             || tx.context().tenant != scope.tenant()
             || tx.context().actor.kind != "user"
             || tx.context().actor.id != scope.user().to_string()
@@ -94,8 +107,11 @@ impl Queue {
             organisation: scope.actor().organisation().map(|id| id.get()),
             affiliation: scope.actor().affiliation().map(|id| id.get()),
             company: scope.current_company().map(|id| id.get()),
+            // An AI connection belongs to its tenant, so it never follows a job
+            // into another one (a system execution carries none anyway).
             ai_connection: execution
                 .ai_connection()
+                .filter(|_| !foreign)
                 .or_else(|| scope.agent().map(|agent| agent.connection())),
         };
         self.insert(tx, scope.tenant(), actor, worker_id, args, None)

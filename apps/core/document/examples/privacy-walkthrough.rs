@@ -56,11 +56,18 @@ impl bilibi_media::Scanner for Clean {
     }
     fn scan<'a>(
         &'a self,
-        bytes: &'a [u8],
+        file: &'a mut (dyn tokio::io::AsyncRead + Send + Unpin),
         _facts: bilibi_media::ScanFacts<'a>,
     ) -> bilibi_media::ScanFuture<'a> {
         Box::pin(async move {
-            if String::from_utf8_lossy(bytes).contains("medical") {
+            let mut bytes = Vec::new();
+            if tokio::io::AsyncReadExt::read_to_end(file, &mut bytes)
+                .await
+                .is_err()
+            {
+                return bilibi_media::Verdict::Unavailable;
+            }
+            if String::from_utf8_lossy(&bytes).contains("medical") {
                 bilibi_media::Verdict::Infected {
                     signature: "fixture".into(),
                 }

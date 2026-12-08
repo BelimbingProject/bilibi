@@ -11,13 +11,18 @@
 use bilibi_artifacts::{
     pdf, Artifacts, CompletionFuture, Error, HtmlFuture, HtmlOwner, Operation, Owner, PdfMode,
     PdfOptions, PdfOwner, PdfRequest, QueuedPdfOwner, Reference, RenderFuture, Rendered,
-    RequestFuture, Secret, RENDER_WORKER,
+    RequestFuture, Secret, Unrendered, RENDER_WORKER,
 };
-use bilibi_database::{Change, Db, MutationBoundary};
+use bilibi_authz::{
+    CapabilityDefinition, StandingGrant, SystemPrincipalDefinition, VocabularyContribution,
+    STANDING_GRANTS, VOCABULARY,
+};
+use bilibi_database::{Change, Db, MutationBoundary, MutationTransaction};
 use bilibi_module_registry::{Contribution, Module, Provenance, Service};
 use bilibi_party_ids::OrganisationId;
 use bilibi_queue::{
-    self as store, Config, Execution, Executor, HandlerBinding, Queue, HANDLERS, WORKERS,
+    self as store, Config, EndingBinding, EndingFuture, Execution, Executor, HandlerBinding, Queue,
+    ENDINGS, HANDLERS, WORKERS,
 };
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::{Authentication, ProofFuture, Scope};
@@ -38,6 +43,10 @@ const WORKER: &str = "pdf-queue-specimen/render";
 /// Appears in every document; the encrypted copies must never show it.
 const MARKER: &str = "CONFIDENTIAL-STATEMENT-7421";
 const PASSWORD: &str = "correct horse battery 8317";
+/// The specimen's ending hook: its principal, capability and service.
+const MONITOR: &str = "pdf-specimen-monitor";
+const SETTLE: &str = "walkthrough.statement.settle";
+const ENDED: &str = "extensions/pdf_queue_specimen.ended";
 
 struct Statements {}
 impl Owner for Statements {
@@ -190,6 +199,48 @@ impl QueuedPdfOwner for Statements {
             Ok(())
         })
     }
+    fn pdf_ended<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        _: &'a Scope,
+        ended: &'a Unrendered,
+    ) -> EndingFuture<'a> {
+        Box::pin(async move {
+            let waiting = tx
+                .sql()
+                .query_opt("SELECT 1 FROM walkthrough_pdf_requests q WHERE q.request_id=$1 AND q.ended IS NULL AND NOT EXISTS (SELECT 1 FROM walkthrough_pdf_completions c WHERE c.request_id=q.request_id) FOR UPDATE", &[&ended.request_id])
+                .await?
+                .is_some();
+            if !waiting {
+                return Ok(());
+            }
+            let (request, job) = (ended.request_id.clone(), ended.job_id);
+            let code = format!(
+                "{:?} {}",
+                ended.state,
+                ended.failure_code.as_deref().unwrap_or("-")
+            );
+            tx.mutate(move |sql| {
+                Box::pin(async move {
+                    sql.execute(
+                        "UPDATE walkthrough_pdf_requests SET ended=$2 WHERE request_id=$1",
+                        &[&request, &code],
+                    )
+                    .await?;
+                    Ok((
+                        (),
+                        vec![Change {
+                            kind: "walkthrough.pdf.request".into(),
+                            id: job,
+                            old: json!({"request_id":request,"ended":null}),
+                            new: json!({"request_id":request,"ended":code}),
+                        }],
+                    ))
+                })
+            })
+            .await
+        })
+    }
 }
 const PROVENANCE: Provenance = Provenance {
     module: MODULE,
@@ -198,12 +249,21 @@ const PROVENANCE: Provenance = Provenance {
 };
 inventory::submit! { Contribution::new(WORKERS, WORKER, PROVENANCE, &RENDER_WORKER) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, PROVENANCE, &HandlerBinding { service: "extensions/pdf_queue_specimen.render", capability: "companies.update" }) }
+inventory::submit! { Contribution::new(VOCABULARY, "pdf-queue-specimen", PROVENANCE, &VocabularyContribution {
+    domains: &["walkthrough"], verbs: &["settle"], capabilities: &[CapabilityDefinition::tenant(SETTLE)], roles: &[],
+    system_principals: &[SystemPrincipalDefinition { name: MONITOR, capabilities: &[SETTLE] }],
+}) }
+inventory::submit! { Contribution::new(STANDING_GRANTS, MONITOR, PROVENANCE, &StandingGrant { principal: MONITOR, capabilities: &[SETTLE] }) }
+inventory::submit! { Contribution::new(ENDINGS, WORKER, PROVENANCE, &EndingBinding { service: ENDED, principal: MONITOR, capability: SETTLE }) }
 inventory::submit! { Module {
     id: MODULE, layer: bilibi_module_registry::Layer::Extensions,
-    dependencies: &["base/artifacts", "base/database", "base/queue"], migrations: &[],
+    dependencies: &["base/artifacts", "base/authz", "base/database", "base/queue"], migrations: &[],
     services: &[Service { id: "extensions/pdf_queue_specimen.render", factory: |services| {
         let artifacts = services.get::<Artifacts>("base/artifacts.store")?;
         Ok(Arc::new(artifacts.pdf_handler(Arc::new(Statements { }))))
+    } }, Service { id: ENDED, factory: |services| {
+        let artifacts = services.get::<Artifacts>("base/artifacts.store")?;
+        Ok(Arc::new(artifacts.pdf_ending(Arc::new(Statements { }))))
     } }],
 } }
 
@@ -307,7 +367,7 @@ async fn main() -> Result<()> {
 
     let client = bilibi_walkthrough_fixture::checking().await?;
     client.batch_execute("CREATE TABLE IF NOT EXISTS walkthrough_pdf_subjects(subject text PRIMARY KEY,tenant_id bigint,company_id bigint,account_id bigint);
-        CREATE TABLE IF NOT EXISTS walkthrough_pdf_requests(request_id text PRIMARY KEY,subject text NOT NULL,mode text NOT NULL,password text,fail_after int NOT NULL DEFAULT 0,revoke boolean NOT NULL DEFAULT false);
+        CREATE TABLE IF NOT EXISTS walkthrough_pdf_requests(request_id text PRIMARY KEY,subject text NOT NULL,mode text NOT NULL,password text,fail_after int NOT NULL DEFAULT 0,revoke boolean NOT NULL DEFAULT false,ended text);
         CREATE TABLE IF NOT EXISTS walkthrough_pdf_completions(request_id text PRIMARY KEY,artifact_id text NOT NULL,job_id bigint NOT NULL,deliveries int NOT NULL);
         INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,1) ON CONFLICT DO NOTHING;
         INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,1,'companies.update',true) ON CONFLICT DO NOTHING;
@@ -686,6 +746,51 @@ async fn main() -> Result<()> {
                 .await
                 .map(|j| j.id()),
         );
+    }
+
+    println!("== a cancelled render job reaches the owner's pdf_ended");
+    {
+        let job = {
+            let client = db.get_mut().await?;
+            client.execute("INSERT INTO walkthrough_pdf_subjects VALUES('statement-1',1,1,1) ON CONFLICT DO NOTHING", &[]).await?;
+            let mut tx = boundary
+                .begin(client, actor.mutation_context("walkthrough.pdf.cancelled"))
+                .await?;
+            tx.mutate(|sql| Box::pin(async move {
+                sql.execute("INSERT INTO walkthrough_pdf_requests(request_id,subject,mode) VALUES('req-cancelled','statement-1','document')", &[]).await?;
+                Ok(((), vec![Change {kind:"walkthrough.pdf.request".into(),id:1,old:Value::Null,new:json!({"request_id":"req-cancelled"})}]))
+            })).await?;
+            let job = documents
+                .enqueue_pdf(&mut tx, &reference(), "req-cancelled")
+                .await?
+                .id();
+            store::cancel_for(&mut tx, &actor, job).await?;
+            tx.commit().await?;
+            job
+        };
+        let mut ended = None;
+        for _ in 0..100 {
+            ended = db
+                .get()
+                .await?
+                .query_one(
+                    "SELECT ended FROM walkthrough_pdf_requests WHERE request_id='req-cancelled'",
+                    &[],
+                )
+                .await?
+                .get::<_, Option<String>>(0);
+            if ended.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        println!("job {job} cancelled; request req-cancelled ended: {ended:?}");
+        if !ended
+            .as_deref()
+            .is_some_and(|ended| ended.starts_with("Cancelled"))
+        {
+            return Err("pdf_ended did not settle the cancelled request".into());
+        }
     }
 
     println!("== 9. job arguments are an exact allowlist");

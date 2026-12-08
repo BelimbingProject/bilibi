@@ -71,7 +71,7 @@ bilibi-axi hello
 - **Where:** `BILIBI_AXI_HOME`, else `bilibi-axi` under `XDG_CONFIG_HOME` (or `~/.config`). The folder is `0700` and each file `0600`. A file other accounts can read is refused, with the `chmod` to run.
 - **Linux and macOS only.** On a system where the program cannot make a file owner-only this way (Windows outside WSL), it saves no sign-in and says so, rather than write one other accounts might read.
 - **Writes** replace the file whole: a new `0600` file, then a rename.
-- **One refresh at a time.** Bilibi's refresh tokens are single-use, and presenting a spent one ends the connection. Every read-refresh-write runs under a lock file, so two commands at once never spend the same one.
+- **One refresh at a time.** Bilibi rotates the refresh token on every use, and reusing a spent one can end the connection ([Core Agent](../core/agent/README.md) has the rule). Every read-refresh-write runs under a lock file, so two commands at once never spend the same one.
 - **One address.** Tokens go only to the address given to `login`, which must be the address that Bilibi states for itself (`/.well-known/bilibi`). The client follows no redirect and refuses plain HTTP except to this computer.
 - No other credential is kept: no password, no database address. There is no in-process mode that would need one.
 

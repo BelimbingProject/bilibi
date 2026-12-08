@@ -59,7 +59,7 @@ Not here: pulling in outside calendars (Google, Outlook, iCalendar subscriptions
 
 `core_activity_guest_reminders`: one row per guest reminder email sent (guest, the time it was for, the offset), so a retried job never emails a guest twice.
 
-`core_activity_guests`: one row per guest. A guest is an account, a Core person or an email address; `role` is `creator`, `assignee`, `related` or `invited`; `response` is `none`, `accepted`, `declined` or `tentative`; `invited_at` is when Send invites last included them and `invite_sent_at` when that invitation's email went out.
+`core_activity_guests`: one row per guest. A guest is an account, a Core person or an email address; `role` is `creator`, `assignee`, `related` or `invited`; `response` is `none`, `accepted`, `declined` or `tentative`; `invited_at` is when Send invites last included them (an [invitation job that ends](#invitations) unsent winds it back) and `invite_sent_at` when that invitation's email went out.
 
 ## Facade (`core/activity.activities`, `Activities`)
 
@@ -156,6 +156,8 @@ The New dialog keeps the time zone shown when you opened it, even if you change 
 3. When email is on for the activity, it then emails the assignee the kind, subject, time and a link to the activity. Mail is sent after commit; a refused message is logged and not retried, because the bell already holds the reminder.
 4. For a call or meeting with email on, it queues `core/activity-guest-reminders` as the assignee (else the creator), who must still hold `core.activity.manage`. It runs as that person, not as the sweep's principal, because an invitation gate is asked for a sender (their desk, their right to ask) and the guest's `Reply-To` is that person; Queue re-proves the live account, desk and capability on every attempt, so it grants nothing the assignee lacks. The job emails each guest **without an account**, **sent the invitation** (`invite_sent_at`) and **not declined**: the guest's address, or a person's email as Core Person lets the assignee read it. It skips a closed activity and one moved since the reminder was due, asks every `core/activity.invitation_gates` gate for each guest exactly as the invitation worker does (one refusal skips the guest), sends one `base/mail` message (what, when in the filing company's zone and UTC, where, the join link; `Reply-To` the assignee; never the internal notes or a link into Bilibi), and records it in `core_activity_guest_reminders`. Delivery is outside any transaction: a crash between sending and recording sends that guest's reminder once more; a relay refusal retries the unreminded guests.
 
+**A guest reminder job that ends without finishing is recorded as not sent.** While the open activity still starts at the job's time and a guest has not had that reminder, Queue's ending hook writes an audit change on the activity (`guest_reminder: not_sent`, with the offset and the job's failure code) as `activity-mail-monitor`. The offset stays marked reminded and nothing is retried: re-arming it would ring and email the assignee again each time the job ended, every few minutes for a guest address the relay keeps refusing.
+
 **Guest reminders are transactional mail, not marketing.** A guest receives one only about a meeting they were invited to, so Core asks no consent of its own and depends on no Domain. A Domain that keeps contact rules (a suppression, a consent) contributes an invitation gate, which then also decides these emails; with none contributed, every usable address is emailed.
 
 **The bell's To do** lists the reader's reminded open activities, soonest first, up to five rows and a count: those assigned to them, and calls and meetings they are an account guest of and have not declined. A row opens the related record when the reader may view it, otherwise the activity. Closing, deleting or reassigning it removes it from those people's To do and refreshes their bells at once; declining or being removed takes it off that guest's. Moving its due time or reassigning it waits for new reminders. See all opens `/activities?display=list&mine=todo`.
@@ -174,6 +176,8 @@ For each guest without an account invited at that moment and not yet sent, the w
 4. Stamps `invite_sent_at`.
 
 Delivery is outside any transaction: a crash between sending and stamping sends that guest's invitation once more. A relay refusal retries the unsent guests.
+
+**An invitation job that ends without finishing leaves nobody waiting.** When it is cancelled (the sender can no longer send it, AI Connect was switched off) or discarded (out of attempts), Queue's ending hook sets `invited_at` back to `invite_sent_at` on the guests without an account it had not emailed, as the system principal `activity-mail-monitor` (`core.activity.mail.settle`, a standing grant): a guest emailed before keeps that invitation, one never emailed is no longer marked invited. The page then shows no pending email, and Send invites can run again.
 
 ### Create a person from a guest
 
@@ -211,7 +215,7 @@ The subject is `core.activity.activity:<id>` and the key `<id>:<version>`. The p
 ## Contributions
 
 - Step-up: `core.activity.feed_key.create`.
-- Capabilities: `core.activity.view`, `core.activity.manage`, `core.activity.all.view`, `core.activity.all.manage`, `core.activity.feed.manage` (revoke anyone's feed key). The `tenant_owner` and `staff` roles get `view` and `manage` only.
+- Capabilities: `core.activity.view`, `core.activity.manage`, `core.activity.all.view`, `core.activity.all.manage`, `core.activity.feed.manage` (revoke anyone's feed key), `core.activity.mail.settle` (held only by the `activity-mail-monitor` principal; [Invitations](#invitations)). The `tenant_owner` and `staff` roles get `view` and `manage` only.
 - Settings (Settings › Activities, tenant): `core.activity.reminder_minutes`, `core.activity.reminder_email`, `core.activity.imminent_hours`. Personal (user scope, set in My settings › Calendar): `core.activity.default_reminder_minutes`, `core.activity.default_reminder_email`.
 - Schedule `core/activity.reminders` and its Queue worker `core/activity-reminders`; Queue workers `core/activity-invites` and `core/activity-guest-reminders`.
 - Registry `core/activity.invitation_gates` (declared here; Domains contribute).
