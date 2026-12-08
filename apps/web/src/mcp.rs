@@ -311,6 +311,11 @@ fn answer(
         && matches!(&outcome, Outcome::Reply(reply)
             if reply.pointer("/result/isError").and_then(Value::as_bool) == Some(false)
                 && reply.pointer("/result/structuredContent").is_some_and(api::is_idle_poll));
+    // An MCP tool error is HTTP 200 with `isError`: record it so the activity
+    // views do not read a refused commit as a saved change.
+    let error_class = matches!(&outcome, Outcome::Reply(reply)
+        if reply.pointer("/result/isError").and_then(Value::as_bool).unwrap_or(false))
+    .then(|| refusal.clone().unwrap_or_else(|| "tool_error".to_owned()));
     let mut response = match outcome {
         Outcome::Accepted => StatusCode::ACCEPTED.into_response(),
         Outcome::Reply(reply) => api::reply(StatusCode::OK, record_urls(app, reply)),

@@ -1312,9 +1312,10 @@ impl ConnectionsPage {
                         .last_refusal
                         .as_ref()
                         .filter(|refusal| {
-                            last_use
-                                .get(&row.id.to_string())
-                                .is_none_or(|at| *at <= refusal.occurred_at)
+                            refusal.tenant == Some(scope.tenant())
+                                && last_use
+                                    .get(&row.id.to_string())
+                                    .is_none_or(|at| *at <= refusal.occurred_at)
                         })
                         .map(|refusal| {
                             let instant = instant(
@@ -1521,9 +1522,9 @@ impl ConnectionsPage {
         let columns = self.columns.flex_columns();
         let mut table = FlexTable::new("agent-connections", columns, rows).phone_columns(&[
             "agent",
+            "handle",
             "status",
             "latest_refusal",
-            "permission",
         ]);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();

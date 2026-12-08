@@ -3552,7 +3552,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         return Err(Error::Internal.into());
     }
     // 2. Owner-revoked connection returns ConnectionEnded with category revoked
-    //    for an unexpired access token (expired tokens are not copied to ended_tokens).
+    //    for an unexpired access token.
     let (rev_id, rev_tokens) = connect(db, &grants, &actor, "Revoke check agent").await?;
     grants.revoke(db, &actor, rev_id).await?;
     match grants
@@ -3564,6 +3564,34 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 return Err(Error::Internal.into());
             };
             if connection != rev_id
+                || code != "connection_ended:revoked"
+                || body["end_reason"] != "revoked"
+            {
+                return Err(Error::Internal.into());
+            }
+        }
+        Ok(_) => return Err(Error::Internal.into()),
+    }
+    // 2b. The newest access token is kept even when it had already expired
+    //     before the connection ended, so an idle app still gets the reason.
+    let (idle_id, idle_tokens) = connect(db, &grants, &actor, "Idle ended check agent").await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE core_agent_tokens SET expires_at = now() - interval '1 minute' WHERE connection_id = $1 AND kind = 'access'",
+            &[&idle_id],
+        )
+        .await?;
+    grants.revoke(db, &actor, idle_id).await?;
+    match grants
+        .authenticate(db, &idle_tokens.access_token, None)
+        .await
+    {
+        Err(error) => {
+            let Some((Some((connection, code)), body)) = error.invalid_token_refusal() else {
+                return Err(Error::Internal.into());
+            };
+            if connection != idle_id
                 || code != "connection_ended:revoked"
                 || body["end_reason"] != "revoked"
             {
@@ -3600,6 +3628,39 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 return Err(Error::Internal.into());
             };
             if connection != reuse_id
+                || code != "connection_ended:refresh_token_reused"
+                || body["end_reason"] != "refresh_token_reused"
+            {
+                return Err(Error::Internal.into());
+            }
+        }
+        Ok(_) => return Err(Error::Internal.into()),
+    }
+    // 3b. One reuse inside the grace window is allowed; a second reuse of the
+    //     same spent token, still inside the window, revokes as a replay.
+    let (replay_id, replay_tokens) = connect(db, &grants, &actor, "Replay check agent").await?;
+    let replay_rotated = grants
+        .refresh(db, CLIENT_ID, &replay_tokens.refresh_token, None)
+        .await?;
+    let _first_reuse = grants
+        .refresh(db, CLIENT_ID, &replay_tokens.refresh_token, None)
+        .await?;
+    if grants
+        .refresh(db, CLIENT_ID, &replay_tokens.refresh_token, None)
+        .await
+        .is_ok()
+    {
+        return Err(Error::Internal.into());
+    }
+    match grants
+        .authenticate(db, &replay_rotated.access_token, None)
+        .await
+    {
+        Err(error) => {
+            let Some((Some((connection, code)), body)) = error.invalid_token_refusal() else {
+                return Err(Error::Internal.into());
+            };
+            if connection != replay_id
                 || code != "connection_ended:refresh_token_reused"
                 || body["end_reason"] != "refresh_token_reused"
             {
@@ -3651,11 +3712,32 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .iter()
         .find(|row| row.id == reuse_id)
         .and_then(|row| row.last_refusal.as_ref());
-    if !matches!(found_refusal, Some(refusal) if refusal.code == "ai_switched_off") {
+    if !matches!(found_refusal, Some(refusal) if refusal.code == "ai_switched_off" && refusal.tenant == Some(1))
+    {
+        return Err(Error::Internal.into());
+    }
+    // 6. A successful idle poll clears the refusal it recorded in that tenant.
+    let (clear_id, clear_tokens) = connect(db, &grants, &actor, "Recovered check agent").await?;
+    grants
+        .record_refusal(db, clear_id, "ai_switched_off")
+        .await?;
+    let clear_claims = grants
+        .authenticate(db, &clear_tokens.access_token, None)
+        .await?;
+    let clear_scope = grants.seal(db, &clear_claims, "xt-clear", None).await?;
+    grants.clear_refusal(db, &clear_scope).await?;
+    if grants
+        .list_connections(db, &actor)
+        .await?
+        .iter()
+        .find(|row| row.id == clear_id)
+        .and_then(|row| row.last_refusal.as_ref())
+        .is_some()
+    {
         return Err(Error::Internal.into());
     }
     println!(
-        "refusal reasons (expired, revoked, refresh_token_reused, unknown, latest refusal): ok"
+        "refusal reasons (expired, idle ended, revoked, one grace reuse then replay revocation, post-grace reuse, unknown, latest refusal by tenant, recovered refusal cleared): ok"
     );
 
     println!("\n== audit evidence ==");
