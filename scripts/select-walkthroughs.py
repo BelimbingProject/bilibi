@@ -4,12 +4,14 @@
 Every example links the whole app, so Cargo's graph says every walkthrough
 depends on every crate. The selection reads each example's own source instead:
 a walkthrough is selected when its module, or a crate its source names
-(`bilibi_<crate>`), is a changed crate or depends on one. A pull request that
+(`bilibi_<crate>`, `bilibi_base::<module>`, `bilibi_core::<module>`, or the
+owner of a file it includes), is a changed crate or depends on one. One whose
+source names no module drives the app over HTTP, so any module change selects
+it. A pull request that
 changes something every walkthrough runs (the host `apps/web`, the walkthrough
 fixture, Cargo.lock, the runner, a file this script does not classify) selects
 them all. Pushes, hand runs and tags select them all.
 
-  select-walkthroughs.py --check                  validate the lists and the mapping
   select-walkthroughs.py --files PATH...          print the selection for these changed files
   select-walkthroughs.py --github                 write the selection for this GitHub event
 """
@@ -33,6 +35,10 @@ GROUPS = ('base', 'privacy', 'core', 'web', 'mounted')
 # one in an example source says nothing about which module it proves.
 HOSTS = {'bilibi-web', 'bilibi-base', 'bilibi-core', 'bilibi-domains', 'bilibi-extensions',
          'bilibi-walkthrough-fixture'}
+
+# Crates an example imports to boot the app on its database. Naming only these
+# and hosts names no module: such a walkthrough drives the app over HTTP.
+BOOT = {'bilibi-database', 'bilibi-database-pool'}
 
 # Files every walkthrough run reads: the runner, its selection, the build and
 # cache, the launcher, the composition, and the shared walkthrough fixture.
@@ -144,26 +150,61 @@ def sources(entry):
     return seen
 
 
+def host_imports(text):
+    """(host, module) for each `bilibi_base::x` and each item of `bilibi_core::{x, y::z}`."""
+    for start in re.finditer(r'\b(bilibi_(?:base|core))::', text):
+        depth, expected = 0, True
+        for token in re.finditer(r'//[^\n]*|\w+|\S', text[start.end():]):
+            value = token.group()
+            if value.startswith('//'):
+                continue
+            if value == '{':
+                depth += 1
+            elif value == '}':
+                depth -= 1
+            elif value == ',':
+                expected = depth == 1
+            elif expected:
+                yield start.group(1), value
+                expected = False
+            if depth == 0:
+                break
+
+
 def plan():
     """Each walkthrough with the packages it proves, and the package of every Platform folder."""
     crates = packages()
     by_ident = {name.replace('-', '_'): name for name in crates}
     by_folder = {folder: name for name, (folder, _) in crates.items()}
+    reexports = {}
+    for host in ('bilibi-base', 'bilibi-core'):
+        text = (ROOT / crates[host][0] / 'src' / 'lib.rs').read_text()
+        for ident, alias in re.findall(r'^pub use (bilibi_\w+) as (\w+);', text, re.M):
+            reexports[host.replace('-', '_'), alias] = by_ident[ident]
     entries = walkthroughs()
     for entry in entries:
         own = by_folder.get(entry['folder'])
         if own is None:
             raise Refused(f"{entry['name']}: {entry['folder']} is not a Platform package")
         files = sources(entry)
-        named = set()
+        named, included = set(), set()
         for path in files:
-            named.update(by_ident[ident] for ident in re.findall(r'\bbilibi_[a-z0-9_]+', path.read_text())
+            text = path.read_text()
+            named.update(by_ident[ident] for ident in re.findall(r'\bbilibi_[a-z0-9_]+', text)
                          if ident in by_ident)
+            named.update(reexports[found] for found in host_imports(text) if found in reexports)
+            for literal in re.findall(r'\binclude_(?:str|bytes)!\(\s*"([^"]+)"', text):
+                target = (path.parent / literal).resolve()
+                included.add(target)
+                package = owner(target.relative_to(ROOT).as_posix(), crates)
+                if package:
+                    named.add(package)
+        entry['any_module'] = not named - HOSTS - BOOT
         if entry['prepare'] == 'geonames':
             named.add('bilibi-geonames')
         entry['package'] = own
         entry['proves'] = ({own} | named) - HOSTS
-        entry['files'] = {path.relative_to(ROOT).as_posix() for path in files}
+        entry['files'] = {path.relative_to(ROOT).as_posix() for path in files | included}
         entry['mounts'] = set(re.findall(r'@(?:un)?mount:([a-z0-9_]+)', entry['steps']))
     return entries, crates
 
@@ -318,7 +359,7 @@ def select(paths, entries, crates, base=None):
     reached = dependents(changed, crates)
     names = {entry['name'] for entry in entries if entry['proves'] & reached} | direct
     if changed:
-        names |= EVERY_MODULE
+        names |= EVERY_MODULE | {entry['name'] for entry in entries if entry['any_module']}
     if len(names) == len(entries):
         return None, 'every walkthrough proves a changed package'
     parts = []
@@ -362,7 +403,7 @@ def jobs(chosen, seconds):
     """Spread the walkthroughs over jobs: the mounted ones together, the rest by time."""
     timed = lambda entry: seconds.get(entry['name'], UNTIMED_SECONDS)
     rest = sorted((entry for entry in chosen if entry['group'] != 'mounted'), key=timed, reverse=True)
-    count = min(MAX_JOBS, -(-sum(map(timed, rest)) // JOB_SECONDS)) if rest else 0
+    count = max(1, min(MAX_JOBS, -(-sum(map(timed, rest)) // JOB_SECONDS))) if rest else 0
     bins = [[] for _ in range(count)]
     for entry in rest:
         min(bins, key=lambda names: sum(map(timed, names))).append(entry)
@@ -384,7 +425,10 @@ def report(entries, names, reason, seconds, output=None):
     mode = 'all' if names is None else ('none' if not chosen else 'some')
     planned = jobs(chosen, seconds)
     line = f'Walkthroughs selected: {mode} ({len(chosen)} of {len(entries)}): {reason}'
+    any_module = ', '.join(entry['name'] for entry in entries if entry.get('any_module'))
+    rule = f'Run on any module change (the example names no module): {any_module}'
     print(line)
+    print(rule)
     for job in planned:
         print(f"  job {job['id']} (about {job['seconds'] // 60} min): {job['walkthroughs']}")
     if output:
@@ -395,7 +439,7 @@ def report(entries, names, reason, seconds, output=None):
     summary = os.environ.get('GITHUB_STEP_SUMMARY')
     if summary:
         with Path(summary).open('a') as handle:
-            handle.write(line + '\n\n| Job | Minutes | Walkthroughs |\n| --- | --- | --- |\n')
+            handle.write(f'{line}\n\n{rule}\n\n' '| Job | Minutes | Walkthroughs |\n| --- | --- | --- |\n')
             for job in planned:
                 handle.write(f"| {job['id']} | {job['seconds'] // 60} | {job['walkthroughs']} |\n")
 
@@ -403,19 +447,18 @@ def report(entries, names, reason, seconds, output=None):
 def github(entries, crates):
     event_name = os.environ['GITHUB_EVENT_NAME']
     event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
-    only = (event.get('inputs') or {}).get('only') or ''
-    if only.split():
-        known = {entry['name'] for entry in entries}
-        # A hand run's `extra` lines are walkthroughs this list does not have yet.
-        for line in ((event.get('inputs') or {}).get('extra') or '').split(','):
-            fields = line.strip().split('|')
-            if len(fields) > 1 and fields[0] in GROUPS:
-                entries.append({'group': fields[0], 'name': fields[1]})
-                known.add(fields[1])
-        unknown = sorted(set(only.split()) - known)
+    inputs = event.get('inputs') or {}
+    # A hand run's `extra` lines are walkthroughs this list does not have yet.
+    for line in (inputs.get('extra') or '').split(','):
+        fields = line.strip().split('|')
+        if len(fields) > 1 and fields[0] in GROUPS:
+            entries.append({'group': fields[0], 'name': fields[1]})
+    only = set((inputs.get('only') or '').split())
+    if only:
+        unknown = sorted(only - {entry['name'] for entry in entries})
         if unknown:
             raise Refused(f'no walkthrough is named {", ".join(unknown)}')
-        return set(only.split()), 'named in the hand run'
+        return only, 'named in the hand run'
     if event_name != 'pull_request':
         return None, f'a {event_name} event runs every walkthrough'
     paths = changed_files(event['pull_request']['base']['sha'])
@@ -429,15 +472,11 @@ def check(entries):
     missing = sorted(EVERY_MODULE - names)
     if missing:
         raise Refused(f'EVERY_MODULE names {", ".join(missing)}, which are not walkthroughs')
-    for entry in entries:
-        if not entry['proves'] and not entry['mounts']:
-            raise Refused(f"{entry['name']}: no Platform module found for it")
 
 
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument('--check', action='store_true')
     mode.add_argument('--files', nargs='*')
     mode.add_argument('--github', action='store_true')
     parser.add_argument('--seconds', help="a folder holding an earlier run's seconds.tsv files")
@@ -446,9 +485,6 @@ def main(argv):
     try:
         entries, crates = plan()
         check(entries)
-        if args.check:
-            print(f'Walkthrough selection maps {len(entries)} walkthroughs onto {len(crates)} packages')
-            return 0
         if args.files is not None:
             names, reason = select(args.files, entries, crates, args.base)
             report(entries, names, reason, recorded_seconds(args.seconds))

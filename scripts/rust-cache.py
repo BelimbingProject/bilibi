@@ -6,15 +6,15 @@ files' modification times with its compiled output. A fresh checkout gives
 every file the checkout time, so a restored build looked stale and every job
 recompiled all Platform crates even on a full cache hit. A saved build
 records the commit it was compiled from; `settle` dates every tracked file
-long ago and only the files changed since that commit now, so Cargo
-recompiles exactly the crates the change can reach.
+long ago and only the files changed since that commit now (for a deleted one,
+the nearest folder still there), so Cargo recompiles exactly the crates the
+change can reach.
 
   rust-cache.py settle         after restoring a build, before Cargo runs
   rust-cache.py mark           record the commit the build in target was compiled from
   rust-cache.py save           before saving a build: mark it and drop linked programs
-  rust-cache.py drop-older     delete all but the newest saved build of each kind (needs GH_TOKEN)
+  rust-cache.py drop-older KEY delete the saved builds of KEY's kind older than KEY (needs GH_TOKEN)
 """
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -41,7 +41,7 @@ def settle():
     commit = MARKER.read_text().strip()
     if git('cat-file', '-e', f'{commit}^{{commit}}', check=False).returncode != 0:
         git('fetch', '--quiet', '--depth=1', 'origin', commit, check=False)
-    changes = git('diff', '--no-renames', '--name-only', commit, 'HEAD', check=False)
+    changes = git('diff', '--no-renames', '--name-only', '-z', commit, 'HEAD', check=False)
     if changes.returncode != 0:
         print(f'The restored build was compiled from {commit[:12]}, which this checkout cannot compare: Cargo recompiles the Platform crates')
         return
@@ -52,9 +52,12 @@ def settle():
         if path.exists() and not path.is_symlink():
             os.utime(path, (LONG_AGO, LONG_AGO))
     now = time.time()
-    changed = [name for name in changes.stdout.splitlines() if (ROOT / name).is_file()]
+    changed = [name for name in changes.stdout.split('\0') if name]
     for name in changed:
-        os.utime(ROOT / name, (now, now))
+        path = ROOT / name
+        while not path.exists():
+            path = path.parent
+        os.utime(path, (now, now))
     print(f'The restored build was compiled from {commit[:12]}; {len(changed)} file(s) changed since')
 
 
@@ -83,34 +86,33 @@ def save():
     print(f'Recorded the commit and dropped {removed // 2**20} MiB of linked programs')
 
 
-def drop_older():
+def drop_older(saved_key):
     repository = os.environ['GITHUB_REPOSITORY']
+    # The key ends in the commit it was saved from; the rest names the build.
+    kind = saved_key.rsplit('-', 1)[0] + '-'
     listed = subprocess.run(
-        ['gh', 'api', '--paginate', f'repos/{repository}/actions/caches?ref=refs/heads/main&key=rust-&per_page=100',
+        ['gh', 'api', '--paginate', f'repos/{repository}/actions/caches?ref=refs/heads/main&key={kind}&per_page=100',
          '--jq', '.actions_caches[] | [.id, .key, .created_at] | @tsv'],
         capture_output=True, text=True, check=True).stdout
-    newest = {}
-    entries = []
-    for line in listed.splitlines():
-        identifier, key, created = line.split('\t')
-        # The key ends in the commit it was saved from; the rest names the build.
-        kind = key.rsplit('-', 1)[0]
-        entries.append((identifier, key, kind))
-        if created > newest.get(kind, ('', ''))[0]:
-            newest[kind] = (created, key)
-    for identifier, key, kind in entries:
-        if key != newest[kind][1]:
-            subprocess.run(['gh', 'api', '-X', 'DELETE', f'repos/{repository}/actions/caches/{identifier}'],
-                           check=True, capture_output=True)
-            print(f'Deleted {key}')
-    print(json.dumps({kind: key for kind, (_, key) in newest.items()}, indent=1))
+    entries = [line.split('\t') for line in listed.splitlines()]
+    saved = next((created for _, key, created in entries if key == saved_key), None)
+    if saved is None:
+        print(f'{saved_key} was not saved: keeping the older builds')
+        return
+    for identifier, key, created in entries:
+        if created < saved:
+            deleted = subprocess.run(['gh', 'api', '-X', 'DELETE', f'repos/{repository}/actions/caches/{identifier}'],
+                                     capture_output=True, text=True, check=False)
+            print(f'Deleted {key}' if deleted.returncode == 0
+                  else f'::warning::Could not delete {key}: {deleted.stderr.strip()}')
 
 
 def main(argv):
-    commands = {'settle': settle, 'mark': mark, 'save': save, 'drop-older': drop_older}
-    if len(argv) != 2 or argv[1] not in commands:
-        raise SystemExit(f'usage: rust-cache.py {"|".join(commands)}')
-    commands[argv[1]]()
+    commands = {'settle': (settle, 0), 'mark': (mark, 0), 'save': (save, 0), 'drop-older': (drop_older, 1)}
+    command, arguments = commands.get(argv[1] if len(argv) > 1 else '', (None, 0))
+    if command is None or len(argv) != 2 + arguments:
+        raise SystemExit('usage: rust-cache.py settle|mark|save|drop-older KEY')
+    command(*argv[2:])
 
 
 if __name__ == '__main__':

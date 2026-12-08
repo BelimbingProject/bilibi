@@ -29,6 +29,7 @@ jobs:
     name: Official compatibility at the latest releases
     needs: guard
     permissions:
+      actions: write
       contents: read
     uses: ./.github/workflows/domains.yml
     with:

@@ -894,16 +894,21 @@ done
 for folder in "${folders[@]}"; do
   package=$(package_of "$folder")
   examples=()
+  linked=0
   for entry in "${entries[@]}"; do
     IFS='|' read -r entry_group _ entry_folder example _ <<<"$entry"
     [[ $entry_folder == "$folder" ]] || continue
     # A mounted composition is built when it is mounted, not before.
     [[ $entry_group == mounted ]] && continue
+    linked=$((linked + 1))
     [[ " ${examples[*]} " == *" --example $example "* ]] || examples+=(--example "$example")
   done
+  build_share=0
   if [[ ${#examples[@]} -gt 0 ]]; then
     step "Build the walkthroughs of $folder ($package)"
+    started=$SECONDS
     "${cargo_build[@]}" --locked -p "$package" "${examples[@]}"
+    build_share=$(((SECONDS - started + linked - 1) / linked))
   fi
   for entry in "${entries[@]}"; do
     IFS='|' read -r entry_group name entry_folder example prepare environment steps kind <<<"$entry"
@@ -919,8 +924,11 @@ for folder in "${folders[@]}"; do
     started=$SECONDS
     run_one "$name" "$example" "$prepare" "$environment" "${steps:--}" "${kind:-}"
     elapsed=$((SECONDS - started))
-    # CI spreads the next run's walkthroughs over its jobs by these times.
-    printf '%s\t%s\n' "$name" "$elapsed" >>"$logs/seconds.tsv"
+    # CI spreads the next run's walkthroughs over its jobs by these times:
+    # the run and its share of the build (a mounted one builds as it runs).
+    recorded=$elapsed
+    [[ $entry_group == mounted ]] || recorded=$((elapsed + build_share))
+    printf '%s\t%s\n' "$name" "$recorded" >>"$logs/seconds.tsv"
     if [[ $entry_group == mounted ]]; then
       # Whatever the verdict, the next walkthrough starts unmounted. A checkout
       # that cannot be restored ends the run: nothing after it can be trusted.

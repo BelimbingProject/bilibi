@@ -21,12 +21,16 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
     steps:
       - uses: actions/checkout@v7
         with:
           # The base commit has to be present so a pull request can diff
           # against it. The repository is small.
           fetch-depth: 0
+          persist-credentials: false
       - name: Decide whether this change affects the build
         id: decide
         run: python3 scripts/compatibility.py affected platform
@@ -81,24 +85,3 @@ jobs:
         uses: ./.github/actions/rust-cache-save
         with:
           key: ${{ steps.cache.outputs.key }}
-
-  # Keeps one saved Rust build per kind (check, walkthroughs, domains-…):
-  # each push to main saves new ones, and the repository holds 10 GB of caches.
-  caches:
-    name: Drop older Rust builds
-    needs: check
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: write
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: scripts/rust-cache.py
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/rust-cache.py drop-older

@@ -10,9 +10,10 @@
 #
 # - Select: on a pull request, scripts/select-walkthroughs.py picks the
 #   walkthroughs the change can affect (a module, the crates that depend on
-#   it, the examples it touched; everything for a change to the host, the
-#   fixture, Cargo.lock's shared crates or the runner). Pushes to main and hand
-#   runs run every walkthrough. It spreads them over at most nine jobs by the
+#   it, the examples it touched, and for any module change the ones that name
+#   no module; everything for a change to the host, the fixture, Cargo.lock's
+#   shared crates or the runner). Pushes to main and hand runs run every
+#   walkthrough. It spreads them over at most nine jobs by the build and run
 #   times the last main run recorded, plus one job for the `mounted` group.
 # - Build once: one job restores main's Rust build, compiles the app, the
 #   fixture and every module's dependencies, and hands that build to the
@@ -108,6 +109,9 @@ jobs:
     if: needs.decide.outputs.affected == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      actions: write
+      contents: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -171,8 +175,11 @@ jobs:
           python3 "${CACHE_SCRIPT:-scripts/rust-cache.py}" mark
           rm -rf target/debug/examples target/debug/incremental
           mkdir "$RUNNER_TEMP/build"
-          tar --create --file "$RUNNER_TEMP/build/checkout.tar.zst" --use-compress-program 'zstd -T0 -3' \
-            target/.bilibi-cache-commit target/debug .local/composition .local/dev/app.css
+          paths=()
+          for path in target/.bilibi-cache-commit target/debug .local/composition .local/dev/app.css; do
+            if [ -e "$path" ]; then paths+=("$path"); fi
+          done
+          tar --create --file "$RUNNER_TEMP/build/checkout.tar.zst" --use-compress-program 'zstd -T0 -3' "${paths[@]}"
           tar --create --file "$RUNNER_TEMP/build/cargo.tar.zst" --use-compress-program 'zstd -T0 -3' \
             --directory "$HOME" .cargo/registry/index .cargo/registry/cache
           ls -l "$RUNNER_TEMP/build"
