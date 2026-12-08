@@ -646,7 +646,11 @@
     if (name === 'aria-expanded' && el.hasAttribute('aria-controls') && el.parentElement && el.parentElement.hasAttribute('data-live-expanded')) return true;
     // A draft keeps the context it was written in (its form's hidden values,
     // such as a record version) so a concurrent change still conflicts on save.
-    if (name === 'value' && el.tagName === 'INPUT' && el.type === 'hidden' && el.form && drafting(el.form, context)) return true;
+    // A date box's posted value is not context: it follows the server whenever
+    // the box before it does, so a form never posts other than it shows.
+    if (name === 'value' && el.tagName === 'INPUT' && el.type === 'hidden' && el.form && drafting(el.form, context)) {
+      return !el.hasAttribute('data-date-value') || dirty(el.previousElementSibling);
+    }
     return false;
   }
 
