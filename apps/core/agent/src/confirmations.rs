@@ -865,8 +865,16 @@ impl AgentAccess {
             Some(session)
                 if crate::secrets::digest(session).as_slice() == stored_hash.as_slice() =>
             {
-                self.holder_authority(tx.sql(), conn_tenant, conn_user, conn_identity, session)
-                    .await?
+                crate::portable::holder_authority(
+                    &self.sessions,
+                    &self.users,
+                    tx.sql(),
+                    conn_tenant,
+                    conn_user,
+                    conn_identity,
+                    session,
+                )
+                .await?
             }
             _ => None,
         };

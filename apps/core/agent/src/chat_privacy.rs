@@ -28,6 +28,7 @@ pub const KIND: &str = "core/agent.chat_message";
 pub const CONVERSATION_KIND: &str = "core/agent.chat_conversation";
 const RETENTION_WORKER: &str = "core/agent-chat-retention";
 pub(crate) const RETENTION_SERVICE: &str = "core/agent.chat_retention";
+const EXPIRED_TITLE: &str = "[expired]";
 const BATCH: i64 = 500;
 const BATCHES: usize = 200;
 
@@ -401,8 +402,9 @@ impl AgentAccess {
     /// Deletes unheld chat messages in `scope.tenant()` older than the
     /// tenant's `agent_chat.retention_days` setting (default 90 days) in
     /// bounded batches under the personal-data hold guard, recording a
-    /// metadata-only `Change` per deleted message. Also deletes empty
-    /// conversations older than the retention period.
+    /// metadata-only `Change` per deleted message. A conversation's title
+    /// expires with its first message. Also deletes unheld empty conversations
+    /// older than the retention period.
     pub async fn prune_chat_messages(&self, db: &mut Db, scope: &Scope) -> Result<u64> {
         let tenant = scope.tenant();
         let client = db.get_mut().await?;
@@ -444,6 +446,34 @@ impl AgentAccess {
                 .filter(|seq| !held.contains_key(seq))
                 .collect();
             if !unheld.is_empty() {
+                // A title comes from its conversation's first message, so it
+                // expires with that message.
+                let titled: Vec<i64> = hold_guard
+                    .client()
+                    .query(
+                        "SELECT c.seq FROM core_agent_chat_messages m \
+                         JOIN core_agent_chat_conversations c \
+                           ON c.id=m.conversation_id AND c.tenant_id=m.tenant_id \
+                         WHERE m.tenant_id=$1 AND m.seq=ANY($2) \
+                           AND NOT EXISTS ( \
+                               SELECT 1 FROM core_agent_chat_messages earlier \
+                               WHERE earlier.tenant_id=m.tenant_id \
+                                 AND earlier.conversation_id=m.conversation_id \
+                                 AND earlier.seq < m.seq \
+                           )",
+                        &[&tenant, &unheld],
+                    )
+                    .await?
+                    .into_iter()
+                    .map(|row| row.get(0))
+                    .collect();
+                let held_titles = holds
+                    .records(hold_guard.client(), CONVERSATION_KIND, &titled)
+                    .await?;
+                let expired_titles: Vec<i64> = titled
+                    .into_iter()
+                    .filter(|seq| !held_titles.contains_key(seq))
+                    .collect();
                 let mut tx = self
                     .mutations
                     .begin(
@@ -466,7 +496,7 @@ impl AgentAccess {
                                     &[&tenant, &unheld],
                                 )
                                 .await?;
-                            let changes: Vec<Change> = removed
+                            let mut changes: Vec<Change> = removed
                                 .iter()
                                 .map(|row| Change {
                                     kind: "agent_chat_message".into(),
@@ -475,7 +505,22 @@ impl AgentAccess {
                                     new: json!({"expired": true}),
                                 })
                                 .collect();
-                            Ok((changes.len() as u64, changes))
+                            let count = changes.len() as u64;
+                            let retitled = sql
+                                .query(
+                                    "UPDATE core_agent_chat_conversations SET title=$3 \
+                                     WHERE tenant_id=$1 AND seq=ANY($2) AND title<>$3 \
+                                     RETURNING seq",
+                                    &[&tenant, &expired_titles, &EXPIRED_TITLE],
+                                )
+                                .await?;
+                            changes.extend(retitled.iter().map(|row| Change {
+                                kind: "agent_chat_conversation".into(),
+                                id: row.get(0),
+                                old: json!({"title": "kept"}),
+                                new: json!({"title_expired": true}),
+                            }));
+                            Ok((count, changes))
                         })
                     })
                     .await?;
@@ -487,10 +532,12 @@ impl AgentAccess {
                 break;
             }
         }
+        let (holds, mut hold_guard) =
+            bilibi_personal_data::RecordHolds::acquire(client, tenant).await?;
         let mut tx = self
             .mutations
             .begin(
-                client,
+                hold_guard.client(),
                 Context::system(
                     tenant,
                     bilibi_schedule::PRINCIPAL,
@@ -498,7 +545,7 @@ impl AgentAccess {
                 ),
             )
             .await?;
-        let empty_seqs: Vec<i64> = tx
+        let empty: Vec<i64> = tx
             .sql()
             .query(
                 "SELECT c.seq FROM core_agent_chat_conversations c \
@@ -514,6 +561,11 @@ impl AgentAccess {
             .await?
             .into_iter()
             .map(|row| row.get(0))
+            .collect();
+        let held = holds.records(tx.sql(), CONVERSATION_KIND, &empty).await?;
+        let empty_seqs: Vec<i64> = empty
+            .into_iter()
+            .filter(|seq| !held.contains_key(seq))
             .collect();
         if !empty_seqs.is_empty() {
             tx.mutate(move |sql| {
@@ -540,7 +592,10 @@ impl AgentAccess {
             })
             .await?;
             tx.commit().await?;
+        } else {
+            tx.rollback().await?;
         }
+        hold_guard.release().await?;
         Ok(deleted)
     }
 }

@@ -6,8 +6,7 @@ use crate::chat::{
     CHAT_NOTIFY_CHANNEL, REASON_REVOKED, REASON_SESSION_ENDED, REASON_SWITCHED_OFF,
     REASON_TENANT_MOVED,
 };
-use crate::AgentAccess;
-use bilibi_database::{Change, Db, Result};
+use bilibi_database::{Change, Result};
 use serde_json::json;
 use tokio_postgres::GenericClient;
 
@@ -143,22 +142,6 @@ pub(crate) async fn fail_queued_for_tenant_in(
     Ok((users, changes))
 }
 
-impl AgentAccess {
-    /// Ends open staff messages whose connection can no longer deliver them.
-    /// The session bridge runs this on a timer; the walkthrough calls it
-    /// directly so a proof does not wait for that timer.
-    pub async fn sweep_orphaned_chat(&self, db: &mut Db) -> Result<()> {
-        sweep_orphaned_inner(
-            db,
-            &self.sessions,
-            &self.users,
-            &self.mutations,
-            &self.chat_changes,
-        )
-        .await
-    }
-}
-
 /// Installation sweep for open chat messages whose connection can no longer
 /// deliver them. The session-end listener calls this on a timer and when it
 /// misses an announcement, so opening a conversation does not write.
@@ -169,43 +152,56 @@ pub(crate) async fn sweep_orphaned_chat(
     mutations: &std::sync::Arc<bilibi_database::MutationBoundary>,
     chat_changes: &tokio::sync::broadcast::Sender<bilibi_ui::page::Change>,
 ) {
-    let result = sweep_orphaned_inner(db, sessions, users, mutations, chat_changes).await;
-    if let Err(error) = result {
-        bilibi_module_registry::server_log!(
-            Warning,
-            "warning: AI chat orphan sweep failed: {error}"
-        );
+    let mut after = (0_i64, 0_i64);
+    loop {
+        let owners = match open_chat_owners(db, after).await {
+            Ok(owners) => owners,
+            Err(error) => {
+                bilibi_module_registry::server_log!(
+                    Warning,
+                    "warning: AI chat orphan sweep failed: {error}"
+                );
+                return;
+            }
+        };
+        let Some(&last) = owners.last() else {
+            return;
+        };
+        after = last;
+        for (tenant, user) in owners {
+            if let Err(error) =
+                fail_orphaned_owner(db, sessions, users, mutations, chat_changes, tenant, user)
+                    .await
+            {
+                bilibi_module_registry::server_log!(
+                    Warning,
+                    "warning: AI chat orphan sweep failed for tenant {tenant} user {user}: {error}"
+                );
+            }
+        }
     }
 }
 
-async fn sweep_orphaned_inner(
+/// Installation housekeeping, same shape as session expiry: the next owners
+/// after `after` that still have an open staff message.
+async fn open_chat_owners(
     db: &mut bilibi_database::Db,
-    sessions: &bilibi_session::Sessions,
-    users: &bilibi_user::UserService,
-    mutations: &std::sync::Arc<bilibi_database::MutationBoundary>,
-    chat_changes: &tokio::sync::broadcast::Sender<bilibi_ui::page::Change>,
-) -> bilibi_database::Result<()> {
-    // Installation housekeeping, same shape as session expiry: discover which
-    // tenants still have an open staff message, then write inside each tenant.
-    let owners: Vec<(i64, i64)> = {
-        let client = db.get().await?;
-        client
-            .query(
-                "SELECT DISTINCT tenant_id, user_id FROM core_agent_chat_messages \
-                 WHERE direction='staff' AND status IN ('queued','delivered') AND erased_at IS NULL \
-                 ORDER BY tenant_id, user_id \
-                 LIMIT 40",
-                &[],
-            )
-            .await?
-            .into_iter()
-            .map(|row| (row.get(0), row.get(1)))
-            .collect()
-    };
-    for (tenant, user) in owners {
-        fail_orphaned_owner(db, sessions, users, mutations, chat_changes, tenant, user).await?;
-    }
-    Ok(())
+    after: (i64, i64),
+) -> Result<Vec<(i64, i64)>> {
+    let client = db.get().await?;
+    Ok(client
+        .query(
+            "SELECT DISTINCT tenant_id, user_id FROM core_agent_chat_messages \
+             WHERE direction='staff' AND status IN ('queued','delivered') AND erased_at IS NULL \
+               AND (tenant_id, user_id) > ($1, $2) \
+             ORDER BY tenant_id, user_id \
+             LIMIT 40",
+            &[&after.0, &after.1],
+        )
+        .await?
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect())
 }
 
 async fn fail_orphaned_owner(
@@ -265,7 +261,7 @@ async fn fail_orphaned_owner(
             } else if c.working_tenant != tenant {
                 to_fail.push((c.conn_id, REASON_TENANT_MOVED));
             } else if let Some(session_id) = c.enabled_session.as_deref() {
-                if !crate::portable::connection_holder_live(
+                if crate::portable::holder_authority(
                     sessions,
                     users,
                     &**client,
@@ -275,6 +271,7 @@ async fn fail_orphaned_owner(
                     session_id,
                 )
                 .await?
+                .is_none()
                 {
                     to_fail.push((c.conn_id, REASON_SESSION_ENDED));
                 }

@@ -37,8 +37,8 @@ mod tenant_switch_ui;
 mod throttle;
 mod web;
 pub use chat::{
-    AddressableApp, ChatMessage, ConversationDetail, ConversationSummary, CHAT_MAX_QUEUED,
-    CHAT_REPLIES_PER_MINUTE, CHAT_RETENTION_DAYS,
+    AddressableApp, ChatMessage, ConversationDetail, ConversationSummary, CHAT_MAX_CONVERSATIONS,
+    CHAT_MAX_QUEUED, CHAT_REPLIES_PER_MINUTE, CHAT_RETENTION_DAYS,
 };
 pub use connections_ops::{LIST_CONNECTIONS, REVOKE_CONNECTION, SWITCH_OFF_CONNECTION};
 pub use contributions::MANAGE;

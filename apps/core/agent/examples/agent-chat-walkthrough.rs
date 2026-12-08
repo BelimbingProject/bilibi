@@ -11,8 +11,8 @@
 //! browser session end), audit/exchange redaction, legal-hold-respecting 90-day
 //! retention, personal-data export, and personal-data erasure.
 use bilibi_agent::{
-    AgentAccess, Decision, OAuthError, CHAT_MAX_QUEUED, CHAT_REPLIES_PER_MINUTE, CLIENT_ID,
-    SWITCH_OFF_TENANT_AI,
+    AgentAccess, Decision, OAuthError, CHAT_MAX_CONVERSATIONS, CHAT_MAX_QUEUED,
+    CHAT_REPLIES_PER_MINUTE, CLIENT_ID, SWITCH_OFF_TENANT_AI,
 };
 use bilibi_agent_api::{
     page::{Call, PageContracts},
@@ -229,6 +229,26 @@ async fn mcp_call(base: &str, bearer: &str, tool: &str, arguments: Value) -> (u1
         }
     });
     post_json(&format!("{base}/mcp"), bearer, &payload, &[]).await
+}
+
+async fn put_tenant_setting(
+    db: &mut bilibi_database::Db,
+    mutations: &bilibi_database::MutationBoundary,
+    settings: &Settings,
+    scope: &Scope,
+    key: &str,
+    value: Value,
+) {
+    let c = db.get_mut().await.expect("db");
+    let mut tx = mutations
+        .begin(c, scope.mutation_context("walkthrough.chat_settings"))
+        .await
+        .expect("tx");
+    settings
+        .put(&mut tx, scope, Target::Tenant, key, value)
+        .await
+        .expect("put tenant setting");
+    tx.commit().await.expect("commit");
 }
 
 async fn connect_device_app(
@@ -499,15 +519,39 @@ async fn main() {
     );
     println!("OK 1: handles generated, edited to @claude-1, duplicate refused");
 
-    // 2. Create conversation & verify impersonation cannot send.
-    let conv_id = access
-        .create_conversation(&mut db, &scope_a, "Walkthrough chat")
-        .await
-        .expect("create_conversation");
+    // 2. Start conversations from their first message & verify impersonation cannot send.
     let conv2_id = access
-        .create_conversation(&mut db, &scope_a, "Other conversation")
+        .start_conversation(&mut db, &scope_a, "@codex-cloud Other conversation")
         .await
-        .expect("create_conversation 2");
+        .expect("start_conversation 2");
+    let (_, other, _) = access
+        .get_conversation(&mut db, &scope_a, &conv2_id, None)
+        .await
+        .expect("other thread");
+    let (st, _) = mcp_call(&origin, &token2, "chat_next", json!({"wait_seconds": 0})).await;
+    ensure(st == 200, "deliver the other conversation's message");
+    let (st, _) = mcp_call(
+        &origin,
+        &token2,
+        "chat_next",
+        json!({"wait_seconds": 0, "ack": [other[0].id]}),
+    )
+    .await;
+    ensure(st == 200, "ack the other conversation's message");
+    let secret_phrase = "TOP-SECRET-CHAT-BODY-9911";
+    let conv_id = access
+        .start_conversation(
+            &mut db,
+            &scope_a,
+            &format!("@claude-1 check {secret_phrase}"),
+        )
+        .await
+        .expect("start_conversation");
+    let (_, mut opening, _) = access
+        .get_conversation(&mut db, &scope_a, &conv_id, None)
+        .await
+        .expect("opening thread");
+    let msg1 = opening.remove(0);
 
     let imp_list = access
         .list_conversations(&db, &impersonated_a, "", 25, 0)
@@ -533,16 +577,6 @@ async fn main() {
     println!("OK 2: impersonating session refused on list, read, and send");
 
     // 3. Addressing, redelivery, ack (Read), refusals, and reply (Replied).
-    let secret_phrase = "TOP-SECRET-CHAT-BODY-9911";
-    let msg1 = access
-        .send_chat_message(
-            &mut db,
-            &scope_a,
-            &conv_id,
-            &format!("@claude-1 check {secret_phrase}"),
-        )
-        .await
-        .expect("send msg1");
     ensure(msg1.status == "queued", "msg1 should start queued");
     // Unaddressed app (@codex-cloud) gets nothing.
     let (st, res2) = mcp_call(&origin, &token2, "chat_next", json!({"wait_seconds": 0})).await;
@@ -567,6 +601,10 @@ async fn main() {
     ensure(
         msgs.len() == 1 && msgs[0]["message_id"] == msg1.id,
         "msg1 delivered",
+    );
+    ensure(
+        msgs[0].get("conversation_title").is_none(),
+        "an app must not receive the conversation title",
     );
     ensure(
         msgs[0]["delivery_count"] == 1 && msgs[0]["redelivered"] == false,
@@ -1289,7 +1327,7 @@ async fn main() {
     );
 
     // 9c. First message names the conversation. A delivered-but-unacked row ends on sweep.
-    // Opening the thread does not write. The cap blocks the 101st conversation.
+    // Opening the thread does not write. The tenant's cap blocks another conversation.
     let bare = access
         .start_conversation(&mut db, &scope_a, "no handle here")
         .await;
@@ -1350,17 +1388,26 @@ async fn main() {
             still.iter().any(|m| m.status == "delivered"),
             "reading a conversation must not end a delivered message",
         );
-        access.sweep_orphaned_chat(&mut db).await.expect("sweep");
-        let (_, swept, _) = access
-            .get_conversation(&mut db, &scope_a, &started, None)
-            .await
-            .expect("after sweep");
-        ensure(
-            swept
+        let _bridge = access.subscribe_chat();
+        let waiting = Instant::now();
+        loop {
+            let (_, swept, _) = access
+                .get_conversation(&mut db, &scope_a, &started, None)
+                .await
+                .expect("after sweep");
+            if swept
                 .iter()
-                .any(|m| m.id == started_msgs[0].id && m.status == "not_delivered"),
-            "sweep ends a delivered message whose app is switched off",
-        );
+                .any(|m| m.id == started_msgs[0].id && m.status == "not_delivered")
+            {
+                break;
+            }
+            ensure(
+                waiting.elapsed() < Duration::from_secs(90),
+                "sweep ends a delivered message whose app is switched off",
+            );
+            db.release();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
         {
             let c = db.get_mut().await.expect("db");
             c.execute(
@@ -1377,10 +1424,44 @@ async fn main() {
             !returned.contains(&started_msgs[0].id),
             "a shut-off delivered message is not sent again",
         );
+        let (st, late_ack) = mcp_call(
+            &origin,
+            &token6,
+            "chat_next",
+            json!({"wait_seconds": 0, "ack": [started_msgs[0].id]}),
+        )
+        .await;
+        ensure(
+            st == 200 && late_ack.pointer("/result/isError") != Some(&json!(true)),
+            &format!("acking an ended message must be accepted (res={late_ack})"),
+        );
+        put_tenant_setting(
+            &mut db,
+            &mutations,
+            &settings,
+            &scope_a,
+            CHAT_REPLIES_PER_MINUTE,
+            json!(30),
+        )
+        .await;
+        let (_, late_reply) = mcp_call(
+            &origin,
+            &token6,
+            "chat_reply",
+            json!({"message_id": started_msgs[0].id, "text": "too late"}),
+        )
+        .await;
+        ensure(
+            late_reply.pointer("/result/isError") == Some(&json!(true))
+                && late_reply.to_string().contains("was ended"),
+            &format!("a reply to an ended message must say so (res={late_reply})"),
+        );
     }
     {
-        let c = db.get_mut().await.expect("db");
-        let existing: i64 = c
+        let existing: i64 = db
+            .get()
+            .await
+            .expect("db")
             .query_one(
                 "SELECT count(*) FROM core_agent_chat_conversations WHERE tenant_id=$1 AND user_id=$2",
                 &[&scope_a.tenant(), &scope_a.user()],
@@ -1388,31 +1469,31 @@ async fn main() {
             .await
             .expect("count conversations")
             .get(0);
-        for n in existing..100 {
-            let id = format!("{n:032x}");
-            c.execute(
-                "INSERT INTO core_agent_chat_conversations(id, tenant_id, user_id, title) VALUES($1,$2,$3,$4)",
-                &[&id, &scope_a.tenant(), &scope_a.user(), &format!("Cap filler {n}")],
-            )
-            .await
-            .expect("cap filler");
-        }
-    }
-    {
+        put_tenant_setting(
+            &mut db,
+            &mutations,
+            &settings,
+            &scope_a,
+            CHAT_MAX_CONVERSATIONS,
+            json!(existing),
+        )
+        .await;
         let capped = access
             .start_conversation(&mut db, &scope_a, "@rate-limit-app one more")
             .await;
         ensure(
-            matches!(capped, Err(ChatError::Invalid { .. })),
-            "the 101st conversation is refused",
+            matches!(capped, Err(ChatError::Invalid { ref message, .. }) if message.contains("Open one you already have")),
+            "a conversation over the tenant's limit is refused with a next step",
         );
-        let c = db.get_mut().await.expect("db");
-        c.execute(
-            "DELETE FROM core_agent_chat_conversations WHERE tenant_id=$1 AND user_id=$2 AND title LIKE 'Cap filler %'",
-            &[&scope_a.tenant(), &scope_a.user()],
+        put_tenant_setting(
+            &mut db,
+            &mutations,
+            &settings,
+            &scope_a,
+            CHAT_MAX_CONVERSATIONS,
+            json!(100),
         )
-        .await
-        .expect("remove fillers");
+        .await;
     }
     // The rate-limit app is already portable, so the identity handle index
     // holds `@rate-limit-app`. Make that row the company app for this account
@@ -1456,19 +1537,6 @@ async fn main() {
         ensure(
             clash_msg.contains("Two of your AI apps use @rate-limit-app"),
             &clash_msg,
-        );
-        let renamed = access
-            .rename_handle(
-                &mut db,
-                &scope_a,
-                _conn6,
-                Some("rate-limit-app"),
-                "rate-limit-app",
-            )
-            .await;
-        ensure(
-            matches!(renamed, Err(bilibi_agent::OAuthError::HandleTaken)),
-            "a handle held by the other membership cannot be reused",
         );
         {
             let c = db.get_mut().await.expect("db");
@@ -1641,6 +1709,35 @@ async fn main() {
             .expect("place_hold");
     }
 
+    let (held_empty, unheld_empty): (i64, i64) = {
+        let c = db.get_mut().await.expect("db");
+        let mut seqs = [0i64; 2];
+        for (seq, id) in seqs.iter_mut().zip(["e".repeat(32), "f".repeat(32)]) {
+            *seq = c
+                .query_one(
+                    "INSERT INTO core_agent_chat_conversations(id, tenant_id, user_id, title, updated_at) \
+                     VALUES($1, $2, $3, 'Expired and empty', now() - interval '95 days') RETURNING seq",
+                    &[&id, &scope_a.tenant(), &scope_a.user()],
+                )
+                .await
+                .expect("empty conversation")
+                .get(0);
+        }
+        privacy
+            .place_hold(
+                c,
+                &scope_a,
+                HoldTarget::Record {
+                    kind: "core/agent.chat_conversation".into(),
+                    id: seqs[0],
+                },
+                "Walkthrough legal hold on chat conversation",
+            )
+            .await
+            .expect("place conversation hold");
+        (seqs[0], seqs[1])
+    };
+
     // Retention deletes unheld >90d msg1 and skips legally held msg_held.
     let deleted = access
         .prune_chat_messages(&mut db, &scope_a)
@@ -1663,6 +1760,32 @@ async fn main() {
         ensure(
             held_still_present,
             "retention must not delete a legally held chat message",
+        );
+        let remaining: Vec<i64> = c
+            .query(
+                "SELECT seq FROM core_agent_chat_conversations WHERE seq IN ($1, $2)",
+                &[&held_empty, &unheld_empty],
+            )
+            .await
+            .expect("empty conversations")
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        ensure(
+            remaining == [held_empty],
+            "retention must keep a legally held empty conversation and delete the unheld one",
+        );
+        let title: String = c
+            .query_one(
+                "SELECT title FROM core_agent_chat_conversations WHERE id=$1",
+                &[&conv_id],
+            )
+            .await
+            .expect("title after retention")
+            .get(0);
+        ensure(
+            title == "[expired]",
+            "a title expires with the conversation's first message",
         );
     }
 

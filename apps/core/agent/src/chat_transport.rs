@@ -151,10 +151,9 @@ impl AgentAccess {
         let rows = tx
             .sql()
             .query(
-                "SELECT m.seq, m.id, m.conversation_id, c.title, m.body, m.status, \
+                "SELECT m.seq, m.id, m.conversation_id, m.body, m.status, \
                         m.delivery_count, m.created_at \
                  FROM core_agent_chat_messages m \
-                 JOIN core_agent_chat_conversations c ON c.id = m.conversation_id \
                  WHERE m.connection_id=$1 AND m.tenant_id=$2 AND m.user_id=$3 \
                    AND m.direction='staff' AND m.status IN ('queued','delivered') \
                    AND m.erased_at IS NULL \
@@ -176,17 +175,15 @@ impl AgentAccess {
             let seq: i64 = row.get(0);
             let id: String = row.get(1);
             let conversation_id: String = row.get(2);
-            let title: String = row.get(3);
-            let body: String = row.get(4);
-            let old_status: String = row.get(5);
-            let old_count: i32 = row.get(6);
-            let created_at: SystemTime = row.get(7);
+            let body: String = row.get(3);
+            let old_status: String = row.get(4);
+            let old_count: i32 = row.get(5);
+            let created_at: SystemTime = row.get(6);
             let new_count = old_count.saturating_add(1);
             updates.push((seq, id.clone(), old_status, new_count));
             items.push(json!({
                 "message_id": id,
                 "conversation_id": conversation_id,
-                "conversation_title": title,
                 "text": body,
                 "created_at": crate::confirmations::utc_rfc3339(created_at),
                 "delivery_count": new_count,
@@ -273,7 +270,7 @@ impl AgentAccess {
             let row = tx
                 .sql()
                 .query_opt(
-                    "SELECT seq, tenant_id, status FROM core_agent_chat_messages \
+                    "SELECT seq, tenant_id, status, delivered_at IS NOT NULL FROM core_agent_chat_messages \
                      WHERE id=$1 AND connection_id=$2 AND direction='staff' FOR UPDATE",
                     &[id, &conn_id],
                 )
@@ -308,7 +305,8 @@ impl AgentAccess {
                     "This connection now works in a different tenant than that chat message.",
                 )));
             }
-            if status == "queued" || status == "not_delivered" {
+            let was_delivered: bool = row.get(3);
+            if status == "queued" || (status == "not_delivered" && !was_delivered) {
                 return Err(ChatError::Refusal(ChatRefusal::new(
                     409,
                     "undelivered_message",
@@ -565,7 +563,8 @@ impl ChatTransport for AgentAccess {
             let row = tx
                 .sql()
                 .query_opt(
-                    "SELECT seq, conversation_id, tenant_id, user_id, direction, status \
+                    "SELECT seq, conversation_id, tenant_id, user_id, direction, status, \
+                            delivered_at IS NOT NULL \
                      FROM core_agent_chat_messages WHERE id=$1 AND connection_id=$2 FOR UPDATE",
                     &[&input.message_id, &conn_id],
                 )
@@ -615,10 +614,15 @@ impl ChatTransport for AgentAccess {
                 )));
             }
             if direction != "staff" || matches!(status.as_str(), "queued" | "not_delivered") {
+                let was_delivered: bool = row.get(6);
                 return Err(ChatError::Refusal(ChatRefusal::new(
                     409,
                     "undelivered_message",
-                    "You can only reply to a message that has been delivered to this connection.",
+                    if status == "not_delivered" && was_delivered {
+                        "That message was ended before this reply, so it can no longer be answered."
+                    } else {
+                        "You can only reply to a message that has been delivered to this connection."
+                    },
                 )));
             }
             let reply_count: i64 = tx
