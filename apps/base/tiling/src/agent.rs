@@ -73,7 +73,9 @@ impl ReadHandler for Read {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let client = client.sql_client().await?;
-            let company = scope.current_company().ok_or_else(no_desk)?;
+            // Forbidden, not words: the customisation index leaves out a
+            // section it may not read and fails on any other refusal.
+            let company = scope.current_company().ok_or(Error::Forbidden)?;
             let layouts = layouts()?;
             let mut reply = json!({"company_id": company.get()});
             let entries = match self {
