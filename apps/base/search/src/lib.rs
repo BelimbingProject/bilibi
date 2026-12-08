@@ -503,13 +503,20 @@ impl Search {
                 .await?;
         }
         let prefix = terms.prefix.as_deref();
+        let digits = terms.digits.len() >= query::MIN_DIGITS;
         let (tenant, user) = (scope.tenant(), scope.user());
         let company = scope.current_company().map(|company| company.get());
         let pattern = prefix.unwrap_or_default();
         let plain = terms.plain.as_deref().unwrap_or_default();
         let (sql, filter, limit, offset) = match mode {
             Mode::Suggest => (
-                query::suggestions(&planned, tuning.suggestions, prefix.is_some(), trigrams),
+                query::suggestions(
+                    &planned,
+                    tuning.suggestions,
+                    prefix.is_some(),
+                    digits,
+                    trigrams,
+                ),
                 String::new(),
                 0i64,
                 0i64,
@@ -519,7 +526,7 @@ impl Search {
                 page,
                 page_size,
             } => (
-                query::page(&planned, prefix.is_some(), trigrams),
+                query::page(&planned, prefix.is_some(), digits, trigrams),
                 kind.unwrap_or_default().to_owned(),
                 i64::try_from(page_size).map_err(|_| Error::Invalid)?,
                 i64::try_from((page - 1).saturating_mul(page_size)).map_err(|_| Error::Invalid)?,
@@ -534,6 +541,7 @@ impl Search {
             &plain,
             &terms.candidates,
             &title_words,
+            &terms.digits,
         ];
         if matches!(mode, Mode::Page { .. }) {
             params.extend([
@@ -627,7 +635,7 @@ inventory::submit! {
     bilibi_module_registry::Module {
         id: "base/search", layer: bilibi_module_registry::Layer::Base,
         dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/grid", "base/settings", "base/datetime", "base/locale", "base/ui", "base/agent_api"],
-        migrations: &[],
+        migrations: &[("base-search-001-unaccent", include_str!("../migrations/001-unaccent.sql"))],
         services: &[
             bilibi_module_registry::Service { id: SERVICE, factory: |services| {
                 let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;

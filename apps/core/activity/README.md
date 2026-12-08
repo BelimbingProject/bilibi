@@ -12,6 +12,7 @@
 - Invitations: Send invites, the bell notice to colleagues, the invitation email worker, and the `core/activity.invitation_gates` registry a Domain contributes its contact rules to.
 - The calendar feed: one read-only iCalendar link per person, and its key ([Calendar feed](#calendar-feed)).
 - The `core/activity.happened` event, record kind `core.activity.activity` and the agent operations.
+- Its Base Search source: an activity is found by words of its subject and description, through the same Grid table reports use, so only the activities the reader takes part in are searched.
 
 Not here: pulling in outside calendars (Google, Outlook, iCalendar subscriptions); the feed below only publishes. Customer roll-ups, the customer timeline, lead conversion, sales cadences, telephony and routing stay in the Domain that owns them. Related records belong to their owners (`base/records`); people and accounts to `core/person` and `core/user`; delivery to `base/mail` and `base/notifications`.
 

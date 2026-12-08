@@ -235,6 +235,7 @@ inventory::submit! {
             ("core-person-007-code-suffix", include_str!("../migrations/007-code-suffix.sql")),
             ("core-person-008-search-trigram", include_str!("../migrations/008-search-trigram.sql")),
             ("core-person-009-custom-search", include_str!("../migrations/009-custom-search.sql")),
+            ("core-person-010-search-normalize", include_str!("../migrations/010-search-normalize.sql")),
         ],
         services: &[bilibi_module_registry::Service { id: SERVICE, factory: |services| {
             let parties = services.get::<bilibi_tenancy::PartyProofs>("base/tenancy.parties")?;

@@ -10,6 +10,7 @@ use std::{collections::BTreeSet, sync::OnceLock};
 
 const MAX_SUBTITLE: usize = 2;
 const MAX_PREFIX: usize = 4;
+const MAX_DIGITS: usize = 4;
 const MAX_KINDS: usize = 64;
 const MAX_VALUE: usize = 64;
 
@@ -36,6 +37,11 @@ pub struct Searchable {
     /// query (a personal email or phone). A restrictable one takes part
     /// only for a reader no held role restricts.
     pub prefix: &'static [&'static str],
+    /// Up to four text fields that also match a query's digits, ignoring
+    /// spaces, dashes and a country prefix (a phone number as it appears on
+    /// a caller display). A restrictable field takes part only for a reader
+    /// who sees it unmasked.
+    pub digits: &'static [&'static str],
     /// The record's page, a GET route of the owner with `{id}` for the key:
     /// a hit is offered only to a reader that route admits.
     pub link: &'static str,
@@ -73,6 +79,7 @@ impl Searchable {
             subtitle: &[],
             vector,
             prefix: &[],
+            digits: &[],
             link,
             state: None,
             updated: None,
@@ -95,6 +102,14 @@ impl Searchable {
     pub const fn prefix(self, fields: &'static [&'static str]) -> Self {
         Self {
             prefix: fields,
+            ..self
+        }
+    }
+    /// Also match the query's digits in these phone-like fields, ignoring
+    /// spaces, dashes and a country prefix on either side.
+    pub const fn digits(self, fields: &'static [&'static str]) -> Self {
+        Self {
+            digits: fields,
             ..self
         }
     }
@@ -197,6 +212,7 @@ pub(crate) fn validate(entries: &[Entry]) -> Result<()> {
             .into_iter()
             .chain(decl.subtitle.iter().copied())
             .chain(decl.prefix.iter().copied())
+            .chain(decl.digits.iter().copied())
             .chain(decl.state.map(|state| state.field))
             .chain(decl.updated);
         if !bilibi_grid::id_valid(decl.table) {
@@ -205,10 +221,15 @@ pub(crate) fn validate(entries: &[Entry]) -> Result<()> {
         if let Some(field) = fields.clone().find(|field| !bilibi_grid::id_valid(field)) {
             return Err(invalid(at, format!("invalid field id {field}")));
         }
-        if decl.subtitle.len() > MAX_SUBTITLE || decl.prefix.len() > MAX_PREFIX {
+        if decl.subtitle.len() > MAX_SUBTITLE
+            || decl.prefix.len() > MAX_PREFIX
+            || decl.digits.len() > MAX_DIGITS
+        {
             return Err(invalid(
                 at,
-                format!("at most {MAX_SUBTITLE} subtitle and {MAX_PREFIX} prefix fields"),
+                format!(
+                    "at most {MAX_SUBTITLE} subtitle, {MAX_PREFIX} prefix and {MAX_DIGITS} digits fields"
+                ),
             ));
         }
         if !link_valid(decl.link) {
@@ -325,6 +346,12 @@ fn check_fields(table: &Table, decl: &Searchable) -> std::result::Result<(), Str
         let prefix = field(id)?;
         if prefix.hidden || prefix.ty != FieldType::String {
             return Err(format!("prefix {id} must be a shown text field"));
+        }
+    }
+    for id in decl.digits {
+        let digits = field(id)?;
+        if digits.hidden || digits.ty != FieldType::String {
+            return Err(format!("digits {id} must be a shown text field"));
         }
     }
     if let Some(state) = decl.state {

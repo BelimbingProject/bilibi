@@ -14,6 +14,9 @@ pub const MAX_TEXT: usize = 200;
 pub const MAX_WORDS: usize = 8;
 /// The most hits one kind ranks for a results page; its count stops there.
 pub const MAX_KIND_HITS: i64 = 500;
+/// The fewest digits a query needs before phone-like fields match it:
+/// `2024` is a year, `77221900` a phone number.
+pub const MIN_DIGITS: usize = 6;
 
 /// Short inputs and phrase or exclusion searches keep their usual matching.
 pub(crate) fn title_words(terms: &Terms) -> Vec<String> {
@@ -35,12 +38,16 @@ pub struct Terms {
     /// a match (nothing typed, or only exclusions).
     pub query: Option<String>,
     /// A `LIKE` pattern for the prefix fields when the text is a plain
-    /// lookup (no phrase, no exclusion): the whole text, lower-cased.
+    /// lookup (no phrase, no exclusion): the whole text as typed, lower-cased.
     pub prefix: Option<String>,
-    /// The text for `plainto_tsquery('simple', …)` when it is a plain lookup:
-    /// PostgreSQL's parser keeps `amazon.com`, `abc-123` or `acme/west` as
-    /// the stored vector does, so the whole name or code typed is found even
-    /// where [`Terms::query`]'s letters-and-digits words miss it. Match
+    /// The digits of the text, for phone-like fields (`digits`): `03-7722
+    /// 1900` and `+60 3 7722 1900` share the trailing digits.
+    pub digits: String,
+    /// The text for `plainto_tsquery('simple', …)` when it is a plain lookup,
+    /// with the punctuation the stored vectors drop removed: PostgreSQL's
+    /// parser keeps `amazon.com`, `abc-123` or `acme/west` as the stored vector
+    /// does, so the whole name or code typed is found even where
+    /// [`Terms::query`]'s letters-and-digits words miss it. Match
     /// `vector @@ (to_tsquery('simple', query) || plainto_tsquery('simple', plain))`.
     pub plain: Option<String>,
     pub candidates: String,
@@ -55,12 +62,18 @@ pub struct Terms {
 pub fn terms(text: &str) -> Terms {
     let text: String = text.trim().chars().take(MAX_TEXT).collect();
     let text = text.trim_end().to_owned();
+    // The stored vectors drop the dots and ampersands people type inside
+    // names, so the words and the plain lookup drop them too: B.B. Plastics
+    // is indexed and searched as BB Plastics. The prefix pattern keeps the
+    // text as typed, so an email address still matches from its start.
+    let normalized = text.replace(['.', '&'], "");
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
     let mut positive = Vec::new();
     let mut negative = Vec::new();
     let mut candidates = Vec::new();
     let mut plain = true;
     let mut budget = MAX_WORDS;
-    let mut rest = text.as_str();
+    let mut rest = normalized.as_str();
     while budget > 0 {
         rest = rest.trim_start();
         if rest.is_empty() {
@@ -108,14 +121,15 @@ pub fn terms(text: &str) -> Terms {
             .collect::<Vec<_>>()
             .join(" & ")
     });
-    let plain = (plain && query.is_some()).then(|| text.clone());
+    let plain = (plain && query.is_some()).then(|| normalized.clone());
     let prefix = plain
         .as_ref()
-        .map(|text| format!("{}%", like(&text.to_lowercase())));
+        .map(|_| format!("{}%", like(&text.to_lowercase())));
     Terms {
         text,
         query,
         prefix,
+        digits,
         plain,
         candidates: candidates.join(" | "),
     }
@@ -204,7 +218,7 @@ fn literal(value: &str) -> String {
 /// selected or matched: a subtitle shows nothing and a prefix field takes no
 /// part, so it cannot answer whether a value exists. A masked field is never
 /// matched either, and its subtitle is shown only in its partial form.
-fn branch(planned: &Planned<'_>, limit: i64, prefix: bool, trigrams: bool) -> String {
+fn branch(planned: &Planned<'_>, limit: i64, prefix: bool, digits: bool, trigrams: bool) -> String {
     let Planned {
         kind, table, boost, ..
     } = planned;
@@ -213,9 +227,9 @@ fn branch(planned: &Planned<'_>, limit: i64, prefix: bool, trigrams: bool) -> St
     let vector = column(table, decl.vector).expect("checked hidden vector field");
     // A plain lookup also matches the text as PostgreSQL parses it ($6).
     let query = if prefix {
-        "(to_tsquery('simple', $4::text) || plainto_tsquery('simple', $6::text))"
+        "(to_tsquery('simple', bilibi_unaccent($4::text)) || plainto_tsquery('simple', bilibi_unaccent($6::text)))"
     } else {
-        "to_tsquery('simple', $4::text)"
+        "to_tsquery('simple', bilibi_unaccent($4::text))"
     };
     let (state, inactive) = match decl
         .state
@@ -247,11 +261,11 @@ fn branch(planned: &Planned<'_>, limit: i64, prefix: bool, trigrams: bool) -> St
             "to_tsvector('simple', array_to_string(ARRAY[{}]::text[], ' '))",
             texts.join(", ")
         );
-        let candidate = "to_tsquery('simple', $7::text)";
+        let candidate = "to_tsquery('simple', bilibi_unaccent($7::text))";
         ranked = format!("({vector} || setweight({active}, 'D'))");
         let mut candidates = format!("{vector} @@ {candidate} OR {custom} @@ {candidate}");
         if prefix {
-            let plain = "replace(plainto_tsquery('simple', $6::text)::text, '&', '|')::tsquery";
+            let plain = "replace(plainto_tsquery('simple', bilibi_unaccent($6::text))::text, '&', '|')::tsquery";
             candidates.push_str(&format!(" OR {vector} @@ {plain} OR {custom} @@ {plain}"));
         }
         matched = format!("(({candidates}) AND {ranked} @@ {query})");
@@ -263,12 +277,29 @@ fn branch(planned: &Planned<'_>, limit: i64, prefix: bool, trigrams: bool) -> St
             .filter(|id| !planned.masked(id))
             .filter_map(|id| column(table, id))
         {
-            matched.push_str(&format!(" OR lower(({c})::text) LIKE $5::text"));
+            matched.push_str(&format!(
+                " OR lower(bilibi_unaccent(({c})::text)) LIKE lower(bilibi_unaccent($5::text))"
+            ));
+        }
+    }
+    if digits {
+        for c in decl
+            .digits
+            .iter()
+            .filter(|id| !planned.masked(id))
+            .filter_map(|id| column(table, id))
+        {
+            let d = format!("regexp_replace(COALESCE(({c})::text, ''), '[^0-9]', '', 'g')");
+            matched.push_str(&format!(
+                " OR ({d} <> '' AND (position($9::text in {d}) > 0 OR position({d} in $9::text) > 0))"
+            ));
         }
     }
     let title = text_of(table, Some(decl.title));
     let mut quality = if prefix {
-        format!("CASE WHEN lower({title}) = lower($6::text) THEN 0 ELSE 1 END")
+        format!(
+            "CASE WHEN lower(bilibi_searchable({title})) = lower(bilibi_searchable($6::text)) THEN 0 ELSE 1 END"
+        )
     } else {
         "1".to_owned()
     };
@@ -304,14 +335,14 @@ fn branch(planned: &Planned<'_>, limit: i64, prefix: bool, trigrams: bool) -> St
 // Binds the reader as each owner's source expects ($1 tenant, $2 user, $3
 // company), the tsquery ($4), the prefix pattern ($5) and the plain text ($6),
 // which every statement references.
-fn hits(planned: &[Planned<'_>], limit: i64, prefix: bool, trigrams: bool) -> String {
+fn hits(planned: &[Planned<'_>], limit: i64, prefix: bool, digits: bool, trigrams: bool) -> String {
     let branches = planned
         .iter()
-        .map(|kind| branch(kind, limit, prefix, trigrams))
+        .map(|kind| branch(kind, limit, prefix, digits, trigrams))
         .collect::<Vec<_>>()
         .join(" UNION ALL ");
     format!(
-        "WITH input AS (SELECT $1::bigint AS tenant, $2::bigint AS usr, $3::bigint AS company, $4::text AS words, $5::text AS prefix, $6::text AS plain, $7::text AS candidates, $8::text[] AS title_words), hits AS ({branches})"
+        "WITH input AS (SELECT $1::bigint AS tenant, $2::bigint AS usr, $3::bigint AS company, $4::text AS words, $5::text AS prefix, $6::text AS plain, $7::text AS candidates, $8::text[] AS title_words, $9::text AS digits), hits AS ({branches})"
     )
 }
 
@@ -329,10 +360,16 @@ fn grouped(filter: &str) -> String {
 }
 
 /// The search box: the best `per_kind` hits of each kind, grouped by kind.
-pub fn suggestions(planned: &[Planned<'_>], per_kind: i64, prefix: bool, trigrams: bool) -> String {
+pub fn suggestions(
+    planned: &[Planned<'_>],
+    per_kind: i64,
+    prefix: bool,
+    digits: bool,
+    trigrams: bool,
+) -> String {
     format!(
         "{}, {} SELECT NULL::jsonb AS counts, {COLUMNS} FROM grouped ORDER BY lead, pos",
-        hits(planned, per_kind, prefix, trigrams),
+        hits(planned, per_kind, prefix, digits, trigrams),
         grouped("")
     )
 }
@@ -342,11 +379,11 @@ pub fn suggestions(planned: &[Planned<'_>], per_kind: i64, prefix: bool, trigram
 /// every kind when it is empty, `$10` rows from `$11`, grouped as the search box
 /// groups them, so a kind's group continues on the next page. One row carries
 /// the counts even when the page is empty.
-pub fn page(planned: &[Planned<'_>], prefix: bool, trigrams: bool) -> String {
+pub fn page(planned: &[Planned<'_>], prefix: bool, digits: bool, trigrams: bool) -> String {
     format!(
-        "{}, counted AS (SELECT kind, count(*) AS n FROM hits GROUP BY kind), {} SELECT (SELECT COALESCE(jsonb_object_agg(kind, n), '{{}}'::jsonb) FROM counted) AS counts, {} FROM (SELECT 1) one LEFT JOIN LATERAL (SELECT * FROM grouped ORDER BY lead, pos LIMIT $10::bigint OFFSET $11::bigint) page ON true",
-        hits(planned, MAX_KIND_HITS, prefix, trigrams),
-        grouped(" WHERE ($9::text = '' OR kind = $9::text)"),
+        "{}, counted AS (SELECT kind, count(*) AS n FROM hits GROUP BY kind), {} SELECT (SELECT COALESCE(jsonb_object_agg(kind, n), '{{}}'::jsonb) FROM counted) AS counts, {} FROM (SELECT 1) one LEFT JOIN LATERAL (SELECT * FROM grouped ORDER BY lead, pos LIMIT $11::bigint OFFSET $12::bigint) page ON true",
+        hits(planned, MAX_KIND_HITS, prefix, digits, trigrams),
+        grouped(" WHERE ($10::text = '' OR kind = $10::text)"),
         COLUMNS
             .split(", ")
             .map(|name| format!("page.{name}"))

@@ -1,7 +1,9 @@
 //! Proof for #654: names and codes that PostgreSQL's text-search parser keeps
 //! as one token with their dots, dashes or slashes are found by their own
 //! text, in Base Search and in `core.company.list`, in a disposable database.
-//! Also proves the title fallback ranks and trims hits in that same search.
+//! Also proves the title fallback ranks and trims hits in that same search,
+//! and (issue #1226) that matching ignores accents and punctuation, finds a
+//! company by phone and email, and finds an activity by its subject.
 //!
 //! ```sh
 //! BILIBI_SEARCH_PUNCTUATION=disposable cargo run -p bilibi-company --example search-punctuation --locked
@@ -40,6 +42,115 @@ const COMPANIES: [(&str, &str); 5] = [
     ("acme/west", "pw_four"),
     ("Plainword Holdings", "pw_five"),
 ];
+
+async fn everyday_matching(
+    db: &mut Db,
+    search: &Search,
+    manager: &Scope,
+    client: &tokio_postgres::Client,
+) -> Result<(), Failure> {
+    client.batch_execute(
+        "INSERT INTO companies (id,tenant_id,name,code,status,phone,email) VALUES
+         (3000030,1,'B.B. Plastics (M) Sdn Bhd','eve_bbp','active','+60 3-7722 1900','accounts@tansons.example');
+         INSERT INTO persons (id,tenant_id,name,code,kind) VALUES
+         (3000030,1,'Jürgen Müller','eve_jm','human');
+         INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'core.activity.view') ON CONFLICT DO NOTHING;",
+    )
+    .await?;
+    client
+        .execute(
+            "INSERT INTO core_activities (id,tenant_id,company_id,kind,subject,status,priority,assignee_user_id,created_by) OVERRIDING SYSTEM VALUE VALUES
+         (3000030,1,1,'task','Quotation follow-up for Tansons','not_started','medium',$1,$1)",
+            &[&manager.user()],
+        )
+        .await?;
+    let found = async |db: &mut Db, text: &'static str, kind: &'static str| {
+        let scope = manager.clone();
+        {
+            let result = search.find(db, &scope, text, Some(kind), 1, 50).await?;
+            Ok::<_, Failure>(result.hits)
+        }
+    };
+    for (text, kind, title) in [
+        ("bb plastics", "companies", "B.B. Plastics (M) Sdn Bhd"),
+        ("muller", "persons", "Jürgen Müller"),
+        ("müller", "persons", "Jürgen Müller"),
+        ("03-7722 1900", "companies", "B.B. Plastics (M) Sdn Bhd"),
+        (
+            "accounts@tansons.example",
+            "companies",
+            "B.B. Plastics (M) Sdn Bhd",
+        ),
+        ("quotation", "activities", "Quotation follow-up for Tansons"),
+    ] {
+        let hits = found(db, text, kind).await?;
+        println!(
+            "  {kind} {text:?}: {:?}",
+            hits.iter().map(|hit| &hit.title).collect::<Vec<_>>()
+        );
+        prove(
+            &format!("search finds {title:?} by {text:?}"),
+            hits.iter().any(|hit| hit.title == title),
+        )?;
+    }
+    let hits = found(db, "bb plastics", "companies").await?;
+    prove(
+        "a company's subline shows its phone, not a code",
+        hits.first()
+            .is_some_and(|hit| hit.detail.iter().any(|detail| detail.contains("7722"))),
+    )?;
+    Ok(())
+}
+
+async fn migration_keeps_rows(
+    db: &mut Db,
+    search: &Search,
+    manager: &Scope,
+    client: &tokio_postgres::Client,
+) -> Result<(), Failure> {
+    // A company as an installed site holds it before the upgrade. Applying the
+    // migration again is the upgrade: it rebuilds the derived vector and must
+    // leave every stored value alone.
+    client
+        .execute(
+            "INSERT INTO companies (id,tenant_id,name,code,status,phone,email) VALUES (3000040,1,'Zoë Ünal','eve_upgrade','active','+60 12-345 6789','zoe@example.test')",
+            &[],
+        )
+        .await?;
+    let before: (String, Option<String>, Option<String>) = {
+        let row = client
+            .query_one(
+                "SELECT name,phone,email FROM companies WHERE id=3000040",
+                &[],
+            )
+            .await?;
+        (row.get(0), row.get(1), row.get(2))
+    };
+    client
+        .batch_execute(include_str!("../migrations/015-search-normalize.sql"))
+        .await?;
+    let after: (String, Option<String>, Option<String>) = {
+        let row = client
+            .query_one(
+                "SELECT name,phone,email FROM companies WHERE id=3000040",
+                &[],
+            )
+            .await?;
+        (row.get(0), row.get(1), row.get(2))
+    };
+    prove(
+        "the search migration keeps every stored company value",
+        before == after,
+    )?;
+    let hits = search
+        .find(db, manager, "zoe unal", Some("companies"), 1, 20)
+        .await?;
+    prove(
+        "the migrated company is found by its unaccented name",
+        hits.hits.iter().any(|hit| hit.id == "3000040"),
+    )?;
+    Ok(())
+}
 
 async fn title_matching(
     db: &mut Db,
@@ -244,6 +355,8 @@ async fn main() -> Result<(), Failure> {
                 .contains(&"Purchase Desk".to_owned()),
     )?;
     let viewer = login(db, &app, "viewer@example.test").await?;
+    everyday_matching(db, &search, &manager, &client).await?;
+    migration_keeps_rows(db, &search, &manager, &client).await?;
     title_matching(db, &search, &manager, &viewer, &client).await?;
     println!("search-punctuation: all checks passed");
     Ok(())
