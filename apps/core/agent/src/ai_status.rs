@@ -466,12 +466,13 @@ impl AiStatus {
         match (step, described) {
             (Step::Read, Some(what)) => format!("Read {what}"),
             (Step::Plan, Some(what)) => format!("Prepared a change to {what} for you to review"),
-            (Step::Commit, Some(what)) => format!("Saved a change to {what}"),
+            (Step::Commit, Some(what)) if outcome(row).is_empty() => {
+                format!("Saved a change to {what}")
+            }
+            (Step::Commit, Some(what)) => format!("Tried to save a change to {what}"),
             (Step::Read, None) => self.titled(row, "Read records"),
             (Step::Plan, None) => "Prepared a change for you to review".to_owned(),
-            (Step::Commit, None) if row.error_class.is_some() => {
-                "Tried to save a change".to_owned()
-            }
+            (Step::Commit, None) if !outcome(row).is_empty() => "Tried to save a change".to_owned(),
             (Step::Commit, None) => "Saved a change".to_owned(),
             (Step::Other, _) => self.titled(row, "Read records"),
         }

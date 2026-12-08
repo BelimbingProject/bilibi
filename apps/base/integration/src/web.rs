@@ -461,6 +461,7 @@ impl Index {
                     choices(&[
                         ("All outcomes", ""),
                         ("Success", "success"),
+                        ("Refused", "refused"),
                         ("HTTP error", "http_error"),
                         ("Connection error", "connection_error"),
                         ("Unknown", "unknown"),

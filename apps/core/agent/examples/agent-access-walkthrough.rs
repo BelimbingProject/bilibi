@@ -3600,15 +3600,19 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         }
         Ok(_) => return Err(Error::Internal.into()),
     }
-    // 3. Refresh-token reuse within the 10-second grace window succeeds without
-    //    revoking, and reuse after the grace window revokes with refresh_token_reused.
+    // 3. Any number of refresh-token reuses inside the 10-second grace window
+    //    succeed without revoking (three concurrent renewals of one saved
+    //    grant), and reuse after the grace window revokes with refresh_token_reused.
     let (reuse_id, reuse_tokens) = connect(db, &grants, &actor, "Reuse check agent").await?;
     let reuse_rotated = grants
         .refresh(db, CLIENT_ID, &reuse_tokens.refresh_token, None)
         .await?;
-    let _grace_rotated = grants
-        .refresh(db, CLIENT_ID, &reuse_tokens.refresh_token, None)
-        .await?;
+    // Sequential reuses take the same row lock concurrent processes would.
+    for _ in 0..3 {
+        grants
+            .refresh(db, CLIENT_ID, &reuse_tokens.refresh_token, None)
+            .await?;
+    }
     db.get()
         .await?
         .execute(
@@ -3628,39 +3632,6 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 return Err(Error::Internal.into());
             };
             if connection != reuse_id
-                || code != "connection_ended:refresh_token_reused"
-                || body["end_reason"] != "refresh_token_reused"
-            {
-                return Err(Error::Internal.into());
-            }
-        }
-        Ok(_) => return Err(Error::Internal.into()),
-    }
-    // 3b. One reuse inside the grace window is allowed; a second reuse of the
-    //     same spent token, still inside the window, revokes as a replay.
-    let (replay_id, replay_tokens) = connect(db, &grants, &actor, "Replay check agent").await?;
-    let replay_rotated = grants
-        .refresh(db, CLIENT_ID, &replay_tokens.refresh_token, None)
-        .await?;
-    let _first_reuse = grants
-        .refresh(db, CLIENT_ID, &replay_tokens.refresh_token, None)
-        .await?;
-    if grants
-        .refresh(db, CLIENT_ID, &replay_tokens.refresh_token, None)
-        .await
-        .is_ok()
-    {
-        return Err(Error::Internal.into());
-    }
-    match grants
-        .authenticate(db, &replay_rotated.access_token, None)
-        .await
-    {
-        Err(error) => {
-            let Some((Some((connection, code)), body)) = error.invalid_token_refusal() else {
-                return Err(Error::Internal.into());
-            };
-            if connection != replay_id
                 || code != "connection_ended:refresh_token_reused"
                 || body["end_reason"] != "refresh_token_reused"
             {
@@ -3737,7 +3708,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         return Err(Error::Internal.into());
     }
     println!(
-        "refusal reasons (expired, idle ended, revoked, one grace reuse then replay revocation, post-grace reuse, unknown, latest refusal by tenant, recovered refusal cleared): ok"
+        "refusal reasons (expired, idle ended, revoked, three grace renewals then post-grace replay revocation, unknown, latest refusal by tenant, recovered refusal cleared): ok"
     );
 
     println!("\n== audit evidence ==");

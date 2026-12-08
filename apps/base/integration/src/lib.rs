@@ -167,6 +167,9 @@ impl Direction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Outcome {
     Success,
+    /// The caller answered but refused the request (an MCP `isError` result
+    /// or a JSON-RPC error over HTTP 200), so the connection itself worked.
+    Refused,
     HttpError,
     ConnectionError,
     Unknown,
@@ -175,6 +178,7 @@ impl Outcome {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Success => "success",
+            Self::Refused => "refused",
             Self::HttpError => "http_error",
             Self::ConnectionError => "connection_error",
             Self::Unknown => "unknown",
@@ -183,6 +187,7 @@ impl Outcome {
     pub fn parse(value: &str) -> Option<Self> {
         [
             Self::Success,
+            Self::Refused,
             Self::HttpError,
             Self::ConnectionError,
             Self::Unknown,
@@ -193,6 +198,9 @@ impl Outcome {
     fn of(status: Option<i16>, error_class: Option<&str>) -> Self {
         match (status, error_class) {
             (Some(status), _) if status >= 400 => Self::HttpError,
+            // An answer with a status below 400 that still carries an error
+            // class is the application refusing, not a broken connection.
+            (Some(_), Some(_)) => Self::Refused,
             (_, Some(_)) => Self::ConnectionError,
             (None, None) => Self::Unknown,
             _ => Self::Success,
