@@ -208,11 +208,6 @@ fn summary_json(
         "last_used_at": last_used_at,
         "revoked_at": summary.revoked_at.map(utc_rfc3339),
         "end_reason": summary.end_reason,
-        "last_refusal": summary.last_refusal.as_ref().map(|refusal| json!({
-            "code": refusal.code,
-            "label": crate::refusal_words(&refusal.code),
-            "occurred_at": utc_rfc3339(refusal.occurred_at),
-        })),
         "working_in": summary.working_in,
         "working_available": summary.working_available,
         "seen_agent_ids": observed_entries(&summary.seen_agent_ids),
@@ -475,7 +470,6 @@ fn list_output_schema() -> Value {
                         "last_used_at",
                         "revoked_at",
                         "end_reason",
-                        "last_refusal",
                         "working_in",
                         "working_available",
                         "seen_agent_ids",
@@ -500,16 +494,6 @@ fn list_output_schema() -> Value {
                         "last_used_at": { "type": ["string", "null"] },
                         "revoked_at": { "type": ["string", "null"] },
                         "end_reason": { "type": ["string", "null"] },
-                        "last_refusal": {
-                            "type": ["object", "null"],
-                            "additionalProperties": false,
-                            "required": ["code", "label", "occurred_at"],
-                            "properties": {
-                                "code": { "type": "string" },
-                                "label": { "type": "string" },
-                                "occurred_at": { "type": "string" }
-                            }
-                        },
                         "working_in": { "type": ["string", "null"] },
                         "working_available": { "type": "boolean" },
                         "seen_agent_ids": observed_array_schema(),

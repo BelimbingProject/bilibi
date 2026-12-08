@@ -1312,10 +1312,9 @@ impl ConnectionsPage {
                         .last_refusal
                         .as_ref()
                         .filter(|refusal| {
-                            row.revoked_at.is_some()
-                                || last_use
-                                    .get(&row.id.to_string())
-                                    .is_none_or(|at| *at <= refusal.occurred_at)
+                            last_use
+                                .get(&row.id.to_string())
+                                .is_none_or(|at| *at <= refusal.occurred_at)
                         })
                         .map(|refusal| {
                             let badge = Html::render(&Badge::status(

@@ -315,8 +315,8 @@ pub(crate) fn refusal_reason(code: &str) -> &'static str {
     }
 }
 
-/// Plain-English label for a connection's latest refusal, shared by the
-/// status-bar AI panel and `core.agent.connection.list`.
+/// Plain-English label for a connection's latest refusal in the status-bar AI
+/// panel.
 pub(crate) fn refusal_words(code: &str) -> String {
     match refusal_reason(code) {
         "refused" => "Refused".to_owned(),
@@ -1458,7 +1458,7 @@ impl AgentAccess {
         let client = db.get().await?;
         let Some(owner) = client
             .query_opt(
-                "SELECT tenant_id,user_id FROM core_agent_connections WHERE id=$1",
+                "SELECT tenant_id,user_id,identity_id FROM core_agent_connections WHERE id=$1",
                 &[&connection],
             )
             .await?
@@ -1472,10 +1472,10 @@ impl AgentAccess {
                 &[&connection, &tenant, &code],
             )
             .await?;
-        let _ = self.connections.send(bilibi_ui::page::Change {
-            tenant,
-            user: Some(user),
-        });
+        let recipients = self
+            .connection_owner_recipients(&**client, tenant, user, owner.get(2))
+            .await?;
+        self.notify_recipients(recipients);
         Ok(())
     }
     /// Live actor proof for one bearer request: the grant named by the claims
