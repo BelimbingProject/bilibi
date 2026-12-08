@@ -1336,3 +1336,5 @@
   window.BilibiUI.registerHook('AppShell', AppShell);
   window.BilibiUI.registerHook('FramedDisplay', FramedDisplay);
 })();
+
+// CI timing trial for #1207; not for merge.
