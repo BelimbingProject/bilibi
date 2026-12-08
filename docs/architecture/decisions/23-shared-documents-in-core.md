@@ -64,7 +64,7 @@ The move must fix these contract gaps before the library is usable for governed 
 
 The owner approved Core placement; this ADR ships no implementation. Adapt CX callers and retain the existing library requirements, including access from accounts, contacts, cases and opportunities. Implement the safeguards with runtime proof before claiming the library complete.
 
-Replace `cx/documents` ownership cleanly: no compatibility aliases, synchronization or backfills. Drop obsolete schema through new migrations and recreate disposable databases under the no-production-users rule, valid before 2027-01-01. Obtain renewed owner direction before relying on that rule after the date.
+Replace `cx/documents` ownership cleanly: no compatibility aliases or synchronization. Change the schema through new migrations that keep the data an installed site holds, converting existing rows.
 
 ## Prior art
 

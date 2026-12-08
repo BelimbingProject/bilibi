@@ -85,6 +85,6 @@ Undo remains the deliberate rollback door. It uses a release already admitted an
 - Key loss or compromise requires an owner-authorized replacement with fresh 2FA; replacing a key does not reopen older tags.
 - Operators must keep the private signing key outside Bilibi and restrict it to the release authority named in the policy.
 - An operator signature provides no public transparency or third-party timestamp. The server's pinned key, immutable proof statement, audit history and replay record are the evidence Bilibi relies on.
-- The implementation may replace the current release-trust storage and contracts directly. Bilibi has no production users, so it needs no compatibility path, backfill or dual-write period.
+- The implementation may replace the current release-trust storage and contracts directly. It needs no compatibility path or dual-write period; a migration keeps the data an installed site holds.
 
 Runtime proof must demonstrate that a private-style build signed by the pinned operator key installs with signature verification offline. It must also demonstrate refusal, before unpacking, of a tampered artifact, a signature from another key, each wrong repository/workflow/tag binding, the same tag with different bytes, and an older previously valid release replayed after a newer one.
