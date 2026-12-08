@@ -139,7 +139,7 @@ impl AiStatus {
             .collect();
         // One connection at a time: naming records (below) takes connections
         // of its own, so none is held across it.
-        let (instance, display, tenant_ai_enabled, last_use, rows, all_activity) = {
+        let (instance, display, tenant_ai_enabled, last_use, rows, all_activity, chat_open) = {
             let client = db.get().await?;
             let client = &**client;
             let instance = Instance::resolve(&self.pages.settings, client).await?;
@@ -167,6 +167,10 @@ impl AiStatus {
                 && bilibi_authz::holds_proof(client, scope, bilibi_integration::LIST)
                     .await
                     .unwrap_or(false);
+            let chat_open = own_account
+                && bilibi_authz::holds_proof(client, scope, crate::contributions::CHAT_VIEW)
+                    .await
+                    .unwrap_or(false);
             (
                 instance,
                 display,
@@ -174,6 +178,7 @@ impl AiStatus {
                 last_use,
                 rows,
                 all_activity,
+                chat_open,
             )
         };
         let used = |id: i64| last_use.get(&id.to_string()).copied();
@@ -311,24 +316,27 @@ impl AiStatus {
                 },
                 quiet: !any_working_enabled,
             }))?,
-            footer_links: vec![
-                render(Html::render(&ActionLink {
-                    id: "app-ai-chat",
-                    icon: "chat-bubble-left-right",
-                    title: "Open AI Chat",
-                    href: crate::chat_web::CHAT_LIST_PATH,
-                    method: "",
-                    body: Html::text("AI Chat"),
-                }))?,
-                render(Html::render(&ActionLink {
+            footer_links: chat_open
+                .then(|| {
+                    render(Html::render(&ActionLink {
+                        id: "app-ai-chat",
+                        icon: "chat-bubble-left-right",
+                        title: "Open AI Chat",
+                        href: crate::chat_web::CHAT_LIST_PATH,
+                        method: "",
+                        body: Html::text("AI Chat"),
+                    }))
+                })
+                .into_iter()
+                .chain([render(Html::render(&ActionLink {
                     id: "app-ai-manage",
                     icon: "manage",
                     title: "Manage AI Connect",
                     href: MANAGE,
                     method: "",
                     body: Html::text("AI Connect settings"),
-                }))?,
-            ],
+                }))])
+                .collect::<Result<Vec<_>>>()?,
             all_activity_link: if all_activity {
                 render(Html::render(&ActionLink {
                     id: "app-ai-all-activity",

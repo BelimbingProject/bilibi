@@ -163,7 +163,7 @@ pub(crate) async fn switch_off_in(
     if has_queued_chat {
         tx.mutate(move |sql| {
             Box::pin(async move {
-                let (_, changes) = crate::chat::fail_queued_for_tenant_in(
+                let (_, changes) = crate::chat_shutoff::fail_queued_for_tenant_in(
                     sql,
                     tenant_for_chat,
                     crate::chat::REASON_TENANT_OFF,

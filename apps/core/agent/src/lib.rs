@@ -11,6 +11,8 @@ mod ai_status;
 mod auto_save;
 mod chat;
 mod chat_privacy;
+mod chat_shutoff;
+mod chat_transport;
 mod chat_web;
 mod confirm_page;
 mod confirmations;
@@ -303,7 +305,7 @@ async fn replace_connections(
     ).await?;
     let revoked_ids: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
     let cancelled = confirmations::cancel_pending_in(sql, &revoked_ids).await?;
-    let (_, chat_changes) = crate::chat::fail_queued_for_connections_in(
+    let (_, chat_changes) = crate::chat_shutoff::fail_queued_for_connections_in(
         sql,
         &revoked_ids,
         None,
@@ -1893,7 +1895,7 @@ impl AgentAccess {
                             .mutate(move |sql| {
                                 Box::pin(async move {
                                     let (chat_recipients, changes) =
-                                        crate::chat::fail_queued_for_connections_in(
+                                        crate::chat_shutoff::fail_queued_for_connections_in(
                                             sql,
                                             &ids_clone,
                                             Some(tenant_id),
@@ -2134,9 +2136,13 @@ pub(crate) async fn revoke_rows(
     }
     let ids: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
     let cancelled = confirmations::cancel_pending_in(sql, &ids).await?;
-    let (_, chat_changes) =
-        crate::chat::fail_queued_for_connections_in(sql, &ids, None, crate::chat::REASON_REVOKED)
-            .await?;
+    let (_, chat_changes) = crate::chat_shutoff::fail_queued_for_connections_in(
+        sql,
+        &ids,
+        None,
+        crate::chat::REASON_REVOKED,
+    )
+    .await?;
     let tokens = sql
         .query(
             "DELETE FROM core_agent_tokens WHERE connection_id=ANY($1) RETURNING id,connection_id,kind,expires_at::text",

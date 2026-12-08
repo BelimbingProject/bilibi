@@ -492,7 +492,7 @@ impl AgentAccess {
                         json!({"enabled":is_enabled,"session_bound":is_enabled,"permission":permission}),
                     )];
                     if !is_enabled {
-                        let (_, chat_changes) = crate::chat::fail_queued_for_connections_in(
+                        let (_, chat_changes) = crate::chat_shutoff::fail_queued_for_connections_in(
                             sql,
                             &[id],
                             None,
@@ -501,7 +501,7 @@ impl AgentAccess {
                         .await?;
                         changes.extend(chat_changes);
                     } else if tenant_changed {
-                        let (_, chat_changes) = crate::chat::fail_queued_for_connections_in(
+                        let (_, chat_changes) = crate::chat_shutoff::fail_queued_for_connections_in(
                             sql,
                             &[id],
                             Some(old_working),
@@ -740,7 +740,7 @@ impl TenantSessionSwitch for AgentAccess {
                         let cancelled =
                             confirmations::cancel_pending_in(sql, &affected_ids).await?;
                         let (_, detached_chat_changes) =
-                            crate::chat::fail_queued_for_connections_in(
+                            crate::chat_shutoff::fail_queued_for_connections_in(
                                 sql,
                                 &detached_ids,
                                 Some(from_tenant),
@@ -749,7 +749,7 @@ impl TenantSessionSwitch for AgentAccess {
                             .await?;
                         changes.extend(detached_chat_changes);
                         let (_, moved_chat_changes) =
-                            crate::chat::fail_queued_for_connections_in(
+                            crate::chat_shutoff::fail_queued_for_connections_in(
                                 sql,
                                 &moved_ids,
                                 Some(from_tenant),

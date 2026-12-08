@@ -12,8 +12,9 @@ use serde_json::json;
 /// Operator settings are platform-only: a grant alone is not enough, the
 /// persistent operator identity is required too.
 pub const MANAGE: &str = "admin.system.agent-access.manage";
-/// Tenant capability that shows the AI Chat entry in the sidebar menu for Staff
-/// and Tenant Owner roles (the `/ai/chat` route itself remains `Access::SignedIn`).
+/// Tenant capability for AI Chat, held by Staff and Tenant Owner roles: it shows
+/// the menu item and status-bar link, and the `/ai/chat` routes and
+/// `send_chat_message` enforce it.
 pub const CHAT_VIEW: &str = "agent.chat.view";
 macro_rules! provenance {
     () => {
@@ -126,10 +127,10 @@ inventory::submit! { Contribution::new(ROUTES, "core/agent.confirm", provenance!
     method: Method::Get, path: "/ai/confirm/{confirm}", service: "core/agent.pages", operation: "confirm", access: Access::SignedIn, framed: false,
 }) }
 inventory::submit! { Contribution::new(ROUTES, "core/agent.chat_list", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
-    method: Method::Get, path: "/ai/chat", service: "core/agent.pages", operation: "chat_list", access: Access::SignedIn, framed: true,
+    method: Method::Get, path: "/ai/chat", service: "core/agent.pages", operation: "chat_list", access: Access::Capability(CHAT_VIEW), framed: true,
 }) }
 inventory::submit! { Contribution::new(ROUTES, "core/agent.chat_detail", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
-    method: Method::Get, path: "/ai/chat/{id}", service: "core/agent.pages", operation: "chat_detail", access: Access::SignedIn, framed: true,
+    method: Method::Get, path: "/ai/chat/{id}", service: "core/agent.pages", operation: "chat_detail", access: Access::Capability(CHAT_VIEW), framed: true,
 }) }
 bilibi_menu::contribute!(
     "core/agent",
