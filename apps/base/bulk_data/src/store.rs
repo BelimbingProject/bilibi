@@ -1,5 +1,5 @@
 //! Runs, row results and saved mappings as stored. Every statement carries
-//! the tenant, and a run is read only by the person who started it.
+//! the tenant, and a run is the tenant's.
 use crate::{mapping::Mapping, structured::Format};
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
@@ -203,7 +203,7 @@ pub struct Run {
     /// lost access, or it failed every attempt. Cancel to start again.
     pub stopped: bool,
     /// The job was held when an administrator turned AI Connect off for the
-    /// tenant; the person who started it can resume or cancel it in the browser.
+    /// tenant; it can be resumed or cancelled in the browser.
     pub held: bool,
     /// Reason the job is held (for example `ai_tenant_off`), when `held` is true.
     pub hold_reason: Option<String>,
@@ -552,20 +552,28 @@ pub(crate) async fn list(
     Ok((runs, total))
 }
 
+/// The record types whose completed runs may be a parent. A company-bound
+/// type's records belong to its run's company, so only a desk there names it.
+pub(crate) struct ParentTypes<'a> {
+    pub shared: Vec<&'a str>,
+    pub company_bound: Vec<&'a str>,
+}
+
 /// Use one eligibility rule for parent selection, validation and row lookup.
 /// Erased runs no longer supply source keys.
-pub(crate) const ELIGIBLE_PARENT: &str = "p.tenant_id=$1 AND p.record_type=ANY($2) AND p.state='completed' AND cardinality(p.erased_for)=0";
+pub(crate) const ELIGIBLE_PARENT: &str = "p.tenant_id=$1 AND (p.record_type=ANY($2) OR (p.record_type=ANY($3) AND p.company_id=$4)) AND p.state='completed' AND cardinality(p.erased_for)=0";
 
 /// List recent eligible parents for the mapping picker.
 pub(crate) async fn completed(
     client: &impl GenericClient,
     scope: &Scope,
-    record_types: &[&str],
+    types: &ParentTypes<'_>,
 ) -> Result<Vec<Run>> {
+    let desk = scope.current_company().map(|company| company.get());
     client
         .query(
             &format!("SELECT {COLUMNS} FROM base_bulk_data_runs p WHERE {ELIGIBLE_PARENT} ORDER BY id DESC LIMIT 50"),
-            &[&scope.tenant(), &record_types],
+            &[&scope.tenant(), &types.shared, &types.company_bound, &desk],
         )
         .await?
         .iter()
@@ -576,13 +584,14 @@ pub(crate) async fn completed(
 pub(crate) async fn completed_parent(
     client: &impl GenericClient,
     scope: &Scope,
-    record_types: &[&str],
+    types: &ParentTypes<'_>,
     id: i64,
 ) -> Result<bool> {
+    let desk = scope.current_company().map(|company| company.get());
     Ok(client
         .query_one(
-            &format!("SELECT EXISTS(SELECT 1 FROM base_bulk_data_runs p WHERE {ELIGIBLE_PARENT} AND p.id=$3)"),
-            &[&scope.tenant(), &record_types, &id],
+            &format!("SELECT EXISTS(SELECT 1 FROM base_bulk_data_runs p WHERE {ELIGIBLE_PARENT} AND p.id=$5)"),
+            &[&scope.tenant(), &types.shared, &types.company_bound, &desk, &id],
         )
         .await?
         .get(0))

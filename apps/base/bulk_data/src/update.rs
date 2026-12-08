@@ -623,6 +623,7 @@ impl BulkData {
         lock: bool,
     ) -> std::result::Result<UpdateRun, WriteError> {
         bilibi_authz::authorize_key(client, scope, UPDATE_VIEW).await?;
+        crate::work_company(scope, "stop a bulk update")?;
         let mut run = load(client, scope, id, lock).await?;
         let (_, bulk) = self.updatable(&run.record_type)?;
         bilibi_authz::authorize_key(client, scope, bulk.capability).await?;
@@ -649,6 +650,7 @@ impl BulkData {
             return Err(WriteError::Access);
         }
         bilibi_authz::authorize_key(client, scope, UPDATE_VIEW).await?;
+        crate::work_company(scope, "continue a bulk update")?;
         let mut run = load(client, scope, id, lock).await?;
         let (_, bulk) = self.updatable(&run.record_type)?;
         bilibi_authz::authorize_key(client, scope, bulk.capability).await?;

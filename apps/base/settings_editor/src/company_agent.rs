@@ -89,7 +89,7 @@ fn requested_company(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<O
     scope.current_company().ok_or_else(|| {
         bilibi_agent_api::invalid(
             "company_id",
-            "Pass company_id or choose a current workplace first.",
+            "You have no desk. Pass company_id, or ask a tenant owner for a desk.",
         )
     })
 }

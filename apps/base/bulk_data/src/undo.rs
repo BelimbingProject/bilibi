@@ -172,6 +172,9 @@ impl BulkData {
             return Err(crate::WriteError::Stale);
         }
         let registered = self.registered(&run.record_type)?;
+        if crate::access::outside_run_company(scope, registered.company_scoped, &run) {
+            return Err(crate::refused("run_id", crate::access::OTHER_COMPANY));
+        }
         registered.authorize_import(client, scope).await?;
         let availability = self.undo_availability(client, scope, &run).await?;
         if !availability.supported {
@@ -216,7 +219,11 @@ impl BulkData {
         let registered = self.types.get(record_type).ok_or(Error::NotFound)?;
         bilibi_authz::authorize_key(client, scope, registered.import()?.capability).await?;
         let run = store::load(client, scope, run_id, false).await?;
-        if run.erased || run.state != RunState::Undoing || run.record_type != record_type {
+        if run.erased
+            || run.state != RunState::Undoing
+            || run.record_type != record_type
+            || crate::access::outside_run_company(scope, registered.company_scoped, &run)
+        {
             return Err(Error::Forbidden);
         }
         client.query_opt(
@@ -246,7 +253,11 @@ impl BulkData {
         // this same row before forgetting import metadata, so it cannot race
         // a successful claim and reintroduce a deletion after erasure starts.
         let run = store::lock(tx.sql(), scope, run_id).await?;
-        if run.erased || run.state != RunState::Undoing || run.record_type != record_type {
+        if run.erased
+            || run.state != RunState::Undoing
+            || run.record_type != record_type
+            || crate::access::outside_run_company(scope, registered.company_scoped, &run)
+        {
             return Err(Error::Forbidden);
         }
         let tenant = scope.tenant();
@@ -368,7 +379,7 @@ impl BulkData {
                     tx.commit().await?;
                 }
             }
-            self.wake(scope.tenant(), scope.user());
+            self.wake_runs(scope.tenant());
             if started.elapsed() >= SLICE {
                 return self.continue_undo(execution, client, &scope, run_id).await;
             }
@@ -435,7 +446,7 @@ impl BulkData {
             .notify(&mut tx, scope, &[scope.user()], &notice)
             .await?;
         tx.commit().await?;
-        self.wake(tenant, scope.user());
+        self.wake_runs(tenant);
         Ok(())
     }
 }

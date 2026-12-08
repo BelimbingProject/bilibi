@@ -10,6 +10,7 @@
 //! filtered records and shown columns out to CSV the same way, reading as the
 //! person (`export`), and a bulk update sets one field on many records
 //! through the owner's update contract (`update`).
+mod access;
 mod agent;
 mod contributions;
 mod csv;
@@ -306,20 +307,34 @@ impl BulkData {
             user: Some(user),
         });
     }
+    /// Runs are the tenant's, so their changes wake everyone's open pages.
+    fn wake_runs(&self, tenant: i64) {
+        let _ = self
+            .changes
+            .send(bilibi_ui::page::Change { tenant, user: None });
+    }
     fn registered(&self, key: &str) -> std::result::Result<&Registered, WriteError> {
         self.types
             .get(key)
             .ok_or_else(|| refused("record_type", "is not a registered Bulk Data type"))
     }
-    fn parent_types<'a>(&self, parent: &'a str) -> Vec<&'a str> {
-        std::iter::once(parent)
+    fn parent_types<'a>(&self, parent: &'a str) -> store::ParentTypes<'a> {
+        let (company_bound, shared) = std::iter::once(parent)
             .chain(
                 self.types
                     .values()
                     .filter(|registered| registered.enrichment.contains(&parent))
                     .map(|registered| registered.key),
             )
-            .collect()
+            .partition(|key| {
+                self.types
+                    .get(key)
+                    .is_some_and(|registered| registered.company_scoped)
+            });
+        store::ParentTypes {
+            shared,
+            company_bound,
+        }
     }
     /// A field's label on a record type: what a bulk update sets.
     pub fn field_label<'a>(&'a self, key: &str, field: &'a str) -> &'a str {
@@ -755,25 +770,16 @@ impl BulkData {
         if !run.erased
             && rows
                 .iter()
-                .any(|row| row.data.is_some() || row.source_key.is_some())
+                .any(|row| row.data.is_some() || row.source_key.is_some() || row.message.is_some())
         {
-            let registered = self.types.get(run.record_type.as_str());
-            let restrictions = if let Some(registered) = registered {
-                match registered.authorize_import(client, scope).await {
-                    Ok(()) => Some(registered.restrictions_for(client, scope).await?),
-                    Err(Error::Forbidden | Error::NotFound) => None,
-                    Err(error) => return Err(error),
-                }
-            } else {
-                None
-            };
-            let produced = run.produced_mapping(query.pass);
-            for row in &mut rows {
-                if let (Some(registered), Some(restricted)) = (registered, restrictions.as_ref()) {
+            if let Some((registered, restricted)) = self.readable(client, scope, &run).await? {
+                let produced = run.produced_mapping(query.pass);
+                let messages = access::messages_readable(registered, &run, produced, &restricted);
+                for row in &mut rows {
                     match produced {
                         Some(mapping) => {
                             if row.source_key.as_deref().is_some_and(|value| {
-                                registered.source_key_restricted(mapping, value, restricted)
+                                registered.source_key_restricted(mapping, value, &restricted)
                             }) {
                                 row.source_key = None;
                             }
@@ -782,12 +788,18 @@ impl BulkData {
                     }
                     if let Some(data) = row.data.as_mut() {
                         data.retain(|field, value| {
-                            !registered.value_restricted(field, value, restricted)
+                            !registered.value_restricted(field, value, &restricted)
                         });
                     }
-                } else {
+                    if !messages {
+                        row.message = None;
+                    }
+                }
+            } else {
+                for row in &mut rows {
                     row.data = None;
                     row.source_key = None;
+                    row.message = None;
                 }
             }
         }
@@ -799,72 +811,6 @@ impl BulkData {
             }
         }
         Ok((rows, total))
-    }
-    /// First `limit` parsed rows of the run's uploaded source file for pre-import preview.
-    pub(crate) async fn sample_rows(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        run: &Run,
-        limit: usize,
-    ) -> Result<SampleRows> {
-        if run.erased {
-            return Ok(SampleRows::None);
-        }
-        let Some(source) = run.source.as_deref() else {
-            return Ok(SampleRows::None);
-        };
-        let registered = self
-            .types
-            .get(run.record_type.as_str())
-            .ok_or(Error::NotFound)?;
-        let client = db.get().await?;
-        registered.authorize_import(&**client, scope).await?;
-        let restricted = registered.restrictions_for(&**client, scope).await?;
-        let offered = if run.format == Format::Jsonl {
-            self.offered(&**client, scope, registered).await?.0
-        } else {
-            Vec::new()
-        };
-        let company = OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
-        let document = match self
-            .artifacts
-            .for_owner(scope, company, &files::FILES)
-            .read(db, source)
-            .await
-        {
-            Ok(doc) => doc,
-            Err(_) => return Ok(SampleRows::None),
-        };
-        match run.format {
-            Format::Csv => match csv::sample(&document.bytes, limit) {
-                Ok(parsed) => {
-                    let mut rows = parsed.rows;
-                    for row in &mut rows {
-                        for (key, value) in parsed.header.iter().zip(row) {
-                            if registered.field_restricted(key, Some(value), &restricted) {
-                                value.clear();
-                            }
-                        }
-                    }
-                    Ok(SampleRows::Csv(rows))
-                }
-                Err(_) => Ok(SampleRows::None),
-            },
-            Format::Jsonl => match structured::sample_jsonl(&document.bytes, limit) {
-                Ok(parsed) => {
-                    let mut rows = parsed.rows;
-                    for row in &mut rows {
-                        row.retain(|key, value| {
-                            offered.iter().any(|field| field.name == *key)
-                                && !registered.value_restricted(key, value, &restricted)
-                        });
-                    }
-                    Ok(SampleRows::Jsonl(rows))
-                }
-                Err(_) => Ok(SampleRows::None),
-            },
-        }
     }
     /// Mappings saved for a record type in the tenant; with a header, only
     /// those whose columns the file has.
@@ -906,91 +852,6 @@ impl BulkData {
             }
         }
         Ok(parents)
-    }
-
-    /// The file of a pass's failed rows: the file's own columns (or JSONL
-    /// objects) plus why each failed.
-    pub async fn failed_rows(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        id: i64,
-        pass: Pass,
-    ) -> Result<(String, Vec<u8>, &'static str)> {
-        let run = self.run(&**db.get().await?, scope, id).await?;
-        let source = run.source.clone().ok_or(Error::NotFound)?;
-        let company = OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
-        let document = self
-            .artifacts
-            .for_owner(scope, company, &FILES)
-            .read(db, &source)
-            .await
-            .map_err(artifact)?;
-        let failed = db
-            .get()
-            .await?
-            .query(
-                "SELECT row_number,message FROM base_bulk_data_rows WHERE tenant_id=$1 AND run_id=$2 AND pass=$3 AND outcome='error' ORDER BY row_number",
-                &[&scope.tenant(), &run.id, &pass.as_str()],
-            )
-            .await?;
-        let suffix = match pass {
-            Pass::Preview => "dry-run-errors",
-            Pass::Run => "failed-rows",
-        };
-        match run.format {
-            Format::Csv => {
-                let parsed =
-                    csv::parse(&document.bytes, usize::MAX).map_err(|_| Error::Internal)?;
-                let rows = failed.iter().filter_map(|row| {
-                    let index = usize::try_from(row.get::<_, i32>(0)).ok()?.checked_sub(1)?;
-                    let mut cells = parsed.rows.get(index)?.clone();
-                    cells.push(row.get::<_, Option<String>>(1).unwrap_or_default());
-                    Some(cells)
-                });
-                let column = if parsed.header.iter().any(|name| name == "Error") {
-                    "Import error"
-                } else {
-                    "Error"
-                };
-                let bytes = csv::write(
-                    parsed
-                        .header
-                        .iter()
-                        .map(String::as_str)
-                        .chain(std::iter::once(column)),
-                    rows,
-                );
-                let stem = run
-                    .file_name
-                    .strip_suffix(".csv")
-                    .or_else(|| run.file_name.strip_suffix(".CSV"))
-                    .unwrap_or(&run.file_name);
-                Ok((format!("{stem}-{suffix}.csv"), bytes, "text/csv"))
-            }
-            Format::Jsonl => {
-                let parsed = structured::parse_jsonl(&document.bytes, usize::MAX)
-                    .map_err(|_| Error::Internal)?;
-                let rows = failed.iter().filter_map(|row| {
-                    let index = usize::try_from(row.get::<_, i32>(0)).ok()?.checked_sub(1)?;
-                    let object = parsed.rows.get(index)?;
-                    let error = row.get::<_, Option<String>>(1).unwrap_or_default();
-                    Some((object, error))
-                });
-                let bytes = structured::write_failed_jsonl(rows);
-                let stem = run
-                    .file_name
-                    .strip_suffix(".jsonl")
-                    .or_else(|| run.file_name.strip_suffix(".JSONL"))
-                    .or_else(|| run.file_name.strip_suffix(".json"))
-                    .unwrap_or(&run.file_name);
-                Ok((
-                    format!("{stem}-{suffix}.jsonl"),
-                    bytes,
-                    "application/x-ndjson",
-                ))
-            }
-        }
     }
 
     /// The review of a write: what it will do, writing nothing.
@@ -1330,9 +1191,8 @@ impl BulkData {
                 let old = store::load(tx.sql(), scope, *run, true).await?;
                 let pass = self.resumable(tx.sql(), scope, &old, *version).await?;
                 let id = old.id;
-                let run = if old.held {
-                    let job_id = old.job_id.ok_or(WriteError::Backend(Error::Conflict))?;
-                    bilibi_queue::resume_for(tx, scope, job_id).await?;
+                let kept = old.held && access::release_held(tx, scope, old.job_id).await?;
+                let run = if kept {
                     let old_ev = {
                         let mut ev = evidence(&old);
                         ev["held"] = json!(true);
@@ -1433,9 +1293,9 @@ impl BulkData {
                 let old = self.ready_undo(tx.sql(), scope, *run, *version).await?;
                 let resuming = old.state == RunState::Undoing;
                 let id = old.id;
-                let run = if resuming && old.held {
-                    let job_id = old.job_id.ok_or(WriteError::Backend(Error::Conflict))?;
-                    bilibi_queue::resume_for(tx, scope, job_id).await?;
+                let kept =
+                    resuming && old.held && access::release_held(tx, scope, old.job_id).await?;
+                let run = if kept {
                     let old_ev = {
                         let mut ev = evidence(&old);
                         ev["held"] = json!(true);
@@ -1526,10 +1386,7 @@ impl BulkData {
         };
         let changes = self.changes.clone();
         tx.after_commit(move || {
-            let _ = changes.send(bilibi_ui::page::Change {
-                tenant,
-                user: Some(user),
-            });
+            let _ = changes.send(bilibi_ui::page::Change { tenant, user: None });
         });
         Ok(answer)
     }
@@ -1559,6 +1416,9 @@ impl BulkData {
         }
         let registered = self.registered(&run.record_type)?;
         let import = registered.import()?;
+        if access::outside_run_company(scope, registered.company_scoped, run) {
+            return Err(refused("run_id", access::OTHER_COMPANY));
+        }
         registered.authorize_import(client, scope).await?;
         if run.format == Format::Jsonl {
             return mapping.check_structured(&run.header, import.duplicates.is_some());
@@ -1639,6 +1499,9 @@ impl BulkData {
             .pass
             .ok_or_else(|| refused("run_id", "has no pass to continue"))?;
         let registered = self.registered(&run.record_type)?;
+        if access::outside_run_company(scope, registered.company_scoped, run) {
+            return Err(refused("run_id", access::OTHER_COMPANY));
+        }
         registered.authorize_import(client, scope).await?;
         Ok(pass)
     }

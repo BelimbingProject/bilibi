@@ -194,6 +194,9 @@ impl BulkData {
     ) -> std::result::Result<(&Registered, PreparedBytes), WriteError> {
         let registered = self.registered(&request.record_type)?;
         let import = registered.import()?;
+        if registered.company_scoped {
+            crate::work_company(scope, "import these records")?;
+        }
         Self::authorize_upload(client, scope, registered, true).await?;
         if request.duplicates == Policy::Update && import.duplicates.is_none() {
             return Err(crate::refused(
@@ -518,7 +521,8 @@ impl BulkData {
     ) -> std::result::Result<Value, WriteError> {
         let client = db.get().await.map_err(Error::from)?;
         let (registered, prepared) = self.validate_load(&**client, scope, request).await?;
-        let company = crate::files::filing_company(&**client, scope).await?;
+        let company =
+            crate::files::filing_company(&**client, scope, registered.company_scoped).await?;
         let proof = UploadProof {
             bulk: self,
             scope,
@@ -598,6 +602,11 @@ impl BulkData {
         {
             return Err(Error::NotFound);
         }
+        if pass.is_some()
+            && crate::access::outside_run_company(scope, registered.company_scoped, &old)
+        {
+            return Err(Error::Forbidden);
+        }
         let mapping = mapping
             .map(|mapping| serde_json::to_value(mapping).map_err(|_| Error::Internal))
             .transpose()?;
@@ -619,7 +628,6 @@ impl BulkData {
         let pass = pass.map(Pass::as_str);
         let trace = job.map(|_| tx.context().trace_id.clone());
         let tenant = scope.tenant();
-        let user = scope.user();
         let run = tx.mutate(move |sql| Box::pin(async move {
             let row = sql.query_opt(&format!(
                 "UPDATE base_bulk_data_runs SET source_artifact=$3,mapping=$4,state=$5,pass=$6,job_id=$7,trace_id=$8,pass_mappings=CASE WHEN $6::text IS NOT NULL AND jsonb_typeof($4::jsonb)='object' THEN jsonb_set(pass_mappings, ARRAY[$6::text], $4::jsonb, true) ELSE pass_mappings END,version=version+CASE WHEN $7::bigint IS NULL THEN 0 ELSE 1 END,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND source_artifact IS NULL AND cardinality(erased_for)=0 RETURNING {}",
@@ -631,10 +639,7 @@ impl BulkData {
         })).await?;
         let changes = self.changes.clone();
         tx.after_commit(move || {
-            let _ = changes.send(bilibi_ui::page::Change {
-                tenant,
-                user: Some(user),
-            });
+            let _ = changes.send(bilibi_ui::page::Change { tenant, user: None });
         });
         Ok(run)
     }
@@ -676,7 +681,8 @@ impl BulkData {
         let object = db.get_mut().await?;
         let client: &mut tokio_postgres::Client = object;
         Self::authorize_upload(client, scope, registered, start_immediately).await?;
-        let company = match crate::files::filing_company(&*client, scope).await {
+        let one_company = registered.company_scoped && start_immediately;
+        let company = match crate::files::filing_company(&*client, scope, one_company).await {
             Ok(company) => company,
             Err(WriteError::Invalid(fields)) => {
                 return Ok(Err(fields

@@ -73,7 +73,7 @@ impl ReadHandler for Read {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let client = client.sql_client().await?;
-            let company = scope.current_company().ok_or(Error::Forbidden)?;
+            let company = scope.current_company().ok_or_else(no_desk)?;
             let layouts = layouts()?;
             let mut reply = json!({"company_id": company.get()});
             let entries = match self {
@@ -103,6 +103,13 @@ impl ReadHandler for Read {
     }
 }
 
+fn no_desk() -> bilibi_agent_api::Error {
+    invalid(
+        "company_id",
+        "You have no desk. Ask a tenant owner for one to use shared workspaces.",
+    )
+}
+
 enum Write {
     Publish,
     Withdraw,
@@ -116,7 +123,7 @@ impl Write {
         input: &Value,
     ) -> bilibi_agent_api::Result<(Value, Value)> {
         bilibi_authz::authorize_key(client, scope, layouts::PUBLISH).await?;
-        let company = scope.current_company().ok_or(Error::Forbidden)?;
+        let company = scope.current_company().ok_or_else(no_desk)?;
         if input["company_id"].as_i64() != Some(company.get()) {
             return Err(invalid(
                 "company_id",
@@ -235,7 +242,7 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = scope.current_company().ok_or(Error::Forbidden)?;
+            let company = scope.current_company().ok_or_else(no_desk)?;
             // Serialize the read/modify/write of the company's array, including
             // first publication when there is no settings row to lock.
             let lock = format!("base/tiling:{}:{}", scope.tenant(), company.get());

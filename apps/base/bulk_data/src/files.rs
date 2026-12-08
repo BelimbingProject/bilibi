@@ -5,10 +5,10 @@
 //! by the export (kind `export`, subject `export:{id}`), served the same way.
 //! Neither is read once an owner's erasure has marked its run or export
 //! (`privacy`), which also lets that erasure delete it.
-//! Everyone in the tenant holding the import capability reaches a run's file;
-//! only the person who started an export reaches its file. Each is filed
-//! under a company (a run's is its desk's or the tenant's primary company),
-//! and no desk there is needed to reach it. Both kinds expire after `bulk_data.file_days`;
+//! Everyone in the tenant holding the import capability reaches a run's file,
+//! filed under its starter's desk company or the tenant's primary company,
+//! with no desk there. Only the person who started an export reaches its
+//! file, with a desk in its company. Both kinds expire after `bulk_data.file_days`;
 //! each upload and each export first purges the company's expired ones
 //! (Artifacts' bounded batch, as Reports' prepared exports do), and an hourly
 //! scheduled sweep purges the rest in every tenant, so expired bytes go even
@@ -42,11 +42,16 @@ pub(crate) fn bind(parties: Arc<PartyProofs>) -> bilibi_module_registry::Result<
 
 /// The company a new run and its file are filed under: the desk's company
 /// when the person has one, otherwise the tenant's primary company. Filing
-/// is storage only: it grants nothing and needs no desk (ADR 19).
+/// is storage only: it grants nothing and needs no desk (ADR 19). A run that
+/// starts writing records of `one_company` takes that company from the desk.
 pub(crate) async fn filing_company(
     client: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
+    one_company: bool,
 ) -> std::result::Result<OrganisationId, crate::WriteError> {
+    if one_company {
+        return crate::work_company(scope, "import these records");
+    }
     if let Some(company) = scope.current_company() {
         return Ok(company);
     }
@@ -68,9 +73,10 @@ impl Owner for RunFiles {
     fn owner_id(&self) -> &'static str {
         ARTIFACT_OWNER
     }
-    // ADR 19: the import and export capabilities are tenant-wide, so a desk
-    // in the filing company grants nothing. `authorize` proves the live
-    // company, the capability and the run or export on every operation.
+    // ADR 19: the import capability is tenant-wide, so a desk in a run file's
+    // company grants nothing. `authorize` proves the live company, the
+    // capability and the run or export on every operation, and an export's
+    // desk.
     fn requires_desk(&self, _operation: Operation) -> bool {
         false
     }
@@ -147,6 +153,12 @@ impl Owner for RunFiles {
                         .await?
                         .ok_or(Error::NotFound)?;
                 }
+            }
+            if reference.is_some_and(|reference| reference.kind == EXPORTED)
+                && scope.principal().is_none()
+                && !bilibi_tenancy::reaches_work_company(client, scope, company).await?
+            {
+                return Err(Error::Forbidden);
             }
             if operation == Operation::Purge {
                 let capability = match reference.map(|reference| reference.kind.as_str()) {

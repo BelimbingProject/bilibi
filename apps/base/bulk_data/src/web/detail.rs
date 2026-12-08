@@ -944,7 +944,10 @@ impl Detail {
             run.preview
         };
         if counts.done() > 0 || live_stream {
-            parts.push(self.results(&run, info.as_ref(), pass, &results, total, counts)?);
+            let readable = info.as_ref().filter(|info| {
+                !crate::access::outside_run_company(scope, info.company_scoped, &run)
+            });
+            parts.push(self.results(&run, readable, pass, &results, total, counts)?);
         }
         if self.confirm.is_some() {
             let banner = banner(db, &pages, "import-confirm-instance").await?;
@@ -1799,7 +1802,7 @@ impl Detail {
         }
         let preview = pass == Pass::Preview;
         let live_stream = run.state.working() || run.state == RunState::Paused;
-        let download = if counts.error > 0 && run.source.is_some() {
+        let download = if counts.error > 0 && run.source.is_some() && info.is_some() {
             let href = format!(
                 "/imports/{}/failed-rows{}",
                 run.id,
