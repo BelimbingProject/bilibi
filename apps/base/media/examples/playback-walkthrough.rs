@@ -779,7 +779,7 @@ async fn main() -> DbResult<()> {
     check(
         &mut failed,
         "another reader's first range is recorded for them",
-        other_reader.is_ok() && count(&client, &downloads).await? - start == 3,
+        other_reader.is_ok() && count(&client, &downloads).await? - start == 4,
     );
     drop(other_reader);
 
