@@ -675,7 +675,7 @@ impl AgentAccess {
             let (conn_t, conn_u, conn_id, previous, old_permission, new_permission, agent_id, label): (i64, i64, Option<i64>, Option<String>, String, String, String, String) =
                 (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4), row.get(5), row.get(6), row.get(7));
             let cancelled = confirmations::cancel_pending_in(sql, &[id]).await?;
-            let (_, chat_changes) = crate::chat::fail_queued_for_connections_in(
+            let (_, chat_changes) = crate::chat_shutoff::fail_queued_for_connections_in(
                 sql,
                 &[id],
                 None,

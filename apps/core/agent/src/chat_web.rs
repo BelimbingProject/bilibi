@@ -375,7 +375,7 @@ impl LiveState<Scope, Error> for ChatListPage {
                                     self.creating = false;
                                     self.flash = Some(LocalFlash {
                                         kind: StatusKind::Error,
-                                        message: "You cannot start AI chat conversations while viewing as someone else.",
+                                        message: "You cannot start AI chat conversations from this session.",
                                     });
                                 }
                                 Err(_) => {
