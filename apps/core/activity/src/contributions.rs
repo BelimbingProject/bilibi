@@ -99,7 +99,7 @@ pub(crate) const CALENDAR_ADDRESS: &str = "/activities?display=calendar";
 static GRID: GridContribution = GridContribution {
     record_fields: &[],
     tables: &[TableDecl::new("activities", "Activities", VIEW,
-        Source::tenant("SELECT a.id,a.kind,a.subject,a.status,a.priority,a.direction,a.starts_at,a.ends_at,a.due_at,a.start_at,a.call_outcome,a.related_kind,a.related_id,a.shared,a.assignee_user_id,a.created_by,a.company_id,a.created_at,a.updated_at,a.closed_at,to_char(COALESCE(a.starts_at,a.due_at,a.updated_at), 'DD Mon YYYY') AS at,a.search_vector FROM core_activities a WHERE a.tenant_id=$1 AND a.deleted_at IS NULL AND (a.created_by=$2 OR a.assignee_user_id=$2 OR EXISTS (SELECT 1 FROM core_activity_guests g WHERE g.tenant_id=a.tenant_id AND g.activity_id=a.id AND g.guest_user_id=$2))"), "id", &[
+        Source::tenant("SELECT a.id,a.kind,a.subject,a.status,a.priority,a.direction,a.starts_at,a.ends_at,a.due_at,a.start_at,a.call_outcome,a.related_kind,a.related_id,a.shared,a.assignee_user_id,a.created_by,a.company_id,a.created_at,a.updated_at,a.closed_at,COALESCE(a.starts_at,a.due_at,a.updated_at) AS at,a.related_label,a.search_vector FROM core_activities a WHERE a.tenant_id=$1 AND a.deleted_at IS NULL AND (a.created_by=$2 OR a.assignee_user_id=$2 OR EXISTS (SELECT 1 FROM core_activity_guests g WHERE g.tenant_id=a.tenant_id AND g.activity_id=a.id AND g.guest_user_id=$2))"), "id", &[
             Field::new("id", "ID", FieldType::Integer).protected(),
             Field::choice("kind", "Kind", &["call", "meeting", "task", "note"]).protected(),
             Field::new("subject", "Subject", FieldType::String).protected(),
@@ -120,19 +120,21 @@ static GRID: GridContribution = GridContribution {
             Field::new("created_at", "Created", FieldType::DateTime).protected(),
             Field::new("updated_at", "Updated", FieldType::DateTime).protected(),
             Field::new("closed_at", "Closed", FieldType::DateTime).protected(),
-            Field::new("at", "When", FieldType::String).protected(),
+            Field::new("at", "When", FieldType::DateTime).protected(),
+            Field::new("related_label", "Related record name", FieldType::String).protected(),
             Field::new("search_vector", "Search terms", FieldType::String).hidden(),
         ]).label_field("subject").time_field("starts_at").record_types(&[crate::RECORD]).list_address(LIST_PATH)],
     links: &[],
 };
 bilibi_grid::contribute!("core/activity", "core/activity.grid", &GRID);
 
-// Global search finds an activity by its subject and description, through the
-// same Grid source as reports, so only the activities the reader takes part in
-// are searched. The subline shows when it is (or was last changed) and its kind.
+// Global search finds an activity by its subject, description and related
+// record's name, through the same Grid source as reports, so only the
+// activities the reader takes part in are searched. The subline shows that
+// record and when it is (or was last changed).
 static SEARCH: bilibi_search::Searchable =
     bilibi_search::Searchable::new("activities", "subject", "search_vector", "/activities/{id}")
-        .subtitle(&["at", "kind"])
+        .subtitle(&["related_label", "at"])
         .updated("updated_at");
 bilibi_search::contribute!("core/activity", "activity.search", &SEARCH);
 

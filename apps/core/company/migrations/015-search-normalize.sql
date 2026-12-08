@@ -19,3 +19,13 @@ DROP INDEX IF EXISTS companies_email_prefix;
 DROP INDEX IF EXISTS companies_phone_prefix;
 CREATE INDEX companies_email_prefix ON companies (tenant_id, lower(bilibi_unaccent(email)) text_pattern_ops) WHERE email IS NOT NULL;
 CREATE INDEX companies_phone_prefix ON companies (tenant_id, lower(bilibi_unaccent(phone)) text_pattern_ops) WHERE phone IS NOT NULL;
+
+DROP INDEX IF EXISTS companies_custom_search;
+ALTER TABLE companies DROP COLUMN IF EXISTS custom_search_vector;
+ALTER TABLE companies ADD COLUMN custom_search_vector tsvector
+    GENERATED ALWAYS AS (jsonb_to_tsvector('simple', bilibi_searchable_json(custom_fields), '["string"]')) STORED;
+CREATE INDEX companies_custom_search ON companies USING gin (custom_search_vector);
+
+-- Base Search's close and partial title matches compare the same folded name.
+DROP INDEX IF EXISTS companies_name_searchable_trgm;
+CREATE INDEX companies_name_searchable_trgm ON companies USING gin (lower(bilibi_searchable(name)) gin_trgm_ops) WHERE deleted_at IS NULL;

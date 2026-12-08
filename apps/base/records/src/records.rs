@@ -331,6 +331,18 @@ impl Records {
         }
     }
 
+    /// The name of a record `check_for_write` just accepted, for a holder
+    /// that keeps a copy to search by. `None` when the writer cannot read it.
+    pub async fn label_for_write(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        record: &Reference,
+    ) -> Result<Option<String>> {
+        let named = self.named(tx, scope, std::slice::from_ref(record)).await?;
+        Ok(named.into_iter().next().and_then(|resolved| resolved.label))
+    }
+
     async fn lock_record(
         tx: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
@@ -428,6 +440,15 @@ impl Records {
         if !matches!(isolation.as_str(), "repeatable read" | "serializable") {
             return Err(Error::Invalid);
         }
+        self.named(tx, scope, references).await
+    }
+
+    async fn named(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        references: &[Reference],
+    ) -> Result<Vec<Resolved>> {
         let mut by_kind: BTreeMap<&str, Vec<&Reference>> = BTreeMap::new();
         for reference in references {
             by_kind

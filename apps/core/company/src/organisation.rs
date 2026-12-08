@@ -873,8 +873,8 @@ pub async fn search(
     let filter = format!(
         "c.tenant_id=$1 AND c.deleted_at IS NULL AND ($2='' OR c.status=$2) AND ($5::bigint[] IS NULL OR c.id=ANY($5)) AND {}",
         match (&words, &plain) {
-            (Some(_), Some(_)) => "c.search_vector @@ (to_tsquery('simple', $3::text) || plainto_tsquery('simple', $4::text))",
-            (Some(_), None) => "c.search_vector @@ to_tsquery('simple', $3::text) AND $4::text IS NULL",
+            (Some(_), Some(_)) => "c.search_vector @@ (to_tsquery('simple', bilibi_unaccent($3::text)) || plainto_tsquery('simple', bilibi_unaccent($4::text)))",
+            (Some(_), None) => "c.search_vector @@ to_tsquery('simple', bilibi_unaccent($3::text)) AND $4::text IS NULL",
             (None, _) => "$3::text IS NULL AND $4::text IS NULL",
         }
     );

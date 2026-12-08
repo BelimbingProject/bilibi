@@ -21,6 +21,7 @@ pub use query::{terms, Terms, MAX_KIND_HITS, MAX_TEXT, MAX_WORDS};
 
 use bilibi_authz::authorize_key;
 use bilibi_database::{Db, Error, MutationBoundary, Result};
+use bilibi_datetime::DisplayPolicy;
 use bilibi_module_registry::{
     contributions::{Access, Viewer},
     Catalog, RegistryError,
@@ -216,6 +217,7 @@ fn cancelled(error: &tokio_postgres::Error) -> bool {
 pub struct Search {
     settings: Arc<Settings>,
     boundary: Arc<MutationBoundary>,
+    display: Arc<DisplayPolicy>,
     kinds: &'static [Kind],
 }
 
@@ -486,6 +488,7 @@ impl Search {
                         .subtitle
                         .iter()
                         .chain(kind.decl.prefix)
+                        .chain(kind.decl.digits)
                         .filter_map(|field| Some((*field, catalog.field_mask(kind.id, field)?)))
                         .collect(),
                 })
@@ -503,7 +506,7 @@ impl Search {
                 .await?;
         }
         let prefix = terms.prefix.as_deref();
-        let digits = terms.digits.len() >= query::MIN_DIGITS;
+        let digits = !terms.digits.is_empty();
         let (tenant, user) = (scope.tenant(), scope.user());
         let company = scope.current_company().map(|company| company.get());
         let pattern = prefix.unwrap_or_default();
@@ -571,6 +574,17 @@ impl Search {
             }
             Err(error) => return Err(error.into()),
         };
+        let dated = planned
+            .iter()
+            .any(|plan| (0..plan.kind.decl.subtitle.len()).any(|i| plan.subtitle_dated(i)));
+        let display = match dated {
+            true => Some(
+                self.display
+                    .display(tx, scope, None, bilibi_locale::FALLBACK)
+                    .await?,
+            ),
+            false => None,
+        };
         // Columns: counts, kind, id, title, sub0, sub1, state, inactive, updated.
         for row in &rows {
             if let (true, Some(Value::Object(counts))) =
@@ -598,6 +612,13 @@ impl Search {
             let mut detail = Vec::new();
             for (index, at) in [4, 5].into_iter().enumerate() {
                 if let Some(value) = row.try_get::<_, Option<String>>(at)? {
+                    let value = match &display {
+                        Some(display) if plan.is_some_and(|p| p.subtitle_dated(index)) => {
+                            let at = value.parse().map_err(|_| Error::Internal)?;
+                            display.render_date(display.clock(None, at).today)
+                        }
+                        _ => value,
+                    };
                     // A masked subtitle leaves only as its partial form.
                     let value = match plan.and_then(|p| p.subtitle_mask(index)) {
                         Some(mask) => bilibi_authz::fields::partial(mask, &value),
@@ -642,6 +663,7 @@ inventory::submit! {
                 let search = Arc::new(Search {
                     settings: services.get("base/settings.store")?,
                     boundary: services.get("base/database.mutations")?,
+                    display: services.get("base/datetime.display")?,
                     kinds: model::installed(&catalog)?,
                 });
                 BOUND.set(search.clone()).map_err(|_| RegistryError::Service("duplicate search binding".into()))?;

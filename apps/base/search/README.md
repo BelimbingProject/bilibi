@@ -19,7 +19,7 @@ One contribution and one migration in the module that owns the Grid table. The h
    CREATE INDEX companies_search ON companies USING gin (search_vector);
    ```
 
-   `bilibi_searchable` is Search's immutable wrapper of `unaccent` that also drops `.` and `&`, so accented and punctuated names match what people type; the query goes through the same rules. Use it in every search vector.
+   `bilibi_searchable` is Search's immutable wrapper of `unaccent` that also drops `.` and `&`, so accented and punctuated names match what people type; the query goes through the same rules. Use it in every search vector, and build a custom-values vector from `bilibi_searchable_json(custom_fields)`.
 
 2. **Grid.** Select the column in the table's Grid `Source` and declare it as a hidden field: `Field::new("search_vector", "Search terms", FieldType::String).hidden()`.
 3. **Contribution.** Depend on `base/search` (Cargo and descriptor) and submit one `Searchable`:
@@ -41,7 +41,7 @@ To add title matches for typos and parts of words, use `.title_trigrams()` and i
 ```sql
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE INDEX companies_name_trgm
-    ON companies USING gin (lower(name) gin_trgm_ops)
+    ON companies USING gin (lower(bilibi_searchable(name)) gin_trgm_ops)
     WHERE deleted_at IS NULL;
 ```
 
@@ -49,15 +49,15 @@ CREATE INDEX companies_name_trgm
 | --- | --- |
 | `table` | A Grid table the contributing module owns; its id is the kind's id, its label the kind's name |
 | `title` | Shown and protected (the label field usually) |
-| `.title_trigrams()` | Matches the protected text title by substring and close spelling. Requires a GIN index using `lower(title)` and `gin_trgm_ops` |
-| `subtitle` | Up to two fields; one the reader's role restricts is left out, one it masks shows only its partial value |
+| `.title_trigrams()` | Matches the protected text title by substring and close spelling. Requires a GIN index using `lower(bilibi_searchable(title))` and `gin_trgm_ops` |
+| `subtitle` | Up to two fields; one the reader's role restricts is left out, one it masks shows only its partial value; a date-time shows as a date in the reader's display zone |
 | `vector` | The hidden Grid field holding the `tsvector` |
 | `prefix` | Up to four text fields that also match when they start with the query (a personal email or phone). A restrictable one takes part only for a reader no held role restricts or masks, as the Contacts search does |
-| `digits` | Up to four text fields that also match the query's digits, ignoring spaces, dashes and a country prefix on either side (a phone number as the caller display shows it). A masked or restricted field takes no part |
+| `digits` | Up to four text fields that also match a plain phone-like query (digits and phone punctuation, at least six digits after leading zeros): one number's digits must end the other's, so spaces, dashes, trunk zeros and a country prefix do not matter. A stored value under six digits never matches, and a masked or restricted field takes no part |
 | `link` | A GET page route of the record, with `{id}` for the key. A hit is offered only to a reader that route admits |
 | `state` | A protected field and the values that mean "no longer current". Such records stay findable and marked, and rank after current records in the same match tier |
 | `updated` | A date or time the results page shows |
-| `.custom(field)` | The hidden Grid field holding a stored generated `tsvector` of the row's tenant custom values (`jsonb_to_tsvector('simple', custom_fields, '["string"]')`, GIN-indexed). The full query matches the built-in vector combined with the tenant's active text fields (text, long text, link, phone, email; [Custom Fields](../custom_fields/README.md#reports-lists-and-search)): both GIN indexes select candidates by any positive normalized term or any lexeme of the accepted plain-text alternative, and the combined vector applies every required word, phrase and exclusion, so an archived field, a code or a yes/no never matches. Its words rank lowest (weight D) |
+| `.custom(field)` | The hidden Grid field holding a stored generated `tsvector` of the row's tenant custom values (`jsonb_to_tsvector('simple', bilibi_searchable_json(custom_fields), '["string"]')`, GIN-indexed). The full query matches the built-in vector combined with the tenant's active text fields (text, long text, link, phone, email; [Custom Fields](../custom_fields/README.md#reports-lists-and-search)): both GIN indexes select candidates by any positive normalized term or any lexeme of the accepted plain-text alternative, and the combined vector applies every required word, phrase and exclusion, so an archived field, a code or a yes/no never matches. Its words rank lowest (weight D) |
 | `.off()` | Not searched until an operator turns the kind on |
 
 Discovery refuses a malformed declaration and a second one for the same table. Boot refuses an unknown table, a table of another module, a field the table does not declare or of the wrong kind, and a link that is no page route or is public.
@@ -112,7 +112,7 @@ No unit tests. On a disposable database with the walkthrough fixture, signed in 
 | Type a company's email, `accounts@tansons.example` | The company with that email |
 | Type a word of an activity's subject, `quotation` | The call or task, under Activities |
 | A contact's email start, as a reader whose role restricts email | No contact by email; with the restriction lifted, the contact |
-| The same, as a reader whose role masks email | No contact by email; by name, the contact with its email partial (`p•••@example.test`), as `base/privacy`'s `failures-walkthrough` shows |
+| The same, as a reader whose role masks email | No contact by email; by name, the contact |
 | Revoke a kind's list capability, type again | The kind's group and count are gone without signing in again |
 | Rename a record, search the new name | Found at once |
 | `/search` for a word several kinds match | Each kind's hits together, best first; the kinds in the order of their best hit, as in the search box |

@@ -44,7 +44,7 @@ Depend on `base/grid`, submit one `GridContribution` to `TABLES`
   Grid never adds a tenant predicate. It must be one `SELECT`/`WITH` statement
   that references every parameter its scope requires. A request never supplies
   the company parameter. When projected values use fields from another Grid
-  table, declare that table with `.reads(&["table_id"])`, then map each derived field to every upstream input with `.derives(&[DerivedColumn::new("projected_field", "table_id", "source_field")])`. The names are Grid field ids, never SQL fragments. The default is none. Every declared upstream table needs at least one mapping.
+  table, declare that table with `.reads(&["table_id"])`, then map each derived field to every upstream input with `.derives(&[DerivedColumn::new("projected_field", "table_id", "source_field")])`. The names are Grid field ids, never SQL fragments. The default is none. Every declared upstream table needs at least one mapping. A derived field is hidden from a reader who may not read an upstream table, or whose role restricts or masks an upstream field.
   `.reads` also applies to link edge sources when their joins depend on fields from another Grid table; edge sources have no projected fields and do not declare `.derives`. Discovery refuses unknown extra tables, undeclared input tables, unknown field ids, protected outputs and repeated output/table/field mappings. See [Bulk Data export access](../bulk_data/README.md#an-export) for how exports use this declaration.
 - `Field`s: `Field::new`/`choice`; `column` names the source key when it differs
   from the id; `hidden` fields exist only for joins; `protected` keeps a field

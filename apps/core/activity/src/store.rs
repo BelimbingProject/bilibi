@@ -535,6 +535,19 @@ impl Store<'_> {
         Ok(())
     }
 
+    /// The related record's name as stored for search.
+    async fn related_label(
+        &self,
+        tx: &Transaction<'_>,
+        scope: &Scope,
+        related: Option<&Reference>,
+    ) -> Result<Option<String>> {
+        match related {
+            Some(related) => self.records.label_for_write(tx, scope, related).await,
+            None => Ok(None),
+        }
+    }
+
     async fn active_account(
         &self,
         client: &dyn ReadClient,
@@ -732,9 +745,9 @@ impl Store<'_> {
         let draft = self.prepare_create(tx.sql(), scope, draft).await?;
         self.lock_related(tx.sql(), scope, "related", draft.related.as_ref())
             .await?;
-        let (tenant, user) = (scope.tenant(), scope.user());
+        let user = scope.user();
         let company = filing_company(scope).ok_or(Error::Internal)?;
-        self.insert(tx, draft, tenant, company, user, None).await
+        self.insert(tx, scope, draft, company, user, None).await
     }
 
     pub(crate) async fn create_system_task(
@@ -789,26 +802,23 @@ impl Store<'_> {
             .await?;
         self.lock_related(tx.sql(), scope, "related", draft.related.as_ref())
             .await?;
-        self.insert(
-            tx,
-            draft,
-            scope.tenant(),
-            company,
-            input.originating_user,
-            None,
-        )
-        .await
+        self.insert(tx, scope, draft, company, input.originating_user, None)
+            .await
     }
 
     async fn insert(
         &self,
         tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
         draft: Draft,
-        tenant: i64,
         company: i64,
         user: i64,
         series: Option<(i64, i16)>,
     ) -> WriteResult<Activity> {
+        let tenant = scope.tenant();
+        let related_label = self
+            .related_label(tx.sql(), scope, draft.related.as_ref())
+            .await?;
         let assignee = draft.assignee.ok_or(Error::Internal)?;
         let (series_id, series_index) = series.unzip();
         let closed = draft.status.is_some_and(Status::closed);
@@ -854,8 +864,8 @@ impl Store<'_> {
                     let row = sql
                         .query_one(
                             &format!(
-                                "INSERT INTO core_activities AS a (tenant_id,company_id,kind,subject,status,priority,direction,starts_at,ends_at,due_at,start_at,call_outcome,description,internal_notes,related_kind,related_id,shared,assignee_user_id,created_by,closed_at,location,join_url,meeting_type,series_id,series_index,reminder_minutes,reminder_email)
-                                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,CASE WHEN $20 THEN now() END,$21,$22,$23,$24,$25,$26,$27)
+                                "INSERT INTO core_activities AS a (tenant_id,company_id,kind,subject,status,priority,direction,starts_at,ends_at,due_at,start_at,call_outcome,description,internal_notes,related_kind,related_id,shared,assignee_user_id,created_by,closed_at,location,join_url,meeting_type,series_id,series_index,reminder_minutes,reminder_email,related_label)
+                                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,CASE WHEN $20 THEN now() END,$21,$22,$23,$24,$25,$26,$27,$28)
                                  RETURNING {COLUMNS}"
                             ),
                             &[
@@ -886,6 +896,7 @@ impl Store<'_> {
                                 &series_index,
                                 &draft.reminder_minutes,
                                 &draft.reminder_email,
+                                &related_label,
                             ],
                         )
                         .await?;
@@ -968,6 +979,13 @@ impl Store<'_> {
             self.lock_related(tx.sql(), scope, "related", after.related.as_ref())
                 .await?;
         }
+        let related_label = self
+            .related_label(
+                tx.sql(),
+                scope,
+                after.related.as_ref().filter(|_| related_changed),
+            )
+            .await?;
         let related_person = related_changed
             .then(|| after.related.as_ref().filter(|r| r.kind == "person"))
             .flatten()
@@ -990,6 +1008,7 @@ impl Store<'_> {
                                    reminded_at=CASE WHEN $20 OR a.assignee_user_id<>$18 THEN NULL ELSE a.reminded_at END,
                                    reminders_sent=CASE WHEN $20 OR a.assignee_user_id<>$18 THEN '{{}}' ELSE a.reminders_sent END,
                                    reminder_minutes=$24,reminder_email=$25,
+                                   related_label=CASE WHEN $26 THEN $27 ELSE a.related_label END,
                                    version=a.version+1,updated_at=now()
                                  WHERE a.tenant_id=$1 AND a.id=$2 AND a.version=$3 AND a.deleted_at IS NULL RETURNING {COLUMNS}"
                             ),
@@ -1019,6 +1038,8 @@ impl Store<'_> {
                                 &after.meeting_type,
                                 &after.reminder_minutes,
                                 &after.reminder_email,
+                                &related_changed,
+                                &related_label,
                             ],
                         )
                         .await?
@@ -1124,6 +1145,7 @@ impl Store<'_> {
             return Ok(0);
         }
         self.lock_related(tx.sql(), scope, "to", Some(&to)).await?;
+        let label = self.related_label(tx.sql(), scope, Some(&to)).await?;
         let tenant = scope.tenant();
         let person = (to.kind == "person")
             .then(|| to.id.parse::<i64>().ok())
@@ -1156,8 +1178,8 @@ impl Store<'_> {
                         .collect::<Result<_>>()?;
                     let rows = sql
                         .query(
-                            &format!("UPDATE core_activities a SET related_kind=$4,related_id=$5,version=a.version+1,updated_at=now() WHERE a.tenant_id=$1 AND a.related_kind=$2 AND a.related_id=$3 AND a.deleted_at IS NULL RETURNING {COLUMNS}"),
-                            &[&tenant, &from.kind, &from.id, &to.kind, &to.id],
+                            &format!("UPDATE core_activities a SET related_kind=$4,related_id=$5,related_label=$6,version=a.version+1,updated_at=now() WHERE a.tenant_id=$1 AND a.related_kind=$2 AND a.related_id=$3 AND a.deleted_at IS NULL RETURNING {COLUMNS}"),
+                            &[&tenant, &from.kind, &from.id, &to.kind, &to.id, &label],
                         )
                         .await?;
                     let mut changes = Vec::new();
@@ -2420,8 +2442,8 @@ impl Store<'_> {
             created.push(
                 self.insert(
                     tx,
+                    scope,
                     occurrence,
-                    tenant,
                     company,
                     user,
                     Some((series_id, index)),

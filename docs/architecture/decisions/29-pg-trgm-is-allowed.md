@@ -4,7 +4,7 @@
 **Status:** Accepted
 **Agents:** amp/opus-5.5 (author)
 **Scope:** Which PostgreSQL extensions a module's migration may enable
-**Last Updated:** 2026-11-15
+**Last Updated:** 2026-12-09
 
 ## Context
 
@@ -18,6 +18,10 @@
 - `IF NOT EXISTS` lets several modules enable it; none drops it.
 - Write the index to the expression the query already uses, so the query reads it without change.
 - Any other extension still needs its own decision.
+
+## Amendment: `unaccent` is allowed too (2026-12-09)
+
+**A module's migration may also enable `unaccent`.** Names must be found typed without their accents (`muller` finds Müller, issue #1226). It ships in PostgreSQL's contrib and is trusted, so an install must have contrib's files and let the database owner create it. Base Search enables it and wraps it in immutable functions for indexed expressions.
 
 ## Rejected alternatives
 

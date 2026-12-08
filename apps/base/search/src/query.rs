@@ -6,7 +6,7 @@
 //! identifiers and boot-checked declaration values enter the SQL; what a person
 //! typed is bound, as a `tsquery` built from its letters and digits alone.
 use crate::model::Kind;
-use bilibi_grid::Table;
+use bilibi_grid::{FieldType, Table};
 
 /// The longest query read, in characters; the rest is ignored.
 pub const MAX_TEXT: usize = 200;
@@ -40,8 +40,9 @@ pub struct Terms {
     /// A `LIKE` pattern for the prefix fields when the text is a plain
     /// lookup (no phrase, no exclusion): the whole text as typed, lower-cased.
     pub prefix: Option<String>,
-    /// The digits of the text, for phone-like fields (`digits`): `03-7722
-    /// 1900` and `+60 3 7722 1900` share the trailing digits.
+    /// The digits of a plain phone-like lookup, without leading zeros, for
+    /// `digits` fields: `03-7722 1900` and `+60 3 7722 1900` share the
+    /// trailing digits. Empty for any other text.
     pub digits: String,
     /// The text for `plainto_tsquery('simple', …)` when it is a plain lookup,
     /// with the punctuation the stored vectors drop removed: PostgreSQL's
@@ -67,7 +68,6 @@ pub fn terms(text: &str) -> Terms {
     // is indexed and searched as BB Plastics. The prefix pattern keeps the
     // text as typed, so an email address still matches from its start.
     let normalized = text.replace(['.', '&'], "");
-    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
     let mut positive = Vec::new();
     let mut negative = Vec::new();
     let mut candidates = Vec::new();
@@ -82,7 +82,6 @@ pub fn terms(text: &str) -> Terms {
         let negated = rest.starts_with('-');
         if negated {
             rest = &rest[1..];
-            plain = false;
         }
         let (part, quoted) = match rest.strip_prefix('"') {
             Some(inner) => {
@@ -103,6 +102,7 @@ pub fn terms(text: &str) -> Terms {
             continue;
         }
         budget -= words.len();
+        plain &= !negated;
         if !negated {
             candidates.extend(words.iter().map(|word| format!("'{word}':*")));
         }
@@ -125,6 +125,15 @@ pub fn terms(text: &str) -> Terms {
     let prefix = plain
         .as_ref()
         .map(|_| format!("{}%", like(&text.to_lowercase())));
+    let digits = plain
+        .as_ref()
+        .filter(|_| {
+            text.chars()
+                .all(|c| c.is_ascii_digit() || c.is_whitespace() || "+-().\\/".contains(c))
+        })
+        .map(|_| phone_digits(&text))
+        .filter(|digits| digits.len() >= MIN_DIGITS)
+        .unwrap_or_default();
     Terms {
         text,
         query,
@@ -133,6 +142,16 @@ pub fn terms(text: &str) -> Terms {
         plain,
         candidates: candidates.join(" | "),
     }
+}
+
+/// A number's digits without the trunk or international zeros, as the stored
+/// side of a digits match is reduced too.
+fn phone_digits(text: &str) -> String {
+    text.replace("(0)", "")
+        .chars()
+        .filter(char::is_ascii_digit)
+        .skip_while(|c| *c == '0')
+        .collect()
 }
 
 fn words(part: &str) -> Vec<String> {
@@ -178,6 +197,15 @@ impl Planned<'_> {
     fn masked(&self, field: &str) -> bool {
         self.masked.iter().any(|(id, _)| *id == field)
     }
+    /// Whether subtitle `index` is a time, shown as the reader's date.
+    pub fn subtitle_dated(&self, index: usize) -> bool {
+        self.kind
+            .decl
+            .subtitle
+            .get(index)
+            .and_then(|id| self.table.field(id))
+            .is_some_and(|field| field.ty == FieldType::DateTime)
+    }
     /// The mask of subtitle `index`, when the reader sees it masked.
     pub fn subtitle_mask(&self, index: usize) -> Option<&'static str> {
         let field = self.kind.decl.subtitle.get(index)?;
@@ -207,6 +235,16 @@ fn time_of(table: &Table, id: Option<&str>) -> String {
         || "NULL::timestamptz".to_owned(),
         |c| format!("({c})::timestamptz"),
     )
+}
+// A time leaves as UTC RFC 3339 for the reader's display context to format.
+fn subtitle_of(planned: &Planned<'_>, index: usize) -> String {
+    let value = planned.kind.decl.subtitle.get(index).copied();
+    match value.and_then(|id| column(planned.table, id)) {
+        Some(c) if planned.subtitle_dated(index) => {
+            format!("to_char(({c}) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')")
+        }
+        _ => text_of(planned.table, value),
+    }
 }
 // Boot-checked declaration values only: lowercase letters, digits, `_`, `-`.
 fn literal(value: &str) -> String {
@@ -258,7 +296,7 @@ fn branch(planned: &Planned<'_>, limit: i64, prefix: bool, digits: bool, trigram
         .filter(|_| !texts.is_empty())
     {
         let active = format!(
-            "to_tsvector('simple', array_to_string(ARRAY[{}]::text[], ' '))",
+            "to_tsvector('simple', bilibi_searchable(array_to_string(ARRAY[{}]::text[], ' ')))",
             texts.join(", ")
         );
         let candidate = "to_tsquery('simple', bilibi_unaccent($7::text))";
@@ -289,9 +327,11 @@ fn branch(planned: &Planned<'_>, limit: i64, prefix: bool, digits: bool, trigram
             .filter(|id| !planned.masked(id))
             .filter_map(|id| column(table, id))
         {
-            let d = format!("regexp_replace(COALESCE(({c})::text, ''), '[^0-9]', '', 'g')");
+            let d = format!(
+                "ltrim(regexp_replace(replace(COALESCE(({c})::text, ''), '(0)', ''), '[^0-9]', '', 'g'), '0')"
+            );
             matched.push_str(&format!(
-                " OR ({d} <> '' AND (position($9::text in {d}) > 0 OR position({d} in $9::text) > 0))"
+                " OR (length({d}) >= {MIN_DIGITS} AND (right({d}, length($9::text)) = $9::text OR right($9::text, length({d})) = {d}))"
             ));
         }
     }
@@ -305,19 +345,18 @@ fn branch(planned: &Planned<'_>, limit: i64, prefix: bool, digits: bool, trigram
     };
     let mut rank = format!("ts_rank_cd({ranked}, {query})");
     if decl.title_trigrams && trigrams {
-        let name = format!("lower({title})");
-        let part = format!("{name} LIKE ('%' || $5::text)");
+        let name = format!("lower(bilibi_searchable({title}))");
+        let typed = "lower(bilibi_searchable($6::text))";
+        let part = format!("{name} LIKE ('%' || lower(bilibi_searchable($5::text)))");
         // The indexed phrase comparison picks candidates. Each query word
         // must still be present or close, so one good word cannot match alone.
         let close = format!(
-            "(lower($6::text) <% {name} AND NOT EXISTS (SELECT 1 FROM unnest($8::text[]) AS term(word) WHERE strpos({name}, word) = 0 AND NOT (word <% {name})))"
+            "({typed} <% {name} AND NOT EXISTS (SELECT 1 FROM unnest($8::text[]) AS term(word) WHERE strpos({name}, bilibi_unaccent(word)) = 0 AND NOT (bilibi_unaccent(word) <% {name})))"
         );
         quality = format!(
-            "CASE WHEN {name} = lower($6::text) THEN 0 WHEN {matched} THEN 1 WHEN {part} THEN 2 ELSE 3 END"
+            "CASE WHEN {name} = {typed} THEN 0 WHEN {matched} THEN 1 WHEN {part} THEN 2 ELSE 3 END"
         );
-        rank = format!(
-            "CASE WHEN {matched} THEN {rank} ELSE word_similarity(lower($6::text), {name}) END"
-        );
+        rank = format!("CASE WHEN {matched} THEN {rank} ELSE word_similarity({typed}, {name}) END");
         matched = format!("{matched} OR {part} OR {close}");
     }
     let at = time_of(table, table.time_field());
@@ -326,8 +365,8 @@ fn branch(planned: &Planned<'_>, limit: i64, prefix: bool, digits: bool, trigram
     format!(
         "(SELECT {kind}::text AS kind, ({key})::text AS id, {title} AS title, {sub0} AS sub0, {sub1} AS sub1, {state} AS state, {inactive} AS inactive, {quality} AS quality, (({rank}) * {boost:.4})::float8 AS rank, {at} AS at, {updated} AS updated FROM {source} r WHERE {matched} {ORDER} LIMIT {limit})",
         kind = literal(kind.id),
-        sub0 = text_of(table, decl.subtitle.first().copied()),
-        sub1 = text_of(table, decl.subtitle.get(1).copied()),
+        sub0 = subtitle_of(planned, 0),
+        sub1 = subtitle_of(planned, 1),
         source = table.scoped_source(),
     )
 }

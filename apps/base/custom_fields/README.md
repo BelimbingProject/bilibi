@@ -48,7 +48,7 @@ Four steps in the owning module.
 
    ```sql
    ALTER TABLE companies ADD COLUMN custom_search_vector tsvector
-     GENERATED ALWAYS AS (jsonb_to_tsvector('simple', custom_fields, '["string"]')) STORED;
+     GENERATED ALWAYS AS (jsonb_to_tsvector('simple', bilibi_searchable_json(custom_fields), '["string"]')) STORED;
    CREATE INDEX companies_custom_search ON companies USING gin (custom_search_vector);
    ```
 

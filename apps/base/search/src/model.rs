@@ -25,8 +25,9 @@ pub struct Searchable {
     /// The field a hit is named by; operators cannot restrict it.
     pub title: &'static str,
     /// Match inside the protected title and accept close spellings. The
-    /// owner's Grid source must expose a title indexed with `lower(title)`
-    /// and `gin_trgm_ops` in the owner's migration.
+    /// owner's Grid source must expose a title indexed with
+    /// `lower(bilibi_searchable(title))` and `gin_trgm_ops` in the owner's
+    /// migration.
     pub title_trigrams: bool,
     /// Up to two fields shown under the title, each left out for a reader
     /// whose role restricts it.
