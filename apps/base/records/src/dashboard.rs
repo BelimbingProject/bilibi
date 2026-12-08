@@ -149,7 +149,7 @@ impl LiveState<Scope, Error> for Panel {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if let LiveInput::Event(value) = request.input {
-                if value["event"].as_str() != Some("grid") {
+                if value["type"].as_str() != Some("grid") {
                     return Err(Error::Invalid);
                 }
                 let values = params::string_values_checked(value, params::FIELD_LIMIT)
@@ -172,8 +172,8 @@ impl LiveState<Scope, Error> for Panel {
     }
 }
 
-// On for every signed-in person. A fresh home shows the catalogue, so this
-// needs no capability and no saved-layout migration.
+// On for every signed-in person. Saved grids gained these panels from
+// base-dashboard-001-home-panels.
 inventory::submit! {
     crate::Contribution::new(
         bilibi_module_registry::contributions::EMBEDS,
