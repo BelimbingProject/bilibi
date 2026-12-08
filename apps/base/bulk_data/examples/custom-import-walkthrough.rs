@@ -296,6 +296,16 @@ async fn check_restricted_viewer(
                 .is_err_and(|error| error.to_string().contains("Only the person who uploaded")),
         )?;
     }
+    let mut page = viewer.page(db, id).await?;
+    let html = viewer
+        .event(db, &mut *page, json!({"type":"start"}))
+        .await?
+        .html;
+    check(
+        "pressing Import on a file that writes a restricted field says which field",
+        html.contains("is restricted for you, so you cannot import it.")
+            && viewer.run(db, id).await?.version == version,
+    )?;
     let own = viewer
         .upload(
             db,

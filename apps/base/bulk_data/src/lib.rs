@@ -1472,9 +1472,12 @@ impl BulkData {
         {
             return Err(refused("run_id", access::OTHER_STARTER));
         }
-        if run.format == Format::Jsonl {
+        // Only the uploader of a CSV has a mapping form to mark fields on.
+        if run.format == Format::Jsonl || run.started_by != scope.user() {
             self.require_fields(client, &at, registered, run, Some(mapping))
                 .await?;
+        }
+        if run.format == Format::Jsonl {
             mapping.check_structured(&run.header, import.duplicates.is_some())?;
             return Ok(at);
         }
