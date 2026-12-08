@@ -442,7 +442,11 @@ async fn main() -> Result<()> {
         .await
         .and_then(|frame| frame["redirect"].as_str().map(str::to_owned))
         .unwrap_or_default();
-    run.expect("sign-out sends the other tab to sign-in", sent == "/", &sent);
+    run.expect(
+        "sign-out sends the other tab to sign-in",
+        sent == "/",
+        &sent,
+    );
     // Back, or a tab that missed the notice, asks for the old page again.
     let stale = get(
         &addr,
@@ -669,10 +673,7 @@ async fn open_page(addr: &str, origin: &str, session: &str, path: &str) -> Resul
         .map_err(internal)?;
     let headers = request.headers_mut();
     headers.insert("Origin", origin.parse().map_err(internal)?);
-    headers.insert(
-        "Cookie",
-        session_cookie(session).parse().map_err(internal)?,
-    );
+    headers.insert("Cookie", session_cookie(session).parse().map_err(internal)?);
     let (mut socket, _) = tokio_tungstenite::connect_async(request)
         .await
         .map_err(internal)?;

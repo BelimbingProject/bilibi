@@ -384,7 +384,7 @@ sudo scripts/install-server.sh tenant-provision production \
     --owner-email owner@acme.example
 ```
 
-Use a separate email address for each first owner. The address must be unused by any staff sign-in on the installation when the invitation is sent and when it is accepted. The link works once and uses the [default invitation duration](../apps/core/user/README.md#membership-invitations). The recipient chooses a password on the invitation page and is signed in. A workspace that requires a second factor continues on the confirmation step. When sign-in cannot finish, the sign-in page shows the invited email and the reason. Acceptance gives the owner a Person, business affiliation and first desk in the primary company.
+Use a separate email address for each first owner. The address must be unused by any staff sign-in on the installation when the invitation is sent and when it is accepted. The link works once and uses the [default invitation duration](../apps/core/user/README.md#membership-invitations). The recipient chooses a password on the invitation page and is signed in, subject to the usual [sign-in checks](../apps/web/README.md#sign-in). Acceptance gives the owner a Person, business affiliation and first desk in the primary company.
 
 The audit log records `user.tenant_owner.invited` as **System · tenant-provision**. The part of the email address before `@` supplies the initial Person name.
 
