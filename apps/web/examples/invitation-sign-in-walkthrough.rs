@@ -303,6 +303,59 @@ async fn main() -> Result<()> {
         allowed.status == 303 && location(&allowed) == "/settings/password",
         location(&allowed),
     );
+    let without_view = post(
+        &addr,
+        &origin,
+        "/login",
+        "bilibi_return=%2Fworkflow%2Fapprovals",
+        &format!(
+            "login%5Bemail%5D={}&login%5Bpassword%5D={MEMBER_PASSWORD}",
+            MEMBER.replace('@', "%40")
+        ),
+    )
+    .await;
+    run.expect(
+        "approvals without their view capability fall back to home",
+        without_view.status == 303 && location(&without_view) == "/dashboard",
+        location(&without_view),
+    );
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
+             SELECT u.tenant_id,u.id,'workflow.approvals.view',true
+             FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE i.email=$1",
+            &[&HELD_MEMBER],
+        )
+        .await?;
+    db.release();
+    let with_view = post(
+        &addr,
+        &origin,
+        "/login",
+        "bilibi_return=%2Fworkflow%2Fapprovals",
+        &format!(
+            "login%5Bemail%5D={}&login%5Bpassword%5D={MEMBER_PASSWORD}",
+            HELD_MEMBER.replace('@', "%40")
+        ),
+    )
+    .await;
+    let approvals = get(
+        &addr,
+        &origin,
+        "/workflow/approvals",
+        &session_cookie(&cookie(&with_view, "__Host-bilibi_session")),
+    )
+    .await;
+    run.expect(
+        "a holder of the view capability resumes approvals and they open",
+        location(&with_view) == "/workflow/approvals" && approvals.status == 200,
+        format!(
+            "location {} page {}",
+            location(&with_view),
+            approvals.status
+        ),
+    );
     let viewer = post(
         &addr,
         &origin,
