@@ -73,6 +73,16 @@ pub(crate) fn bind(
     })
 }
 
+pub(crate) async fn forget_opened(
+    sql: &tokio_postgres::Transaction<'_>,
+    scope: &Scope,
+    grant: &Erasure,
+    user: i64,
+) -> bilibi_database::Result<()> {
+    let bound = BOUND.get().ok_or(Error::Internal)?;
+    bound.records.forget_opened(sql, scope, grant, user).await
+}
+
 fn emails(subject: &Subject) -> Vec<String> {
     subject
         .identifiers
