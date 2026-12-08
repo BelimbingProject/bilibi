@@ -28,7 +28,7 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{Arc, Weak},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::OwnedMutexGuard;
 
@@ -49,8 +49,6 @@ const COUNT_DAYS: i32 = 30;
 const PRUNE_BATCH: i64 = 100;
 /// The longest subject a page may name.
 pub const SUBJECT_MAX: usize = 100;
-/// How long a copy of a challenge ticket waits for the copy ahead of it.
-const TURN_WAIT: Duration = Duration::from_secs(10);
 /// Posted fields one action reads at most; more are refused.
 const FIELDS_MAX: usize = 100;
 /// The audit kinds of a receipt and of an hour of abuse counts.
@@ -588,9 +586,9 @@ impl Public {
             .is_some())
     }
 
-    /// The ticket's turn at the challenge, or `None` when the copy ahead
-    /// still has it after [`TURN_WAIT`].
-    async fn turn(&self, ticket_hash: &[u8]) -> Option<OwnedMutexGuard<()>> {
+    /// The ticket's turn at the challenge: waits for the copy ahead however
+    /// long it takes. A waiting copy holds no database connection.
+    async fn turn(&self, ticket_hash: &[u8]) -> OwnedMutexGuard<()> {
         let lock = {
             let mut all = self.turns.lock().unwrap_or_else(|p| p.into_inner());
             all.retain(|_, lock| lock.strong_count() > 0);
@@ -602,9 +600,7 @@ impl Public {
                     lock
                 })
         };
-        tokio::time::timeout(TURN_WAIT, lock.lock_owned())
-            .await
-            .ok()
+        lock.lock_owned().await
     }
 
     /// The host's call for a POST to an action: every check in order, then
@@ -696,9 +692,7 @@ impl Public {
         // single-use token is spent once. A waiting copy holds no connection.
         let turn = if action.checks.challenge && self.challenge_active(db, scope).await? {
             db.release();
-            let Some(turn) = self.turn(&ticket_hash).await else {
-                return again("busy");
-            };
+            let turn = self.turn(&ticket_hash).await;
             if self.replayed(db, tenant, id, &ticket_hash).await? {
                 return receipt();
             }
@@ -711,6 +705,11 @@ impl Public {
         if action.checks.challenge
             && self.verify_challenge(db, scope, &challenge).await? == Verdict::Fail
         {
+            // Another server process may have passed the challenge for this
+            // ticket meanwhile: its receipt is the answer, not a failure.
+            if self.replayed(db, tenant, id, &ticket_hash).await? {
+                return receipt();
+            }
             return again("challenge");
         }
         let places = match action.checks.places_per_hour {
