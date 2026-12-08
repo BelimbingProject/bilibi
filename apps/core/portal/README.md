@@ -8,7 +8,7 @@ A tenant's customers sign in to its portal (`/portal/...`), never to the staff a
 | --- | --- |
 | Facade | `PortalService`, service `core/portal.access` |
 | Staff page | **Administration → Customer portal** at `/customer-portal` (`admin.portal.view`; writes need `admin.portal.manage`). The site itself is **Administration → Public site** |
-| Portal pages | `/portal` and `/portal/account` (`portal.account.view`) |
+| Portal pages | `/portal`, `/portal/account` and `/portal/notifications` (`portal.account.view`) |
 | Portal role | `portal_customer`, given to every customer an invitation admits: `portal.account.view`, Core Person's `core.person.portal.manage` (the customer's own contact details, [Person](../person/README.md#the-customers-own-details-on-the-portal)), Core Consent's `core.consent.portal.manage` (the customer's own consent decisions, [Consent](../consent/README.md)) and Privacy's `privacy.request.portal.manage` (the customer's own personal-data requests, [Privacy](../../base/privacy/README.md#portal-self-service-requests)) |
 | Settings | `customer_portal.invitation_days` (tenant, default 7), the installation-wide `customer_portal.registration_*` lifetime and abuse limits, and the company retention classes `core/portal.registration_requests` and `core/portal.invitations` |
 | Events | `core/portal.registration_approved` (see Events) |
@@ -34,6 +34,17 @@ The signed-in home page (`/portal`) is a live page that renders `core.portal.wel
 - Admitted embeds mount as live panels inside `LivePanelStack` below the welcome card. Use the anchor ID supplied as `panel` in `PanelSpec.path` for the root element of the fragment.
 
 See the [portal home walkthrough](../../web/examples/portal-reference.rs) for a working provider.
+
+## Notifications
+
+A customer reads what the tenant told them on **Notifications** (`/portal/notifications`, in the portal menu), so a module needs no feed or inbox of its own for customers.
+
+- **To tell a customer something**, call `NotificationBoundary::notify` ([Base Notifications](../../base/notifications/README.md)) in your own transaction with the customer account's user id (`bilibi_user::person_customer_accounts` finds a Person's accounts) and a `Notice` whose `url` is a portal address (`/portal/...`). A customer account is an account like any other to the boundary.
+- **The page** is Core User's list over the customer's own sealed scope ([User](../user/README.md)): All, Unread and Read, newest first, with Mark read, Mark all as read and View details. It refreshes as a notification arrives.
+- **Only their own.** Every read and write names the signed-in customer's account from the `PortalScope`; a notification id of another account answers not found. Marking read is audited as the customer.
+- **Links stay in the portal.** View details follows a notification's link only when it is a portal address; any other link marks the notification read and stays on the page.
+- **On the home.** While any notification is unread, the welcome card links to the page's Unread list with the count ("3 unread notifications"); the line follows a notification as it arrives or is read.
+- The portal has no bell and no To do list: those are the staff shell's.
 
 ## Invitations
 

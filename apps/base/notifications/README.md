@@ -8,6 +8,8 @@ Other modules send notifications through `NotificationBoundary`; Core User store
 
 Call `notify` inside the owner's mutation transaction with a validated `Notice` and explicit recipients. The boundary records each recipient once and wakes them only after commit. Core binds the persistence adapter through `bind` at boot.
 
+A recipient may be a customer account: the customer reads the notice on the portal's Notifications page ([Portal](../../core/portal/README.md#notifications)). Give such a notice a portal address (`/portal/...`) as its link.
+
 `record` tells the acting account about its own write. For a named system principal it validates the title and records no self-notification, because that identity has no account or bell. Ordinary account writes retain their transactional self-notification. A system worker can still call `notify` for explicit people; empty, non-positive and ineligible recipients remain refused.
 
 Use `NotificationBoundary::installation_owner` inside the mutation transaction when an installation-wide notice belongs in the active owner’s bell. Core User resolves the bootstrap account and checks its current standing.

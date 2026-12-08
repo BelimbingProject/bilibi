@@ -1,10 +1,13 @@
 //! The portal's own pages (ADR 16), served to a signed-in customer with its
 //! `PortalScope`: the home (`/portal`), the customer's account
-//! (`/portal/account`), and Core User's authenticator page and step-up
-//! prompt drawn for a customer. All ask for `PORTAL_ACCOUNT` again and read
+//! (`/portal/account`), and Core User's notifications list
+//! (`/portal/notifications`), authenticator page and step-up prompt drawn
+//! for a customer. All ask for `PORTAL_ACCOUNT` again and read
 //! only what the scope names. The pages are built from
 //! the shared header, card and facts models.
-use crate::{facade::PortalService, ACCOUNT_PATH, PORTAL_ACCOUNT, TWO_FACTOR_PATH};
+use crate::{
+    facade::PortalService, ACCOUNT_PATH, NOTIFICATIONS_PATH, PORTAL_ACCOUNT, TWO_FACTOR_PATH,
+};
 use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::contributions::{Access, Embed, EmbedContext, Viewer, EMBEDS};
 use bilibi_module_registry::RegistryError;
@@ -81,6 +84,7 @@ fn render(template: &impl askama::Template) -> Result<Html> {
 /// contributed `portal.home` embeds the signed-in customer may see.
 struct Home {
     access: Arc<PortalService>,
+    users: Arc<bilibi_user::UserService>,
     home_panels: Arc<[HomePanel]>,
     active_panels: Vec<PanelSpec>,
 }
@@ -138,6 +142,24 @@ impl Home {
             ..Header::default()
         })?;
         let mut card = Html::text(&notice["body"]);
+        // What the customer has not read yet, one step from the home.
+        let unread = bilibi_user::PortalNotifications::unread(db, portal).await?;
+        if unread > 0 {
+            let label = match unread {
+                1 => "1 unread notification".to_owned(),
+                2..=99 => format!("{unread} unread notifications"),
+                _ => "99+ unread notifications".to_owned(),
+            };
+            card.push(&render(&ActionLink {
+                id: "portal-home-notifications",
+                icon: "notify",
+                title: "Notifications",
+                // The count opens exactly what it counts.
+                href: &format!("{NOTIFICATIONS_PATH}?filter=unread"),
+                body: Html::text(&label),
+                ..ActionLink::default()
+            })?);
+        }
         card.push(&render(&ActionLink {
             id: "portal-home-account",
             icon: "user-circle",
@@ -185,6 +207,10 @@ impl LiveState<PortalScope, Error> for Home {
     fn panels(&self) -> Vec<PanelSpec> {
         self.active_panels.clone()
     }
+    // The unread line follows a notification as it arrives or is read.
+    fn subscriptions(&mut self) -> Vec<bilibi_ui::page::Subscription> {
+        vec![self.users.notifications.subscribe()]
+    }
 }
 
 impl Pages {
@@ -198,8 +224,13 @@ impl Pages {
         portal: &PortalScope,
     ) -> Result<Option<Box<dyn LiveState<PortalScope, Error>>>> {
         Ok(match request.operation {
+            "notifications" => Some(Box::new(bilibi_user::PortalNotifications::new(
+                self.users.clone(),
+                request.query,
+            )?)),
             "home" => Some(Box::new(Home {
                 access: self.access.clone(),
+                users: self.users.clone(),
                 home_panels: self.home_panels.clone(),
                 active_panels: Vec::new(),
             })),
@@ -300,6 +331,7 @@ impl Page<PortalScope, Error> for Pages {
         match operation {
             "home" => Some("Home"),
             "account" => Some("My account"),
+            "notifications" => Some("Notifications"),
             "two_factor" => Some("Authenticator app"),
             "setup_two_factor" => Some("Set up 2FA to continue"),
             "confirm" => Some("Confirm it is you"),
@@ -352,7 +384,7 @@ impl Page<PortalScope, Error> for Pages {
         Box::pin(async move {
             if !matches!(
                 request.operation,
-                "home" | "two_factor" | "setup_two_factor" | "confirm"
+                "home" | "notifications" | "two_factor" | "setup_two_factor" | "confirm"
             ) {
                 return Ok(None);
             }
