@@ -232,6 +232,10 @@ pub(crate) struct Exchange {
     /// Policy refusal code to record on the connection, extracted by
     /// [`policy_refusal_code`].
     pub(crate) refusal: Option<String>,
+    /// Class stored on the exchange row. Set for a policy refusal and for an
+    /// MCP `isError` tool result, including HTTP 200, which would otherwise
+    /// record as a successful save.
+    pub(crate) error_class: Option<String>,
 }
 
 /// Extract a recordable policy refusal code from a `/api/v1` or `/mcp` error body.
@@ -246,6 +250,29 @@ pub(crate) fn policy_refusal_code(body: &Value) -> Option<String> {
             | "step_up_required"
     )
     .then(|| code.to_owned())
+}
+
+/// Error class of an MCP tool result that failed with `isError`. `None` when
+/// the tool succeeded. A missing or unsafe code is `tool_error`, so the row
+/// still records a failure the activity list can name.
+pub(crate) fn mcp_is_error_class(reply: &Value) -> Option<String> {
+    if reply.pointer("/result/isError").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    Some(
+        reply
+            .pointer("/result/structuredContent/error")
+            .and_then(Value::as_str)
+            .filter(|code| {
+                !code.is_empty()
+                    && code.len() <= 64
+                    && code
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            })
+            .unwrap_or("tool_error")
+            .to_owned(),
+    )
 }
 
 async fn record(State(app): State<App>, mut request: Request, next: Next) -> Response {
@@ -327,6 +354,10 @@ async fn record(State(app): State<App>, mut request: Request, next: Next) -> Res
             .map(|client| client.as_str().to_owned()),
         correlation_id: Some(trace.clone()),
         targets: exchange.targets,
+        error_class: exchange
+            .error_class
+            .clone()
+            .or_else(|| exchange.refusal.clone()),
         ..Incoming::default()
     };
     let integration = &app.api.integration;
@@ -1023,7 +1054,8 @@ impl Agent {
             reported: None,
             client_identity: None,
             targets,
-            refusal,
+            refusal: refusal.clone(),
+            error_class: refusal,
             idle_poll: false,
         });
         response

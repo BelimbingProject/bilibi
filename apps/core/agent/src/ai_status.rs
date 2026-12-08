@@ -78,7 +78,7 @@ struct ActivityView {
     /// connection is revoked; empty when the connection is not the person's.
     app: String,
     /// A refusal or failure, in words; empty when the request succeeded.
-    outcome: &'static str,
+    outcome: String,
 }
 
 #[derive(Template)]
@@ -447,6 +447,19 @@ impl AiStatus {
     fn what(&self, row: &Summary, names: &HashMap<(String, String), String>) -> String {
         let step = self.step(&row.operation);
         let described = self.described(&row.targets, names);
+        // HTTP 200 with an error class is an MCP `isError` tool result. Saying
+        // it saved or prepared the change would be false.
+        if refused_tool(row) {
+            return match (step, described) {
+                (Step::Read, Some(what)) => format!("Did not read {what}"),
+                (Step::Plan, Some(what)) => format!("Did not prepare a change to {what}"),
+                (Step::Commit, Some(what)) => format!("Did not save a change to {what}"),
+                (Step::Read, None) => "Did not read records".to_owned(),
+                (Step::Plan, None) => "Did not prepare a change".to_owned(),
+                (Step::Commit, None) => "Did not save a change".to_owned(),
+                (Step::Other, _) => "Did not complete the request".to_owned(),
+            };
+        }
         match (step, described) {
             (Step::Read, Some(what)) => format!("Read {what}"),
             (Step::Plan, Some(what)) => format!("Prepared a change to {what} for you to review"),
@@ -708,15 +721,26 @@ fn listed(row: &Summary) -> bool {
         || operation.starts_with("/api/v1/guides/")
         || operation.starts_with("/api/v1/operations/") && !operation.ends_with("/call"))
 }
-fn outcome(row: &Summary) -> &'static str {
+/// An MCP tool failure is HTTP 200 with `error_class` set. An HTTP error
+/// keeps the status words even when a class was also stored.
+fn refused_tool(row: &Summary) -> bool {
+    row.error_class.is_some() && row.response_status.is_none_or(|status| status < 400)
+}
+fn outcome(row: &Summary) -> String {
+    if refused_tool(row) {
+        return match row.error_class.as_deref() {
+            Some(code) => super::refusal_words(code),
+            None => "Refused".to_owned(),
+        };
+    }
     match row.response_status {
-        Some(401) => "Sign-in needed",
-        Some(403) => "Not allowed",
-        Some(404) => "Not found",
-        Some(429) => "Too many requests",
-        Some(400..=499) => "Refused",
-        Some(500..) => "Failed",
-        _ => "",
+        Some(401) => "Sign-in needed".to_owned(),
+        Some(403) => "Not allowed".to_owned(),
+        Some(404) => "Not found".to_owned(),
+        Some(429) => "Too many requests".to_owned(),
+        Some(400..=499) => "Refused".to_owned(),
+        Some(500..) => "Failed".to_owned(),
+        _ => String::new(),
     }
 }
 fn capitalised(word: &str) -> String {
