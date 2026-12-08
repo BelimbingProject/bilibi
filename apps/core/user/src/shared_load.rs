@@ -91,6 +91,31 @@ pub async fn try_claim_shared_load(
     set_share(tx, user, total, false).await
 }
 
+/// Sets what `user` holds in the caller's tenant to `total` percent when that
+/// does not raise it, without the person's lock. A raise answers `false` and
+/// writes nothing; the caller then uses [`try_claim_shared_load`]. A lower or
+/// an unchanged total is written in this transaction even when another
+/// transaction holds the person's lock. 0 clears the row.
+pub async fn keep_shared_load(
+    tx: &mut MutationTransaction<'_>,
+    user: i64,
+    total: i64,
+) -> Result<bool> {
+    if total < 0 {
+        return Err(Error::Invalid);
+    }
+    let tenant = tx.context().tenant;
+    let Some(identity) = staff_identity(tx.sql(), tenant, user).await? else {
+        return Ok(true);
+    };
+    let reported = reported_share(tx.sql(), identity, tenant).await?;
+    if total > reported {
+        return Ok(false);
+    }
+    write_share(tx, identity, tenant, user, reported, total).await?;
+    Ok(true)
+}
+
 async fn set_share(
     tx: &mut MutationTransaction<'_>,
     user: i64,
@@ -104,35 +129,59 @@ async fn set_share(
     let Some(identity) = staff_identity(tx.sql(), tenant, user).await? else {
         return Ok(true);
     };
-    let sql = tx.sql();
-    let held = if wait {
-        sql.execute(
-            "SELECT pg_advisory_xact_lock(hashtextextended('core/user.shared_load:' || ($1::bigint)::text, 0))",
-            &[&identity],
-        )
-        .await?;
-        true
-    } else {
-        sql.query_one(
-            "SELECT pg_try_advisory_xact_lock(hashtextextended('core/user.shared_load:' || ($1::bigint)::text, 0))",
-            &[&identity],
-        )
-        .await?
-        .get(0)
+    let reported = {
+        let sql = tx.sql();
+        let held = if wait {
+            sql.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended('core/user.shared_load:' || ($1::bigint)::text, 0))",
+                &[&identity],
+            )
+            .await?;
+            true
+        } else {
+            sql.query_one(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended('core/user.shared_load:' || ($1::bigint)::text, 0))",
+                &[&identity],
+            )
+            .await?
+            .get(0)
+        };
+        if !held {
+            return Ok(false);
+        }
+        let reported = reported_share(sql, identity, tenant).await?;
+        if total > reported && held_elsewhere(sql, identity, tenant).await? + total > WHOLE {
+            return Ok(false);
+        }
+        reported
     };
-    if !held {
-        return Ok(false);
-    }
-    let reported: i64 = sql
+    write_share(tx, identity, tenant, user, reported, total).await?;
+    Ok(true)
+}
+
+async fn reported_share(
+    sql: &(impl GenericClient + Sync),
+    identity: i64,
+    tenant: i64,
+) -> Result<i64> {
+    Ok(sql
         .query_opt(
             "SELECT percent::bigint FROM user_shared_load WHERE identity_id=$1 AND tenant_id=$2",
             &[&identity, &tenant],
         )
         .await?
-        .map_or(0, |row| row.get(0));
-    if total > reported && held_elsewhere(sql, identity, tenant).await? + total > WHOLE {
-        return Ok(false);
-    }
+        .map_or(0, |row| row.get(0)))
+}
+
+async fn write_share(
+    tx: &mut MutationTransaction<'_>,
+    identity: i64,
+    tenant: i64,
+    user: i64,
+    reported: i64,
+    total: i64,
+) -> Result<()> {
+    let sql = tx.sql();
     if total == 0 {
         sql.execute(
             "DELETE FROM user_shared_load WHERE identity_id=$1 AND tenant_id=$2",
@@ -140,10 +189,10 @@ async fn set_share(
         )
         .await?;
     } else {
-        let total = i32::try_from(total).map_err(|_| Error::Invalid)?;
+        let stored = i32::try_from(total).map_err(|_| Error::Invalid)?;
         sql.execute(
             "INSERT INTO user_shared_load(identity_id,tenant_id,user_id,percent) VALUES($1,$2,$3,$4) ON CONFLICT(identity_id,tenant_id) DO UPDATE SET user_id=EXCLUDED.user_id,percent=EXCLUDED.percent,changed_at=now()",
-            &[&identity, &tenant, &user, &total],
+            &[&identity, &tenant, &user, &stored],
         )
         .await?;
     }
@@ -156,5 +205,5 @@ async fn set_share(
         })
         .await?;
     }
-    Ok(true)
+    Ok(())
 }

@@ -48,7 +48,9 @@ mod reset;
 mod retention;
 mod scim;
 mod shared_load;
-pub use shared_load::{claim_shared_load, has_shared_room, try_claim_shared_load};
+pub use shared_load::{
+    claim_shared_load, has_shared_room, keep_shared_load, try_claim_shared_load,
+};
 mod sign_in;
 mod sign_in_alert;
 mod sign_in_identity;

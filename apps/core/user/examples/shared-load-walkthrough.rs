@@ -4,7 +4,9 @@
 //! tenant's change is audited in that tenant alone. Run it against a migrated
 //! disposable database with `BILIBI_SHARED_LOAD_DEMO=disposable`.
 use bilibi_database::{Error, MutationBoundary, Result};
-use bilibi_user::{has_shared_room, try_claim_shared_load, UserService};
+use bilibi_user::{
+    claim_shared_load, has_shared_room, keep_shared_load, try_claim_shared_load, UserService,
+};
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -116,6 +118,41 @@ async fn main() -> Result<()> {
         );
     }
     println!("{} audit rows, each in its own tenant", rows.len());
+
+    // A lower is written while another transaction holds the person's lock.
+    assert!(claim(&tenant_one, a, 0).await?);
+    assert!(claim(&tenant_two, b, 0).await?);
+    assert!(claim(&tenant_one, a, 60).await?);
+    let mut holder = bilibi_walkthrough_fixture::checking().await?;
+    let mut held = boundary
+        .begin(
+            &mut holder,
+            tenant_two.mutation_context("walkthrough.shared_load.hold"),
+        )
+        .await?;
+    assert!(claim_shared_load(&mut held, b, 40).await?);
+    let mut releaser = bilibi_walkthrough_fixture::checking().await?;
+    let mut release = boundary
+        .begin(
+            &mut releaser,
+            tenant_one.mutation_context("walkthrough.shared_load.release"),
+        )
+        .await?;
+    assert!(keep_shared_load(&mut release, a, 0).await?);
+    release.commit().await?;
+    let left: i64 = client
+        .query_one(
+            "SELECT COALESCE((SELECT percent FROM user_shared_load WHERE tenant_id=$1 AND user_id=$2), 0)::bigint",
+            &[&ta, &a],
+        )
+        .await?
+        .get(0);
+    assert_eq!(
+        left, 0,
+        "a release is written while the person lock is held"
+    );
+    held.rollback().await?;
+    println!("tenant {ta} released 60 to 0 while tenant {tb} held the person lock");
 
     // A membership that is gone stops holding anything.
     client
