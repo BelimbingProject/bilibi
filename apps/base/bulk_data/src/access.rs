@@ -168,7 +168,7 @@ impl BulkData {
             [] => Err(crate::refused(
                 "company_id",
                 &format!(
-                    "You have no access to import {} for any company; ask a tenant owner for a role at one.",
+                    "You have no access to import {} for any company; ask a tenant owner for a desk and a role at one.",
                     registered.label.to_lowercase()
                 ),
             )),

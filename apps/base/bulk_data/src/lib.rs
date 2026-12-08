@@ -565,7 +565,6 @@ impl BulkData {
         }
     }
 
-    /// The tenant's companies a company-scoped record type's file may be for.
     /// The tenant's companies the person may import `record_type` into: the
     /// companies their role reaches for it (ADR 19).
     pub(crate) async fn import_companies(
@@ -580,6 +579,11 @@ impl BulkData {
         let mut reached = Vec::new();
         for company in files::companies(client, scope).await? {
             let id = company.id.get();
+            if access::outside_company(scope, registered.company_scoped, id)
+                && !bilibi_tenancy::reaches_work_company(client, scope, company.id).await?
+            {
+                continue;
+            }
             if self
                 .import_scope(client, scope, registered, id)
                 .await?
