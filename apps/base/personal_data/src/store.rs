@@ -198,12 +198,16 @@ pub enum Withheld {
     NotCleared,
     /// Its bytes are no longer stored.
     Missing,
+    /// It is too large to hold in the bundle's memory (a streamed recording
+    /// above the store's whole-file limit); an operator can raise the limit.
+    TooLarge,
 }
 impl Withheld {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::NotCleared => "not_cleared",
             Self::Missing => "missing",
+            Self::TooLarge => "too_large",
         }
     }
 }

@@ -685,6 +685,43 @@ async fn main() -> DbResult<()> {
         "an empty suffix cannot be satisfied",
         matches!(empty_suffix, Ok(Part::Unsatisfiable { .. })),
     );
+    // The window lives in the database, so every server process shares it:
+    // one row for this reader and file, and once it is older than ten
+    // minutes the next range is recorded again.
+    let windows = client
+        .execute(
+            "UPDATE base_media_playback_windows SET recorded_at = now() - interval '11 minutes' WHERE attachment_public_id=$1",
+            &[&recording.public_id],
+        )
+        .await?;
+    check(
+        &mut failed,
+        &format!("the window is one database row for the reader and file ({windows})"),
+        windows == 1,
+    );
+    let before_again = count(&client, &downloads).await?;
+    let again = media
+        .open_attachment_range(
+            db,
+            &peer,
+            &recording.public_id,
+            Some(ByteRange::Between(0, 9)),
+        )
+        .await
+        .map(|file| file.part);
+    check(
+        &mut failed,
+        "a range after the window ended is recorded again",
+        again.is_ok() && count(&client, &downloads).await? - before_again == 1,
+    );
+    let too_large = media
+        .download_attachment(db, &peer, &recording.public_id)
+        .await;
+    check(
+        &mut failed,
+        "a whole-file read of the 200 MiB recording is refused before any byte is read",
+        matches!(too_large, Err(bilibi_media::Error::TooLargeToLoad)),
+    );
     let whole = media
         .open_attachment(db, &peer, &recording.public_id)
         .await
@@ -729,7 +766,7 @@ async fn main() -> DbResult<()> {
     check(
         &mut failed,
         "a whole download is always recorded; unsatisfiable ranges never are",
-        after_whole == 2,
+        after_whole == 3,
     );
     let other_reader = media
         .open_attachment_range(

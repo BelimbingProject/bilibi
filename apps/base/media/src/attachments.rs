@@ -32,7 +32,6 @@ pub(crate) use drafts::{CleanupJob, DRAFT_HANDLER};
 pub use personal_data::{
     AttachmentErasure, ErasedAttachment, Removal, ASSET_KIND, ATTACHMENT_KIND,
 };
-pub(crate) use playback::Playbacks;
 
 /// The record a file belongs to, named as the owner registered it
 /// (`orders.order`, the order's id). Callers' ids are requests, never proof.
@@ -466,20 +465,26 @@ impl Media {
     /// this scope *now*. Releases the pooled checkout while waiting for a load
     /// slot and reading storage, then rechecks live owner permission and scan
     /// state and records `media.attachment.downloaded` before returning bytes.
+    /// A file above `media.max_bytes` (a streamed recording) is refused
+    /// `TooLargeToLoad` and nothing is recorded: send it with
+    /// [`Media::open_attachment`].
     pub async fn download_attachment(
         &self,
         db: &mut Db,
         scope: &Scope,
         public_id: &str,
     ) -> Result<StreamFile> {
-        let (asset, roots) = {
+        let (asset, roots, max) = {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
             let (asset, _) = self.downloadable(&**client, scope, public_id).await?;
             let roots = self.disks(&**client).await?;
-            (asset, roots)
+            let (max, _) = self.limits(&**client).await?;
+            (asset, roots, max)
         };
         release_if_idle(db);
-        let bytes = self.load(&roots, &asset.disk, &asset.key).await?;
+        let bytes = self
+            .load(&roots, &asset.disk, &asset.key, Some(max))
+            .await?;
         {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
             let (current, trail) = self.downloadable(&**client, scope, public_id).await?;
