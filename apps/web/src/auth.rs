@@ -41,6 +41,12 @@ const WORKSPACE: &str = "/dashboard";
 const FLASH_COOKIE: &str = "bilibi_flash";
 /// Short-lived browser binding for the protected page a sign-in should resume.
 const RETURN_COOKIE: &str = "bilibi_return";
+/// Set by an explicit sign-out for [`RETURN_SECONDS`], or until the next
+/// sign-in. A page asked for meanwhile (another tab, Back) is not kept for
+/// whoever comes next.
+const SIGNED_OUT_COOKIE: &str = "bilibi_signed_out";
+/// How long the browser keeps a return page, and a sign-out refuses a new one.
+const RETURN_SECONDS: u32 = 600;
 pub const FLASH_RESET: &str = "reset";
 pub const FLASH_EXPIRED: &str = "expired";
 const FLASH_KEYS: [&str; 2] = [FLASH_RESET, FLASH_EXPIRED];
@@ -262,10 +268,17 @@ pub fn sign_in_redirect(app: &App, had_credential: bool) -> Response {
     response
 }
 
-/// Keep a same-origin GET address across sign-in.
-pub fn sign_in_redirect_to(app: &App, had_credential: bool, return_to: Option<&str>) -> Response {
+/// Keep a same-origin GET address across sign-in. Shortly after a sign-out only
+/// an invitation link is kept: it is for whoever signs in to accept it.
+pub fn sign_in_redirect_to(
+    app: &App,
+    headers: &HeaderMap,
+    had_credential: bool,
+    return_to: Option<&str>,
+) -> Response {
     let mut response = sign_in_redirect(app, had_credential);
-    if let Some(return_to) = return_to {
+    let signed_out = cookie(headers, SIGNED_OUT_COOKIE).is_some();
+    if let Some(return_to) = return_to.filter(|path| !signed_out || path.starts_with("/accept/")) {
         set_return(app, &mut response, Some(return_to));
     }
     response
@@ -275,14 +288,14 @@ pub(crate) fn set_return(app: &App, response: &mut Response, return_to: Option<&
     if let Some(return_to) = return_to.filter(|address| safe_return_to(app, address)) {
         let value = url::form_urlencoded::byte_serialize(return_to.as_bytes()).collect::<String>();
         let cookie = format!(
-            "{RETURN_COOKIE}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600{}",
+            "{RETURN_COOKIE}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={RETURN_SECONDS}{}",
             secure(app)
         );
         if let Ok(value) = HeaderValue::from_str(&cookie) {
             response.headers_mut().append(header::SET_COOKIE, value);
         }
     } else {
-        clear_return(response);
+        clear_return(app, response);
     }
 }
 
@@ -291,6 +304,7 @@ fn safe_return_to(app: &App, address: &str) -> bool {
         || !address.starts_with('/')
         || address.starts_with("//")
         || address.contains('\\')
+        || address.chars().any(char::is_control)
     {
         return false;
     }
@@ -309,11 +323,35 @@ fn return_destination(app: &App, headers: &HeaderMap) -> Option<String> {
     safe_return_to(app, &address).then_some(address)
 }
 
-fn clear_return(response: &mut Response) {
-    response.headers_mut().append(
-        header::SET_COOKIE,
-        HeaderValue::from_static("bilibi_return=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"),
+fn clear_return(app: &App, response: &mut Response) {
+    let cookie = format!(
+        "{RETURN_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{}",
+        secure(app)
     );
+    if let Ok(value) = HeaderValue::from_str(&cookie) {
+        response.headers_mut().append(header::SET_COOKIE, value);
+    }
+}
+
+/// Drops the return page at an explicit sign-out and refuses a stale one.
+pub(crate) fn drop_return(app: &App, response: &mut Response) {
+    clear_return(app, response);
+    set_signed_out(app, response, true);
+}
+
+fn set_signed_out(app: &App, response: &mut Response, signed_out: bool) {
+    let (value, age) = if signed_out {
+        ("1", RETURN_SECONDS)
+    } else {
+        ("", 0)
+    };
+    let cookie = format!(
+        "{SIGNED_OUT_COOKIE}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={age}{}",
+        secure(app)
+    );
+    if let Ok(value) = HeaderValue::from_str(&cookie) {
+        response.headers_mut().append(header::SET_COOKIE, value);
+    }
 }
 
 /// The instance badge under the brand. A failed settings read degrades to no
@@ -648,7 +686,7 @@ pub async fn login(
             }
             Ok(response)
         }
-        Ok(session) => admitted(db, &app, &headers, peer, session).await,
+        Ok(session) => admitted(db, &app, &headers, peer, session, true).await,
 
         Err(CredentialError::Rejected) => {
             // Reported twice over: the announced alert for
@@ -725,9 +763,10 @@ async fn admitted(
     headers: &HeaderMap,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     session: bilibi_user::Login,
+    resume: bool,
 ) -> std::result::Result<Response, HttpError> {
     let new_scope = app.security.guard(db, &session.token).await?;
-    let active_target = match tenant_entry(headers) {
+    let active_target = match tenant_entry(headers).filter(|_| resume) {
         Some(target) if signed_in(db, app, headers).await => Some(target),
         _ => None,
     };
@@ -776,18 +815,18 @@ async fn admitted(
         session.token
     );
     // The account's chosen landing page when it still may open it; else the
-    // workspace. Across a tenant switch, verify the return page is admitted in
-    // the new tenant and fall back to `/dashboard` when unavailable.
-    let destination = match return_destination(app, headers) {
-        Some(destination) if tenant_switched => {
-            crate::shell::tenant_destination(db, app, &new_scope, Some(&destination)).await
+    // workspace. A return page this session cannot open falls back to it.
+    let home = app
+        .user
+        .landing_route(db, &session.token)
+        .await?
+        .unwrap_or_else(|| WORKSPACE.to_owned());
+    let destination = match return_destination(app, headers).filter(|_| resume) {
+        Some(path) if tenant_switched => {
+            crate::shell::tenant_destination(db, app, &new_scope, Some(&path)).await
         }
-        Some(destination) => destination,
-        None => app
-            .user
-            .landing_route(db, &session.token)
-            .await?
-            .unwrap_or_else(|| WORKSPACE.to_owned()),
+        Some(path) if crate::routes::may_resume(db, app, &new_scope, &path).await => path,
+        _ => home,
     };
     let mut response = Redirect::to(&destination).into_response();
     response.headers_mut().insert(
@@ -796,7 +835,8 @@ async fn admitted(
     );
     clear_pending(app, &mut response);
     clear_tenant_entry(&mut response);
-    clear_return(&mut response);
+    clear_return(app, &mut response);
+    set_signed_out(app, &mut response, false);
     Ok(response)
 }
 fn pending_ended(app: &App) -> Response {
@@ -915,7 +955,7 @@ pub async fn challenge(
                 challenge_card(db, &app,token,&submission.method,&message,"").await
             }
             "verify" => match app.user.complete_sign_in(db, token,&submission.csrf,&submission.method,&submission.code).await? {
-                Some(session) => admitted(db, &app,&headers,peer,session).await,
+                Some(session) => admitted(db, &app, &headers, peer, session, true).await,
                 None => challenge_card(db, &app,token,&submission.method,"","The code was not accepted. Check it or wait if too many attempts were made.").await,
             },
             _ => Err(Error::Invalid.into()),
@@ -1283,6 +1323,7 @@ pub async fn invitation_page(
         let back = format!("/accept/{raw_token}");
         return Ok(sign_in_redirect_to(
             &app,
+            &headers,
             token(&headers).is_ok(),
             Some(&back),
         ));
@@ -1308,8 +1349,14 @@ pub struct InvitationSubmission {
     password_confirmation: String,
 }
 
+/// What the sign-in card says when the password is saved but this request
+/// could not open a session. A required second factor continues on the
+/// challenge page instead, without asking for the password again.
+const INVITATION_SIGN_IN: &str =
+    "Your password is saved. Sign in with the email and password you just chose.";
+
 /// `POST /accept/{token}`: joins with the current sign-in, or creates the
-/// invited address's first sign-in with the chosen password.
+/// invited address's first sign-in with the chosen password and signs them in.
 pub async fn accept_invitation(
     State(app): State<App>,
     headers: HeaderMap,
@@ -1335,6 +1382,7 @@ pub async fn accept_invitation(
         let back = format!("/accept/{raw_token}");
         return Ok(sign_in_redirect_to(
             &app,
+            &headers,
             token(&headers).is_ok(),
             Some(&back),
         ));
@@ -1358,35 +1406,71 @@ pub async fn accept_invitation(
     }
     let accepted = if form.new_sign_in {
         app.user
-            .accept_new_member_invitation(db, &raw_token, &submission.password)
+            .accept_new_member_invitation_with_return(db, &raw_token, &submission.password)
             .await
+            .map(|(_, email)| Some(email))
     } else {
         app.user
             .accept_member_invitation(db, scope.as_ref().expect("checked above"), &raw_token)
             .await
+            .map(|_| None)
     };
     match accepted {
-        Ok(_) => {
-            let (message, href, action) = if form.new_sign_in {
-                (
-                    "Your sign-in is ready. Sign in with the password you chose.",
-                    "/",
-                    "Go to sign in",
-                )
-            } else {
-                (
-                    "The invitation is accepted. You can return to your workspace.",
-                    WORKSPACE,
-                    "Open workspace",
-                )
-            };
+        Ok(Some(email)) => {
+            // The link proved the address and the password was just set.
+            // Land on home, whatever this browser was doing before.
+            match app.user.login(db, &email, &submission.password).await {
+                Ok(session) if !session.pending => {
+                    admitted(db, &app, &headers, peer, session, false).await
+                }
+                Ok(session) => {
+                    let mut response = Redirect::to("/login/challenge").into_response();
+                    set_pending(&app, &mut response, &session.token)?;
+                    clear_tenant_entry(&mut response);
+                    clear_return(&app, &mut response);
+                    response.headers_mut().append(
+                        header::SET_COOKIE,
+                        HeaderValue::from_static(
+                            "__Host-bilibi_session=; HttpOnly; SameSite=Lax; Secure; Path=/; Max-Age=0",
+                        ),
+                    );
+                    Ok(response)
+                }
+                Err(CredentialError::Other(error)) => Err(error.into()),
+                Err(error) => {
+                    let (notice, status) = match error {
+                        CredentialError::CompanySignInRequired
+                        | CredentialError::WorkspaceUnavailable => {
+                            (error.to_string(), StatusCode::FORBIDDEN)
+                        }
+                        _ => (INVITATION_SIGN_IN.into(), StatusCode::OK),
+                    };
+                    let mut response = login_card(
+                        db,
+                        &app,
+                        LoginForm {
+                            email,
+                            notice,
+                            ..LoginForm::default()
+                        },
+                        FlashMap::default(),
+                        status,
+                    )
+                    .await?;
+                    clear_tenant_entry(&mut response);
+                    clear_return(&app, &mut response);
+                    Ok(response)
+                }
+            }
+        }
+        Ok(None) => {
             invitation_result(
                 db,
                 &app,
                 &format!("Joined {}", invitation.tenant_name),
-                message,
-                href,
-                action,
+                "The invitation is accepted. You can return to your workspace.",
+                WORKSPACE,
+                "Open workspace",
                 StatusCode::OK,
             )
             .await
@@ -1513,7 +1597,7 @@ pub async fn sso_callback(
         .await;
     let mut response=match outcome{
         Ok(bilibi_user::IdentityOutcome::SignIn(login)) if login.pending=>{let mut response=Redirect::to("/login/challenge").into_response();set_pending(&app,&mut response,&login.token)?;response},
-        Ok(bilibi_user::IdentityOutcome::SignIn(login))=>admitted(db, &app,&headers,peer,login).await?,
+        Ok(bilibi_user::IdentityOutcome::SignIn(login))=>admitted(db, &app,&headers,peer,login,true).await?,
         Ok(bilibi_user::IdentityOutcome::Proof{code,back})=>{
             let secret=bilibi_ui::SecretInput::new("provider-proof","provider-proof","Confirmation code").label("Confirmation code").value(code).hint("Use this once for the access you requested. It expires in two minutes.");
             let link=bilibi_ui::Button{href:&back,body:Html::text("Continue"),..Default::default()};

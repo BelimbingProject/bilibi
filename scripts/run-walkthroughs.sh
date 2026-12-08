@@ -314,6 +314,7 @@ WALKTHROUGHS=(
   'web|site-boundary|apps/web|site-boundary-walkthrough|migrate||-'
   'web|session-place|apps/web|session-place-walkthrough|none|BILIBI_SESSION_PLACE_WALKTHROUGH=disposable BILIBI_SESSION_PLACE_ROOT=@/place|-'
   'web|operator-delete-isolation|apps/web|operator-delete-isolation-walkthrough|migrate|BILIBI_OPERATOR_DELETE_ISOLATION_DEMO=disposable BILIBI_MAIL_DIR=@/mailbox -MAIL_HOST|-'
+  'web|invitation-sign-in|apps/web|invitation-sign-in-walkthrough|none|BILIBI_INVITATION_SIGN_IN_DEMO=disposable BILIBI_MAIL_DIR=@/mailbox -MAIL_HOST|-'
 
   # Each mounts a container from fixtures/containers, rebuilds, runs and unmounts.
   # events-reference: the publisher alone, then both, then the subscriber alone,

@@ -848,10 +848,7 @@ pub(crate) async fn tenant_destination(
         {
             let role_url = format!("/authz/roles/{id}");
             if let Ok((bound, _)) = crate::routes::resolve(app, &role_url) {
-                if crate::routes::admit_scope(db, app, bound.route.access, scope, None)
-                    .await
-                    .is_ok()
-                {
+                if crate::routes::may_open(db, app, bound.route.access, scope).await {
                     // The role page still proves that the role is visible in
                     // this tenant and checks permission before every write.
                     return role_url;
@@ -863,29 +860,8 @@ pub(crate) async fn tenant_destination(
     let Some((path, access)) = back.and_then(|back| tenant_return_route(app, back)) else {
         return DASHBOARD_PATH.to_owned();
     };
-    if crate::routes::admit_scope(db, app, access, scope, None)
-        .await
-        .is_err()
-    {
+    if !crate::routes::may_open(db, app, access, scope).await {
         return DASHBOARD_PATH.to_owned();
-    }
-    if matches!(
-        access.base(),
-        Access::OperatorCapability(bilibi_base::system::INSTANCE_MANAGE)
-    ) {
-        let Ok(instances) = app
-            .services
-            .get::<bilibi_base::system::Instances>(bilibi_base::system::SERVICE)
-        else {
-            return DASHBOARD_PATH.to_owned();
-        };
-        if !instances
-            .is_core_administrator(db, scope)
-            .await
-            .unwrap_or(false)
-        {
-            return DASHBOARD_PATH.to_owned();
-        }
     }
     path.to_owned()
 }

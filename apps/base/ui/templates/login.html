@@ -9,13 +9,14 @@
 <div class="flex flex-col gap-4">
 {% call credential::heading(title="Sign in", quiet=true) %}{% endcall %}
 {% if session_expired %}<div id="login-session-expired">{% call feedback::alert(kind=bilibi_ui::StatusKind::Warning) %}Your session expired. Sign in again to continue.{% endcall %}</div>{% endif %}
+{% if !notice.is_empty() %}<div id="login-notice">{% call feedback::alert(kind=bilibi_ui::StatusKind::Info) %}{{ notice }}{% endcall %}</div>{% endif %}
 {% if reauthenticating %}<div id="login-tenant-entry">{% call feedback::alert(kind=bilibi_ui::StatusKind::Info) %}Sign in again to enter the selected workspace. Your current workspace stays open until this succeeds.{% endcall %}<div class="mt-2 text-right">{% call ui::action_link(id="login-cancel-tenant-entry", icon="", href="/login?cancel-tenant-entry=1", title="Return to the current workspace") %}Cancel workspace switch{% endcall %}</div></div>{% endif %}
 {% if !form_error.is_empty() %}<div id="login-form-error">{% call feedback::alert(kind=bilibi_ui::StatusKind::Error, id="login-form-error-1") %}{{ form_error }}{% endcall %}</div>{% endif %}
 {% if !sso_public.is_empty() %}
 {% let destination = "/login/sso/{}/start"|format(sso_public) %}
 {% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, href=destination, id="sso-start", class="w-full") %}{{ sso_label }}{% endcall %}
 {% endif %}
-<form id="login-form" method="post" class="flex flex-col">
+<form id="login-form" method="post" action="/login{% if !sso_public.is_empty() %}?sso={{ sso_public }}{% endif %}" class="flex flex-col">
 {{ email }}
 {{ password }}
 {% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, id="login-submit", class="mt-1 w-full", button_type="submit", working="Signing in…") %}Sign in{% endcall %}

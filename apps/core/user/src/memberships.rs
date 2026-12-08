@@ -782,12 +782,27 @@ impl UserService {
     }
 
     /// Accepts an invitation for a new address and creates its home sign-in.
+    /// Returns the user. The acceptance page never renders the invited address.
     pub async fn accept_new_member_invitation(
         &self,
         db: &mut Db,
         raw_token: &str,
         password: &str,
     ) -> std::result::Result<i64, InvitationError> {
+        Ok(self
+            .accept_new_member_invitation_with_return(db, raw_token, password)
+            .await?
+            .0)
+    }
+
+    /// Same acceptance as [`Self::accept_new_member_invitation`], also returning
+    /// the invited address so the host can sign the new member in.
+    pub async fn accept_new_member_invitation_with_return(
+        &self,
+        db: &mut Db,
+        raw_token: &str,
+        password: &str,
+    ) -> std::result::Result<(i64, String), InvitationError> {
         if !token_shaped(raw_token) {
             return Err(InvitationError::Link);
         }
@@ -838,7 +853,9 @@ impl UserService {
             Some(identity) => {
                 finish_orphan_acceptance(&mut tx, raw_token, tenant, user, identity, hash).await
             }
-            None => finish_new_acceptance(&mut tx, raw_token, tenant, user, email, hash).await,
+            None => {
+                finish_new_acceptance(&mut tx, raw_token, tenant, user, email.clone(), hash).await
+            }
         } {
             Ok(invitation) => invitation,
             Err(error) => {
@@ -855,7 +872,7 @@ impl UserService {
             .await?;
         crate::invitation_company::seat(self, &mut tx, tenant, user, &digest(raw_token)).await?;
         tx.commit().await?;
-        Ok(user)
+        Ok((user, email))
     }
 
     async fn accept_with_identity(

@@ -60,6 +60,9 @@ pub struct LoginForm {
     pub reauthenticating: bool,
     pub sso_public: String,
     pub sso_label: String,
+    /// Why this card is shown after a step that already proved the address,
+    /// such as choosing a password on an invitation. Empty on an ordinary sign-in.
+    pub notice: String,
 }
 
 /// The line after the brand on the sign-in page:
@@ -93,6 +96,7 @@ pub struct LoginPage {
     pub session_expired: bool,
     pub reauthenticating: bool,
     pub form_error: String,
+    pub notice: String,
     pub sso_public: String,
     pub sso_label: String,
     pub email: Html,
@@ -105,6 +109,7 @@ impl LoginPage {
             session_expired: form.session_expired,
             reauthenticating: form.reauthenticating,
             form_error: form.form_error.clone(),
+            notice: form.notice.clone(),
             sso_public: form.sso_public.clone(),
             sso_label: form.sso_label.clone(),
             email: Html::render(

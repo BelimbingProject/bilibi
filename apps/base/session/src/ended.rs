@@ -236,6 +236,7 @@ impl Sessions {
                     id,
                     tenant,
                     tenant_switch: false,
+                    signed_out: false,
                 });
             }
         });
@@ -754,7 +755,16 @@ impl Sessions {
             ).await? > 0
         };
         if ended {
-            self.announce_after(tx, scope.tenant(), vec![id]);
+            let sessions = self.terminations.clone();
+            let event = Terminated {
+                id,
+                tenant: scope.tenant(),
+                tenant_switch: false,
+                signed_out: true,
+            };
+            tx.after_commit(move || {
+                let _ = sessions.send(event);
+            });
         }
         Ok(())
     }
