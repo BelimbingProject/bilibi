@@ -125,9 +125,6 @@ impl WriteHandler for Update {
     fn audit_as_operation(&self) -> bool {
         true
     }
-    fn requires_work_company(&self) -> bool {
-        false
-    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -164,9 +161,6 @@ impl WriteHandler for RemoveImage {
     }
     fn audit_as_operation(&self) -> bool {
         true
-    }
-    fn requires_work_company(&self) -> bool {
-        false
     }
     fn preview<'a>(
         &'a self,

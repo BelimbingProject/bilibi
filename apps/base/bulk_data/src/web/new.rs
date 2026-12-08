@@ -22,6 +22,7 @@ pub(super) struct Upload {
     pages: Pages,
     uploads: Uploads,
     record_type: String,
+    company: String,
     error: Option<String>,
     flash: Option<(StatusKind, String)>,
 }
@@ -33,6 +34,7 @@ impl Upload {
             uploads: Uploads::new([UploadSpec::new(UPLOAD, bilibi_ui::upload::MAX_FILE_SIZE)
                 .accept([".csv", "text/csv", ".jsonl", "application/x-ndjson"])]),
             record_type: String::new(),
+            company: String::new(),
             error: None,
             flash: None,
         }
@@ -70,6 +72,14 @@ impl Upload {
                 })
                 .collect();
             let chosen = types.iter().find(|info| info.key == self.record_type);
+            let companies = if chosen.is_some_and(|info| info.company_scoped) {
+                pages
+                    .bulk
+                    .import_companies(client, scope, &self.record_type)
+                    .await?
+            } else {
+                Vec::new()
+            };
             let mut fields = render(
                 Combobox::new("import-record-type", "import[record_type]")
                     .label("Records")
@@ -78,6 +88,24 @@ impl Upload {
                     .value(self.record_type.clone())
                     .errors(self.error.iter().cloned().collect()),
             )?;
+            if companies.len() > 1 {
+                let desk = scope.current_company().map(|id| id.get().to_string());
+                let mut company = Combobox::new("import-company", "import[company]")
+                    .label("Company")
+                    .placeholder("Find a company")
+                    .options(
+                        companies
+                            .iter()
+                            .map(|company| Choice::new(&company.name, company.id.get().to_string()))
+                            .collect(),
+                    );
+                if !self.company.is_empty() {
+                    company = company.value(self.company.clone());
+                } else if let Some(desk) = desk {
+                    company = company.value(desk);
+                }
+                fields.push(&render(company)?);
+            }
             if let Some(info) = chosen {
                 if info.supports_csv {
                     let href = format!("/imports/template?record_type={}", info.key);
@@ -140,6 +168,7 @@ impl Upload {
         let form = params::form_values_checked(value, "import", params::FIELD_LIMIT)
             .map_err(Error::refused)?;
         self.record_type = form.get("record_type").cloned().unwrap_or_default();
+        self.company = form.get("company").cloned().unwrap_or_default();
         self.error = None;
         Ok(())
     }
@@ -154,6 +183,7 @@ impl Upload {
         let form = params::form_values_checked(value, "import", params::FIELD_LIMIT)
             .map_err(Error::refused)?;
         self.record_type = form.get("record_type").cloned().unwrap_or_default();
+        self.company = form.get("company").cloned().unwrap_or_default();
         self.error = None;
         self.flash = None;
         let Some(file) = self.uploads.consume(UPLOAD).into_iter().next() else {
@@ -185,6 +215,7 @@ impl Upload {
                     dry_run: false,
                     duplicates: None,
                     source_key: None,
+                    company: self.company.parse().ok(),
                 },
                 &file.bytes,
                 None,

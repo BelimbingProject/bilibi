@@ -456,9 +456,6 @@ impl WriteHandler for SetRoleCap {
     fn owner(&self) -> &'static str {
         ID
     }
-    fn requires_work_company(&self) -> bool {
-        false
-    }
     fn reduces_agent_permission(&self) -> bool {
         true
     }

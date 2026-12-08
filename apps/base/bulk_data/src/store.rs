@@ -1,5 +1,5 @@
 //! Runs, row results and saved mappings as stored. Every statement carries
-//! the tenant, and a run is read only by the person who started it.
+//! the tenant, and a run is the tenant's.
 use crate::{mapping::Mapping, structured::Format};
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
@@ -17,7 +17,7 @@ pub enum RunState {
     Previewing,
     Previewed,
     Running,
-    /// Paused by its person; rows already written stay and Continue picks up from `next_row`.
+    /// Paused by someone; rows already written stay and Continue picks up from `next_row`.
     Paused,
     Completed,
     Undoing,
@@ -180,6 +180,7 @@ pub struct Run {
     pub id: i64,
     pub record_type: String,
     pub company: i64,
+    pub(crate) started_by: i64,
     pub file_name: String,
     pub format: Format,
     pub header: Vec<String>,
@@ -199,11 +200,11 @@ pub struct Run {
     pub preview: Counts,
     pub run: Counts,
     pub undo: UndoCounts,
-    /// The job working on the run ended without finishing it: its person
-    /// lost access, or it failed every attempt. Cancel to start again.
+    /// The job working on the run ended without finishing it: the person it
+    /// ran as lost access, or it failed every attempt. Cancel to start again.
     pub stopped: bool,
     /// The job was held when an administrator turned AI Connect off for the
-    /// tenant; the person who started it can resume or cancel it in the browser.
+    /// tenant; it can be resumed or cancelled in the browser.
     pub held: bool,
     /// Reason the job is held (for example `ai_tenant_off`), when `held` is true.
     pub hold_reason: Option<String>,
@@ -221,7 +222,7 @@ pub struct Run {
 /// The only file name an erased import run exposes.
 pub(crate) const ERASED_FILE_NAME: &str = "[erased]";
 
-pub(crate) const COLUMNS: &str = "id,record_type,company_id,file_name,format,source_artifact,header,row_count,mapping,pass_mappings,state,pass,next_row,undo_next_row,job_id,trace_id,version,floor(extract(epoch FROM created_at))::bigint AS created,floor(extract(epoch FROM updated_at))::bigint AS updated,floor(extract(epoch FROM finished_at))::bigint AS finished,floor(extract(epoch FROM undo_started_at))::bigint AS undo_started,floor(extract(epoch FROM undo_finished_at))::bigint AS undo_finished,cardinality(erased_for)>0 AS erased";
+pub(crate) const COLUMNS: &str = "id,record_type,company_id,started_by,file_name,format,source_artifact,header,row_count,mapping,pass_mappings,state,pass,next_row,undo_next_row,job_id,trace_id,version,floor(extract(epoch FROM created_at))::bigint AS created,floor(extract(epoch FROM updated_at))::bigint AS updated,floor(extract(epoch FROM finished_at))::bigint AS finished,floor(extract(epoch FROM undo_started_at))::bigint AS undo_started,floor(extract(epoch FROM undo_finished_at))::bigint AS undo_finished,cardinality(erased_for)>0 AS erased";
 
 pub(crate) fn instant(seconds: i64) -> Timestamp {
     Timestamp::from_second(seconds).unwrap_or(Timestamp::UNIX_EPOCH)
@@ -266,6 +267,7 @@ impl Run {
             id: row.get("id"),
             record_type: row.get("record_type"),
             company: row.get("company_id"),
+            started_by: row.get("started_by"),
             file_name: if erased {
                 ERASED_FILE_NAME.to_owned()
             } else {
@@ -375,7 +377,7 @@ pub struct SavedMapping {
     pub version: i64,
 }
 
-/// The person's own run with its counts, optionally locked for an update.
+/// A run of the tenant with its counts, optionally locked for an update.
 pub(crate) async fn load(
     client: &impl GenericClient,
     scope: &Scope,
@@ -387,7 +389,7 @@ pub(crate) async fn load(
     Ok(run)
 }
 
-/// The person's own run, locked, without its counts. The import job takes
+/// A run of the tenant, locked, without its counts. The import job takes
 /// this once per row: `count` reads every recorded row of the run, so
 /// counting here would make an import quadratic in its rows.
 pub(crate) async fn lock(client: &impl GenericClient, scope: &Scope, id: i64) -> Result<Run> {
@@ -400,13 +402,12 @@ pub(crate) async fn row(
     id: i64,
     lock: bool,
 ) -> Result<Run> {
-    let company = scope.current_company().ok_or(Error::Forbidden)?.get();
     let sql = format!(
-        "SELECT {COLUMNS} FROM base_bulk_data_runs WHERE tenant_id=$1 AND id=$2 AND started_by=$3 AND company_id=$4{}",
+        "SELECT {COLUMNS} FROM base_bulk_data_runs WHERE tenant_id=$1 AND id=$2{}",
         if lock { " FOR UPDATE" } else { "" }
     );
     let row = client
-        .query_opt(&sql, &[&scope.tenant(), &id, &scope.user(), &company])
+        .query_opt(&sql, &[&scope.tenant(), &id])
         .await?
         .ok_or(Error::NotFound)?;
     Run::from_row(&row)
@@ -533,18 +534,17 @@ pub(crate) async fn list(
     offset: i64,
     limit: i64,
 ) -> Result<(Vec<Run>, i64)> {
-    let company = scope.current_company().ok_or(Error::Forbidden)?.get();
     let total: i64 = client
         .query_one(
-            "SELECT count(*) FROM base_bulk_data_runs WHERE tenant_id=$1 AND started_by=$2 AND company_id=$3",
-            &[&scope.tenant(), &scope.user(), &company],
+            "SELECT count(*) FROM base_bulk_data_runs WHERE tenant_id=$1",
+            &[&scope.tenant()],
         )
         .await?
         .get(0);
     let mut runs = client
         .query(
-            &format!("SELECT {COLUMNS} FROM base_bulk_data_runs WHERE tenant_id=$1 AND started_by=$2 AND company_id=$3 ORDER BY id DESC OFFSET $4 LIMIT $5"),
-            &[&scope.tenant(), &scope.user(), &company, &offset, &limit],
+            &format!("SELECT {COLUMNS} FROM base_bulk_data_runs WHERE tenant_id=$1 ORDER BY id DESC OFFSET $2 LIMIT $3"),
+            &[&scope.tenant(), &offset, &limit],
         )
         .await?
         .iter()
@@ -554,62 +554,29 @@ pub(crate) async fn list(
     Ok((runs, total))
 }
 
-/// Safe overview for an import owner without a current desk. This projection
-/// never reads file names, mappings, row data or artifact references.
-pub(crate) struct RunSummary {
-    pub id: i64,
-    pub record_type: String,
-    pub state: RunState,
-    pub row_count: i32,
-    pub created_at: Timestamp,
-}
-
-pub(crate) async fn summaries(
-    client: &impl GenericClient,
-    scope: &Scope,
-    offset: i64,
-    limit: i64,
-) -> Result<(Vec<RunSummary>, i64)> {
-    let total: i64 = client
-        .query_one(
-            "SELECT count(*) FROM base_bulk_data_runs WHERE tenant_id=$1 AND started_by=$2",
-            &[&scope.tenant(), &scope.user()],
-        )
-        .await?
-        .get(0);
-    let summaries = client
-        .query(
-            "SELECT id,record_type,state,row_count,floor(extract(epoch FROM created_at))::bigint FROM base_bulk_data_runs WHERE tenant_id=$1 AND started_by=$2 ORDER BY id DESC OFFSET $3 LIMIT $4",
-            &[&scope.tenant(), &scope.user(), &offset, &limit],
-        )
-        .await?
-        .iter()
-        .map(|row| Ok(RunSummary {
-            id: row.get(0),
-            record_type: row.get(1),
-            state: RunState::parse(row.get(2))?,
-            row_count: row.get(3),
-            created_at: instant(row.get(4)),
-        }))
-        .collect::<Result<Vec<_>>>()?;
-    Ok((summaries, total))
+/// The record types whose completed runs may be a parent. A company-bound
+/// type's records belong to its run's company, so only a scope working there
+/// names it.
+pub(crate) struct ParentTypes<'a> {
+    pub shared: Vec<&'a str>,
+    pub company_bound: Vec<&'a str>,
 }
 
 /// Use one eligibility rule for parent selection, validation and row lookup.
 /// Erased runs no longer supply source keys.
-pub(crate) const ELIGIBLE_PARENT: &str = "p.tenant_id=$1 AND p.started_by=$2 AND p.company_id=$3 AND p.record_type=ANY($4) AND p.state='completed' AND cardinality(p.erased_for)=0";
+pub(crate) const ELIGIBLE_PARENT: &str = "p.tenant_id=$1 AND (p.record_type=ANY($2) OR (p.record_type=ANY($3) AND p.company_id=$4)) AND p.state='completed' AND cardinality(p.erased_for)=0";
 
 /// List recent eligible parents for the mapping picker.
 pub(crate) async fn completed(
     client: &impl GenericClient,
     scope: &Scope,
-    company: i64,
-    record_types: &[&str],
+    types: &ParentTypes<'_>,
 ) -> Result<Vec<Run>> {
+    let desk = scope.current_company().map(|company| company.get());
     client
         .query(
             &format!("SELECT {COLUMNS} FROM base_bulk_data_runs p WHERE {ELIGIBLE_PARENT} ORDER BY id DESC LIMIT 50"),
-            &[&scope.tenant(), &scope.user(), &company, &record_types],
+            &[&scope.tenant(), &types.shared, &types.company_bound, &desk],
         )
         .await?
         .iter()
@@ -620,14 +587,14 @@ pub(crate) async fn completed(
 pub(crate) async fn completed_parent(
     client: &impl GenericClient,
     scope: &Scope,
-    company: i64,
-    record_types: &[&str],
+    types: &ParentTypes<'_>,
     id: i64,
 ) -> Result<bool> {
+    let desk = scope.current_company().map(|company| company.get());
     Ok(client
         .query_one(
             &format!("SELECT EXISTS(SELECT 1 FROM base_bulk_data_runs p WHERE {ELIGIBLE_PARENT} AND p.id=$5)"),
-            &[&scope.tenant(), &scope.user(), &company, &record_types, &id],
+            &[&scope.tenant(), &types.shared, &types.company_bound, &desk, &id],
         )
         .await?
         .get(0))
@@ -698,13 +665,12 @@ pub(crate) async fn rows(
 pub(crate) async fn mappings(
     client: &impl GenericClient,
     scope: &Scope,
-    company: i64,
     record_type: &str,
 ) -> Result<Vec<SavedMapping>> {
     client
         .query(
-            "SELECT id,record_type,name,columns,mapping,version FROM base_bulk_data_mappings WHERE tenant_id=$1 AND company_id=$2 AND record_type=$3 ORDER BY lower(name),id LIMIT 200",
-            &[&scope.tenant(), &company, &record_type],
+            "SELECT id,record_type,name,columns,mapping,version FROM base_bulk_data_mappings WHERE tenant_id=$1 AND record_type=$2 ORDER BY lower(name),id LIMIT 200",
+            &[&scope.tenant(), &record_type],
         )
         .await?
         .iter()

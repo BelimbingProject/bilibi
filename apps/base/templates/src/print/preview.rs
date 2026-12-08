@@ -101,9 +101,9 @@ impl Previews {
             .open("a read stages the preview, and the read's own transaction never commits");
         unit.try_get().await?;
         let client = unit.get_mut().await?;
-        let company = scope
-            .current_company()
-            .ok_or_else(|| Error::refused("Select a company before opening a print preview."))?;
+        let company = scope.current_company().ok_or_else(|| {
+            Error::refused("You have no desk. Ask a tenant owner for one to preview a print.")
+        })?;
         let reference = Reference {
             subject: scope.user().to_string(),
             kind: target.map_or_else(|| "workspace".into(), |id| id.get().to_string()),

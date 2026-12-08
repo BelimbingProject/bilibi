@@ -223,9 +223,6 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         ID
     }
-    fn requires_work_company(&self) -> bool {
-        false
-    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

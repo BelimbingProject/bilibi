@@ -196,9 +196,6 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "base/settings_editor"
     }
-    fn requires_work_company(&self) -> bool {
-        false
-    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

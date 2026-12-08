@@ -389,6 +389,7 @@ async fn main() -> Result<(), Failure> {
                 dry_run: false,
                 duplicates: None,
                 source_key: None,
+                company: None,
             },
             br#"{"name":"Expired draft","kind":"goods","base_unit":"pcs"}"#,
             None,
@@ -815,6 +816,7 @@ async fn main() -> Result<(), Failure> {
         dry_run: false,
         duplicates: None,
         source_key: None,
+        company: None,
     };
     let limit = raw_jsonl.len() as i64;
     sql.execute(
@@ -955,7 +957,7 @@ async fn main() -> Result<(), Failure> {
 
     let _ = stop.send(true);
     worker.await?;
-    println!("\n== 9. My import summaries do not need a company desk");
+    println!("\n== 9. Import history is the tenant's and needs no desk");
     let owner = admin.scope.user();
     sql.execute(
         "DELETE FROM user_desks WHERE tenant_id=1 AND person_id=(SELECT person_id FROM users WHERE tenant_id=1 AND id=$1)",
@@ -970,7 +972,7 @@ async fn main() -> Result<(), Failure> {
          VALUES(2,100,'core.product.create',$1,'other-tenant.csv','csv','[]',123) RETURNING id",
         &[&owner],
     ).await?.get(0);
-    let wrong_owner: i64 = sql.query_one(
+    let colleague: i64 = sql.query_one(
         "INSERT INTO base_bulk_data_runs(tenant_id,company_id,record_type,started_by,file_name,format,header,row_count)
          VALUES(1,1,'core.product.create',$1,'other-person.csv','csv','[]',124) RETURNING id",
         &[&(owner + 1000)],
@@ -980,40 +982,49 @@ async fn main() -> Result<(), Failure> {
         .await?;
     let runs = overview["result"]
         .as_array()
-        .ok_or("summary history is not a list")?;
-    if !runs.iter().any(|row| row["id"] == run_id)
-        || runs.iter().any(|row| {
-            row["id"] == wrong_tenant
-                || row["id"] == wrong_owner
-                || row["summary_only"] != true
-                || ["file_name", "mapping", "columns", "path"]
-                    .iter()
-                    .any(|key| row.get(key).is_some())
-        })
-        || registry
-            .read(
-                db,
-                &no_desk,
-                "base.bulk_data.import.get",
-                &json!({"run_id":run_id}),
-            )
-            .await
-            .is_ok()
-        || registry
-            .read(
-                db,
-                &no_desk,
-                "base.bulk_data.import.rows",
-                &json!({"run_id":run_id}),
-            )
-            .await
-            .is_ok()
+        .ok_or("import history is not a list")?;
+    let listed = |id: i64| runs.iter().any(|row| row["id"] == id);
+    if !listed(run_id)
+        || !listed(colleague)
+        || listed(wrong_tenant)
+        || runs
+            .iter()
+            .any(|row| row.get("summary_only").is_some() || row["file_name"].is_null())
     {
         return Err(
-            "deskless history exposed another owner, another tenant, or private import details"
+            "deskless history must list every run of the tenant, in full, and no other tenant's"
                 .into(),
         );
     }
+    registry
+        .read(
+            db,
+            &no_desk,
+            "base.bulk_data.import.get",
+            &json!({"run_id":run_id}),
+        )
+        .await?;
+    registry
+        .read(
+            db,
+            &no_desk,
+            "base.bulk_data.import.rows",
+            &json!({"run_id":run_id}),
+        )
+        .await?;
+    if registry
+        .read(
+            db,
+            &no_desk,
+            "base.bulk_data.import.get",
+            &json!({"run_id":wrong_tenant}),
+        )
+        .await
+        .is_ok()
+    {
+        return Err("deskless history opened another tenant's run".into());
+    }
+    println!("A person with no desk sees every run of the tenant, a colleague's included, and opens its rows");
     sql.execute(
         "DELETE FROM role_capabilities WHERE tenant_id=1 AND role_id=1 AND capability='admin.import.view'",
         &[],

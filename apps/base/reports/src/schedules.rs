@@ -251,7 +251,8 @@ impl Reports {
         check(plan)?;
         let company = scope.current_company().ok_or_else(|| {
             ReportError::Refused(
-                "Scheduled reports need a workplace. Choose a workplace and try again.".into(),
+                "Scheduled reports are kept with a desk, and you have none. Ask a tenant owner for one."
+                    .into(),
             )
         })?;
         let mut people = plan.people.clone();

@@ -188,10 +188,6 @@ impl WriteHandler for Update {
         OWNER
     }
 
-    fn requires_work_company(&self) -> bool {
-        false
-    }
-
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

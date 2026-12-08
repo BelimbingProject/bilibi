@@ -528,6 +528,28 @@ async fn main() -> Result<()> {
         format!("status={} body={}", r.status, r.body),
     );
 
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES(1,3,'admin.import.create',true) ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=true",
+            &[],
+        )
+        .await
+        .map_err(Error::from)?;
+    let r = send_http(
+        &addr,
+        "POST",
+        "/api/v1/bulk-data/uploads?record_type=core.company.relationship_role.create",
+        &[("Authorization", &staff_auth), ("Content-Type", "text/csv")],
+        b"Code,Name,Inverse\r\nbulk_vendor,Vendor,Customer\r\n",
+    )
+    .await?;
+    run.check(
+        "raw upload without the record type's import capability gets 403 forbidden",
+        r.status == 403 && r.json()["error"] == "forbidden",
+        format!("status={} body={}", r.status, r.body),
+    );
+
     // 2b. Ask-before-saving shutoff: review_entries refuses x-plan-only, without_review is refused,
     // and reviewed plan + commit from the default Ask-before-saving MCP connection succeeds.
     let review_entries_call = serde_json::to_vec(&json!({

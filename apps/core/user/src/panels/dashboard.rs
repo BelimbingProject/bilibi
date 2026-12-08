@@ -3,7 +3,7 @@
 //! on the shared flexible table. Both read `summary` once per refresh period
 //! the dashboard asks for, under `admin.user.list`; without it, or without a
 //! current workplace, the strip shows em dashes and the table nothing (or the
-//! "Choose a desk" hint), and neither reads.
+//! "no desk" hint), and neither reads.
 use super::{event, render, summary, verified_badge, Listed, Strong, Summary};
 use crate::{contributions::LIST, web::Pages};
 use askama::Template;
@@ -218,7 +218,7 @@ impl LiveState<Scope, Error> for People {
                 table.empty = Some(TableEmpty::Content(Html::text(match read {
                     Read::Accounts(_) => "No accounts in this workspace yet.",
                     Read::NoDesk => {
-                        "No current workplace. Choose a desk in the top bar to see it here."
+                        "You have no desk. Ask a tenant owner for one to see its people here."
                     }
                     Read::Hidden => "—",
                 })));

@@ -140,10 +140,6 @@ impl WriteHandler for Rename {
         OWNER
     }
 
-    fn requires_work_company(&self) -> bool {
-        false
-    }
-
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -232,10 +228,6 @@ impl PostcodeWrite {
 impl WriteHandler for PostcodeWrite {
     fn owner(&self) -> &'static str {
         OWNER
-    }
-
-    fn requires_work_company(&self) -> bool {
-        false
     }
 
     fn preview<'a>(

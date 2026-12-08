@@ -118,7 +118,7 @@ impl Panel {
                 if scope.current_company().is_none() {
                     self.notice = Some((
                         NoticeKind::Error,
-                        "No current workplace. Choose a desk in the top bar to record consent."
+                        "You need a desk to record consent, and you have none. Ask a tenant owner for one."
                             .into(),
                     ));
                     return Ok(());
@@ -228,7 +228,7 @@ impl Panel {
                 let Some(company) = scope.current_company() else {
                     self.notice = Some((
                         NoticeKind::Error,
-                        "No current workplace. Choose a desk in the top bar to lift suppressions."
+                        "You need a desk to lift suppressions, and you have none. Ask a tenant owner for one."
                             .into(),
                     ));
                     return Ok(());
@@ -584,7 +584,7 @@ impl Panel {
         let empty = render(
             EmptyState::missing(
                 "No current workplace.",
-                "Choose a desk in the top bar to see consent here.",
+                "Consent is kept per desk, and you have none. Ask a tenant owner for one.",
             )
             .id(format!("{}-no-desk", self.anchor)),
         )?;

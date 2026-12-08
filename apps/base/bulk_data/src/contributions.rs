@@ -78,7 +78,6 @@ bilibi_menu::contribute!(
 bilibi_menu::contribute!(
     "base/bulk_data",
     bilibi_menu::MenuItem::page("admin.imports", "Imports", crate::web::INDEX)
-        .company_scoped()
         .under("admin.bulk_data")
         .icon("arrow-up-tray")
         .requires(bilibi_menu::Requirement::Capability(VIEW))

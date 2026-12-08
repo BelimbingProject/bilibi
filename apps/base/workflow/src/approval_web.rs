@@ -1362,7 +1362,7 @@ impl State {
     fn policy_parts(&self) -> Result<Vec<Html>> {
         let Some(policy) = &self.policy else {
             return Ok(vec![Html::text(
-                "No approval rules are available. Choose a desk and check your permissions.",
+                "No approval rules are available. Check your permissions, or ask a tenant owner for a desk.",
             )]);
         };
         let mut parts = vec![form(

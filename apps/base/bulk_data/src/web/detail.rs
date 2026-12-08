@@ -462,7 +462,7 @@ impl Detail {
                     })
                     .flat_map(|(key, messages)| {
                         messages.iter().map(move |message| match key.as_str() {
-                            "company" | "run_id" => message.clone(),
+                            "company" | "company_id" | "run_id" => message.clone(),
                             key => format!("{}: {message}", key.replace('_', " ")),
                         })
                     })
@@ -642,11 +642,13 @@ impl Detail {
                     .and_then(|id| id.parse::<i64>().ok());
                 let client = db.get().await?;
                 let run = self.pages.bulk.run(&**client, scope, self.id).await?;
+                let at = self.pages.bulk.run_scope(&**client, scope, &run).await?;
+                let viewer = at.as_ref().unwrap_or(scope);
                 let saved = if run.state.open() && !run.erased {
                     match self
                         .pages
                         .bulk
-                        .mappings(&**client, scope, &run.record_type, Some(&run.header))
+                        .mappings(&**client, viewer, &run.record_type, Some(&run.header))
                         .await
                     {
                         Ok(mappings) => mappings.into_iter().find(|saved| Some(saved.id) == chosen),
@@ -661,7 +663,7 @@ impl Detail {
                         let info = match self
                             .pages
                             .bulk
-                            .record_type(&**client, scope, &run.record_type)
+                            .record_type(&**client, viewer, &run.record_type)
                             .await
                         {
                             Ok(info) => info,
@@ -769,9 +771,16 @@ impl Detail {
         let object = db.get_mut().await?;
         let client: &tokio_postgres::Client = object;
         let mut run = pages.bulk.run(client, scope, self.id).await?;
+        let at = pages.bulk.run_scope(client, scope, &run).await?;
+        let viewer = at.as_ref().unwrap_or(scope);
+        let company = pages
+            .bulk
+            .run_companies(client, scope, std::slice::from_ref(&run))
+            .await?
+            .remove(&run.id);
         let info = match pages
             .bulk
-            .record_type(client, scope, &run.record_type)
+            .record_type(client, viewer, &run.record_type)
             .await
         {
             Ok(info) => Some(info),
@@ -786,7 +795,7 @@ impl Detail {
         if info.is_some() && run.state.open() && !run.erased {
             match pages
                 .bulk
-                .mappings(client, scope, &run.record_type, Some(&run.header))
+                .mappings(client, viewer, &run.record_type, Some(&run.header))
                 .await
             {
                 Ok(mappings) => {
@@ -794,7 +803,7 @@ impl Detail {
                         .into_iter()
                         .map(|saved| (saved.name, saved.id.to_string()))
                         .collect();
-                    self.parents = pages.bulk.parents(client, scope, &run.record_type).await?;
+                    self.parents = pages.bulk.parents(client, viewer, &run.record_type).await?;
                 }
                 Err(Error::Forbidden | Error::NotFound) => {}
                 Err(error) => return Err(error),
@@ -843,9 +852,12 @@ impl Detail {
             }
         }
         db.release();
+        let own = run.started_by == scope.user();
         let stored_mapping = run.mapping.take();
         if run.source.is_none() {
             self.draft = None;
+        } else if !own {
+            self.draft = stored_mapping;
         } else if let Some(info) = &info {
             if let Some(draft) = &mut self.draft {
                 redact_draft(draft, info, self.info.as_ref());
@@ -889,7 +901,7 @@ impl Detail {
             title_actions: status(&run)?,
             actions: header_actions,
         })?);
-        parts.push(self.facts(&run, &label, &display)?);
+        parts.push(self.facts(&run, &label, company.as_deref(), &display)?);
         if run.erased {
             parts.push(render(Alert {
                 kind: StatusKind::Info,
@@ -908,6 +920,7 @@ impl Detail {
                     class: "",
                     body: Html::text("The uploaded file is unavailable. Upload it again to check or import its rows."),
                 })?),
+                Some(info) if !own => parts.push(self.shared_ready_section(&run, info)?),
                 Some(info) if run.format == Format::Jsonl => {
                     parts.push(self.structured_ready_section(&run, info)?)
                 }
@@ -944,7 +957,8 @@ impl Detail {
             run.preview
         };
         if counts.done() > 0 || live_stream {
-            parts.push(self.results(&run, info.as_ref(), pass, &results, total, counts)?);
+            let readable = info.as_ref().filter(|_| own || at.is_some());
+            parts.push(self.results(&run, readable, pass, &results, total, counts)?);
         }
         if self.confirm.is_some() {
             let banner = banner(db, &pages, "import-confirm-instance").await?;
@@ -961,6 +975,7 @@ impl Detail {
         &self,
         run: &Run,
         label: &str,
+        company: Option<&str>,
         display: &bilibi_datetime::DisplayContext,
     ) -> Result<Html> {
         let progress = if run.state == RunState::Undoing {
@@ -1004,6 +1019,16 @@ impl Detail {
                 value: when(display, "import-uploaded-at", run.created_at)?,
             },
         ];
+        if let Some(company) = company {
+            items.insert(
+                1,
+                Fact {
+                    title: "Company",
+                    id: "import-company",
+                    value: Html::text(company),
+                },
+            );
+        }
         if let Some(finished) = run.finished_at {
             items.push(Fact {
                 title: "Finished",
@@ -1345,7 +1370,7 @@ impl Detail {
                 bilibi_ui::Field::in_form("save", "name")
                     .id("import-save-name")
                     .label("Save this mapping as")
-                    .hint("Shared with your company for files with these columns. Saving a name again replaces it.")
+                    .hint("Shared with everyone in the tenant for files with these columns. Saving a name again replaces it.")
                     .errors(self.errors.get("name").cloned().unwrap_or_default()),
             )?,
             actions: render(Button { id: "import-save", button_type: "submit", working: "Saving…", body: Html::text("Save mapping"), ..Button::default() })?,
@@ -1404,7 +1429,7 @@ impl Detail {
                 for (row_idx, raw) in csv_rows.iter().enumerate() {
                     let row_num = (row_idx + 1).to_string();
                     let mut row = FlexRow::new(row_num.clone()).slot("row", Html::text(&row_num));
-                    for (col_pos, (field, header_idx, fixed)) in mapped.iter().enumerate() {
+                    for (col_pos, (_, header_idx, fixed)) in mapped.iter().enumerate() {
                         let value = if let Some(fixed) = fixed {
                             fixed
                         } else if let Some(idx) = header_idx {
@@ -1412,17 +1437,7 @@ impl Detail {
                         } else {
                             ""
                         };
-                        let shown = if value.trim().is_empty()
-                            || crate::mapping::fixed_contains_restricted(
-                                value,
-                                &field.blocked_properties,
-                            )
-                            || header_idx.is_some_and(|idx| {
-                                draft.fields.iter().any(|entry| {
-                                    entry.column.as_ref() == run.header.get(idx)
-                                        && info.restricted.contains(&entry.field)
-                                })
-                            }) {
+                        let shown = if value.trim().is_empty() {
                             "—"
                         } else {
                             value.trim()
@@ -1475,6 +1490,34 @@ impl Detail {
             body: render(table)?,
             ..Card::default()
         })?))
+    }
+
+    /// Another person's open run: its mapping is theirs to change.
+    fn shared_ready_section(&self, run: &Run, info: &TypeInfo) -> Result<Html> {
+        let mut body = Html::text(crate::access::OTHER_STARTER);
+        if self.draft.is_some() {
+            body.push(&render(Cluster {
+                parts: vec![render(Button {
+                    variant: ButtonVariant::Primary,
+                    id: "import-start",
+                    button_type: "button",
+                    event: "start",
+                    working: "Starting…",
+                    body: Html::text(&format!("Import {}", row_count_text(run.row_count))),
+                    ..Button::default()
+                })?],
+            })?);
+        }
+        let mut section = render(Card {
+            id: "import-mapping",
+            title: "Waiting to import",
+            body,
+            ..Card::default()
+        })?;
+        if let Some(preview) = self.sample_preview(run, info)? {
+            section.push(&preview);
+        }
+        Ok(section)
     }
 
     fn structured_ready_section(&self, run: &Run, info: &TypeInfo) -> Result<Html> {
@@ -1799,7 +1842,7 @@ impl Detail {
         }
         let preview = pass == Pass::Preview;
         let live_stream = run.state.working() || run.state == RunState::Paused;
-        let download = if counts.error > 0 && run.source.is_some() {
+        let download = if counts.error > 0 && run.source.is_some() && info.is_some() {
             let href = format!(
                 "/imports/{}/failed-rows{}",
                 run.id,

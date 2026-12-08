@@ -1606,6 +1606,10 @@ async fn bulk_upload(State(app): State<App>, request: Request) -> Response {
             Some(_) => return Err(invalid_request()),
         };
         let source_key = query.get("source_key").cloned();
+        let company = query
+            .get("company_id")
+            .map(|id| id.parse::<i64>().map_err(|_| invalid_request()))
+            .transpose()?;
         let default_name = match format {
             bilibi_base::bulk_data::Format::Csv => "import.csv",
             bilibi_base::bulk_data::Format::Jsonl => "import.jsonl",
@@ -1641,6 +1645,7 @@ async fn bulk_upload(State(app): State<App>, request: Request) -> Response {
                     dry_run,
                     duplicates,
                     source_key,
+                    company,
                 },
                 &bytes,
                 Some(&authority),

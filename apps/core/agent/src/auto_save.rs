@@ -159,9 +159,6 @@ impl WriteHandler for SetPermission {
     fn owner(&self) -> &'static str {
         "core/agent"
     }
-    fn requires_work_company(&self) -> bool {
-        false
-    }
     fn reduces_agent_permission(&self) -> bool {
         true
     }
@@ -283,9 +280,6 @@ struct Rename;
 impl WriteHandler for Rename {
     fn owner(&self) -> &'static str {
         "core/agent"
-    }
-    fn requires_work_company(&self) -> bool {
-        false
     }
     fn preview<'a>(
         &'a self,

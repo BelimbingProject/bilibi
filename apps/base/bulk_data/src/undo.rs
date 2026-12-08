@@ -165,19 +165,17 @@ impl BulkData {
         scope: &Scope,
         run_id: i64,
         version: i64,
-    ) -> std::result::Result<Run, crate::WriteError> {
+    ) -> std::result::Result<(Run, Scope), crate::WriteError> {
         bilibi_authz::authorize_key(client, scope, CREATE).await?;
         let run = store::load(client, scope, run_id, true).await?;
         if run.version != version {
             return Err(crate::WriteError::Stale);
         }
         let registered = self.registered(&run.record_type)?;
-        let company = crate::work_company(scope, "import")?;
-        let live = self
-            .authentication
-            .reprove_work_company(client, scope, company)
+        let at = self
+            .require_import_scope(client, scope, registered, run.company)
             .await?;
-        registered.authorize_import(client, &live).await?;
+        bilibi_authz::authorize_key(client, &at, CREATE).await?;
         let availability = self.undo_availability(client, scope, &run).await?;
         if !availability.supported {
             return Err(crate::refused("run_id", "has no owner removal operation"));
@@ -202,11 +200,11 @@ impl BulkData {
                 "is past its undo period or created no records that remain to remove",
             ));
         }
-        Ok(run)
+        Ok((run, at))
     }
 
     /// Prove that one owner record is still an untouched create result of the
-    /// person's currently undoing run. Owner removal operations call this in
+    /// run being undone. Owner removal operations call this in
     /// preview and repeat it with [`claim_undo`] in their mutation transaction.
     pub async fn preview_undo(
         &self,
@@ -221,7 +219,11 @@ impl BulkData {
         let registered = self.types.get(record_type).ok_or(Error::NotFound)?;
         bilibi_authz::authorize_key(client, scope, registered.import()?.capability).await?;
         let run = store::load(client, scope, run_id, false).await?;
-        if run.erased || run.state != RunState::Undoing || run.record_type != record_type {
+        if run.erased
+            || run.state != RunState::Undoing
+            || run.record_type != record_type
+            || crate::access::outside_company(scope, registered.company_scoped, run.company)
+        {
             return Err(Error::Forbidden);
         }
         client.query_opt(
@@ -251,7 +253,11 @@ impl BulkData {
         // this same row before forgetting import metadata, so it cannot race
         // a successful claim and reintroduce a deletion after erasure starts.
         let run = store::lock(tx.sql(), scope, run_id).await?;
-        if run.erased || run.state != RunState::Undoing || run.record_type != record_type {
+        if run.erased
+            || run.state != RunState::Undoing
+            || run.record_type != record_type
+            || crate::access::outside_company(scope, registered.company_scoped, run.company)
+        {
             return Err(Error::Forbidden);
         }
         let tenant = scope.tenant();
@@ -373,7 +379,7 @@ impl BulkData {
                     tx.commit().await?;
                 }
             }
-            self.wake(scope.tenant(), scope.user());
+            self.wake_runs(scope.tenant());
             if started.elapsed() >= SLICE {
                 return self.continue_undo(execution, client, &scope, run_id).await;
             }
@@ -440,7 +446,7 @@ impl BulkData {
             .notify(&mut tx, scope, &[scope.user()], &notice)
             .await?;
         tx.commit().await?;
-        self.wake(tenant, scope.user());
+        self.wake_runs(tenant);
         Ok(())
     }
 }

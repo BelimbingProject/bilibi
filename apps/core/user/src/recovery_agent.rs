@@ -49,9 +49,6 @@ impl WriteHandler for Send {
     fn audit_as_operation(&self) -> bool {
         true
     }
-    fn requires_work_company(&self) -> bool {
-        false
-    }
     fn requires_homogeneous_plan(&self) -> bool {
         true
     }

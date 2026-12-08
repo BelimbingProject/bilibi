@@ -95,7 +95,12 @@ fn current_company(scope: &Scope) -> bilibi_agent_api::Result<i64> {
     scope
         .current_company()
         .map(|company| company.get())
-        .ok_or_else(|| bilibi_agent_api::invalid("company", "requires a selected company"))
+        .ok_or_else(|| {
+            bilibi_agent_api::invalid(
+                "company",
+                "You have no desk. Ask a tenant owner for one to use consent records.",
+            )
+        })
 }
 fn question(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<Question> {
     let mut reader = Reader::new(input);

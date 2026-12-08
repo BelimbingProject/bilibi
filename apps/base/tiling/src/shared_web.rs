@@ -136,7 +136,7 @@ impl SharedPage {
                 let Some(company) = scope.current_company() else {
                     self.flash(
                         StatusKind::Error,
-                        "No current workplace. Choose a desk in the top bar before sharing a workspace.",
+                        "You need a desk to share a workspace, and you have none. Ask a tenant owner for one.",
                     );
                     return Ok(());
                 };
@@ -174,7 +174,7 @@ impl SharedPage {
                     let Some(company) = scope.current_company() else {
                         self.flash(
                             StatusKind::Error,
-                            "No current workplace. Choose a desk in the top bar to manage shared workspaces.",
+                            "You need a desk to manage shared workspaces, and you have none. Ask a tenant owner for one.",
                         );
                         return Ok(());
                     };
@@ -305,7 +305,7 @@ impl SharedPage {
             table.empty = Some(TableEmpty::State(if !self.has_company {
                 EmptyState::missing(
                     "No current workplace.",
-                    "Choose a desk in the top bar to see or share workspaces here.",
+                    "Shared workspaces belong to a desk, and you have none. Ask a tenant owner for one.",
                 )
                 .id("shared-workspaces-no-desk")
             } else {
@@ -391,7 +391,7 @@ pub(crate) fn layouts_dialog(
         shared.empty = Some(TableEmpty::State(if entries.is_none() {
             EmptyState::missing(
                 "No current workplace.",
-                "Choose a desk in the top bar to see or share workspaces here.",
+                "Shared workspaces belong to a desk, and you have none. Ask a tenant owner for one.",
             )
         } else {
             EmptyState::missing("No shared workspaces", "")

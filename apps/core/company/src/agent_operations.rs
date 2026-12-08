@@ -397,9 +397,6 @@ fn hierarchy_output() -> Value {
 
 struct Create;
 impl WriteHandler for Create {
-    fn requires_work_company(&self) -> bool {
-        false
-    }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
         Some(bilibi_agent_api::CreatedRecord {
             kind: "company",
@@ -867,9 +864,6 @@ impl WriteHandler for Parent {
     fn owner(&self) -> &'static str {
         "core/company"
     }
-    fn requires_work_company(&self) -> bool {
-        false
-    }
     fn uses_selected_work_company(&self) -> bool {
         true
     }
@@ -1016,9 +1010,6 @@ struct Lifecycle;
 impl WriteHandler for Lifecycle {
     fn owner(&self) -> &'static str {
         "core/company"
-    }
-    fn requires_work_company(&self) -> bool {
-        false
     }
     fn uses_selected_work_company(&self) -> bool {
         true

@@ -10,8 +10,8 @@ use crate::{
     files::FILES,
     mapping::{FieldMap, Mapping, Policy},
     record::Registered,
-    store, structured, work_company, BulkData, Field, Format, Pass, Run, RunState, WriteError,
-    CREATE, FILE_DAYS, VIEW, WORKER,
+    store, structured, BulkData, Field, Format, Pass, Run, RunState, WriteError, CREATE, FILE_DAYS,
+    VIEW, WORKER,
 };
 use bilibi_agent_api::plans::PlanAuthority;
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
@@ -31,6 +31,10 @@ pub struct UploadOptions<'a> {
     pub dry_run: bool,
     pub duplicates: Option<Policy>,
     pub source_key: Option<String>,
+    /// For a company-scoped record type, the company its records belong to;
+    /// when not given, the desk's, else the sole company the person's role
+    /// reaches for importing it (refused, asking, when it reaches several).
+    pub company: Option<i64>,
 }
 
 #[derive(Clone, Debug)]
@@ -54,6 +58,8 @@ pub struct LoadRequest {
     pub duplicates: Policy,
     pub source_key: Option<String>,
     pub dry_run: bool,
+    /// As [`UploadOptions::company`].
+    pub company: Option<i64>,
 }
 
 struct PreparedBytes {
@@ -79,6 +85,7 @@ struct UploadProof<'a> {
     registered: &'a Registered,
     authority: Option<(&'a dyn PlanAuthority, bool)>,
     starts: bool,
+    company: OrganisationId,
     prepared: bool,
     byte_count: u64,
 }
@@ -88,7 +95,9 @@ impl UploadProof<'_> {
             .bulk
             .upload_authority(tx, self.scope, self.authority, self.prepared)
             .await?;
-        BulkData::authorize_upload(tx, &scope, self.registered, self.starts).await?;
+        self.bulk
+            .authorize_upload(tx, &scope, self.registered, self.starts, self.company.get())
+            .await?;
         Ok(scope)
     }
 }
@@ -191,11 +200,17 @@ impl BulkData {
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         request: &LoadRequest,
-    ) -> std::result::Result<(&Registered, PreparedBytes), WriteError> {
+    ) -> std::result::Result<(&Registered, OrganisationId, PreparedBytes), WriteError> {
         let registered = self.registered(&request.record_type)?;
         let import = registered.import()?;
-        Self::authorize_upload(client, scope, registered, true).await?;
-        work_company(scope, "import")?;
+        bilibi_authz::authorize_key(client, scope, CREATE).await?;
+        bilibi_authz::authorize_key(client, scope, VIEW).await?;
+        let company = self
+            .import_company(client, scope, registered, request.company)
+            .await?;
+        let at = self
+            .require_import_scope(client, scope, registered, company.get())
+            .await?;
         if request.duplicates == Policy::Update && import.duplicates.is_none() {
             return Err(crate::refused(
                 "duplicates",
@@ -203,7 +218,7 @@ impl BulkData {
             ));
         }
         let (max_bytes, max_rows) = self.limits(client).await?;
-        let (offered, restricted) = self.offered(client, scope, registered).await?;
+        let (offered, restricted) = self.offered(client, &at, registered).await?;
         let restricted_names: std::collections::HashSet<&str> =
             restricted.iter().map(|f| f.name.as_str()).collect();
         let prepared = match &request.source {
@@ -327,7 +342,7 @@ impl BulkData {
                 .mapping
                 .check_structured(&prepared.header, import.duplicates.is_some())?;
         }
-        Ok((registered, prepared))
+        Ok((registered, company, prepared))
     }
 
     /// Previews a single-call fast load without creating any run or artifact.
@@ -337,7 +352,7 @@ impl BulkData {
         scope: &Scope,
         request: &LoadRequest,
     ) -> std::result::Result<Value, WriteError> {
-        let (registered, prepared) = self.validate_load(client, scope, request).await?;
+        let (registered, _, prepared) = self.validate_load(client, scope, request).await?;
         let verb = if request.dry_run { "Check" } else { "Import" };
         let summary = format!(
             "{verb} {} rows of {} as {}{}",
@@ -412,16 +427,20 @@ impl BulkData {
     }
 
     async fn authorize_upload(
+        &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         registered: &Registered,
         starts: bool,
-    ) -> Result<()> {
+        company: i64,
+    ) -> Result<Scope> {
         bilibi_authz::authorize_key(client, scope, CREATE).await?;
         if starts {
             bilibi_authz::authorize_key(client, scope, VIEW).await?;
         }
-        registered.authorize_import(client, scope).await
+        self.import_scope(client, scope, registered, company)
+            .await?
+            .ok_or(Error::Forbidden)
     }
 
     async fn stage_source(
@@ -517,16 +536,15 @@ impl BulkData {
         request: &LoadRequest,
         authority: &dyn PlanAuthority,
     ) -> std::result::Result<Value, WriteError> {
-        let (registered, prepared) = self
-            .validate_load(&**db.get().await.map_err(Error::from)?, scope, request)
-            .await?;
-        let company = work_company(scope, "import")?;
+        let client = db.get().await.map_err(Error::from)?;
+        let (registered, company, prepared) = self.validate_load(&**client, scope, request).await?;
         let proof = UploadProof {
             bulk: self,
             scope,
             registered,
             authority: Some((authority, false)),
             starts: true,
+            company,
             prepared: true,
             byte_count: prepared.bytes.len() as u64,
         };
@@ -585,7 +603,6 @@ impl BulkData {
         staged: StagedLoad,
         pass: Option<Pass>,
     ) -> Result<Run> {
-        Self::authorize_upload(tx.sql(), scope, registered, pass.is_some()).await?;
         self.guard_import_copy(tx.sql(), scope, registered).await?;
         let StagedLoad {
             run_id: id,
@@ -600,13 +617,16 @@ impl BulkData {
         {
             return Err(Error::NotFound);
         }
+        let at = self
+            .authorize_upload(tx.sql(), scope, registered, pass.is_some(), old.company)
+            .await?;
         let mapping = mapping
             .map(|mapping| serde_json::to_value(mapping).map_err(|_| Error::Internal))
             .transpose()?;
         let job = if let Some(pass) = pass {
             Some(
                 self.queue
-                    .enqueue_for(tx, scope, WORKER, json!({"run": id, "pass": pass.as_str()}))
+                    .enqueue_for(tx, &at, WORKER, json!({"run": id, "pass": pass.as_str()}))
                     .await?
                     .id(),
             )
@@ -621,7 +641,6 @@ impl BulkData {
         let pass = pass.map(Pass::as_str);
         let trace = job.map(|_| tx.context().trace_id.clone());
         let tenant = scope.tenant();
-        let user = scope.user();
         let run = tx.mutate(move |sql| Box::pin(async move {
             let row = sql.query_opt(&format!(
                 "UPDATE base_bulk_data_runs SET source_artifact=$3,mapping=$4,state=$5,pass=$6,job_id=$7,trace_id=$8,pass_mappings=CASE WHEN $6::text IS NOT NULL AND jsonb_typeof($4::jsonb)='object' THEN jsonb_set(pass_mappings, ARRAY[$6::text], $4::jsonb, true) ELSE pass_mappings END,version=version+CASE WHEN $7::bigint IS NULL THEN 0 ELSE 1 END,updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND source_artifact IS NULL AND cardinality(erased_for)=0 RETURNING {}",
@@ -633,10 +652,7 @@ impl BulkData {
         })).await?;
         let changes = self.changes.clone();
         tx.after_commit(move || {
-            let _ = changes.send(bilibi_ui::page::Change {
-                tenant,
-                user: Some(user),
-            });
+            let _ = changes.send(bilibi_ui::page::Change { tenant, user: None });
         });
         Ok(run)
     }
@@ -663,6 +679,7 @@ impl BulkData {
             dry_run,
             duplicates,
             source_key,
+            company,
         } = options;
         if format == Format::Csv
             && !start_immediately
@@ -677,9 +694,22 @@ impl BulkData {
         let import = registered.import()?;
         let object = db.get_mut().await?;
         let client: &mut tokio_postgres::Client = object;
-        Self::authorize_upload(client, scope, registered, start_immediately).await?;
-        let company = match work_company(scope, "import") {
-            Ok(company) => company,
+        bilibi_authz::authorize_key(&*client, scope, CREATE).await?;
+        if start_immediately {
+            bilibi_authz::authorize_key(&*client, scope, VIEW).await?;
+        }
+        let filed = match self
+            .import_company(&*client, scope, registered, company)
+            .await
+        {
+            Ok(company) => self
+                .require_import_scope(&*client, scope, registered, company.get())
+                .await
+                .map(|at| (company, at)),
+            Err(error) => Err(error),
+        };
+        let (company, at) = match filed {
+            Ok(filed) => filed,
             Err(WriteError::Invalid(fields)) => {
                 return Ok(Err(fields
                     .into_values()
@@ -687,6 +717,9 @@ impl BulkData {
                     .next()
                     .unwrap_or_default()))
             }
+            Err(WriteError::Backend(error)) => return Err(error),
+            Err(WriteError::Access) => return Err(Error::Forbidden),
+            Err(WriteError::NotFound) => return Err(Error::NotFound),
             Err(_) => return Err(Error::Internal),
         };
         if duplicates == Policy::Update && import.duplicates.is_none() {
@@ -696,7 +729,7 @@ impl BulkData {
         if bytes.len() as u64 > max_bytes {
             return Ok(Err(file_too_large(max_bytes)));
         }
-        let (offered, restricted) = self.offered(&*client, scope, registered).await?;
+        let (offered, restricted) = self.offered(&*client, &at, registered).await?;
         let restricted_names: std::collections::HashSet<&str> =
             restricted.iter().map(|f| f.name.as_str()).collect();
         let (header, row_count, stored_bytes, mapping) = match format {
@@ -791,6 +824,7 @@ impl BulkData {
             registered,
             authority,
             starts: start_immediately,
+            company,
             prepared: false,
             byte_count: stored_bytes.len() as u64,
         };

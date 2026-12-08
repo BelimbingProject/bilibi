@@ -7,7 +7,7 @@ use bilibi_agent_api::{
     Registry,
 };
 use bilibi_base::{
-    bulk_data::{BulkData, ExportState, Run, SERVICE},
+    bulk_data::{BulkData, ExportState, Format, Run, UploadOptions, SERVICE},
     party_ids::OrganisationId,
 };
 use bilibi_database::Db;
@@ -332,6 +332,32 @@ async fn company_scope_proof(
             .is_err(),
         "Bulk Data import is refused in company B without its company grant",
     )?;
+    let from_b = a
+        .upload(
+            db,
+            owner::TYPE,
+            "checked-from-b.csv",
+            b"Code\r\nChecked from B\r\n",
+        )
+        .await?;
+    let checked = b
+        .pass(
+            db,
+            "base.bulk_data.import.preview",
+            from_b,
+            &json!({"fields":[{"field":"code","column":"Code"}]}),
+        )
+        .await?;
+    require(
+        checked.company == 1 && checked.preview.create == 1,
+        "a person on desk B with access to company A checks its run",
+    )?;
+    let company_b_name: String = db
+        .get()
+        .await?
+        .query_one("SELECT name FROM companies WHERE tenant_id=1 AND id=2", &[])
+        .await?
+        .get(0);
 
     require(
         a.write(
@@ -468,6 +494,131 @@ async fn company_scope_proof(
             "a tenant-wide Grid source and export still work unchanged",
         )?;
     }
+
+    let admin = app
+        .user
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let user = app.security.guard(db, &admin.token).await?.user();
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM user_desks WHERE tenant_id=1 AND person_id=(SELECT person_id FROM users WHERE tenant_id=1 AND id=$1)",
+            &[&user],
+        )
+        .await?;
+    // A Person of their own, so a desk can be added later in the walkthrough.
+    db.get()
+        .await?
+        .execute(
+            "WITH p AS (INSERT INTO persons(tenant_id,code,name,kind) VALUES(1,'grid_company_admin','Grid company admin','human') RETURNING id) UPDATE users SET person_id=p.id FROM p WHERE users.tenant_id=1 AND users.id=$1 AND users.person_id IS NULL",
+            &[&user],
+        )
+        .await?;
+    let deskless = app.security.guard(db, &admin.token).await?;
+    require(
+        deskless.current_company().is_none(),
+        "the uploader has no desk",
+    )?;
+    let options = |company| UploadOptions {
+        record_type: owner::TYPE,
+        format: Format::Csv,
+        file_name: "deskless.csv",
+        start_immediately: false,
+        dry_run: false,
+        duplicates: None,
+        source_key: None,
+        company,
+    };
+    // With no desk and no company named, a company-scoped import goes to the
+    // sole company the person's role reaches for it, asks when it reaches
+    // several, and refuses when it reaches none (ADR 19). Reach is the role's
+    // grant in a company the person may work in, so desks are added one
+    // company at a time; the scope kept from before still has no current desk.
+    let csv = b"Code\r\nDeskless\r\n";
+    let none = bulk
+        .upload_raw(db, &deskless, options(None), csv, None)
+        .await?;
+    require(
+        none.as_ref()
+            .is_err_and(|why| why.contains("for any company")),
+        &format!(
+            "a role reaching no company: an upload naming none is refused in words ({:?})",
+            none.as_ref().map(|run| run.company)
+        ),
+    )?;
+    let named = bulk
+        .upload_raw(db, &deskless, options(Some(2)), csv, None)
+        .await?;
+    require(
+        named.is_err_and(|why| why.contains(&company_b_name)),
+        "an upload for a company the person has no access to is refused by name",
+    )?;
+    let desk = |company: i64| {
+        format!("INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,{company} FROM users WHERE tenant_id=1 AND id=$1 ON CONFLICT DO NOTHING")
+    };
+    db.get().await?.execute(&desk(1), &[&user]).await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE companies SET status='archived' WHERE tenant_id=1 AND id=2",
+            &[],
+        )
+        .await?;
+    let sole = bulk
+        .upload_raw(db, &deskless, options(None), csv, None)
+        .await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE companies SET status='active' WHERE tenant_id=1 AND id=2",
+            &[],
+        )
+        .await?;
+    require(
+        sole.as_ref().is_ok_and(|run| run.company == 1),
+        &format!(
+            "a tenant with one company: an upload naming none files under it ({:?})",
+            sole.as_ref().map(|run| run.company)
+        ),
+    )?;
+    let reached = bulk
+        .upload_raw(db, &deskless, options(None), csv, None)
+        .await?;
+    require(
+        reached.as_ref().is_ok_and(|run| run.company == 1),
+        &format!(
+            "several companies, the role reaching one: an upload naming none files under it ({:?})",
+            reached.as_ref().map(|run| run.company)
+        ),
+    )?;
+    db.get().await?.execute(&desk(2), &[&user]).await?;
+    let unnamed = bulk
+        .upload_raw(db, &deskless, options(None), csv, None)
+        .await?;
+    require(
+        unnamed
+            .as_ref()
+            .is_err_and(|why| why == "Choose the company these records belong to."),
+        &format!(
+            "several companies the role reaches: an upload naming none asks, never guesses ({:?})",
+            unnamed.as_ref().map(|run| run.company)
+        ),
+    )?;
+    let allowed = bulk
+        .upload_raw(db, &deskless, options(Some(2)), csv, None)
+        .await?;
+    require(
+        allowed.as_ref().is_ok_and(|run| run.company == 2),
+        &format!(
+            "an upload naming a company the role reaches files under it ({:?})",
+            allowed.as_ref().map(|run| run.company)
+        ),
+    )?;
     Ok(())
 }
 

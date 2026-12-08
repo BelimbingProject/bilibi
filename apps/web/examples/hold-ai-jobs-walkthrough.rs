@@ -16,14 +16,16 @@
 //! 3. Turning AI Connect back on in the browser resumes nothing by itself, and
 //!    an AI app cannot resume a held job.
 //! 4. Bulk Data import (`/imports/{id}`) and update (`/updates/{id}`) pages
-//!    show a held run as waiting because AI Connect was turned off and let its
-//!    starter resume or cancel it in the browser; resumed runs finish cleanly
-//!    through the real Queue executor.
+//!    show a held run as waiting because AI Connect was turned off. Once its
+//!    starter's account is suspended, a colleague with a desk in the same
+//!    company resumes or cancels it in the browser (#1179); a resume runs as
+//!    the colleague and finishes cleanly through the real Queue executor.
 //! 5. A browser resume takes the work over: a held multi-slice job resumed
 //!    while AI Connect is still off loses `ai_connection_id`, so its next
 //!    slice is available, not held.
 //! 6. Audit (`base_audit_mutations`) records switch-off holds and cancels,
-//!    continuation slices queued while AI Connect is off, and browser resumes.
+//!    continuation slices queued while AI Connect is off, and browser resumes,
+//!    naming who resumed.
 //! 7. Activity's ending hooks leave nothing waiting: the invitation job the
 //!    switch-off cancels clears a never-emailed guest's `invited_at`, a
 //!    cancelled second invitation keeps the one already emailed, and an ended
@@ -499,6 +501,9 @@ async fn main() -> Result<()> {
     let session_t1_id = bilibi_base::session::session_id(session_t1_raw);
     let session_t2_raw = "bbbb2222222222222222222222222222";
     let session_t2_id = bilibi_base::session::session_id(session_t2_raw);
+    // The starter's colleague (#1179): Alex Admin, with a desk in company 1.
+    let colleague_raw = "cccc3333333333333333333333333333";
+    let colleague_id = bilibi_base::session::session_id(colleague_raw);
     {
         let root = std::env::current_dir()
             .map_err(internal)?
@@ -542,6 +547,11 @@ async fn main() -> Result<()> {
                 &[&identity_id],
             )
             .await?;
+        client
+            .batch_execute(
+                "INSERT INTO persons(id,tenant_id,name,kind,code) VALUES(101,1,'Alex Admin','human','alex_admin') ON CONFLICT (id) DO NOTHING; INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,101,1) ON CONFLICT DO NOTHING; UPDATE users SET person_id=101, last_desk_id=1 WHERE tenant_id=1 AND id=4",
+            )
+            .await?;
         let t2_role: i64 = client
             .query_one(
                 "SELECT role_id FROM principal_roles WHERE tenant_id=2 AND user_id=5 LIMIT 1",
@@ -567,7 +577,7 @@ async fn main() -> Result<()> {
         ] {
             client
                 .execute(
-                    "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,$1) ON CONFLICT DO NOTHING",
+                    "INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,$1),(1,4,$1) ON CONFLICT DO NOTHING",
                     &[&cap],
                 )
                 .await?;
@@ -590,6 +600,12 @@ async fn main() -> Result<()> {
                 &[&session_t2_id],
             )
             .await?;
+        client
+            .execute(
+                "INSERT INTO sessions(id,tenant_id,user_id,csrf,expires_at,authentication_authority) VALUES($1,1,4,'csrf-t1-colleague',now()+interval '24 hours','portable') ON CONFLICT (id) DO NOTHING",
+                &[&colleague_id],
+            )
+            .await?;
     }
 
     let browser_t1 = {
@@ -599,6 +615,10 @@ async fn main() -> Result<()> {
     let browser_t2 = {
         let client = db.get().await?;
         sessions.check(&**client, session_t2_raw).await?
+    };
+    let colleague = {
+        let client = db.get().await?;
+        sessions.check(&**client, colleague_raw).await?
     };
     let mcp_resource = format!("{origin}/mcp");
     let (conn_t1, token_t1) = connect_device(db, &grants, &browser_t1, "ai-t1", &mcp_resource)
@@ -754,6 +774,7 @@ async fn main() -> Result<()> {
                 dry_run: false,
                 duplicates: Some(bilibi_base::bulk_data::Policy::Skip),
                 source_key: None,
+                company: None,
             },
             b"{\"code\":\"BROWSER-1\",\"name\":\"Browser Item 1\",\"kind\":\"goods\",\"base_unit\":\"pcs\"}\n",
             None,
@@ -1569,13 +1590,22 @@ async fn main() -> Result<()> {
         ),
     );
 
-    // 6. Browser starter resumes held import #1 and cancels held import #2.
+    // 6. The starter leaves (#1179): their account is suspended, and a
+    // colleague with a desk in the same company resumes held import #1 and
+    // cancels held import #2 in the browser.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE users SET status='suspended' WHERE tenant_id=1 AND id=1",
+            &[],
+        )
+        .await?;
     contracts
         .submit(
             db,
             &Call {
-                scope: &browser_t1,
-                credential: session_t1_raw,
+                scope: &colleague,
+                credential: colleague_raw,
                 service: "base/bulk_data.pages",
                 event: "resume",
                 contract: "base.bulk_data.import.resume",
@@ -1585,9 +1615,9 @@ async fn main() -> Result<()> {
         .await
         .map_err(|e| internal(format!("resume import: {e:?}")))?;
     let resumed_import_state =
-        wait_for_import_done(db, &bulk, &browser_t1, import_resume_id).await?;
+        wait_for_import_done(db, &bulk, &colleague, import_resume_id).await?;
     let resumed_import = bulk
-        .run(&**db.get().await?, &browser_t1, import_resume_id)
+        .run(&**db.get().await?, &colleague, import_resume_id)
         .await?;
     checks.check(
         "Resumed fast-load import completes and creates both products",
@@ -1599,15 +1629,15 @@ async fn main() -> Result<()> {
     );
 
     let cancel_imp_ver = bulk
-        .run(&**db.get().await?, &browser_t1, import_cancel_id)
+        .run(&**db.get().await?, &colleague, import_cancel_id)
         .await?
         .version;
     contracts
         .submit(
             db,
             &Call {
-                scope: &browser_t1,
-                credential: session_t1_raw,
+                scope: &colleague,
+                credential: colleague_raw,
                 service: "base/bulk_data.pages",
                 event: "cancel",
                 contract: "base.bulk_data.import.cancel",
@@ -1617,7 +1647,7 @@ async fn main() -> Result<()> {
         .await
         .map_err(|e| internal(format!("cancel import: {e:?}")))?;
     let cancelled_import = bulk
-        .run(&**db.get().await?, &browser_t1, import_cancel_id)
+        .run(&**db.get().await?, &colleague, import_cancel_id)
         .await?;
     let cancelled_import_job =
         bilibi_queue::lookup(&**db.get().await?, 1, job_import_cancel).await?;
@@ -1631,28 +1661,76 @@ async fn main() -> Result<()> {
         ),
     );
 
-    // 7. Browser starter resumes held bulk update #1 (Pending::HumanOnly) and cancels held bulk update #2.
-    bulk.resume_update_in_browser(db, &browser_t1, update_resume_id, upd_ver)
+    // 7. The colleague resumes held bulk update #1 (Pending::HumanOnly) and cancels held bulk update #2.
+    bulk.resume_update_in_browser(db, &colleague, update_resume_id, upd_ver)
         .await
         .map_err(|e| internal(format!("resume update: {e:?}")))?;
     let resumed_update_state =
-        wait_for_update_done(db, &bulk, &browser_t1, update_resume_id).await?;
+        wait_for_update_done(db, &bulk, &colleague, update_resume_id).await?;
     checks.check(
         "Resumed bulk update completes",
         resumed_update_state == UpdateState::Completed,
         format!("state={resumed_update_state:?}"),
     );
 
+    {
+        // Someone else continuing a held run cancels the starter's held job and
+        // queues a new one that runs as them, and Audit names them.
+        let client = db.get().await?;
+        let import_actor: Option<i64> = client
+            .query_one(
+                "SELECT j.actor_id FROM base_bulk_data_runs r JOIN base_queue_jobs j ON j.tenant_id=r.tenant_id AND j.id=r.job_id WHERE r.tenant_id=1 AND r.id=$1",
+                &[&import_resume_id],
+            )
+            .await?
+            .get(0);
+        let update_actor: Option<i64> = client
+            .query_one(
+                "SELECT j.actor_id FROM base_bulk_data_updates u JOIN base_queue_jobs j ON j.tenant_id=u.tenant_id AND j.id=u.job_id WHERE u.tenant_id=1 AND u.id=$1",
+                &[&update_resume_id],
+            )
+            .await?
+            .get(0);
+        let held_import = bilibi_queue::lookup(&**client, 1, job_import_resume).await?;
+        let held_update = bilibi_queue::lookup(&**client, 1, job_update_resume).await?;
+        let resumers: Vec<Option<i64>> = client
+            .query(
+                "SELECT actor_id FROM base_audit_mutations WHERE tenant_id=1 AND ((auditable_type='base/bulk_data.run' AND auditable_id=$1 AND old_values->>'version'=$3) OR (auditable_type='base/bulk_data.update' AND auditable_id=$2 AND old_values->>'held'='true' AND new_values->>'held'='false'))",
+                &[
+                    &import_resume_id.to_string(),
+                    &update_resume_id.to_string(),
+                    &imp_ver.to_string(),
+                ],
+            )
+            .await?
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        checks.check(
+            "#1179: a colleague's resume of a suspended starter's held import and update runs as the colleague, cancels the held jobs, and Audit names the colleague",
+            import_actor == Some(4)
+                && update_actor == Some(4)
+                && held_import.state == State::Cancelled
+                && held_update.state == State::Cancelled
+                && resumers.len() == 2
+                && resumers.iter().all(|actor| *actor == Some(4)),
+            format!(
+                "import_actor={import_actor:?} update_actor={update_actor:?} held_import={:?} held_update={:?} resumers={resumers:?}",
+                held_import.state, held_update.state
+            ),
+        );
+    }
+
     let cancel_upd_ver = bulk
-        .update(&**db.get().await?, &browser_t1, update_cancel_id)
+        .update(&**db.get().await?, &colleague, update_cancel_id)
         .await?
         .version;
     contracts
         .submit(
             db,
             &Call {
-                scope: &browser_t1,
-                credential: session_t1_raw,
+                scope: &colleague,
+                credential: colleague_raw,
                 service: "base/bulk_data.pages",
                 event: "cancel_update",
                 contract: "base.bulk_data.update.cancel",
@@ -1662,7 +1740,7 @@ async fn main() -> Result<()> {
         .await
         .map_err(|e| internal(format!("cancel update: {e:?}")))?;
     let cancelled_update = bulk
-        .update(&**db.get().await?, &browser_t1, update_cancel_id)
+        .update(&**db.get().await?, &colleague, update_cancel_id)
         .await?;
     let cancelled_update_job =
         bilibi_queue::lookup(&**db.get().await?, 1, job_update_cancel).await?;
@@ -1677,7 +1755,8 @@ async fn main() -> Result<()> {
     );
 
     // 8. Audit records each hold (6 from switch-off + 1 continuation slice = 7),
-    // each AI-off cancel (1), and each resume (import, update and slice 2 = 3).
+    // each AI-off cancel (1), and each resume of a held job (slice 2 = 1; the
+    // colleague's resumes queue new jobs instead).
     {
         let client = db.get().await?;
         let held_audit_count: i64 = client
@@ -1702,8 +1781,8 @@ async fn main() -> Result<()> {
             .await?
             .get(0);
         checks.check(
-            "Audit records switch-off and off-slice holds (7), AI-off cancels (2) and resumes (3)",
-            held_audit_count == 7 && cancelled_audit_count == 2 && resumed_audit_count == 3,
+            "Audit records switch-off and off-slice holds (7), AI-off cancels (2) and resumes (1)",
+            held_audit_count == 7 && cancelled_audit_count == 2 && resumed_audit_count == 1,
             format!("held_mutations={held_audit_count} cancelled_mutations={cancelled_audit_count} resumed_mutations={resumed_audit_count}"),
         );
     }

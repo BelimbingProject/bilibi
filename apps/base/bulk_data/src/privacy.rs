@@ -214,7 +214,7 @@ impl BulkData {
             })?;
         }
         // A fixed value has no subject identifier by which it can be matched
-        // safely. Delete every company-shared mapping of the affected types,
+        // safely. Delete every saved mapping of the affected types,
         // and keep its contents out of the erasure's audit evidence.
         if tx
             .sql()

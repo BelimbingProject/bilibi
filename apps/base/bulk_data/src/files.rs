@@ -5,8 +5,9 @@
 //! by the export (kind `export`, subject `export:{id}`), served the same way.
 //! Neither is read once an owner's erasure has marked its run or export
 //! (`privacy`), which also lets that erasure delete it.
-//! Only the person who started the run or export reaches its files, in the
-//! company it was filed under. Both kinds expire after `bulk_data.file_days`;
+//! Everyone in the tenant holding the import capability reaches a run's file,
+//! with no desk in the company it is filed under. Only the person who started an export reaches its
+//! file, with a desk in its company. Both kinds expire after `bulk_data.file_days`;
 //! each upload and each export first purges the company's expired ones
 //! (Artifacts' bounded batch, as Reports' prepared exports do), and an hourly
 //! scheduled sweep purges the rest in every tenant, so expired bytes go even
@@ -18,7 +19,7 @@ use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_party_ids::OrganisationId;
 use bilibi_personal_data::Erasure;
-use bilibi_tenancy::{PartyProofs, ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{NamedOrganisation, PartyProofs, ProofClient, ProofFuture, Scope};
 use bilibi_ui::download::{Download, DownloadFuture, DownloadRequest, FileBody};
 use std::sync::{Arc, OnceLock};
 
@@ -38,9 +39,93 @@ pub(crate) fn bind(parties: Arc<PartyProofs>) -> bilibi_module_registry::Result<
     })
 }
 
+/// The tenant's companies a run of a company-scoped record type may be for.
+pub(crate) async fn companies(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+) -> bilibi_database::Result<Vec<NamedOrganisation>> {
+    let parties = PARTIES.get().ok_or(Error::Forbidden)?;
+    let mut companies = parties.organisations_in_scope(client, scope).await?;
+    companies.retain(|company| !company.archived);
+    Ok(companies)
+}
+
+pub(crate) async fn company_name(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+) -> bilibi_database::Result<String> {
+    let parties = PARTIES.get().ok_or(Error::Forbidden)?;
+    let id = OrganisationId::new(company).map_err(|_| Error::Internal)?;
+    Ok(parties
+        .organisation_name(client, scope, id)
+        .await?
+        .map_or_else(|| format!("company {company}"), |found| found.name))
+}
+
+/// The company a new run and its file are filed under, once
+/// `BulkData::import_company` has settled a company-scoped type's default.
+/// The records of a company-scoped type belong to the `named` company, else
+/// the desk's. Any other run takes the desk's company or the tenant's primary
+/// one: that filing is storage only, grants nothing and needs no desk (ADR 19).
+pub(crate) async fn filing_company(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company_scoped: bool,
+    named: Option<i64>,
+) -> std::result::Result<OrganisationId, crate::WriteError> {
+    let no_company = || {
+        crate::refused(
+            "company",
+            "This tenant has no company yet. Add the tenant's own company first.",
+        )
+    };
+    let desk = scope.current_company();
+    if company_scoped {
+        let companies = companies(client, scope).await?;
+        let company = match named.or(desk.map(OrganisationId::get)) {
+            Some(id) => companies
+                .iter()
+                .find(|company| company.id.get() == id)
+                .ok_or_else(|| {
+                    crate::refused(
+                        "company_id",
+                        "Choose a company of this tenant that is not archived.",
+                    )
+                })?,
+            None if companies.is_empty() => return Err(no_company()),
+            None => {
+                return Err(crate::refused(
+                    "company_id",
+                    "Choose the company these records belong to.",
+                ))
+            }
+        }
+        .id;
+        return Ok(company);
+    }
+    if let Some(company) = desk {
+        return Ok(company);
+    }
+    let parties = PARTIES.get().ok_or(Error::Forbidden)?;
+    let company = parties
+        .primary_organisation(client, scope)
+        .await?
+        .ok_or_else(no_company)?;
+    parties.organisation(client, scope, company).await?;
+    Ok(company)
+}
+
 impl Owner for RunFiles {
     fn owner_id(&self) -> &'static str {
         ARTIFACT_OWNER
+    }
+    // ADR 19: the import capability is tenant-wide, so a desk in a run file's
+    // company grants nothing. `authorize` proves the live company, the
+    // capability and the run or export on every operation, and an export's
+    // desk.
+    fn requires_desk(&self, _operation: Operation) -> bool {
+        false
     }
     fn lock_for<'a>(
         &'a self,
@@ -116,6 +201,12 @@ impl Owner for RunFiles {
                         .ok_or(Error::NotFound)?;
                 }
             }
+            if reference.is_some_and(|reference| reference.kind == EXPORTED)
+                && scope.principal().is_none()
+                && !bilibi_tenancy::reaches_work_company(client, scope, company).await?
+            {
+                return Err(Error::Forbidden);
+            }
             if operation == Operation::Purge {
                 let capability = match reference.map(|reference| reference.kind.as_str()) {
                     Some(EXPORTED) => EXPORT_VIEW,
@@ -151,11 +242,18 @@ impl Owner for RunFiles {
             let id = id.map_err(|_| Error::NotFound)?;
             let live = operation == Operation::Read
                 || (reference.kind == SOURCE && operation == Operation::Create);
+            // A run is the tenant's: everyone holding the import capability
+            // reaches its file. An export stays its starter's.
+            let starter = if table == "base_bulk_data_exports" {
+                Some(scope.user())
+            } else {
+                None
+            };
             client
                 .query_opt(
-                    &format!("SELECT 1 FROM {table} WHERE tenant_id=$1 AND id=$2 AND started_by=$3 AND company_id=$4{}",
+                    &format!("SELECT 1 FROM {table} WHERE tenant_id=$1 AND id=$2 AND ($3::bigint IS NULL OR started_by=$3) AND company_id=$4{}",
                         if live { " AND cardinality(erased_for)=0" } else { "" }),
-                    &[&scope.tenant(), &id, &scope.user(), &company.get()],
+                    &[&scope.tenant(), &id, &starter, &company.get()],
                 )
                 .await?
                 .ok_or(Error::NotFound)?;

@@ -3,7 +3,7 @@
 **Document Type:** Index of architecture decision records
 **Status:** Active
 **Scope:** Decisions that shape Bilibi's architecture
-**Last Updated:** 2026-11-30
+**Last Updated:** 2026-12-08
 
 Each record states one decision, its context and its consequences. The architecture overview is [`../README.md`](../README.md).
 
@@ -87,10 +87,9 @@ Every record carries these header lines: Document Type, Status, Agents, Scope, L
 | Record | Status |
 | --- | --- |
 | [04 Provider-neutral single sign-on](./04-provider-neutral-single-sign-on.md) | Accepted; implemented |
-| [19 Company work access, page scope and background work](./19-company-work-access-and-page-scope.md) | Accepted; implemented. Revision proposed |
+| [19 Company work access, page scope and background work](./19-company-work-access-and-page-scope.md) | Accepted |
 | [20 Company and date bounds belong to role assignments](./20-company-role-assignments.md) | Accepted; implemented |
 | [21 One portable identity, tenant-bound memberships and SSO](./21-one-sign-in-several-tenant-memberships.md) | Accepted; implemented |
-| [09 The current company is a session choice, never a grant](./09-current-company-is-a-session-choice.md) | Superseded by ADR 19 |
 | [27 A public visitor session is its own credential, bound to an origin and a Domain's records](./27-visitor-sessions-are-a-separate-credential.md) | Proposed |
 | [30 Record reach is part of a role's grant, applied by the record's owner through Grid](./30-record-reach-on-grants.md) | Proposed |
 | [16 Customer accounts are a kind of account, kept out of the staff application by four barriers](./16-customer-accounts-and-portal.md) | Accepted |

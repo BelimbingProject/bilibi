@@ -1,11 +1,11 @@
 //! Import, export and bulk-update contracts (ADR 01): the pages and agents
 //! call the same ones. Reads cover the record types a person may import,
-//! their own runs, row results, exports and bulk updates, the fields they may
-//! set in bulk, and the saved mappings; reviewed writes map a run and start
+//! the tenant's runs and row results, their own exports, their company's bulk
+//! updates, the fields they may set in bulk, and the saved mappings; reviewed writes map a run and start
 //! its dry run or real run, cancel it, save or delete mappings, start an
 //! export of a list, and start or stop a bulk update.
-//! Uploading the file is the page's for now (agent-supplied files are a later
-//! phase of issue 133), so an agent works on runs its person uploaded.
+//! An agent supplies rows through `import.load` or the raw upload endpoint;
+//! only a run's uploader maps and checks it.
 use crate::{
     mapping::{MAX_FIELDS, MAX_FIXED_VALUE_CHARS},
     Action, BulkData, LoadRequest, LoadSource, Mapping, Outcome, Pass, Policy, WriteError, CREATE,
@@ -160,33 +160,16 @@ impl ReadHandler for Read {
                 Self::List => {
                     let (page, size) = page(input);
                     let offset = (page - 1) * size;
-                    let (entries, total) = if scope.current_company().is_some() {
-                        let (runs, total) = bulk.runs(client, scope, offset, size).await?;
-                        (
-                            runs.iter()
-                                .map(|run| run.json(bulk.label(&run.record_type)))
-                                .collect(),
-                            total,
-                        )
-                    } else {
-                        let (runs, total) = bulk.run_summaries(client, scope, offset, size).await?;
-                        (
-                            runs.iter()
-                                .map(|run| {
-                                    json!({
-                                        "id": run.id,
-                                        "record_type": run.record_type,
-                                        "record_type_label": bulk.label(&run.record_type),
-                                        "state": run.state.as_str(),
-                                        "rows": run.row_count,
-                                        "started_at": run.created_at.to_string(),
-                                        "summary_only": true
-                                    })
-                                })
-                                .collect(),
-                            total,
-                        )
-                    };
+                    let (runs, total) = bulk.runs(client, scope, offset, size).await?;
+                    let companies = bulk.run_companies(client, scope, &runs).await?;
+                    let entries = runs
+                        .iter()
+                        .map(|run| {
+                            let mut entry = run.json(bulk.label(&run.record_type));
+                            entry["company"] = json!(companies.get(&run.id));
+                            entry
+                        })
+                        .collect();
                     Output::Page(Page {
                         entries: Data::Json(Value::Array(entries)),
                         page: page as u64,
@@ -197,13 +180,19 @@ impl ReadHandler for Read {
                 Self::Get => {
                     let run = bulk.run(client, scope, id(input, "run_id")?).await?;
                     let mut answer = run.json(bulk.label(&run.record_type));
+                    let companies = bulk
+                        .run_companies(client, scope, std::slice::from_ref(&run))
+                        .await?;
+                    answer["company"] = json!(companies.get(&run.id));
+                    let at = bulk.run_scope(client, scope, &run).await?;
+                    let viewer = at.as_ref().unwrap_or(scope);
                     let (fitting, parents) = match bulk
-                        .mappings(client, scope, &run.record_type, Some(&run.header))
+                        .mappings(client, viewer, &run.record_type, Some(&run.header))
                         .await
                     {
                         Ok(mappings) => (
                             mappings,
-                            bulk.parents(client, scope, &run.record_type).await?,
+                            bulk.parents(client, viewer, &run.record_type).await?,
                         ),
                         Err(Error::Forbidden | Error::NotFound) => Default::default(),
                         Err(error) => return Err(error.into()),
@@ -556,7 +545,12 @@ fn load_request(input: &Value) -> bilibi_agent_api::Result<LoadRequest> {
         };
         LoadSource::Csv { text, mapping: map }
     };
+    let company = match input.get("company_id") {
+        Some(value) => Some(value.as_i64().ok_or(Error::Invalid)?),
+        None => None,
+    };
     Ok(LoadRequest {
+        company,
         record_type,
         file_name,
         source,
@@ -569,9 +563,6 @@ fn load_request(input: &Value) -> bilibi_agent_api::Result<LoadRequest> {
 impl WriteHandler for LoadWrite {
     fn owner(&self) -> &'static str {
         "base/bulk_data"
-    }
-    fn missing_work_company_help(&self) -> Option<&'static str> {
-        Some("Bulk file imports need a company desk, including dry runs. Choose a desk you have access to. For tenant-wide records without a desk, use the owner operation listed by base.bulk_data.types and plan the entries for review.")
     }
     fn prepares(&self) -> bool {
         true
@@ -649,6 +640,7 @@ fn load_schema() -> Value {
         "required": ["record_type"],
         "properties": {
             "record_type": {"type": "string", "maxLength": 200, "description": "A record type key from base.bulk_data.types."},
+            "company_id": {"type": "integer", "minimum": 1, "description": "For a company-scoped record type: the company its records belong to. Defaults to your desk, else the one company your role reaches for this import; required when your role reaches several and you have no desk. You need access to that company, whatever desk you are on."},
             "file_name": {"type": "string", "maxLength": 255, "description": "Optional display name for the run, such as companies-2026.jsonl."},
             "columns": {"type": "array", "description": "Tabular JSON (recommended to save tokens): ordered field names matching the schema from base.bulk_data.schema. Send alongside rows.", "items": {"type": "string", "maxLength": 200}},
             "rows": {"type": "array", "description": "Tabular JSON rows: array of value arrays aligned with columns. Cells may hold strings, numbers, booleans, nulls, objects or arrays.", "items": {"type": "array", "items": {}}},
@@ -742,7 +734,7 @@ fn update_rows_schema() -> Value {
     }})
 }
 fn update_output() -> Value {
-    json!({"type": "object", "description": "A bulk update: record type, field and value, how the records were chosen (selected or filter), the records found, state (resolving, running, completed, cancelled or failed), progress, counts (update, skip, error), why it failed, whether its job stopped, trace ID and version. Never the filter's values."})
+    json!({"type": "object", "description": "A bulk update: record type, field and value, how the records were chosen (selected or filter), the records found, state (resolving, running, completed, cancelled or failed), progress, counts (update, skip, error), why it failed, whether its job stopped, trace ID and version. Another person's update of a field restricted for you reads value null and restricted true. Never the filter's values."})
 }
 fn export_schema() -> Value {
     json!({"type": "object", "required": ["record_type", "columns"], "properties": {
@@ -766,7 +758,7 @@ fn list_output() -> Value {
     json!({"type": "array", "description": "Import runs or row results."})
 }
 
-const GUIDE: &str = "# Importing any permitted record (AI Connect & CSV)\n\nAny create/load contract you hold permission for is importable through `base/bulk_data`.\n\n## Fast AI load (recommended)\n\n1. Call `base.bulk_data.types` to see every record type you may import (including auto-discovered Core and Domain objects), their supported formats, each field's current pick-list codes and whether one-click Undo is available.\n2. Call `base.bulk_data.schema` with `record_type` to get the live materialized schema: restricted fields removed, tenant pick-list codes and labels resolved (a dependent choice names its parent codes, including a code added or retired since the last read), active custom fields included, and byte/row limits.\n3. Extract and review the rows with the user in your AI harness.\n4. Plan and commit `base.bulk_data.import.load` using **Tabular JSON** (`columns` + `rows`) to cut tokens ~45–60% while keeping exact types and nested objects/arrays (or `jsonl` / `csv`). By default (`dry_run: false`) it stages the file and starts the background import immediately; set `dry_run: true` to check first. For multi-megabyte files above the 1 MiB plan cap, POST raw CSV or JSONL to `/api/v1/bulk-data/uploads`.\n5. Follow live progress with `base.bulk_data.import.get` and `base.bulk_data.import.rows`, or send the person the returned `/imports/{id}` link. Pause with `base.bulk_data.import.pause`, continue from the next row with `base.bulk_data.import.resume`, stop permanently with `base.bulk_data.import.cancel`, or revert created untouched records with `base.bulk_data.import.undo` (when `undo` is true).\n\n## Mapping a browser-uploaded CSV\n\nWhen a person uploads a CSV on `/imports/new`, the run opens in `draft`. Read `base.bulk_data.import.get`, map columns (`base.bulk_data.import.preview` for a dry run, `base.bulk_data.import.start` to run), or reuse/save company mappings (`base.bulk_data.mapping.list` / `.save`). Failed rows download from `/imports/{id}/failed-rows` (`?pass=preview` for dry runs).\n\n# Exporting a list to CSV\n\nPlan `base.bulk_data.export.start` with the record type, list filters as JSON object text and Grid columns (or ticked `ids`). Poll `base.bulk_data.export.get` until `completed`; the person downloads from `/exports/{id}/file`.\n\n# Updating many records at once\n\n`base.bulk_data.update.fields` lists bulk-updatable fields. Plan `base.bulk_data.update.start` with `record_type`, `field`, `value`, and either `ids` or `filter` (with optional `except_ids`). Follow with `base.bulk_data.update.get` and `.rows`; stop with `.cancel`.";
+const GUIDE: &str = "# Importing any permitted record (AI Connect & CSV)\n\nAny create/load contract you hold permission for is importable through `base/bulk_data`.\n\n## Fast AI load (recommended)\n\n1. Call `base.bulk_data.types` to see every record type you may import (including auto-discovered Core and Domain objects), their supported formats, each field's current pick-list codes and whether one-click Undo is available.\n2. Call `base.bulk_data.schema` with `record_type` to get the live materialized schema: restricted fields removed, tenant pick-list codes and labels resolved (a dependent choice names its parent codes, including a code added or retired since the last read), active custom fields included, and byte/row limits.\n3. Extract and review the rows with the user in your AI harness.\n4. Plan and commit `base.bulk_data.import.load` using **Tabular JSON** (`columns` + `rows`) to cut tokens ~45–60% while keeping exact types and nested objects/arrays (or `jsonl` / `csv`). By default (`dry_run: false`) it stages the file and starts the background import immediately; set `dry_run: true` to check first. For multi-megabyte files above the 1 MiB plan cap, POST raw CSV or JSONL to `/api/v1/bulk-data/uploads`.\n5. Follow live progress with `base.bulk_data.import.get` and `base.bulk_data.import.rows`, or send the person the returned `/imports/{id}` link. Pause with `base.bulk_data.import.pause`, continue from the next row with `base.bulk_data.import.resume`, stop permanently with `base.bulk_data.import.cancel`, or revert created untouched records with `base.bulk_data.import.undo` (when `undo` is true).\n\n## Mapping a browser-uploaded CSV\n\nWhen a person uploads a CSV on `/imports/new`, the run opens in `draft`. Read `base.bulk_data.import.get`, map columns (`base.bulk_data.import.preview` for a dry run, `base.bulk_data.import.start` to run), or reuse/save the tenant's shared mappings (`base.bulk_data.mapping.list` / `.save`); only the person who uploaded the file can check it or change its mapping. Failed rows download from `/imports/{id}/failed-rows` (`?pass=preview` for dry runs).\n\n# Exporting a list to CSV\n\nPlan `base.bulk_data.export.start` with the record type, list filters as JSON object text and Grid columns (or ticked `ids`). Poll `base.bulk_data.export.get` until `completed`; the person downloads from `/exports/{id}/file`.\n\n# Updating many records at once\n\n`base.bulk_data.update.fields` lists bulk-updatable fields. Plan `base.bulk_data.update.start` with `record_type`, `field`, `value`, and either `ids` or `filter` (with optional `except_ids`). Follow with `base.bulk_data.update.get` and `.rows`; stop with `.cancel`.";
 
 const LOAD_CHANNELS: Channels = Channels::Only {
     channels: &[Channel::Web, Channel::Api, Channel::Mcp],
@@ -783,27 +775,27 @@ inventory::submit! { Contribution::new(DEFINITIONS, "base/bulk_data.agent", prov
         Operation { key: "base.bulk_data.types", title: "List importable record types", summary: "All record types you may import (explicit and auto-discovered create contracts), with their supported formats, fields, duplicate matching and undo support.", keywords: &["import", "csv", "jsonl", "tabular", "upload", "fields", "columns", "schema"], capability: VIEW, input: no_input, output: list_output, handler: Handler::Read(&Read::Types), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.schema", title: "Read an import target's live schema", summary: "Live materialized schema for one importable record type: JSON Schema with restricted fields removed, tenant pick-list codes/labels, active custom fields, formats, undo support and limits.", keywords: &["import", "schema", "picklist", "custom fields", "template", "csv", "jsonl", "tabular"], capability: VIEW, input: schema_input, output: schema_output, handler: Handler::Read(&Read::Schema), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.import.load", title: "Load and import records", summary: "Upload Tabular JSON (columns+rows, recommended to cut tokens), JSONL or CSV for any permitted record type and start the background import immediately (or dry_run first).", keywords: &["import", "load", "upload", "tabular", "jsonl", "csv", "bulk"], capability: CREATE, input: load_schema, output: run_output, handler: Handler::SafeWrite(&LoadWrite), channels: LOAD_CHANNELS, step_up: &[] },
-        Operation { key: "base.bulk_data.import.list", title: "List your imports", summary: "Your import runs, newest first, with state, progress and counts.", keywords: &["import", "csv", "jsonl", "runs"], capability: VIEW, input: list_schema, output: list_output, handler: Handler::Read(&Read::List), channels: Channels::Every, step_up: &[] },
-        Operation { key: "base.bulk_data.import.get", title: "Read an import", summary: "One of your import runs: its format, columns, mapping, state, progress, counts, version, fitting saved mappings and parent imports.", keywords: &["import", "csv", "jsonl", "mapping", "progress"], capability: VIEW, input: get_schema, output: run_output, handler: Handler::Read(&Read::Get), channels: Channels::Every, step_up: &[] },
+        Operation { key: "base.bulk_data.import.list", title: "List imports", summary: "Every import run in the tenant, newest first, with state, progress and counts.", keywords: &["import", "csv", "jsonl", "runs"], capability: VIEW, input: list_schema, output: list_output, handler: Handler::Read(&Read::List), channels: Channels::Every, step_up: &[] },
+        Operation { key: "base.bulk_data.import.get", title: "Read an import", summary: "One import run in the tenant: its format, columns, mapping, state, progress, counts, version, fitting saved mappings and parent imports.", keywords: &["import", "csv", "jsonl", "mapping", "progress"], capability: VIEW, input: get_schema, output: run_output, handler: Handler::Read(&Read::Get), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.import.rows", title: "Read an import's row results", summary: "What each row of a dry run (pass preview) or the real run did or would do: create, update, action, skip or error, with the owner message, record id, safe result links and source key.", keywords: &["import", "errors", "results"], capability: VIEW, input: rows_schema, output: list_output, handler: Handler::Read(&Read::Rows), channels: Channels::Every, step_up: &[] },
-        Operation { key: "base.bulk_data.mapping.list", title: "List saved import mappings", summary: "Mappings saved for a record type in your company: which column fills each field, fixed values and the duplicate rule.", keywords: &["import", "mapping", "template"], capability: VIEW, input: mappings_schema, output: list_output, handler: Handler::Read(&Read::Mappings), channels: Channels::Every, step_up: &[] },
+        Operation { key: "base.bulk_data.mapping.list", title: "List saved import mappings", summary: "Mappings saved for a record type in the tenant: which column fills each field, fixed values and the duplicate rule.", keywords: &["import", "mapping", "template"], capability: VIEW, input: mappings_schema, output: list_output, handler: Handler::Read(&Read::Mappings), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.import.preview", title: "Check an import", summary: "Map a run's columns and check every row against the record type's own rules in the background, writing nothing. Replaces an earlier check's results.", keywords: &["import", "dry run", "validate"], capability: CREATE, input: pass_schema, output: run_output, handler: Handler::SafeWrite(&Write::Preview), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.import.start", title: "Run an import", summary: "Map a run's columns and import its rows in the background, each through the record type's own write contract as you.", keywords: &["import", "csv", "load"], capability: CREATE, input: pass_schema, output: run_output, handler: Handler::SafeWrite(&Write::Start), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.import.pause", title: "Pause an import", summary: "Pause a working check or import after its current row. Rows already written stay, and Continue resumes from the next row.", keywords: &["import", "pause", "stop"], capability: CREATE, input: cancel_schema, output: run_output, handler: Handler::SafeWrite(&Write::Pause), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.import.resume", title: "Continue an import", summary: "Continue a paused or stopped check or import from its next unrecorded row without writing any row twice.", keywords: &["import", "continue", "resume"], capability: CREATE, input: cancel_schema, output: run_output, handler: Handler::SafeWrite(&Write::Resume), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.import.cancel", title: "Cancel an import", summary: "Permanently stop a check or import that is working or paused. Rows already written stay and can be undone when supported.", keywords: &["import", "cancel", "stop"], capability: CREATE, input: cancel_schema, output: run_output, handler: Handler::SafeWrite(&Write::Cancel), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.import.undo", title: "Undo an import", summary: "Within the configured period, remove records this finished import created and nobody changed. Changed or otherwise protected records stay and are listed.", keywords: &["import", "undo", "remove", "rollback"], capability: CREATE, input: cancel_schema, output: run_output, handler: Handler::SafeWrite(&Write::Undo), channels: Channels::Every, step_up: &[] },
-        Operation { key: "base.bulk_data.mapping.save", title: "Save an import mapping", summary: "Save a mapping by name for a record type, shared in your company and offered when a file's header has its columns. Saving a name again replaces it.", keywords: &["import", "mapping", "template"], capability: CREATE, input: save_schema, output: list_output, handler: Handler::SafeWrite(&Write::SaveMapping), channels: Channels::Every, step_up: &[] },
+        Operation { key: "base.bulk_data.mapping.save", title: "Save an import mapping", summary: "Save a mapping by name for a record type, shared in the tenant and offered when a file's header has its columns. Saving a name again replaces it.", keywords: &["import", "mapping", "template"], capability: CREATE, input: save_schema, output: list_output, handler: Handler::SafeWrite(&Write::SaveMapping), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.export.get", title: "Read an export", summary: "One of your CSV exports: what it reads, its state, the rows it holds or why it failed, and the download path once ready.", keywords: &["export", "csv", "download"], capability: EXPORT_VIEW, input: export_get_schema, output: export_output, handler: Handler::Read(&Read::Export), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.export.start", title: "Export a list to CSV", summary: "Take a list's filtered records, with the columns it shows, out to a CSV file in the background, read as you: a field restricted for you is blank. Needs the record type's export capability.", keywords: &["export", "csv", "download", "list"], capability: EXPORT_VIEW, input: export_schema, output: export_output, handler: Handler::SafeWrite(&Write::Export), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.export.list", title: "List your exports", summary: "Your newest CSV exports, with their state.", keywords: &["export", "csv"], capability: EXPORT_VIEW, input: no_input, output: list_output, handler: Handler::Read(&Read::Exports), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.update.fields", title: "Fields you may set in bulk", summary: "The fields of a record type you may set on many records at once, with their choices.", keywords: &["bulk", "update", "mass edit", "reassign"], capability: UPDATE_VIEW, input: mappings_schema, output: list_output, handler: Handler::Read(&Read::UpdateFields), channels: Channels::Every, step_up: &[] },
-        Operation { key: "base.bulk_data.update.get", title: "Read a bulk update", summary: "One of your bulk updates: what it sets, its state, progress and counts.", keywords: &["bulk", "update"], capability: UPDATE_VIEW, input: update_get_schema, output: update_output, handler: Handler::Read(&Read::Update), channels: Channels::Every, step_up: &[] },
+        Operation { key: "base.bulk_data.update.get", title: "Read a bulk update", summary: "One bulk update of your company, whoever started it: what it sets, its state, progress and counts.", keywords: &["bulk", "update"], capability: UPDATE_VIEW, input: update_get_schema, output: update_output, handler: Handler::Read(&Read::Update), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.update.rows", title: "Read a bulk update's results", summary: "What happened to each record of a bulk update: updated, already set, or why not.", keywords: &["bulk", "update", "results"], capability: UPDATE_VIEW, input: update_rows_schema, output: list_output, handler: Handler::Read(&Read::UpdateRows), channels: Channels::Every, step_up: &[] },
-        Operation { key: "base.bulk_data.update.list", title: "List your bulk updates", summary: "Your newest bulk updates, with their state and counts.", keywords: &["bulk", "update"], capability: UPDATE_VIEW, input: no_input, output: list_output, handler: Handler::Read(&Read::Updates), channels: Channels::Every, step_up: &[] },
+        Operation { key: "base.bulk_data.update.list", title: "List bulk updates", summary: "The newest bulk updates of your company, whoever started them, with their state and counts.", keywords: &["bulk", "update"], capability: UPDATE_VIEW, input: no_input, output: list_output, handler: Handler::Read(&Read::Updates), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.update.start", title: "Update many records at once", summary: "Set one field on ticked records, or on every record a list's filters match, in the background, each through the record type's own update contract as you. Records changed since it started are reported, not overwritten. Needs the record type's bulk-update capability.", keywords: &["bulk", "update", "mass edit", "reassign", "owner"], capability: UPDATE_VIEW, input: update_schema, output: update_output, handler: Handler::SafeWrite(&Write::Update), channels: Channels::Every, step_up: &[] },
         Operation { key: "base.bulk_data.update.cancel", title: "Stop a bulk update", summary: "Stop a bulk update that is working. Records already updated stay and are listed.", keywords: &["bulk", "update", "cancel", "stop"], capability: UPDATE_VIEW, input: update_cancel_schema, output: update_output, handler: Handler::SafeWrite(&Write::CancelUpdate), channels: Channels::Every, step_up: &[] },
-        Operation { key: "base.bulk_data.mapping.delete", title: "Delete a saved import mapping", summary: "Delete a mapping saved for a record type in your company.", keywords: &["import", "mapping"], capability: CREATE, input: delete_schema, output: list_output, handler: Handler::SafeWrite(&Write::DeleteMapping), channels: Channels::Every, step_up: &[] },
+        Operation { key: "base.bulk_data.mapping.delete", title: "Delete a saved import mapping", summary: "Delete a mapping saved for a record type in the tenant.", keywords: &["import", "mapping"], capability: CREATE, input: delete_schema, output: list_output, handler: Handler::SafeWrite(&Write::DeleteMapping), channels: Channels::Every, step_up: &[] },
     ],
     guides: &[Guide { key: "base.bulk_data", title: "Importing, exporting and updating records in bulk", summary: "Mapping an uploaded file, the dry run, the real run, duplicates, parent and child imports, saved mappings, CSV exports of a list and bulk updates.", keywords: &["import", "csv", "bulk", "export", "update"], capability: VIEW, body: GUIDE }],
 }) }

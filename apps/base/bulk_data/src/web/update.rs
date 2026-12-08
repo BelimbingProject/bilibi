@@ -1,4 +1,4 @@
-//! `/updates/{id}`: one bulk update as its person reads it (issue 133): what
+//! `/updates/{id}`: one bulk update as its company reads it (issue 133): what
 //! it sets, on which records, its state and progress, Stop while it works,
 //! and each record's result. Live, so it follows the job. It reads like an import run.
 use super::{banner, dismiss, render, view, when, Confirmation, Pages, UPDATES};
@@ -13,8 +13,8 @@ use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Subscription},
     params, ActionLink, Alert, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant,
     Card, Cluster, ColumnType, ColumnsOutcome, Fact, Facts, FilterToolbar, FlexRow, FlexTable,
-    Header, Html, ListColumns, ListSpec, Pagination, SectionHeading, StatusKind, TableEmpty,
-    ToolbarControl,
+    Header, Html, ListColumns, ListSpec, Pagination, Restricted, SectionHeading, StatusKind,
+    TableEmpty, ToolbarControl,
 };
 use serde_json::{json, Value};
 use std::{
@@ -62,8 +62,18 @@ pub(super) fn status(run: &UpdateRun) -> Result<Html> {
     })
 }
 
-/// The value set, as people read it.
-pub(super) fn shown_value(value: &Value) -> String {
+/// What the update sets, as people read it.
+pub(super) fn sets(id: &str, field: &str, run: &UpdateRun) -> Result<Html> {
+    let mut sets = Html::text(&format!("{field} to "));
+    if run.restricted {
+        sets.push(&render(Restricted::new(id))?);
+    } else {
+        sets.push(&Html::text(&shown_value(&run.value)));
+    }
+    Ok(sets)
+}
+
+fn shown_value(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         Value::Bool(true) => "Yes".into(),
@@ -140,10 +150,7 @@ impl UpdatePage {
                 class: "",
             })?,
         })?];
-        let field = pages
-            .bulk
-            .field_label(&run.record_type, &run.field)
-            .to_owned();
+        let field = pages.bulk.field_label(&run.record_type, &run.field);
         let noun = label.to_lowercase();
         let chosen = match (run.selection, run.records) {
             ("selected", Some(n)) => format!("{n} ticked {noun}"),
@@ -160,7 +167,7 @@ impl UpdatePage {
             Fact {
                 title: "Sets",
                 id: "bulk-update-sets",
-                value: Html::text(&format!("{field} to {}", shown_value(&run.value))),
+                value: sets("bulk-update-sets-value", field, &run)?,
             },
             Fact {
                 title: "Started",
@@ -190,9 +197,9 @@ impl UpdatePage {
                 "This run is waiting because AI Connect was turned off. Resume it to continue, or cancel it."
                     .to_owned(),
             )),
-            _ if run.stopped => Some((StatusKind::Warning, format!("The update stopped before it finished, after {} of {records} records: your access changed, or it failed every attempt. Records already updated stay; stop it and start again for the rest.", run.progress))),
+            _ if run.stopped => Some((StatusKind::Warning, format!("The update stopped before it finished, after {} of {records} records: the access of the person running it changed, or it failed every attempt. Records already updated stay; stop it and start again for the rest.", run.progress))),
             UpdateState::Resolving => Some((StatusKind::Info, "Finding the records, once, with the version each has now. This page follows along; you can leave it.".to_owned())),
-            UpdateState::Running => Some((StatusKind::Info, format!("{} of {records} records done. This page follows along; you can leave it, and you get a notice when it ends.", run.progress))),
+            UpdateState::Running => Some((StatusKind::Info, format!("{} of {records} records done. This page follows along; you can leave it. The person running it gets a notice when it ends.", run.progress))),
             UpdateState::Failed => Some((StatusKind::Error, run.error.clone().unwrap_or_default())),
             UpdateState::Cancelled if run.records.is_none() => Some((StatusKind::Warning, "Stopped before the records were found, so nothing was changed.".to_owned())),
             UpdateState::Cancelled => Some((StatusKind::Warning, format!("Stopped after {} of {records} records. Records already updated stay and are listed below.", run.progress))),
@@ -396,6 +403,11 @@ impl UpdatePage {
             .await
         {
             Ok(_) => Some((StatusKind::Success, "Bulk update resumed.".into())),
+            Err(WriteError::Invalid(errors)) if errors.contains_key("field") => Some((
+                StatusKind::Error,
+                "You may not set this field on these records, so you cannot resume this update."
+                    .into(),
+            )),
             Err(WriteError::Backend(
                 error @ (Error::StepUpRequired { .. } | Error::Unauthorized),
             )) => return Err(error),

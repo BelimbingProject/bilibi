@@ -285,7 +285,7 @@ Core User mounts embeds by id on other owners' pages (`user.company-desks`, `use
   Both are offered by `admin.user.list` and read once per refresh period; without the
   capability they show an em dash and read nothing. Without a current workplace (no desk)
   they read nothing either and refuse nothing: the strip shows em dashes and the table
-  the "Choose a desk in the top bar" hint.
+  says the person has no desk and to ask a tenant owner for one.
 
 ## Bootstrap administrator (`src/bootstrap.rs`)
 

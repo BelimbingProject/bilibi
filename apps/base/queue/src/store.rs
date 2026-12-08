@@ -75,6 +75,17 @@ pub async fn states(
     }
     client.query("SELECT id,state,attempt,max_attempts,failure_code,hold_reason FROM base_queue_jobs WHERE tenant_id=$1 AND id=ANY($2) ORDER BY id", &[&tenant,&ids]).await?.into_iter().map(JobStatus::row).collect()
 }
+/// Whether the job runs as this scope's own account. Like `lookup`, it grants
+/// nothing: the owner authorizes its command first.
+pub async fn runs_as(client: &impl GenericClient, scope: &Scope, id: i64) -> Result<bool> {
+    Ok(client
+        .query_opt(
+            "SELECT 1 FROM base_queue_jobs WHERE tenant_id=$1 AND id=$2 AND actor_kind='user' AND actor_id=$3",
+            &[&scope.tenant(), &id, &scope.user()],
+        )
+        .await?
+        .is_some())
+}
 /// The one-line queue status System Info shows: platform-wide backlog and
 /// recovery counts only, no job, tenant or actor detail. It
 /// counts `available` and `scheduled` jobs as pending, and names ended jobs
@@ -285,8 +296,7 @@ pub(crate) async fn hold_ai_for_tenant(
 }
 
 /// Clears the tenant AI-off hold marker when AI Connect turns back on.
-/// Already-held jobs stay `held` until their starter resumes or cancels them
-/// in the browser.
+/// Already-held jobs stay `held` until resumed or cancelled in the browser.
 pub(crate) async fn clear_ai_hold_for_tenant(
     tx: &MutationTransaction<'_>,
     scope: &Scope,
@@ -307,7 +317,7 @@ pub(crate) async fn clear_ai_hold_for_tenant(
 
 /// Resumes a `held` job in the browser so the executor can claim it.
 /// Refuses AI agent scopes so turning AI Connect back on cannot auto-resume
-/// held jobs without the person who started them acting in the browser.
+/// held jobs without a person acting in the browser.
 /// The person takes the work over: `ai_connection_id` is cleared so its
 /// continuation slices, retries and deferrals are no longer AI work and are
 /// not held again while AI Connect stays off. The audit change keeps the old

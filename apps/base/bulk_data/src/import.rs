@@ -1,4 +1,4 @@
-//! The import job: one pass over a run's file as the person who started it.
+//! The import job: one pass over a run's file as the person who queued it.
 //! Each row becomes the record type's create (or, for a match, update)
 //! contract input; the dry run asks the owner's preview and writes nothing,
 //! the real run commits each row in its own short transaction
@@ -178,7 +178,6 @@ struct Work<'a> {
     restricted: HashSet<String>,
     run: i64,
     pass: Pass,
-    company: i64,
     found: HashMap<(String, String), std::result::Result<String, String>>,
     /// Rows the real pass has written in this slice, per table.
     written: Written,
@@ -521,10 +520,11 @@ impl Work<'_> {
             .and_then(|reference| reference.parent)
             .ok_or(Error::Internal)?;
         let types = self.bulk.parent_types(parent_type);
+        let desk = self.scope.current_company().map(|company| company.get());
         let rows = client
             .query(
                 &format!("SELECT r.record_id FROM base_bulk_data_rows r JOIN base_bulk_data_runs p ON p.tenant_id=r.tenant_id AND p.id=r.run_id WHERE {} AND p.id=$5 AND r.pass='run' AND r.source_key=$6 AND r.record_id IS NOT NULL LIMIT 2", store::ELIGIBLE_PARENT),
-                &[&self.scope.tenant(), &self.scope.user(), &self.company, &types, &parent, &key],
+                &[&self.scope.tenant(), &types.shared, &types.company_bound, &desk, &parent, &key],
             )
             .await?;
         Ok(match rows.as_slice() {
@@ -614,7 +614,7 @@ impl Work<'_> {
         .then_some(key)
     }
 
-    fn maybe_wake(&mut self, tenant: i64, user: i64, force: bool) {
+    fn maybe_wake(&mut self, tenant: i64, force: bool) {
         self.since_wake += 1;
         let due = force
             || self.last_wake.is_none()
@@ -623,7 +623,7 @@ impl Work<'_> {
                 .last_wake
                 .is_some_and(|at| at.elapsed() >= WAKE_INTERVAL);
         if due {
-            self.bulk.wake(tenant, user);
+            self.bulk.wake_runs(tenant);
             self.last_wake = Some(Instant::now());
             self.since_wake = 0;
         }
@@ -797,7 +797,6 @@ impl BulkData {
             restricted,
             run: id,
             pass,
-            company: run.company,
             found: HashMap::new(),
             written: Written::default(),
             last_wake: None,
@@ -847,7 +846,7 @@ impl BulkData {
                 Pass::Run => {
                     if !work.write(client, planned, row, key, data).await? {
                         work.written.analyze(client).await;
-                        self.wake(scope.tenant(), scope.user());
+                        self.wake_runs(scope.tenant());
                         return Ok(());
                     }
                     next += 1;
@@ -864,7 +863,7 @@ impl BulkData {
             return Ok(());
         }
         if next < rows.len() {
-            self.wake(scope.tenant(), scope.user());
+            self.wake_runs(scope.tenant());
             self.later(execution, client, &scope, id, pass).await
         } else {
             self.finish(execution, client, &scope, id, pass).await
@@ -903,7 +902,7 @@ impl BulkData {
         )
         .await?;
         tx.commit().await?;
-        self.wake(scope.tenant(), scope.user());
+        self.wake_runs(scope.tenant());
         Ok(true)
     }
 
@@ -997,7 +996,7 @@ impl BulkData {
                 .await?;
         }
         tx.commit().await?;
-        self.wake(tenant, scope.user());
+        self.wake_runs(tenant);
         Ok(())
     }
 }
@@ -1292,7 +1291,7 @@ impl Work<'_> {
         record(&mut tx, tenant, self.run, self.pass, vec![result], row).await?;
         self.written.add(tx.sql()).await?;
         tx.commit().await?;
-        self.maybe_wake(tenant, self.scope.user(), row == 1);
+        self.maybe_wake(tenant, row == 1);
         Ok(true)
     }
 }

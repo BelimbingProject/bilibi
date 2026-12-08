@@ -341,9 +341,6 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "core/currency"
     }
-    fn requires_work_company(&self) -> bool {
-        !matches!(self, Self::Display)
-    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
