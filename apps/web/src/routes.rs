@@ -704,11 +704,13 @@ async fn dispatch(
     .await
     {
         Err(Error::Unauthorized) if bound.route.method == Method::Get => {
-            return Ok(crate::auth::sign_in_redirect_to(
+            return crate::auth::redirect_unauthenticated(
+                db,
                 &app,
-                credential.is_some(),
+                credential.as_deref(),
                 uri.path_and_query().map(|value| value.as_str()),
-            ))
+            )
+            .await
         }
         Ok(Admission::StepUp(scope)) if bound.route.method == Method::Get => {
             return Ok(step_up_page(db, &app, &bound, &path, &scope, &uri, framed).await?);
@@ -1045,11 +1047,13 @@ async fn download(
     .await
     {
         Err(Error::Unauthorized) => {
-            return Ok(crate::auth::sign_in_redirect_to(
+            return crate::auth::redirect_unauthenticated(
+                db,
                 &app,
-                credential.is_some(),
+                credential.as_deref(),
                 uri.path_and_query().map(|value| value.as_str()),
-            ))
+            )
+            .await
         }
         Ok(Admission::StepUp(scope)) => return Ok(step_up_redirect(&app, &scope, &uri).await?),
         Ok(Admission::Admitted(scope)) => scope,
@@ -1110,6 +1114,65 @@ pub(crate) fn redirect_flash(kind: StatusKind, message: &str) -> Result<bilibi_u
         flash,
     })
     .map_err(|_| Error::Internal)
+}
+
+/// Whether `address` can be the first page after sign-in. A discovered staff
+/// page or download is followed only when this session may open it. Anything
+/// else that already passed the return-cookie checks (the invitation link,
+/// a host path) is followed. A refusal falls back to home, so Access denied
+/// is never that first screen.
+pub(crate) async fn may_resume(
+    db: &Db,
+    app: &App,
+    scope: &bilibi_security::Scope,
+    address: &str,
+) -> bool {
+    let path = address.split(['?', '#']).next().unwrap_or(address);
+    if let Ok((bound, _)) = resolve(app, path) {
+        return admit_scope(db, app, bound.route.access, scope, None)
+            .await
+            .is_ok();
+    }
+    if let Some(access) = download_access(app, path) {
+        return admit_scope(db, app, access, scope, None).await.is_ok();
+    }
+    true
+}
+
+fn download_access(app: &App, path: &str) -> Option<Access> {
+    let Ok(segments) = path
+        .split('/')
+        .map(decode_segment)
+        .collect::<Result<Vec<_>>>()
+    else {
+        return None;
+    };
+    let mut best: Option<(i32, Access)> = None;
+    for bound in &app.downloads.staff {
+        let pattern: Vec<_> = bound.download.path.split('/').collect();
+        if pattern.len() != segments.len() {
+            continue;
+        }
+        let mut score = 0;
+        let mut valid = true;
+        for (pattern, value) in pattern.into_iter().zip(&segments) {
+            if parameter(pattern) {
+                if value.is_empty() || [".", ".."].contains(&value.as_str()) {
+                    valid = false;
+                    break;
+                }
+            } else if pattern == value {
+                score += 1;
+            } else {
+                valid = false;
+                break;
+            }
+        }
+        if valid && best.map(|(current, _)| score > current).unwrap_or(true) {
+            best = Some((score, bound.download.access));
+        }
+    }
+    best.map(|(_, access)| access)
 }
 
 /// Resolve the same discovered GET routes as HTTP, with literal siblings first.

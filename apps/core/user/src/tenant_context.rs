@@ -315,6 +315,30 @@ impl UserService {
         if current.impersonator().is_some() {
             return Ok(());
         }
+        let (tenant, user) = (current.tenant(), current.user());
+        let (old_id, new_id) = (
+            bilibi_session::session_id(old),
+            bilibi_session::session_id(new),
+        );
+        // A different person's sign-in, including accepting an invitation in
+        // a browser that already holds a session, leaves that session alone.
+        // `mutate` refuses a write that changes nothing, so look first.
+        let replaces = client
+            .query_opt(
+                "SELECT 1 FROM sessions s \
+                 JOIN sessions n ON n.id=$4 \
+                 JOIN users nu ON nu.tenant_id=n.tenant_id AND nu.id=n.user_id \
+                 JOIN users ou ON ou.tenant_id=s.tenant_id AND ou.id=s.user_id \
+                 WHERE s.id=$1 AND s.tenant_id=$2 AND s.user_id=$3 \
+                   AND s.impersonator_id IS NULL AND n.tenant_id<>s.tenant_id \
+                   AND ou.identity_id IS NOT NULL AND ou.identity_id=nu.identity_id",
+                &[&old_id, &tenant, &user, &new_id],
+            )
+            .await?
+            .is_some();
+        if !replaces {
+            return Ok(());
+        }
         let mut tx = self
             .mutations
             .begin(
@@ -322,11 +346,6 @@ impl UserService {
                 current.mutation_context("user.tenant.session_replaced"),
             )
             .await?;
-        let (tenant, user) = (current.tenant(), current.user());
-        let (old_id, new_id) = (
-            bilibi_session::session_id(old),
-            bilibi_session::session_id(new),
-        );
         let old_session = old_id.clone();
         let new_session = new_id.clone();
         let replaced = tx
