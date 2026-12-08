@@ -485,7 +485,7 @@ inventory::submit! {
     bilibi_module_registry::Module {
         id: "base/dashboard", layer: bilibi_module_registry::Layer::Base,
         dependencies: &["base/module_registry", "base/ui", "base/settings", "base/database", "base/tenancy", "base/authz", "base/menu"],
-        migrations: &[], services: &[
+        migrations: &[("base-dashboard-001-home-panels", include_str!("../migrations/001-home-panels.sql"))], services: &[
             bilibi_module_registry::Service { id: "base/dashboard.catalog", factory: |_| {
                 let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;
                 let dashboard = Dashboard::from_catalog(&catalog)?;

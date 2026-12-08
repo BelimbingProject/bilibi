@@ -169,6 +169,9 @@ impl Sweeper for ClosedAccounts {
                     })
                 })
                 .await?;
+            for user in &ids {
+                crate::privacy::forget_opened(tx.sql(), scope, grant, *user).await?;
+            }
             swept.acted = ids.len() as i64;
             swept.records = ids
                 .into_iter()

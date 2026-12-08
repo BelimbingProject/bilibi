@@ -414,6 +414,7 @@ Two limits, both operator settings (Settings › Session), with these defaults:
 **Erasure closes each linked membership as `remove_membership` does, then anonymises it and marks it (`anonymised_at`).** Store `core/user.accounts` under [`base/personal_data`](../../base/personal_data/README.md), [ADR 05](../../../docs/architecture/decisions/05-personal-data-registry.md).
 
 - The membership's sessions, tenant SSO links and notifications go, each unless a hold names it. A hold on a tenant SSO link keeps the membership because erasure would otherwise break the held link.
+- The account's recently opened history goes too ([`base/records`](../../base/records/README.md)).
 - Every tenant erasure or closed-membership retention anonymises only that tenant's membership and provider links. It never clears the shared identity, email, password, factor, reset token or credential history; the certificate lists the identity as kept because it is shared installation data.
 - The account's SCIM document keeps only its schemas, resource ID and a placeholder `userName`; a first-administrator receipt keeps a placeholder email.
 - Access and portability include every linked account's non-secret SCIM documents, including inactive documents; credentials, sessions, provider secrets and challenges are never exported. The SCIM writer normalizes this document to supported identity attributes, not passwords.

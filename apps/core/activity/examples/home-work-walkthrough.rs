@@ -1,0 +1,229 @@
+//! Home work for one staff member: My work lists their open dated tasks and
+//! planned calls, not a task they only created, and Recently opened keeps a
+//! record page they loaded.
+use bilibi_activity::{
+    Activities, CallInput, CallStatus, Common, Direction, MyWork, Reference, TaskInput,
+};
+use bilibi_records::Records;
+use bilibi_web::App;
+use jiff::{Timestamp, ToSpan};
+use std::{env, sync::Arc};
+
+bilibi_walkthrough_fixture::walkthrough_vocabulary!();
+bilibi_walkthrough_fixture::walkthrough_module_roles!();
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    if env::var("BILIBI_HOME_WORK").as_deref() != Ok("disposable") {
+        return Err("Use BILIBI_HOME_WORK=disposable with a fresh migrated database".into());
+    }
+    let pool = bilibi_database_pool::pool(&env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO role_capabilities(tenant_id, role_id, capability) VALUES (1, 1, 'core.activity.view'), (1, 1, 'core.activity.manage') ON CONFLICT DO NOTHING",
+            &[],
+        )
+        .await?;
+    let app = App::new(
+        &pool,
+        &env::var("APP_ORIGIN").unwrap_or_else(|_| "https://walkthrough.localhost".into()),
+    )?;
+    let login = app
+        .user
+        .login(
+            db,
+            "manager@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let scope = app.security.guard(db, &login.token).await?;
+    let activities: Arc<Activities> = app.services.get(bilibi_activity::SERVICE)?;
+    let records: Arc<Records> = app.services.get(bilibi_records::SERVICE)?;
+    let now = Timestamp::now();
+    let company = Reference::new("company", "1");
+    {
+        let client = db.get_mut().await?;
+        let mut tx = app
+            .mutations
+            .begin(
+                &mut *client,
+                scope.mutation_context("activity.home-work.walkthrough"),
+            )
+            .await?;
+        activities
+            .create_task(
+                &mut tx,
+                &scope,
+                &TaskInput {
+                    common: Common {
+                        title: "Send the quotation".into(),
+                        related: Some(company.clone()),
+                        assignee: Some(scope.user()),
+                        ..Common::default()
+                    },
+                    due_at: Some(now),
+                    ..TaskInput::default()
+                },
+            )
+            .await?;
+        activities
+            .create_task(
+                &mut tx,
+                &scope,
+                &TaskInput {
+                    common: Common {
+                        title: "Overdue follow-up".into(),
+                        related: Some(company.clone()),
+                        assignee: Some(scope.user()),
+                        ..Common::default()
+                    },
+                    due_at: Some(
+                        now.checked_sub(jiff::SignedDuration::from_hours(48))
+                            .map_err(|error| format!("a date: {error}"))?,
+                    ),
+                    ..TaskInput::default()
+                },
+            )
+            .await?;
+        activities
+            .create_task(
+                &mut tx,
+                &scope,
+                &TaskInput {
+                    common: Common {
+                        title: "Next month".into(),
+                        assignee: Some(scope.user()),
+                        ..Common::default()
+                    },
+                    due_at: Some(
+                        now.checked_add(jiff::SignedDuration::from_hours(30 * 24))
+                            .map_err(|error| format!("a date: {error}"))?,
+                    ),
+                    ..TaskInput::default()
+                },
+            )
+            .await?;
+        activities
+            .create_task(
+                &mut tx,
+                &scope,
+                &TaskInput {
+                    common: Common {
+                        title: "No date".into(),
+                        assignee: Some(scope.user()),
+                        ..Common::default()
+                    },
+                    ..TaskInput::default()
+                },
+            )
+            .await?;
+        activities
+            .create_task(
+                &mut tx,
+                &scope,
+                &TaskInput {
+                    common: Common {
+                        title: "Someone else's task".into(),
+                        assignee: Some(2),
+                        ..Common::default()
+                    },
+                    due_at: Some(now),
+                    ..TaskInput::default()
+                },
+            )
+            .await?;
+        activities
+            .log_call(
+                &mut tx,
+                &scope,
+                &CallInput {
+                    common: Common {
+                        title: "Call the buyer".into(),
+                        related: Some(company.clone()),
+                        assignee: Some(scope.user()),
+                        ..Common::default()
+                    },
+                    starts_at: now.checked_add(1.hours()).map_err(|_| "a time")?,
+                    ends_at: now.checked_add(2.hours()).map_err(|_| "a time")?,
+                    status: CallStatus::Planned,
+                    outcome: None,
+                    direction: Direction::Outbound,
+                },
+            )
+            .await?;
+        tx.commit().await?;
+    }
+
+    let until = now
+        .checked_add(jiff::SignedDuration::from_hours(8 * 24))
+        .map_err(|error| format!("a window: {error}"))?;
+    let work: MyWork = activities.my_work(db, &scope, until).await?;
+    let titles: Vec<&str> = work
+        .entries
+        .iter()
+        .map(|item| item.title.as_str())
+        .collect();
+    assert_eq!(
+        titles,
+        ["Overdue follow-up", "Send the quotation", "Call the buyer"],
+        "oldest open work first, without undated, far or reassigned tasks"
+    );
+    assert!(work.entries.iter().any(|item| {
+        item.title == "Send the quotation"
+            && item
+                .related
+                .as_ref()
+                .is_some_and(|related| related.kind == "company" && related.id == "1")
+    }));
+    assert_eq!(work.total, 3);
+
+    let recent = {
+        let client = db.get().await?;
+        records
+            .remember_open(&**client, &scope, "/companies/1")
+            .await?;
+        records
+            .remember_open(&**client, &scope, "/companies/1")
+            .await?;
+        records
+            .remember_open(&**client, &scope, "/not-a-record")
+            .await?;
+        records.recently_opened(&**client, &scope).await?
+    };
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].kind, "company");
+    assert_eq!(recent[0].id, "1");
+    let named = records.resolve(db, &scope, &recent).await?;
+    assert_eq!(named[0].label.as_deref(), Some("Company 001"));
+    let client = db.get().await?;
+    client
+        .execute(
+            "INSERT INTO base_settings(key, tenant_id, scope_type, scope_id, value, is_encrypted) VALUES ('ui.dashboard.layout', 1, 'user', $1, '[\"b\", \"a\"]', false)",
+            &[&scope.user()],
+        )
+        .await?;
+    client
+        .batch_execute(include_str!(
+            "../../../base/dashboard/migrations/001-home-panels.sql"
+        ))
+        .await?;
+    let kept: bool = client
+        .query_one(
+            "SELECT value = '[\"my-work\", \"recently-opened\", \"b\", \"a\"]'::jsonb FROM base_settings WHERE key = 'ui.dashboard.layout' AND tenant_id = 1 AND scope_id = $1",
+            &[&scope.user()],
+        )
+        .await?
+        .get(0);
+    assert!(
+        kept,
+        "a saved grid gains both panels in front of its own ids"
+    );
+    println!("home work: my work and recently opened");
+    Ok(())
+}

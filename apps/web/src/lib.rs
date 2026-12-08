@@ -24,6 +24,7 @@ mod portal_auth;
 mod provision;
 mod proxies;
 mod public;
+mod recents;
 mod routes;
 mod scim;
 mod shell;

@@ -7,6 +7,7 @@ mod feed;
 mod form;
 mod guest_person;
 mod list;
+mod my_work;
 mod panel;
 mod record;
 mod reminder_choices;
@@ -434,6 +435,7 @@ impl Pages {
             ),
             "feed" => Box::new(feed::Feed::new(self.shared(), request.query)?),
             "company" | "person" | "record" => Box::new(panel::Panel::new(self.shared(), request)?),
+            "my_work" => Box::new(my_work::MyWork::new(self.shared(), request)?),
             _ => return Err(Error::NotFound),
         })
     }
