@@ -5,9 +5,11 @@ Every example links the whole app, so Cargo's graph says every walkthrough
 depends on every crate. The selection reads each example's own source instead:
 a walkthrough is selected when its module, or a crate its source names
 (`bilibi_<crate>`, `bilibi_base::<module>`, `bilibi_core::<module>`, or the
-owner of a file it includes), is a changed crate or depends on one. The
-walkthroughs under apps/web (all but the mounted group) drive the app over
-HTTP, so any module change selects them. A pull request that changes something
+owner of a file it includes), is a changed crate or depends on one. A
+walkthrough that drives the composed app by URL or operation key names no crate
+for what it reaches, so any module change selects it: those under apps/web (all
+but the mounted group), and any example that takes the app's router or agent
+operation registry. A pull request that changes something
 every walkthrough runs (the host `apps/web`, the walkthrough fixture,
 Cargo.lock, the runner, a file this script does not classify) selects them
 all. Pushes, hand runs and tags select them all.
@@ -65,6 +67,10 @@ EVERY_MODULE = {
     'field-vocabulary', 'staff-role', 'optional-capabilities-catalogs',
     'scheduled-owner-catalog', 'page-search-descriptions', 'records-equivalence',
 }
+
+# The composed app's doors: through them an example reaches any module by URL or
+# operation key.
+APP_DOORS = re.compile(r'\b(?:staff_router|public_router)\b|"base/agent_api\.(?:registry|plans)"')
 
 
 class Refused(Exception):
@@ -187,8 +193,10 @@ def plan():
             raise Refused(f"{entry['name']}: {entry['folder']} is not a Platform package")
         files = sources(entry)
         named, included = set(), set()
+        drives_app = False
         for path in files:
             text = path.read_text()
+            drives_app = drives_app or bool(APP_DOORS.search(text))
             named.update(by_ident[ident] for ident in re.findall(r'\bbilibi_[a-z0-9_]+', text)
                          if ident in by_ident)
             named.update(reexports[found] for found in host_imports(text) if found in reexports)
@@ -198,7 +206,7 @@ def plan():
                 package = owner(target.relative_to(ROOT).as_posix(), crates)
                 if package:
                     named.add(package)
-        entry['any_module'] = entry['folder'] == 'apps/web' and entry['group'] != 'mounted'
+        entry['any_module'] = drives_app or (entry['folder'] == 'apps/web' and entry['group'] != 'mounted')
         if entry['prepare'] == 'geonames':
             named.add('bilibi-geonames')
         entry['package'] = own
@@ -426,7 +434,7 @@ def report(entries, names, reason, seconds, output=None):
     planned = jobs(chosen, seconds)
     line = f'Walkthroughs selected: {mode} ({len(chosen)} of {len(entries)}): {reason}'
     any_module = sum(bool(entry.get('any_module')) for entry in entries)
-    rule = f'Any module change runs the {any_module} walkthroughs under apps/web (the mounted group keeps its own rules)'
+    rule = f'Any module change runs the {any_module} walkthroughs that drive the composed app'
     print(line)
     print(rule)
     for job in planned:
