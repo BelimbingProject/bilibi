@@ -77,6 +77,8 @@ pub const REGISTRATION_DAYS_KEY: &str = "customer_portal.registration_days";
 pub const STAFF_PATH: &str = "/customer-portal";
 pub const HOME_PATH: &str = "/portal";
 pub const ACCOUNT_PATH: &str = "/portal/account";
+/// The customer's own notifications; the list is Core User's.
+pub const NOTIFICATIONS_PATH: &str = bilibi_user::PORTAL_NOTIFICATIONS_PATH;
 /// The customer's authenticator page and step-up prompt. Core User names
 /// the paths, because its authenticator sends a customer who owes a step-up
 /// to them.
@@ -260,6 +262,10 @@ inventory::submit! { Contribution::new(ROUTES, "core/portal.two-factor-confirm",
     method: Method::Get, path: CONFIRM_PATH, service: PORTAL_PAGES, operation: "confirm",
     access: Access::Portal(PORTAL_ACCOUNT), framed: false,
 }) }
+inventory::submit! { Contribution::new(ROUTES, "core/portal.notifications", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+    method: Method::Get, path: NOTIFICATIONS_PATH, service: PORTAL_PAGES, operation: "notifications",
+    access: Access::Portal(PORTAL_ACCOUNT), framed: false,
+}) }
 inventory::submit! { Contribution::new(ROUTES, "core/portal.account", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: Method::Get, path: ACCOUNT_PATH, service: PORTAL_PAGES, operation: "account",
     access: Access::Portal(PORTAL_ACCOUNT), framed: false,
@@ -291,13 +297,15 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageW
     pending: Pending::None,
 }) }
 // The portal pages read, except the authenticator page, which writes through
-// the User facade like the staff authenticator page does.
+// the User facade like the staff authenticator page does, and the
+// notifications list, which marks the customer's own notifications read.
+// Customers have no agent contracts (ADR 16).
 inventory::submit! { Contribution::new(PAGE_WRITES, PORTAL_PAGES, provenance!(), &PageWrites {
     service: PORTAL_PAGES,
     contracts: &[],
     pending: Pending::HumanOnly {
-        events: &["start", "confirm", "move", "verify"],
-        reason: "Authenticator setup and code verification require the account holder.",
+        events: &["start", "confirm", "move", "verify", "mark_read", "visit", "mark_all_read"],
+        reason: "Authenticator setup, code verification and marking the customer's own notifications read require the account holder; customers have no agent contracts (ADR 16).",
     },
 }) }
 
@@ -333,6 +341,14 @@ bilibi_menu::contribute!(
         .icon("home")
         .requires(Requirement::Capability(PORTAL_ACCOUNT))
         .order(0)
+);
+bilibi_menu::contribute!(
+    "core/portal",
+    MenuItem::page("portal.notifications", "Notifications", NOTIFICATIONS_PATH)
+        .under(PORTAL_ROOT)
+        .icon("notify")
+        .requires(Requirement::Capability(PORTAL_ACCOUNT))
+        .order(990)
 );
 bilibi_menu::contribute!(
     "core/portal",

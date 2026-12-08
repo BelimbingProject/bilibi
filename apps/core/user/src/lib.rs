@@ -27,6 +27,7 @@ mod identity;
 mod identity_lifecycle;
 pub mod impersonation;
 mod inbox;
+pub use inbox::{PortalNotifications, PORTAL_PATH as PORTAL_NOTIFICATIONS_PATH};
 mod invitation_company;
 mod invitations_agent;
 mod memberships;

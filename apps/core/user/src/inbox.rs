@@ -31,6 +31,11 @@ use std::{
     time::SystemTime,
 };
 
+const STAFF_PATH: &str = "/notifications";
+/// The customer's own notifications on the portal, mounted by Core Portal.
+pub const PORTAL_PATH: &str = "/portal/notifications";
+const PORTAL_MARK_READ: &str = "core.user.portal.notification.mark_read";
+const PORTAL_MARK_ALL_READ: &str = "core.user.portal.notification.mark_all_read";
 /// The bell lists this many of the newest notifications.
 const RECENT: i64 = 5;
 const PAGE_SIZES: [u64; 4] = [25, 50, 100, 300];
@@ -281,10 +286,13 @@ struct InboxView<'a> {
     pagination: Html,
 }
 
+/// The list at `base`: `/notifications` for staff, [`PORTAL_PATH`] for a
+/// customer. Both read only the sealed account's own rows.
 async fn render_inbox(
     db: &Db,
-    pages: &Pages,
+    users: &UserService,
     scope: &Scope,
+    base: &str,
     list: &mut ListState,
     columns: &ListColumns,
     flash: FlashMap<'_>,
@@ -300,8 +308,8 @@ async fn render_inbox(
     let limit = i64::try_from(list.page_size).map_err(|_| Error::Invalid)?;
     let offset = i64::try_from(list.offset()).map_err(|_| Error::Invalid)?;
     let found = notifications::list(client, scope, status, limit, offset).await?;
-    let locale = pages.locales.resolve(client, scope, None).await?.locale;
-    let display = pages.display.display(client, scope, None, locale).await?;
+    let locale = users.locales.resolve(client, scope, None).await?.locale;
+    let display = users.display.display(client, scope, None, locale).await?;
     let rows = found
         .into_iter()
         .map(|item| {
@@ -385,12 +393,7 @@ async fn render_inbox(
     )))?;
     let addresses: Vec<_> = ["all", "unread", "read"]
         .iter()
-        .map(|filter| {
-            format!(
-                "/notifications?filter={filter}&page=1&per_page={}",
-                list.page_size
-            )
-        })
+        .map(|filter| format!("{base}?filter={filter}&page=1&per_page={}", list.page_size))
         .collect();
     let unread_label = if unread > 0 {
         format!("Unread ({unread})")
@@ -455,8 +458,9 @@ pub(crate) async fn render_page(
     Ok(PageBody {
         html: render_inbox(
             db,
-            pages,
+            &pages.users,
             scope,
+            STAFF_PATH,
             &mut list,
             &inbox_columns()?,
             FlashMap::default(),
@@ -472,7 +476,7 @@ pub(crate) fn mount_page(
     query: &HashMap<String, String>,
 ) -> Result<Box<dyn LiveState<Scope, Error>>> {
     Ok(Box::new(Inbox {
-        pages: pages.clone(),
+        door: Door::Staff(pages.contracts.clone()),
         users: pages.users.clone(),
         list: parse(query)?,
         columns: inbox_columns()?,
@@ -480,8 +484,15 @@ pub(crate) fn mount_page(
     }))
 }
 
+/// How the page writes. Staff go through the contracts agents call; a
+/// customer has none (ADR 16) and writes as themselves through this module.
+enum Door {
+    Staff(Arc<bilibi_agent_api::page::PageContracts>),
+    Portal,
+}
+
 struct Inbox {
-    pages: Pages,
+    door: Door,
     users: Arc<UserService>,
     list: ListState,
     columns: ListColumns,
@@ -490,6 +501,52 @@ struct Inbox {
 }
 
 impl Inbox {
+    /// Marks one of the account's own notifications read and answers the
+    /// address it links to, if any.
+    async fn mark_read(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        event: &'static str,
+        id: i64,
+    ) -> Result<Option<String>> {
+        match &self.door {
+            Door::Staff(contracts) => {
+                let output = contracts
+                    .submit(
+                        db,
+                        &Call {
+                            scope,
+                            credential,
+                            service: "core/user.pages",
+                            event,
+                            contract: MARK_READ,
+                        },
+                        serde_json::json!({"notification_id":id}),
+                    )
+                    .await
+                    .map_err(contract_error)?;
+                Ok(output["result"]["url"].as_str().map(str::to_owned))
+            }
+            Door::Portal => {
+                let client = db.get_mut().await?;
+                let mut tx = self
+                    .users
+                    .mutations
+                    .begin(client, scope.mutation_context(PORTAL_MARK_READ))
+                    .await?;
+                let item =
+                    notifications::mark_read_in(&mut tx, scope, id, &self.users.notifications)
+                        .await?;
+                tx.commit().await?;
+                // A customer follows only a link into their own portal.
+                Ok(item
+                    .url
+                    .filter(|url| crate::portal_return_path(url).is_some()))
+            }
+        }
+    }
     /// The pagination posts `filters` (its rows-per-page
     /// form) and `page`.
     async fn event(
@@ -503,58 +560,43 @@ impl Inbox {
         match get("type").ok_or(Error::Invalid)? {
             "mark_read" => {
                 let id = notification_id(get("id").ok_or(Error::Invalid)?)?;
-                self.pages
-                    .contracts
-                    .submit(
-                        db,
-                        &Call {
-                            scope,
-                            credential,
-                            service: "core/user.pages",
-                            event: "mark_read",
-                            contract: MARK_READ,
-                        },
-                        serde_json::json!({"notification_id":id}),
-                    )
-                    .await
-                    .map_err(contract_error)?;
+                self.mark_read(db, scope, credential, "mark_read", id)
+                    .await?;
             }
             "visit" => {
                 let id = notification_id(get("id").ok_or(Error::Invalid)?)?;
-                let output = self
-                    .pages
-                    .contracts
-                    .submit(
-                        db,
-                        &Call {
-                            scope,
-                            credential,
-                            service: "core/user.pages",
-                            event: "visit",
-                            contract: MARK_READ,
-                        },
-                        serde_json::json!({"notification_id":id}),
-                    )
-                    .await
-                    .map_err(contract_error)?;
-                return Ok(output["result"]["url"].as_str().map(str::to_owned));
+                return self.mark_read(db, scope, credential, "visit", id).await;
             }
             "mark_all_read" => {
-                self.pages
-                    .contracts
-                    .submit(
-                        db,
-                        &Call {
-                            scope,
-                            credential,
-                            service: "core/user.pages",
-                            event: "mark_all_read",
-                            contract: MARK_ALL_READ,
-                        },
-                        serde_json::json!({}),
-                    )
-                    .await
-                    .map_err(contract_error)?;
+                match &self.door {
+                    Door::Staff(contracts) => {
+                        contracts
+                            .submit(
+                                db,
+                                &Call {
+                                    scope,
+                                    credential,
+                                    service: "core/user.pages",
+                                    event: "mark_all_read",
+                                    contract: MARK_ALL_READ,
+                                },
+                                serde_json::json!({}),
+                            )
+                            .await
+                            .map_err(contract_error)?;
+                    }
+                    Door::Portal => {
+                        let client = db.get_mut().await?;
+                        let mut tx = self
+                            .users
+                            .mutations
+                            .begin(client, scope.mutation_context(PORTAL_MARK_ALL_READ))
+                            .await?;
+                        notifications::mark_all_read_in(&mut tx, scope, &self.users.notifications)
+                            .await?;
+                        tx.commit().await?;
+                    }
+                }
                 self.all_read = true;
             }
             "filters" => self.list.apply_filters(
@@ -595,8 +637,12 @@ impl LiveState<Scope, Error> for Inbox {
             };
             let html = render_inbox(
                 request.db,
-                &self.pages,
+                &self.users,
                 request.scope,
+                match self.door {
+                    Door::Staff(_) => STAFF_PATH,
+                    Door::Portal => PORTAL_PATH,
+                },
                 &mut self.list,
                 &self.columns,
                 flash,
@@ -617,5 +663,50 @@ impl LiveState<Scope, Error> for Inbox {
     }
     fn subscriptions(&mut self) -> Vec<Subscription> {
         vec![self.users.notifications.subscribe()]
+    }
+}
+
+/// A customer's notifications on the portal ([`PORTAL_PATH`]): the staff
+/// list over the customer's own sealed scope. It reads and marks read only
+/// that account's rows, audited as the customer, and follows a notification's
+/// link only into the portal. Core Portal mounts it and asks for its own
+/// capability first.
+pub struct PortalNotifications(Inbox);
+impl PortalNotifications {
+    pub fn new(users: Arc<UserService>, query: &HashMap<String, String>) -> Result<Self> {
+        Ok(Self(Inbox {
+            door: Door::Portal,
+            users,
+            list: parse(query)?,
+            columns: inbox_columns()?,
+            all_read: false,
+        }))
+    }
+    /// How many notifications the customer has not read, for the portal home.
+    pub async fn unread(db: &Db, portal: &bilibi_tenancy::PortalScope) -> Result<i64> {
+        let client = db.get().await?;
+        notifications::unread(&**client, portal.scope()).await
+    }
+}
+impl LiveState<bilibi_tenancy::PortalScope, Error> for PortalNotifications {
+    fn update<'a>(
+        &'a mut self,
+        request: LiveRequest<'a, bilibi_tenancy::PortalScope>,
+    ) -> LiveFuture<'a, Error> {
+        let LiveRequest {
+            scope,
+            credential,
+            input,
+            db,
+        } = request;
+        self.0.update(LiveRequest {
+            db,
+            scope: scope.scope(),
+            credential,
+            input,
+        })
+    }
+    fn subscriptions(&mut self) -> Vec<Subscription> {
+        self.0.subscriptions()
     }
 }

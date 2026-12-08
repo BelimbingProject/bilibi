@@ -243,6 +243,7 @@ WALKTHROUGHS=(
   'web|portal-refusals|apps/web|portal-reference|none||--refusals'
   'web|portal-gates|apps/web|portal-gates-walkthrough|migrate||-'
   'web|portal-home-embeds|apps/web|portal-reference|migrate||--home-embeds'
+  'web|portal-notifications|apps/web|portal-notifications-walkthrough|migrate|BILIBI_PORTAL_NOTIFICATIONS_DEMO=disposable|-'
   'web|portal-roles|apps/web|portal-roles-walkthrough|migrate|BILIBI_PORTAL_ROLES_DEMO=disposable|-'
   'web|public-site-refusals|apps/web|public-site-reference|none||--refusals'
   'web|public-sender-admission|apps/web|public-site-reference|migrate||--sender-admission'
