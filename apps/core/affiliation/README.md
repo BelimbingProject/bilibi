@@ -158,7 +158,7 @@ The host passes its own proven record ID (`id`) and a stable anchor (`panel`);
 the panel never guesses a company-to-person link and reauthorizes every read
 and write through `AffiliationService`.
 
-Both panels are one shared FlexTable in a `p-0` card under the section heading:
+On a company the panel is titled **Contacts** and sits on the company **Overview**; on a person it stays **Affiliations**. Both panels are one shared FlexTable in a `p-0` card under the section heading:
 the other party as a record link, title, work email, work phone, from, to and
 status, with `ListColumns` show/hide, drag reorder, row height and Compact/
 Normal presets, heading sort on party, title, dates and status, a search over
@@ -171,8 +171,13 @@ With `admin.affiliation.update`, title, work contacts and ISO dates edit in
 place through the shared inline editors with per-fact commit outcomes:
 refused shapes, stale versions and hidden contacts keep the stored value, and
 a hidden work contact renders the shared restricted marker. "+ Affiliation"
-(`admin.affiliation.create`, host writable) opens an add box whose company or
-person combobox offers up to 300 live candidates; End opens the shared modal
+on a person (`admin.affiliation.create`, host writable) opens an add box whose
+company combobox offers up to 300 live candidates. On a company the action is
+**Add contact**: its contact box offers existing people and, when the typed
+name matches none, a create choice. Picking an existing person links them; a
+new name creates the person and the affiliation in one save through
+`core.affiliation.contact.create`, with role, work email and work phone. It
+needs `admin.affiliation.create`, and `admin.person.create` for a new name; End opens the shared modal
 with an inclusive last day defaulting to today; Unlink
 (`admin.affiliation.unlink`) uses the shared confirmation. Unlinked rows are
 read-only and keep their history. A viewer sees the list only; staff see add

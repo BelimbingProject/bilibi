@@ -174,6 +174,8 @@ pub struct StatItem {
     pub label: String,
     pub value: String,
     pub kind: StatKind,
+    /// When set, the value is a link to this address.
+    pub href: String,
 }
 
 impl StatItem {
@@ -182,6 +184,7 @@ impl StatItem {
             label: label.into(),
             value: value.to_string(),
             kind: StatKind::Number,
+            href: String::new(),
         }
     }
 
@@ -190,6 +193,21 @@ impl StatItem {
             label: label.into(),
             value: value.into(),
             kind: StatKind::Text,
+            href: String::new(),
+        }
+    }
+
+    /// A text value that links somewhere, such as a phone number or a contact.
+    pub fn link(
+        label: impl Into<String>,
+        value: impl Into<String>,
+        href: impl Into<String>,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            value: value.into(),
+            kind: StatKind::Text,
+            href: href.into(),
         }
     }
 }

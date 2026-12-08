@@ -40,10 +40,12 @@ pub const SERVICE: &str = "core/affiliation.pages";
 // Every write the panel makes is an Affiliation contract (ADR 01).
 inventory::submit! { bilibi_module_registry::Contribution::new(PAGE_WRITES, SERVICE, bilibi_module_registry::Provenance { module: "core/affiliation", source: file!(), line: line!() }, &PageWrites {
     service: SERVICE,
-    contracts: &[("add_affiliation", "core.affiliation.create"), ("save_field", "core.affiliation.update"), ("end_affiliation", "core.affiliation.end"), ("unlink", "core.affiliation.unlink")],
+    contracts: &[("add_affiliation", "core.affiliation.create"), ("add_affiliation", "core.affiliation.contact.create"), ("save_field", "core.affiliation.update"), ("end_affiliation", "core.affiliation.end"), ("unlink", "core.affiliation.unlink")],
     pending: Pending::None,
 }) }
 const SIZES: [u64; 4] = [25, 50, 100, 300];
+/// A person box value that names someone to create instead of one to link.
+const NEW_PERSON_PREFIX: &str = "new:";
 /// The most rows a panel reads before filtering in memory.
 const CEILING: usize = 300;
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
@@ -135,8 +137,11 @@ impl Host {
     fn party_column(self) -> (&'static str, &'static str) {
         match self {
             Host::Person(_) => ("organisation", "Organisation"),
-            Host::Organisation(_) => ("person", "Person"),
+            Host::Organisation(_) => ("person", "Contact"),
         }
+    }
+    fn is_company(self) -> bool {
+        matches!(self, Host::Organisation(_))
     }
     fn owns(self, affiliation: &Affiliation) -> bool {
         match self {
@@ -174,6 +179,19 @@ struct PendingEnd {
     label: String,
     date: String,
     error: String,
+}
+/// Who an add form links: an existing person, or a name to create.
+enum AddPerson {
+    Existing(PersonId),
+    New(String),
+}
+struct AddRequest {
+    person: AddPerson,
+    organisation_id: OrganisationId,
+    title: Option<String>,
+    work_email: Option<String>,
+    work_phone: Option<String>,
+    dates: EffectiveDates,
 }
 struct PendingUnlink {
     id: AffiliationId,
@@ -499,7 +517,7 @@ impl Panel {
         };
         let mut controls = Vec::new();
         let (party, party_label) = self.host.party_column();
-        let options: Vec<Choice> = match self.host {
+        let mut options: Vec<Choice> = match self.host {
             Host::Person(_) => {
                 match bilibi_company::search(
                     &**client,
@@ -545,16 +563,33 @@ impl Panel {
                 }
             }
         };
-        let combo = Combobox::new(
+        // A refused save keeps the typed new name visible as its own choice.
+        let chosen_value = value(&format!("{party}_id"));
+        if self.host.is_company() {
+            if let Some(name) = chosen_value.strip_prefix(NEW_PERSON_PREFIX) {
+                options.insert(
+                    0,
+                    Choice::new(name.to_owned(), format!("{NEW_PERSON_PREFIX}{name}")),
+                );
+            }
+        }
+        let mut combo = Combobox::new(
             self.dom(&format!("add-{party}")),
             format!("affiliation[{party}_id]"),
         )
         .label(party_label)
         .grid_field(format!("person_affiliations.{party}_id"))
-        .value(value(&format!("{party}_id")))
+        .value(chosen_value)
         .options(options)
-        .placeholder(format!("Choose a {party}…"))
+        .placeholder(if self.host.is_company() {
+            "Search a contact or type a new name…".to_owned()
+        } else {
+            "Choose an organisation…".to_owned()
+        })
         .errors(errors(&format!("{party}_id")));
+        if self.host.is_company() {
+            combo = combo.create(NEW_PERSON_PREFIX, "Create contact");
+        }
         controls.push(render(combo)?);
         for (key, label, kind) in [
             ("title", words.get(&fields::TITLE), InputKind::Text),
@@ -616,12 +651,20 @@ impl Panel {
             button_type: "submit",
             variant: ButtonVariant::Primary,
             working: "Adding…",
-            body: Html::text("Add affiliation"),
+            body: Html::text(if self.host.is_company() {
+                "Add contact"
+            } else {
+                "Add affiliation"
+            }),
             ..Button::default()
         })?);
         render(Modal {
             id: &self.dom("add-modal"),
-            title: "Add affiliation",
+            title: if self.host.is_company() {
+                "Add contact"
+            } else {
+                "Add affiliation"
+            },
             cancel_event: "cancel_add",
             body: render(bilibi_ui::Form {
                 id: &self.dom("add"),
@@ -747,13 +790,19 @@ impl Panel {
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
         table.target = &self.anchor;
-        table.caption = "Affiliations";
+        table.caption = if self.host.is_company() {
+            "Contacts"
+        } else {
+            "Affiliations"
+        };
+        // On a phone card the number to call matters more than the email.
+        table = table.phone_columns(&[party, "status", "work_phone", "work_email"]);
         table.framed = false;
         table.actions = editable || can_unlink;
         if counts.total_entries == 0 {
             table.empty = Some(TableEmpty::Content(Html::text(match self.host {
                 Host::Person(_) => "No affiliations found for this person.",
-                Host::Organisation(_) => "No affiliations found for this company.",
+                Host::Organisation(_) => "No contacts yet.",
             })));
         }
         let mut actions = Html::EMPTY;
@@ -763,17 +812,25 @@ impl Panel {
                 event: "toggle_add",
                 button_type: "button",
                 variant: ButtonVariant::Primary,
-                body: Html::text("Add affiliation"),
+                body: Html::text(if self.host.is_company() {
+                    "Add contact"
+                } else {
+                    "Add affiliation"
+                }),
                 ..Button::default()
             })?);
         }
         let mut body = render(SectionHeading {
             id: &self.dom("heading"),
-            title: "Affiliations",
+            title: if self.host.is_company() {
+                "Contacts"
+            } else {
+                "Affiliations"
+            },
             count: Some(total as usize),
             description: match self.host {
                 Host::Organisation(_) => {
-                    "People linked to this company and their work contact details."
+                    "People at this company you deal with, with their phone and email."
                 }
                 Host::Person(_) => {
                     "Companies linked to this person and their work contact details."
@@ -790,7 +847,11 @@ impl Panel {
                 ToolbarControl::search(
                     &self.dom("search"),
                     "search",
-                    "Search affiliations",
+                    if self.host.is_company() {
+                        "Search contacts"
+                    } else {
+                        "Search affiliations"
+                    },
                     &form["search"],
                     "Search by name, title, work email or phone…",
                 ),
@@ -800,7 +861,14 @@ impl Panel {
                     "History",
                     &form["history"],
                     bilibi_ui::choices(&[
-                        ("Current affiliations", "current"),
+                        (
+                            if self.host.is_company() {
+                                "Current contacts"
+                            } else {
+                                "Current affiliations"
+                            },
+                            "current",
+                        ),
                         ("All dated history", "all"),
                     ]),
                 ),
@@ -906,22 +974,43 @@ impl Panel {
         }
         Ok(affiliation)
     }
-    fn add_input(&mut self, posted: &HashMap<String, String>) -> Option<AffiliationInput> {
+    fn add_input(&mut self, posted: &HashMap<String, String>) -> Option<AddRequest> {
         self.form = posted.clone();
         self.errors.clear();
         self.form_notice.clear();
         let (party, _) = self.host.party_column();
         let party_key = format!("{party}_id");
-        let chosen = optional(posted.get(&party_key)).and_then(|id| id.parse::<i64>().ok());
-        let (person_id, organisation_id) = match (self.host, chosen) {
-            (Host::Person(person), Some(id)) => (Some(person), OrganisationId::new(id).ok()),
-            (Host::Organisation(organisation), Some(id)) => {
-                (PersonId::new(id).ok(), Some(organisation))
-            }
-            _ => (None, None),
+        let chosen = optional(posted.get(&party_key));
+        let (person, organisation_id) = match self.host {
+            Host::Person(person) => (
+                Some(AddPerson::Existing(person)),
+                chosen
+                    .and_then(|id| id.parse::<i64>().ok())
+                    .and_then(|id| OrganisationId::new(id).ok()),
+            ),
+            Host::Organisation(organisation) => (
+                chosen.and_then(|value| {
+                    if let Some(name) = value.strip_prefix(NEW_PERSON_PREFIX) {
+                        let name = name.trim();
+                        (!name.is_empty()).then(|| AddPerson::New(name.to_owned()))
+                    } else {
+                        value
+                            .parse::<i64>()
+                            .ok()
+                            .and_then(|id| PersonId::new(id).ok())
+                            .map(AddPerson::Existing)
+                    }
+                }),
+                Some(organisation),
+            ),
         };
-        if person_id.is_none() || organisation_id.is_none() {
-            self.errors.insert(party_key, format!("choose a {party}"));
+        if person.is_none() || organisation_id.is_none() {
+            let message = if self.host.is_company() {
+                "choose a contact or type a new name"
+            } else {
+                "choose an organisation"
+            };
+            self.errors.insert(party_key, message.into());
         }
         let from = parse_date(posted.get("effective_from"));
         let to = parse_date(posted.get("effective_to"));
@@ -953,8 +1042,8 @@ impl Panel {
         if !self.errors.is_empty() {
             return None;
         }
-        Some(AffiliationInput {
-            person_id: person_id?,
+        Some(AddRequest {
+            person: person?,
             organisation_id: organisation_id?,
             title: optional(posted.get("title")),
             work_email: optional(posted.get("work_email")),
@@ -1010,40 +1099,82 @@ impl Panel {
                 let posted = params::form_values_checked(value, "affiliation", params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
                 if let Some(input) = self.add_input(&posted) {
-                    let mut facts = facts_json(&input);
-                    facts.insert("person_id".into(), json!(input.person_id.get()));
-                    facts.insert("organisation_id".into(), json!(input.organisation_id.get()));
+                    let company = self.host.is_company();
+                    let (page_event, contract, facts) = match &input.person {
+                        AddPerson::Existing(person_id) => {
+                            let affiliation = AffiliationInput {
+                                person_id: *person_id,
+                                organisation_id: input.organisation_id,
+                                title: input.title.clone(),
+                                work_email: input.work_email.clone(),
+                                work_phone: input.work_phone.clone(),
+                                dates: input.dates.clone(),
+                            };
+                            let mut facts = facts_json(&affiliation);
+                            facts.insert("person_id".into(), json!(person_id.get()));
+                            facts.insert(
+                                "organisation_id".into(),
+                                json!(input.organisation_id.get()),
+                            );
+                            ("add_affiliation", "core.affiliation.create", facts)
+                        }
+                        AddPerson::New(name) => {
+                            let mut facts = json!({
+                                "name": name,
+                                "organisation_id": input.organisation_id.get(),
+                            })
+                            .as_object()
+                            .cloned()
+                            .unwrap_or_default();
+                            for (key, value) in [
+                                ("title", &input.title),
+                                ("work_email", &input.work_email),
+                                ("work_phone", &input.work_phone),
+                            ] {
+                                if let Some(value) = value {
+                                    facts.insert(key.into(), json!(value));
+                                }
+                            }
+                            if let Some(from) = input.dates.from() {
+                                facts.insert("effective_from".into(), json!(from.as_str()));
+                            }
+                            if let Some(to) = input.dates.to() {
+                                facts.insert("effective_to".into(), json!(to.as_str()));
+                            }
+                            ("add_affiliation", "core.affiliation.contact.create", facts)
+                        }
+                    };
                     let result = self
                         .pages
                         .contracts
-                        .submit(
-                            db,
-                            &call("add_affiliation", "core.affiliation.create"),
-                            Value::Object(facts),
-                        )
+                        .submit(db, &call(page_event, contract), Value::Object(facts))
                         .await;
                     match result {
                         Ok(_) => {
                             self.adding = false;
                             self.form.clear();
-                            self.notice = "Affiliation added.".into();
+                            self.notice = if company {
+                                "Contact added.".into()
+                            } else {
+                                "Affiliation added.".into()
+                            };
                         }
                         Err(ContractError::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. }))) => return Err(error),
                         Err(ContractError::InvalidInput(_)) => {
-                            self.form_notice = "The title, work contacts or dates are not accepted. Check the values and try again.".into()
+                            self.form_notice = "The name, title, work contacts or dates are not accepted. Check the values and try again.".into()
                         }
                         Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => {
-                            let (party, _) = self.host.party_column();
+                            let (party, label) = self.host.party_column();
                             self.errors.insert(
                                 format!("{party}_id"),
-                                format!("is not a live {party} of this workspace"),
+                                format!("is not a live {label} of this workspace"),
                             );
                         }
                         Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                            self.form_notice = "The affiliation was not added: you may not add it, a work contact is hidden from you, or the company or person refuses new links.".into()
+                            self.form_notice = "The contact was not added: you may not add it, a work contact is hidden from you, or the company or contact refuses new links.".into()
                         }
                         Err(_) => {
-                            self.form_notice = "The affiliation was not added. Try again.".into()
+                            self.form_notice = "The contact was not added. Try again.".into()
                         }
                     }
                 }

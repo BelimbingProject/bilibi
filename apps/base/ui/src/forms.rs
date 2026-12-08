@@ -1317,6 +1317,11 @@ pub struct Combobox {
     pub hint: String,
     pub cancel_event: String,
     pub wrapper_class: String,
+    /// Offer the typed text as a new choice, submitted as this prefix plus
+    /// the text (for a box that may create what it cannot find).
+    pub create_prefix: String,
+    /// The words before the typed name in that choice, such as "Create contact".
+    pub create_label: String,
     pub attrs: Attrs,
 }
 
@@ -1369,6 +1374,13 @@ impl Combobox {
 
     pub fn cancel_event(mut self, event: impl Into<String>) -> Self {
         self.cancel_event = event.into();
+        self
+    }
+
+    /// Let the typed text become a choice submitted as `prefix` + text.
+    pub fn create(mut self, prefix: impl Into<String>, label: impl Into<String>) -> Self {
+        self.create_prefix = prefix.into();
+        self.create_label = label.into();
         self
     }
 
