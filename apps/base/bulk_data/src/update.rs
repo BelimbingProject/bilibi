@@ -54,7 +54,7 @@ pub enum UpdateState {
     /// The job is updating the records.
     Running,
     Completed,
-    /// Stopped by its person; records already updated stay.
+    /// Stopped by a person; records already updated stay.
     Cancelled,
     /// It ended before updating anything; `error` says why.
     Failed,
@@ -85,7 +85,7 @@ impl UpdateState {
     }
 }
 
-/// One bulk update, as its person reads it.
+/// One bulk update, as its company reads it.
 #[derive(Clone, Debug, Serialize)]
 pub struct UpdateRun {
     pub id: i64,
@@ -597,7 +597,7 @@ impl BulkData {
     /// Queue calls no owner code for such a job, so this runs when the
     /// company's next update starts, in its audited transaction; a bounded
     /// batch. An update stopped after it resolved keeps no filter and stays
-    /// as it is, for its person to stop.
+    /// as it is, for someone to stop.
     pub(crate) async fn finish_stranded_updates(
         &self,
         tx: &mut MutationTransaction<'_>,

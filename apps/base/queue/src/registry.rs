@@ -21,9 +21,9 @@ inventory::submit! { Consumer::new::<OnAiTenantOff>(AI_TENANT_OFF_POLICIES, "bas
 /// stranded with stuck `held` jobs and no browser resume path.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OnAiTenantOff {
-    /// Move the job to `held` until its starter resumes or cancels it in the
-    /// browser. Contribute this only when the owner surfaces the held state
-    /// and offers a browser Resume action.
+    /// Move the job to `held` until a person the owner allows resumes or
+    /// cancels it in the browser. Contribute this only when the owner surfaces
+    /// the held state and offers a browser Resume action.
     Hold,
     /// Cancel the job with failure code `ai_tenant_off` in the switch-off
     /// transaction so the owner's `EndingBinding` or stopped state runs.

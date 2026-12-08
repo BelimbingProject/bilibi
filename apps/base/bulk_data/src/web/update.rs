@@ -1,4 +1,4 @@
-//! `/updates/{id}`: one bulk update as its person reads it (issue 133): what
+//! `/updates/{id}`: one bulk update as its company reads it (issue 133): what
 //! it sets, on which records, its state and progress, Stop while it works,
 //! and each record's result. Live, so it follows the job. It reads like an import run.
 use super::{banner, dismiss, render, view, when, Confirmation, Pages, UPDATES};

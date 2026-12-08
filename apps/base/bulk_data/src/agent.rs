@@ -4,8 +4,8 @@
 //! updates, the fields they may set in bulk, and the saved mappings; reviewed writes map a run and start
 //! its dry run or real run, cancel it, save or delete mappings, start an
 //! export of a list, and start or stop a bulk update.
-//! Uploading the file is the page's for now (agent-supplied files are a later
-//! phase of issue 133), so an agent works on runs its person uploaded.
+//! An agent supplies rows through `import.load` or the raw upload endpoint;
+//! only a run's uploader maps and checks it.
 use crate::{
     mapping::{MAX_FIELDS, MAX_FIXED_VALUE_CHARS},
     Action, BulkData, LoadRequest, LoadSource, Mapping, Outcome, Pass, Policy, WriteError, CREATE,

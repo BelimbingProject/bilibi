@@ -296,8 +296,7 @@ pub(crate) async fn hold_ai_for_tenant(
 }
 
 /// Clears the tenant AI-off hold marker when AI Connect turns back on.
-/// Already-held jobs stay `held` until their starter resumes or cancels them
-/// in the browser.
+/// Already-held jobs stay `held` until resumed or cancelled in the browser.
 pub(crate) async fn clear_ai_hold_for_tenant(
     tx: &MutationTransaction<'_>,
     scope: &Scope,
@@ -318,7 +317,7 @@ pub(crate) async fn clear_ai_hold_for_tenant(
 
 /// Resumes a `held` job in the browser so the executor can claim it.
 /// Refuses AI agent scopes so turning AI Connect back on cannot auto-resume
-/// held jobs without the person who started them acting in the browser.
+/// held jobs without a person acting in the browser.
 /// The person takes the work over: `ai_connection_id` is cleared so its
 /// continuation slices, retries and deferrals are no longer AI work and are
 /// not held again while AI Connect stays off. The audit change keeps the old
