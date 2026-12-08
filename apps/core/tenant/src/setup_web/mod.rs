@@ -11,8 +11,9 @@
 //! the same owners as the tenant's own pages: Core User's members and
 //! invitations, Authz's roles, Core Company's own fields and the tenant
 //! settings contracts. Business records are not shown and stay refused.
-use crate::{GET, SETUP_PAGES};
+use crate::{web::MoveDraft, GET, SETUP_PAGES};
 
+mod lifecycle;
 mod sections;
 mod writes;
 use bilibi_agent_api::{
@@ -20,7 +21,7 @@ use bilibi_agent_api::{
     Error as ContractError,
 };
 use bilibi_database::{Db, Error, Result};
-use bilibi_tenancy::{Authentication, Authorization, Scope};
+use bilibi_tenancy::{Authentication, Authorization, Move, Scope, TenantStatus};
 use bilibi_ui::page::{
     LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
     PageFuture, PageRequest,
@@ -89,6 +90,9 @@ const COMPANY_FIELDS: [(&str, &str); 4] = [
 #[derive(Clone)]
 pub struct Pages {
     pub contracts: Arc<PageContracts>,
+    pub display: Arc<bilibi_datetime::DisplayPolicy>,
+    pub mailer: Arc<bilibi_mail::Mailer>,
+    pub locales: Arc<bilibi_locale::Locales>,
     pub authentication: Arc<Authentication>,
     pub authorization: Arc<Authorization>,
     pub users: Arc<bilibi_user::UserService>,
@@ -126,9 +130,9 @@ struct SetupPage {
     owner_columns: ListColumns,
     role_columns: ListColumns,
     company_columns: ListColumns,
-    setting_columns: ListColumns,
     inviting: Option<InviteDraft>,
     revoking: Option<Revoking>,
+    moving: Option<MoveDraft>,
     statuses: CommitStates,
     flash: Option<(StatusKind, String)>,
     notice: String,
@@ -173,24 +177,12 @@ impl SetupPage {
                 capabilities.kind = ColumnType::Integer;
                 let mut holders = column("holders", "Members").right();
                 holders.kind = ColumnType::Integer;
-                vec![
-                    column("name", "Name"),
-                    column("access", "Access"),
-                    capabilities,
-                    holders,
-                ]
+                vec![column("name", "Name"), capabilities, holders]
             })?,
             company_columns: mount("tenant-setup-companies", company_columns)?,
-            setting_columns: mount(
-                "tenant-setup-settings",
-                vec![
-                    column("label", "Setting"),
-                    column("value", "Value"),
-                    column("source", "Comes from"),
-                ],
-            )?,
             inviting: None,
             revoking: None,
+            moving: None,
             statuses: CommitStates::default(),
             flash: None,
             notice: String::new(),
@@ -329,24 +321,19 @@ impl SetupPage {
         title: &str,
         reason: &str,
     ) -> Result<(String, String)> {
-        let name = match self
-            .pages
-            .contracts
-            .read(db, scope, GET, &json!({"tenant_id":self.tenant}))
-            .await
-        {
-            Ok(tenant) => tenant["result"]["name"]
-                .as_str()
-                .unwrap_or("Tenant")
-                .to_owned(),
-            Err(ContractError::NotFound) => return Err(Error::NotFound),
-            Err(error) => return Err(crate::web::contract_error(error)),
-        };
+        let tenant = self.tenant_record(db, scope).await?;
+        let name = tenant["name"].as_str().unwrap_or("Tenant").to_owned();
         let mut body = self.flash_html()?;
         let mut page = self.header(&name, "")?;
         page.push(&render(
             EmptyState::missing(title, reason).id("tenant-setup-closed"),
         )?);
+        if tenant["status"].as_str() == Some("suspended") {
+            page.push(&self.lifecycle(db, scope, Move::Reactivate, &tenant).await?);
+        }
+        if let Some(draft) = &self.moving {
+            page.push(&draft.render()?);
+        }
         body.push(&render(bilibi_ui::Page {
             id: "tenant-setup",
             variant: PageVariant::Detail,
@@ -376,24 +363,40 @@ impl SetupPage {
                         db,
                         scope,
                         "This tenant is suspended.",
-                        "Reactivate it on the Tenants page before changing its setup.",
+                        "Reactivate this tenant before changing its settings.",
                     )
                     .await
             }
             Err(error) => return Err(error),
         };
         let mut page = self.header(&setup.tenant_name, DESCRIPTION)?;
+        let can_switch = self
+            .pages
+            .users
+            .tenant_choices(&**db.get().await?, scope)
+            .await?
+            .iter()
+            .any(|choice| choice.id == setup.tenant());
         let sections = [
             self.owner_section(db, &setup).await?,
             self.members_section(db, &setup).await?,
-            self.roles_section(db, &setup).await?,
-            self.companies_section(db, &setup).await?,
+            self.roles_section(db, scope, &setup, can_switch).await?,
+            self.companies_section(db, scope, &setup, can_switch)
+                .await?,
             self.settings_section(db, &setup).await?,
         ];
         page.push(&render(LivePanelStack {
             parts: &sections,
             panel_ids: &[],
         })?);
+        page.push(
+            &self
+                .lifecycle(db, scope, Move::Suspend, &Value::Null)
+                .await?,
+        );
+        if let Some(draft) = &self.moving {
+            page.push(&draft.render()?);
+        }
         let mut body = self.flash_html()?;
         body.push(&render(bilibi_ui::Page {
             id: "tenant-setup",
@@ -419,15 +422,14 @@ impl SetupPage {
         let event = get("type").ok_or(Error::Invalid)?;
         match event {
             "clear-flash" => self.flash = None,
-            "owner_grid" | "members_grid" | "roles_grid" | "companies_grid" | "settings_grid" => {
+            "owner_grid" | "members_grid" | "roles_grid" | "companies_grid" => {
                 let posted = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
                 let columns = match event {
                     "owner_grid" => &mut self.owner_columns,
                     "members_grid" => &mut self.member_columns,
                     "roles_grid" => &mut self.role_columns,
-                    "companies_grid" => &mut self.company_columns,
-                    _ => &mut self.setting_columns,
+                    _ => &mut self.company_columns,
                 };
                 // None of these tables sorts: they read in name order.
                 if let ColumnsOutcome::Sort(_) = columns.handle(&posted) {
@@ -509,42 +511,28 @@ impl SetupPage {
                     ),
                 }
             }
+            "request_suspend" | "request_reactivate" | "move_reason" | "cancel_move"
+            | "confirm_suspend" | "confirm_reactivate" => {
+                self.move_event(db, scope, credential, value, event).await?;
+            }
             "save_company" => self.save_company(db, scope, credential, value).await?,
-            "save_setting" => self.save_setting(db, scope, credential, value).await?,
+            "save_setting" | "turn_on_setting" | "turn_off_setting" => {
+                if event == "save_setting"
+                    && get("id") == Some("templates.language")
+                    && get("value") == Some("")
+                {
+                    self.restore_setting(db, scope, credential, "templates.language", event)
+                        .await?;
+                } else {
+                    self.save_setting(db, scope, credential, value).await?;
+                }
+            }
             "restore_setting" => {
                 let key = get("key")
                     .filter(|key| key.len() <= 255)
                     .ok_or(Error::Invalid)?;
-                if !self.may(db, scope, bilibi_tenancy::SETUP).await? {
-                    self.flash(StatusKind::Error, SETTINGS_DENIED);
-                    return Ok(());
-                }
-                let setup = self.setup(db, scope).await?;
-                let call = Call {
-                    scope: &setup,
-                    credential,
-                    service: SETUP_PAGES,
-                    event: "restore_setting",
-                    contract: SETTING_RESTORE,
-                };
-                match self
-                    .pages
-                    .contracts
-                    .submit(db, &call, json!({"key":key}))
-                    .await
-                {
-                    Ok(_) => self.flash(
-                        StatusKind::Success,
-                        "The setting uses the inherited value again.",
-                    ),
-                    Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                        self.flash(StatusKind::Error, SETTINGS_DENIED)
-                    }
-                    Err(ContractError::Backend(
-                        error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
-                    )) => return Err(error),
-                    Err(_) => self.flash(StatusKind::Error, "The setting was not restored."),
-                }
+                self.restore_setting(db, scope, credential, key, event)
+                    .await?;
             }
             _ => return Err(Error::Invalid),
         }

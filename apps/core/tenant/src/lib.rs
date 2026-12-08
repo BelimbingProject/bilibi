@@ -367,7 +367,7 @@ bilibi_step_up::declare!(
 inventory::submit! {
     bilibi_module_registry::Module {
         id:"core/tenant", layer:bilibi_module_registry::Layer::Core,
-        dependencies:&["base/agent_api","base/authz","base/audit","base/database","base/datetime","base/grid","base/locale","base/menu","base/module_registry","base/session","base/settings","base/step_up","base/system","base/tenancy","base/ui","core/company","core/user"], migrations:&[],
+        dependencies:&["base/agent_api","base/authz","base/audit","base/database","base/datetime","base/grid","base/locale","base/mail","base/menu","base/module_registry","base/session","base/settings","base/step_up","base/system","base/tenancy","base/ui","core/company","core/user"], migrations:&[],
         services:&[
             bilibi_module_registry::Service { id:SERVICE, factory:|services| {
                 let facade = Arc::new(TenantService {
@@ -380,13 +380,14 @@ inventory::submit! {
                 Ok(facade)
             } },
             bilibi_module_registry::Service { id:PAGES, factory:|services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope,Error>(Arc::new(web::Pages {
-                display:services.get("base/datetime.display")?,
-                locales:services.get("base/locale.locales")?,
                 contracts:services.get(bilibi_agent_api::page::SERVICE)?,
                 authorization:services.get("base/tenancy.authorization")?,
             })))) },
             bilibi_module_registry::Service { id:oversight_web::PAGES, factory:oversight_web::service },
             bilibi_module_registry::Service { id:SETUP_PAGES, factory:|services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope,Error>(Arc::new(setup_web::Pages {
+                mailer:services.get(bilibi_mail::SERVICE)?,
+                display:services.get("base/datetime.display")?,
+                locales:services.get("base/locale.locales")?,
                 contracts:services.get(bilibi_agent_api::page::SERVICE)?,
                 authentication:services.get("base/tenancy.authentication")?,
                 authorization:services.get("base/tenancy.authorization")?,
@@ -405,7 +406,7 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
     method:bilibi_module_registry::contributions::Method::Get, path:"/tenancy/tenants/{id}", service:SETUP_PAGES, operation:"tenant", access:bilibi_module_registry::contributions::Access::OperatorCapability(bilibi_tenancy::SETUP), framed:true,
 }) }
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, SETUP_PAGES, bilibi_module_registry::Provenance { module:"core/tenant", source:file!(), line:line!() }, &bilibi_module_registry::contributions::PageWrites {
-    service:SETUP_PAGES, contracts:&[("invite","core.user.invitation.create"),("save_setting","base.settings_editor.tenant.set"),("restore_setting","base.settings_editor.tenant.restore"),("confirm_revoke","core.user.invitation.revoke"),("save_company","core.company.update")],
+    service:SETUP_PAGES, contracts:&[("invite","core.user.invitation.create"),("save_setting","base.settings_editor.tenant.set"),("turn_on_setting","base.settings_editor.tenant.set"),("turn_off_setting","base.settings_editor.tenant.set"),("save_setting","base.settings_editor.tenant.restore"),("restore_setting","base.settings_editor.tenant.restore"),("confirm_revoke","core.user.invitation.revoke"),("save_company","core.company.update"),("confirm_suspend",SUSPEND),("confirm_reactivate",REACTIVATE)],
     pending:bilibi_module_registry::contributions::Pending::None,
 }) }
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, PAGES, bilibi_module_registry::Provenance { module:"core/tenant", source:file!(), line:line!() }, &bilibi_module_registry::contributions::PageWrites {

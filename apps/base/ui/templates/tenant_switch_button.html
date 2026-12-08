@@ -1,0 +1,11 @@
+{% import "components.html" as ui %}
+<form id="{{ id }}" method="post" action="/session/tenant">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="tenant" value="{{ tenant }}">
+<input type="hidden" name="return" value="{{ destination }}">
+{% if let Some(role_id) = role %}
+<button type="submit" name="role" value="{{ role_id }}" class="{{ bilibi_ui::DEMOTED_ACTION_CLASS }} cursor-pointer hover:underline" title="Switch tenant and open this role’s permissions">{{ label }}</button>
+{% else %}
+{% call ui::button(button_type="submit") %}{{ label }}{% endcall %}
+{% endif %}
+</form>

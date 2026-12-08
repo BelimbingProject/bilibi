@@ -78,14 +78,17 @@ async fn directory_json(
         .users
         .tenants_without_accounts(client.sql_client().await?, &ids)
         .await?;
-    Ok(tenants
-        .iter()
-        .map(|tenant| {
-            let mut entry = tenant_json(tenant);
-            entry["needs_owner"] = json!(open.contains(&tenant.id) && !tenant.is_platform_operator);
-            entry
-        })
-        .collect())
+    let sql = client.sql_client().await?;
+    let mut entries = Vec::with_capacity(tenants.len());
+    for tenant in tenants {
+        let mut entry = tenant_json(tenant);
+        entry["needs_owner"] = json!(open.contains(&tenant.id) && !tenant.is_platform_operator);
+        entry["primary_company"] = json!(bilibi_company::primary_company(sql, tenant.id)
+            .await?
+            .map(|company| company.display_name));
+        entries.push(entry);
+    }
+    Ok(entries)
 }
 fn rename_identity(tenant: &bilibi_tenancy::TenantIdentity) -> Value {
     json!({"id":tenant.id,"name":tenant.name,"name_version":tenant.name_version})
@@ -293,7 +296,7 @@ fn move_output() -> Value {
     json!({"type":"object","description":"Review: the tenant, the status it moves to, the reason and what the move does. Commit: the tenant as it now stands and, for a suspension, how many sessions ended."})
 }
 fn tenant_output() -> Value {
-    json!({"type":"object","description":"Tenant identity: id, parent_id, name, status (active or suspended), is_platform_operator, needs_owner (true while the tenant has no account, so core.tenant.tenant.add_owner can choose its first owner) and, while suspended, suspension {at, reason}. A tenant id does not change the caller's scope."})
+    json!({"type":"object","description":"Tenant identity: id, parent_id, name, primary_company (name, or null if none), status (active or suspended), is_platform_operator, needs_owner (true while the tenant has no account, so core.tenant.tenant.add_owner can choose its first owner) and, while suspended, suspension {at, reason}. A tenant id does not change the caller's scope."})
 }
 fn rename_output() -> Value {
     json!({"type":"object","description":"Tenant identity: id, name and name_version. The rename review also includes the proposed name and summary."})

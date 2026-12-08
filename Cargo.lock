@@ -2278,6 +2278,7 @@ dependencies = [
  "bilibi-datetime",
  "bilibi-grid",
  "bilibi-locale",
+ "bilibi-mail",
  "bilibi-menu",
  "bilibi-module-registry",
  "bilibi-session",

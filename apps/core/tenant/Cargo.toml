@@ -15,6 +15,7 @@ bilibi-datetime.workspace = true
 bilibi-grid.workspace = true
 bilibi-audit.workspace = true
 bilibi-locale.workspace = true
+bilibi-mail.workspace = true
 bilibi-menu.workspace = true
 bilibi-session.workspace = true
 bilibi-module-registry.workspace = true
