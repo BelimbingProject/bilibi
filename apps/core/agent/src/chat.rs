@@ -1,16 +1,16 @@
 //! Staff side of AI Chat (ADR 40): handles, conversations and sending, plus
 //! the settings, limits and types the chat modules share.
 //!
-//! Staff write messages on `/ai/chat/{id}` addressing one of their own
-//! switched-on AI apps with `@handle` (or omitting `@` to follow up with the
-//! app that last replied). `chat_transport.rs` serves the apps and
-//! `chat_shutoff.rs` fails messages that can no longer be delivered. Message
-//! text stays out of audit and the exchange log; `chat_privacy.rs` registers
-//! messages as a personal-data store with a tenant retention setting (default
-//! 90 days).
+//! Staff start a conversation on `/ai/chat` and continue it on
+//! `/ai/chat/{id}`, addressing one of their own switched-on AI apps with
+//! `@handle` (a follow-up may omit it to reach the app that last replied).
+//! `chat_transport.rs` serves the apps and `chat_shutoff.rs` fails messages
+//! that can no longer be delivered. Message text stays out of audit and the
+//! exchange log; `chat_privacy.rs` registers messages and conversation titles
+//! as a personal-data store with a tenant retention setting (default 90 days).
 use crate::{self_service, tenant_switch, AgentAccess, OAuthError};
 use bilibi_agent_api::{valid_chat_id, ChatError, ChatRefusal};
-use bilibi_database::{Change, Db, Error, Result};
+use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::{collections::BTreeSet, time::SystemTime};
@@ -24,6 +24,8 @@ pub const CHAT_RETENTION_DAYS: &str = "agent_chat.retention_days";
 pub const CHAT_REPLIES_PER_MINUTE: &str = "agent_chat.replies_per_minute";
 /// Tenant setting: maximum queued + unacknowledged delivered messages per connection (default 50).
 pub const CHAT_MAX_QUEUED: &str = "agent_chat.max_queued_per_connection";
+/// Tenant setting: maximum conversations one person may have (default 100).
+pub const CHAT_MAX_CONVERSATIONS: &str = "agent_chat.max_conversations_per_person";
 /// Maximum plain-text length of a chat message in Unicode scalar values.
 pub const MAX_MESSAGE_CHARS: usize = 4_000;
 /// Maximum conversation title length in Unicode scalar values.
@@ -125,6 +127,63 @@ pub(crate) async fn allocate_handle_in(
     Ok(format!("app-{}", &random_hex_id()[..8]))
 }
 
+/// Bytes of `text` that belong to the handle following an `@`.
+fn handle_len(text: &str) -> usize {
+    text.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .unwrap_or(text.len())
+}
+
+/// Title of a conversation started from its first message: drop one leading
+/// `@handle` and a following `:` or `,`, collapse whitespace, and keep at most
+/// [`MAX_TITLE_CHARS`].
+pub(crate) fn conversation_title_from_message(body: &str) -> String {
+    let trimmed = body.trim();
+    let rest = if let Some(after_at) = trimmed.strip_prefix('@') {
+        let handle_end = handle_len(after_at);
+        let handle = after_at[..handle_end].to_ascii_lowercase();
+        if valid_handle(&handle) {
+            after_at[handle_end..]
+                .trim_start_matches([':', ','])
+                .trim_start()
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    let collapsed = rest.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title: String = collapsed.chars().take(MAX_TITLE_CHARS).collect();
+    if title.is_empty() {
+        "New conversation".to_owned()
+    } else {
+        title
+    }
+}
+
+fn ambiguous_handle(handle: &str) -> ChatError {
+    ChatError::Invalid {
+        field: "message".into(),
+        message: format!(
+            "Two of your AI apps use @{handle}. Rename one of them on AI Connect, then send again."
+        ),
+    }
+}
+
+fn addressed_app<'a>(
+    apps: &'a [AddressableApp],
+    handle: &str,
+) -> std::result::Result<&'a AddressableApp, ChatError> {
+    let mut found = apps.iter().filter(|app| app.handle == handle);
+    match (found.next(), found.next()) {
+        (Some(_), Some(_)) => Err(ambiguous_handle(handle)),
+        (Some(app), None) => Ok(app),
+        (None, _) => Err(ChatError::Invalid {
+            field: "message".into(),
+            message: format!("@{handle} is not one of your switched-on AI apps in this tenant."),
+        }),
+    }
+}
+
 pub(crate) fn random_hex_id() -> String {
     let mut bytes = [0u8; 16];
     let _ = getrandom::fill(&mut bytes);
@@ -151,14 +210,7 @@ pub fn extract_mentions(text: &str) -> Vec<String> {
                     || bytes[i - 1] == b'.');
             if !preceded_by_word {
                 let start = i + 1;
-                let mut end = start;
-                while end < bytes.len()
-                    && (bytes[end].is_ascii_alphanumeric()
-                        || bytes[end] == b'-'
-                        || bytes[end] == b'_')
-                {
-                    end += 1;
-                }
+                let end = start + handle_len(&text[start..]);
                 if end > start {
                     let handle = text[start..end].to_ascii_lowercase();
                     if valid_handle(&handle) && seen.insert(handle.clone()) {
@@ -172,6 +224,26 @@ pub fn extract_mentions(text: &str) -> Vec<String> {
         i += 1;
     }
     found
+}
+
+fn tenant_off() -> ChatError {
+    ChatError::Refusal(ChatRefusal::new(403, "ai_tenant_off", REASON_TENANT_OFF))
+}
+
+/// The trimmed text of a staff message and the handles it mentions.
+fn staff_message(body: &str) -> std::result::Result<(&str, Vec<String>), ChatError> {
+    let trimmed = body.trim();
+    let message = if trimmed.is_empty() {
+        "Write a message before sending.".to_owned()
+    } else if trimmed.chars().count() > MAX_MESSAGE_CHARS {
+        format!("Messages are limited to {MAX_MESSAGE_CHARS} characters.")
+    } else {
+        return Ok((trimmed, extract_mentions(trimmed)));
+    };
+    Err(ChatError::Invalid {
+        field: "message".into(),
+        message,
+    })
 }
 
 /// A switched-on AI app the current staff person can address in the current tenant.
@@ -481,46 +553,50 @@ impl AgentAccess {
         Ok((items, total))
     }
 
-    /// Creates a new chat conversation for the signed-in person (browser-only,
-    /// refuses impersonation).
-    pub async fn create_conversation(
+    /// Starts a conversation from its first `@handle` message. The title comes
+    /// from that message. Create and the first send share one transaction.
+    pub async fn start_conversation(
         &self,
         db: &mut Db,
         scope: &Scope,
-        title: &str,
-    ) -> std::result::Result<String, OAuthError> {
-        self_service(scope)?;
-        let title = title.trim();
-        let len = title.chars().count();
-        if len == 0 || len > MAX_TITLE_CHARS {
-            return Err(OAuthError::InvalidRequest);
+        body: &str,
+    ) -> std::result::Result<String, ChatError> {
+        if self_service(scope).is_err() {
+            return Err(ChatError::Forbidden);
         }
-        let id = random_hex_id();
+        let (trimmed, mentions) = staff_message(body)?;
+        let [handle] = mentions.as_slice() else {
+            return Err(ChatError::Invalid {
+                field: "message".into(),
+                message: "Address one AI app with @handle to start a conversation.".into(),
+            });
+        };
+        let addressable =
+            self.addressable_chat_apps(db, scope)
+                .await
+                .map_err(|error| match error {
+                    OAuthError::Other(err) => ChatError::Backend(err),
+                    _ => ChatError::Forbidden,
+                })?;
+        let client = db.get_mut().await.map_err(db_err)?;
+        let mut tx = self
+            .begin_send(client, scope, "agent_chat.conversation.start")
+            .await?;
+        let target = addressed_app(&addressable, handle)?;
         let tenant = scope.tenant();
         let user = scope.user();
-        let client = db.get_mut().await?;
-        let mut tx = self
-            .mutations
-            .begin(
-                client,
-                scope.mutation_context("agent_chat.conversation.create"),
-            )
+        self.reserve_conversation_slot(tx.sql(), tenant, user)
             .await?;
-        bilibi_authz::authorize_key(tx.sql(), scope, crate::contributions::CHAT_VIEW)
-            .await
-            .map_err(|error| match error {
-                Error::Forbidden => OAuthError::AccessDenied,
-                other => OAuthError::Other(other),
-            })?;
-        let conv_id = id.clone();
-        let title_owned = title.to_owned();
+        let conv_id = random_hex_id();
+        let title = conversation_title_from_message(trimmed);
+        let conv_for_mut = conv_id.clone();
         tx.mutate(move |sql| {
             Box::pin(async move {
                 let seq: i64 = sql
                     .query_one(
-                        "INSERT INTO core_agent_chat_conversations(id, tenant_id, user_id, title) \
-                         VALUES($1, $2, $3, $4) RETURNING seq",
-                        &[&conv_id, &tenant, &user, &title_owned],
+                        "INSERT INTO core_agent_chat_conversations(id, tenant_id, user_id, title, title_derived) \
+                         VALUES($1, $2, $3, $4, true) RETURNING seq",
+                        &[&conv_for_mut, &tenant, &user, &title],
                     )
                     .await?
                     .get(0);
@@ -530,21 +606,16 @@ impl AgentAccess {
                         kind: "agent_chat_conversation".into(),
                         id: seq,
                         old: Value::Null,
-                        new: json!({"conversation_id": conv_id}),
+                        new: json!({"conversation_id": conv_for_mut}),
                     }],
                 ))
             })
         })
         .await?;
-        let chat_changes = self.chat_changes.clone();
-        tx.after_commit(move || {
-            let _ = chat_changes.send(bilibi_ui::page::Change {
-                tenant,
-                user: Some(user),
-            });
-        });
+        self.insert_staff_message(&mut tx, scope, &conv_id, target, trimmed)
+            .await?;
         tx.commit().await?;
-        Ok(id)
+        Ok(conv_id)
     }
 
     /// Loads one conversation and a bounded page of its messages for the owning
@@ -561,7 +632,6 @@ impl AgentAccess {
         if !valid_chat_id(conversation_id) {
             return Err(OAuthError::NotFound);
         }
-        let _ = self.fail_orphaned_chat_messages(db, scope).await;
         let client = db.get().await?;
         let row = client
             .query_opt(
@@ -651,21 +721,7 @@ impl AgentAccess {
         if !valid_chat_id(conversation_id) {
             return Err(ChatError::NotFound);
         }
-        let trimmed = body.trim();
-        let char_count = trimmed.chars().count();
-        if char_count == 0 {
-            return Err(ChatError::Invalid {
-                field: "message".into(),
-                message: "Write a message before sending.".into(),
-            });
-        }
-        if char_count > MAX_MESSAGE_CHARS {
-            return Err(ChatError::Invalid {
-                field: "message".into(),
-                message: format!("Messages are limited to {MAX_MESSAGE_CHARS} characters."),
-            });
-        }
-        let mentions = extract_mentions(trimmed);
+        let (trimmed, mentions) = staff_message(body)?;
         if mentions.len() > 1 {
             return Err(ChatError::Invalid {
                 field: "message".into(),
@@ -680,35 +736,9 @@ impl AgentAccess {
                     _ => ChatError::Forbidden,
                 })?;
         let client = db.get_mut().await.map_err(db_err)?;
-        if !tenant_switch::is_enabled(&**client, &self.settings, scope.tenant())
-            .await
-            .map_err(ChatError::Backend)?
-        {
-            return Err(ChatError::Refusal(ChatRefusal::new(
-                403,
-                "ai_tenant_off",
-                REASON_TENANT_OFF,
-            )));
-        }
-        let max_queued = self
-            .settings
-            .get_tenant(&**client, scope.tenant(), CHAT_MAX_QUEUED)
-            .await
-            .map_err(ChatError::Backend)?
-            .as_i64()
-            .unwrap_or(50)
-            .clamp(1, 1000);
         let mut tx = self
-            .mutations
-            .begin(client, scope.mutation_context("agent_chat.message.send"))
-            .await
-            .map_err(ChatError::Backend)?;
-        bilibi_authz::authorize_key(tx.sql(), scope, crate::contributions::CHAT_VIEW)
-            .await
-            .map_err(|error| match error {
-                Error::Forbidden => ChatError::Forbidden,
-                other => ChatError::Backend(other),
-            })?;
+            .begin_send(client, scope, "agent_chat.message.send")
+            .await?;
         let conv_row = tx
             .sql()
             .query_opt(
@@ -721,20 +751,10 @@ impl AgentAccess {
             .ok_or(ChatError::NotFound)?;
         let last_replied: Option<i64> = conv_row.get(0);
         let target = if let Some(handle) = mentions.first() {
-            match addressable.iter().find(|app| &app.handle == handle) {
-                Some(app) => app.clone(),
-                None => {
-                    return Err(ChatError::Invalid {
-                        field: "message".into(),
-                        message: format!(
-                            "@{handle} is not one of your switched-on AI apps in this tenant."
-                        ),
-                    });
-                }
-            }
+            addressed_app(&addressable, handle)?
         } else if let Some(conn_id) = last_replied {
             match addressable.iter().find(|app| app.connection_id == conn_id) {
-                Some(app) => app.clone(),
+                Some(app) => app,
                 None => {
                     return Err(ChatError::Invalid {
                         field: "message".into(),
@@ -748,6 +768,98 @@ impl AgentAccess {
                 message: "Address one of your switched-on AI apps with @handle.".into(),
             });
         };
+        let message = self
+            .insert_staff_message(&mut tx, scope, conversation_id, target, trimmed)
+            .await?;
+        tx.commit().await?;
+        Ok(message)
+    }
+
+    /// Opens a send transaction: capability, then the tenant switch under the
+    /// shared lock. Turning AI Connect off takes the exclusive lock first, then
+    /// the open messages, so the lock comes before any chat row.
+    async fn begin_send<'c>(
+        &self,
+        client: &'c mut tokio_postgres::Client,
+        scope: &Scope,
+        operation: &'static str,
+    ) -> std::result::Result<MutationTransaction<'c>, ChatError> {
+        let tx = self
+            .mutations
+            .begin(client, scope.mutation_context(operation))
+            .await
+            .map_err(ChatError::Backend)?;
+        bilibi_authz::authorize_key(tx.sql(), scope, crate::contributions::CHAT_VIEW)
+            .await
+            .map_err(|error| match error {
+                Error::Forbidden => ChatError::Forbidden,
+                other => ChatError::Backend(other),
+            })?;
+        self.settings
+            .lock_tenant_override_shared(tx.sql(), scope.tenant(), tenant_switch::TENANT_AI_ENABLED)
+            .await
+            .map_err(ChatError::Backend)?;
+        if !tenant_switch::is_enabled(tx.sql(), &self.settings, scope.tenant())
+            .await
+            .map_err(ChatError::Backend)?
+        {
+            return Err(tenant_off());
+        }
+        Ok(tx)
+    }
+
+    async fn reserve_conversation_slot(
+        &self,
+        sql: &Transaction<'_>,
+        tenant: i64,
+        user: i64,
+    ) -> std::result::Result<(), ChatError> {
+        let key = format!("agent_chat.conversations:{tenant}:{user}");
+        sql.query_opt(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            &[&key],
+        )
+        .await
+        .map_err(pg_err)?;
+        let limit = self
+            .settings
+            .get_tenant(sql, tenant, CHAT_MAX_CONVERSATIONS)
+            .await
+            .map_err(ChatError::Backend)?
+            .as_i64()
+            .unwrap_or(100)
+            .clamp(1, 10_000);
+        let count: i64 = sql
+            .query_one(
+                "SELECT count(*) FROM core_agent_chat_conversations WHERE tenant_id=$1 AND user_id=$2",
+                &[&tenant, &user],
+            )
+            .await
+            .map_err(pg_err)?
+            .get(0);
+        if count >= limit {
+            return Err(ChatError::Invalid {
+                field: "message".into(),
+                message: format!(
+                    "You have reached the limit of {limit} conversations. Open one you already have and send your message there, or ask an administrator to raise \"AI chat conversations per person\"."
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    /// Rechecks `target` and its queue depth under lock, then queues the staff
+    /// message in the caller's send transaction.
+    async fn insert_staff_message(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        conversation_id: &str,
+        target: &AddressableApp,
+        body: &str,
+    ) -> std::result::Result<ChatMessage, ChatError> {
+        let tenant = scope.tenant();
+        let user = scope.user();
         // Recheck connection is still live, on (via Sessions facade), and working in this tenant under lock.
         let conn_row = tx
             .sql()
@@ -758,7 +870,7 @@ impl AgentAccess {
                    AND COALESCE(c.acting_tenant_id, c.tenant_id)=$2 \
                    AND COALESCE(c.acting_user_id, c.user_id)=$3 \
                  FOR SHARE OF c",
-                &[&target.connection_id, &scope.tenant(), &scope.user()],
+                &[&target.connection_id, &tenant, &user],
             )
             .await
             .map_err(pg_err)?;
@@ -787,13 +899,21 @@ impl AgentAccess {
                 ),
             });
         }
+        let max_queued = self
+            .settings
+            .get_tenant(tx.sql(), tenant, CHAT_MAX_QUEUED)
+            .await
+            .map_err(ChatError::Backend)?
+            .as_i64()
+            .unwrap_or(50)
+            .clamp(1, 1000);
         let queued_count: i64 = tx
             .sql()
             .query_one(
                 "SELECT count(*) FROM core_agent_chat_messages \
                  WHERE connection_id=$1 AND tenant_id=$2 AND direction='staff' \
                    AND status IN ('queued','delivered') AND erased_at IS NULL",
-                &[&target.connection_id, &scope.tenant()],
+                &[&target.connection_id, &tenant],
             )
             .await
             .map_err(pg_err)?
@@ -809,11 +929,10 @@ impl AgentAccess {
             )));
         }
         let msg_id = random_hex_id();
-        let tenant = scope.tenant();
-        let user = scope.user();
         let conv_id = conversation_id.to_owned();
         let conn_id = target.connection_id;
-        let body_owned = trimmed.to_owned();
+        let char_count = body.chars().count();
+        let body_owned = body.to_owned();
         let msg_id_for_mut = msg_id.clone();
         let conv_id_for_mut = conv_id.clone();
         let (seq, created_at) = tx
@@ -865,17 +984,16 @@ impl AgentAccess {
                 user: Some(user),
             });
         });
-        tx.commit().await?;
         Ok(ChatMessage {
             seq,
             id: msg_id,
             conversation_id: conv_id,
             direction: "staff".into(),
             connection_id: conn_id,
-            app_handle: target.handle,
-            app_label: target.label,
+            app_handle: target.handle.clone(),
+            app_label: target.label.clone(),
             in_reply_to_id: None,
-            body: trimmed.to_owned(),
+            body: body.to_owned(),
             status: "queued".into(),
             failure_reason: None,
             delivery_count: 0,

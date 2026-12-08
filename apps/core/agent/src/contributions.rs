@@ -14,7 +14,7 @@ use serde_json::json;
 pub const MANAGE: &str = "admin.system.agent-access.manage";
 /// Tenant capability for AI Chat, held by Staff and Tenant Owner roles: it shows
 /// the menu item and status-bar link, and the `/ai/chat` routes,
-/// `create_conversation` and `send_chat_message` enforce it.
+/// `start_conversation` and `send_chat_message` enforce it.
 pub const CHAT_VIEW: &str = "agent.chat.view";
 macro_rules! provenance {
     () => {
@@ -99,6 +99,10 @@ inventory::submit! { Contribution::new(DEFINITIONS, crate::CHAT_REPLIES_PER_MINU
 inventory::submit! { Contribution::new(DEFINITIONS, crate::CHAT_MAX_QUEUED, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: TENANT, default: || json!(50), nullable: false, encrypted: false, minimum: Some(1.0), maximum: Some(1_000.0), validator: None,
     editor: Some(Editor { group: "AI Connect", label: "AI chat queue depth per connection", help: "Most waiting messages queued for one AI connection at a time.", capability: Some(crate::MANAGE_TENANT_SWITCH), reveal_duration_ms: 5_000 }),
+})) }
+inventory::submit! { Contribution::new(DEFINITIONS, crate::CHAT_MAX_CONVERSATIONS, provenance!(), &Setting::Definition(Definition {
+    value_type: ValueType::Integer, scopes: TENANT, default: || json!(100), nullable: false, encrypted: false, minimum: Some(1.0), maximum: Some(10_000.0), validator: None,
+    editor: Some(Editor { group: "AI Connect", label: "AI chat conversations per person", help: "Most AI chat conversations one person can have in this tenant.", capability: Some(crate::MANAGE_TENANT_SWITCH), reveal_duration_ms: 5_000 }),
 })) }
 
 // Audit never receives a digest from this module, and the policy also masks the

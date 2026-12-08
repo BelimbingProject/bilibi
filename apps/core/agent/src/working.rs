@@ -137,16 +137,17 @@ impl AgentAccess {
         let scope = match target.acting {
             Some((tenant, user)) => {
                 let admitted = match target.enabled_session {
-                    Some(session) => self
-                        .holder_authority(
-                            client,
-                            target.tenant,
-                            target.user,
-                            target.identity,
-                            session,
-                        )
-                        .await?
-                        .is_some_and(|(_, authority)| authority.admits_tenant(tenant)),
+                    Some(session) => crate::portable::holder_authority(
+                        &self.sessions,
+                        &self.users,
+                        client,
+                        target.tenant,
+                        target.user,
+                        target.identity,
+                        session,
+                    )
+                    .await?
+                    .is_some_and(|(_, authority)| authority.admits_tenant(tenant)),
                     None => false,
                 };
                 if !admitted {
@@ -273,16 +274,17 @@ impl AgentAccess {
             .enabled_session
             .as_deref()
             .ok_or(Error::Unauthorized)?;
-        let (_, authority) = self
-            .holder_authority(
-                sql,
-                connection.tenant,
-                connection.user,
-                connection.identity,
-                session,
-            )
-            .await?
-            .ok_or(Error::Unauthorized)?;
+        let (_, authority) = crate::portable::holder_authority(
+            &self.sessions,
+            &self.users,
+            sql,
+            connection.tenant,
+            connection.user,
+            connection.identity,
+            session,
+        )
+        .await?
+        .ok_or(Error::Unauthorized)?;
         Ok(Some(
             self.users
                 .agent_tenant_entry(sql, scope, authority, target)

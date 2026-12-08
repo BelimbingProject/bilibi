@@ -225,7 +225,7 @@ impl Sessions {
         }
         result
     }
-    fn announce_after(&self, tx: &mut MutationTransaction<'_>, ids: Vec<String>) {
+    fn announce_after(&self, tx: &mut MutationTransaction<'_>, tenant: i64, ids: Vec<String>) {
         if ids.is_empty() {
             return;
         }
@@ -234,6 +234,7 @@ impl Sessions {
             for id in ids {
                 let _ = sessions.send(Terminated {
                     id,
+                    tenant,
                     tenant_switch: false,
                 });
             }
@@ -302,7 +303,7 @@ impl Sessions {
         if now {
             self.notify(tx, [(account, Ending::Terminated)]).await?;
         }
-        self.announce_after(tx, vec![id.to_owned()]);
+        self.announce_after(tx, tenant, vec![id.to_owned()]);
         Ok(Termination::Terminated)
     }
     /// Ends every session of one tenant inside the caller's write: what
@@ -368,7 +369,7 @@ impl Sessions {
             })
             .await?;
         let count = ended.len();
-        self.announce_after(tx, ended);
+        self.announce_after(tx, tenant, ended);
         Ok(count)
     }
     /// The account holder ends one of their own other sessions. Ownership is
@@ -418,7 +419,7 @@ impl Sessions {
             }]))
         })).await?;
         self.notify(tx, [(user, Ending::SignedOut)]).await?;
-        self.announce_after(tx, vec![id]);
+        self.announce_after(tx, tenant, vec![id]);
         Ok(Termination::Terminated)
     }
 
@@ -491,7 +492,7 @@ impl Sessions {
         .await?;
         self.notify(tx, ids.iter().map(|_| (user, Ending::SignedOut)))
             .await?;
-        self.announce_after(tx, ids.clone());
+        self.announce_after(tx, tenant, ids.clone());
         Ok(ids)
     }
     /// Locks delegated credentials and browser sessions for `accounts` in one
@@ -619,7 +620,7 @@ impl Sessions {
         user: i64,
         elsewhere: &[(i64, i64)],
         keep: Option<&str>,
-    ) -> Result<Vec<String>> {
+    ) -> Result<Vec<(i64, String)>> {
         let current = tx.context().tenant;
         if elsewhere
             .iter()
@@ -683,7 +684,7 @@ impl Sessions {
         user: i64,
         except: Option<&str>,
         reason: Ending,
-    ) -> Result<Vec<String>> {
+    ) -> Result<Vec<(i64, String)>> {
         if tenant <= 0
             || user <= 0
             || except.is_some_and(str::is_empty)
@@ -699,7 +700,7 @@ impl Sessions {
                 "UPDATE sessions SET expires_at=now(),ended_reason=$4 WHERE tenant_id=$1 AND (user_id=$2 OR impersonator_id=$2) AND ($3::text IS NULL OR id<>$3) AND ended_reason IS NULL AND expires_at>now() AND last_activity>now()-make_interval(secs => $5::double precision) RETURNING id",
                 &[&tenant, &user, &except, &reason.as_str(), &idle],
             ).await?;
-            return Ok(rows.iter().map(|row| row.get(0)).collect());
+            return Ok(rows.iter().map(|row| (tenant, row.get(0))).collect());
         }
         let rows = tx.sql().query(
             "DELETE FROM sessions WHERE tenant_id=$1 AND (user_id=$2 OR impersonator_id=$2) AND ($3::text IS NULL OR id<>$3) RETURNING id,COALESCE(impersonator_id,user_id),ended_reason,expires_at<=now() OR last_activity<=now()-make_interval(secs => $4::double precision)",
@@ -716,7 +717,7 @@ impl Sessions {
             (row.get::<_, i64>(1), why)
         });
         self.notify(tx, ended.collect::<Vec<_>>()).await?;
-        Ok(rows.iter().map(|row| row.get(0)).collect())
+        Ok(rows.iter().map(|row| (tenant, row.get(0))).collect())
     }
     /// The signed-in holder ends their own session (logout) in the caller's
     /// transaction: nobody decided about someone else, so no session audit
@@ -753,7 +754,7 @@ impl Sessions {
             ).await? > 0
         };
         if ended {
-            self.announce_after(tx, vec![id]);
+            self.announce_after(tx, scope.tenant(), vec![id]);
         }
         Ok(())
     }
@@ -837,7 +838,7 @@ impl Sessions {
         self.notify(&mut tx, ended).await?;
         let ids: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
         let count = ids.len() as u64;
-        self.announce_after(&mut tx, ids);
+        self.announce_after(&mut tx, tenant, ids);
         tx.commit().await?;
         Ok(count)
     }

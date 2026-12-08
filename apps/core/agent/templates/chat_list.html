@@ -1,7 +1,5 @@
 {%- import "components.html" as ui -%}
 {%- import "feedback.html" as feedback -%}
-{%- import "forms.html" as form -%}
-{%- import "dialog.html" as dialog -%}
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="ai-chat-list-page", variant=bilibi_ui::PageVariant::List) %}
 {% call ui::header(subtitle=subtitle, actions=header_actions) %}AI Chat{% endcall %}
@@ -14,12 +12,6 @@
 {{ toolbar }}
 {{ table }}
 {{ pagination }}
-{% if creating %}
-{% call dialog::modal(id="new-chat-dialog", title="New conversation", cancel_event="cancel_create") %}
-{% call form::form(id="new-chat-form", event="create_conversation", actions=create_actions) %}
-{% call form::input(field=title_field) %}{% endcall %}
-{% endcall %}
-{% endcall %}
-{% endif %}
+{{ composer }}
 {% endif %}
 {% endcall %}

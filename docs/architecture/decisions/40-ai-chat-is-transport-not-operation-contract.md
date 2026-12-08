@@ -2,9 +2,9 @@
 
 **Document Type:** Architecture Decision Record
 **Status:** Accepted; implemented
-**Agents:** antigravity/gemini-4-neon-medium (author)
+**Agents:** antigravity/gemini-4-neon-medium (author), grok/4.7 (revision)
 **Scope:** AI Connect Phase 2 staff-to-AI chat (`chat_next`, `chat_reply`, `/ai/chat`)
-**Last Updated:** 2026-12-07
+**Last Updated:** 2026-12-08
 
 ## Decision
 
@@ -28,7 +28,7 @@ Under ADR 01, business writes go through operation contracts so every caller get
 
 - `base/agent_api` defines the `ChatTransport` boundary and lists `chat_next` and `chat_reply` in `GENERIC_TOOLS`, keeping `base/agent_api` free of any dependency on `core/agent`.
 - `core/agent` owns connection handles, chat storage, shutoff cancellation, rate/queue limits, personal-data handling, and retention.
-- Turning off a connection, revoking it, ending its browser session, moving it to another tenant, or turning off tenant AI Connect marks queued messages `Not delivered` with a reason and wakes waiting `chat_next` calls immediately via PostgreSQL `NOTIFY`.
+- Turning off a connection, revoking it, ending its browser session, moving it to another tenant, or turning off tenant AI Connect marks queued and delivered-but-unacknowledged messages `Not delivered` with a reason and wakes waiting `chat_next` calls immediately via PostgreSQL `NOTIFY`. Acknowledged messages stay.
 - Chat remains thin and transport-only: WebSockets can be added later as a faster delivery channel without changing addressing, tenant binding, or security boundaries.
 
 ## Rejected alternatives

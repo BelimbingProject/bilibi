@@ -76,6 +76,39 @@ impl ConnectionOwner {
     }
 }
 
+/// Verifies that `session` is live and authorized to hold the switch of a
+/// connection owned by `(conn_tenant, conn_user, conn_identity)`, without
+/// renewing browser idle activity.
+pub(crate) async fn holder_authority(
+    sessions: &bilibi_session::Sessions,
+    users: &bilibi_user::UserService,
+    client: &(impl GenericClient + Sync),
+    conn_tenant: i64,
+    conn_user: i64,
+    conn_identity: Option<i64>,
+    session: &str,
+) -> Result<Option<(Scope, AuthenticationAuthority)>> {
+    let Some((holder, authority)) = sessions.live_session(client, session).await? else {
+        return Ok(None);
+    };
+    if (holder.tenant(), holder.user()) == (conn_tenant, conn_user) {
+        return Ok(Some((holder, authority)));
+    }
+    let Some(identity) = conn_identity else {
+        return Ok(None);
+    };
+    if !authority.is_portable() {
+        return Ok(None);
+    }
+    if users
+        .holds_portable_identity(client, holder.tenant(), holder.user(), identity)
+        .await?
+    {
+        return Ok(Some((holder, authority)));
+    }
+    Ok(None)
+}
+
 impl AgentAccess {
     /// Resolves whether `scope` manages portable connections across the
     /// person's `identity_id` or only tenant-bound connections in `scope`.
@@ -98,10 +131,17 @@ impl AgentAccess {
             let conn_identity: Option<i64> = row.get(2);
             let enabled_session: Option<String> = row.get(3);
             if let (Some(identity), Some(session)) = (conn_identity, enabled_session.as_deref()) {
-                if self
-                    .holder_authority(client, conn_tenant, conn_user, Some(identity), session)
-                    .await?
-                    .is_some_and(|(_, authority)| authority.is_portable())
+                if holder_authority(
+                    &self.sessions,
+                    &self.users,
+                    client,
+                    conn_tenant,
+                    conn_user,
+                    Some(identity),
+                    session,
+                )
+                .await?
+                .is_some_and(|(_, authority)| authority.is_portable())
                 {
                     return Ok(ConnectionOwner::Portable {
                         tenant: scope.tenant(),
@@ -136,39 +176,6 @@ impl AgentAccess {
         })
     }
 
-    /// Verifies that `session` is live and authorized to hold the switch of a
-    /// connection owned by `(conn_tenant, conn_user, conn_identity)`, without
-    /// renewing browser idle activity.
-    pub(crate) async fn holder_authority(
-        &self,
-        client: &(impl GenericClient + Sync),
-        conn_tenant: i64,
-        conn_user: i64,
-        conn_identity: Option<i64>,
-        session: &str,
-    ) -> Result<Option<(Scope, AuthenticationAuthority)>> {
-        let Some((holder, authority)) = self.sessions.live_session(client, session).await? else {
-            return Ok(None);
-        };
-        if (holder.tenant(), holder.user()) == (conn_tenant, conn_user) {
-            return Ok(Some((holder, authority)));
-        }
-        let Some(identity) = conn_identity else {
-            return Ok(None);
-        };
-        if !authority.is_portable() {
-            return Ok(None);
-        }
-        if self
-            .users
-            .holds_portable_identity(client, holder.tenant(), holder.user(), identity)
-            .await?
-        {
-            return Ok(Some((holder, authority)));
-        }
-        Ok(None)
-    }
-
     pub(crate) async fn holder_live(
         &self,
         client: &(impl GenericClient + Sync),
@@ -177,10 +184,17 @@ impl AgentAccess {
         conn_identity: Option<i64>,
         session: &str,
     ) -> Result<bool> {
-        Ok(self
-            .holder_authority(client, conn_tenant, conn_user, conn_identity, session)
-            .await?
-            .is_some())
+        Ok(holder_authority(
+            &self.sessions,
+            &self.users,
+            client,
+            conn_tenant,
+            conn_user,
+            conn_identity,
+            session,
+        )
+        .await?
+        .is_some())
     }
 
     /// Host-edge check for whether `claims` currently holds a live browser
@@ -338,10 +352,17 @@ impl AgentAccess {
         let conn_user: i64 = row.get(17);
         let conn_identity: Option<i64> = row.get(18);
         let enabled = match session.as_deref() {
-            Some(s) => self
-                .holder_authority(client, conn_tenant, conn_user, conn_identity, s)
-                .await?
-                .is_some(),
+            Some(s) => holder_authority(
+                &self.sessions,
+                &self.users,
+                client,
+                conn_tenant,
+                conn_user,
+                conn_identity,
+                s,
+            )
+            .await?
+            .is_some(),
             None => false,
         };
         let permission_code: String = row.get(12);
@@ -615,14 +636,23 @@ impl AgentAccess {
                     )
                     .await?;
                     let cancelled = confirmations::cancel_pending_in(sql, &[id]).await?;
+                    let mut changes = vec![change(
+                        "agent_connection",
+                        id,
+                        json!({"working_tenant_id": old_working, "permission": permission}),
+                        json!({"working_tenant_id": scope_tenant, "permission": permission}),
+                    )];
+                    let (_, chat_changes) = crate::chat_shutoff::fail_queued_for_connections_in(
+                        sql,
+                        &[id],
+                        Some(old_working),
+                        crate::chat::REASON_TENANT_MOVED,
+                    )
+                    .await?;
+                    changes.extend(chat_changes);
                     Ok((
                         (previous, conn_tenant, conn_user, conn_identity, cancelled),
-                        vec![change(
-                            "agent_connection",
-                            id,
-                            json!({"working_tenant_id": old_working, "permission": permission}),
-                            json!({"working_tenant_id": scope_tenant, "permission": permission}),
-                        )],
+                        changes,
                     ))
                 })
             })

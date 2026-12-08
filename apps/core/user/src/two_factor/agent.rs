@@ -124,7 +124,7 @@ pub(super) async fn clear_confirmed(
     account: &Account,
     by: Value,
     actor: Option<i64>,
-) -> Result<(Vec<String>, usize), Error> {
+) -> Result<(Vec<(i64, String)>, usize), Error> {
     let identity = crate::sign_in_identity::id(tx.sql(), account.tenant, account.id).await?;
     if !service.step_up.account_enrolled(tx, account.id).await? {
         return Err(Error::Conflict);
@@ -157,7 +157,7 @@ pub(super) fn wake(
     service: &UserService,
     tenant: i64,
     user: i64,
-    sessions: Vec<String>,
+    sessions: Vec<(i64, String)>,
     mail: Option<Message>,
 ) {
     service.notifications.changed(tenant, &[user]);

@@ -1,7 +1,8 @@
 //! Personal-data store and scheduled tenant retention for AI Connect chat
-//! messages (`core_agent_chat_messages`).
+//! messages (`core_agent_chat_messages`) and conversation titles
+//! (`core_agent_chat_conversations`).
 //!
-//! Message text stays out of audit and the exchange log, and is subject to
+//! Message text stays out of audit and the exchange log. Both are subject to
 //! data-subject access/erasure requests, legal holds, and the per-tenant
 //! retention setting `agent_chat.retention_days` (default 90 days).
 use crate::{chat::CHAT_RETENTION_DAYS, AgentAccess};
@@ -25,8 +26,10 @@ use std::sync::Arc;
 use tokio_postgres::Client;
 
 pub const KIND: &str = "core/agent.chat_message";
+pub const CONVERSATION_KIND: &str = "core/agent.chat_conversation";
 const RETENTION_WORKER: &str = "core/agent-chat-retention";
 pub(crate) const RETENTION_SERVICE: &str = "core/agent.chat_retention";
+const EXPIRED_TITLE: &str = "[expired]";
 const BATCH: i64 = 500;
 const BATCHES: usize = 200;
 
@@ -43,6 +46,15 @@ macro_rules! provenance {
 fn matching() -> &'static str {
     "tenant_id=$1 AND erased_at IS NULL AND (body ILIKE ANY($2) OR regexp_replace(body,'[^0-9]','','g') LIKE ANY($3))"
 }
+
+fn title_matching() -> &'static str {
+    "tenant_id=$1 AND (title ILIKE ANY($2) OR regexp_replace(title,'[^0-9]','','g') LIKE ANY($3))"
+}
+
+/// Joins conversation `c` to the message `m` its derived title copies: one
+/// transaction creates both, so they share `created_at`.
+const TITLE_SOURCE: &str =
+    "m.tenant_id=c.tenant_id AND m.conversation_id=c.id AND m.created_at=c.created_at";
 
 struct ChatStore;
 static CHAT_STORE: ChatStore = ChatStore;
@@ -77,32 +89,75 @@ impl Handler for ChatStore {
                          FROM core_agent_chat_messages WHERE {} ORDER BY seq LIMIT $4",
                         matching()
                     ),
-                    &[&scope.tenant(), &emails, &phones, &(MAX_CANDIDATES as i64 + 1)],
+                    &[&scope.tenant(), &emails, &phones, &(MAX_CANDIDATES as i64)],
                 )
                 .await?;
-            let candidates = rows
-                .iter()
-                .take(MAX_CANDIDATES)
-                .map(|row| Candidate {
-                    kind: KIND.into(),
-                    id: row.get::<_, i64>(0).to_string(),
-                    summary: format!(
-                        "AI chat message {} ({}, {}), {} UTC",
-                        row.get::<_, i64>(0),
-                        row.get::<_, String>(1),
-                        row.get::<_, String>(2),
-                        row.get::<_, String>(3),
+            let messages = rows.iter().map(|row| Candidate {
+                kind: KIND.into(),
+                id: row.get::<_, i64>(0).to_string(),
+                summary: format!(
+                    "AI chat message {} ({}, {}), {} UTC",
+                    row.get::<_, i64>(0),
+                    row.get::<_, String>(1),
+                    row.get::<_, String>(2),
+                    row.get::<_, String>(3),
+                ),
+            });
+            let conv_count: i64 = client
+                .query_one(
+                    &format!(
+                        "SELECT count(*) FROM core_agent_chat_conversations WHERE {}",
+                        title_matching()
                     ),
-                })
+                    &[&scope.tenant(), &emails, &phones],
+                )
+                .await?
+                .get(0);
+            let conv_rows = client
+                .query(
+                    &format!(
+                        "SELECT seq, to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') \
+                         FROM core_agent_chat_conversations WHERE {} ORDER BY seq LIMIT $4",
+                        title_matching()
+                    ),
+                    &[&scope.tenant(), &emails, &phones, &(MAX_CANDIDATES as i64)],
+                )
+                .await?;
+            let conversations = conv_rows.iter().map(|row| Candidate {
+                kind: CONVERSATION_KIND.into(),
+                id: row.get::<_, i64>(0).to_string(),
+                summary: format!(
+                    "AI chat conversation {}, {} UTC",
+                    row.get::<_, i64>(0),
+                    row.get::<_, String>(1),
+                ),
+            });
+            let mut ranked: Vec<(usize, Candidate)> = messages
+                .enumerate()
+                .chain(conversations.enumerate())
                 .collect();
+            ranked.sort_by_key(|(rank, _)| *rank);
+            let candidates: Vec<Candidate> = ranked
+                .into_iter()
+                .take(MAX_CANDIDATES)
+                .map(|(_, candidate)| candidate)
+                .collect();
+            let truncated = count + conv_count > candidates.len() as i64;
             Ok(Located {
-                kinds: vec![KindCount {
-                    kind: KIND.into(),
-                    by_person: 0,
-                    by_identifier: count,
-                }],
+                kinds: vec![
+                    KindCount {
+                        kind: KIND.into(),
+                        by_person: 0,
+                        by_identifier: count,
+                    },
+                    KindCount {
+                        kind: CONVERSATION_KIND.into(),
+                        by_person: 0,
+                        by_identifier: conv_count,
+                    },
+                ],
                 candidates,
-                truncated: rows.len() > MAX_CANDIDATES,
+                truncated,
             })
         })
     }
@@ -117,7 +172,8 @@ impl Handler for ChatStore {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
             let ids = subject.confirmed_ids(KIND);
-            if ids.is_empty() {
+            let conv_ids = subject.confirmed_ids(CONVERSATION_KIND);
+            if ids.is_empty() && conv_ids.is_empty() {
                 return Ok(Exported::default());
             }
             let rows = client
@@ -143,8 +199,39 @@ impl Handler for ChatStore {
                     })
                 })
                 .collect();
+            let conv_rows = if conv_ids.is_empty() {
+                Vec::new()
+            } else {
+                client
+                    .query(
+                        "SELECT seq, id, title, created_at::text \
+                         FROM core_agent_chat_conversations \
+                         WHERE tenant_id=$1 AND seq=ANY($2) \
+                         ORDER BY seq",
+                        &[&scope.tenant(), &conv_ids],
+                    )
+                    .await?
+            };
+            let conversations: Vec<Value> = conv_rows
+                .iter()
+                .map(|row| {
+                    json!({
+                        "seq": row.get::<_, i64>(0),
+                        "conversation_id": row.get::<_, String>(1),
+                        "title": row.get::<_, String>(2),
+                        "created_at": row.get::<_, String>(3),
+                    })
+                })
+                .collect();
+            let mut records = serde_json::Map::new();
+            if !ids.is_empty() {
+                records.insert("ai_chat_messages".into(), json!(messages));
+            }
+            if !conv_ids.is_empty() {
+                records.insert("ai_chat_conversations".into(), json!(conversations));
+            }
             Ok(Exported {
-                records: json!({"ai_chat_messages": messages}),
+                records: Value::Object(records),
                 files: Vec::new(),
             })
         })
@@ -162,35 +249,67 @@ impl Handler for ChatStore {
             grant.check_subject(scope, subject)?;
             let mut erased = Erased::default();
             let ids = subject.confirmed_ids(KIND);
-            if ids.is_empty() {
+            let conv_ids = subject.confirmed_ids(CONVERSATION_KIND);
+            if ids.is_empty() && conv_ids.is_empty() {
                 return Ok(erased);
             }
             let tenant = scope.tenant();
-            let rows: Vec<i64> = tx
-                .sql()
-                .query(
-                    "SELECT seq FROM core_agent_chat_messages \
-                     WHERE tenant_id=$1 AND seq=ANY($2) AND erased_at IS NULL \
-                     ORDER BY seq FOR UPDATE",
-                    &[&tenant, &ids],
-                )
-                .await?
-                .iter()
-                .map(|row| row.get(0))
-                .collect();
-            let held = holds.records(tx.sql(), grant, KIND, &rows).await?;
-            let mut erase = Vec::new();
-            for seq in rows {
-                match held.get(&seq) {
-                    Some(hold) => erased.kept.push(Kept::held(KIND, seq, *hold)),
-                    None => erase.push(seq),
+            if !ids.is_empty() {
+                let rows = tx
+                    .sql()
+                    .query(
+                        "SELECT seq, erased_at IS NULL FROM core_agent_chat_messages \
+                         WHERE tenant_id=$1 AND seq=ANY($2) \
+                         ORDER BY seq FOR UPDATE",
+                        &[&tenant, &ids],
+                    )
+                    .await?;
+                let seqs: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
+                let held = holds.records(tx.sql(), grant, KIND, &seqs).await?;
+                let mut unheld = Vec::new();
+                let mut erase = Vec::new();
+                for row in &rows {
+                    let seq: i64 = row.get(0);
+                    match held.get(&seq) {
+                        Some(hold) => erased.kept.push(Kept::held(KIND, seq, *hold)),
+                        None => {
+                            unheld.push(seq);
+                            if row.get(1) {
+                                erase.push(seq);
+                            }
+                        }
+                    }
                 }
-            }
-            if erase.is_empty() {
-                return Ok(erased);
-            }
-            let count = erase.len() as i64;
-            tx.mutate(move |sql| {
+                let titled: Vec<i64> = tx
+                    .sql()
+                    .query(
+                        &format!(
+                            "SELECT c.seq FROM core_agent_chat_conversations c \
+                             JOIN core_agent_chat_messages m ON {TITLE_SOURCE} \
+                             WHERE c.tenant_id=$1 AND c.title_derived AND m.seq=ANY($2) \
+                             ORDER BY c.seq"
+                        ),
+                        &[&tenant, &unheld],
+                    )
+                    .await?
+                    .iter()
+                    .map(|row| row.get(0))
+                    .filter(|seq| !conv_ids.contains(seq))
+                    .collect();
+                let held_titles = holds
+                    .records(tx.sql(), grant, CONVERSATION_KIND, &titled)
+                    .await?;
+                let mut retitle = Vec::new();
+                for seq in titled {
+                    match held_titles.get(&seq) {
+                        Some(hold) => erased.kept.push(Kept::held(CONVERSATION_KIND, seq, *hold)),
+                        None => retitle.push(seq),
+                    }
+                }
+                let count = erase.len() as i64;
+                let retitled_count = retitle.len() as i64;
+                if !erase.is_empty() || !retitle.is_empty() {
+                    tx.mutate(move |sql| {
                 Box::pin(async move {
                     let rows = sql
                         .query(
@@ -204,7 +323,7 @@ impl Handler for ChatStore {
                             &[&tenant, &erase, &ERASED],
                         )
                         .await?;
-                    let changes = rows
+                    let mut changes: Vec<Change> = rows
                         .iter()
                         .map(|row| Change {
                             kind: "agent_chat_message".into(),
@@ -213,24 +332,107 @@ impl Handler for ChatStore {
                             new: json!({"erased": true}),
                         })
                         .collect();
+                    let retitled = sql
+                        .query(
+                            "UPDATE core_agent_chat_conversations c \
+                             SET title=( \
+                                     SELECT left(COALESCE(a.display_label, a.agent_id), 180) \
+                                     FROM core_agent_chat_messages m \
+                                     JOIN core_agent_connections a ON a.id=m.connection_id \
+                                     WHERE m.tenant_id=c.tenant_id AND m.conversation_id=c.id \
+                                     ORDER BY m.seq LIMIT 1 \
+                                 ) || ', ' || to_char(c.created_at AT TIME ZONE 'UTC','YYYY-MM-DD'), \
+                                 title_derived=false \
+                             WHERE c.tenant_id=$1 AND c.seq=ANY($2) \
+                             RETURNING c.seq",
+                            &[&tenant, &retitle],
+                        )
+                        .await?;
+                    changes.extend(retitled.iter().map(|row| Change {
+                        kind: "agent_chat_conversation".into(),
+                        id: row.get(0),
+                        old: json!({"title": "kept"}),
+                        new: json!({"title_erased": true}),
+                    }));
                     Ok(((), changes))
                 })
             })
             .await?;
-            erased.count(KIND, Action::Anonymised, count);
+                }
+                erased.count(KIND, Action::Anonymised, count);
+                erased.count(CONVERSATION_KIND, Action::Anonymised, retitled_count);
+            }
+            if !conv_ids.is_empty() {
+                let rows: Vec<i64> = tx
+                    .sql()
+                    .query(
+                        "SELECT seq FROM core_agent_chat_conversations \
+                         WHERE tenant_id=$1 AND seq=ANY($2) \
+                         ORDER BY seq FOR UPDATE",
+                        &[&tenant, &conv_ids],
+                    )
+                    .await?
+                    .iter()
+                    .map(|row| row.get(0))
+                    .collect();
+                let held = holds
+                    .records(tx.sql(), grant, CONVERSATION_KIND, &rows)
+                    .await?;
+                let mut erase = Vec::new();
+                for seq in rows {
+                    match held.get(&seq) {
+                        Some(hold) => erased.kept.push(Kept::held(CONVERSATION_KIND, seq, *hold)),
+                        None => erase.push(seq),
+                    }
+                }
+                if !erase.is_empty() {
+                    let count = erase.len() as i64;
+                    tx.mutate(move |sql| {
+                        Box::pin(async move {
+                            let rows = sql
+                                .query(
+                                    "UPDATE core_agent_chat_conversations \
+                                     SET title=$3, title_derived=false \
+                                     WHERE tenant_id=$1 AND seq=ANY($2) \
+                                     RETURNING seq",
+                                    &[&tenant, &erase, &ERASED],
+                                )
+                                .await?;
+                            let changes = rows
+                                .iter()
+                                .map(|row| Change {
+                                    kind: "agent_chat_conversation".into(),
+                                    id: row.get(0),
+                                    old: json!({"conversation": "kept"}),
+                                    new: json!({"erased": true}),
+                                })
+                                .collect();
+                            Ok(((), changes))
+                        })
+                    })
+                    .await?;
+                    erased.count(CONVERSATION_KIND, Action::Anonymised, count);
+                }
+            }
             Ok(erased)
         })
     }
 }
 
 inventory::submit! { Contribution::new(PERSONAL_DATA, "core/agent.chat", provenance!(), &PersonalData {
-    label: "AI chat messages",
-    kinds: &[KIND],
+    label: "AI chat",
+    kinds: &[KIND, CONVERSATION_KIND],
     person_subjects: &[],
     handler: &CHAT_STORE,
 }) }
 inventory::submit! { Contribution::new(RECORD_KINDS, KIND, provenance!(), &RecordKind {
     kind: KIND,
+    fields: &[],
+    subject_identifier: false,
+    person: false,
+}) }
+inventory::submit! { Contribution::new(RECORD_KINDS, CONVERSATION_KIND, provenance!(), &RecordKind {
+    kind: CONVERSATION_KIND,
     fields: &[],
     subject_identifier: false,
     person: false,
@@ -263,8 +465,9 @@ impl AgentAccess {
     /// Deletes unheld chat messages in `scope.tenant()` older than the
     /// tenant's `agent_chat.retention_days` setting (default 90 days) in
     /// bounded batches under the personal-data hold guard, recording a
-    /// metadata-only `Change` per deleted message. Also deletes empty
-    /// conversations older than the retention period.
+    /// metadata-only `Change` per deleted message. A derived title expires once
+    /// its source message is gone and no hold names the conversation. Also
+    /// deletes unheld empty conversations older than the retention period.
     pub async fn prune_chat_messages(&self, db: &mut Db, scope: &Scope) -> Result<u64> {
         let tenant = scope.tenant();
         let client = db.get_mut().await?;
@@ -337,7 +540,8 @@ impl AgentAccess {
                                     new: json!({"expired": true}),
                                 })
                                 .collect();
-                            Ok((changes.len() as u64, changes))
+                            let count = changes.len() as u64;
+                            Ok((count, changes))
                         })
                     })
                     .await?;
@@ -349,10 +553,12 @@ impl AgentAccess {
                 break;
             }
         }
+        let (holds, mut hold_guard) =
+            bilibi_personal_data::RecordHolds::acquire(client, tenant).await?;
         let mut tx = self
             .mutations
             .begin(
-                client,
+                hold_guard.client(),
                 Context::system(
                     tenant,
                     bilibi_schedule::PRINCIPAL,
@@ -360,7 +566,7 @@ impl AgentAccess {
                 ),
             )
             .await?;
-        let empty_seqs: Vec<i64> = tx
+        let empty: Vec<i64> = tx
             .sql()
             .query(
                 "SELECT c.seq FROM core_agent_chat_conversations c \
@@ -377,7 +583,33 @@ impl AgentAccess {
             .into_iter()
             .map(|row| row.get(0))
             .collect();
-        if !empty_seqs.is_empty() {
+        let orphaned: Vec<i64> = tx
+            .sql()
+            .query(
+                &format!(
+                    "SELECT c.seq FROM core_agent_chat_conversations c \
+                     WHERE c.tenant_id=$1 AND c.title_derived \
+                       AND NOT EXISTS (SELECT 1 FROM core_agent_chat_messages m WHERE {TITLE_SOURCE}) \
+                     FOR UPDATE"
+                ),
+                &[&tenant],
+            )
+            .await?
+            .into_iter()
+            .map(|row| row.get(0))
+            .collect();
+        let candidates: Vec<i64> = empty.iter().chain(&orphaned).copied().collect();
+        let held = holds
+            .records(tx.sql(), CONVERSATION_KIND, &candidates)
+            .await?;
+        let unheld = |seqs: Vec<i64>| -> Vec<i64> {
+            seqs.into_iter()
+                .filter(|seq| !held.contains_key(seq))
+                .collect()
+        };
+        let empty_seqs = unheld(empty);
+        let expired_titles = unheld(orphaned);
+        if !empty_seqs.is_empty() || !expired_titles.is_empty() {
             tx.mutate(move |sql| {
                 Box::pin(async move {
                     let removed = sql
@@ -388,7 +620,7 @@ impl AgentAccess {
                             &[&tenant, &empty_seqs],
                         )
                         .await?;
-                    let changes: Vec<Change> = removed
+                    let mut changes: Vec<Change> = removed
                         .iter()
                         .map(|row| Change {
                             kind: "agent_chat_conversation".into(),
@@ -397,12 +629,29 @@ impl AgentAccess {
                             new: json!({"expired": true}),
                         })
                         .collect();
+                    let retitled = sql
+                        .query(
+                            "UPDATE core_agent_chat_conversations SET title=$3, title_derived=false \
+                             WHERE tenant_id=$1 AND seq=ANY($2) \
+                             RETURNING seq",
+                            &[&tenant, &expired_titles, &EXPIRED_TITLE],
+                        )
+                        .await?;
+                    changes.extend(retitled.iter().map(|row| Change {
+                        kind: "agent_chat_conversation".into(),
+                        id: row.get(0),
+                        old: json!({"title": "kept"}),
+                        new: json!({"title_expired": true}),
+                    }));
                     Ok(((), changes))
                 })
             })
             .await?;
             tx.commit().await?;
+        } else {
+            tx.rollback().await?;
         }
+        hold_guard.release().await?;
         Ok(deleted)
     }
 }
