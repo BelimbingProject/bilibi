@@ -1,4 +1,4 @@
-//! Module-owned operation contracts (ADR 01): discovery, read dispatch and
+//! Module-owned operation contracts (ADR 01): discovery, read dispatch and CI trial for #1207; not for merge.
 //! reviewed writes for every caller. `/api/v1` and `/mcp` call them for
 //! agents, pages call them through [`page`]. Callers authenticate a fresh
 //! sealed Scope at every request. Queued jobs call writes through [`job`]
