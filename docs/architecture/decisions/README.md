@@ -7,6 +7,15 @@
 
 Each record states one decision, its context and its consequences. The architecture overview is [`../README.md`](../README.md).
 
+## Records are a reference, not law
+
+A record shows the best thinking when the record was written.
+Follow records by default.
+Do not let a stale record block a better design or a better user experience.
+When you learn a fact that makes a record wrong or out of date, propose the change.
+Then amend that record, or supersede that record with a new record, in the same pull request, and say why.
+The owner decides.
+
 ## When to write a record
 
 Write one only when a change departs from Bilibi's existing conventions, or picks between real options whose effect lasts beyond the change, so that a later contributor would otherwise ask "why is it like this?" or undo it. Do not write one when the implementation is straightforward and follows the norm: the code, the module's contract and the PR description are enough.
