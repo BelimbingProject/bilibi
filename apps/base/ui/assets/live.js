@@ -51,9 +51,6 @@
   const feedback = document.createElement('div');
   feedback.id = 'feedback';
   feedback.setAttribute('role', 'status');
-  // Where the shared flash group draws messages, this region only announces
-  // them: drawn as plain text after the shell it pushed the whole page up.
-  if (document.getElementById('live-feedback')) feedback.className = 'sr-only';
   document.body.append(feedback);
 
   // ---- Transport, queue and acknowledgement --------------------------------
@@ -152,8 +149,9 @@
     for (const entry of held) { queued.push(entry); }
     if (resumed) {
       const lost = unconfirmed ? 'Reconnected. Check that your last change was saved.' : '';
-      feedback.textContent = lost;
-      if (lost) showFlash('info', lost);
+      // Through the shared flash where the page has one: as plain text in
+      // #feedback, after the shell, the line pushed the whole page up.
+      feedback.textContent = lost && !showFlash('info', lost) ? lost : '';
       unconfirmed = false;
     }
     flush();

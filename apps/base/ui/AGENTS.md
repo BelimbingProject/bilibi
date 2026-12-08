@@ -69,7 +69,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 - The status bar version comes from the host’s application release metadata (see `apps/web/README.md`); the Platform version alone does not identify the assembled application.
 - A page header supplies its pin automatically; do not add a page-owned pin. See `templates/components.html` and `assets/shell.js` for its address and state.
 - Theme, time-display mode and pins belong to the signed-in account (`bilibi_user::presentation`, `list_pins`, saved through `/preferences` and `/api/pins`); the shell renders them into `data-theme-choice`, `data-display-mode` and `data-pins`. Do not keep them in `localStorage`, which differs per device and per account on one browser.
-- Tell the person something from `live.js` with `showFlash(kind, message)` (the shared flash outlet), not `feedback.textContent`: `#feedback` is the screen-reader region, hidden wherever the flash group exists, and when it was drawn the reconnect line sat under the status bar and pushed the whole shell up.
+- Tell the person something from `live.js` with `showFlash(kind, message)` (the shared flash outlet), not `feedback.textContent`: `#feedback` is drawn as plain text after the shell, and the reconnect line written there sat under the status bar and pushed the whole page up. Do not hide `#feedback` to cure that: a server `LiveBody.notice` is written only there, and on some pages (a refused company create, Invite User) it is the only visible answer.
 
 ## Live pages (`assets/live.js`)
 

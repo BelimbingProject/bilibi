@@ -1,5 +1,4 @@
 {% import "workspace.html" as workspace %}
-{{ flash }}
 {% call workspace::announce(kind="core/person", record_id=person.id.get().to_string()) %}{% endcall %}
 {{ header }}
 {{ sections }}

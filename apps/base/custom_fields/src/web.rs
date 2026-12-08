@@ -324,10 +324,7 @@ impl Index {
                     .parse()
                     .map_err(|_| Error::Invalid)?;
                 let Some(current) = self.definition(id).cloned() else {
-                    self.flash = Some((
-                        StatusKind::Error,
-                        "This field no longer exists; reload the page.".into(),
-                    ));
+                    self.notice = "This field no longer exists; reload the page.".into();
                     return Ok(());
                 };
                 let mut input = json!({
@@ -370,10 +367,7 @@ impl Index {
             }
             "switch_watcher_condition" => {
                 let Some(current) = self.definition(get("key").unwrap_or_default()).cloned() else {
-                    self.flash = Some((
-                        StatusKind::Error,
-                        "This field no longer exists; reload the page.".into(),
-                    ));
+                    self.notice = "This field no longer exists; reload the page.".into();
                     return Ok(());
                 };
                 let on = !current.watcher_condition;
