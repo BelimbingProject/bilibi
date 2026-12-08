@@ -44,6 +44,7 @@ on:
   push:
     branches:
       - main
+      - fm/p-1207-trial-base
   workflow_dispatch:
     inputs:
       ref:
@@ -182,7 +183,7 @@ jobs:
           path: ${{ runner.temp }}/build
           compression-level: 0
           retention-days: 1
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fm/p-1207-trial-base')
         uses: ./.github/actions/rust-cache-save
         with:
           key: ${{ steps.cache.outputs.key }}
