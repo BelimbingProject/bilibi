@@ -144,8 +144,8 @@ impl Public {
                 Box::pin(async move {
                     let rows = sql
                         .query(
-                            "DELETE FROM public_abuse_counts WHERE id=ANY($1) RETURNING id,action,subject,to_char(hour AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:00Z')",
-                            &[&ids],
+                            "DELETE FROM public_abuse_counts WHERE tenant_id = $1 AND id = ANY($2) RETURNING id,action,subject,to_char(hour AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:00Z')",
+                            &[&tenant, &ids],
                         )
                         .await?;
                     let changes = rows
