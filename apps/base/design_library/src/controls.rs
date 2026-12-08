@@ -418,6 +418,7 @@ impl View<'_> {
                         } else {
                             StatKind::Number
                         },
+                        href: String::new(),
                     })
                     .collect();
                 render(StatStrip {

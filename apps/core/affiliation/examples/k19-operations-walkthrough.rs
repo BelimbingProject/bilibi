@@ -128,6 +128,21 @@ async fn main() -> Result<(), Failure> {
         created["version"].as_i64().unwrap_or_default(),
     );
 
+    // A namecard contact: the person and their position are one reviewed
+    // write, the same operation the company page's Add contact uses.
+    let contact = [PlannedOperation {
+        key: "core.affiliation.contact.create".into(),
+        input: json!({"name":"K19 New Contact","organisation_id":2,"title":"Buyer","work_email":"buyer@company002.test","work_phone":"+60 3 5555 0100"}),
+    }];
+    let contact_plan = plans.preview(db, &browser, &contact).await?;
+    show("contact preview valid", &contact_plan["valid"]);
+    show(
+        "contact preview",
+        brief(&contact_plan["results"][0]["preview"]),
+    );
+    let contact_committed = plans.commit(db, &manager, &browser, &contact).await?;
+    show("committed contact", brief(&contact_committed));
+
     // Reads: the person's list on a day, and one record.
     show(
         "list on 2026-06-01",

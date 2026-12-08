@@ -158,7 +158,7 @@ The host passes its own proven record ID (`id`) and a stable anchor (`panel`);
 the panel never guesses a company-to-person link and reauthorizes every read
 and write through `AffiliationService`.
 
-Both panels are one shared FlexTable in a `p-0` card under the section heading:
+On a company the panel is titled **Contacts** and sits on the company **Overview**; on a person it stays **Affiliations**. Both panels are one shared FlexTable in a `p-0` card under the section heading:
 the other party as a record link, title, work email, work phone, from, to and
 status, with `ListColumns` show/hide, drag reorder, row height and Compact/
 Normal presets, heading sort on party, title, dates and status, a search over
@@ -170,9 +170,22 @@ unlinked records. The panel reads at most 300 rows before filtering in memory.
 With `admin.affiliation.update`, title, work contacts and ISO dates edit in
 place through the shared inline editors with per-fact commit outcomes:
 refused shapes, stale versions and hidden contacts keep the stored value, and
-a hidden work contact renders the shared restricted marker. "+ Affiliation"
-(`admin.affiliation.create`, host writable) opens an add box whose company or
-person combobox offers up to 300 live candidates; End opens the shared modal
+a hidden work contact renders the shared restricted marker. **Add affiliation**
+on a person (`admin.affiliation.create`, host writable) opens an add box whose
+company combobox offers up to 300 live candidates. On a company the action is
+**Add contact**: its contact box offers existing people and, when the typed
+name matches none, a create choice (only for a viewer with
+`admin.person.create`); leaving the box keeps a typed name that no listed person
+matches as that choice. Listed people who share a name show their code.
+Picking an existing person links them. For a typed new name the server looks up
+an exact trimmed, case-insensitive name among every live, non-system Person the
+viewer may list before creating: one match is linked, several are put in the box
+with their codes to choose from, and only no match creates the Person and the
+affiliation in one save through `core.affiliation.contact.create`, with role,
+work email and work phone. It needs `admin.affiliation.create`, and
+`admin.person.create` for a new name;
+`examples/exact-contact-lookup-walkthrough.rs` shows that an exact,
+case-insensitive name query finds the 301st person. End opens the shared modal
 with an inclusive last day defaulting to today; Unlink
 (`admin.affiliation.unlink`) uses the shared confirmation. Unlinked rows are
 read-only and keep their history. A viewer sees the list only; staff see add
@@ -206,12 +219,12 @@ BILIBI_AFFILIATION_DEMO=disposable cargo run -p bilibi-affiliation --example k19
 ```
 
 It prints discovery/describe/guide, a viewer's read-only reach, reviewed
-create/update/end/unlink commits, replay refusal, day-filtered lists and the
+create/update/end/unlink and contact-creation commits, replay refusal, day-filtered lists and the
 reversed-date, stale-version, missing-company and missing-capability refusals
 a reviewer sees before anything is written. For the screens, run the app,
-open a person from `/contacts` or a company from `/companies` and use the
-Affiliations card; the person page's panel and the company page's panel show
-the same record from either side.
+open a person from `/contacts` and use the Affiliations card, or a company from
+`/companies` and use the Contacts card; both panels show the same record from
+either side.
 
 ## Postal addresses
 

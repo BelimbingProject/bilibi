@@ -208,8 +208,7 @@ pub(super) async fn detail(
         )
     };
 
-    let has_people = find_panel(allowed_panels, "company.desks").is_some()
-        || find_panel(allowed_panels, "company.affiliations").is_some();
+    let has_people = find_panel(allowed_panels, "company.desks").is_some();
     let has_activity = find_panel(allowed_panels, "company.activities").is_some()
         || find_panel(allowed_panels, "company.documents").is_some();
     let sso_panel = (!company.archived() && can_target)
@@ -219,7 +218,7 @@ pub(super) async fn detail(
     let mut available_tabs: Vec<(&str, &str)> =
         vec![("overview", "Overview"), ("structure", "Structure")];
     if has_people {
-        available_tabs.push(("people", "People and access"));
+        available_tabs.push(("people", "Access"));
     }
     if has_activity {
         available_tabs.push(("activity", "Activity and documents"));
@@ -240,14 +239,21 @@ pub(super) async fn detail(
             body: Html::text("Primary"),
         })?);
     }
-    let subtitle = match company
-        .legal_name
-        .as_deref()
-        .filter(|legal| !legal.trim().is_empty() && *legal != company.name)
-    {
-        Some(legal) => format!("{legal} · {}", company.code),
-        None => company.code.clone(),
+    // A customer is named by what it is or where it is, never its code.
+    let legal_type_name = match company.legal_entity_type_id {
+        Some(type_id) => {
+            let connection = db.get().await?;
+            connection
+                .query_opt(
+                    "SELECT name FROM company_legal_entity_types WHERE id=$1",
+                    &[&type_id],
+                )
+                .await?
+                .map(|row| row.get::<_, String>(0))
+        }
+        None => None,
     };
+    let subtitle = legal_type_name.unwrap_or_default();
     let mut header_actions = Html::EMPTY;
     let mut mounted_panels = Vec::new();
     if history {
@@ -288,13 +294,35 @@ pub(super) async fn detail(
     if !hierarchy.ancestors.is_empty() {
         sections.push(parent_chain(&hierarchy)?);
     }
-    if !key_facts.is_empty() {
+    // Our own structure counts describe us, not the customer: they belong
+    // under Structure with the companies and departments they count.
+    let (structure_facts, overview_facts): (Vec<_>, Vec<_>) = key_facts
+        .iter()
+        .partition(|fact| matches!(fact.label.as_str(), "Sub-companies" | "Departments"));
+    let mut overview_items = Vec::new();
+    if !masked.contains("phone") && !company.phone.trim().is_empty() {
+        overview_items.push(StatItem::link(
+            "Phone",
+            &company.phone,
+            format!("tel:{}", company.phone.replace(' ', "")),
+        ));
+    }
+    if !masked.contains("email") && !company.email.trim().is_empty() {
+        overview_items.push(StatItem::link(
+            "Email",
+            &company.email,
+            format!("mailto:{}", company.email),
+        ));
+    }
+    overview_items.extend(
+        overview_facts
+            .iter()
+            .map(|fact| StatItem::text(&fact.label, &fact.value)),
+    );
+    if !overview_items.is_empty() {
         sections.push(render(&RecordFacts {
             id: "company-key-facts",
-            items: key_facts
-                .iter()
-                .map(|fact| StatItem::text(&fact.label, &fact.value))
-                .collect(),
+            items: overview_items,
         })?);
     }
 
@@ -329,6 +357,11 @@ pub(super) async fn detail(
 
     match active_tab.as_str() {
         "overview" => {
+            // Who to talk to comes first, before our own record keeping.
+            if let Some(panel) = find_panel(allowed_panels, "company.affiliations") {
+                sections.push(render(&LivePanelAnchor { id: &panel.id })?);
+                mounted_panels.push(panel);
+            }
             overview_tab(
                 db,
                 scope,
@@ -352,6 +385,15 @@ pub(super) async fn detail(
             .await?;
         }
         "structure" => {
+            if !structure_facts.is_empty() {
+                sections.push(render(&RecordFacts {
+                    id: "company-structure-facts",
+                    items: structure_facts
+                        .iter()
+                        .map(|fact| StatItem::text(&fact.label, &fact.value))
+                        .collect(),
+                })?);
+            }
             let connection = db.get().await?;
             let client = &**connection;
             sections.push(
@@ -372,11 +414,9 @@ pub(super) async fn detail(
             mounted_panels.push(rel);
         }
         "people" => {
-            for slot in ["company.desks", "company.affiliations"] {
-                if let Some(panel) = find_panel(allowed_panels, slot) {
-                    sections.push(render(&LivePanelAnchor { id: &panel.id })?);
-                    mounted_panels.push(panel);
-                }
+            if let Some(panel) = find_panel(allowed_panels, "company.desks") {
+                sections.push(render(&LivePanelAnchor { id: &panel.id })?);
+                mounted_panels.push(panel);
             }
         }
         "activity" => {

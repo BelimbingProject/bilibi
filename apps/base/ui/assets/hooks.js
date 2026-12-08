@@ -478,6 +478,8 @@
 
       this.options = () => Array.from(this.listbox?.querySelectorAll('[role="option"]') || [])
 
+      this.createOption = () => this.options().find(option => option.hasAttribute("data-create")) || null
+
       this.filteredOptions = () => this.options().filter(option => !option.hidden)
 
       this.setOpen = open => {
@@ -501,8 +503,11 @@
           this.input.selectionEnd === this.input.value.length
         const query = selectionIsActive ? "" : this.input.value.trim().toLocaleLowerCase()
         const options = this.options()
+        const create = this.createOption()
+        const typed = this.input.value.trim()
 
         options.forEach(option => {
+          if (option === create) return
           if (this.serverSearch) {
             option.hidden = this.input.value !== this.el.dataset.searchQuery
             return
@@ -511,6 +516,27 @@
           const value = option.dataset.value.toLocaleLowerCase()
           option.hidden = query !== "" && !label.includes(query) && !value.includes(query)
         })
+
+        if (create) {
+          // The typed name becomes a choice only when no option already
+          // carries it, so an existing contact is always linked instead.
+          const exact = options.some(option => option !== create
+            && [option.dataset.name, option.dataset.label]
+              .some(text => (text || "").toLocaleLowerCase() === query))
+          const show = !this.serverSearch && query !== "" && !exact
+          create.hidden = !show
+          create.parentElement.hidden = !show
+          if (show) {
+            create.dataset.value = this.el.dataset.createPrefix + typed
+            create.dataset.label = typed
+            create.dataset.name = typed
+            // A child-list write reports `updated` back to this hook, so
+            // write the label only when it really changes.
+            const text = `${this.el.dataset.createLabel} “${typed}”`
+            const span = create.querySelector("span")
+            if (span.textContent !== text) span.textContent = text
+          }
+        }
 
         const filtered = this.filteredOptions()
         this.noMatches.hidden = this.serverSearch || options.length === 0 || filtered.length !== 0
@@ -586,6 +612,21 @@
             this.input.dispatchEvent(new Event("change", {bubbles: true}))
           }
           return
+        }
+        // A live patch restores the server's blank create row; refill it from
+        // the held choice so the box and the hidden value still agree.
+        const create = this.createOption()
+        const prefix = this.el.dataset.createPrefix || ""
+        if (create && prefix && this.selectedValue.startsWith(prefix)) {
+          const name = this.selectedValue.slice(prefix.length)
+          create.dataset.value = this.selectedValue
+          create.dataset.label = name
+          create.dataset.name = name
+          create.hidden = false
+          create.parentElement.hidden = false
+          const text = `${this.el.dataset.createLabel} “${name}”`
+          const span = create.querySelector("span")
+          if (span.textContent !== text) span.textContent = text
         }
         const nameField = this.choiceNameField()
         const selected = this.options().find(option => option.dataset.value === this.selectedValue
@@ -683,8 +724,21 @@
         this.emit(this.el.dataset.cancelEvent)
       }
 
+      this.leave = () => {
+        const create = this.createOption()
+        const filtered = this.filteredOptions()
+        if (create && filtered.length === 1 && filtered[0] === create) this.commit(create)
+        else this.cancel()
+      }
+
       this.onInput = event => {
         if (!this.serverSearch) event.stopPropagation()
+        // Text edited after choosing to create a name no longer means it.
+        if (this.selectedValue.startsWith(this.el.dataset.createPrefix || "\u0000")
+          && this.input.value.trim() !== this.selectedLabel) {
+          this.selectedValue = ""
+          this.valueInput.value = ""
+        }
         this.setEditing(true)
         if (!this.open) this.setOpen(true)
         this.activeIndex = 0
@@ -741,13 +795,13 @@
       }
 
       this.onDocumentPointerDown = event => {
-        if (!this.el.contains(event.target) && this.open) this.cancel()
+        if (!this.el.contains(event.target) && this.open) this.leave()
       }
 
       this.onFocusOut = event => {
         if (event.relatedTarget && this.el.contains(event.relatedTarget)) return
         requestAnimationFrame(() => {
-          if (this.open && !this.el.contains(document.activeElement)) this.cancel()
+          if (this.open && !this.el.contains(document.activeElement)) this.leave()
         })
       }
 
