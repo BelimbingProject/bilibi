@@ -32,7 +32,7 @@ impl Cli {
     }
 
     /// Rotates the refresh token. The caller holds the store's lock, so the
-    /// single-use token is spent once.
+    /// rotating token is spent once.
     pub(crate) async fn refresh(&self, saved: &mut Saved) -> Result<(), Problem> {
         let Some(refresh_token) = saved.refresh_token.clone() else {
             return Err(Self::not_signed_in());
