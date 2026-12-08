@@ -34,7 +34,7 @@ pub use actions::{
 };
 pub use allowance::{
     policy_with_allowance, Allow, AllowanceFuture, AllowanceRequest, AllowanceService, Destination,
-    Framing, Origin, PublicAllowance, ORIGINS_MAX, PUBLIC_ALLOWANCES,
+    Framing, Origin, PublicAllowance, PUBLIC_ALLOWANCES,
 };
 pub use budget::{Counter, SenderBudget};
 pub use challenge::{

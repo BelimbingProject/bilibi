@@ -46,14 +46,14 @@ const RECEIPT_HOURS: i32 = 24;
 /// Receipts are kept this long, then removed by later actions in batches.
 const KEEP_DAYS: i32 = 7;
 /// Abuse counts are kept this long, then removed by later writes in batches.
-const COUNT_DAYS: i32 = 30;
-const PRUNE_BATCH: i64 = 100;
+pub(crate) const COUNT_DAYS: i32 = 30;
+pub(crate) const PRUNE_BATCH: i64 = 100;
 /// The longest subject a page may name.
 pub const SUBJECT_MAX: usize = 100;
 /// Posted fields one action reads at most; more are refused.
 const FIELDS_MAX: usize = 100;
 const RECEIPT_KIND: &str = "public.receipt";
-const ABUSE_KIND: &str = "public.abuse";
+pub(crate) const ABUSE_KIND: &str = "public.abuse";
 pub(crate) const PRINCIPAL: &str = "public-site";
 
 pub type ActionFuture<'a, Error> =

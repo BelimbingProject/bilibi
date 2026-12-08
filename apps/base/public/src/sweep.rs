@@ -5,7 +5,10 @@
 //! schedule visits every active tenant and deletes what is past the keep
 //! time, audited the same way as that write. Like every contributed schedule
 //! it runs nothing until an operator reviews and enables it.
-use crate::{actions::PRINCIPAL, Public};
+use crate::{
+    actions::{ABUSE_KIND, COUNT_DAYS, PRINCIPAL, PRUNE_BATCH},
+    Public,
+};
 use bilibi_database::{Change, Context, Db, Error, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_queue::{Execution, Handler, HandlerFuture, Outcome};
@@ -14,12 +17,8 @@ use std::sync::Arc;
 
 pub(crate) const SERVICE: &str = "base/public.abuse-sweep";
 const WORKER: &str = "base/public-abuse-sweep";
-/// The same keep time as the prune a later abuse write does.
-const COUNT_DAYS: i32 = 30;
-const PRUNE_BATCH: i64 = 100;
 /// One run stops after this many batches per tenant and continues next day.
 const BATCHES: i32 = 200;
-const ABUSE_KIND: &str = "public.abuse";
 
 fn no_arguments(args: Value) -> Result<Value> {
     match args.as_object() {

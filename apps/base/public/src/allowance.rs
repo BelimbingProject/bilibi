@@ -18,7 +18,7 @@ use std::{
 /// `Contribution::new(PUBLIC_ALLOWANCES, id, provenance, &PublicAllowance { .. })`.
 pub const PUBLIC_ALLOWANCES: &str = "base/public.allowances";
 /// Origins one list may name: a page's allowance or a challenge directive.
-pub const ORIGINS_MAX: usize = 8;
+pub(crate) const ORIGINS_MAX: usize = 8;
 
 /// A public page that may be framed by origins it names, or whose accepted
 /// submission may navigate to an https address it names. `path` is that
