@@ -1,8 +1,9 @@
 //! Issue 1231. Accepting a new invitation signs the person in and lands on
-//! home, including when the browser already holds someone else's session.
-//! A return page stays with the account that was sent to sign-in, is
-//! cleared on sign-out, is ignored for a different sign-in, and a page that
-//! person cannot open falls back to home instead of Access denied.
+//! home, including when the browser already holds someone else's session or a
+//! pending workspace switch. When that sign-in is refused, the card names the
+//! invited address and posts to sign-in. A return page survives an expired or
+//! swept session, is followed by whoever signs in and may open it, falls back
+//! to home otherwise, and is cleared on sign-out.
 //!
 //! Environment: `BILIBI_INVITATION_SIGN_IN_DEMO=disposable`, `DATABASE_URL`
 //! (a freshly migrated disposable database) and `BILIBI_MAIL_DIR` (a private
@@ -19,6 +20,7 @@ bilibi_walkthrough_fixture::walkthrough_module_roles!();
 
 const MEMBER: &str = "fresh-member@example.test";
 const HELD_MEMBER: &str = "held-member@example.test";
+const LOCKED_MEMBER: &str = "locked-member@example.test";
 const MEMBER_PASSWORD: &str = "fresh-member-password";
 
 #[tokio::main]
@@ -66,16 +68,6 @@ async fn main() -> Result<()> {
         .await
         .map_err(|_| Error::Unauthorized)?;
     let inviter = app.security.guard(db, &manager.token).await?;
-    let identity: i64 = {
-        let client = db.get().await?;
-        client
-            .query_one(
-                "SELECT identity_id FROM users WHERE tenant_id=$1 AND id=$2",
-                &[&inviter.tenant(), &inviter.user()],
-            )
-            .await?
-            .get(0)
-    };
     let mailbox = Mailbox::new(mailbox_dir(), 100);
     let before = mailbox.entries().map(|entries| entries.len()).unwrap_or(0);
     users
@@ -107,6 +99,40 @@ async fn main() -> Result<()> {
         .await
         .map_err(|error| Error::Refused(format!("invite failed: {error}")))?;
     let held_token = invitation_token(&mailbox, held_before).await?;
+    let locked_before = mailbox.entries().map(|entries| entries.len()).unwrap_or(0);
+    users
+        .invite_member(
+            db,
+            &inviter,
+            &InvitationInput {
+                name: "Locked Member".into(),
+                email: LOCKED_MEMBER.into(),
+                roles: Vec::new(),
+                company: None,
+            },
+        )
+        .await
+        .map_err(|error| Error::Refused(format!("invite failed: {error}")))?;
+    let locked_token = invitation_token(&mailbox, locked_before).await?;
+    {
+        let client = db.get().await?;
+        client
+            .batch_execute(&format!(
+                "CREATE FUNCTION walkthrough_lock_sign_in() RETURNS trigger LANGUAGE plpgsql AS $$
+                 BEGIN
+                   INSERT INTO user_credential_attempts(identity_id,kind,failures,locked_until)
+                   VALUES(NEW.id,'sign_in',0,now()+interval '1 hour');
+                   RETURN NULL;
+                 END $$;
+                 CREATE TRIGGER walkthrough_lock_sign_in AFTER INSERT ON user_identities
+                 FOR EACH ROW WHEN (NEW.email='{LOCKED_MEMBER}')
+                 EXECUTE FUNCTION walkthrough_lock_sign_in();
+                 INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed)
+                 VALUES(1,2,'admin.system.instance.manage',true)
+                 ON CONFLICT(tenant_id,user_id,capability) DO UPDATE SET is_allowed=true"
+            ))
+            .await?;
+    }
     let app_for_server = app.clone();
     tokio::spawn(async move {
         let _ = axum::serve(
@@ -135,7 +161,7 @@ async fn main() -> Result<()> {
         joined.status == 303 && location(&joined) == "/dashboard" && !session.is_empty(),
         format!("status {} location {}", joined.status, location(&joined)),
     );
-    let home = get(&addr, &origin, "/dashboard", &session_cookie(&session), "").await;
+    let home = get(&addr, &origin, "/dashboard", &session_cookie(&session)).await;
     run.expect(
         "home is the workspace, not Access denied",
         home.status == 200 && !home.body.contains("Access denied"),
@@ -160,7 +186,10 @@ async fn main() -> Result<()> {
         &addr,
         &origin,
         &format!("/accept/{held_token}"),
-        &session_cookie(&manager_session),
+        &format!(
+            "{}; bilibi_tenant_entry=1",
+            session_cookie(&manager_session)
+        ),
         &format!(
             "invitation%5Bpassword%5D={MEMBER_PASSWORD}&invitation%5Bpassword_confirmation%5D={MEMBER_PASSWORD}"
         ),
@@ -168,7 +197,7 @@ async fn main() -> Result<()> {
     .await;
     let held_session = cookie(&held, "__Host-bilibi_session");
     run.expect(
-        "accepting while another person is signed in still signs the new member in",
+        "accepting over another session and workspace switch signs the new member in",
         held.status == 303
             && location(&held) == "/dashboard"
             && !held_session.is_empty()
@@ -176,29 +205,77 @@ async fn main() -> Result<()> {
             && session_row(db, &manager_session).await?,
         format!("status {} location {}", held.status, location(&held)),
     );
-    idle_session(db, &manager_session).await?;
-    let bounced = get(
+    let refused = post(
         &addr,
         &origin,
-        "/users",
-        &session_cookie(&manager_session),
-        "",
+        &format!("/accept/{locked_token}"),
+        &format!(
+            "{}; bilibi_tenant_entry=1",
+            session_cookie(&manager_session)
+        ),
+        &format!(
+            "invitation%5Bpassword%5D={MEMBER_PASSWORD}&invitation%5Bpassword_confirmation%5D={MEMBER_PASSWORD}"
+        ),
     )
     .await;
-    let stored = decode_return(&cookie(&bounced, "bilibi_return"));
     run.expect(
-        "an expired session binds its return page to that sign-in",
-        bounced.status == 303
-            && location(&bounced) == "/"
-            && stored == format!("{identity}\n/users"),
-        format!("status {} return {stored:?}", bounced.status),
+        "a refused sign-in shows the invited address, why, and posts to sign-in",
+        refused.status == 200
+            && refused.body.contains("id=\"login-notice\"")
+            && refused.body.contains("action=\"/login\"")
+            && refused.body.contains(LOCKED_MEMBER)
+            && clears(&refused, "bilibi_tenant_entry"),
+        refused.status,
     );
-    let return_cookie = cookie(&bounced, "bilibi_return");
-    let other = post(
+    db.get()
+        .await?
+        .execute("DELETE FROM user_credential_attempts", &[])
+        .await?;
+    db.release();
+    let unlocked = post(
         &addr,
         &origin,
         "/login",
-        &format!("bilibi_return={return_cookie}"),
+        &session_cookie(&manager_session),
+        &format!(
+            "login%5Bemail%5D={}&login%5Bpassword%5D={MEMBER_PASSWORD}",
+            LOCKED_MEMBER.replace('@', "%40")
+        ),
+    )
+    .await;
+    run.expect(
+        "that card's sign-in opens home",
+        unlocked.status == 303 && location(&unlocked) == "/dashboard",
+        location(&unlocked),
+    );
+
+    idle_session(db, &manager_session).await?;
+    let idle = get(&addr, &origin, "/users", &session_cookie(&manager_session)).await;
+    let users_return = cookie(&idle, "bilibi_return");
+    run.expect(
+        "an expired session keeps its return page",
+        idle.status == 303 && location(&idle) == "/" && decode_return(&users_return) == "/users",
+        decode_return(&users_return),
+    );
+    sweep_session(db, &manager_session).await?;
+    let swept = get(
+        &addr,
+        &origin,
+        "/settings/password",
+        &session_cookie(&manager_session),
+    )
+    .await;
+    let password_return = cookie(&swept, "bilibi_return");
+    run.expect(
+        "a swept session keeps its return page",
+        swept.status == 303 && decode_return(&password_return) == "/settings/password",
+        decode_return(&password_return),
+    );
+    let denied = post(
+        &addr,
+        &origin,
+        "/login",
+        &format!("bilibi_return={users_return}"),
         &format!(
             "login%5Bemail%5D={}&login%5Bpassword%5D={MEMBER_PASSWORD}",
             MEMBER.replace('@', "%40")
@@ -206,15 +283,44 @@ async fn main() -> Result<()> {
     )
     .await;
     run.expect(
-        "a different sign-in does not open the previous account's page",
-        other.status == 303 && location(&other) == "/dashboard",
-        location(&other),
+        "a page the person cannot open falls back to home",
+        denied.status == 303 && location(&denied) == "/dashboard",
+        location(&denied),
+    );
+    let allowed = post(
+        &addr,
+        &origin,
+        "/login",
+        &format!("bilibi_return={password_return}"),
+        &format!(
+            "login%5Bemail%5D={}&login%5Bpassword%5D={MEMBER_PASSWORD}",
+            MEMBER.replace('@', "%40")
+        ),
+    )
+    .await;
+    run.expect(
+        "a different sign-in follows a page it may open",
+        allowed.status == 303 && location(&allowed) == "/settings/password",
+        location(&allowed),
+    );
+    let viewer = post(
+        &addr,
+        &origin,
+        "/login",
+        "bilibi_return=%2Fsystem%2Finstance",
+        "login%5Bemail%5D=viewer%40example.test&login%5Bpassword%5D=bilibi-dev",
+    )
+    .await;
+    run.expect(
+        "the instance page needs a Core Administrator, not only its capability",
+        viewer.status == 303 && location(&viewer) == "/dashboard",
+        location(&viewer),
     );
     let same = post(
         &addr,
         &origin,
         "/login",
-        &format!("bilibi_return={return_cookie}"),
+        &format!("bilibi_return={users_return}"),
         "login%5Bemail%5D=manager%40other.example.test&login%5Bpassword%5D=bilibi-dev",
     )
     .await;
@@ -233,11 +339,7 @@ async fn main() -> Result<()> {
         &format!("csrf={csrf}"),
     )
     .await;
-    let cleared = signed_out.headers.iter().any(|line| {
-        line.to_ascii_lowercase()
-            .starts_with("set-cookie: bilibi_return=")
-            && line.contains("Max-Age=0")
-    });
+    let cleared = clears(&signed_out, "bilibi_return");
     run.expect(
         "sign-out drops the return page",
         signed_out.status == 303 && cleared,
@@ -301,6 +403,14 @@ async fn idle_session(db: &mut bilibi_database::Db, token: &str) -> Result<()> {
             "UPDATE sessions SET last_activity = now() - interval '30 days' WHERE id=$1",
             &[&session_id(token)],
         )
+        .await?;
+    Ok(())
+}
+
+async fn sweep_session(db: &mut bilibi_database::Db, token: &str) -> Result<()> {
+    let client = db.get().await?;
+    client
+        .execute("DELETE FROM sessions WHERE id=$1", &[&session_id(token)])
         .await?;
     Ok(())
 }
@@ -370,6 +480,14 @@ fn cookie(reply: &Reply, name: &str) -> String {
         .unwrap_or_default()
 }
 
+fn clears(reply: &Reply, name: &str) -> bool {
+    let prefix = format!("set-cookie: {name}=;");
+    reply
+        .headers
+        .iter()
+        .any(|line| line.to_ascii_lowercase().starts_with(&prefix) && line.contains("Max-Age=0"))
+}
+
 fn decode_return(value: &str) -> String {
     let pair = format!("return={value}");
     url::form_urlencoded::parse(pair.as_bytes())
@@ -385,7 +503,7 @@ async fn post(addr: &str, origin: &str, path: &str, cookie: &str, form: &str) ->
     exchange(addr, "POST", path, origin, cookie, Some(form)).await
 }
 
-async fn get(addr: &str, origin: &str, path: &str, cookie: &str, _unused: &str) -> Reply {
+async fn get(addr: &str, origin: &str, path: &str, cookie: &str) -> Reply {
     exchange(addr, "GET", path, origin, cookie, None).await
 }
 

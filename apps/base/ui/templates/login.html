@@ -16,7 +16,7 @@
 {% let destination = "/login/sso/{}/start"|format(sso_public) %}
 {% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, href=destination, id="sso-start", class="w-full") %}{{ sso_label }}{% endcall %}
 {% endif %}
-<form id="login-form" method="post" class="flex flex-col">
+<form id="login-form" method="post" action="/login{% if !sso_public.is_empty() %}?sso={{ sso_public }}{% endif %}" class="flex flex-col">
 {{ email }}
 {{ password }}
 {% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, id="login-submit", class="mt-1 w-full", button_type="submit", working="Signing in…") %}Sign in{% endcall %}

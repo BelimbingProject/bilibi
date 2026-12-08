@@ -242,32 +242,6 @@ impl UserService {
         })
     }
 
-    /// The address of an open invitation. The acceptance page never renders
-    /// it. The host reads it only to sign a new member in with the password
-    /// they just chose. A token that is not an open invitation is `None`.
-    pub async fn member_invitation_email(
-        &self,
-        db: &Db,
-        raw_token: &str,
-    ) -> Result<Option<String>> {
-        if !token_shaped(raw_token) {
-            return Ok(None);
-        }
-        let client = db.get().await?;
-        Ok(client
-            .query_opt(
-                "SELECT v.email FROM user_invitations v
-                 JOIN users u ON u.tenant_id=v.tenant_id AND u.id=v.user_id
-                 JOIN tenants t ON t.id=v.tenant_id AND t.status='active' AND t.deleted_at IS NULL
-                 WHERE v.token_hash=$1 AND v.accepted_at IS NULL AND v.revoked_at IS NULL
-                   AND v.expires_at>clock_timestamp() AND u.status='invited'
-                   AND u.identity_id IS NULL AND u.deleted_at IS NULL",
-                &[&digest(raw_token)],
-            )
-            .await?
-            .map(|row| row.get(0)))
-    }
-
     /// Whether the bearer can request a new link for this expired invitation.
     pub async fn member_invitation_can_be_renewed(&self, db: &Db, raw_token: &str) -> Result<bool> {
         if !token_shaped(raw_token) {
@@ -808,12 +782,14 @@ impl UserService {
     }
 
     /// Accepts an invitation for a new address and creates its home sign-in.
+    /// Returns the user and the invited address, so the host can sign the new
+    /// member in; the acceptance page never renders the address.
     pub async fn accept_new_member_invitation(
         &self,
         db: &mut Db,
         raw_token: &str,
         password: &str,
-    ) -> std::result::Result<i64, InvitationError> {
+    ) -> std::result::Result<(i64, String), InvitationError> {
         if !token_shaped(raw_token) {
             return Err(InvitationError::Link);
         }
@@ -864,7 +840,9 @@ impl UserService {
             Some(identity) => {
                 finish_orphan_acceptance(&mut tx, raw_token, tenant, user, identity, hash).await
             }
-            None => finish_new_acceptance(&mut tx, raw_token, tenant, user, email, hash).await,
+            None => {
+                finish_new_acceptance(&mut tx, raw_token, tenant, user, email.clone(), hash).await
+            }
         } {
             Ok(invitation) => invitation,
             Err(error) => {
@@ -881,7 +859,7 @@ impl UserService {
             .await?;
         crate::invitation_company::seat(self, &mut tx, tenant, user, &digest(raw_token)).await?;
         tx.commit().await?;
-        Ok(user)
+        Ok((user, email))
     }
 
     async fn accept_with_identity(

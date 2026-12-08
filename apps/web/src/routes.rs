@@ -704,13 +704,11 @@ async fn dispatch(
     .await
     {
         Err(Error::Unauthorized) if bound.route.method == Method::Get => {
-            return crate::auth::redirect_unauthenticated(
-                db,
+            return Ok(crate::auth::sign_in_redirect_to(
                 &app,
-                credential.as_deref(),
+                credential.is_some(),
                 uri.path_and_query().map(|value| value.as_str()),
-            )
-            .await
+            ))
         }
         Ok(Admission::StepUp(scope)) if bound.route.method == Method::Get => {
             return Ok(step_up_page(db, &app, &bound, &path, &scope, &uri, framed).await?);
@@ -1047,13 +1045,11 @@ async fn download(
     .await
     {
         Err(Error::Unauthorized) => {
-            return crate::auth::redirect_unauthenticated(
-                db,
+            return Ok(crate::auth::sign_in_redirect_to(
                 &app,
-                credential.as_deref(),
+                credential.is_some(),
                 uri.path_and_query().map(|value| value.as_str()),
-            )
-            .await
+            ))
         }
         Ok(Admission::StepUp(scope)) => return Ok(step_up_redirect(&app, &scope, &uri).await?),
         Ok(Admission::Admitted(scope)) => scope,
@@ -1117,10 +1113,8 @@ pub(crate) fn redirect_flash(kind: StatusKind, message: &str) -> Result<bilibi_u
 }
 
 /// Whether `address` can be the first page after sign-in. A discovered staff
-/// page or download is followed only when this session may open it. Anything
-/// else that already passed the return-cookie checks (the invitation link,
-/// a host path) is followed. A refusal falls back to home, so Access denied
-/// is never that first screen.
+/// page or download is followed only when this session [`may_open`] it. A
+/// path that names neither (the invitation link, a host path) is followed.
 pub(crate) async fn may_resume(
     db: &Db,
     app: &App,
@@ -1128,67 +1122,79 @@ pub(crate) async fn may_resume(
     address: &str,
 ) -> bool {
     let path = address.split(['?', '#']).next().unwrap_or(address);
-    if let Ok((bound, _)) = resolve(app, path) {
-        return admit_scope(db, app, bound.route.access, scope, None)
-            .await
-            .is_ok();
+    let pages = app
+        .routes
+        .staff
+        .iter()
+        .filter(|bound| bound.route.method == Method::Get)
+        .map(|bound| (bound.route.path, bound.route.access));
+    let downloads = app
+        .downloads
+        .staff
+        .iter()
+        .map(|bound| (bound.download.path, bound.download.access));
+    match resolve_in(pages.chain(downloads), |entry| entry.0, path) {
+        Ok(((_, access), _)) => may_open(db, app, access, scope).await,
+        Err(Error::NotFound) => true,
+        Err(_) => false,
     }
-    if let Some(access) = download_access(app, path) {
-        return admit_scope(db, app, access, scope, None).await.is_ok();
-    }
-    true
 }
 
-fn download_access(app: &App, path: &str) -> Option<Access> {
-    let Ok(segments) = path
-        .split('/')
-        .map(decode_segment)
-        .collect::<Result<Vec<_>>>()
-    else {
-        return None;
-    };
-    let mut best: Option<(i32, Access)> = None;
-    for bound in &app.downloads.staff {
-        let pattern: Vec<_> = bound.download.path.split('/').collect();
-        if pattern.len() != segments.len() {
-            continue;
-        }
-        let mut score = 0;
-        let mut valid = true;
-        for (pattern, value) in pattern.into_iter().zip(&segments) {
-            if parameter(pattern) {
-                if value.is_empty() || [".", ".."].contains(&value.as_str()) {
-                    valid = false;
-                    break;
-                }
-            } else if pattern == value {
-                score += 1;
-            } else {
-                valid = false;
-                break;
-            }
-        }
-        if valid && best.map(|(current, _)| score > current).unwrap_or(true) {
-            best = Some((score, bound.download.access));
-        }
+/// Whether sending `scope` to a page or download of this access would not be
+/// refused, including the Core Administrator rule of the instance pages. A
+/// pending step-up counts as open: the page asks for it.
+pub(crate) async fn may_open(
+    db: &Db,
+    app: &App,
+    access: Access,
+    scope: &bilibi_security::Scope,
+) -> bool {
+    if admit_scope(db, app, access, scope, None).await.is_err() {
+        return false;
     }
-    best.map(|(_, access)| access)
+    if !matches!(
+        access.base(),
+        Access::OperatorCapability(bilibi_base::system::INSTANCE_MANAGE)
+    ) {
+        return true;
+    }
+    let Ok(instances) = app
+        .services
+        .get::<bilibi_base::system::Instances>(bilibi_base::system::SERVICE)
+    else {
+        return false;
+    };
+    instances
+        .is_core_administrator(db, scope)
+        .await
+        .unwrap_or(false)
 }
 
 /// Resolve the same discovered GET routes as HTTP, with literal siblings first.
 pub fn resolve(app: &App, path: &str) -> Result<(BoundRoute, HashMap<String, String>)> {
-    resolve_in(&app.routes.staff, |bound| bound.route, path)
+    resolve_page(&app.routes.staff, |bound| bound.route, path)
 }
 /// [`resolve`] among the portal's routes (ADR 16), for the portal socket.
 pub fn resolve_portal(
     app: &App,
     path: &str,
 ) -> Result<(BoundPortalRoute, HashMap<String, String>)> {
-    resolve_in(&app.routes.portal, |bound| bound.route, path)
+    resolve_page(&app.routes.portal, |bound| bound.route, path)
 }
-fn resolve_in<T: Clone>(
+fn resolve_page<T: Clone>(
     routes: &[T],
     route_of: fn(&T) -> &'static Route,
+    path: &str,
+) -> Result<(T, HashMap<String, String>)> {
+    let pages = routes
+        .iter()
+        .filter(|bound| route_of(bound).method == Method::Get);
+    resolve_in(pages, |bound| route_of(bound).path, path)
+        .map(|(bound, params)| (bound.clone(), params))
+}
+fn resolve_in<T>(
+    entries: impl Iterator<Item = T>,
+    path_of: impl Fn(&T) -> &'static str,
     path: &str,
 ) -> Result<(T, HashMap<String, String>)> {
     if !path.starts_with('/')
@@ -1200,8 +1206,8 @@ fn resolve_in<T: Clone>(
     }
     let segments: Vec<_> = path.split('/').map(decode_segment).collect::<Result<_>>()?;
     let mut matches = Vec::new();
-    for bound in routes.iter().filter(|b| route_of(b).method == Method::Get) {
-        let pattern: Vec<_> = route_of(bound).path.split('/').collect();
+    for entry in entries {
+        let pattern: Vec<_> = path_of(&entry).split('/').collect();
         if pattern.len() != segments.len() {
             continue;
         }
@@ -1223,13 +1229,13 @@ fn resolve_in<T: Clone>(
             }
         }
         if valid {
-            matches.push((specificity, bound.clone(), params));
+            matches.push((specificity, entry, params));
         }
     }
     matches
         .into_iter()
         .max_by_key(|(score, _, _)| *score)
-        .map(|(_, bound, params)| (bound, params))
+        .map(|(_, entry, params)| (entry, params))
         .ok_or(Error::NotFound)
 }
 

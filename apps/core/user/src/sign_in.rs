@@ -202,41 +202,6 @@ impl UserService {
         Ok(login)
     }
 
-    /// The portable sign-in behind a presented staff session cookie. Idle and
-    /// absolute expiry still count: the row names the account until sign-out
-    /// or the sweep removes it. A signed-out, customer or unknown cookie is
-    /// `None`. Web uses this to keep a return page with the account that was
-    /// bounced to sign-in.
-    pub async fn presented_sign_in(&self, db: &Db, token: &str) -> Result<Option<i64>> {
-        if token.is_empty() || token.len() > 256 {
-            return Ok(None);
-        }
-        let id = bilibi_session::session_id(token);
-        let client = db.get().await?;
-        Ok(client
-            .query_opt(
-                "SELECT u.identity_id FROM sessions s
-                 JOIN users u ON u.tenant_id=s.tenant_id AND u.id=s.user_id
-                 WHERE s.id=$1 AND s.ended_reason IS NULL AND u.kind='staff'
-                   AND u.deleted_at IS NULL",
-                &[&id],
-            )
-            .await?
-            .and_then(|row| row.get(0)))
-    }
-
-    /// The portable sign-in of a membership the caller has already proved.
-    pub async fn portable_sign_in(&self, db: &Db, scope: &Scope) -> Result<Option<i64>> {
-        let client = db.get().await?;
-        Ok(client
-            .query_opt(
-                "SELECT identity_id FROM users WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
-                &[&scope.tenant(), &scope.user()],
-            )
-            .await?
-            .and_then(|row| row.get(0)))
-    }
-
     /// Both credential methods enter the same pending/session storage and use
     /// the same second-factor completion, standing and password-version checks.
     pub(crate) async fn external_admission(

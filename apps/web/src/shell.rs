@@ -848,10 +848,7 @@ pub(crate) async fn tenant_destination(
         {
             let role_url = format!("/authz/roles/{id}");
             if let Ok((bound, _)) = crate::routes::resolve(app, &role_url) {
-                if crate::routes::admit_scope(db, app, bound.route.access, scope, None)
-                    .await
-                    .is_ok()
-                {
+                if crate::routes::may_open(db, app, bound.route.access, scope).await {
                     // The role page still proves that the role is visible in
                     // this tenant and checks permission before every write.
                     return role_url;
@@ -863,29 +860,8 @@ pub(crate) async fn tenant_destination(
     let Some((path, access)) = back.and_then(|back| tenant_return_route(app, back)) else {
         return DASHBOARD_PATH.to_owned();
     };
-    if crate::routes::admit_scope(db, app, access, scope, None)
-        .await
-        .is_err()
-    {
+    if !crate::routes::may_open(db, app, access, scope).await {
         return DASHBOARD_PATH.to_owned();
-    }
-    if matches!(
-        access.base(),
-        Access::OperatorCapability(bilibi_base::system::INSTANCE_MANAGE)
-    ) {
-        let Ok(instances) = app
-            .services
-            .get::<bilibi_base::system::Instances>(bilibi_base::system::SERVICE)
-        else {
-            return DASHBOARD_PATH.to_owned();
-        };
-        if !instances
-            .is_core_administrator(db, scope)
-            .await
-            .unwrap_or(false)
-        {
-            return DASHBOARD_PATH.to_owned();
-        }
     }
     path.to_owned()
 }
@@ -921,7 +897,6 @@ pub async fn choose_tenant(
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned),
     };
-    let return_owner = app.user.presented_sign_in(db, &credential).await?;
     let destination = form
         .role
         .filter(|id| *id > 0)
@@ -952,7 +927,7 @@ pub async fn choose_tenant(
         Ok(bilibi_user::TenantEntry::Challenge(login)) => {
             let mut response = Redirect::to("/login/challenge").into_response();
             crate::auth::set_pending(&app, &mut response, &login.token)?;
-            crate::auth::set_return(&app, &mut response, return_owner, Some(&destination));
+            crate::auth::set_return(&app, &mut response, Some(&destination));
             Ok(response)
         }
         Ok(bilibi_user::TenantEntry::Sso(public)) => {
@@ -979,7 +954,7 @@ pub async fn choose_tenant(
                 "no-store".parse().map_err(|_| Error::Internal)?,
             );
             crate::auth::set_tenant_entry(&app, &mut response, form.tenant)?;
-            crate::auth::set_return(&app, &mut response, return_owner, Some(&destination));
+            crate::auth::set_return(&app, &mut response, Some(&destination));
             Ok(response)
         }
         Ok(bilibi_user::TenantEntry::Reauthenticate { tenant, provider }) => {
@@ -987,7 +962,7 @@ pub async fn choose_tenant(
                 provider.map_or_else(|| "/login".into(), |public| format!("/login?sso={public}"));
             let mut response = Redirect::to(&location).into_response();
             crate::auth::set_tenant_entry(&app, &mut response, tenant)?;
-            crate::auth::set_return(&app, &mut response, return_owner, Some(&destination));
+            crate::auth::set_return(&app, &mut response, Some(&destination));
             Ok(response)
         }
         Err(bilibi_user::TenantChoiceRefusal::Unavailable) => {
