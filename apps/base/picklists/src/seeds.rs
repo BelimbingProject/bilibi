@@ -171,6 +171,36 @@ async fn reconcile_locked(
     Ok(changes)
 }
 
+/// Moves a tenant's existing `code` after every other value of its list.
+async fn reconcile_last(
+    client: &impl GenericClient,
+    tenant: i64,
+    list: &PickList,
+    code: &str,
+) -> Result<Vec<Change>> {
+    lock_list(client, tenant, list.key).await?;
+    let Some(row) = client
+        .query_opt(
+            &format!("SELECT {COLUMNS} FROM base_picklist_values WHERE tenant_id=$1 AND list=$2 AND code=$3 AND position <= (SELECT max(position) FROM base_picklist_values WHERE tenant_id=$1 AND list=$2 AND code<>$3) FOR UPDATE"),
+            &[&tenant, &list.key, &code],
+        )
+        .await?
+    else {
+        return Ok(Vec::new());
+    };
+    let before = PickValue::from_row(&row, list)?;
+    let row = client
+        .query_one(
+            &format!("UPDATE base_picklist_values SET position=(SELECT max(position)+10 FROM base_picklist_values WHERE tenant_id=$1 AND list=$2),version=version+1,updated_at=now() WHERE tenant_id=$1 AND list=$2 AND code=$3 RETURNING {COLUMNS}"),
+            &[&tenant, &list.key, &code],
+        )
+        .await?;
+    Ok(vec![change(
+        before.to_json(),
+        &PickValue::from_row(&row, list)?,
+    )])
+}
+
 /// Gives a tenant the starting values of every linked list, on the
 /// provisioning transaction, and returns one `Change` per inserted value: an
 /// audited caller records each on its `MutationTransaction`. Installation-wide
@@ -189,7 +219,7 @@ pub async fn provision_deployment(client: &impl GenericClient, tenant: i64) -> R
     Ok(changes.len())
 }
 
-/// One retained system action naming each inserted value.
+/// One retained system action naming each reconciled value.
 async fn record(
     client: &impl GenericClient,
     tenant: i64,
@@ -217,10 +247,45 @@ async fn record(
     Ok(())
 }
 
-/// The service `base/picklists.seeds`, operation `reconcile`: every live
-/// tenant. A module that adds lists or values after an installation seeded
-/// contributes its own seed version naming this operation.
+/// The service `base/picklists.seeds`, over every live tenant: `reconcile`,
+/// `reconcile-locked:<list key>` or `reconcile-last:<list key>:<code>`. A
+/// module that adds lists or values after an installation seeded contributes
+/// its own seed version naming one of these.
 pub(crate) struct Seeds;
+
+enum Operation<'a> {
+    All,
+    Locked(&'static PickList),
+    Last(&'static PickList, &'a str),
+}
+
+impl<'a> Operation<'a> {
+    fn parse(operation: &'a str, lists: &[&'static PickList]) -> Result<Self> {
+        let tenant_list = |key: &str| {
+            lists
+                .iter()
+                .copied()
+                .find(|list| list.key == key && list.reach == Reach::Tenant)
+                .ok_or(Error::Invalid)
+        };
+        if operation == "reconcile" {
+            Ok(Self::All)
+        } else if let Some(key) = operation.strip_prefix("reconcile-locked:") {
+            Ok(Self::Locked(tenant_list(key)?))
+        } else {
+            let (key, code) = operation
+                .strip_prefix("reconcile-last:")
+                .and_then(|rest| rest.split_once(':'))
+                .ok_or(Error::Invalid)?;
+            let list = tenant_list(key)?;
+            if !list.values.iter().any(|value| value.code == code) {
+                return Err(Error::Invalid);
+            }
+            Ok(Self::Last(list, code))
+        }
+    }
+}
+
 impl bilibi_database::seeds::SeedExecutor for Seeds {
     fn execute<'a>(
         &'a self,
@@ -229,19 +294,7 @@ impl bilibi_database::seeds::SeedExecutor for Seeds {
     ) -> SeedFuture<'a> {
         Box::pin(async move {
             let lists = declared()?;
-            let locked_list = if operation == "reconcile" {
-                None
-            } else {
-                let key = operation
-                    .strip_prefix("reconcile-locked:")
-                    .ok_or(Error::Invalid)?;
-                Some(
-                    *lists
-                        .iter()
-                        .find(|list| list.key == key && list.reach == Reach::Tenant)
-                        .ok_or(Error::Invalid)?,
-                )
-            };
+            let operation = Operation::parse(operation, &lists)?;
             for row in tx
                 .query(
                     "SELECT id FROM tenants WHERE deleted_at IS NULL ORDER BY id",
@@ -250,9 +303,10 @@ impl bilibi_database::seeds::SeedExecutor for Seeds {
                 .await?
             {
                 let tenant = row.get(0);
-                let changes = match locked_list {
-                    Some(list) => reconcile_locked(tx, tenant, list).await?,
-                    None => reconcile_tenant(tx, tenant, &lists, true).await?,
+                let changes = match operation {
+                    Operation::All => reconcile_tenant(tx, tenant, &lists, true).await?,
+                    Operation::Locked(list) => reconcile_locked(tx, tenant, list).await?,
+                    Operation::Last(list, code) => reconcile_last(tx, tenant, list, code).await?,
                 };
                 record(tx, tenant, "picklists-reconcile", &changes).await?;
             }

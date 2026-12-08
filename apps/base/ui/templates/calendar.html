@@ -14,14 +14,14 @@
     month cell and all-day strip form. The title is the link (or plain text
     when the item has no page); the Move action is reachable by keyboard and
     shown on focus, and only a movable item has it or a drag handle. -#}
-{% macro item(it, id_suffix="", class="", resize=false, dense=false) %}
-<div id="{{ it.dom_id }}" data-cal-item data-item-id="{{ it.id }}" data-version="{{ it.version }}" data-start-date="{{ it.start_date }}" data-start-minute="{{ it.start_minute }}" data-length="{{ it.length }}" data-lane="{{ it.lane }}"{% if it.all_day %} data-all-day{% endif %}{% if it.movable && it.leads %} data-movable draggable="true"{% endif %} class="group relative min-w-0 overflow-hidden rounded-sm border border-l-4 {{ it.surface }} {{ it.tone }} px-1 py-0.5 text-xs text-ink focus-within:ring-2 focus-within:ring-brand-strong/40{% if dense %} min-h-6{% endif %}{% if it.movable && it.leads %} cursor-grab{% endif %}{% if !class.is_empty() %} {{ class }}{% endif %}">
+{% macro item(it, id_suffix="", class="", resize=false) %}
+<div id="{{ it.dom_id }}" data-cal-item data-item-id="{{ it.id }}" data-version="{{ it.version }}" data-start-date="{{ it.start_date }}" data-start-minute="{{ it.start_minute }}" data-length="{{ it.length }}" data-lane="{{ it.lane }}"{% if it.all_day %} data-all-day{% endif %}{% if it.movable && it.leads %} data-movable draggable="true"{% endif %} class="group relative min-w-0 overflow-hidden rounded-sm border border-l-4 {{ it.surface }} {{ it.tone }} px-1 py-0.5 text-xs text-ink focus-within:ring-2 focus-within:ring-brand-strong/40{% if it.movable && it.leads %} cursor-grab{% endif %}{% if !class.is_empty() %} {{ class }}{% endif %}">
 {%- if it.href.is_empty() -%}
 <span class="block truncate font-medium text-ink-strong" title="{{ it.name }}"><span class="sr-only">{{ it.name }}</span><span aria-hidden="true">{{ it.title }}</span></span>
 {%- else -%}
 <a href="{{ it.href }}" aria-label="{{ it.name }}" title="{{ it.name }}" class="block truncate font-medium text-ink-strong hover:underline focus-visible:outline-none">{{ it.title }}</a>
 {%- endif -%}
-{%- if !dense -%}
+{%- if !it.dense -%}
 <span aria-hidden="true" class="block truncate text-ink-muted">{{ it.time }}{% if !it.kind.is_empty() %} · {{ it.kind }}{% endif %}{% if !it.urgency.is_empty() %} · <span class="font-medium">{{ it.urgency }}</span>{% endif %}</span>
 {%- endif -%}
 {%- if it.movable && it.leads -%}
@@ -210,7 +210,7 @@
 <div aria-hidden="true" class="pointer-events-none col-span-full row-span-12 row-start-{{ hour * 12 + 1 }} border-t border-low-contrast-line"></div>
 {%- endfor -%}
 {%- for it in col.segments -%}
-{% call item(it=it, class=it.place, resize=!it.runs_on, dense=true) %}{% endcall %}
+{% call item(it=it, class=it.place, resize=!it.runs_on) %}{% endcall %}
 {%- endfor -%}
 </div>
 {%- endfor -%}

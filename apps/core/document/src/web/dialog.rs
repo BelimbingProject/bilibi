@@ -537,14 +537,7 @@ impl NewDocument {
         // A new category clears the sub-category and offers its own.
         if self.state.value("category") != category {
             self.state.values.remove("sub_category");
-            let category = self.state.value("category").to_owned();
-            self.options.sub_categories = if category.is_empty() {
-                Vec::new()
-            } else {
-                pages
-                    .choices(db, scope, LIST_SUB_CATEGORY, Some(&category))
-                    .await?
-            };
+            self.load_sub_categories(db, pages, scope).await?;
         }
         if self.fixed.is_none() {
             let form = params::form_values_checked(value, FORM, LIMIT).map_err(Error::refused)?;
@@ -571,6 +564,23 @@ impl NewDocument {
                 };
             }
         }
+        Ok(())
+    }
+
+    async fn load_sub_categories(
+        &mut self,
+        db: &mut Db,
+        pages: &Pages,
+        scope: &Scope,
+    ) -> Result<()> {
+        let category = self.state.value("category").to_owned();
+        self.options.sub_categories = if category.is_empty() {
+            Vec::new()
+        } else {
+            pages
+                .choices(db, scope, LIST_SUB_CATEGORY, Some(&category))
+                .await?
+        };
         Ok(())
     }
 
@@ -817,6 +827,7 @@ impl NewDocument {
             "Save document",
             cancel_event,
             details,
+            Html::EMPTY,
         )?);
         render(Modal {
             id: &format!("{prefix}-modal"),
@@ -829,13 +840,15 @@ impl NewDocument {
     }
 }
 
-/// The details form with Cancel and Save.
+/// The details form with Cancel and Save. `extra` follows Save, so Enter
+/// still saves.
 fn details_form(
     prefix: &str,
     submit: &str,
     save: &str,
     cancel_event: &str,
     body: Html,
+    extra: Html,
 ) -> Result<Html> {
     let mut actions = render(Button {
         id: &format!("{prefix}-cancel"),
@@ -852,6 +865,7 @@ fn details_form(
         body: Html::text(save),
         ..Button::default()
     })?);
+    actions.push(&extra);
     render(FormView {
         id: &format!("{prefix}-form"),
         change_event: "document_change",
@@ -1085,6 +1099,7 @@ impl NewRevision {
             "Save revision",
             cancel_event,
             details,
+            Html::EMPTY,
         )?);
         render(Modal {
             id: &format!("{prefix}-modal"),

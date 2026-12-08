@@ -4,7 +4,7 @@
 //! New note with the record filled in, and Close with a confirmation.
 use super::{
     event, form::Dialog, icon, refusal, render, sentences, status_badge, BrowserZone, Clock, Pages,
-    Refusal, Region,
+    Refusal, Region, DONE_FAILED, DONE_FORBIDDEN,
 };
 use crate::{Activity, Kind, Reference, State};
 use bilibi_database::Db;
@@ -185,12 +185,8 @@ impl Panel {
                         .submit(db, &call, json!({"id": id, "version": version}))
                         .await
                     {
-                        Ok(_) => (NoticeKind::Success, format!("“{title}” closed.")),
-                        Err(error) => match refusal(
-                            error,
-                            "You do not have permission to close this activity.",
-                            "The activity was not closed. Try again.",
-                        )? {
+                        Ok(_) => (NoticeKind::Success, format!("“{title}” marked done.")),
+                        Err(error) => match refusal(error, DONE_FORBIDDEN, DONE_FAILED)? {
                             Refusal::Message(message) => (NoticeKind::Error, message),
                             Refusal::Fields(fields) => (NoticeKind::Error, sentences(&fields)),
                         },

@@ -10,7 +10,7 @@ use super::{
     form::Dialog,
     guest_person::{self, PersonDialog},
     icon, label, refusal, reminder_choices, render, sentences, series_delete, status_badge,
-    BrowserZone, Clock, Pages, Refusal, Region, FIELDS,
+    BrowserZone, Clock, Pages, Refusal, Region, DONE_FAILED, DONE_FORBIDDEN, FIELDS,
 };
 use crate::{Activity, Direction, GuestRow, Kind, Priority, Reference, Response, RECORD};
 use askama::Template;
@@ -344,13 +344,14 @@ impl Detail {
         input: Value,
     ) -> Result<std::result::Result<Value, Refusal>> {
         let call = self.pages.call(scope, credential, event, contract);
+        let (forbidden, failed) = if contract == "core.activity.close" {
+            (DONE_FORBIDDEN, DONE_FAILED)
+        } else {
+            (FORBIDDEN, "The change was not saved. Try again.")
+        };
         match self.pages.contracts.submit(db, &call, input).await {
             Ok(value) => Ok(Ok(value)),
-            Err(error) => Ok(Err(refusal(
-                error,
-                FORBIDDEN,
-                "The change was not saved. Try again.",
-            )?)),
+            Err(error) => Ok(Err(refusal(error, forbidden, failed)?)),
         }
     }
 
@@ -814,15 +815,7 @@ impl Detail {
                     Ok(_) => {
                         self.flash = Some((
                             StatusKind::Success,
-                            format!(
-                                "{} {}.",
-                                activity.kind.label(),
-                                activity
-                                    .kind
-                                    .closing()
-                                    .map_or("closed", |s| s.label())
-                                    .to_lowercase()
-                            ),
+                            format!("“{}” marked done.", activity.title),
                         ));
                         if wanted == Confirm::CloseAndNew {
                             let clock =

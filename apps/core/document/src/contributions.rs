@@ -221,6 +221,10 @@ inventory::submit! { Contribution::new(SEEDS, "core/document.picklists-v3", prov
     version: "core-document-picklists-v3", mode: SeedMode::Production,
     action: SeedAction::Service { service: bilibi_picklists::SEEDS_SERVICE, operation: "reconcile" },
 }) }
+inventory::submit! { Contribution::new(SEEDS, "core/document.picklists-v4", provenance!(), &Seed {
+    version: "core-document-picklists-v4", mode: SeedMode::Production,
+    action: SeedAction::Service { service: bilibi_picklists::SEEDS_SERVICE, operation: "reconcile-last:core.document.category:other" },
+}) }
 
 fn allowed_types() -> Value {
     let mut types: Vec<&str> = crate::FILE_TYPES.iter().map(|(_, t)| *t).collect();
@@ -584,5 +588,5 @@ inventory::submit! { Contribution::new(PAGE_WRITES, "core/document.pages", prove
         ("copy", "core.document.copy"),
         ("merge", "core.document.merge"),
     ],
-    pending: Pending::Temporary { events: &["upload", "copy_file", "quick_create", "close_modal", "close_quick"], reason: "Storing a file (upload, copy, Quick add) and discarding the one a closed dialog stored take bytes outside a contract; Artifacts bounds contract input at 1 MiB. Agent-supplied files: issue 133.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
+    pending: Pending::Temporary { events: &["upload", "copy_file", "quick_create", "close_modal", "close_quick"], reason: "Storing a file (upload, copy, Add document) and discarding the one a closed dialog stored take bytes outside a contract; Artifacts bounds contract input at 1 MiB. Agent-supplied files: issue 133.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
 }) }

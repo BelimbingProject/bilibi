@@ -1470,7 +1470,7 @@ fn closable(activity: &Activity) -> WriteResult<Status> {
     let Some(status) = activity.kind.closing() else {
         return Err(WriteError::Invalid(vec![FieldError::new(
             "id",
-            "is a note, which has no status to close",
+            "is a note, which has no status to mark done",
         )]));
     };
     if activity.is_closed() {

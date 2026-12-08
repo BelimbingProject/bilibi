@@ -310,7 +310,7 @@ pub enum WriteError {
     Forbidden,
     #[error("The activity changed since this edit began. Reload before saving.")]
     Stale,
-    #[error("This activity is already closed.")]
+    #[error("This activity is already done.")]
     AlreadyClosed,
     #[error("The assignee takes part until the activity is reassigned.")]
     AssigneeNotRemovable,
@@ -592,7 +592,7 @@ impl Activities {
         store::prepare_close(client, scope, id, version).await
     }
     /// Calls and meetings to held, tasks to completed; a shared one records
-    /// `core/activity.happened`. Refused when already closed, and for a note.
+    /// `core/activity.happened`. Refused when already done, and for a note.
     pub async fn close(
         &self,
         tx: &mut MutationTransaction<'_>,

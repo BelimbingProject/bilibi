@@ -7,7 +7,7 @@
 //! calls the same change contract.
 use super::{
     event, form::Dialog, icon, refusal, render, sentences, series_delete, status_badge, urgency,
-    BrowserZone, Clock, Pages, Refusal, Region,
+    BrowserZone, Clock, Pages, Refusal, Region, DONE_FAILED, DONE_FORBIDDEN,
 };
 use crate::{Activity, Filter, Kind, Mine, Reference, Sort, State};
 use bilibi_database::Db;
@@ -565,12 +565,8 @@ impl Index {
                         .submit(db, &call, serde_json::json!({"id": id, "version": version}))
                         .await
                     {
-                        Ok(_) => (StatusKind::Success, format!("“{title}” closed.")),
-                        Err(error) => match refusal(
-                            error,
-                            "You do not have permission to close this activity.",
-                            "The activity was not closed. Try again.",
-                        )? {
+                        Ok(_) => (StatusKind::Success, format!("“{title}” marked done.")),
+                        Err(error) => match refusal(error, DONE_FORBIDDEN, DONE_FAILED)? {
                             Refusal::Message(message) => (StatusKind::Error, message),
                             Refusal::Fields(fields) => (StatusKind::Error, sentences(&fields)),
                         },

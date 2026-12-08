@@ -1,6 +1,6 @@
 //! `/documents`: the library the reader may see, with search, category,
-//! type and status filters and `related=<kind>:<id>` in the address, the New
-//! document dialog, and Export CSV of the filtered metadata.
+//! type and status filters and `related=<kind>:<id>` in the address, the Add
+//! document and New document dialogs, and Export CSV of the filtered metadata.
 use super::{
     dialog::{self, NewDocument, QuickDocument},
     event, file_path, filter_of, path, related_of, render, Clock, Pages, Region, INDEX,
@@ -294,17 +294,6 @@ impl Index {
                     self.list.next_sort(&key);
                 }
             }
-            "new" => {
-                if self.pages.documents.may_manage(db, scope).await? {
-                    let fixed = self.related_record(db, scope).await?;
-                    self.dialog = Some(NewDocument::new(db, &self.pages, scope, fixed).await?);
-                } else {
-                    self.flash = Some((
-                        StatusKind::Error,
-                        "You do not have permission to create documents.".into(),
-                    ));
-                }
-            }
             "close_modal" => {
                 if let Some(mut dialog) = self.dialog.take() {
                     dialog.discard(db, &self.pages, scope).await;
@@ -333,7 +322,13 @@ impl Index {
                 let Some(quick) = &mut self.quick else {
                     return Ok(None);
                 };
-                if let Some(added) = quick
+                if value.get("more").is_some() {
+                    let dialog = quick
+                        .expand(db, &pages, scope, &mut self.uploads, value)
+                        .await?;
+                    self.quick = None;
+                    self.dialog = Some(dialog);
+                } else if let Some(added) = quick
                     .submit(db, &pages, scope, credential, &mut self.uploads, value)
                     .await?
                 {
@@ -579,15 +574,8 @@ impl Index {
                 id: "documents-quick",
                 button_type: "button",
                 event: "quick",
-                body: Html::text("Quick add"),
-                ..Button::default()
-            })?);
-            actions.push(&render(Button {
-                id: "documents-new",
-                button_type: "button",
-                event: "new",
                 variant: ButtonVariant::Primary,
-                body: Html::text("New document"),
+                body: Html::text("Add document"),
                 ..Button::default()
             })?);
         }

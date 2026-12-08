@@ -63,9 +63,6 @@
   const preservedForms = new WeakMap(); // form -> latest refused request ID
   const newerDrafts = new WeakMap();
   const editedDrafts = new WeakSet();
-  // Dialogs the person has typed in. The server may echo the typed value back
-  // as the control's default, so a later patch cannot tell from `dirty` alone.
-  const editedDialogs = new WeakSet();
   let reconnecting = false;
   let stopped = false; // the server cleared the page: no reconnect
   let tenantReconnectTimer = null;
@@ -243,8 +240,8 @@
 
   function enqueue(intent, meta = {}) {
     const entry = {intent, source: meta.source || null, form: meta.form || null,
-      loading: !!meta.loading, navigation: !!meta.navigation,
-      onReply: meta.onReply, prepareOriginal: meta.prepareOriginal,
+      loading: !!meta.loading, navigation: !!meta.navigation, onReply: meta.onReply,
+      prepareOriginal: meta.prepareOriginal,
       history: meta.history === 'replace' ? 'replace' : null};
     entry.ownerForm = entry.form || (entry.source?.tagName === 'FORM' ? entry.source : entry.source?.closest('form'));
     entry.id = ++sequence;
@@ -389,7 +386,6 @@
       submitted: entry && entry.form && message.type !== 'error'
         && !preservedForms.has(entry.form) && !newerDrafts.has(entry.form) ? entry.form : null,
       navigation: !!(entry && entry.navigation),
-      eventType: entry?.intent.type === 'event' ? entry.intent.payload?.type : null,
       anchor: entry?.navigation && entry.intent.type === 'mount' ? location.hash.slice(1) : '',
     };
     if (message.redirect && entry?.ownerForm
@@ -533,20 +529,6 @@
     patchElement(root, next, options);
   }
 
-  // Open dialogs holding typed input, kept when a patch no longer renders
-  // them (a reconnect's remount, or a background refresh).
-  function draftDialogs(root, submitted, eventType) {
-    const kept = new Set();
-    for (const dialog of root.querySelectorAll('dialog[open]')) {
-      if (submitted && dialog.contains(submitted)) continue;
-      // The reply to the dialog's own cancel closes it; anything else keeps it.
-      if (eventType && dialog.dataset.cancel === eventType) continue;
-      if (editedDialogs.has(dialog)
-        || [...dialog.querySelectorAll('input, textarea, select')].some(dirty)) kept.add(dialog);
-    }
-    return kept;
-  }
-
   function patchElement(root, next, options) {
     if (!root || !next) return;
     if (options.pageUrl) {
@@ -581,10 +563,6 @@
       consumed: new Set(),
       drafts: new Map(),
       lookup: new Map(),
-      // An open dialog with typed input survives a patch that leaves it out:
-      // the server may not know it was opened by an event, and removing it
-      // would throw the draft away.
-      keep: draftDialogs(root, options.submitted, options.eventType),
     };
     for (const el of [root, ...root.querySelectorAll('[id]')]) {
       const id = key(el);
@@ -755,7 +733,7 @@
       }
     }
     for (const node of olds) {
-      if (node.parentNode === from && !context.consumed.has(node) && !context.keep.has(node)) {
+      if (node.parentNode === from && !context.consumed.has(node)) {
         touch(from, context);
         node.remove();
       }
@@ -944,10 +922,6 @@
   for (const kind of ['input', 'change']) {
     document.addEventListener(kind, (event) => {
       const control = event.target;
-      if (control instanceof Element) {
-        const dialog = control.closest('dialog');
-        if (dialog) editedDialogs.add(dialog);
-      }
       const form = control.form;
       if (!form || !form.dataset.event || !form.hasAttribute('data-change')) return;
       if (kind === 'input') pickedControls.delete(controlKey(control));
