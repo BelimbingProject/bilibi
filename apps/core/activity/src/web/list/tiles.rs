@@ -60,6 +60,25 @@ pub(super) struct Slot {
 }
 
 impl Slot {
+    /// A just-chosen slot: an untitled meeting whose Ends follows Starts.
+    pub(super) fn new(
+        clock: Clock,
+        start: jiff::Timestamp,
+        end: jiff::Timestamp,
+        assignee: Option<(i64, String)>,
+    ) -> Self {
+        Self {
+            clock,
+            start,
+            end,
+            follows: Some(end.duration_since(start)),
+            assignee,
+            title: String::new(),
+            kind: Kind::Meeting,
+            errors: Default::default(),
+            notice: String::new(),
+        }
+    }
     /// Reads the compact draft's fields: its title, kind, all-day box and its
     /// start and end (a date in a zone, or the date the all-day box keeps).
     pub(super) fn read(&mut self, form: &std::collections::HashMap<String, String>) -> Result<()> {

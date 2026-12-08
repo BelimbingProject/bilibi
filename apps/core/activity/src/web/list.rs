@@ -305,17 +305,7 @@ impl Index {
                         Ok(slot) => {
                             let (start, end) = slot_times(&slot, &clock);
                             let assignee = self.slot_assignee(db, scope, &slot).await?;
-                            self.slot = Some(Slot {
-                                clock,
-                                start,
-                                end,
-                                follows: Some(end.duration_since(start)),
-                                assignee,
-                                title: String::new(),
-                                kind: Kind::Meeting,
-                                errors: BTreeMap::new(),
-                                notice: String::new(),
-                            });
+                            self.slot = Some(Slot::new(clock, start, end, assignee));
                             self.notice = None;
                         }
                         Err(sentence) => self.notice = Some(CalendarNotice::Error(sentence)),
