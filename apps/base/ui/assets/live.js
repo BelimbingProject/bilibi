@@ -866,6 +866,18 @@
   document.addEventListener('bilibi:cancel-change', (event) => {
     clearTimeout(changeTimers.get(event.detail));
   });
+  // A picker raises its pick event and nothing else for the choice. The query
+  // typed to find the record stays in its box, and the browser reports it as
+  // changed when the pick's reply moves focus away, which a change form would
+  // send as a late search. The pick drops that one change (and the pending
+  // debounced send); typing in the box again clears the mark.
+  const pickedControls = new Set();
+  const controlKey = (control) => control.id || control.name;
+  document.addEventListener('bilibi:picked', (event) => {
+    const control = event.detail;
+    if (control.form) clearTimeout(changeTimers.get(control.form));
+    if (controlKey(control)) pickedControls.add(controlKey(control));
+  });
   // A control inside a mounted panel names no data-target of its own: the
   // panel's root carries it, as for bilibi:event below.
   function ownerTarget(el) {
@@ -902,6 +914,8 @@
       const control = event.target;
       const form = control.form;
       if (!form || !form.dataset.event || !form.hasAttribute('data-change')) return;
+      if (kind === 'input') pickedControls.delete(controlKey(control));
+      else if (pickedControls.delete(controlKey(control))) return;
       if (form.matches(draftSelector)) {
         editedDrafts.add(form);
         newerDrafts.set(form, ++sequence);
