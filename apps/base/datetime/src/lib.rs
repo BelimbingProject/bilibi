@@ -99,7 +99,8 @@ pub fn timezones() -> Vec<String> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DisplayContext {
     pub mode: Mode,
-    /// Company IANA zone; participates in `Mode::Company` only.
+    /// Company IANA zone, used in `Mode::Company` and by `Clock::resolve` when
+    /// `Mode::Local` has no usable browser zone.
     pub timezone: String,
     /// The regional code to format numbers with (see `bilibi_locale::Numbers`).
     pub locale: &'static str,
