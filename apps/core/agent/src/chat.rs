@@ -505,6 +505,12 @@ impl AgentAccess {
                 scope.mutation_context("agent_chat.conversation.create"),
             )
             .await?;
+        bilibi_authz::authorize_key(tx.sql(), scope, crate::contributions::CHAT_VIEW)
+            .await
+            .map_err(|error| match error {
+                Error::Forbidden => OAuthError::AccessDenied,
+                other => OAuthError::Other(other),
+            })?;
         let conv_id = id.clone();
         let title_owned = title.to_owned();
         tx.mutate(move |sql| {
@@ -673,12 +679,6 @@ impl AgentAccess {
                     _ => ChatError::Forbidden,
                 })?;
         let client = db.get_mut().await.map_err(db_err)?;
-        if !bilibi_authz::holds_proof(&**client, scope, crate::contributions::CHAT_VIEW)
-            .await
-            .unwrap_or(false)
-        {
-            return Err(ChatError::Forbidden);
-        }
         if !tenant_switch::is_enabled(&**client, &self.settings, scope.tenant())
             .await
             .map_err(ChatError::Backend)?
@@ -702,6 +702,12 @@ impl AgentAccess {
             .begin(client, scope.mutation_context("agent_chat.message.send"))
             .await
             .map_err(ChatError::Backend)?;
+        bilibi_authz::authorize_key(tx.sql(), scope, crate::contributions::CHAT_VIEW)
+            .await
+            .map_err(|error| match error {
+                Error::Forbidden => ChatError::Forbidden,
+                other => ChatError::Backend(other),
+            })?;
         let conv_row = tx
             .sql()
             .query_opt(

@@ -225,8 +225,8 @@ pub(crate) struct Exchange {
     pub(crate) client_identity: Option<ClientIdentity>,
     /// What the request operated on (`agent_targets.rs`).
     pub(crate) targets: Vec<Target>,
-    /// A successful `chat_next` that delivered nothing: an idle poll writes no
-    /// row, so polling cannot push real requests out of the activity views or
+    /// A successful `chat_next` that delivered and acknowledged nothing: an
+    /// idle poll writes no row, so polling cannot push real requests out of the activity views or
     /// make a connection read "just now" while it only waits.
     pub(crate) idle_poll: bool,
 }
@@ -1657,9 +1657,7 @@ async fn chat_next(State(app): State<App>, request: Request) -> Response {
             .map_err(chat_error)
     }
     .await;
-    let idle = result
-        .as_ref()
-        .is_ok_and(|body| no_messages(body.get("messages")));
+    let idle = result.as_ref().is_ok_and(is_idle_poll);
     let mut response = agent.answer(Some("agent_api.chat_next".into()), Vec::new(), result);
     if let Some(exchange) = response.extensions_mut().get_mut::<Exchange>() {
         exchange.idle_poll = idle;
@@ -1667,11 +1665,11 @@ async fn chat_next(State(app): State<App>, request: Request) -> Response {
     response
 }
 
-/// True when a `chat_next` answer carries an empty `messages` list.
-pub(crate) fn no_messages(messages: Option<&Value>) -> bool {
-    messages
-        .and_then(Value::as_array)
-        .is_some_and(Vec::is_empty)
+/// True when a `chat_next` answer carries empty `messages` and `acked` lists.
+pub(crate) fn is_idle_poll(answer: &Value) -> bool {
+    ["messages", "acked"]
+        .iter()
+        .all(|field| answer[*field].as_array().is_some_and(Vec::is_empty))
 }
 
 async fn chat_reply(State(app): State<App>, request: Request) -> Response {

@@ -296,7 +296,7 @@ fn answer(
     let idle_poll = operation == "mcp.chat_next"
         && matches!(&outcome, Outcome::Reply(reply)
             if reply.pointer("/result/isError").and_then(Value::as_bool) == Some(false)
-                && api::no_messages(reply.pointer("/result/structuredContent/messages")));
+                && reply.pointer("/result/structuredContent").is_some_and(api::is_idle_poll));
     let mut response = match outcome {
         Outcome::Accepted => StatusCode::ACCEPTED.into_response(),
         Outcome::Reply(reply) => api::reply(StatusCode::OK, record_urls(app, reply)),
