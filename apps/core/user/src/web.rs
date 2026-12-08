@@ -26,7 +26,7 @@ use std::sync::Arc;
 const BLANK: &str = "can't be blank";
 const INCORRECT: &str = "is incorrect";
 const CONFIRMATION_MISMATCH: &str = "does not match password";
-const UPDATED: &str = "Password changed. Your AI apps have been disconnected.";
+const UPDATED: &str = "Password changed. Your AI bots have been disconnected.";
 const NOT_UPDATED: &str = "Your password was not changed. Try again.";
 
 /// The field errors of the last attempt; values are never echoed back.
@@ -97,7 +97,7 @@ impl PasswordView {
             }))?,
             current: bilibi_ui::SettingsTab::Password,
             heading: "Update Password",
-            subheading: "At least 8 characters. Changing password will disconnect AI apps.",
+            subheading: "At least 8 characters. Changing password will disconnect AI bots.",
             current_password: secret(
                 "current_password",
                 "Current password",

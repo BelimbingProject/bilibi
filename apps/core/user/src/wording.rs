@@ -214,8 +214,8 @@ template!(
 );
 
 pub(crate) const TWO_FACTOR_SUBJECT: &str = "Your 2FA was reset";
-pub(crate) const TWO_FACTOR_ADMIN_BODY: &str = "An admin turned off your 2FA methods and disconnected your AI apps. Sign in and set up 2FA again in Settings.";
-pub(crate) const TWO_FACTOR_SYSTEM_BODY: &str = "A server administrator turned off your 2FA methods and disconnected your AI apps. Sign in and set up 2FA again in Settings.";
+pub(crate) const TWO_FACTOR_ADMIN_BODY: &str = "An admin turned off your 2FA methods and disconnected your AI bots. Sign in and set up 2FA again in Settings.";
+pub(crate) const TWO_FACTOR_SYSTEM_BODY: &str = "A server administrator turned off your 2FA methods and disconnected your AI bots. Sign in and set up 2FA again in Settings.";
 template!(
     TWO_FACTOR_RESET,
     Template {

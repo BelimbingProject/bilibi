@@ -13,7 +13,10 @@ use bilibi_agent_api::{valid_chat_id, ChatError, ChatRefusal};
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
-use std::{collections::BTreeSet, time::SystemTime};
+use std::{
+    collections::BTreeSet,
+    time::{Duration, SystemTime},
+};
 use tokio_postgres::Transaction;
 
 /// PostgreSQL LISTEN/NOTIFY channel for chat message delivery and shutoff wakes.
@@ -35,10 +38,21 @@ const THREAD_PAGE_SIZE: i64 = 50;
 /// Maximum replies an AI app may send to one staff message.
 pub const MAX_REPLIES_PER_MESSAGE: i64 = 5;
 pub(crate) const REASON_TENANT_OFF: &str = "An administrator turned AI Connect off in this tenant.";
-pub(crate) const REASON_SWITCHED_OFF: &str = "The AI app was switched off.";
+pub(crate) const REASON_SWITCHED_OFF: &str = "The AI bot was switched off.";
 pub(crate) const REASON_REVOKED: &str = "The AI connection was revoked.";
-pub(crate) const REASON_SESSION_ENDED: &str = "The browser session ended.";
-pub(crate) const REASON_TENANT_MOVED: &str = "The AI app moved to another tenant.";
+pub const REASON_SESSION_ENDED: &str = "The browser session ended.";
+/// How recently `chat_next` must have run for the app to count as listening.
+/// `chat_next` waits at most 25 seconds, so this covers an open poll and the gap before the next one.
+pub const CHAT_LISTENING: Duration = Duration::from_secs(90);
+
+/// Whether `heard_at` is inside [`CHAT_LISTENING`] of `now`.
+pub fn chat_app_listening(heard_at: Option<SystemTime>, now: SystemTime) -> bool {
+    heard_at.is_some_and(|at| {
+        now.duration_since(at)
+            .is_ok_and(|waited| waited <= CHAT_LISTENING)
+    })
+}
+pub(crate) const REASON_TENANT_MOVED: &str = "The AI bot moved to another tenant.";
 
 pub(crate) fn pg_err(error: tokio_postgres::Error) -> ChatError {
     ChatError::Backend(Error::from(error))
@@ -179,7 +193,7 @@ fn addressed_app<'a>(
         (Some(app), None) => Ok(app),
         (None, _) => Err(ChatError::Invalid {
             field: "message".into(),
-            message: format!("@{handle} is not one of your switched-on AI apps in this tenant."),
+            message: format!("@{handle} is not one of your switched-on AI bots in this tenant."),
         }),
     }
 }
@@ -252,6 +266,10 @@ pub struct AddressableApp {
     pub connection_id: i64,
     pub handle: String,
     pub label: String,
+    /// When this app last called `chat_next`, if it ever has.
+    pub heard_at: Option<SystemTime>,
+    /// An open or recent `chat_next` poll, from [`chat_app_listening`].
+    pub listening: bool,
 }
 
 /// Summary row for `/ai/chat` (FlexTable).
@@ -433,7 +451,8 @@ impl AgentAccess {
             client
                 .query(
                     "SELECT c.id, c.handle, COALESCE(c.display_label, c.agent_id), \
-                            c.enabled_session_id, c.tenant_id, c.user_id, c.identity_id \
+                            c.enabled_session_id, c.tenant_id, c.user_id, c.identity_id, \
+                            c.chat_heard_at \
                      FROM core_agent_connections c \
                      WHERE c.revoked_at IS NULL \
                        AND c.handle IS NOT NULL \
@@ -449,7 +468,8 @@ impl AgentAccess {
             client
                 .query(
                     "SELECT c.id, c.handle, COALESCE(c.display_label, c.agent_id), \
-                            c.enabled_session_id, c.tenant_id, c.user_id, c.identity_id \
+                            c.enabled_session_id, c.tenant_id, c.user_id, c.identity_id, \
+                            c.chat_heard_at \
                      FROM core_agent_connections c \
                      WHERE c.revoked_at IS NULL \
                        AND c.handle IS NOT NULL \
@@ -471,6 +491,7 @@ impl AgentAccess {
             let conn_tenant: i64 = row.get(4);
             let conn_user: i64 = row.get(5);
             let conn_identity: Option<i64> = row.get(6);
+            let heard_at: Option<SystemTime> = row.get(7);
             if !self
                 .holder_live(
                     &**client,
@@ -483,10 +504,13 @@ impl AgentAccess {
             {
                 continue;
             }
+            let now = SystemTime::now();
             apps.push(AddressableApp {
                 connection_id: id,
                 handle,
                 label,
+                listening: chat_app_listening(heard_at, now),
+                heard_at,
             });
         }
         Ok(apps)
@@ -725,7 +749,7 @@ impl AgentAccess {
         if mentions.len() > 1 {
             return Err(ChatError::Invalid {
                 field: "message".into(),
-                message: "Address one AI app per message.".into(),
+                message: "Address one AI bot per message.".into(),
             });
         }
         let addressable =
@@ -758,14 +782,14 @@ impl AgentAccess {
                 None => {
                     return Err(ChatError::Invalid {
                         field: "message".into(),
-                        message: "The app that last replied is no longer switched on in this tenant. Address an AI app with @handle.".into(),
+                        message: "The app that last replied is no longer switched on in this tenant. Address an AI bot with @handle.".into(),
                     });
                 }
             }
         } else {
             return Err(ChatError::Invalid {
                 field: "message".into(),
-                message: "Address one of your switched-on AI apps with @handle.".into(),
+                message: "Address one of your switched-on AI bots with @handle.".into(),
             });
         };
         let message = self

@@ -50,7 +50,7 @@ The company page lists every customisation with its undo action in one table. It
 
 Use **Restore default** on a label override, **Archive** on an active field or **Restore** on an archived field, **Restore standard setting** on a company setting, **Restore standard order** on a menu group, **Withdraw workspace** on a published layout, **Remove pin** on a shortcut or **Restore default** on a personal landing page, dashboard region or display currency. Each action requires the owning module's write permission. A notice names any sections you lack permission to read.
 
-A row returns a customisation to its standard setting. Three undos have no row and go through an AI agent, which reads them from [customisation receipts](#customisation-receipts): returning a label, custom field, setting or menu order to an earlier value, discarding an initial watcher draft and restoring an earlier watcher activation.
+A row returns a customisation to its standard setting. Three undos have no row and go through an AI bot, which reads them from [customisation receipts](#customisation-receipts): returning a label, custom field, setting or menu order to an earlier value, discarding an initial watcher draft and restoring an earlier watcher activation.
 
 The company page shows the recorded change time when [Audit can match the current revision](../audit/README.md#record-revision-attribution). Its **Changed by** column requires `admin.audit.log.list` and otherwise displays **Restricted**. A person's own page has no **Changed by** column. Use the owner’s editor or agent operations to create or edit a customisation.
 
@@ -94,7 +94,7 @@ Contribute `changes` with the section. Boot refuses a section whose reads are mi
 | Company settings | [`base/settings_editor`](../settings_editor/README.md) | Every setting delegated to tenant administrators |
 | Menu order | [`base/menu_order`](../menu_order/README.md) | Every sibling group of the staff menu |
 
-Shared views can be removed from the Company customisations page. An initial unapproved watcher draft is discarded through an AI agent (`base.watchers.discard_draft`). Setup-pack additions appear under their owners.
+Shared views can be removed from the Company customisations page. An initial unapproved watcher draft is discarded through an AI bot (`base.watchers.discard_draft`). Setup-pack additions appear under their owners.
 
 ## Customisation receipts
 

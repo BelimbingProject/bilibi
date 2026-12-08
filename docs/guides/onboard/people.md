@@ -9,4 +9,4 @@ Invite each person and give them the access they need for their work.
 
 The copy belongs to your tenant and does not automatically gain permissions when Staff changes. Review it when installed features change.
 
-Next: [Doing this with AI](ai.md).
+The setup steps start with [Doing this with AI](ai.md).

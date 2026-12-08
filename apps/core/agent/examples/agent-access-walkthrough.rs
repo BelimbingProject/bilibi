@@ -378,15 +378,23 @@ async fn check_connections_ui(
         .and_then(|(_, rest)| rest.split_once("</td>"))
         .map(|(cell, _)| cell)
         .ok_or(Error::Internal)?;
-    let setup = initial.find("How to connect your AI app to BiliBi");
+    let setup = initial.find("How to connect your AI bot to Bilibi");
     let trouble = initial.find("Trouble connecting?");
     let role_caps = initial.find("AI permission limits by role");
+    let primary = initial.find("id=\"ai-device\"").is_some_and(|at| {
+        initial[at..]
+            .find('>')
+            .is_some_and(|end| initial[at..at + end].contains("bg-action"))
+    });
     if !status.contains(&format!("id=\"connection-toggle-{id}\""))
         || !initial.contains(&format!(
             "id=\"connection-label-{id}\" data-hook=\"InlineEdit\""
         ))
         || initial.contains("rename-connection-dialog")
         || !matches!((setup, trouble, role_caps), (Some(a), Some(b), Some(c)) if a < b && b < c)
+        || !initial.contains("chat_next")
+        || !initial.contains("Test connection")
+        || !primary
     {
         return Err(Error::Internal);
     }

@@ -406,7 +406,7 @@ impl Show {
             "{}{}, ",
             version.drafted_by,
             if version.drafted_via == "agent" {
-                "'s AI agent"
+                "'s AI bot"
             } else {
                 ""
             }
@@ -505,7 +505,7 @@ impl Show {
                     .iter()
                     .map(|(_, why)| sentence(why))
                     .collect();
-                lines.push("Draft a new version that fixes this; your AI agent can draft it from plain words.".into());
+                lines.push("Draft a new version that fixes this; your AI bot can draft it from plain words.".into());
                 body.push(&render(Alert {
                     kind: StatusKind::Error,
                     id: &format!("{dom}-problems"),

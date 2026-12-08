@@ -20,12 +20,12 @@
 {{ role_cap_modal }}
 {% if show_setup %}
 <div id="ai-setup" class="ui-before ui-surface">
-{% call ui::card(id="ai-connect", title="How to connect your AI app to BiliBi") %}
+{% call ui::card(id="ai-connect", title="How to connect your AI bot to Bilibi") %}
 <div class="ui-surface" data-hook="ClipboardCopy">
-<p class="text-ink-muted">Give this prompt to your AI app. If it needs approval, open the link it gives you on this device.</p>
-{% call ui::copy_box(id="ai-prompt", label="Prompt for your AI app", text=prompt_text, copy_label="Copy prompt") %}{% endcall %}
+<p class="text-ink-muted">Give this prompt to your AI bot. If it needs approval, open the link it gives you on this device.</p>
+{% call ui::copy_box(id="ai-prompt", label="Prompt for your AI bot", text=prompt_text, copy_label="Copy prompt") %}{% endcall %}
 <p class="text-ink-muted">If the app gives you a code without a link, enter it here.</p>
-{% call ui::button(id="ai-device", href=device_href) %}Enter a code{% endcall %}
+{% call ui::button(id="ai-device", href=device_href, variant=bilibi_ui::ButtonVariant::Primary) %}Enter a code{% endcall %}
 </div>
 {% endcall %}
 {% call ui::fold(id="ai-trouble", title="Trouble connecting?") %}
@@ -36,7 +36,7 @@
 <li>Codex: <code id="ai-manual-codex" class="break-all">codex mcp add {{ server_name }} --url {{ address }}</code>. Run <code>codex mcp login {{ server_name }}</code> to sign in.</li>
 </ul>
 {% if local_help %}
-<p>An AI app needs a network path to this private installation. Use an app that can already reach it or configure a tunnel.</p>
+<p>An AI bot needs a network path to this private installation. Use an app that can already reach it or configure a tunnel.</p>
 <p>If Claude Code in WSL does not trust the certificate, run <code id="ai-local-help-command" class="break-all">export NODE_EXTRA_CA_CERTS="$(mkcert -CAROOT)/rootCA.pem"</code> and add it to your shell startup file.</p>
 {% endif %}
 {% if plugin %}

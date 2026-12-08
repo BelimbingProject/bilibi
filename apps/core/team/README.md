@@ -75,7 +75,7 @@ A missing team or another tenant's is `Refused(NotFound)`; a caller without `tea
 
 - **`/teams`** (Core menu, `teams.view`): search by name, filter by kind or by "Sub-teams of". "+ Team" opens the create dialog: name, kind, parent team, company and leads, chosen with the staff picker (`UserService::search_staff` under `teams.manage`).
 - **`/teams/{id}`**: Details read first and edit in place (name, kind, parent team, company), with the leads, the leads above and **Roles**: each role the team gives, with a remove button, and "+ Add role", which offers only the roles the reader may give. Taking a role away asks first. **Members** lists leads first: "+ Add members" opens the staff picker; each row has a Lead on/off switch and a remove button; ticking several rows offers "Remove from team". **Sub-teams** lists up to 25 and links to the filtered list for more; "+ Sub-team" opens the same create dialog with the parent filled in. History is in the header.
-- **Many keys, one operation.** "+ Add members", dropping staff from the Users list onto the Teams tile, the users list's "Add to team" (Non-local actions) and an AI agent all call `core.team.add_members`. A drop or "Add to team" opens the same review on `/teams`, where the person chooses the team.
+- **Many keys, one operation.** "+ Add members", dropping staff from the Users list onto the Teams tile, the users list's "Add to team" (Non-local actions) and an AI bot all call `core.team.add_members`. A drop or "Add to team" opens the same review on `/teams`, where the person chooses the team.
 
 ## Agent operations
 

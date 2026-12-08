@@ -150,7 +150,7 @@ printf '%s\n' "$CLOUDFLARE_API_TOKEN" | sudo scripts/install-server.sh create pr
 
 `--staff-bind` takes the server's private or VPN IP and binds Caddy’s staff block to that address. `--public-bind` binds the public block to a different interface. Point each hostname at its corresponding address. `--tls cloudflare` obtains certificates by DNS without making the staff address public; `--tls internal` is the alternative when every staff device trusts Caddy's local authority. If the machine has only one reachable address, an address allow-list on the staff block is a weaker last resort.
 
-For a tunnel running on the same server, use `--staff-bind 127.0.0.1 --public-bind 203.0.113.10` with the installation command above. Point the identity-aware tunnel at `https://127.0.0.1:443` and configure the staff hostname as both the HTTP Host and the TLS server name. Require the proxy’s identity check before staff sign-in. For a proxy running elsewhere, use a private staff IP and restrict ingress on that interface to the proxy. Send the public hostname directly to the public Caddy address. Staff invitation and password-reset links intentionally require that same private path. If a cloud identity provider or AI application must reach the staff machine edge, publish only the [machine paths](#a-firewall-identity-proxy-or-cdn-in-front-of-bilibi), with the provider or application authentication that fits that path; do not publish all staff pages.
+For a tunnel running on the same server, use `--staff-bind 127.0.0.1 --public-bind 203.0.113.10` with the installation command above. Point the identity-aware tunnel at `https://127.0.0.1:443` and configure the staff hostname as both the HTTP Host and the TLS server name. Require the proxy’s identity check before staff sign-in. For a proxy running elsewhere, use a private staff IP and restrict ingress on that interface to the proxy. Send the public hostname directly to the public Caddy address. Staff invitation and password-reset links intentionally require that same private path. If a cloud identity provider or an AI bot must reach the staff machine edge, publish only the [machine paths](#a-firewall-identity-proxy-or-cdn-in-front-of-bilibi), with the provider or application authentication that fits that path; do not publish all staff pages.
 
 ## Which certificate should I use?
 
@@ -552,11 +552,11 @@ Startup also reads the instance role from settings. If the database is not migra
 
 The address must be the exact public origin people browse, without a path, query or credentials. TLS may terminate at your reverse proxy while Bilibi listens on a private HTTP socket. A Dev installation may use HTTP only on `localhost` or a loopback IP. Token issuance rechecks the stored instance role, so changing a running Dev copy to Staging or Production also requires HTTPS.
 
-AI apps register themselves without an operator-maintained client list. Their return addresses must use HTTPS, except HTTP callbacks to the person's own loopback address. Each app supplies its own callback paths; loopback ports may vary. See [Agent](../apps/core/agent/README.md#client-registration) for matching and retention rules.
+AI bots register themselves without an operator-maintained client list. Their return addresses must use HTTPS, except HTTP callbacks to the person's own loopback address. Each app supplies its own callback paths; loopback ports may vary. See [Agent](../apps/core/agent/README.md#client-registration) for matching and retention rules.
 
 ## A firewall, identity proxy or CDN in front of Bilibi
 
-AI apps are programs, not browsers. A browser check in front of Bilibi lets a person through and blocks the app, usually after its sign-in already worked.
+AI bots are programs, not browsers. A browser check in front of Bilibi lets a person through and blocks the app, usually after its sign-in already worked.
 
 | | |
 | --- | --- |

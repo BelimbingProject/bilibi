@@ -48,7 +48,7 @@ CREATE INDEX companies_name_trgm
 
 | Part | Rule |
 | --- | --- |
-| `table` | A Grid table the contributing module owns; its id is the kind's id, its label the kind's name |
+| `table` | A Grid table the contributing module owns; its id is the kind's id in settings and on the results page, its label the kind's name |
 | `title` | Shown and protected (the label field usually) |
 | `.title_trigrams()` | Matches the protected text title by substring and close spelling. Requires a GIN index using `lower(title)` (`lower(bilibi_searchable(title))` with `.normalized()`) and `gin_trgm_ops` |
 | `subtitle` | Up to two fields; one the reader's role restricts is left out, one it masks shows only its partial value; a date-time shows as a date in the reader's display zone |
@@ -85,7 +85,7 @@ Discovery refuses a malformed declaration and a second one for the same table. B
 | Search box | Shell embed `shell.search.records`, rendered into the top bar's search dialog between Pages and Account (`bilibi_ui::SearchRecords`); calls `base.search.records` with `mode: suggest` | The best few records of each kind once the query is long enough; Enter or a click opens one; "All results" opens `/search` |
 | Results page | `/search?q=…&kind=…` (`FlexTable` on `ListState`); calls `base.search.records` | Every hit, grouped by kind as the search box groups them, with a kind filter counted per kind; the address is shareable |
 | Own settings | `/settings/search`, the Search tab of My Settings | A tick per kind the person may search, to keep it in or out of their results |
-| Agents | Operation `base.search.records`, guide `base.search` | The same page of hits: kind, record_kind, id, title, detail, state, link, updated, and the counts; `mode: suggest` gives the search box's few of each kind. `kind` is the search kind (the Grid table id, also the key of the search settings); `record_kind` is the spelling a record reference uses, such as a write's `related.kind`, when the kind is registered with `base/records`. Read a hit through its kind's own operations |
+| Agents | Operation `base.search.records`, guide `base.search` | The same page of hits: kind, record_kind, id, title, detail, state, link, updated, and the counts; `mode: suggest` gives the search box's few of each kind. `kind` is the search kind (the Grid table id, also the key of the search settings); `record_kind` is the spelling a record reference uses, such as a write's `related.kind`, when the kind is registered with `base/records`. A request may pass either spelling in `kind`. Read a hit through its kind's own operations |
 
 ## Settings
 

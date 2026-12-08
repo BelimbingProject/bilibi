@@ -16,7 +16,8 @@ Use the term in the first column for that thing. A word in the last column is a 
 | customer | The relationship role Customer (code `customer`). The other party buys from this company. | Platform. Company relationships. | client, buyer, customer account |
 | customer account | A person who signs in on the portal. | Platform. Customer portal. | client, customer (the relationship role) |
 | vendor | The relationship role Vendor (code `vendor`). The other party sells to this company. | Platform. Company relationships. | supplier, seller |
-| principal | A named actor with no account. It runs unattended work such as a schedule or a watcher. | Platform. Automation access, System principals. | service account, system user, bot |
+| principal | A named actor with no account. It runs unattended work such as a schedule or a watcher. | Platform. Automation access, System principals. | service account, system user |
+| AI bot | An AI a person connects to Bilibi. It acts as that person, with exactly their access. A principal is unattended and has no account. | Platform. AI Connect, AI Chat. | AI agent, AI app |
 | capability | One access key. A role or a direct grant gives it. | Platform. Access → Capabilities. | permission, right, privilege |
 | role | A named set of capabilities. Staff is the everyday role. | Platform. Access → Roles. | permission set, profile, relationship role |
 | relationship role | How two parties relate. The installed labels are Vendor, Customer, Prospect and Partner. | Platform. Company relationships. | role, supplier |

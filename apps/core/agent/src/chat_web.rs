@@ -24,7 +24,7 @@ use std::{
 };
 
 pub(crate) const CHAT_LIST_PATH: &str = "/ai/chat";
-pub(crate) const CHAT_DESCRIPTION: &str = "Talk with your own connected AI apps.";
+pub(crate) const CHAT_DESCRIPTION: &str = "Talk with your own connected AI bots.";
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
@@ -42,7 +42,7 @@ fn chat_columns() -> Result<ListColumns> {
         "agent-chat-list",
         vec![
             BuiltinColumn::new("title", "Conversation"),
-            BuiltinColumn::new("app", "Last AI app"),
+            BuiltinColumn::new("app", "Last AI bot"),
             BuiltinColumn::new("messages", "Messages"),
             BuiltinColumn::new("status", "Last status"),
             BuiltinColumn::new("updated", "Updated"),
@@ -183,6 +183,18 @@ impl ChatListPage {
             Err(OAuthError::Other(e)) => return Err(e),
             Err(_) => return Err(Error::Forbidden),
         };
+        let listening_handles: HashMap<String, bool> = if tenant_ai_enabled {
+            self.pages
+                .access
+                .addressable_chat_apps(db, scope)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|app| (app.handle, app.listening))
+                .collect()
+        } else {
+            HashMap::new()
+        };
         let rows = items
             .into_iter()
             .map(|item| {
@@ -204,7 +216,15 @@ impl ChatListPage {
                     (None, None) => Html::text("—"),
                 };
                 let status_cell = match item.last_status.as_deref() {
-                    Some(code) => status_badge(code)?,
+                    Some(code) => {
+                        let listening = item
+                            .last_app_handle
+                            .as_ref()
+                            .and_then(|handle| listening_handles.get(handle))
+                            .copied()
+                            .unwrap_or(false);
+                        status_badge(code, listening)?
+                    }
                     None => Html::text("—"),
                 };
                 let updated_cell = Html::render(&ChatInstant {
@@ -539,13 +559,20 @@ impl ChatDetailPage {
         } else {
             Vec::new()
         };
+        let listening: HashMap<i64, bool> = apps
+            .iter()
+            .map(|app| (app.connection_id, app.listening))
+            .collect();
         let oldest_seq = raw_messages.first().map(|m| m.seq);
         let messages = raw_messages
             .into_iter()
             .map(|msg| {
                 let from_staff = msg.direction == "staff";
                 let badge = if from_staff {
-                    status_badge(&msg.status)?
+                    status_badge(
+                        &msg.status,
+                        listening.get(&msg.connection_id).copied().unwrap_or(false),
+                    )?
                 } else {
                     Html::EMPTY
                 };
@@ -589,7 +616,7 @@ impl ChatDetailPage {
         .map_err(|_| Error::Internal)?;
         let help_text = match detail.default_app {
             Some(app) => format!("Messages with no @ go to @{} (last replied).", app.handle),
-            None => "Type @ to pick one of your switched-on AI apps.".into(),
+            None => "Type @ to pick one of your switched-on AI bots.".into(),
         };
         let mut message_field = Field::named("message")
             .id("chat-message-input")
@@ -605,7 +632,7 @@ impl ChatDetailPage {
         let thread_empty = Html::render(
             &EmptyState::missing(
                 "No messages yet",
-                "Address one of your switched-on AI apps below with @handle.",
+                "Address one of your switched-on AI bots below with @handle.",
             )
             .id("chat-thread-empty"),
         )
@@ -630,13 +657,37 @@ impl ChatDetailPage {
             .map_err(|_| Error::Internal)?;
             let no_apps_empty = Html::render(
                 &EmptyState::missing(
-                    "No AI apps switched on",
+                    "No AI bots switched on",
                     "Switch one on in AI Connect before sending a message.",
                 )
                 .id("chat-no-apps")
                 .action(no_apps_link),
             )
             .map_err(|_| Error::Internal)?;
+            let mut lines = Vec::new();
+            for app in &apps {
+                // TODO(copy): Listening and Not listening.
+                let state = if app.listening {
+                    "Listening"
+                } else {
+                    "Not listening"
+                };
+                let mut line = Html::text(&format!("@{} · {state}", app.handle));
+                if let Some(at) = app.heard_at {
+                    line.push(&Html::text(" · "));
+                    let when = instant(&display, format!("chat-heard-{}", app.connection_id), at)?;
+                    line.push(
+                        &Html::render(&ChatInstant { instant: when })
+                            .map_err(|_| Error::Internal)?,
+                    );
+                }
+                lines.push(line);
+            }
+            let presence = if lines.is_empty() {
+                Html::EMPTY
+            } else {
+                Html::render(&AppPresence { lines }).map_err(|_| Error::Internal)?
+            };
             let choices = apps
                 .into_iter()
                 .map(|app| MentionChoice {
@@ -644,18 +695,22 @@ impl ChatDetailPage {
                     label: app.label,
                 })
                 .collect();
-            Html::render(&MentionInput {
-                id: "chat-composer".into(),
-                form_id: "chat-send-form".into(),
-                event: "send_chat_message".into(),
-                chips_label: "Switched on:".into(),
-                choices,
-                empty_choices: no_apps_empty,
-                menu_label: "Switched-on AI apps".into(),
-                field: message_field,
-                actions: send_actions,
-            })
-            .map_err(|_| Error::Internal)?
+            let mut composer = presence;
+            composer.push(
+                &Html::render(&MentionInput {
+                    id: "chat-composer".into(),
+                    form_id: "chat-send-form".into(),
+                    event: "send_chat_message".into(),
+                    chips_label: "Switched on:".into(),
+                    choices,
+                    empty_choices: no_apps_empty,
+                    menu_label: "Switched-on AI bots".into(),
+                    field: message_field,
+                    actions: send_actions,
+                })
+                .map_err(|_| Error::Internal)?,
+            );
+            composer
         } else {
             Html::EMPTY
         };
@@ -769,8 +824,10 @@ impl LiveState<Scope, Error> for ChatDetailPage {
     }
 }
 
-fn status_badge(code: &str) -> Result<Html> {
+fn status_badge(code: &str, listening: bool) -> Result<Html> {
     let (kind, label) = match code {
+        // TODO(copy): "Not listening" when a queued message has no recent chat_next.
+        "queued" if !listening => (BadgeKind::Warning, "Not listening"),
         "queued" => (BadgeKind::Neutral, "Queued"),
         "delivered" => (BadgeKind::Warning, "Delivered"),
         "read" => (BadgeKind::Plain, "Read"),
@@ -779,4 +836,13 @@ fn status_badge(code: &str) -> Result<Html> {
         _ => (BadgeKind::Neutral, code),
     };
     Html::render(&Badge::status(kind, label)).map_err(|_| Error::Internal)
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<ul id="chat-app-presence" class="mb-2 space-y-1 text-sm text-ink-muted">{% for line in lines %}<li>{{ line }}</li>{% endfor %}</ul>"#,
+    ext = "html"
+)]
+struct AppPresence {
+    lines: Vec<Html>,
 }

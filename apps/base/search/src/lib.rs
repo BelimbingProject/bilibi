@@ -229,7 +229,11 @@ impl Search {
         self.kinds
     }
     pub fn kind(&self, id: &str) -> Option<&'static Kind> {
-        self.kinds.iter().find(|kind| kind.id == id)
+        self.kinds.iter().find(|kind| kind.id == id).or_else(|| {
+            self.kinds
+                .iter()
+                .find(|kind| kind.record_kind == Some(id))
+        })
     }
 
     /// Whether this person may search records, with the query length in

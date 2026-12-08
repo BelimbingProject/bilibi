@@ -4,7 +4,7 @@
 
 **Not for:** a check that must stop a save (keep it in your operation), per-tenant code branches, or a workflow or approval engine of your own.
 
-A watcher is data ([ADR 28](../../../docs/architecture/decisions/28-tenant-customisation-is-data-on-shared-servers.md), [ADR 31](../../../docs/architecture/decisions/31-tenant-watchers-run-after-commit-as-one-bounded-principal.md), #682). It says: when a trigger event happens to a record, if these conditions over the record's fields hold, run these actions. Omit `if` to act on every event of the watched kind. A person drafts it on the Watchers page or through an AI agent; an administrator approves one fixed version; that version runs on every new event, with no AI beyond an optional declared [AI observation](#ai-observations).
+A watcher is data ([ADR 28](../../../docs/architecture/decisions/28-tenant-customisation-is-data-on-shared-servers.md), [ADR 31](../../../docs/architecture/decisions/31-tenant-watchers-run-after-commit-as-one-bounded-principal.md), #682). It says: when a trigger event happens to a record, if these conditions over the record's fields hold, run these actions. Omit `if` to act on every event of the watched kind. A person drafts it on the Watchers page or through an AI bot; an administrator approves one fixed version; that version runs on every new event, with no AI beyond an optional declared [AI observation](#ai-observations).
 
 ## What a watcher is
 
@@ -97,7 +97,7 @@ A `do` step can carry a named JavaScript function body under `script`. The conne
 - **Drafting runs nothing.** A new version of a running watcher runs only once approved; until then the earlier version keeps running.
 - **A queued run keeps its pinned version.** If another version is approved, the watcher is switched off, or it is switched off and on before the run acts, the run is refused (`stale_version`, `watcher_off`, `stale_activation`); nothing silently swaps in the new watcher or activation.
 - **Installed bindings are pinned.** Approval stores a fingerprint of the condition fields' types, choices and source mappings (for a custom field, of the trigger's record or a linked one, its type and value SQL while it is offered to watchers), every linked table's join and key bindings, the trigger bindings and the action schemas. A changed catalog refuses execution (`catalog_changed`) and marks the watcher **Needs review** until a new version is approved.
-- **Earlier approved versions can be restored.** Ask an AI agent to restore one (`base.watchers.restore`); no page offers it. A refusal leaves the version running now active.
+- **Earlier approved versions can be restored.** Ask an AI bot to restore one (`base.watchers.restore`); no page offers it. A refusal leaves the version running now active.
 - **Approval never delegates more.** The approver must hold All reach for every capability the watcher reads or acts on, including linked tables; Own or Team reach cannot approve or switch on tenant-wide automation; a watcher cannot reach a field the principal may not read.
 
 ## How a run works
@@ -212,7 +212,7 @@ For a draft with an [AI observation](#ai-observations), the trial first picks th
 
 ## Setup packs
 
-Export a latest unapproved version and preview it as a new destination draft through [Setup packs](../setup_packs/README.md). A script step travels once its source and examples pass the customer-value scan described there (`src/transfer_scan.rs`). Reverse an initial unapproved draft through an AI agent (`base.watchers.discard_draft`). The operation refuses a watcher after it has been revised or approved.
+Export a latest unapproved version and preview it as a new destination draft through [Setup packs](../setup_packs/README.md). A script step travels once its source and examples pass the customer-value scan described there (`src/transfer_scan.rs`). Reverse an initial unapproved draft through an AI bot (`base.watchers.discard_draft`). The operation refuses a watcher after it has been revised or approved.
 
 ## Tables
 

@@ -465,7 +465,7 @@ impl Index {
             subtitle: DESCRIPTION,
             ..Header::default()
         })?;
-        let mut line = Html::text("Change a template with your AI app. Set it up in ");
+        let mut line = Html::text("Change a template with your AI bot. Set it up in ");
         line.push(&render(ActionLink {
             href: "/settings/ai-connections",
             body: Html::text("My settings › AI Connect"),

@@ -1602,7 +1602,9 @@ async fn main() {
     ensure(
         t_sess.elapsed() < Duration::from_secs(5)
             && sess_res.pointer("/result/structuredContent/error")
-                == Some(&json!("ai_switched_off")),
+                == Some(&json!("ai_session_ended"))
+            && sess_res.pointer("/result/structuredContent/message")
+                == Some(&json!("The browser session ended.")),
         &format!(
             "ending browser session must end waiting chat_next immediately (elapsed={}ms res={sess_res})",
             t_sess.elapsed().as_millis()
@@ -1617,6 +1619,26 @@ async fn main() {
     ensure(
         q1_after.status == "not_delivered",
         "ending browser session must mark queued message Not delivered",
+    );
+    let heard: bool = {
+        let c = db.get().await.expect("db");
+        c.query_one(
+            "SELECT EXISTS(SELECT 1 FROM core_agent_connections WHERE chat_heard_at IS NOT NULL)",
+            &[],
+        )
+        .await
+        .expect("heard")
+        .get(0)
+    };
+    let now = std::time::SystemTime::now();
+    ensure(
+        heard
+            && bilibi_agent::chat_app_listening(Some(now), now)
+            && !bilibi_agent::chat_app_listening(
+                now.checked_sub(std::time::Duration::from_secs(120)),
+                now,
+            ),
+        "chat_next stamps when the bot was last heard, and only a recent poll is listening",
     );
     println!("OK 9: real tenant shutoff, queue depth cap, reply rate limit, and browser session end verified");
 

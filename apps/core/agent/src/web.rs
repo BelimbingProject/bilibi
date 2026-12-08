@@ -288,7 +288,7 @@ impl BrowserReviewPage {
                 match review.status.as_str() {
                     "open" => (
                         "Review cancelled",
-                        "This review ended when its AI connection or browser session ended. Start a new review from the AI app if the changes are still needed.",
+                        "This review ended when its AI connection or browser session ended. Start a new review from the AI bot if the changes are still needed.",
                     ),
                     "saved" | "edited_and_saved" => (
                         "Review complete",
@@ -299,12 +299,12 @@ impl BrowserReviewPage {
                         if review.cancelled_by_tenant_switch {
                             crate::tenant_switch::TENANT_OFF_REVIEW_REASON
                         } else {
-                            "This review ended when its AI connection or browser session ended. Start a new review from the AI app if the changes are still needed."
+                            "This review ended when its AI connection or browser session ended. Start a new review from the AI bot if the changes are still needed."
                         },
                     ),
                     "replaced" => (
                         "Review replaced",
-                        "A newer review replaced this one, so nothing here can be approved. Open the newer review from the AI app or the bell's To do list.",
+                        "A newer review replaced this one, so nothing here can be approved. Open the newer review from the AI bot or the bell's To do list.",
                     ),
                     "uncertain" => (
                         "Review outcome needs checking",
@@ -1069,6 +1069,9 @@ enum ConnectionsEvent {
     WorkHere {
         id: String,
     },
+    TestConnection {
+        id: String,
+    },
     Permission {
         id: String,
     },
@@ -1157,6 +1160,7 @@ struct ConnectionRefusalCell {
 struct ConnectionStatus<'a> {
     toggle: Html,
     detail: &'a str,
+    test: Html,
     work_here: Html,
 }
 
@@ -1393,6 +1397,13 @@ impl ConnectionsPage {
                             } else {
                                 format!("Working in {tenant}")
                             }
+                        } else if row.enabled {
+                            if last_use.contains_key(&row.id.to_string()) {
+                                // TODO(copy): live confirmation the app has called.
+                                "Connected".to_owned()
+                            } else {
+                                "Not used yet".to_owned()
+                            }
                         } else {
                             String::new()
                         }
@@ -1468,6 +1479,16 @@ impl ConnectionsPage {
                         })
                         .map_err(|_| Error::Internal)?,
                         detail: &row.status,
+                        test: Html::render(&Button {
+                            id: &format!("connection-test-{}", row.id),
+                            event: "test_connection",
+                            name: "id",
+                            value: &row.id,
+                            // TODO(copy): the control's label.
+                            body: Html::text("Test connection"),
+                            ..Button::default()
+                        })
+                        .map_err(|_| Error::Internal)?,
                         work_here: if row.working_in_other {
                             Html::render(&Button {
                                 id: &format!("connection-work-here-{}", row.id),
@@ -1556,7 +1577,7 @@ impl ConnectionsPage {
         table.empty = Some(TableEmpty::State(if let Some(error) = error {
             EmptyState::missing("Connections unavailable", error).id("connections-error")
         } else {
-            EmptyState::missing("No AI apps connected", "").id("connections-empty")
+            EmptyState::missing("No AI bots connected", "").id("connections-empty")
         }));
         let render = |rendered: askama::Result<Html>| rendered.map_err(|_| Error::Internal);
         let auto_save_modal = match &self.pending_permission {
@@ -1716,6 +1737,25 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                 id,
                             )
                             .await?;
+                        }
+                        ConnectionsEvent::TestConnection { id } => {
+                            let id = parse_connection_id(&id)?;
+                            let called = {
+                                let client = request.db.get().await?;
+                                self.pages
+                                    .integration
+                                    .own_agent_last_use(&**client, request.scope)
+                                    .await?
+                                    .contains_key(&id.to_string())
+                            };
+                            self.flash = Some(Flash {
+                                kind: if called {
+                                    StatusKind::Success
+                                } else {
+                                    StatusKind::Info
+                                },
+                                message: if called { "Connected" } else { "Not used yet" },
+                            });
                         }
                         ConnectionsEvent::WorkHere { id } => {
                             let id = parse_connection_id(&id)?;

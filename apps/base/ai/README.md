@@ -13,6 +13,7 @@
 | `generate(db, scope, Request)` | `Answer::Generated { text, provider, model, interaction_id }` or `Answer::Unavailable { reason }`; `Err` only for an invalid request or an infrastructure failure |
 | `availability(client, scope, provider, company)` | `Available { provider, model }` or `Unavailable(Disabled \| NotConfigured \| BudgetExhausted)`, from settings and today's system-principal budget alone: no call, no key read, no row. Pass `company` when a system principal handles one company's records so its `ai.company_enabled` switch is checked. Use it to hide or skip an AI action |
 | `interactions`, `interaction` | the log, behind `admin.system.ai-interaction.list` |
+| `base.ai.interaction.list`, `base.ai.interaction.get` | the same rows for an AI bot, behind the same capability. Metadata only: the log stores no prompt or reply text |
 
 The facade deletes nothing: only the reviewed retention schedule prunes the log (see Retention).
 

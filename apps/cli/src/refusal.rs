@@ -57,6 +57,12 @@ pub(crate) fn refusal(status: u16, body: &Value) -> Problem {
             described.unwrap_or("AI access is off for this connection"),
         )
         .help("Ask the person to switch this connection on at the settings address, then run the command again"),
+        // TODO(copy): the help line is new; the title reuses "The browser session ended."
+        (_, "ai_session_ended") => Problem::new(
+            &code,
+            described.unwrap_or("The browser session ended."),
+        )
+        .help("Ask the person to sign in again in the browser, then run the command again"),
         (_, "ai_tenant_off") => Problem::new(
             &code,
             described.unwrap_or("An administrator turned AI Connect off in this tenant"),
