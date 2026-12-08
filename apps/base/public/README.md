@@ -80,7 +80,7 @@ inventory::submit! { Contribution::new(PUBLIC_ACTIONS, "cx/forms.submit", proven
 | Check | When it fails | The owner |
 | --- | --- | --- |
 | Ticket: signed for this action with this site's key, spelled exactly as issued, at most a day old | 303 to `?expired=1` with the `carry` fields; counted as expired | not called |
-| Used before, or being used now (a double submit) | 303 to the first receipt again | not called |
+| Used before, or being used now (a double submit, also when the other copy used a single-use challenge token) | 303 to the first receipt again | not called |
 | Trap field filled, or sent back sooner than `min_fill_seconds` | spam: a receipt whose page reads as accepted; counted | not called |
 | Challenge: the action sets `Checks::challenge`, the tenant setting `public.challenge` is on, an extension is installed, and `public[challenge]` is missing, too long or fails its check | 303 to `?challenge=1` with the `carry` fields; the ticket stays unused | not called |
 | Places: this hour's receipts for the subject (spam not counted) under the tenant setting, counted under one PostgreSQL lock so every server shares it | 303 to `?busy=1` with the `carry` fields; counted as busy | not called |

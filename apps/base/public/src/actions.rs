@@ -566,6 +566,24 @@ impl Public {
         tx.commit().await
     }
 
+    /// Whether the ticket already has a receipt.
+    async fn replayed(
+        &self,
+        db: &mut Db,
+        tenant: i64,
+        id: &str,
+        ticket_hash: &[u8],
+    ) -> Result<bool> {
+        let client = db.get().await?;
+        Ok(client
+            .query_opt(
+                "SELECT 1 FROM public_receipts WHERE tenant_id=$1 AND action=$2 AND ticket_hash=$3",
+                &[&tenant, &id, &ticket_hash],
+            )
+            .await?
+            .is_some())
+    }
+
     /// The host's call for a POST to an action: every check in order, then
     /// the owner, and the address the visitor is sent back to.
     pub async fn submit(&self, db: &mut Db, submission: Submission<'_>) -> Result<Local> {
@@ -624,17 +642,7 @@ impl Public {
             receipt_hash: &receipt_hash,
         };
         // A ticket used before keeps its first answer.
-        let replay = {
-            let client = db.get().await?;
-            client
-                .query_opt(
-                    "SELECT 1 FROM public_receipts WHERE tenant_id=$1 AND action=$2 AND ticket_hash=$3",
-                    &[&tenant, &id, &ticket_hash],
-                )
-                .await?
-                .is_some()
-        };
-        if replay {
+        if self.replayed(db, tenant, id, &ticket_hash).await? {
             return receipt();
         }
         let age = now() - issued;
@@ -666,6 +674,11 @@ impl Public {
         if action.checks.challenge
             && self.verify_challenge(db, scope, &challenge).await? == Verdict::Fail
         {
+            // A double submit: the other copy used a single-use token and
+            // was accepted, so its receipt stands instead of a failed check.
+            if self.replayed(db, tenant, id, &ticket_hash).await? {
+                return receipt();
+            }
             return again("challenge");
         }
         let places = match action.checks.places_per_hour {
