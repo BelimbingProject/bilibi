@@ -44,6 +44,10 @@ pub enum Verdict {
 /// The Extension behind the port. `render` is the markup a page embeds.
 /// `verify` is called with the posted token and returns pass or fail. Neither
 /// call receives a sender address.
+///
+/// [`Public::submit`] calls `verify` while `db` holds the ticket's session
+/// lock, so `verify` releases `db` only when [`Db::has_session_state`] is
+/// false, and bounds its provider call with a timeout.
 pub trait Challenge: Send + Sync {
     fn render<'a>(&'a self, db: &'a mut Db, scope: &'a PublicScope) -> ChallengeFuture<'a, Html>;
     fn verify<'a>(
