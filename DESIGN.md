@@ -16,9 +16,16 @@ Bilibi is warm, compact workflow software for long operational sessions. This fi
 
 Professional, compact, warm, trustworthy. Dense enough for operations, calm enough for judgment.
 
-- Success means users finish real work faster and leave.
 - The interface is the brand. It is not a marketing site and not generic enterprise gray.
 - Less, but better. Every surface, label and control must earn its place.
+
+## Joy bar
+
+A feature is done when a first-time person, or their AI, finishes the real task faster and more easily than with a spreadsheet or traditional software, and then leaves. Passing CI does not prove it.
+
+- **Count the friction.** Walk the task and count the steps, dead ends, waits and unclear messages. Every one you remove is part of the work.
+- **A block needs a real risk.** A refusal, gate or extra confirmation that stops no real security, money or data-loss risk is a bug. Remove it.
+- **Prove it from a fresh start.** Run each key journey end to end in a new tenant with realistic, messy data (blank fields, duplicates, odd spellings, a real import file), not only with prepared fixtures.
 
 ## Principles
 
@@ -181,7 +188,7 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 - Keep rarely used parts out of the way: `Fold` folds a part under a one-line summary of what it holds and opens itself on an error; `AddMore` ("+ Add address line 2") reveals one more optional field.
 - A greyed field says why, in one line near the field that unlocks it.
 - **Coded choices are a searchable `Combobox`** showing code and name ("MYR · Malaysian ringgit"), never a plain select of codes. Typing also finds the common name people use (RMB for CNY, RM for MYR); the field stores the standard code.
-- **A field that picks another record uses the same combobox.** It needs no hint telling people to type. See [Record references](apps/base/ui/README.md#record-references) for how `RecordPicker` displays matches.
+- **A field that picks another record uses the same combobox,** with no separate search field. It needs no hint telling people to type. See [Record references](apps/base/ui/README.md#record-references) for how `RecordPicker` displays matches.
 - **Show results live.** A calculator or preview updates as the person types or chooses; no Convert or Calculate button.
 - **Familiar patterns win.** A currency converter is two rows of amount + currency, as on Google, with the rate's date and source in one small muted line above them.
 - This departs from the label-above layout on purpose; the shared macros own it, so no page styles its own label.
@@ -203,7 +210,8 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 - **Corners:** table frames are square. A card is flat only where it frames the table.
 - **Pagination:** the results count shows whenever there are rows. The rows-per-page selector and pager show only when another page exists; an empty list shows none. They live in the component.
 - **Settings:** the operator and company settings table opens each Value cell as a form with Save and Cancel (`InlineForm`). Enter saves; Escape cancels. Protected values ask for 2FA in the row.
-- **Empty:** `EmptyState` says why and offers the fix itself: a button straight to the form that clears it. Its words stay true: "Add the first rate" shows only while there is none.
+- **Empty:** `EmptyState` says why and offers the fix itself: a button straight to the form that clears it. Its words stay true: "Add the first rate" shows only while there is none. Hide an add control when it cannot add anything; do not explain its absence with an empty state.
+- **Counts:** a summary badge equals the sum of the counts on what it opens. Never link to an empty list, and never show an unlabeled "See all".
 - **Every row has a next step.** A row whose obvious action is not visible gets one ("Open book" on a company without a book).
 - **Row actions:** a *local* action works on the row's own record where it stands (edit, delete, archive, an on/off). It is a plain icon button on the row, with a tooltip that names it (`IconButton`). A *non-local* action takes the record to another module or kind of record ("Invite as customer" from a contact, "Add as customer" when Finance is mounted); other modules register them for that kind of record. Non-local actions sit in one "Non-local actions" icon button (Font Awesome `arrow-up-right-from-square`, `AddToMenu` in `apps/base/ui/src/drops.rs`) on the row and on the selection bar, and nowhere else. A row with no non-local action shows no "Non-local actions" button. No row of separate text action links.
   - Before: an exchange rate row had a menu button whose only item was Delete, so deleting took two clicks and hid what the row can do.
@@ -223,9 +231,9 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 
 ## Record pages
 
-- **Named actions on phones:** Header icon actions show their names beside the icons below `sm` (640 px) or on a coarse pointer, with targets at least 44 × 44 px. The same controls keep their events, links, disabled states and destructive colours; no action depends on a hover tooltip.
-
 *Read first, edit in place.* No Edit button and no separate edit route for the same facts.
+
+- **Named actions on phones:** Header icon actions show their names beside the icons below `sm` (640 px) or on a coarse pointer, with targets at least 44 × 44 px. The same controls keep their events, links, disabled states and destructive colours; no action depends on a hover tooltip.
 
 - A detail page is the header plus a stack of sections. See the [live panel layout contract](docs/live-pages.md#server-declared-panels-and-background-updates).
 - A section is a card with a heading, optional count, description and actions, then its facts or table.
@@ -293,7 +301,7 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 - **Portal layout** (ADR 16, `templates/portal.html`): what a tenant's customers see on `/portal`. A top bar, at least 28 px high and taller on touch screens, with the tenant's portal title and logo, the customer's name, My account and Sign out; the portal menu as one row of links below it, in its owners' `order` (not alphabetical), the longest route that is the page or its ancestor marked current; pages take their width from `PageVariant` like staff pages. The tab reads "page · portal title" with the tenant's logo as its icon. No sidebar, pins, tiles, search, bell, company switcher or status bar. Its anonymous pages use `PortalCard` for the portal site's title and logo and `PortalForm` for the form and links. *built*
 - **Workspace shell:** compact top bar, sidebar menu, status bar. Below `sm`, when an instance badge, tenant switcher or company label is shown, pins and secondary controls sit on a separate row so they leave room for it.
   - Top bar: sidebar toggle, the current company (when selected or selectable; nothing is shown when no desk is active and no switcher is offered). That label is a default, not a requirement for opening the page. Then pinned pages, search, notification bell, timezone and clock selector, theme selector. A saved time-display choice updates the selector and timestamps that follow it even while a page is loading. Earlier live replies leave the choice in effect. The same protection applies to a saved theme.
-  - The operator hosts tenants, each a separate customer with its own users, data, trading contacts and portal. A tenant may run one company or a group of legal entities. Desks switch between that group’s own companies; customers and suppliers are never switch targets. Accountants serving separate clients will switch tenants when that feature is built.
+  - The operator hosts tenants, each a separate customer with its own users, data, trading contacts and portal. A tenant may run one company or a group of legal entities. Desks switch between that group’s own companies; customers and suppliers are never switch targets. A person who belongs to more than one tenant switches between them with the tenant switcher in the top bar.
   - **Contacts you trade with, workplaces you work in.** A company becomes a workplace when people have desks there; the switcher lists your desks only; the top bar always means “I am working in X”. While a desk is selected, its label stays visible on every staff page; when no desk is selected and no switcher is offered, the top bar omits it. **Switch desk** opens **Your desks**, listing the person's explicit desks, marking the current one, with a type-to-find box past eight. A desk in an archived company stays listed with an Archived badge, also shown beside the top bar label while it is the current one: its records read, and nothing in it can be changed. A missing desk or current company never blocks a page. Company is a field on the record, not a session gate: authorization is the tenant and the role. A list shows every company the actor can see, with company as a column and a filter. A create form carries an explicit company field, defaulting to the current desk's company when there is one. A write does not need a current desk. The current desk stays a default and a convenience. Restricting a role to one company is possible later, and is not part of this. Office-wide pages keep the label as plain text, without the switcher. Choosing a desk reloads the page; other tabs reload at their next action. A person with one desk sees a plain label. People who may manage desks and the company grant and remove access on the company's **Company access** section (`People and access` tab) or the person's **Company access** section, through the same operation; they may grant themselves access, with the same audit.
   - Sidebar: the wordmark at the top (it opens the dashboard; when hidden on desktop, no brand or mark icon appears in the top bar), the menu, and the account entry at the bottom.
   - Status bar: the instance tag sits on the left when present. Staging and Production show the [packaged application version](apps/web/README.md#versions-bilibi-web-status). Dev shows the working version, a marker for uncommitted changes, and the listen address. The version label links to Software for viewers with access to the page, which shows installed Domain and Extension versions. See `docs/versions.md`.
@@ -330,9 +338,6 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 - **Only tiles that accept the records light up** while a drag lasts (a dashed selection-line outline and the action's name); the one under the pointer fills. A tile that does not accept them shows no change and refuses the drop.
 - **A drop opens the target's own review**, the dialog its button opens, with the record chosen. Nothing is written until the person confirms, and the confirm runs the target's existing operation: its permission check, rules and history. A drop carries references only (`kind:id`) and the target re-reads every record under the person's own scope.
 - **Rows are draggable only when a page the person may use accepts their kind;** the menu shows the same targets. A target that takes fewer records than are ticked stays in the menu, greyed, saying how many it takes.
-
-- Hide an add control when it cannot add anything; do not explain its absence with an empty state.
-- Use one searchable picker for each record choice, without a separate search field.
 
 ## Writing and tone
 
@@ -384,8 +389,6 @@ Interface copy follows [ASD-STE100](https://www.asd-ste100.org/) Simplified Tech
 
 ## Page review checklist
 
-Summary badges equal the sum of the counts on what they open; never render a link to an empty list or an unlabeled “See all”.
-
 Run this on every page you changed, in the browser at `APP_ORIGIN`, once with a mouse and once in touch mode (DevTools device emulation, coarse pointer). Every answer must be yes.
 
 1. Does every subtitle, hint and empty state say something the title and labels do not?
@@ -424,7 +427,5 @@ Shared shell and controls meet WCAG 2.2 AA. `scripts/contrast.py` checks the tex
 
 | Item | Status |
 | --- | --- |
-| Base events (`apps/base/events`) | In progress in a parallel change |
-| Sign-in attempt throttle | Not built |
 | Distributed notification fan-out | Not built. Broadcasts are process-local |
 | TLS for PostgreSQL connections | Not built |

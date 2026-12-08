@@ -4,7 +4,7 @@
 
 ## The short version
 
-Publish your application's protected setup tag, then download its setup archive, installer and server-tools assets. Verify `bilibi-server-tools.tar.gz` before you extract or run its root-owned script. Pin one release proof policy per instance: GitHub artifact attestations, or the operator's Ed25519 public key for builds from any CI. The runtime needs neither Cargo nor a Rust compiler; Production receives the tested programs and never builds them. On a fresh Ubuntu, Debian, Rocky Linux 10 or RHEL 10 server, a GitHub-attested application uses:
+Publish your application's protected `app-vX.Y.Z` tag, then download its setup archive, installer and server-tools assets. Verify `bilibi-server-tools.tar.gz` before you extract or run its root-owned script. Pin one release proof policy per instance: GitHub artifact attestations, or the operator's Ed25519 public key for builds from any CI. The runtime needs neither Cargo nor a Rust compiler; Production receives the tested programs and never builds them. On a fresh Ubuntu, Debian, Rocky Linux 10 or RHEL 10 server, a GitHub-attested application uses:
 
 ```sh
 sudo scripts/install-server.sh create production --role production --site app.example.com --public-site shop.example.com
@@ -41,7 +41,7 @@ sudo scripts/install-server.sh release production /path/to/bilibi-nightly-2026-1
 
 The third verifies and copies the program into `releases/1`, updates the database, points `current` at it and starts the service. The remaining commands set mail, create the first account and enable the installer for later owner-reviewed Software jobs. Open `https://app.example.com`, sign in with the owner's claimed account and Caddy serves the staff site. `https://shop.example.com` is the public listener's name: it serves a workspace's public site once that workspace gives its site the hostname, on **Administration › Public site** (which also turns the site on), or with `sudo scripts/install-server.sh public-hostname production --tenant 1 --hostname shop.example.com --on`. Until then it answers 404.
 
-Letting an AI assistant do the install? Give it [the Install Bilibi skill](install-with-ai/SKILL.md). Every command takes `--json` for one machine-readable line per step, with a stable error code and what to do next.
+Letting an AI assistant do the install? Give it [the Install Bilibi skill](install-with-ai/SKILL.md). The installation commands (`create`, `trust`, `release`, `installer`, `verify`, `mail`, `create-owner`, `switch`, `status`) take `--json` for one machine-readable line per step, with a stable error code and what to do next.
 
 ### Verify the server tools first
 
@@ -192,7 +192,7 @@ The role comes from **`instance.role` in the settings table**. The explicit inst
 
 | Role | Install value | Purpose | 2FA step-up |
 | --- | --- | --- | --- |
-| Dev | `development` | Try a locally built composition | Off, except role changes and other actions that always require a fresh code |
+| Dev | `development` | Try a published release before Staging | Off, except role changes and other actions that always require a fresh code |
 | Staging | `staging` | Test a release before Production | On |
 | Production | `production` | Run the tested release | On |
 
@@ -202,7 +202,7 @@ See [Server Instance](../apps/base/system/README.md#instance-identity-srcinstanc
 
 ## One machine or two
 
-**Dev and Production on one machine** use separate databases, ports and addresses. Build in a separate development checkout, install the release on Dev or Staging to check it, then promote the tested file to Production without rebuilding.
+**Dev and Production on one machine** use separate databases, ports and addresses. Publish a release from the application's trusted workflow, install it on Dev or Staging to check it, then promote the same file to Production without rebuilding.
 
 **Dev and Production on two machines** use the same verified release archive from GitHub, either downloaded directly or saved and uploaded again. Each instance keeps its own local release numbers, database and backup. No instance serves release files to another.
 
@@ -237,7 +237,7 @@ Step by step, we:
 4. Point `releases/current` at `<n>` and start the service. The instance's `current` is a fixed link to `releases/current`, so the link that moves lives in the folder the instance installer owns, and the installer can move it too; an instance created before this shape is converted the next time you run `create`, `installer`, `release` or `switch`. A job that finds an unconverted instance ends before the pause with "Nothing changed" and says to run `installer` or `create`.
 5. Check that the backend answers within 60 seconds. If it does not, point `current` back at the previous release and start that.
 
-If a terminal release fails after admission, fix the failure and publish a newer setup tag. See [Replay and rollback](architecture/decisions/35-server-release-proof-follows-installation-trust.md#replay-and-rollback) for the admission rules and audited rollback path.
+If a terminal release fails after admission, fix the failure and publish a newer `app-vX.Y.Z` tag. See [Replay and rollback](architecture/decisions/35-server-release-proof-follows-installation-trust.md#replay-and-rollback) for the admission rules and audited rollback path.
 
 `switch` goes to any kept release the same way, after checking its checksum:
 
@@ -304,7 +304,7 @@ For operator trust, add the detached proof:
 
 ```sh
 sudo scripts/install-server.sh installer production /path/to/bilibi-installer-x86_64-unknown-linux-gnu \
-  --tag setup-v1.0.0 --proof /path/to/bilibi-installer-x86_64-unknown-linux-gnu.proof.json
+  --tag app-v1.0.0 --proof /path/to/bilibi-installer-x86_64-unknown-linux-gnu.proof.json
 ```
 
 The script verifies the installer against the named instance’s pin, writes it to `/opt/bilibi/<instance>/installer` as root, enables its boot recovery service and path activation, and starts one recovery scan. Repeat the command for each instance that should use Software installs. Existing instances gain the new units when an operator reruns this same `installer` command. A stopped job is settled as described in [If the server restarts mid-way](../apps/installer/README.md#if-the-server-restarts-mid-way).
@@ -340,7 +340,7 @@ Owner claim: sent
 | `claimed` | Password and 2FA are set up: the install is finished |
 | `mail-not-ready`, `not-delivered` | Mail cannot be sent; fix [outgoing mail](#outgoing-mail) and rerun |
 
-The link is a password-reset link and expires with the **Password reset link lifetime** setting (three days by default). Claiming a newly created owner account requires that email, so whoever runs the install never holds the owner's sign-in. Root on the server can still change anything; this guards against mistakes and shortcuts, not a malicious administrator.
+The link is a password-reset link and expires after the installation's password reset link lifetime (`user.password_reset_minutes`, three days by default, changed with the `core.user.password_reset_lifetime.set` operation). Claiming a newly created owner account requires that email, so whoever runs the install never holds the owner's sign-in. Root on the server can still change anything; this guards against mistakes and shortcuts, not a malicious administrator.
 
 Initial setup appears under **Administration → Security → Audit log → Actions** as **System · create-owner**. See the [Core User bootstrap contract](../apps/core/user/README.md#bootstrap-administrator-srcbootstraprs) for the recorded changes. On Dev, the development seed's `ai@agent.my` already exists and the command reports that owner.
 
@@ -369,7 +369,7 @@ Use `--tls implicit_tls` for port 465. Rerun it to change any value. The variabl
 
 ## Machine-readable mode
 
-Put `--json` before any command (`create`, `release`, `installer`, `mail`, `create-owner`, `switch`, `status`) to get one JSON object per line instead of text, for an AI assistant or script: a `started` line, then the result with `state` (`completed` or `failed`), `code` (`OK` or a stable error name), `next` (what to do), `claim` (from `create-owner`) and `detail` (the full text output). The codes are listed in [the Install Bilibi skill](install-with-ai/SKILL.md#error-codes). Every command is safe to rerun after a failure or interruption: `create` keeps what exists and reuses the saved database password, `release` completes without changes when the same verified release is already in service, and `create-owner` never creates a second owner. A public site (no `--tls`) is refused with `DNS_NOT_FOUND` until its name resolves.
+Put `--json` before `create`, `trust`, `release`, `installer`, `verify`, `mail`, `create-owner`, `switch` or `status` to get one JSON object per line instead of text, for an AI assistant or script: a `started` line, then the result with `state` (`completed` or `failed`), `code` (`OK` or a stable error name), `next` (what to do), `claim` (from `create-owner`) and `detail` (the full text output). The codes are listed in [the Install Bilibi skill](install-with-ai/SKILL.md#error-codes). Every command is safe to rerun after a failure or interruption: `create` keeps what exists and reuses the saved database password, `release` completes without changes when the same verified release is already in service, and `create-owner` never creates a second owner. A public site (no `--tls`) is refused with `DNS_NOT_FOUND` until its name resolves.
 
 ### The first owner of a customer tenant
 
@@ -439,7 +439,7 @@ sudo scripts/install-server.sh identity-retention production
 
 ## The waiting page
 
-While the service is stopped, Caddy answers every request with status 503 and the waiting page, marked with the header `X-Bilibi-Waiting`. The page says which instance is pausing (**PRODUCTION erp.example.com**, "Production is updating", in the role's colour), polls the same address every second or two, and reloads itself once an answer arrives without that header. People land back on what they asked for. A pause that runs long shows how the server owner can check the service.
+While the service is stopped, Caddy answers every request with status 503 and the waiting page, marked with the header `X-Bilibi-Waiting`. The page names the instance and its address (**production erp.example.com**, "Bilibi is updating"), polls the same address every second or two, and reloads itself once an answer arrives without that header. People land back on what they asked for. A pause that runs long shows how the server owner can check the service.
 
 The page is rendered once per instance from `scripts/waiting-page.html` into `site/waiting.html`, so the development launcher and the server share one page.
 
@@ -461,7 +461,7 @@ For example, from the build account's composed checkout:
 nice -n 15 ionice -c 3 cargo build --release --locked -j 2 -p bilibi-web -p bilibi-installer
 ```
 
-Local builds are for development checks. They are not server releases. An application release must come from the protected setup tag and the workflow identity pinned on the server. The operator may use GitHub Actions or any other CI. **Production never builds or resolves source dependencies.**
+Local builds are for development checks. They are not server releases. An application release must come from the protected `app-vX.Y.Z` tag and the workflow identity pinned on the server. The operator may use GitHub Actions or any other CI. **Production never builds or resolves source dependencies.**
 
 ### Application releases
 
@@ -492,7 +492,7 @@ Direct Platform and component clones remain supported for focused contributions.
 
 Do not turn this local binary into a server archive. Create an application with `./bilibi new <name>` and use its trusted release workflow; see [application workspaces](application-workspaces.md). That workflow publishes the complete archive, its checksums and the proof method pinned on the server. Install the same published asset on Staging and Production with separate reviews and fresh 2FA. Backup, automatic switch-back, audit and Undo use the same path for a GitHub download and an uploaded copy of that verified asset.
 
-When upgrading an older installation, `create`, `installer` and `release` stop and disable each former `bilibi-worker@<instance>` service, then remove that obsolete unit and its sudoers rule. Rerunning is safe, and a fresh server is left alone. The new `base-software-003-local-builds` migration cancels queued and running build jobs with local build guidance, preserving their history. Before upgrading to the GitHub-and-upload release, finish or cancel active instance-source installs; the migration refuses while one remains, including the install that delivers the upgrade. Deliver the upgrade itself as a GitHub asset or an uploaded archive, and update the installer alongside the app. Completed history and Undo are preserved.
+When upgrading an older installation, `create`, `installer` and `release` stop and disable each former `bilibi-worker@<instance>` service, then remove that obsolete unit and its sudoers rule. Rerunning is safe, and a fresh server is left alone.
 
 ## Reference
 
@@ -535,19 +535,18 @@ Keys in `env` (the service's environment; `README.md` explains each):
 
 **A proxy on another machine.** The script puts Caddy on the same machine, and Bilibi then sees each person's own address with nothing to set. If you put a load balancer or reverse proxy on another machine in front of Bilibi, add its address or network to **Trusted proxy addresses** in the Session settings (`session.trusted_proxies`, for example `10.0.0.5` or `10.1.0.0/16`). Until you do, everyone counts as the proxy's one address and shares one sign-in limit. List only proxies you run: anyone at a listed address can claim to be any client.
 
-Files outside `/opt/bilibi`: `/usr/local/bin/bilibi`, `/etc/systemd/system/bilibi@.service`, `/etc/systemd/system/bilibi-installer@.service`, `/etc/systemd/system/bilibi-installer@.path`, `/etc/systemd/system/caddy.service.d/bilibi.conf`, `/etc/sudoers.d/bilibi-build`, `/etc/caddy/sites/bilibi-<instance>.caddy`, and one `import` line in `/etc/caddy/Caddyfile`. Setup keeps the command's root-owned plumbing at `/opt/bilibi/install-server.sh` and `/opt/bilibi/lib/versions.sh`.
+Files outside `/opt/bilibi`: `/usr/local/bin/bilibi`, `/etc/systemd/system/bilibi@.service`, `/etc/systemd/system/bilibi-installer@.service`, `/etc/systemd/system/bilibi-installer@.path`, `/etc/systemd/system/caddy.service.d/bilibi.conf`, `/etc/sudoers.d/bilibi-build`, the `identity.conf` drop-ins under `/etc/systemd/system/bilibi@<instance>.service.d/` and `/etc/systemd/system/bilibi-installer@<instance>.service.d/`, the log `/var/log/bilibi-install-server.log`, `/etc/caddy/sites/bilibi-<instance>.caddy`, and one `import` line in `/etc/caddy/Caddyfile`. Setup keeps the command's root-owned plumbing at `/opt/bilibi/install-server.sh` and `/opt/bilibi/lib/versions.sh`.
 
 ## Where to go next
 
 - [Repeat the fresh-server proof](server-proof/README.md): disposable systemd lab, verified application release, file upload, 2FA, Undo and a failed health check.
-- The design behind this layout: the Software page plan, in the Firstmate scout report `bilibi-domain-chooser` (sections 2, 3 and 6).
 - What each environment variable does: [`README.md`](../README.md), Configuration.
 - 2FA step-up and why Dev skips it: [`apps/base/step_up/README.md`](../apps/base/step_up/README.md).
 - The instance identity in code: [`apps/base/system/README.md`](../apps/base/system/README.md).
 
 ## HTTPS for OAuth
 
-Use an HTTPS `APP_ORIGIN` on Staging and Production. This is a breaking change: Bilibi now refuses to start there with an HTTP origin, and `/oauth/token` refuses to issue tokens on one. Move such an install behind HTTPS and update `APP_ORIGIN` before upgrading.
+Use an HTTPS `APP_ORIGIN` on Staging and Production. Bilibi refuses to start there with an HTTP origin, and `/oauth/token` refuses to issue tokens on one.
 
 Startup also reads the instance role from settings. If the database is not migrated and seeded, it reports that instead of the HTTPS message.
 
@@ -591,8 +590,3 @@ or starts_with(http.request.uri.path, "/.well-known/")
 - The free plan's Bot Fight Mode cannot be skipped by a rule. Turn it off for the zone if it is what blocks these paths.
 - Look a blocked request up by its Ray ID under **Security › Events** to see which product stopped it.
 - These paths keep Bilibi's own protection: a budget per sender, a bearer token on every request, and each connection's AI switch. See [the agent edge](../apps/web/README.md#agent-edge-srcapirs).
-
-Upgrading from a static client list:
-
-- Migration `004-client-registration` deletes the retired `agent_access.oauth_clients` setting, including any client an operator added.
-- Apps configured with `bilibi-claude-code` or `bilibi-codex` keep working on their current grants and refreshes. On their next authorization they must register again; point them at the AI Connect prompt.
