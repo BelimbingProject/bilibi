@@ -5,8 +5,9 @@ Modules contribute to each other at runtime, so a change to one can break any
 walkthrough: it runs them all. A pull request runs fewer only when it changes
 nothing but: files that cannot affect a build (compatibility.py) and CI and
 gate scripts no walkthrough runs, which run nothing; example programs, which run
-their own walkthroughs; and lines of the runner's lists, which run those lines'
-walkthroughs. Pushes, hand runs and tags run them all.
+their own walkthroughs; lines of the runner's lists, which run those lines'
+walkthroughs; and the signed-in shell's front-end files, which run its browser
+smoke. Pushes, hand runs and tags run them all.
 
   select-walkthroughs.py --files PATH...          print the selection for these changed files
   select-walkthroughs.py --github                 write the selection for this GitHub event
@@ -35,6 +36,13 @@ GATE_SCRIPTS = {
     'scripts/platform-reuse.py', 'scripts/platform-reuse.toml', 'scripts/ratchets.py',
     'scripts/release.py', 'scripts/shared-helpers.py',
 }
+
+# The signed-in shell's front end. bilibi-ui compiles these in, so Cargo reaches
+# 62 packages, but they change only what the staff shell draws and does in the
+# browser; the anonymous public router never renders them. A pull request that
+# changes nothing else a walkthrough can see runs the browser smoke of the shell.
+SHELL_FRONT_END = {'apps/base/ui/assets/shell.js', 'apps/base/ui/templates/shell.html'}
+SHELL_SMOKE = 'shell-browser'
 
 
 class Refused(Exception):
@@ -97,7 +105,7 @@ def select(paths, entries, base=None):
     runner's lists; without it a change to the runner selects all.
     """
     names = set()
-    for path in paths:
+    for path in (path for path in paths if path not in SHELL_FRONT_END):
         if path == RUNNER:
             listed = runner_changes(base, entries)
             if listed is None:
@@ -116,6 +124,10 @@ def select(paths, entries, base=None):
             if not using:
                 return None, f'{path} can affect any walkthrough'
             names |= using
+    if SHELL_FRONT_END.intersection(paths):
+        if names or SHELL_SMOKE not in {entry['name'] for entry in entries}:
+            return None, 'the signed-in shell front end changed beside examples or runner lines'
+        return {SHELL_SMOKE}, "only the signed-in shell's front end changed, so its browser smoke runs"
     return names, 'only examples or runner lines changed' if names else 'no file can affect a walkthrough'
 
 

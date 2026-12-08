@@ -20,7 +20,7 @@ Every Domain or Extension repository runs the Platform's gates with itself mount
 
 ## Finance compatibility
 
-Platform compatibility runs one Finance lint job in parallel with its build and boot jobs. Each job has a 45-minute limit. Other mounts use the combined gates. **Official compatibility** requires all Finance jobs to pass with the same Platform commit, Finance commit and `Cargo.lock` hash.
+Platform compatibility runs one Finance lint job in parallel with its build and boot jobs. Each job has a 75-minute limit. Other mounts use the combined gates. **Official compatibility** requires all Finance jobs to pass with the same Platform commit, Finance commit and `Cargo.lock` hash.
 
 Catalogue selection resolves the Finance commit and, on pull requests, the Platform base commit before the jobs start. If a merge is necessary, every Finance job uses the selected base commit's timestamp to reproduce the same Platform SHA. Other entries resolve their refs in their own jobs.
 

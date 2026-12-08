@@ -262,7 +262,8 @@ jobs:
   drop-older-builds:
     name: Drop older Rust builds
     needs: domain
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Also after a failed row: the others have saved their builds.
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
