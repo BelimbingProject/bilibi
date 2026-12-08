@@ -293,9 +293,7 @@ pub(crate) async fn record_batch(
                     {
                         refs.push(json!({"step": step, "kind": created.kind, "id": id}));
                     }
-                } else if op.key.starts_with("core.company.")
-                    && !op.key.starts_with("core.company.reference_type.")
-                {
+                } else if crate::privacy::is_company_key(&op.key) {
                     if let Some(id) = op
                         .input
                         .get("company_id")
