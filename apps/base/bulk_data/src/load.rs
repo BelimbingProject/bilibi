@@ -179,7 +179,7 @@ pub(crate) fn auto_mapping(
                 .is_none_or(|reference| reference.lookup.is_some())
         })
         .filter_map(|field| {
-            let column = header.iter().find(|col| *col == &field.name)?;
+            let column = header.iter().find(|col| field.matches_header(col))?;
             Some(FieldMap {
                 field: field.name.clone(),
                 column: Some(column.clone()),

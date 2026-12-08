@@ -127,8 +127,9 @@ pub struct Reference {
 #[derive(Debug)]
 pub struct Lookup {
     pub read: &'static str,
-    /// The read's input property the cell's value goes in.
-    pub by: &'static str,
+    /// The read's input properties the cell's value goes in; one value can
+    /// be tried as a name and as a registration number at once.
+    pub by: &'static [&'static str],
     /// What the looked-up records are called, singular: "company".
     pub noun: &'static str,
 }
@@ -175,9 +176,32 @@ pub struct Field {
     pub structure: Option<Structure>,
     /// Property names withheld from this caller in a structured CSV value.
     pub blocked_properties: std::collections::BTreeSet<String>,
+    /// Other header names this field answers to, declared by its owner.
+    pub synonyms: Vec<String>,
+    /// The value the owner gives when a row leaves it out.
+    pub default: Option<Value>,
 }
 
 impl Field {
+    /// Whether a file's header names this field: its own name, its label or
+    /// one of the owner's synonyms, ignoring case, spaces and punctuation.
+    pub fn matches_header(&self, header: &str) -> bool {
+        let header = header_key(header);
+        !header.is_empty()
+            && (header == header_key(&self.name)
+                || header == header_key(&self.label)
+                || self
+                    .synonyms
+                    .iter()
+                    .any(|synonym| header == header_key(synonym)))
+    }
+
+    /// The lookup this field is filled by, when it names a reference.
+    pub fn lookup(&self) -> Option<&'static Lookup> {
+        self.reference
+            .and_then(|reference| reference.lookup.as_ref())
+    }
+
     pub fn input_type(&self) -> &'static str {
         match self.structure {
             Some(Structure::Object) => "object",
@@ -361,10 +385,11 @@ fn shape(entry: &Entry) -> bilibi_module_registry::Result<()> {
         || record.import.as_ref().is_some_and(|import| {
             import.references.iter().any(|reference| {
                 reference.parent.is_none() && reference.lookup.is_none()
-                    || reference
-                        .lookup
-                        .as_ref()
-                        .is_some_and(|lookup| !text(lookup.noun, 60) || !text(lookup.by, 100))
+                    || reference.lookup.as_ref().is_some_and(|lookup| {
+                        !text(lookup.noun, 60)
+                            || lookup.by.is_empty()
+                            || lookup.by.iter().any(|by| !text(by, 100))
+                    })
             })
         })
     {
@@ -421,7 +446,27 @@ pub(super) fn field_with_kind(name: &str, schema: &Value, required: bool, kind: 
         reference: None,
         structure: None,
         blocked_properties: Default::default(),
+        synonyms: schema
+            .get("x-bilibi-headers")
+            .and_then(Value::as_array)
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        default: schema.get("default").cloned(),
     }
+}
+
+/// A header or field name reduced to its letters and digits, in lower case.
+pub(crate) fn header_key(text: &str) -> String {
+    text.chars()
+        .filter(|character| character.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 /// Whether a list read takes integer `page` and `page_size`.
 fn paged(list: &RegisteredOperation) -> bool {
@@ -738,12 +783,17 @@ pub(crate) fn register(
             if let Some(lookup) = &reference.lookup {
                 let read = readable(lookup.read)?;
                 take_limit(read);
-                if !properties(&read.input).is_some_and(|p| p.contains_key(lookup.by)) {
+                let read_properties = properties(&read.input).cloned().unwrap_or_default();
+                if let Some(by) = lookup
+                    .by
+                    .iter()
+                    .find(|by| !read_properties.contains_key(**by))
+                {
                     return Err(invalid(
                         entry,
                         format!(
-                            "looks {} up by {}, which {} does not take",
-                            reference.field, lookup.by, lookup.read
+                            "looks {} up by {by}, which {} does not take",
+                            reference.field, lookup.read
                         ),
                     ));
                 }

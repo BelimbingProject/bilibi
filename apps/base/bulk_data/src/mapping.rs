@@ -199,11 +199,17 @@ impl Mapping {
                 _ => {}
             }
         }
-        for field in offered.iter().filter(|field| field.required) {
+        for field in offered
+            .iter()
+            .filter(|field| field.required && field.default.is_none())
+        {
             if !self.fields.iter().any(|entry| entry.field == field.name) {
                 say(
                     format!("fields.{}", field.name),
-                    "is required: map a column or give a fixed value",
+                    &format!(
+                        "{} is required: map a column or give a fixed value",
+                        field.label
+                    ),
                 );
             }
         }

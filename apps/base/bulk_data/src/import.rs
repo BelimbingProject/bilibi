@@ -378,6 +378,13 @@ impl Work<'_> {
         structured: bool,
     ) -> Result<Planned> {
         let import = self.registered.import()?;
+        for field in &self.offered {
+            if let Some(default) = &field.default {
+                input
+                    .entry(field.name.clone())
+                    .or_insert_with(|| default.clone());
+            }
+        }
         let custom = self
             .registered
             .custom
@@ -547,10 +554,7 @@ impl Work<'_> {
         if value.is_empty() {
             return Ok(Ok(None));
         }
-        let Some(lookup) = field
-            .reference
-            .and_then(|reference| reference.lookup.as_ref())
-        else {
+        let Some(lookup) = field.lookup() else {
             return Ok(Err("cannot be looked up".into()));
         };
         let cache = (field.name.clone(), value.clone());
@@ -561,7 +565,9 @@ impl Work<'_> {
                 .and_then(|id| id));
         }
         let mut query = Map::new();
-        query.insert(lookup.by.into(), Value::String(value.clone()));
+        for by in lookup.by {
+            query.insert((*by).into(), Value::String(value.clone()));
+        }
         if self.registered.limited.get(lookup.read) == Some(&true) {
             query.insert("limit".into(), json!(2));
         }
@@ -578,7 +584,9 @@ impl Work<'_> {
                 Some(_) => Err(format!("\"{value}\" matches more than one {}", lookup.noun)),
             },
             Err(error) => match refusal(&error, &self.offered) {
-                Some(message) => Err(format!("could not look up \"{value}\": {message}")),
+                Some(message) => Err(format!(
+                    "could not look up \"{value}\": {message} [{error:?}]"
+                )),
                 None => return Err(error_of(error)),
             },
         };

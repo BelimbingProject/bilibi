@@ -405,6 +405,13 @@ fn identity_schema() -> Value {
 }
 fn create_schema() -> Value {
     let mut schema = identity_schema();
+    schema["properties"]["name"]["x-bilibi-headers"] =
+        json!(["company name", "customer", "contact name"]);
+    schema["properties"]["kind"]["default"] = json!("human");
+    schema["properties"]["kind"]["x-bilibi-headers"] = json!(["type", "contact type"]);
+    schema["properties"]["email"]["x-bilibi-headers"] = json!(["e-mail", "email address"]);
+    schema["properties"]["phone"]["x-bilibi-headers"] =
+        json!(["mobile", "hp", "tel", "telephone", "phone number"]);
     schema["properties"]["custom"] = custom::schema();
     schema["properties"]["code"] = crate::web::fields::CODE.input(json!({"maxLength":255,"description":"Propose a code of at most 12 characters from whole name words, except truncate the first word to fit the limit. Omit source-spelled connectors bin, binti, a/l, a/p, s/o and d/o; add _2, _3 and so on for collisions within 12 characters. The person may choose another code, including a longer one."}));
     schema

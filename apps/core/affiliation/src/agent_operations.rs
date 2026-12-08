@@ -561,10 +561,14 @@ fn create_schema() -> Value {
 }
 fn contact_schema() -> Value {
     let mut properties = facts();
-    properties.insert("name".into(), json!({"type":"string","maxLength":160}));
+    properties.insert(
+        "name".into(),
+        json!({"type":"string","maxLength":160,"x-bilibi-headers":["contact name","full name","customer"]}),
+    );
     properties.insert(
         "organisation_id".into(),
-        crate::web::fields::ORGANISATION_ID.input(json!({"minimum":1})),
+        crate::web::fields::ORGANISATION_ID
+            .input(json!({"minimum":1,"x-bilibi-headers":["company","company name","employer"]})),
     );
     json!({"type":"object","required":["name","organisation_id"],"properties":properties})
 }

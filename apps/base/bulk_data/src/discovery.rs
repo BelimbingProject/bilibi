@@ -105,18 +105,14 @@ pub(super) fn register(
             .iter()
             .all(|key| fields.iter().any(|field| field.name == *key));
         fields.sort_by(|a, b| b.required.cmp(&a.required).then(a.name.cmp(&b.name)));
-        let primary_create = contract.key.ends_with(".create")
-            && table.is_some_and(|table| table.owner == operation.provenance.module);
         types.insert(
             contract.key,
             Registered {
                 key: contract.key,
                 owner_module: operation.provenance.module,
-                label: match (primary_create, table) {
-                    (true, Some(table)) => table.label(),
-                    _ => contract.title,
-                }
-                .to_owned(),
+                // The record's own name, in the glossary's words, rather
+                // than the operation's sentence.
+                label: record_name(table.map_or(contract.title, |table| table.label())),
                 table: table.map(|table| table.id()),
                 record_kind: created
                     .map(|created| created.kind)
@@ -153,6 +149,21 @@ pub(super) fn register(
             },
         );
     }
+}
+
+/// A record's name from an operation title: "Create a relationship role…"
+/// reads "Relationship role".
+fn record_name(title: &str) -> String {
+    let title = title.trim().trim_end_matches('…').trim();
+    let name = title
+        .strip_prefix("Create a ")
+        .or_else(|| title.strip_prefix("Create an "))
+        .unwrap_or(title);
+    let mut chars = name.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 fn csv_field(name: &str, schema: &Value, required: bool) -> Option<Field> {

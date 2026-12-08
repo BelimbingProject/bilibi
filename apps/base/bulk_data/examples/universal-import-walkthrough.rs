@@ -802,6 +802,83 @@ async fn main() -> Result<(), Failure> {
         }
     }
 
+    println!("\n== 6b. Messy headers auto-map, and an unmapped Kind defaults to human");
+    let messy_csv =
+        "Customer,Mobile,E-mail\nAuto Mapped Person,+60 3-1234 5678,auto.mapped@import.test\n";
+    let messy = admin
+        .write(
+            db,
+            "base.bulk_data.import.load",
+            json!({
+                "record_type": "core/person.contacts",
+                "file_name": "messy-contacts.csv",
+                "csv": messy_csv,
+            }),
+        )
+        .await?;
+    let messy_run = admin
+        .settle(db, messy["id"].as_i64().ok_or("missing messy run")?)
+        .await;
+    println!(
+        "  contacts: state={} create={} error={}",
+        messy_run.state.as_str(),
+        messy_run.run.create,
+        messy_run.run.error
+    );
+    if messy_run.run.create != 1 || messy_run.run.error != 0 {
+        return Err("plain headers and the default Kind must import one contact".into());
+    }
+    let kind: String = sql
+        .query_one(
+            "SELECT kind FROM persons WHERE tenant_id=1 AND email='auto.mapped@import.test'",
+            &[],
+        )
+        .await?
+        .get(0);
+    if kind != "human" {
+        return Err(format!("an unmapped Kind must default to human, not {kind}").into());
+    }
+    let messy_company_csv =
+        "Company Name,Reg No,Phone\nAuto Mapped Company Sdn Bhd,202401234567,+60 3-2222 3333\n";
+    let messy_company = admin
+        .write(
+            db,
+            "base.bulk_data.import.load",
+            json!({
+                "record_type": "core.company.create",
+                "file_name": "messy-companies.csv",
+                "csv": messy_company_csv,
+            }),
+        )
+        .await?;
+    let company_run = admin
+        .settle(
+            db,
+            messy_company["id"].as_i64().ok_or("missing company run")?,
+        )
+        .await;
+    println!(
+        "  companies: state={} create={} error={}",
+        company_run.state.as_str(),
+        company_run.run.create,
+        company_run.run.error
+    );
+    if company_run.run.create != 1 || company_run.run.error != 0 {
+        return Err("plain company headers must import one company".into());
+    }
+    let (registration, phone): (Option<String>, Option<String>) = sql
+        .query_one(
+            "SELECT registration_number,phone FROM companies WHERE tenant_id=1 AND name='Auto Mapped Company Sdn Bhd'",
+            &[],
+        )
+        .await
+        .map(|row| (row.get(0), row.get(1)))?;
+    if registration.as_deref() != Some("202401234567")
+        || phone.as_deref() != Some("+60 3-2222 3333")
+    {
+        return Err(format!("company headers mapped to {registration:?} and {phone:?}").into());
+    }
+
     println!("\n== 7. Raw upload (upload_raw, powers POST /api/v1/bulk-data/uploads)");
     let raw_jsonl = [
         json!({"code": "RAW-001", "name": "Raw Upload Item", "kind": "goods", "base_unit": "box"})

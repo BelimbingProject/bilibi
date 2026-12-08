@@ -62,14 +62,7 @@ impl Upload {
         } else {
             let options: Vec<Choice> = types
                 .iter()
-                .map(|info| {
-                    let detail = if info.supports_csv {
-                        info.key.to_owned()
-                    } else {
-                        format!("{} · JSONL", info.key)
-                    };
-                    Choice::new(info.label.clone(), info.key).detail(detail)
-                })
+                .map(|info| Choice::new(info.label.clone(), info.key).detail(info.key))
                 .collect();
             let chosen = types.iter().find(|info| info.key == self.record_type);
             let companies = if chosen.is_some_and(|info| info.company_scoped) {

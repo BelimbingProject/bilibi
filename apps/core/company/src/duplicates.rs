@@ -148,6 +148,49 @@ pub async fn duplicates(
     find(client, scope, query).await
 }
 
+/// Companies a cell names exactly: the same registration number, or the
+/// same name ignoring case, punctuation and spacing. At most two are read so
+/// a caller can tell "one" from "more than one".
+pub async fn exact(
+    client: &dyn ReadClient,
+    scope: &Scope,
+    text: &str,
+) -> Result<Vec<DuplicateCandidate>> {
+    let text = text.trim();
+    if text.is_empty() || text.chars().count() > 255 || text.contains('\0') {
+        return Err(Error::Invalid);
+    }
+    let key: String = text
+        .chars()
+        .filter(|character| character.is_alphanumeric())
+        .collect::<String>()
+        .to_uppercase();
+    if key.is_empty() {
+        return Ok(Vec::new());
+    }
+    bilibi_authz::authorize_proof(client, scope, crate::LIST).await?;
+    let rows = match client
+        .query(
+            "SELECT id,name,status FROM companies WHERE tenant_id=$1 AND deleted_at IS NULL AND (registration_key = $2 OR regexp_replace(upper(name),'[^[:alnum:]]','','g') = $2) ORDER BY (registration_key = $2) DESC, id LIMIT 2",
+            &[&scope.tenant(), &key],
+        )
+        .await
+    {
+        Ok(rows) => rows,
+        Err(error) => return Err(error),
+    };
+    Ok(rows
+        .into_iter()
+        .map(|row| DuplicateCandidate {
+            id: row.get(0),
+            name: row.get(1),
+            status: row.get(2),
+            score: 1.0,
+            matched_facts: Vec::new(),
+        })
+        .collect())
+}
+
 pub(super) async fn can_list(client: &dyn ReadClient, scope: &Scope) -> Result<bool> {
     match bilibi_authz::authorize_proof(client, scope, crate::LIST).await {
         Ok(()) => Ok(true),

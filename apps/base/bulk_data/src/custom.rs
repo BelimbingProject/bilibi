@@ -111,6 +111,8 @@ pub(crate) fn field(definition: &bilibi_custom_fields::Definition) -> Field {
         reference: None,
         structure: None,
         blocked_properties: Default::default(),
+        synonyms: Vec::new(),
+        default: None,
     }
 }
 

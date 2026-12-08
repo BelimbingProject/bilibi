@@ -334,15 +334,43 @@ impl ReadHandler for Get {
 
 enum Lookup {
     Duplicates,
+    Exact,
     Hierarchy,
 }
 impl ReadHandler for Lookup {
     fn owner(&self) -> &'static str {
         "core/company"
     }
-    /// Matching runs in a transaction of its own, under its timeout.
+    /// Matching runs in a transaction of its own, under its timeout. An
+    /// exact lookup is a plain read, so an import can gather it.
     fn on_unit(&self) -> bool {
-        true
+        !matches!(self, Self::Exact)
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let client = client.sql_client().await?;
+            match self {
+                Self::Exact => {
+                    let found = crate::duplicates::exact(
+                        client,
+                        scope,
+                        input["text"]
+                            .as_str()
+                            .ok_or(bilibi_database::Error::Invalid)?,
+                    )
+                    .await?;
+                    Ok(serde_json::to_value(found)
+                        .map_err(|_| bilibi_database::Error::Internal)?
+                        .into())
+                }
+                _ => Err(bilibi_agent_api::Error::ChannelNotAllowed),
+            }
+        })
     }
     fn call_unit<'a>(
         &'a self,
@@ -365,6 +393,16 @@ impl ReadHandler for Lookup {
                     let found = crate::duplicates::duplicates(&tx, scope, &query).await;
                     serde_json::to_value(crate::duplicates::settle(tx, found).await?)
                 }
+                Self::Exact => serde_json::to_value(
+                    crate::duplicates::exact(
+                        &*client,
+                        scope,
+                        input["text"]
+                            .as_str()
+                            .ok_or(bilibi_database::Error::Invalid)?,
+                    )
+                    .await?,
+                ),
                 Self::Hierarchy => serde_json::to_value(
                     crate::hierarchy::hierarchy(
                         &*client,
@@ -386,6 +424,11 @@ fn duplicates_schema() -> Value {
         "name":crate::web::fields::NAME.input(json!({"maxLength":160})), "website":crate::web::fields::WEBSITE.input(json!({"maxLength":255})), "email":crate::web::fields::EMAIL.input(json!({"maxLength":254})),
         "phone":{"type":"string","maxLength":64},"registration_number":crate::web::fields::REGISTRATION_NUMBER.input(json!({"maxLength":255})),
         "except_id":{"type":"integer","minimum":1}, "limit":{"type":"integer","minimum":1,"maximum":100}
+    }})
+}
+fn exact_schema() -> Value {
+    json!({"type":"object","required":["text"],"properties":{
+        "text":{"type":"string","maxLength":255,"description":"A company name or registration number, as typed or exported."}
     }})
 }
 fn duplicates_output() -> Value {
@@ -1288,12 +1331,12 @@ fn get_schema() -> Value {
 }
 fn create_schema() -> Value {
     let mut schema = json!({"type":"object","required":["name"],"properties":{
-        "name":crate::web::fields::NAME.input(json!({"maxLength":160})),
-        "code":crate::web::fields::CODE.input(json!({"maxLength":255,"description":"Propose a code of at most 12 characters from whole name words, except truncate the first word to fit the limit. Omit company-only (M) markers and trailing legal forms such as Sdn Bhd, Berhad, Pte, Ltd, PLT, Inc, LLC and Corp; append _2, _3 and so on for collisions within 12 characters. The person may choose another code, including a longer one."})),"legal_name":crate::web::fields::LEGAL_NAME.input(json!({"maxLength":255})),"registration_number":crate::web::fields::REGISTRATION_NUMBER.input(json!({"maxLength":255})),
+        "name":crate::web::fields::NAME.input(json!({"maxLength":160,"x-bilibi-headers":["company name","customer","organisation name","organization name"]})),
+        "code":crate::web::fields::CODE.input(json!({"maxLength":255,"description":"Propose a code of at most 12 characters from whole name words, except truncate the first word to fit the limit. Omit company-only (M) markers and trailing legal forms such as Sdn Bhd, Berhad, Pte, Ltd, PLT, Inc, LLC and Corp; append _2, _3 and so on for collisions within 12 characters. The person may choose another code, including a longer one."})),"legal_name":crate::web::fields::LEGAL_NAME.input(json!({"maxLength":255})),"registration_number":crate::web::fields::REGISTRATION_NUMBER.input(json!({"maxLength":255,"x-bilibi-headers":["reg no","registration","registration no","ssm no","company no"]})),
         "tax_id":crate::web::fields::TAX_ID.input(json!({"maxLength":64})),
         "jurisdiction":crate::web::fields::JURISDICTION.input(json!({"maxLength":2})),
-        "email":crate::web::fields::EMAIL.input(json!({"maxLength":254})),
-        "phone":crate::web::fields::PHONE.input(json!({"maxLength":64})),
+        "email":crate::web::fields::EMAIL.input(json!({"maxLength":254,"x-bilibi-headers":["e-mail","email address"]})),
+        "phone":crate::web::fields::PHONE.input(json!({"maxLength":64,"x-bilibi-headers":["mobile","hp","tel","telephone","phone number"]})),
         "website":crate::web::fields::WEBSITE.input(json!({"maxLength":255})),
         "status":crate::web::fields::STATUS.input(json!({"enum":INITIAL_STATUSES})),
         "parent_id":crate::web::fields::PARENT_ID.input(json!({"minimum":1,"x-bilibi-reference":"company"})),
@@ -1570,6 +1613,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/company.agent", Proven
     operations: &[
         Operation { key: "core.company.duplicates", title: "Find duplicate companies", summary: "Find scored candidates from company names, registration numbers, websites, email domains and phone numbers.", keywords: &["reuse", "match", "organisation"], capability: LIST, input: duplicates_schema, output: duplicates_output, handler: Handler::Read(&Lookup::Duplicates), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.hierarchy", title: "Read a company hierarchy", summary: "Read a bounded parent chain and subsidiary tree.", keywords: &["parent", "subsidiary", "tree"], capability: VIEW, input: get_schema, output: hierarchy_output, handler: Handler::Read(&Lookup::Hierarchy), channels: Channels::Every, step_up: &[] },
+        Operation { key: "core.company.lookup", title: "Find a company by name or registration number", summary: "Find companies whose registration number or name is exactly the given text, ignoring case, punctuation and spacing.", keywords: &["find", "match", "organisation", "import"], capability: LIST, input: exact_schema, output: duplicates_output, handler: Handler::Read(&Lookup::Exact), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.create", title: "Create a company", summary: "Create an organisation in your tenant after searching for an existing company.", keywords: &["add", "organisation", "business"], capability: CREATE, input: create_schema, output: create_output, handler: Handler::SafeWrite(&Create), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.import.undo", title: "Remove an imported company", summary: "Remove an unchanged company created by an import that is currently being undone. Referenced or primary companies are left in place.", keywords: &["organisation", "import", "undo"], capability: CREATE, input: import_undo_schema, output: import_undo_output, handler: Handler::SafeWrite(&ImportUndo), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.update", title: "Update a Company's fields", summary: "Review and update the current Company's own facts, legal entity type, structured metadata, business activities, contributed fields and custom fields, or another Company's with tenant-wide administration reach.", keywords: &["edit", "update", "legal name", "registration", "tax", "legal entity", "metadata", "business activity", "email", "phone", "website", "segment", "choice"], capability: UPDATE, input: update_schema, output: update_output, handler: Handler::SafeWrite(&Update), channels: Channels::Every, step_up: &[] },

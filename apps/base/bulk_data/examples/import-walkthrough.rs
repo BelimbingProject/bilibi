@@ -397,7 +397,7 @@ async fn main() -> Result<(), Failure> {
         {"field": "email", "column": "E-mail"}, {"field": "phone", "column": "Phone"}
     ], "source_key": "Ref", "duplicates": "skip"});
     show("a mapping naming a missing column", admin.write(db, "base.bulk_data.import.preview", json!({"run_id": first, "version": run.version, "mapping": {"fields": [{"field": "name", "column": "Nope"}, {"field": "kind", "value": "human"}]}})).await);
-    show("a mapping leaving the required kind out", admin.write(db, "base.bulk_data.import.preview", json!({"run_id": first, "version": run.version, "mapping": {"fields": [{"field": "name", "column": "Full name"}]}})).await);
+    show("a mapping leaving the required name out", admin.write(db, "base.bulk_data.import.preview", json!({"run_id": first, "version": run.version, "mapping": {"fields": [{"field": "kind", "column": "Kind"}]}})).await);
     show("save the mapping as \"CRM contacts\"", admin.write(db, "base.bulk_data.mapping.save", json!({"record_type": "core/person.contacts", "name": "CRM contacts", "mapping": mapping})).await);
 
     println!("\n-- the dry run");
@@ -600,6 +600,92 @@ async fn main() -> Result<(), Failure> {
         .await?;
     counts("affiliations by email", &admin.pass(db, "base.bulk_data.import.start", by_email, &json!({"fields": [{"field": "person_id", "column": "Email"}, {"field": "organisation_id", "value": company.to_string()}, {"field": "title", "column": "Role"}]})).await?);
     admin.errors(db, by_email, "run", 5).await;
+    show(
+        "an exact-lookup company",
+        admin
+            .write(
+                db,
+                "core.company.create",
+                json!({"name": "Exact Lookup Sdn Bhd", "registration_number": "2024999888"}),
+            )
+            .await,
+    );
+    for (label, value) in [
+        ("by company name", "Exact Lookup Sdn Bhd"),
+        ("by registration number", "2024999888"),
+        ("by a company that does not exist", "Nowhere Holdings"),
+    ] {
+        let run = admin
+            .upload(
+                db,
+                "core/affiliation.affiliations",
+                "by-company.csv",
+                &csv("Email,Company", [format!("import.3@import.test,{value}")]),
+            )
+            .await?;
+        let finished = admin
+            .pass(
+                db,
+                "base.bulk_data.import.start",
+                run,
+                &json!({"fields": [
+                    {"field": "person_id", "column": "Email"},
+                    {"field": "organisation_id", "column": "Company"}
+                ]}),
+            )
+            .await?;
+        counts(label, &finished);
+        admin.errors(db, run, "run", 2).await;
+        let expected = i64::from(value.starts_with("Nowhere"));
+        if finished.run.create != 1 - expected || finished.run.error != expected {
+            return Err(format!("{label} did not create one affiliation, or refuse one").into());
+        }
+    }
+
+    println!("\n== a contacts file with a company column creates the affiliation too");
+    let namecards = admin
+        .upload(
+            db,
+            "core/affiliation.namecards",
+            "namecards.csv",
+            &csv(
+                "Contact,Company,Title",
+                [
+                    "Namecard Person,Exact Lookup Sdn Bhd,Manager".into(),
+                    "Unlinked Person,Nowhere Holdings,Owner".into(),
+                ],
+            ),
+        )
+        .await?;
+    let namecard_run = admin
+        .pass(
+            db,
+            "base.bulk_data.import.start",
+            namecards,
+            &json!({"fields": [
+                {"field": "name", "column": "Contact"},
+                {"field": "organisation_id", "column": "Company"},
+                {"field": "title", "column": "Title"}
+            ]}),
+        )
+        .await?;
+    counts("namecard contacts", &namecard_run);
+    if namecard_run.run.create != 1 || namecard_run.run.error != 1 {
+        return Err(
+            "a namecard import must create the found company's contact and refuse the missing one"
+                .into(),
+        );
+    }
+    admin.errors(db, namecards, "run", 5).await;
+    println!(
+        "    linked affiliations for the found company: {}",
+        sql.query_one(
+            "SELECT count(*) FROM person_affiliations a JOIN persons p ON p.tenant_id=a.tenant_id AND p.id=a.person_id WHERE a.tenant_id=1 AND p.name='Namecard Person'",
+            &[],
+        )
+        .await?
+        .get::<_, i64>(0)
+    );
 
     println!("\n== a grant revoked mid-run refuses the remaining rows");
     let revoked = admin

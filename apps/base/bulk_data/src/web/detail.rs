@@ -222,13 +222,6 @@ fn row_count_text(count: i32) -> String {
     format!("{count} {unit}")
 }
 
-fn normal(text: &str) -> String {
-    text.chars()
-        .filter(char::is_ascii_alphanumeric)
-        .collect::<String>()
-        .to_ascii_lowercase()
-}
-
 /// A first mapping: each field whose name or label a column carries.
 fn guess(info: &TypeInfo, header: &[String]) -> Mapping {
     let fields = info
@@ -240,15 +233,7 @@ fn guess(info: &TypeInfo, header: &[String]) -> Mapping {
                 .is_none_or(|reference| reference.lookup.is_some())
         })
         .filter_map(|field| {
-            let column = header
-                .iter()
-                .find(|column| *column == &field.name)
-                .or_else(|| {
-                    header.iter().find(|column| {
-                        let column = normal(column);
-                        column == normal(&field.name) || column == normal(&field.label)
-                    })
-                })?;
+            let column = header.iter().find(|column| field.matches_header(column))?;
             Some(FieldMap {
                 field: field.name.clone(),
                 column: Some(column.clone()),
@@ -771,6 +756,20 @@ impl Detail {
         let object = db.get_mut().await?;
         let client: &tokio_postgres::Client = object;
         let mut run = pages.bulk.run(client, scope, self.id).await?;
+        // The start message is about work in progress; once the run ends it
+        // would sit on the finished page as if nothing had happened.
+        let finished_message = self.flash.as_ref().is_some_and(|(kind, message)| {
+            *kind == StatusKind::Success
+                && (message.starts_with("Importing ") || message.starts_with("Checking "))
+        });
+        if finished_message
+            && matches!(
+                run.state,
+                RunState::Completed | RunState::Cancelled | RunState::Undone
+            )
+        {
+            self.flash = None;
+        }
         let at = pages.bulk.run_scope(client, scope, &run).await?;
         let viewer = at.as_ref().unwrap_or(scope);
         let company = pages
@@ -1177,7 +1176,7 @@ impl Detail {
                             format!(
                                 "Look up the {} by {}",
                                 lookup.noun,
-                                lookup.by.replace('_', " ")
+                                lookup.by.join(", ").replace('_', " ")
                             ),
                             String::new(),
                         ));
@@ -1933,6 +1932,18 @@ impl Detail {
             })?,
             ..Card::default()
         })?);
+        if preview && counts.skip > 0 {
+            html.push(&render(Alert {
+                kind: StatusKind::Warning,
+                id: "import-duplicates-warning",
+                class: "",
+                body: Html::text(&format!(
+                    "{} {} existing records and would be skipped. Under Duplicates, choose Update or Create anyway, then check again.",
+                    row_count_text(counts.skip as i32),
+                    if counts.skip == 1 { "matches" } else { "match" }
+                )),
+            })?);
+        }
         let mut outcomes = vec![
             ("All rows", "all"),
             ("Errors", "error"),
