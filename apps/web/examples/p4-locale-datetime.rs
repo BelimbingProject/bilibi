@@ -398,6 +398,9 @@ async fn main() -> Result<()> {
         .await?;
 
     println!("== Period semantics (inclusive calendar days -> half-open UTC range)");
+    // Local with an unusable browser name uses this context's site zone
+    // (America/New_York above). UTC is only the fallback when that name is
+    // not a zone either.
     let now = at("2026-10-14T20:00:00Z");
     for (mode, zone) in [
         (Mode::Company, None),

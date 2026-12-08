@@ -208,6 +208,7 @@ fn preferences(presentation: &Presentation) -> DisplayPreferences {
         theme: presentation.theme.into(),
         mode: presentation.mode.as_str().into(),
         timezone: presentation.timezone.clone(),
+        capture_timezone: presentation.capture_timezone,
     }
 }
 

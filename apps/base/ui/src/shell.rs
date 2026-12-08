@@ -12,6 +12,9 @@ pub struct DisplayPreferences {
     pub theme: String,
     pub mode: String,
     pub timezone: String,
+    /// The shell should save this device's zone as the person's time display.
+    /// Set only when they have never chosen a mode and the site has no time zone.
+    pub capture_timezone: bool,
 }
 impl Default for DisplayPreferences {
     fn default() -> Self {
@@ -19,6 +22,7 @@ impl Default for DisplayPreferences {
             theme: "system".into(),
             mode: "company".into(),
             timezone: "UTC".into(),
+            capture_timezone: false,
         }
     }
 }

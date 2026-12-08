@@ -70,6 +70,9 @@ pub struct Presentation {
     pub language: &'static str,
     /// The account's own locale choice; empty follows the installation.
     pub own_locale: &'static str,
+    /// The shell saves this browser's zone as `local` time display. True only
+    /// when the person has never chosen a mode and the site has no time zone.
+    pub capture_timezone: bool,
 }
 
 /// The account's resolved theme, time display and locale. The locale is
@@ -114,7 +117,43 @@ pub async fn presentation(
         locale: locale.locale,
         language: locale.language,
         own_locale,
+        capture_timezone: capture_browser_zone(service, client, scope).await,
     })
+}
+
+/// A fresh sign-in should follow the browser's zone. Skip it once the person
+/// has saved a time display, once the site has stored `localization.timezone`,
+/// or while viewing as someone else.
+async fn capture_browser_zone(
+    service: &UserService,
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+) -> bool {
+    if scope.impersonator().is_some() {
+        return false;
+    }
+    let keys = [bilibi_datetime::MODE_KEY, bilibi_datetime::TIMEZONE_KEY];
+    let company = scope.current_company();
+    let mut read = service
+        .settings
+        .resolve_many(client, scope, Target::User { company }, &keys)
+        .await;
+    if company.is_some() && matches!(read, Err(Error::Forbidden | Error::NotFound)) {
+        read = service
+            .settings
+            .resolve_many(client, scope, Target::User { company: None }, &keys)
+            .await;
+    }
+    let Ok(found) = read else {
+        return false;
+    };
+    let mode_chosen = found
+        .get(bilibi_datetime::MODE_KEY)
+        .is_some_and(|resolved| resolved.overridden);
+    let site_known = found
+        .get(bilibi_datetime::TIMEZONE_KEY)
+        .is_some_and(|resolved| resolved.source.is_some());
+    !mode_chosen && !site_known
 }
 
 impl UserService {

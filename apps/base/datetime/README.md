@@ -39,7 +39,14 @@ definitions and the request-scoped display context presentation renders with.
   real rules (23/25-hour days; a midnight gap starts at the first valid
   instant, a fold at the earlier). `Clock::resolve` picks the zone for "today"
   from the mode; the browser zone is accepted only in `Local`, validated, and
-  otherwise UTC.
+  otherwise the site zone (`DisplayContext::timezone`), then UTC when that
+  name is not a zone. A page that must not bound a range before the browser
+  reports still waits on its own ready flag. On a first sign-in, when the
+  person has never chosen a time display and the site has no
+  `localization.timezone` row, the shell saves `ui.timezone.mode` as `local`
+  from the browser's `Intl` zone (`apps/base/ui` `assets/shell.js`), so a
+  fresh tenant does not stay on UTC. An explicit company or tenant zone, or a
+  saved display mode, is left alone.
 - `PeriodFilter` (`filter.rs`, `templates/period_filter.html`) is the compact period control a list page renders beside its toolbar: a preset select that applies at once and a compact modal whose custom dates stay a draft until Apply range succeeds. The page keeps the applied `Period` in its URL and owns the component's transient state: build it with `PeriodFilter::new(id, period, &clock)`, call `set` after re-reading the URL or clock, hand every live event to `event_checked(kind, payload, &clock)` and act on `filter::Outcome::Applied` (replace the URL period, reset the page) or `Update` (re-render). Use it instead of bare date inputs or a hand-written range. Its event names carry the filter's id (`period_select:<id>`, `period_apply:<id>`, `period_cancel:<id>`) and `event_checked` returns `Ok(None)` for another filter's event, so several filters, each with its own id, can share a page; `/system/api-exchanges` is the first host. The selection form uses Base UI's `ui-compact-controls`, matching adjacent toolbar fields and touch targets without changing the modal's pinned date fields. The Design Library renders this same component rather than a separate copy.
 - The browser halves live in `base/ui` `assets/datetime.js`, served inside
   `/assets/hooks.js`: `DateTime` keeps every `<time data-hook="DateTime">`

@@ -94,7 +94,7 @@ fn label_of(field: &str) -> &'static str {
         "assignee" => "Assigned to",
         "description" => "Description",
         "internal_notes" => "Internal notes",
-        "shared" => "Share with readers of the related record",
+        "shared" => "Who can see it",
         "reminders" => "Reminders",
         "reminder_email" => "Email reminders",
         "repeat" | "repeat_every" | "repeat_count" | "repeat_until" => "Repeats",
@@ -204,6 +204,13 @@ impl Dialog {
     /// their lane of the shared calendar); `None` leaves it the reader's.
     pub fn assigned(mut self, assignee: Option<(i64, String)>) -> Self {
         self.assignee = assignee;
+        self
+    }
+    /// A dialog opened on a record's Activities panel: readers of that
+    /// record see the activity unless the person turns sharing off. The
+    /// personal calendar leaves sharing off.
+    pub fn on_record(mut self) -> Self {
+        self.shared = self.related.is_some();
         self
     }
     /// Starts the dialog with `title` already typed (a compact draft's
@@ -316,6 +323,35 @@ impl Dialog {
     }
     fn value(&self, key: &str) -> &str {
         self.values.get(key).map_or("", String::as_str)
+    }
+    /// The heading follows the kind. One editor still saves every kind.
+    fn dialog_title(&self) -> &'static str {
+        if self.editing {
+            return "Edit the event";
+        }
+        match self.kind {
+            Kind::Call => "Log a call",
+            Kind::Meeting => "New meeting",
+            Kind::Task => "New task",
+            Kind::Note => "New note",
+        }
+    }
+    /// Who the box says will see it: the related record's name when sharing
+    /// is on, and the people taking part when it is off.
+    fn audience(&self) -> String {
+        if self.shared {
+            match self
+                .related
+                .as_ref()
+                .and_then(|record| record.label.as_deref())
+                .filter(|name| !name.is_empty())
+            {
+                Some(name) => format!("Everyone who can see {name} sees this"),
+                None => "Everyone who can see the related record sees this".to_owned(),
+            }
+        } else {
+            "Only you, the assignee and guests see this".to_owned()
+        }
     }
 
     /// The dialog's own events; `false` for an event it does not own.
@@ -934,7 +970,8 @@ impl Dialog {
                 fields.push(
                     self.field(words, prefix, "ends_at", "Ends")
                         .kind(InputKind::DatetimeLocal)
-                        .required(),
+                        .required()
+                        .attr("data-follows", "activity[starts_at]"),
                 );
             }
             Kind::Task => fields.push(
@@ -1166,14 +1203,14 @@ impl Dialog {
             );
         }
 
+        let audience = self.audience();
         body.push(&render(
             Field::in_form(FORM, "shared")
                 .id(format!("{prefix}-shared"))
-                .label(words.field("shared", "Share with readers of the related record"))
+                .label(words.field("shared", &audience))
                 .kind(InputKind::Checkbox)
                 .checked(self.shared)
-                .errors(self.sentences(words, "shared"))
-                .hint("Otherwise only you, the assignee and the guests see it."),
+                .errors(self.sentences(words, "shared")),
         )?);
         if !self.guests.is_empty() {
             body.push(&Html::text(&format!(
@@ -1203,11 +1240,7 @@ impl Dialog {
             actions,
             body,
         })?;
-        let title = if self.editing {
-            "Edit the event"
-        } else {
-            "New event"
-        };
+        let title = self.dialog_title();
         render(Modal {
             id: &format!("{prefix}-modal"),
             title,

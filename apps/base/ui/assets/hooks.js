@@ -1792,6 +1792,42 @@
     picker.value = inside ? parsed : ""
   }
 
+  // A date-time box marked data-follows="<leader name>" keeps the same
+  // length when the leader changes. The length is wall-clock minutes
+  // (Date.UTC on the posted yyyy-mm-ddTHH:MM), so a meeting moved to next
+  // week still ends after it starts. Editing the follower sets a new length;
+  // it does not freeze the old end. Setting the follower's value does not
+  // dispatch an event: a data-change form would otherwise treat the move as
+  // a hand edit and a later reply would put the old end back.
+  const civilMs = (iso) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(iso || "")
+    if (!match) return null
+    return Date.UTC(+match[1], +match[2] - 1, +match[3], +match[4], +match[5])
+  }
+  const fromMs = (ms) => {
+    const date = new Date(ms)
+    return `${String(date.getUTCFullYear()).padStart(4, "0")}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}T${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`
+  }
+  const moveFollowers = (form, leader, previous, next) => {
+    if (!form || !leader) return
+    const from = civilMs(previous), to = civilMs(next)
+    if (from == null || to == null || from === to) return
+    for (const box of form.querySelectorAll("[data-follows]")) {
+      if (box.dataset.follows !== leader) continue
+      const root = box.closest('[data-hook="DateInput"]')
+      const hidden = root?.querySelector("input[data-date-value]")
+      const picker = root?.querySelector("input[data-date-picker]")
+      if (!hidden || !hidden.name) continue
+      const end = civilMs(hidden.value)
+      if (end == null) continue
+      const moved = fromMs(end + (to - from))
+      const kind = root.dataset.dateKind || "datetime-local"
+      hidden.value = moved
+      box.value = show(kind, moved)
+      syncPicker(picker, moved)
+    }
+  }
+
   window.BilibiUI.registerHook("DateInput", {
     mounted() {
       this.kind = () => this.el.dataset.dateKind || "date"
@@ -1803,18 +1839,23 @@
       this.onInput = (event) => {
         const box = this.box(), value = this.value(), picker = this.picker(), kind = this.kind()
         if (!box || !value) return
+        const form = this.el.closest("form")
         if (event.target === picker) {
           if (!picker.value) return
+          const previous = value.value
           value.value = picker.value
           box.value = show(kind, picker.value)
+          moveFollowers(form, value.name, previous, value.value)
           return
         }
         if (event.target !== box) return
+        const previous = value.value
         const parsed = parse(kind, box.value)
         value.value = parsed ?? box.value.trim()
         syncPicker(picker, parsed)
         // On leaving the box (change), show what was understood.
         if (event.type === "change" && parsed) box.value = show(kind, parsed)
+        moveFollowers(form, value.name, previous, value.value)
       }
       this.onClick = (event) => {
         const button = event.target instanceof Element ? event.target.closest("button") : null
