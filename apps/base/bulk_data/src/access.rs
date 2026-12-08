@@ -142,6 +142,40 @@ impl BulkData {
         }
     }
 
+    /// The company a new run and its file are filed under (ADR 19). The
+    /// records of a company-scoped type belong to the company the upload
+    /// names, else the desk's, else the sole company the person's role
+    /// reaches for importing them (a tenant with one company is the simplest
+    /// case); when it reaches several, the upload asks, never guesses. Any
+    /// other run is filed as [`crate::files::filing_company`] says.
+    pub(crate) async fn import_company(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        registered: &Registered,
+        named: Option<i64>,
+    ) -> std::result::Result<OrganisationId, WriteError> {
+        let chosen = named.is_some() || scope.current_company().is_some();
+        if !registered.company_scoped
+            || chosen
+            || crate::files::companies(client, scope).await?.is_empty()
+        {
+            return crate::files::filing_company(client, scope, registered.company_scoped, named)
+                .await;
+        }
+        match self.import_companies(client, scope, registered.key).await?.as_slice() {
+            [only] => Ok(only.id),
+            [] => Err(crate::refused(
+                "company_id",
+                &format!(
+                    "You have no access to import {} for any company; ask a tenant owner for a role at one.",
+                    registered.label.to_lowercase()
+                ),
+            )),
+            _ => Err(crate::refused("company_id", "Choose the company these records belong to.")),
+        }
+    }
+
     /// [`Self::import_scope`], refusing with the company's name.
     pub(crate) async fn require_import_scope(
         &self,

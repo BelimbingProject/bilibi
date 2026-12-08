@@ -63,9 +63,10 @@ pub(crate) async fn company_name(
         .map_or_else(|| format!("company {company}"), |found| found.name))
 }
 
-/// The company a new run and its file are filed under. The records of a
-/// company-scoped type belong to the `named` company, else the desk's, else
-/// the tenant's only company. Any other run takes the desk's company or the tenant's primary
+/// The company a new run and its file are filed under, once
+/// `BulkData::import_company` has settled a company-scoped type's default.
+/// The records of a company-scoped type belong to the `named` company, else
+/// the desk's. Any other run takes the desk's company or the tenant's primary
 /// one: that filing is storage only, grants nothing and needs no desk (ADR 19).
 pub(crate) async fn filing_company(
     client: &(impl tokio_postgres::GenericClient + Sync),
@@ -92,16 +93,13 @@ pub(crate) async fn filing_company(
                         "Choose a company of this tenant that is not archived.",
                     )
                 })?,
-            None => match companies.as_slice() {
-                [] => return Err(no_company()),
-                [only] => only,
-                _ => {
-                    return Err(crate::refused(
-                        "company_id",
-                        "Choose the company these records belong to.",
-                    ))
-                }
-            },
+            None if companies.is_empty() => return Err(no_company()),
+            None => {
+                return Err(crate::refused(
+                    "company_id",
+                    "Choose the company these records belong to.",
+                ))
+            }
         }
         .id;
         return Ok(company);

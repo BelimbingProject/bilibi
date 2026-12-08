@@ -73,7 +73,10 @@ impl Upload {
                 .collect();
             let chosen = types.iter().find(|info| info.key == self.record_type);
             let companies = if chosen.is_some_and(|info| info.company_scoped) {
-                pages.bulk.companies(client, scope).await?
+                pages
+                    .bulk
+                    .import_companies(client, scope, &self.record_type)
+                    .await?
             } else {
                 Vec::new()
             };

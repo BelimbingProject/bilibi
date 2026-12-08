@@ -32,7 +32,8 @@ pub struct UploadOptions<'a> {
     pub duplicates: Option<Policy>,
     pub source_key: Option<String>,
     /// For a company-scoped record type, the company its records belong to;
-    /// the desk's when not given.
+    /// when not given, the desk's, else the sole company the person's role
+    /// reaches for importing it (refused, asking, when it reaches several).
     pub company: Option<i64>,
 }
 
@@ -204,9 +205,9 @@ impl BulkData {
         let import = registered.import()?;
         bilibi_authz::authorize_key(client, scope, CREATE).await?;
         bilibi_authz::authorize_key(client, scope, VIEW).await?;
-        let company =
-            crate::files::filing_company(client, scope, registered.company_scoped, request.company)
-                .await?;
+        let company = self
+            .import_company(client, scope, registered, request.company)
+            .await?;
         let at = self
             .require_import_scope(client, scope, registered, company.get())
             .await?;
@@ -697,16 +698,16 @@ impl BulkData {
         if start_immediately {
             bilibi_authz::authorize_key(&*client, scope, VIEW).await?;
         }
-        let filed =
-            match crate::files::filing_company(&*client, scope, registered.company_scoped, company)
+        let filed = match self
+            .import_company(&*client, scope, registered, company)
+            .await
+        {
+            Ok(company) => self
+                .require_import_scope(&*client, scope, registered, company.get())
                 .await
-            {
-                Ok(company) => self
-                    .require_import_scope(&*client, scope, registered, company.get())
-                    .await
-                    .map(|at| (company, at)),
-                Err(error) => Err(error),
-            };
+                .map(|at| (company, at)),
+            Err(error) => Err(error),
+        };
         let (company, at) = match filed {
             Ok(filed) => filed,
             Err(WriteError::Invalid(fields)) => {

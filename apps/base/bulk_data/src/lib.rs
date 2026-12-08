@@ -566,12 +566,29 @@ impl BulkData {
     }
 
     /// The tenant's companies a company-scoped record type's file may be for.
-    pub(crate) async fn companies(
+    /// The tenant's companies the person may import `record_type` into: the
+    /// companies their role reaches for it (ADR 19).
+    pub(crate) async fn import_companies(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
+        record_type: &str,
     ) -> Result<Vec<bilibi_tenancy::NamedOrganisation>> {
-        files::companies(client, scope).await
+        let Some(registered) = self.types.get(record_type) else {
+            return Ok(Vec::new());
+        };
+        let mut reached = Vec::new();
+        for company in files::companies(client, scope).await? {
+            let id = company.id.get();
+            if self
+                .import_scope(client, scope, registered, id)
+                .await?
+                .is_some()
+            {
+                reached.push(company);
+            }
+        }
+        Ok(reached)
     }
 
     /// The largest file and the most rows one import accepts.
