@@ -21,7 +21,7 @@ event family (HTTP, Authentication, Console, SQL console, Queue, Domain),
 result (Failures, Retained), diagnostic traffic (hidden by default; failures
 still show) and actor type narrow the list in SQL. Actor type includes AI Connect
 (`ai`): a row whose action recorded an AI Connect permission, a client identity
-or a self-report. A staff path on the action is a link. The URL keeps every filter,
+or a self-report. Actor ID (`actor_id`) with an actor type lists one actor: `actor_type=user&actor_id=2` is User 2's actions and nobody else's. An actor ID with no type, or with AI Connect, lists nothing and says to choose an actor type. A staff path on the action is a link. The URL keeps every filter,
 the period, the order and `page_size`, so Back and reload restore the view. The table is the
 shared FlexTable over `ListColumns` (reorder, remove, row height).
 
@@ -52,7 +52,16 @@ AI Connect uses the same operation for actions in the current workspace. Review 
 
 Newest first, one period at a time (Period and bounds, above). Search (record kind, event, subject name/identifier/id, trace,
 actor role and type) and the event (Created, Updated, Deleted) narrow the list
-in SQL; the URL keeps the search, the filter, the period, the order and `page_size`. The
+in SQL; the URL keeps the search, the filters, the period, the order and `page_size`.
+
+**Exact filters show one record's or one actor's changes; search matches parts of words, so `4` also finds job 4 and document 14.**
+
+| Filter | URL | Matches |
+| --- | --- | --- |
+| Record kind, Record ID | `record_kind`, `record_id` | The whole recorded kind and ID: `record_kind=core.document.document&record_id=4` is document 4 only |
+| Actor type, Actor ID | `actor_type`, `actor_id` | One actor, as on Actions; actor type alone is every actor of that type |
+
+A record ID without a kind, or an actor ID without a type, lists nothing and says what is missing. The facade contract is `apps/base/audit/README.md` (Exact filters). The
 table is the shared FlexTable over `ListColumns`. Each row's Details cell names
 the changed fields (at most four, then a count) and opens the field diff on a
 press: the values stay on the server until the row is open, as in the source.
@@ -74,7 +83,7 @@ A field the record's owner withholds from this reader is still a row, so the
 reader knows the record changed, but it carries no values and renders the
 shared `Restricted` marker. `bilibi_authz::fields::withheld_by_record_type`
 maps the reader's field restrictions to audit kinds through the Grid field
-catalog's `record_types` (`CatalogTable.record_types`), and `mutations::withhold`
+catalog's `record_types` (`CatalogTable.record_types`), and `withhold::withhold`
 takes the values out of every entry each time it is drawn, so a field
 restricted after the page loaded is withheld from the next diff that opens. A
 screen that keeps a read keeps the stored entries and calls it per draw. A

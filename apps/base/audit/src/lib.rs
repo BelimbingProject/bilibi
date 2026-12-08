@@ -20,8 +20,8 @@ pub use erasure::{
 pub use read::{
     kinds_history, list_actions, list_mutations, lock_action, oversight_activity, recent_mutations,
     subject_history, toggle_retained, ActionEntry, ActionPage, ActionQuery, MutationEntry,
-    MutationPage, MutationQuery, RecentMutation, EVENT_FAMILIES, MAX_COUNT, MAX_PAGE_SIZE,
-    MAX_SEARCH,
+    MutationPage, MutationQuery, RecentMutation, EVENT_FAMILIES, MAX_COUNT, MAX_EXACT,
+    MAX_PAGE_SIZE, MAX_SEARCH,
 };
 pub use verification::{
     advance_verification, hold_verification_start, latest_verification, request_verification,
@@ -39,6 +39,8 @@ use std::{
 };
 use tokio_postgres::{GenericClient, Transaction};
 
+/// Actor types a recorded action or mutation carries. One of these with an
+/// actor ID is one actor's stable identity.
 pub const ACTOR_TYPES: [&str; 8] = [
     "user",
     "agent",
