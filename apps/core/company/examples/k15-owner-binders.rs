@@ -472,15 +472,15 @@ async fn main() -> Result<(), Error> {
         show(
             "download company 2 attachment (viewer may view)",
             media
-                .download_attachment(db, &viewer, &attachment.public_id)
+                .open_attachment(db, &viewer, &attachment.public_id)
                 .await
-                .map(|f| (f.filename, f.bytes.len()))
+                .map(|f| (f.filename.clone(), f.len))
                 .map_err(|e| e.to_string()),
         );
         show(
             "download company 2 attachment (tenant 2 manager)",
             media
-                .download_attachment(db, &other, &attachment.public_id)
+                .open_attachment(db, &other, &attachment.public_id)
                 .await
                 .map(|f| f.filename)
                 .map_err(|e| e.to_string()),

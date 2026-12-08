@@ -252,13 +252,15 @@ impl Conversations {
         };
         let file = services
             .get::<Media>("base/media.store")?
-            .download_attachment(db, &sealed, file)
+            .open_attachment(db, &sealed, file)
             .await
             .map_err(|_| Error::Forbidden)?;
-        Ok(Download {
-            filename: file.filename,
-            bytes: file.bytes,
-        })
+        let filename = file.filename.clone();
+        let mut bytes = Vec::new();
+        tokio::io::AsyncReadExt::read_to_end(&mut file.into_reader(), &mut bytes)
+            .await
+            .map_err(|_| Error::Internal)?;
+        Ok(Download { filename, bytes })
     }
 }
 impl VisitorChannel for Conversations {
@@ -411,8 +413,19 @@ impl Scanner for FixtureScanner {
     fn version(&self) -> String {
         "1.0 (walkthrough)".into()
     }
-    fn scan<'a>(&'a self, bytes: &'a [u8], _facts: ScanFacts<'a>) -> ScanFuture<'a> {
+    fn scan<'a>(
+        &'a self,
+        file: &'a mut (dyn tokio::io::AsyncRead + Send + Unpin),
+        _facts: ScanFacts<'a>,
+    ) -> ScanFuture<'a> {
         Box::pin(async move {
+            let mut bytes = Vec::new();
+            if tokio::io::AsyncReadExt::read_to_end(file, &mut bytes)
+                .await
+                .is_err()
+            {
+                return Verdict::Unavailable;
+            }
             let test = eicar();
             if bytes.windows(test.len()).any(|window| window == test) {
                 Verdict::Infected {

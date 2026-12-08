@@ -11,15 +11,17 @@
 //! fails), each leaving no file behind, then opens the recording whole and in
 //! byte ranges, an unsatisfiable range, the inline audio headers, the
 //! download audit for ranged reads, and an owner refusal that yields nothing.
-//! It ends by printing the recording's id. `serve` then runs the real Bilibi
+//! With both size settings lowered it then reads the recording back and has a
+//! scanner read it, measuring peak memory again. It ends by printing the recording's id. `serve` then runs the real Bilibi
 //! host with the same fixture owners, so `/media/attachments/{public_id}`
 //! can be played and fetched in byte ranges with a session cookie.
 use bilibi_database::{MutationBoundary, Result as DbResult};
 use bilibi_media::{
-    AttachmentSubject, ByteRange, Media, Part, Rules, StreamUpload, Subject, SubjectAction,
-    SubjectOwner, SUBJECTS,
+    AttachmentSubject, ByteRange, Media, Part, Rules, ScanFacts, ScanFuture, Scanner, StreamUpload,
+    Subject, SubjectAction, SubjectOwner, Verdict, SUBJECTS,
 };
 use bilibi_module_registry::{Contribution, Provenance, Services};
+use bilibi_queue::{Config, Executor};
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, Scope};
 use serde_json::json;
@@ -180,6 +182,49 @@ impl AsyncRead for Wav {
         buffer.put_slice(&bytes);
         self.at = end;
         Poll::Ready(Ok(()))
+    }
+}
+
+/// The SHA-256 of everything `reader` yields, held one chunk at a time.
+async fn digest_of(reader: &mut (impl AsyncRead + Unpin + ?Sized)) -> io::Result<[u8; 32]> {
+    let mut hasher = Sha256::new();
+    let mut chunk = vec![0; 65_536];
+    loop {
+        let read = reader.read(&mut chunk).await?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&chunk[..read]);
+    }
+    let mut out = [0; 32];
+    out.copy_from_slice(&hasher.finalize());
+    Ok(out)
+}
+
+/// Fixture scanner, not a production adapter: it hashes what it reads and
+/// calls it clean.
+struct Hashing(std::sync::Arc<std::sync::OnceLock<[u8; 32]>>);
+impl Scanner for Hashing {
+    fn name(&self) -> &str {
+        "fixture-hashing"
+    }
+    fn version(&self) -> String {
+        "1.0 (walkthrough)".into()
+    }
+    fn scan<'a>(
+        &'a self,
+        file: &'a mut (dyn AsyncRead + Send + Unpin),
+        _facts: ScanFacts<'a>,
+    ) -> ScanFuture<'a> {
+        Box::pin(async move {
+            match digest_of(file).await {
+                Ok(digest) => {
+                    let _ = self.0.set(digest);
+                    Verdict::Clean
+                }
+                Err(_) => Verdict::Unavailable,
+            }
+        })
     }
 }
 
@@ -685,6 +730,53 @@ async fn main() -> DbResult<()> {
         "an empty suffix cannot be satisfied",
         matches!(empty_suffix, Ok(Part::Unsatisfiable { .. })),
     );
+    // The window lives in the database, so every server process shares it:
+    // one row for this reader and file, and once it is older than ten
+    // minutes the next range is recorded again.
+    let windows = client
+        .execute(
+            "UPDATE base_media_playback_windows SET recorded_at = now() - interval '11 minutes' WHERE attachment_public_id=$1",
+            &[&recording.public_id],
+        )
+        .await?;
+    check(
+        &mut failed,
+        &format!("the window is one database row for the reader and file ({windows})"),
+        windows == 1,
+    );
+    let before_again = count(&client, &downloads).await?;
+    // Demonstration only: a trigger refusing the download's audit row stands
+    // in for any failure between the window claim and its record.
+    client.batch_execute("CREATE OR REPLACE FUNCTION walkthrough_refuse_download() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event='media.attachment.downloaded' THEN RAISE EXCEPTION 'walkthrough: the download cannot be audited'; END IF; RETURN NEW; END $$; DROP TRIGGER IF EXISTS walkthrough_refuse_download ON base_audit_actions; CREATE TRIGGER walkthrough_refuse_download BEFORE INSERT ON base_audit_actions FOR EACH ROW EXECUTE FUNCTION walkthrough_refuse_download()").await?;
+    let unrecorded = media
+        .open_attachment_range(
+            db,
+            &peer,
+            &recording.public_id,
+            Some(ByteRange::Between(0, 9)),
+        )
+        .await
+        .map(|file| file.part);
+    client.batch_execute("DROP TRIGGER walkthrough_refuse_download ON base_audit_actions; DROP FUNCTION walkthrough_refuse_download()").await?;
+    check(
+        &mut failed,
+        "a range whose record fails delivers nothing",
+        unrecorded.is_err() && count(&client, &downloads).await? == before_again,
+    );
+    let again = media
+        .open_attachment_range(
+            db,
+            &peer,
+            &recording.public_id,
+            Some(ByteRange::Between(0, 9)),
+        )
+        .await
+        .map(|file| file.part);
+    check(
+        &mut failed,
+        "a range after the window ended is recorded again, the failed one having claimed nothing",
+        again.is_ok() && count(&client, &downloads).await? - before_again == 1,
+    );
     let whole = media
         .open_attachment(db, &peer, &recording.public_id)
         .await
@@ -729,7 +821,7 @@ async fn main() -> DbResult<()> {
     check(
         &mut failed,
         "a whole download is always recorded; unsatisfiable ranges never are",
-        after_whole == 2,
+        after_whole == 3,
     );
     let other_reader = media
         .open_attachment_range(
@@ -742,7 +834,7 @@ async fn main() -> DbResult<()> {
     check(
         &mut failed,
         "another reader's first range is recorded for them",
-        other_reader.is_ok() && count(&client, &downloads).await? - start == 3,
+        other_reader.is_ok() && count(&client, &downloads).await? - start == 4,
     );
     drop(other_reader);
 
@@ -806,6 +898,100 @@ async fn main() -> DbResult<()> {
         .await;
     tx.commit().await?;
     check(&mut failed, "the recording is submitted", submitted.is_ok());
+
+    println!("== a stored recording is read and scanned as a stream, whatever the limits");
+    for key in ["media.max_bytes", "media.stream_max_bytes"] {
+        let mut tx = boundary
+            .begin(
+                &mut client,
+                actor.mutation_context("media.walkthrough.limit"),
+            )
+            .await?;
+        settings
+            .put(&mut tx, &actor, Target::Global, key, json!(16))
+            .await?;
+        tx.commit().await?;
+    }
+    let expected = Wav::digest(size);
+    let before = peak_memory();
+    let read = match media.open_attachment(db, &peer, &recording.public_id).await {
+        Ok(file) => digest_of(&mut file.into_reader()).await.ok(),
+        Err(_) => None,
+    };
+    let grown = peak_memory().saturating_sub(before);
+    check(
+        &mut failed,
+        &format!(
+            "all 200 MiB read back with both limits at 16 bytes; peak memory grew {} KiB",
+            grown / 1024
+        ),
+        read == Some(expected) && grown < MEMORY_BUDGET,
+    );
+
+    let scanned = std::sync::Arc::new(std::sync::OnceLock::new());
+    media.bind_scanner(std::sync::Arc::new(Hashing(scanned.clone())))?;
+    let asset: i64 = client
+        .query_one(
+            "SELECT media_asset_id FROM base_media_attachments WHERE public_id=$1",
+            &[&recording.public_id],
+        )
+        .await?
+        .get(0);
+    let admin = authentication
+        .authenticate(&**client, 1, 6, "walkthrough".into())
+        .await?; // quarantine manager
+    let before = peak_memory();
+    let mut tx = boundary
+        .begin(
+            &mut client,
+            admin.mutation_context("base.media.quarantine.rescan"),
+        )
+        .await?;
+    media
+        .rescan(&mut tx, &admin, asset)
+        .await
+        .map_err(internal)?;
+    tx.commit().await?;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let executor = Executor::from_services(&services, &pool, Config::default())?;
+    let running = tokio::spawn(executor.run(stopped));
+    let mut state = String::new();
+    for _ in 0..600 {
+        state = client
+            .query_one(
+                "SELECT scan_state FROM base_media_assets WHERE id=$1",
+                &[&asset],
+            )
+            .await?
+            .get(0);
+        if state != "pending" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    let grown = peak_memory().saturating_sub(before);
+    let _ = stop.send(true);
+    let _ = running.await;
+    check(
+        &mut failed,
+        &format!(
+            "the scanner read all 200 MiB and found it {state}; peak memory grew {} KiB",
+            grown / 1024
+        ),
+        state == "clean" && scanned.get() == Some(&expected) && grown < MEMORY_BUDGET,
+    );
+    for key in ["media.max_bytes", "media.stream_max_bytes"] {
+        let mut tx = boundary
+            .begin(
+                &mut client,
+                actor.mutation_context("media.walkthrough.limit"),
+            )
+            .await?;
+        settings
+            .delete(&mut tx, &actor, Target::Global, key)
+            .await?;
+        tx.commit().await?;
+    }
 
     println!("== for the running app");
     println!("recording={}", recording.public_id);

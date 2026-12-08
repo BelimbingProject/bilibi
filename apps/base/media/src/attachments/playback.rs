@@ -4,75 +4,72 @@
 //! audits a refusal. A delivered whole file is always recorded as
 //! `media.attachment.downloaded`. One playback sends many ranged requests,
 //! so a delivered range is recorded unless the same reader's delivery of
-//! the same file was recorded in the last [`WINDOW`] by this process: at
-//! least one record per reader, file and window, never one per seek.
+//! the same file was recorded in the last ten minutes by any server process
+//! (`base_media_playback_windows`): at least one record per reader, file
+//! and window, never one per seek.
 use super::{audit_download, DOWNLOADED};
 use crate::{release_if_idle, ByteRange, Error, FileStream, Media, Part, Result};
 use bilibi_database::Db;
 use bilibi_tenancy::Scope;
 use serde_json::json;
-use std::{
-    collections::HashMap,
-    sync::Mutex,
-    time::{Duration, Instant},
-};
+use sha2::{Digest, Sha256};
+use tokio_postgres::{Client, GenericClient};
 
 /// How long a recorded delivery covers later ranges of the same file for the
 /// same reader.
-const WINDOW: Duration = Duration::from_secs(600);
-/// Readers and files remembered at once. When full of live entries it starts
-/// again empty, which records more, never less.
-const MAX_REMEMBERED: usize = 10_000;
+const WINDOW_SECONDS: f64 = 600.0;
 
-/// When this process last recorded each reader's delivery of each file.
-#[derive(Default)]
-pub(crate) struct Playbacks {
-    recorded: Mutex<HashMap<String, Instant>>,
-}
-impl Playbacks {
-    fn recorded(&self) -> std::sync::MutexGuard<'_, HashMap<String, Instant>> {
-        self.recorded
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-    /// Whether a range delivered to this reader now needs its own record.
-    fn due(&self, key: &str) -> bool {
-        self.recorded()
-            .get(key)
-            .is_none_or(|at| at.elapsed() >= WINDOW)
-    }
-    /// A delivery was recorded just now.
-    fn noted(&self, key: String) {
-        let mut recorded = self.recorded();
-        if recorded.len() >= MAX_REMEMBERED {
-            recorded.retain(|_, at| at.elapsed() < WINDOW);
-            if recorded.len() >= MAX_REMEMBERED {
-                recorded.clear();
-            }
-        }
-        recorded.insert(key, Instant::now());
-    }
-}
-
-/// The reader as the audit trail names it, and the file.
-fn reader_key(scope: &Scope, public_id: &str) -> String {
+/// The reader as the audit trail names it, hashed with the tenant: the
+/// window table holds no person ID.
+fn reader_key(scope: &Scope) -> String {
     let who = bilibi_audit::Attribution::from_scope(scope);
-    format!(
-        "{}|{public_id}|{}|{}|{:?}|{:?}|{:?}",
+    let text = format!(
+        "{}|{}|{}|{:?}|{:?}|{:?}",
         scope.tenant(),
         who.actor_type,
         who.actor_id,
         who.impersonator_id,
         who.system_principal,
         who.client_identity
-    )
+    );
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Whether this delivery needs its own audit record: always for a whole file
+/// (which also restarts the window), for a range only when this reader's
+/// delivery of the file was not recorded in the last ten minutes by any
+/// server process. One atomic upsert decides, so two processes never both
+/// claim the same window. The caller records on the same transaction: a claim
+/// stands only with its record.
+async fn claim(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    public_id: &str,
+    whole: bool,
+) -> Result<bool> {
+    let reader = reader_key(scope);
+    Ok(client
+        .query_opt(
+            "INSERT INTO base_media_playback_windows AS w (tenant_id, attachment_public_id, reader, recorded_at) \
+             VALUES ($1, $2, $3, now()) \
+             ON CONFLICT (tenant_id, attachment_public_id, reader) DO UPDATE SET recorded_at = now() \
+             WHERE $4 OR w.recorded_at <= now() - make_interval(secs => $5) \
+             RETURNING 1",
+            &[&scope.tenant(), &public_id, &reader, &whole, &WINDOW_SECONDS],
+        )
+        .await?
+        .is_some())
 }
 
 impl Media {
-    /// [`Media::download_attachment`] opened for the Web host to send as it
-    /// reads: releases the pooled checkout before opening storage, then
-    /// rechecks live owner permission and scan state and records the audit
-    /// action before returning the stream (`Busy` when no stream slot is free).
+    /// One attachment, after the subject's owner allows `Download` for this
+    /// scope *now*, as a stream read from disk and never held whole: releases
+    /// the pooled checkout before opening storage, then rechecks live owner
+    /// permission and scan state and records the audit action before returning
+    /// the stream (`Busy` when no stream slot is free).
     pub async fn open_attachment(
         &self,
         db: &mut Db,
@@ -87,7 +84,7 @@ impl Media {
     /// file when `range` is `None`, the range's bytes, or none when the range
     /// cannot be satisfied (nothing delivered, nothing recorded). The owner is
     /// asked and a refusal audited on every call; a delivered range is recorded
-    /// at most once per reader and file every ten minutes per process.
+    /// at most once per reader and file every ten minutes across processes.
     pub async fn open_attachment_range(
         &self,
         db: &mut Db,
@@ -107,26 +104,28 @@ impl Media {
             None => None,
         };
         {
-            let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            let (current, mut trail) = self.downloadable(&**client, scope, public_id).await?;
+            let client: &mut Client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+            let (current, mut trail) = self.downloadable(&*client, scope, public_id).await?;
             if current.asset.id != asset.asset.id
                 || current.disk != asset.disk
                 || current.key != asset.key
             {
                 return Err(Error::NotFound);
             }
-            let key = reader_key(scope, public_id);
-            let record = match file.as_ref().map(|file| file.part) {
-                Some(Part::Whole) => true,
+            let delivered_whole = match file.as_ref().map(|file| file.part) {
+                Some(Part::Whole) => Some(true),
                 Some(Part::Range { first, last, size }) => {
                     trail["range"] = json!(format!("{first}-{last}/{size}"));
-                    self.playbacks.due(&key)
+                    Some(false)
                 }
-                Some(Part::Unsatisfiable { .. }) | None => false,
+                Some(Part::Unsatisfiable { .. }) | None => None,
             };
-            if record {
-                audit_download(&**client, scope, DOWNLOADED, trail).await?;
-                self.playbacks.noted(key);
+            if let Some(whole) = delivered_whole {
+                let tx = client.transaction().await?;
+                if claim(&tx, scope, public_id, whole).await? {
+                    audit_download(&tx, scope, DOWNLOADED, trail).await?;
+                }
+                tx.commit().await?;
             }
         }
         release_if_idle(db);

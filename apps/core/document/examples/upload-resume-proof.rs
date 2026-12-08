@@ -39,7 +39,11 @@ impl Scanner for HoldingScanner {
     fn version(&self) -> String {
         "1".into()
     }
-    fn scan<'a>(&'a self, _bytes: &'a [u8], _facts: ScanFacts<'a>) -> ScanFuture<'a> {
+    fn scan<'a>(
+        &'a self,
+        _file: &'a mut (dyn tokio::io::AsyncRead + Send + Unpin),
+        _facts: ScanFacts<'a>,
+    ) -> ScanFuture<'a> {
         Box::pin(async move {
             while self.hold.exists() {
                 tokio::time::sleep(Duration::from_millis(250)).await;

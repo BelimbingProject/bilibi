@@ -38,7 +38,7 @@ let sent = mailer.deliver(&message).await?;
 | `list_unsubscribe` | `ListUnsubscribe { urls, one_click }`; one-click adds `List-Unsubscribe-Post: List-Unsubscribe=One-Click` |
 | `extra_headers` | Up to ten distinct `X-` headers; names contain only ASCII letters, digits and hyphens |
 
-Read each attachment through the owning service's authorised `download_attachment` or `Artifacts::read`, and pass its **detected** MIME type. Mail receives bytes and never depends on Media or Artifacts.
+Read each attachment through the owning service's authorised `open_attachment` (read its stream) or `Artifacts::read`, and pass its **detected** MIME type. Mail receives bytes and never depends on Media or Artifacts.
 
 ## Sender name
 
