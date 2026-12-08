@@ -981,6 +981,11 @@ async fn dispatch(
             .touch(&**client, credential, scope)
             .await?;
     }
+    if !head && !posted {
+        if let Some(scope) = &scope {
+            crate::recents::remember(&app, db, scope, uri.path()).await?;
+        }
+    }
     let title = page
         .title
         .as_deref()

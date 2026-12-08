@@ -253,3 +253,53 @@ pub(crate) async fn day_counts(
     }
     Ok(counts)
 }
+
+/// How many open items My work shows before it points at Calendar.
+pub(crate) const MY_WORK_LIMIT: i64 = 12;
+
+/// The signed-in person's own open work through the start of the local day
+/// eight days on: tasks they are assigned, and calls and meetings they are
+/// assigned or have not declined. Overdue items are included however old they
+/// are. Notes, undated tasks and a task they only created are not. Ordered
+/// oldest first, so overdue leads, then today, then the next seven days.
+pub(crate) async fn my_work(
+    client: &dyn ReadClient,
+    scope: &Scope,
+    until: Timestamp,
+) -> Result<(Vec<crate::Activity>, i64)> {
+    let reader = reader(client, scope).await?;
+    let until = SystemTime::from(until);
+    let conditions = "a.tenant_id = $1 AND a.deleted_at IS NULL AND a.closed_at IS NULL
+        AND COALESCE(a.starts_at, a.due_at) IS NOT NULL
+        AND COALESCE(a.starts_at, a.due_at) < $3
+        AND (
+            (a.kind = 'task' AND a.assignee_user_id = $2)
+            OR (a.kind IN ('call', 'meeting') AND (
+                a.assignee_user_id = $2
+                OR EXISTS (
+                    SELECT 1 FROM core_activity_guests g
+                    WHERE g.tenant_id = a.tenant_id AND g.activity_id = a.id
+                      AND g.guest_user_id = $2 AND g.response <> 'declined'
+                )
+            ))
+        )";
+    let params: [&(dyn ToSql + Sync); 3] = [&reader.tenant, &reader.user, &until];
+    let total: i64 = client
+        .query_opt(
+            &format!("SELECT count(*) FROM core_activities a WHERE {conditions}"),
+            &params,
+        )
+        .await?
+        .ok_or(Error::Internal)?
+        .get(0);
+    let sql = format!(
+        "SELECT {COLUMNS} FROM core_activities a WHERE {conditions} ORDER BY COALESCE(a.starts_at, a.due_at) ASC, a.id ASC LIMIT {MY_WORK_LIMIT}"
+    );
+    let entries = client
+        .query(&sql, &params)
+        .await?
+        .iter()
+        .map(from_row)
+        .collect::<Result<Vec<_>>>()?;
+    Ok((entries, total))
+}

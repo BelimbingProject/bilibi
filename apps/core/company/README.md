@@ -341,7 +341,7 @@ Use `lock_primary_company` when a write must use an active tenant's primary comp
 `/setup/platform-operator` (`src/web/setup.rs`) is the signed-in counterpart of `platform-provision`. The shell links there as **Operator company not set** while the operator tenant has no primary company. Use `core.company.primary.designate` to choose a writable company in the operator tenant or `core.company.primary.create` to create and assign one in a single transaction. Both require live platform-operator standing and Company update permission. Creating the company also requires Company create permission, and its review shows the generated company code and the initial status. Both operations refuse once the tenant has a primary company, and the setup page sends the reader to that company.
 
 `src/web/dashboard.rs` draws the `dashboard.companies` widget
-(`base-dashboard-company-stats`: total, active, the current company's code)
+(`base-dashboard-company-stats`: total, active, the current company's name)
 and the `dashboard.company` section (`current-company`: name, code, status and
 Open company). The current company is the one the session works in
 (`Scope::current_company`: the chosen, remembered or first valid desk). An

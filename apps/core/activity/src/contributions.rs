@@ -272,6 +272,20 @@ inventory::submit! { Contribution::new(EMBEDS, "core/activity.record", provenanc
     access: Access::Capability(VIEW),
 }) }
 
+// Home: the person's own open tasks and planned calls and meetings. The
+// capability offers the panel; the read still checks `core.activity.view`.
+inventory::submit! { Contribution::new(EMBEDS, "core/activity.dashboard-my-work", provenance!(), &Embed {
+    slot: "dashboard.my-work", context: EmbedContext::Dashboard,
+    service: crate::web::SERVICE, operation: "my_work", access: Access::SignedIn,
+}) }
+bilibi_dashboard::contribute!(
+    "core/activity",
+    bilibi_dashboard::Widget::new("my-work", "My work", "core/activity.dashboard-my-work")
+        .order(5)
+        .requires(VIEW)
+        .refresh(60_000)
+);
+
 // Every write on the pages and panels calls the contract agents use (ADR 01).
 inventory::submit! { Contribution::new(PAGE_WRITES, "core/activity.pages", provenance!(), &PageWrites {
     service: crate::web::SERVICE,

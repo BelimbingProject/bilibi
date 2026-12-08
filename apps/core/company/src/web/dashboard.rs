@@ -1,7 +1,7 @@
 //! The dashboard entries (embed
 //! `dashboard.companies`, and `DashboardCompanyPanel`, embed
 //! `dashboard.company`): the tenant's live company counts beside the viewer's
-//! company code, and that company's facts. The viewer's company is the one
+//! company name, and that company's facts. The viewer's company is the one
 //! they are working in (`Scope::current_company`: the chosen, remembered or
 //! first valid desk); an account with no live desk has no current company, and the
 //! panels say so instead of guessing one (a first-company fallback
@@ -166,7 +166,7 @@ impl LiveState<Scope, Error> for Stats {
                     StatItem::number("Active", read.active),
                     StatItem::text(
                         "Current",
-                        read.company.as_ref().map_or("—", |c| c.code.as_str()),
+                        read.company.as_ref().map_or("—", |c| c.name.as_str()),
                     ),
                 ],
             })?;
