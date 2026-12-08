@@ -176,7 +176,8 @@ impl Sweep {
     }
 
     /// One transaction: reminds up to `BATCH` activities that have an offset
-    /// due, and wakes their assignees' bells after commit. An activity with
+    /// due, writes each assignee a new bell notification, and wakes their
+    /// To do after commit. Email stays a separate opt-in. An activity with
     /// several offsets due at once (the sweep was down) is reminded once.
     async fn batch(
         &self,
@@ -284,6 +285,25 @@ impl Sweep {
             people.extend(rows.iter().map(|row| row.get::<_, i64>(0)));
         }
         self.notifications.todos_changed_for(&mut tx, &people)?;
+        let scope = execution.scope().ok_or(Error::Internal)?;
+        for reminder in &reminded {
+            let recipients = self
+                .notifications
+                .eligible(&tx, &[reminder.assignee])
+                .await?;
+            if recipients.is_empty() {
+                continue;
+            }
+            let subject: String = reminder.title.chars().take(140).collect();
+            let notice =
+                bilibi_notifications::Notice::new(format!("{}: {subject}", what(reminder.kind)))
+                    .kind("core.activity.reminder")
+                    .url(format!("/activities/{}", reminder.id))
+                    .icon("calendar");
+            self.notifications
+                .notify(&mut tx, scope, &recipients, &notice)
+                .await?;
+        }
         tx.commit().await?;
         Ok(reminded)
     }
@@ -445,11 +465,18 @@ fn what(kind: Kind) -> &'static str {
     }
 }
 
+/// Open work this reader is part of. A repeating series contributes only its
+/// next open occurrence for them, never every future one.
+pub(crate) const NEXT_OPEN: &str = "(a.series_id IS NULL OR a.id=(SELECT n.id FROM core_activities n \
+     WHERE n.tenant_id=a.tenant_id AND n.series_id=a.series_id AND n.deleted_at IS NULL AND n.closed_at IS NULL AND n.kind<>'note' \
+       AND (n.assignee_user_id=$2 OR (n.kind IN ('call','meeting') AND EXISTS (SELECT 1 FROM core_activity_guests g WHERE g.tenant_id=n.tenant_id AND g.activity_id=n.id AND g.guest_user_id=$2 AND g.response<>'declined'))) \
+     ORDER BY COALESCE(n.starts_at, n.due_at) NULLS LAST, n.id LIMIT 1))";
+
 /// The bell's To do: the reader's open tasks, calls and meetings, soonest
 /// first, from the moment they exist. Those assigned to them, and calls and
-/// meetings they are an account guest of and have not declined. A past due
-/// time is marked overdue. A row opens the related record when the reader
-/// may view it, else the activity.
+/// meetings they are an account guest of and have not declined. A series
+/// shows only its next open occurrence. A past due time is marked overdue.
+/// A row opens the related record when the reader may view it, else the activity.
 pub(crate) struct Todos {
     pub authentication: Arc<Authentication>,
     pub records: Arc<Records>,
@@ -467,13 +494,13 @@ impl TodoSource for Todos {
                     AND (a.assignee_user_id=$2 OR (a.kind IN ('call','meeting') AND EXISTS (SELECT 1 FROM core_activity_guests g WHERE g.tenant_id=a.tenant_id AND g.activity_id=a.id AND g.guest_user_id=$2 AND g.response<>'declined')))";
                 let rows = client
                     .query(
-                        &format!("SELECT a.id, a.kind, a.subject, a.related_kind, a.related_id, COALESCE(COALESCE(a.starts_at, a.due_at) < now(), false) FROM core_activities a WHERE {DUE} ORDER BY COALESCE(a.starts_at, a.due_at) NULLS LAST, a.id LIMIT $3"),
+                        &format!("SELECT a.id, a.kind, a.subject, a.related_kind, a.related_id, COALESCE(COALESCE(a.starts_at, a.due_at) < now(), false) FROM core_activities a WHERE {DUE} AND {NEXT_OPEN} ORDER BY COALESCE(a.starts_at, a.due_at) NULLS LAST, a.id LIMIT $3"),
                         &[&scope.tenant(), &scope.user(), &TODO_ROWS],
                     )
                     .await?;
                 let count: i64 = client
                     .query_one(
-                        &format!("SELECT count(*) FROM (SELECT 1 FROM core_activities a WHERE {DUE} LIMIT $3) due"),
+                        &format!("SELECT count(*) FROM (SELECT 1 FROM core_activities a WHERE {DUE} AND {NEXT_OPEN} LIMIT $3) due"),
                         &[&scope.tenant(), &scope.user(), &(TODO_COUNT + 1)],
                     )
                     .await?

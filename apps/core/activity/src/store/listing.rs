@@ -93,7 +93,7 @@ impl Listing {
          AND ($9 = 'any'
               OR ($9 = 'assignee' AND a.assignee_user_id = $2)
               OR ($9 = 'guest' AND EXISTS (SELECT 1 FROM core_activity_guests g WHERE g.tenant_id=a.tenant_id AND g.activity_id=a.id AND g.guest_user_id=$2 AND g.role IN ('related','invited')))
-              OR ($9 = 'todo' AND a.closed_at IS NULL AND a.kind <> 'note' AND (a.assignee_user_id=$2 OR (a.kind IN ('call','meeting') AND EXISTS (SELECT 1 FROM core_activity_guests g WHERE g.tenant_id=a.tenant_id AND g.activity_id=a.id AND g.guest_user_id=$2 AND g.response<>'declined'))))
+              OR ($9 = 'todo' AND a.closed_at IS NULL AND a.kind <> 'note' AND (a.assignee_user_id=$2 OR (a.kind IN ('call','meeting') AND EXISTS (SELECT 1 FROM core_activity_guests g WHERE g.tenant_id=a.tenant_id AND g.activity_id=a.id AND g.guest_user_id=$2 AND g.response<>'declined'))) AND {next_open})
               OR ($9 = 'part' AND (a.created_by=$2 OR a.assignee_user_id=$2 OR EXISTS (SELECT 1 FROM core_activity_guests g WHERE g.tenant_id=a.tenant_id AND g.activity_id=a.id AND g.guest_user_id=$2 AND g.response<>'declined'))))
          AND ($10::text IS NULL
               OR (a.related_kind = $10 AND a.related_id = $11)
@@ -103,7 +103,8 @@ impl Listing {
               OR (a.kind = 'task' AND a.due_at >= $13 AND a.due_at < $14))
          AND ($15::bigint IS NULL OR a.series_id = $15)
          AND ($16::text IS NULL OR EXISTS (SELECT 1 FROM core_activity_tags t WHERE t.tenant_id=a.tenant_id AND t.activity_id=a.id AND t.code=$16))",
-            oversees = self.reader.oversees()
+            oversees = self.reader.oversees(),
+            next_open = crate::reminders::NEXT_OPEN
         )
     }
 

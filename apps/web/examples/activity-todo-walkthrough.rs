@@ -4,7 +4,9 @@
 //! `DATABASE_URL` and installs the walkthrough fixture.
 //!
 //! BILIBI_DISPOSABLE_ACTIVITY_TODO=yes cargo run -p bilibi-web --example activity-todo-walkthrough
-use bilibi_activity::{Activities, Common, Filter, Mine, NoteInput, Patch, TaskInput};
+use bilibi_activity::{
+    Activities, Common, Draft, Filter, Frequency, Mine, NoteInput, Patch, Repeat, TaskInput,
+};
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Db, MutationBoundary};
 use bilibi_notifications::NotificationBoundary;
@@ -29,6 +31,7 @@ const OFF: &str = "Reminders are off for this site. Ask an owner to turn them on
 const LATER: &str = "Call the customer back";
 const LATE: &str = "Send the quote";
 const NOTE: &str = "A private note";
+const SERIES: &str = "Check the order";
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -87,6 +90,48 @@ impl Proof {
         tx.commit().await?;
         db.release();
         Ok(activity)
+    }
+
+    async fn series(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        title: &str,
+        due: Timestamp,
+    ) -> Result<Vec<bilibi_activity::Activity>, Failure> {
+        let client = db.get_mut().await?;
+        let mut tx = self
+            .boundary
+            .begin(client, scope.mutation_context("walkthrough.activity-todo"))
+            .await?;
+        let created = self
+            .activities
+            .create_series(
+                &mut tx,
+                scope,
+                &Draft::task(&TaskInput {
+                    common: Common {
+                        title: title.into(),
+                        ..Common::default()
+                    },
+                    due_at: Some(due),
+                    ..TaskInput::default()
+                }),
+                &Repeat {
+                    frequency: Frequency::Daily,
+                    every: 1,
+                    weekdays: Vec::new(),
+                    until: None,
+                    count: Some(3),
+                    working_days_only: false,
+                    timezone: "Etc/UTC".into(),
+                },
+            )
+            .await
+            .map_err(|error| format!("series {title}: {error}"))?;
+        tx.commit().await?;
+        db.release();
+        Ok(created)
     }
 
     async fn titles(&self, db: &mut Db, scope: &Scope) -> Result<Vec<(String, bool)>, Failure> {
@@ -288,6 +333,43 @@ async fn main() -> Result<(), Failure> {
     prove(
         "closing removes it from To do",
         left.iter().all(|(title, _)| !title.contains(LATE)),
+    )?;
+
+    let occurrences = proof
+        .series(db, &manager, SERIES, now + SignedDuration::from_hours(48))
+        .await?;
+    prove(
+        "a series creates more than one occurrence",
+        occurrences.len() > 1,
+    )?;
+    let shown = proof.titles(db, &manager).await?;
+    prove(
+        "To do shows only the next occurrence of a series",
+        shown
+            .iter()
+            .filter(|(title, _)| title.contains(SERIES))
+            .count()
+            == 1,
+    )?;
+    let listed = proof.list(db, &manager).await?;
+    prove(
+        "My to-do activities shows only that next occurrence",
+        listed.iter().filter(|title| title.contains(SERIES)).count() == 1,
+    )?;
+    let indexes: (i64, i64) = {
+        let row = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT count(*) FILTER (WHERE indexname='core_activities_todo_idx'), count(*) FILTER (WHERE indexname='core_activities_reminded_idx') FROM pg_indexes WHERE schemaname='public'",
+                &[],
+            )
+            .await?;
+        (row.get(0), row.get(1))
+    };
+    prove(
+        "the to-do index exists and the reminded index is gone",
+        indexes == (1, 0),
     )?;
     println!("activity to-do walkthrough passed");
     Ok(())

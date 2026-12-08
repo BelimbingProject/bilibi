@@ -991,6 +991,7 @@ inventory::submit! { Module {
         ("core-activity-008-logical-followups", include_str!("../migrations/008-logical-followups.sql")),
         ("core-activity-009-watcher-followups", include_str!("../migrations/009-watcher-followups.sql")),
         ("core-activity-010-tags", include_str!("../migrations/010-tags.sql")),
+        ("core-activity-011-todo-index", include_str!("../migrations/011-todo-index.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| {
         let records: Arc<Records> = s.get(bilibi_records::SERVICE)?;
