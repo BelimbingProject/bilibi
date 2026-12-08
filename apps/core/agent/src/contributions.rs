@@ -13,8 +13,8 @@ use serde_json::json;
 /// persistent operator identity is required too.
 pub const MANAGE: &str = "admin.system.agent-access.manage";
 /// Tenant capability for AI Chat, held by Staff and Tenant Owner roles: it shows
-/// the menu item and status-bar link, and the `/ai/chat` routes and
-/// `send_chat_message` enforce it.
+/// the menu item and status-bar link, and the `/ai/chat` routes,
+/// `create_conversation` and `send_chat_message` enforce it.
 pub const CHAT_VIEW: &str = "agent.chat.view";
 macro_rules! provenance {
     () => {

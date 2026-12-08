@@ -1,12 +1,13 @@
-//! Thin staff-to-AI chat transport (ADR 40).
+//! Staff side of AI Chat (ADR 40): handles, conversations and sending, plus
+//! the settings, limits and types the chat modules share.
 //!
 //! Staff write messages on `/ai/chat/{id}` addressing one of their own
 //! switched-on AI apps with `@handle` (or omitting `@` to follow up with the
-//! app that last replied). Apps collect messages by calling `chat_next` (which
-//! waits up to 25 s on PostgreSQL `LISTEN/NOTIFY` while holding no pooled
-//! database connection) and reply with `chat_reply`. Message text stays out of
-//! audit and the exchange log; `chat_privacy.rs` registers messages as a
-//! personal-data store with a tenant retention setting (default 90 days).
+//! app that last replied). `chat_transport.rs` serves the apps and
+//! `chat_shutoff.rs` fails messages that can no longer be delivered. Message
+//! text stays out of audit and the exchange log; `chat_privacy.rs` registers
+//! messages as a personal-data store with a tenant retention setting (default
+//! 90 days).
 use crate::{self_service, tenant_switch, AgentAccess, OAuthError};
 use bilibi_agent_api::{valid_chat_id, ChatError, ChatRefusal};
 use bilibi_database::{Change, Db, Error, Result};
