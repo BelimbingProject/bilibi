@@ -68,7 +68,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, REMINDER_MINUTES, provenance
     editor: Some(Editor {
         group: "Activities",
         label: "Remind before (minutes)",
-        help: "How long before a task is due, or a call or meeting starts, its assignee gets a reminder in the bell's To do. 0 reminds when it is due.",
+        help: "How long before a task is due, or a call or meeting starts, the reminder email goes out when email reminders are on. The bell already lists the open activity. 0 sends the email when it is due.",
         capability: None,
         reveal_duration_ms: 5_000,
     }),

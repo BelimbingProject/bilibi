@@ -908,6 +908,7 @@ impl Store<'_> {
             })
             .await?;
         self.announce(tx, &activity, None).await?;
+        self.refresh_bells(tx, &activity, None).await?;
         Ok(activity)
     }
 
@@ -1055,34 +1056,43 @@ impl Store<'_> {
         Ok(activity)
     }
 
-    /// A reminded, open activity is on its assignee's To do, and a call's or
-    /// meeting's on its account guests' who have not declined; when it
-    /// closes, goes away or changes hands, re-read the bell of each person it
-    /// was or now is on.
+    /// An open task, call or meeting is on its assignee's To do from the
+    /// moment it exists, and a call or meeting is also on its account guests'
+    /// who have not declined. Re-read those bells when it is created, closed,
+    /// deleted or changes hands.
     async fn refresh_bells(
         &self,
         tx: &mut MutationTransaction<'_>,
         before: &Activity,
         after: Option<&Activity>,
     ) -> Result<()> {
-        let mut people = Vec::new();
-        if before.reminded_at.is_some() && !before.is_closed() {
-            people.push(before.assignee_user_id);
-            if before.kind.timed() {
-                let rows = tx
-                    .sql()
-                    .query(
-                        "SELECT guest_user_id FROM core_activity_guests WHERE tenant_id=$1 AND activity_id=$2 AND guest_user_id IS NOT NULL AND response<>'declined'",
-                        &[&tx.context().tenant, &before.id],
-                    )
-                    .await?;
-                people.extend(rows.iter().map(|row| row.get::<_, i64>(0)));
-            }
-        }
+        let mut people = self.todo_audience(tx, before).await?;
         if let Some(after) = after {
-            people.push(after.assignee_user_id);
+            people.extend(self.todo_audience(tx, after).await?);
         }
         self.notifications.todos_changed_for(tx, &people)
+    }
+
+    async fn todo_audience(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        activity: &Activity,
+    ) -> Result<Vec<i64>> {
+        if activity.is_closed() || activity.kind == crate::Kind::Note {
+            return Ok(Vec::new());
+        }
+        let mut people = vec![activity.assignee_user_id];
+        if activity.kind.timed() {
+            let rows = tx
+                .sql()
+                .query(
+                    "SELECT guest_user_id FROM core_activity_guests WHERE tenant_id=$1 AND activity_id=$2 AND guest_user_id IS NOT NULL AND response<>'declined'",
+                    &[&tx.context().tenant, &activity.id],
+                )
+                .await?;
+            people.extend(rows.iter().map(|row| row.get::<_, i64>(0)));
+        }
+        Ok(people)
     }
 
     pub(crate) async fn repoint(
@@ -1796,6 +1806,7 @@ impl Store<'_> {
             Guest::Address { email, .. } => (None, None, Some(email)),
         };
         let tenant = scope.tenant();
+        let on_todo = !activity.is_closed() && activity.kind.timed();
         let row = tx
             .mutate(move |sql| {
                 Box::pin(async move {
@@ -1812,6 +1823,11 @@ impl Store<'_> {
                 })
             })
             .await?;
+        if on_todo {
+            if let Some(user) = row.user_id {
+                self.notifications.todos_changed_for(tx, &[user])?;
+            }
+        }
         Ok(row)
     }
 
@@ -1861,7 +1877,9 @@ impl Store<'_> {
         })
         .await?;
         if let Some(user) = row.user_id {
-            self.notifications.todos_changed_for(tx, &[user])?;
+            if !activity.is_closed() && activity.kind.timed() {
+                self.notifications.todos_changed_for(tx, &[user])?;
+            }
         }
         Ok(row)
     }
@@ -1905,9 +1923,10 @@ impl Store<'_> {
             })
             .await
             .map_err(WriteError::from)?;
-        // Declining takes a reminded meeting off that guest's To do.
+        // An answer changes whether this open call or meeting is on that
+        // guest's To do. Declining takes it off; any other answer puts it on.
         if let Some(user) = after.user_id {
-            if activity.reminded_at.is_some() {
+            if !activity.is_closed() && activity.kind.timed() {
                 self.notifications.todos_changed_for(tx, &[user])?;
             }
         }

@@ -7,7 +7,7 @@
 - Activities and their guests (`core_activities`, `core_activity_guests`).
 - Repeating series: the rule (`core_activity_series`) and one activity per occurrence.
 - One Calendar page at `/activities`, opening on the week from the Core menu, with a list and task status tiles, one record page (`/activities/{id}`) and the Activities panel on record pages.
-- Reminders: a per-tenant scheduled sweep, each activity's own reminder offsets (else the creator's default, else the tenant's), the bell's To do rows and the optional reminder email to the assignee and to guests without an account. The Activities list's “My to-do activities” filter shows the same open, reminded work as the bell.
+- Reminders: the bell's To do lists an open task, call or meeting as soon as it exists. A per-tenant scheduled sweep then stamps `reminded_at` and, when email is on, emails the assignee and guests without an account, at the activity's own offsets (else the creator's default, else the tenant's). The Activities list's “My to-do activities” filter shows the same open work as the bell.
 - Invitations: Send invites, the bell notice to colleagues, the invitation email worker, and the `core/activity.invitation_gates` registry a Domain contributes its contact rules to.
 - The calendar feed: one read-only iCalendar link per person, and its key ([Calendar feed](#calendar-feed)).
 - The `core/activity.happened` event, record kind `core.activity.activity` and the agent operations.
@@ -162,7 +162,19 @@ The New dialog shows the time fields its kind saves: Starts and Ends for a call 
 
 **Guest reminders are transactional mail, not marketing.** A guest receives one only about a meeting they were invited to, so Core asks no consent of its own and depends on no Domain. A Domain that keeps contact rules (a suppression, a consent) contributes an invitation gate, which then also decides these emails; with none contributed, every usable address is emailed.
 
-**The bell's To do** lists the reader's reminded open activities, soonest first, up to five rows and a count: those assigned to them, and calls and meetings they are an account guest of and have not declined. A row opens the related record when the reader may view it, otherwise the activity. Closing, deleting or reassigning it removes it from those people's To do and refreshes their bells at once; declining or being removed takes it off that guest's. Moving its due time or reassigning it waits for new reminders. See all opens `/activities?display=list&mine=todo`.
+**The bell's To do** lists the reader's open tasks, calls and meetings as soon as they exist, soonest first, up to five rows and a count. It does not wait for the sweep or for `reminded_at`. The reader sees work assigned to them, and calls and meetings they are an account guest of and have not declined. A row whose start or due time has passed is marked Overdue. A row opens the related record when the reader may view it, otherwise the activity. Closing, deleting or reassigning it removes it from those people's To do and refreshes their bells at once; declining or being removed takes it off that guest's. Moving its due time or reassigning it asks the sweep for new reminder emails. See all opens `/activities?display=list&mine=todo`.
+
+**What must be true for a reminder email to fire.** The bell does not need any of this. On a fresh tenant the schedule tables are empty and no email is sent until an owner turns the sweep on. All of the following have to hold:
+
+1. The activity is an open task with a due time, or an open call or meeting with a start time. A note is never reminded. An activity whose own `reminder_minutes` is `[]` asks for no reminder.
+2. An offset has come due and is not yet in `reminders_sent`: the activity's own offsets, or, when those are unset, the tenant lead time (`core.activity.reminder_minutes`, default 15). The creator's default is copied onto the activity when they create it.
+3. The definition `core/activity.reminders` is reviewed and enabled for its current fingerprint, and not paused, on System › Schedule. It starts unreviewed. Enabling it is an owner decision because the job writes rows and can email as a system principal (ADR 17). A redeploy that changes the job makes that review stale.
+4. This tenant has allowed the execution principal on Administration › Security › Access › Automation access (`TENANT_WORK`, or `EXECUTE` in the operator tenant). The operator tenant has also granted `scheduler` `EXECUTE` and the tenant directory list, or the fan-out never starts.
+5. The app process is running, so the scheduler can claim the next minute. A missed minute is caught by the next run. Email then follows the activity's `reminder_email`, else the creator's default, else the tenant setting (default off).
+
+When 3 or 4 fails and the activity would otherwise be reminded, its page says: "Reminders are off for this site. Ask an owner to turn them on in Schedules." An activity set to no reminder does not say that.
+
+`apps/web/examples/activity-todo-walkthrough.rs` proves this on a fresh disposable database (`BILIBI_DISPOSABLE_ACTIVITY_TODO=yes` and `DATABASE_URL`). It migrates that database and installs the walkthrough fixture. Do not point it at a database you keep.
 
 There is no second reminder system for meetings. Each occurrence of a series is reminded on its own.
 
@@ -246,11 +258,11 @@ Reads `core.activity.list` (with `from` and `to` a calendar range of up to 500, 
 ## How to try it
 
 1. `./bilibi start`, sign in as `ai@agent.my`.
-2. Open **Core › Calendar** and choose **New task**: pick a related record, set a due time a few minutes ahead.
+2. Open **Core › Calendar** and choose **New task**: pick a related record, set a due time a few minutes ahead. The bell's **To do** tab lists it at once, before any schedule has run. On a fresh site the task says reminders are off.
 3. Allow the scheduler on Administration › Security › Access › Automation access, and enable **Activity reminders** on System › Schedule.
-4. When the reminder comes due, the bell's **To do** tab lists it; the row opens the related record.
+4. When the reminder comes due, the assignee is emailed if email reminders are on. The row was already in To do; it opens the related record.
 5. Choose **New meeting**, set **Repeats** to Weekly on two days, **Ends** after 6 times, and save: the record page says how it repeats, **See all** lists the six, and **Change series** moves the later ones to another hour. The **Calendar** view shows them on the week, and dragging one moves only it.
-6. For a meeting, choose **New meeting**, set a time a few minutes ahead and save. On its page add a person or an email address as a guest, then **Send invites**: the email lands in the development mailbox (`.local/mailbox`) and a colleague guest gets the invitation in the bell, answers it on the page, and sees the reminder in To do.
+6. For a meeting, choose **New meeting**, set a time a few minutes ahead and save. On its page add a person or an email address as a guest, then **Send invites**: the email lands in the development mailbox (`.local/mailbox`) and a colleague guest gets the invitation in the bell, answers it on the page, and sees the meeting in To do.
 7. In **My settings › Calendar**, under **Reminders for new activities**, pick "1 hour and 10 minutes before" and email on, and save. A meeting you create now starts with them; on its page, **Reminders** and **Email reminders** change them in place. Add an email-address guest, **Send invites**, then **Create person** on that guest to turn the address into a person. Enable the schedule (the scheduler needs the two grants on Automation access, including the tenant directory one in the operator tenant): the next sweep reminds the assignee and emails the guest.
 
 ## Follow-up operations offered by record owners

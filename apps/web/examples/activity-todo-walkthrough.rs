@@ -1,0 +1,315 @@
+//! A fresh tenant lists an open task in the bell before any reminder runs,
+//! marks one that is already late, and says on the task when the reminder
+//! schedule is still off. Explicit disposable database: this migrates
+//! `DATABASE_URL` and installs the walkthrough fixture.
+//!
+//! BILIBI_DISPOSABLE_ACTIVITY_TODO=yes cargo run -p bilibi-web --example activity-todo-walkthrough
+use bilibi_activity::{Activities, Common, Filter, Mine, NoteInput, Patch, TaskInput};
+use bilibi_authz::grants::Grants;
+use bilibi_database::{Db, MutationBoundary};
+use bilibi_notifications::NotificationBoundary;
+use bilibi_tenancy::Scope;
+use bilibi_ui::page::{PageRequest, PageService};
+use jiff::{SignedDuration, Timestamp};
+use std::collections::HashMap;
+
+bilibi_walkthrough_fixture::walkthrough_vocabulary!();
+bilibi_walkthrough_fixture::walkthrough_module_roles!();
+
+// The fixture manager files companies. This proof files their own activities.
+inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_authz::VOCABULARY, "activity-todo.manager", bilibi_module_registry::Provenance { module: "base/authz", source: file!(), line: line!() }, &bilibi_authz::VocabularyContribution {
+    domains: &[],
+    verbs: &[],
+    capabilities: &[],
+    roles: &[bilibi_authz::RoleDefinition::extension("manager", &["core.activity.view", "core.activity.manage"])],
+    system_principals: &[],
+}) }
+
+const OFF: &str = "Reminders are off for this site. Ask an owner to turn them on in Schedules.";
+const LATER: &str = "Call the customer back";
+const LATE: &str = "Send the quote";
+const NOTE: &str = "A private note";
+
+type Failure = Box<dyn std::error::Error>;
+
+fn prove(label: &str, passed: bool) -> Result<(), Failure> {
+    if !passed {
+        return Err(format!("FAIL: {label}").into());
+    }
+    println!("PASS: {label}");
+    Ok(())
+}
+
+async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope, Failure> {
+    let login = app
+        .user
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
+        .await?;
+    Ok(app.security.guard(db, &login.token).await?)
+}
+
+struct Proof {
+    boundary: std::sync::Arc<MutationBoundary>,
+    activities: std::sync::Arc<Activities>,
+    bells: std::sync::Arc<NotificationBoundary>,
+    pages: std::sync::Arc<PageService<Scope, bilibi_database::Error>>,
+}
+
+impl Proof {
+    async fn task(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        title: &str,
+        due: Timestamp,
+    ) -> Result<bilibi_activity::Activity, Failure> {
+        let client = db.get_mut().await?;
+        let mut tx = self
+            .boundary
+            .begin(client, scope.mutation_context("walkthrough.activity-todo"))
+            .await?;
+        let activity = self
+            .activities
+            .create_task(
+                &mut tx,
+                scope,
+                &TaskInput {
+                    common: Common {
+                        title: title.into(),
+                        ..Common::default()
+                    },
+                    due_at: Some(due),
+                    ..TaskInput::default()
+                },
+            )
+            .await
+            .map_err(|error| format!("create {title}: {error}"))?;
+        tx.commit().await?;
+        db.release();
+        Ok(activity)
+    }
+
+    async fn titles(&self, db: &mut Db, scope: &Scope) -> Result<Vec<(String, bool)>, Failure> {
+        db.release();
+        let lists = self.bells.todos(db, scope).await?;
+        Ok(lists
+            .into_iter()
+            .find(|list| list.label == "Activities")
+            .map(|list| {
+                list.items
+                    .into_iter()
+                    .map(|item| (item.title, item.overdue))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    async fn html(&self, db: &mut Db, scope: &Scope, id: i64) -> Result<String, Failure> {
+        let path = HashMap::from([("id".into(), id.to_string())]);
+        let query = HashMap::new();
+        Ok(self
+            .pages
+            .0
+            .render(PageRequest {
+                db,
+                operation: "detail",
+                scope: Some(scope),
+                path: &path,
+                query: &query,
+                body: &[],
+                framed: false,
+            })
+            .await?
+            .html)
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Failure> {
+    if std::env::var("BILIBI_DISPOSABLE_ACTIVITY_TODO").as_deref() != Ok("yes") {
+        return Err(
+            "Set BILIBI_DISPOSABLE_ACTIVITY_TODO=yes on a disposable DATABASE_URL. This migrates it and installs the walkthrough fixture."
+                .into(),
+        );
+    }
+    bilibi_base::link();
+    bilibi_core::link();
+    bilibi_domains::link();
+    bilibi_extensions::link();
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    let modules = bilibi_module_registry::discover()?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
+    let app = bilibi_web::App::new(&pool, "http://127.0.0.1:43237")?;
+    app.services
+        .get::<Grants>("base/authz.grants")?
+        .reconcile(db)
+        .await?;
+    let manager = login(db, &app, "manager@example.test").await?;
+    let proof = Proof {
+        boundary: app
+            .services
+            .get::<MutationBoundary>("base/database.mutations")?,
+        activities: app.services.get::<Activities>(bilibi_activity::SERVICE)?,
+        bells: app
+            .services
+            .get::<NotificationBoundary>("base/notifications.sink")?,
+        pages: app
+            .services
+            .get::<PageService<Scope, bilibi_database::Error>>("core/activity.pages")?,
+    };
+
+    let runs: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM base_schedule_runs WHERE key='core/activity.reminders'",
+            &[],
+        )
+        .await?
+        .get(0);
+    prove("no reminder run has been claimed", runs == 0)?;
+
+    let now = Timestamp::now();
+    let late = proof
+        .task(db, &manager, LATE, now - SignedDuration::from_hours(2))
+        .await?;
+    let later = proof
+        .task(db, &manager, LATER, now + SignedDuration::from_hours(26))
+        .await?;
+    prove(
+        "a new task is not stamped reminded",
+        later.reminded_at.is_none(),
+    )?;
+
+    let client = db.get_mut().await?;
+    let mut tx = proof
+        .boundary
+        .begin(
+            client,
+            manager.mutation_context("walkthrough.activity-todo"),
+        )
+        .await?;
+    proof
+        .activities
+        .create_note(
+            &mut tx,
+            &manager,
+            &NoteInput {
+                common: Common {
+                    title: NOTE.into(),
+                    ..Common::default()
+                },
+            },
+        )
+        .await
+        .map_err(|error| format!("note: {error}"))?;
+    tx.commit().await?;
+    db.release();
+
+    let items = proof.titles(db, &manager).await?;
+    prove(
+        "the late task is first and marked overdue",
+        items
+            .first()
+            .is_some_and(|(title, overdue)| title.contains(LATE) && *overdue),
+    )?;
+    prove(
+        "the later task is listed and not overdue",
+        items
+            .iter()
+            .any(|(title, overdue)| title.contains(LATER) && !*overdue),
+    )?;
+    prove(
+        "a note is not to-do",
+        items.iter().all(|(title, _)| !title.contains(NOTE)),
+    )?;
+
+    let page = proof.list(db, &manager).await?;
+    prove(
+        "My to-do activities matches the bell",
+        page.iter().any(|title| title == LATER) && page.iter().all(|title| title != NOTE),
+    )?;
+
+    let html = proof.html(db, &manager, later.id).await?;
+    prove("the task says reminders are off", html.contains(OFF))?;
+    let silenced = {
+        let client = db.get_mut().await?;
+        let mut tx = proof
+            .boundary
+            .begin(
+                client,
+                manager.mutation_context("walkthrough.activity-todo"),
+            )
+            .await?;
+        let updated = proof
+            .activities
+            .update(
+                &mut tx,
+                &manager,
+                later.id,
+                later.version,
+                &Patch {
+                    reminder_minutes: Some(Some(Vec::new())),
+                    ..Patch::default()
+                },
+            )
+            .await
+            .map_err(|error| format!("silence: {error}"))?;
+        tx.commit().await?;
+        db.release();
+        updated
+    };
+    let quiet = proof.html(db, &manager, silenced.id).await?;
+    prove(
+        "an activity set to no reminder does not blame the site",
+        !quiet.contains(OFF),
+    )?;
+
+    let client = db.get_mut().await?;
+    let mut tx = proof
+        .boundary
+        .begin(
+            client,
+            manager.mutation_context("walkthrough.activity-todo"),
+        )
+        .await?;
+    proof
+        .activities
+        .close(&mut tx, &manager, late.id, late.version)
+        .await
+        .map_err(|error| format!("close: {error}"))?;
+    tx.commit().await?;
+    db.release();
+    let left = proof.titles(db, &manager).await?;
+    prove(
+        "closing removes it from To do",
+        left.iter().all(|(title, _)| !title.contains(LATE)),
+    )?;
+    println!("activity to-do walkthrough passed");
+    Ok(())
+}
+
+impl Proof {
+    async fn list(&self, db: &mut Db, scope: &Scope) -> Result<Vec<String>, Failure> {
+        let page = self
+            .activities
+            .list(
+                db,
+                scope,
+                &Filter {
+                    mine: Mine::Todo,
+                    ..Filter::default()
+                },
+            )
+            .await?;
+        Ok(page
+            .entries
+            .into_iter()
+            .map(|activity| activity.title)
+            .collect())
+    }
+}

@@ -481,6 +481,7 @@ impl bilibi_notifications::TodoSource for Reviews {
                 .map(|row| bilibi_notifications::TodoItem {
                     title: format!("Review: {}", row.get::<_, String>(1)),
                     url: format!("/ai/reviews/{}", row.get::<_, String>(0)),
+                    overdue: false,
                 })
                 .collect();
             Ok(bilibi_notifications::TodoList {

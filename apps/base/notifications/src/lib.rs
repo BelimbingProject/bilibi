@@ -122,6 +122,8 @@ pub struct NotificationBoundary {
 pub struct TodoItem {
     pub title: String,
     pub url: String,
+    /// The owner's work is already late. The bell marks it; it does not sort by this.
+    pub overdue: bool,
 }
 /// One owner's bounded, live-authorized worklist.
 #[derive(Default)]

@@ -1,12 +1,12 @@
 //! Reminders: a per-tenant scheduled sweep (ADR 17) marks each open task,
-//! call or meeting whose time has come as reminded, rings its assignee's
-//! bell (and a call's or meeting's account guests' who have not declined)
-//! and, when email is on for the activity (its own choice, else its creator's
-//! default, else the tenant's), emails the assignee and queues the guests'
-//! emails (`guest_reminders.rs`). An activity reminds at each of its offsets
-//! (its own, its creator's default, else the tenant's lead time). The bell's
-//! To do lists the reader's reminded open activities until they close them;
-//! a row opens the related record. README, Reminders.
+//! call or meeting whose time has come as reminded and, when email is on for
+//! the activity (its own choice, else its creator's default, else the
+//! tenant's), emails the assignee and queues the guests' emails
+//! (`guest_reminders.rs`). An activity reminds at each of its offsets (its
+//! own, its creator's default, else the tenant's lead time). The bell's To
+//! do lists the reader's open tasks, calls and meetings from the moment they
+//! exist, without waiting for this sweep; a row opens the related record.
+//! README, Reminders.
 use crate::contributions::{REMINDER_EMAIL, REMINDER_MINUTES};
 use crate::{Kind, Reference, RECORD, VIEW};
 use bilibi_authz::holds_proof;
@@ -26,6 +26,26 @@ use serde_json::{json, Value};
 use std::{sync::Arc, time::SystemTime};
 
 pub(crate) const HANDLER: &str = "core/activity.reminders";
+/// The schedule definition this sweep is. Review and the tenant's grant
+/// decide whether it runs; the bell does not wait for it.
+pub(crate) const DEFINITION: &str = "core/activity.reminders";
+/// Shown on an open activity that would be reminded, when the sweep cannot
+/// run here. The schedule review is the risk: the job writes and can email
+/// as a system principal (ADR 17), so a fresh site does not turn it on.
+pub(crate) const SITE_OFF: &str =
+    "Reminders are off for this site. Ask an owner to turn them on in Schedules.";
+
+/// An open task, call or meeting with a time, whose own offsets were not
+/// set to none. The page says [`SITE_OFF`] when the sweep cannot run.
+pub(crate) fn wants_site_reminder(activity: &crate::Activity) -> bool {
+    activity.kind != Kind::Note
+        && !activity.is_closed()
+        && activity.starts_at.or(activity.due_at).is_some()
+        && !activity
+            .reminder_minutes
+            .as_ref()
+            .is_some_and(Vec::is_empty)
+}
 const WORKER: &str = "core/activity-reminders";
 /// Reminders per transaction, and transactions per run: a run reminds at
 /// most `BATCH * BATCHES`; the next minute's run takes the rest.
@@ -425,9 +445,10 @@ fn what(kind: Kind) -> &'static str {
     }
 }
 
-/// The bell's To do: the reader's reminded open activities, soonest first:
-/// those assigned to them, and calls and meetings they are an account guest
-/// of and have not declined. A row opens the related record when the reader
+/// The bell's To do: the reader's open tasks, calls and meetings, soonest
+/// first, from the moment they exist. Those assigned to them, and calls and
+/// meetings they are an account guest of and have not declined. A past due
+/// time is marked overdue. A row opens the related record when the reader
 /// may view it, else the activity.
 pub(crate) struct Todos {
     pub authentication: Arc<Authentication>,
@@ -442,11 +463,11 @@ impl TodoSource for Todos {
                 if !holds_proof(&**client, &scope, VIEW).await? {
                     return Ok(TodoList::default());
                 }
-                const DUE: &str = "a.tenant_id=$1 AND a.deleted_at IS NULL AND a.closed_at IS NULL AND a.reminded_at IS NOT NULL
+                const DUE: &str = "a.tenant_id=$1 AND a.deleted_at IS NULL AND a.closed_at IS NULL AND a.kind <> 'note'
                     AND (a.assignee_user_id=$2 OR (a.kind IN ('call','meeting') AND EXISTS (SELECT 1 FROM core_activity_guests g WHERE g.tenant_id=a.tenant_id AND g.activity_id=a.id AND g.guest_user_id=$2 AND g.response<>'declined')))";
                 let rows = client
                     .query(
-                        &format!("SELECT a.id, a.kind, a.subject, a.related_kind, a.related_id FROM core_activities a WHERE {DUE} ORDER BY COALESCE(a.starts_at, a.due_at) NULLS LAST, a.id LIMIT $3"),
+                        &format!("SELECT a.id, a.kind, a.subject, a.related_kind, a.related_id, COALESCE(COALESCE(a.starts_at, a.due_at) < now(), false) FROM core_activities a WHERE {DUE} ORDER BY COALESCE(a.starts_at, a.due_at) NULLS LAST, a.id LIMIT $3"),
                         &[&scope.tenant(), &scope.user(), &TODO_ROWS],
                     )
                     .await?;
@@ -486,6 +507,7 @@ impl TodoSource for Todos {
                 items.push(TodoItem {
                     title: format!("{}: {}", what(kind), row.get::<_, String>(2)),
                     url: path.unwrap_or_else(|| format!("/activities/{id}")),
+                    overdue: row.get(5),
                 });
             }
             Ok(TodoList {

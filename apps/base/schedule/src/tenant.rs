@@ -163,6 +163,23 @@ impl Schedule {
         Ok(decide_system(client, &scope, key).await?.allowed)
     }
 
+    /// Whether `key` can run in `tenant` now: reviewed and enabled, not
+    /// paused, and this tenant has granted the execution principal. A record
+    /// page may ask without Schedule view. The answer is only that bool.
+    pub async fn runs_here(
+        &self,
+        client: &impl GenericClient,
+        key: &str,
+        tenant: i64,
+    ) -> Result<bool> {
+        let item = self.definitions.get(key).ok_or(Error::NotFound)?;
+        if self.eligibility(client, key).await? != crate::Eligibility::Eligible {
+            return Ok(false);
+        }
+        self.consented(client, tenant, item.execution_principal())
+            .await
+    }
+
     /// Whether an each-tenant definition currently has an active unfinished
     /// run in `tenant` (either forbid-overlap or a manual run already queued).
     pub async fn has_active_tenant_overlap(
