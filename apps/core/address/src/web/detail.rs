@@ -755,7 +755,7 @@ impl Detail {
             let date = |d: Option<&crate::CalendarDate>| {
                 format!(
                     "<span class=\"whitespace-nowrap tabular-nums text-sm text-ink-muted\">{}</span>",
-                    d.map_or("—", |d| d.as_str())
+                    super::panel::shown_date(d)
                 )
             };
             rows.push(

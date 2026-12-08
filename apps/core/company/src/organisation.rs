@@ -342,7 +342,9 @@ pub fn validate(
     let tax_id = bounded(&mut errors, "tax_id", &new.tax_id, 64).unwrap_or_default();
     let phone = bounded(&mut errors, "phone", &new.phone, 64).unwrap_or_default();
     let website = bounded(&mut errors, "website", &new.website, 255);
-    let email = bounded(&mut errors, "email", &new.email, 254).unwrap_or_default();
+    let email = bounded(&mut errors, "email", &new.email, 254)
+        .unwrap_or_default()
+        .to_lowercase();
     if !email.is_empty() && !email_shaped(&email) {
         errors.push(FieldError::new("email", "must be an email address"));
     }

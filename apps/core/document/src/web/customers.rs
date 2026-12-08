@@ -266,6 +266,7 @@ impl Sharing {
         })?;
         if self.confirm.is_some() {
             card.push(&render(ConfirmDialog {
+                destructive: true,
                 id: "document-customer-confirm",
                 consequence: "The customer will no longer see this document.",
                 detail: "It leaves their portal at once. A file they already downloaded stays with them.",

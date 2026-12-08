@@ -1024,6 +1024,7 @@ impl Values {
         })?;
         let dialog = match (&self.confirm, &self.draft) {
             (Some((Confirm::Retire, value)), _) => render(ConfirmDialog {
+                destructive: true,
                 id: "picklist-retire-confirm",
                 consequence: &format!("Retire “{}”?", value.label),
                 detail: "New records cannot use this value. Existing records keep it, marked as retired. You can restore it later.",
@@ -1033,6 +1034,7 @@ impl Values {
                 cancel_event: "cancel_confirm",
             })?,
             (Some((Confirm::Restore, value)), _) => render(ConfirmDialog {
+                destructive: false,
                 id: "picklist-restore-confirm",
                 consequence: &format!("Restore “{}”?", value.label),
                 detail: "New records can choose it again.",

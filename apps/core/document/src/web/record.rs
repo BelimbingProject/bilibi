@@ -1947,6 +1947,7 @@ impl Detail {
                 ),
             };
             body.push(&render(ConfirmDialog {
+                destructive: true,
                 id: "document-confirm",
                 consequence: &consequence,
                 detail,

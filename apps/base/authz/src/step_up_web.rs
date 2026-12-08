@@ -760,6 +760,7 @@ impl StepUpPolicy {
                 ),
             };
             html.push(&render(ConfirmDialog {
+                destructive: true,
                 id: "step-up-confirm",
                 consequence: &consequence,
                 detail: "You will be asked for your own 2FA code, and the change is recorded in the audit log.",

@@ -145,7 +145,7 @@ impl Panel {
             primary: Field::in_form("address", "is_primary")
                 .id(format!("{prefix}-attach-is-primary"))
                 .kind(InputKind::Checkbox)
-                .label("Primary Address"),
+                .label("Primary address"),
             priority,
             cancel: small(
                 "attach-address-cancel",
@@ -164,7 +164,7 @@ impl Panel {
         })?;
         render(Modal {
             id: "attach-address-modal",
-            title: "Attach Address",
+            title: "Attach address",
             cancel_event: "close_attach_modal",
             body,
             ..Modal::default()
@@ -233,7 +233,7 @@ impl Panel {
             primary: Field::in_form("address", "is_primary")
                 .id("create-address-is-primary")
                 .kind(InputKind::Checkbox)
-                .label("Primary Address")
+                .label("Primary address")
                 .checked(draft.primary),
             priority,
             cancel: small(
@@ -248,13 +248,13 @@ impl Panel {
                 button_type: "submit",
                 variant: ButtonVariant::Primary,
                 working: "Creating…",
-                body: Html::text("Create & Attach"),
+                body: Html::text("Create & attach"),
                 ..Button::default()
             })?,
         })?;
         render(Modal {
             id: &format!("{}-create-address-modal", self.profile.prefix),
-            title: "Create & Attach Address",
+            title: "Create & attach address",
             cancel_event: "close_create_modal",
             width: ModalWidth::Wide,
             body,

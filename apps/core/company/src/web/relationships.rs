@@ -776,6 +776,7 @@ impl RolesPage {
             html.push(&self.role_modal(modal)?);
         } else if let Some(role) = &self.pending_retire {
             html.push(&render(&ConfirmDialog {
+                destructive: true,
                 id: "retire-relationship-role-confirm",
                 consequence: &format!("Relationship role “{}” will be retired.", role.name),
                 detail: "New relationships cannot use this role. Existing relationships keep it in their history.",
@@ -1470,6 +1471,7 @@ impl LinksPage {
             html.push(&self.link_modal(&company.display_name, modal)?);
         } else if let Some(entry) = &self.pending_unlink {
             html.push(&render(&ConfirmDialog {
+                destructive: true,
                 id: "unlink-rel-confirm",
                 consequence: &format!(
                     "The {} relationship with {} will be unlinked.",

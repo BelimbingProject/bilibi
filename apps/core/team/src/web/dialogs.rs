@@ -191,6 +191,7 @@ pub(super) fn remove(state: &State) -> Result<Html> {
     };
     let consequence = format!("Remove {who} from {team}?");
     render(ConfirmDialog {
+        destructive: true,
         id: "team-remove-dialog",
         consequence: &consequence,
         detail: "They leave the team now. The team's history keeps a record of it.",
@@ -266,6 +267,7 @@ pub(super) fn remove_role(record: &Record, role: i64) -> Result<Html> {
         n => format!("Its {n} members lose the role's permissions at their next action, unless they hold the role another way."),
     };
     render(ConfirmDialog {
+        destructive: true,
         id: "team-role-remove-dialog",
         consequence: &consequence,
         detail: &detail,

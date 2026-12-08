@@ -871,6 +871,7 @@ impl Index {
         })?;
         let dialog = match (&self.pending_delete, &self.pending_revoke, &self.pending_reset) {
             (Some(entry), _, _) => render(&ConfirmDialog {
+                destructive: true,
                 id: "delete-user-confirm",
                 consequence: &format!("{}'s membership in this workspace will be removed.", entry.name),
                 detail: "Their portable identity and access to other workspaces remain available.",
@@ -880,6 +881,7 @@ impl Index {
                 cancel_event: "cancel_delete",
             })?,
             (_, Some(entry), _) => render(&ConfirmDialog {
+                destructive: true,
                 id: "revoke-invitation-confirm",
                 consequence: &format!("{}'s invitation will be revoked.", entry.name),
                 detail: "The invitation link will stop working and the pending membership will be removed.",

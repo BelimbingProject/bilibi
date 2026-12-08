@@ -324,6 +324,7 @@ impl PersonAccounts {
         };
         let dialog = match &self.pending_unlink {
             Some(user) => render(&ConfirmDialog {
+                destructive: true,
                 id: &self.dom("unlink-confirm"),
                 consequence: &format!(
                     "{} will be unlinked from {}.",

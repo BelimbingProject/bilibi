@@ -777,6 +777,7 @@ impl Show {
                     ),
                 };
                 render(ConfirmDialog {
+                    destructive: true,
                     id: "watcher-approve-confirm",
                     consequence: &consequence,
                     detail: &detail,

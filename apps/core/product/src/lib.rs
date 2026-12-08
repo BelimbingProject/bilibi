@@ -56,7 +56,7 @@ route!(
     "record",
     CompanyScope::Company
 );
-inventory::submit! {Contribution::new(PAGE_WRITES,PAGES,provenance!(),&PageWrites{service:PAGES,contracts:&[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete"), ("create","core.product.create"),("save_field","core.product.update"),("add_price","core.product.price.add")],pending:Pending::None})}
+inventory::submit! {Contribution::new(PAGE_WRITES,PAGES,provenance!(),&PageWrites{service:PAGES,contracts:&[("grid", "base.grid.view.save"), ("grid", "base.grid.view.delete"), ("create","core.product.create"),("create","core.product.price.add"),("save_field","core.product.update"),("add_price","core.product.price.add")],pending:Pending::None})}
 inventory::submit! {Contribution::new(bilibi_bulk_data::IMPORT_UNDO,"core.product.create",provenance!(),&bilibi_bulk_data::ImportUndo{delete:"core.product.import.undo",delete_id:"product_id",delete_version:"version",created_version:"version"})}
 bilibi_menu::contribute!(
     "core/product",

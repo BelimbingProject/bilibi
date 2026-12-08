@@ -421,6 +421,7 @@ impl Feed {
             None => Html::EMPTY,
             Some(Confirm::Make | Confirm::Replace) => Html::EMPTY,
             Some(Confirm::Revoke) => render(ConfirmDialog {
+                destructive: true,
                 id: "feed-confirm",
                 consequence: "Revoke your calendar link?",
                 detail: "It stops working at once. Make a new one any time.",
@@ -430,6 +431,7 @@ impl Feed {
                 cancel_event: "cancel_confirm",
             })?,
             Some(Confirm::RevokeUser(_, name)) => render(ConfirmDialog {
+                destructive: true,
                 id: "feed-confirm",
                 consequence: &format!("Revoke {name}’s calendar link?"),
                 detail: "It stops working at once. They can make a new one.",

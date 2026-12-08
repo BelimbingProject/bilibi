@@ -518,6 +518,7 @@ impl Index {
             Some(session) => {
                 let consequence = format!("{} will be terminated.", session_name(session, &names));
                 render(ConfirmDialog {
+                    destructive: true,
                     id: "terminate-session-confirm",
                     consequence: &consequence,
                     detail: "Whoever holds it is signed out on that device at once and must sign in again. This cannot be undone.",
@@ -970,6 +971,7 @@ impl Own {
                     .unwrap_or("an unknown address");
                 let consequence = format!("{device} at {address} will be signed out.");
                 render(ConfirmDialog {
+                    destructive: true,
                     id: "sign-out-session-confirm",
                     consequence: &consequence,
                     detail: "That device will need to sign in again. This cannot be undone.",
@@ -986,6 +988,7 @@ impl Own {
                     format!("{count} other sessions will be signed out.")
                 };
                 render(ConfirmDialog {
+                    destructive: true,
                     id: "sign-out-other-sessions-confirm",
                     consequence: &consequence,
                     detail: "This device stays signed in. Every other device will need to sign in again.",

@@ -1089,6 +1089,7 @@ impl Index {
         }
         if let Some((_, title, _)) = &self.confirm {
             body.push(&render(ConfirmDialog {
+                destructive: true,
                 id: "activities-confirm",
                 consequence: &format!("“{title}” will be marked done."),
                 detail: "A call or meeting is marked held, a task completed.",

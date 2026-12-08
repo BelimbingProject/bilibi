@@ -941,6 +941,7 @@ impl Detail {
         Ok(match &self.pending {
             None => Html::EMPTY,
             Some(Pending::Delete) => render(&ConfirmDialog {
+                destructive: true,
                 id: "delete-user-confirm",
                 consequence: &format!("{name}'s membership in this workspace will be removed."),
                 detail: "Their portable identity and access to other workspaces remain available.",
@@ -950,6 +951,7 @@ impl Detail {
                 cancel_event: "cancel_delete",
             })?,
             Some(Pending::Unlink { person, name, .. }) => render(&ConfirmDialog {
+                destructive: true,
                 id: "unlink-person-confirm",
                 consequence: &format!("{person} will be unlinked from {name}."),
                 detail: "The person, affiliations and desks are kept and can be linked again. The account then has no workplace, and its open sessions end.",
@@ -961,6 +963,7 @@ impl Detail {
             Some(Pending::Authz(rule)) => {
                 let (confirm, working, event) = rule.verb();
                 render(&ConfirmDialog {
+                    destructive: true,
                     id: "user-authz-confirm",
                     consequence: &rule.consequence(),
                     detail: "This changes your own access, and it takes effect at once.",

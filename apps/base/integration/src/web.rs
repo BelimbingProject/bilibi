@@ -671,6 +671,7 @@ impl Show {
         }
         let dialog = if self.confirming {
             render(ConfirmDialog {
+                destructive: true,
                 id: "exchange-delete-confirm",
                 consequence: "This exchange and any retained payload will be permanently deleted.",
                 detail: "The record cannot be restored.",

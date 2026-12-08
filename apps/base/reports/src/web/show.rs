@@ -896,6 +896,7 @@ impl Show {
             Some(Confirm::Copy) => {
                 let consequence = format!("Copy {}?", report.name);
                 render(ConfirmDialog {
+                    destructive: true,
                     id: "report-copy-confirm",
                     consequence: &consequence,
                     detail: "You get your own copy to change. It is not shared with anyone until you share it.",
@@ -906,6 +907,7 @@ impl Show {
                 })?
             }
             Some(Confirm::Unsubscribe(..)) => render(ConfirmDialog {
+                destructive: true,
                 id: "report-unsubscribe-confirm",
                 consequence: "Delete this schedule?",
                 detail:
@@ -918,6 +920,7 @@ impl Show {
             Some(Confirm::Delete(_)) => {
                 let consequence = format!("Delete {}?", report.name);
                 render(ConfirmDialog {
+                    destructive: true,
                     id: "report-delete-confirm",
                     consequence: &consequence,
                     detail: "It disappears for everyone it is shared with. This cannot be undone.",

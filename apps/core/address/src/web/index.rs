@@ -421,6 +421,7 @@ impl Index {
         })?;
         let dialog = match &self.pending {
             Some(pending) => render(ConfirmDialog {
+                destructive: true,
                 id: "delete-address-confirm",
                 consequence: &format!(
                     "{} will be deleted.",

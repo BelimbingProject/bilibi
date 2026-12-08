@@ -854,6 +854,7 @@ impl Departments {
         };
         let confirm = match &self.pending_delete {
             Some(department) => render(&ConfirmDialog {
+                destructive: true,
                 id: "delete-dept-confirm",
                 consequence: &format!(
                     "The {} department will be removed from this company.",

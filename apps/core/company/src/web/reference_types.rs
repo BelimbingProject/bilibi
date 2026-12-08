@@ -921,6 +921,7 @@ impl ReferenceTypes {
         };
         let confirm = match &self.pending_delete {
             Some(row) => render(&ConfirmDialog {
+                destructive: true,
                 id: spec.dom_confirm,
                 consequence: &format!("{} “{}” will be deleted.", spec.confirm_noun, row.name),
                 detail: spec.confirm_detail,

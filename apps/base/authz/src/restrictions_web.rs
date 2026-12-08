@@ -709,6 +709,7 @@ impl Screen {
         };
         let confirm = match &self.pending_removal {
             Some(restriction) => render(ConfirmDialog {
+                destructive: true,
                 id: "field-restrictions-remove-confirm",
                 consequence: &format!(
                     "{} will be visible to every role again.",

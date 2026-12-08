@@ -1947,6 +1947,7 @@ impl Detail {
                 ),
             };
             body.push(&render(ConfirmDialog {
+                destructive: true,
                 id: "activity-confirm",
                 consequence: &consequence,
                 detail,

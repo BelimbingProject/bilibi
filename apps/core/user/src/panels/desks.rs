@@ -525,6 +525,7 @@ impl Desks {
                 format!("Remove access to {}?", pending.label)
             };
             render(&ConfirmDialog {
+                destructive: true,
                 id: &format!("{}-remove", self.anchor),
                 consequence: &consequence,
                 detail: "They will no longer be able to choose that company, and any active session in it signs out immediately.",

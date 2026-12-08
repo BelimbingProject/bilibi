@@ -675,6 +675,7 @@ impl Rates {
         body.push(&self.check_card(&current, edits)?);
         let dialog = match (&self.confirm, &self.draft) {
             (Some(rate), _) => render(ConfirmDialog {
+                destructive: true,
                 id: "currency-rate-delete-confirm",
                 consequence: &format!(
                     "Delete the {} to {} rate from {}?",

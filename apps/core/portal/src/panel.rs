@@ -449,6 +449,7 @@ impl PersonPortalAccess {
         };
         let dialog = if self.revoke_invitation.is_some() {
             render(&ConfirmDialog {
+                destructive: true,
                 id: &self.dom("revoke-confirm"),
                 consequence: "Revoke invitation?",
                 detail: "Its link stops working. You can invite the address again later.",
@@ -459,6 +460,7 @@ impl PersonPortalAccess {
             })?
         } else if self.revoke_access.is_some() {
             render(&ConfirmDialog {
+                destructive: true,
                 id: &self.dom("revoke-access-confirm"),
                 consequence: "Revoke portal access?",
                 detail:

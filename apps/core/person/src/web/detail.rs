@@ -402,6 +402,7 @@ impl Detail {
             })?
         } else if let Some((name, _)) = &self.pending_retire {
             render(ConfirmDialog {
+                destructive: true,
                 id: "person-retire-confirm",
                 consequence: &format!("{name} will be retired."),
                 detail: "Their details, history and affiliations are kept. The contact cannot be edited or linked again.",

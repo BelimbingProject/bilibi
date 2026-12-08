@@ -713,6 +713,7 @@ impl Record {
         })?;
         let dialog = match &self.confirm {
             Some(removal) => render(ConfirmDialog {
+                destructive: true,
                 id: "holiday-set-remove-confirm",
                 consequence: &format!(
                     "Remove {} ({})?",

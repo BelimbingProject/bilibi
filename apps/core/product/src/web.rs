@@ -111,6 +111,7 @@ impl Pages {
             flash: String::new(),
             success: false,
             redirect: None,
+            redirect_error: false,
             commits: CommitStates::default(),
             reload: true,
             initial_query: Some(r.query.clone()),
@@ -209,6 +210,7 @@ struct State {
     flash: String,
     success: bool,
     redirect: Option<String>,
+    redirect_error: bool,
     commits: CommitStates,
     reload: bool,
     initial_query: Option<HashMap<String, String>>,
@@ -531,8 +533,39 @@ impl State {
                     self.success = false;
                     return Ok(());
                 }
+                let mut values = HashMap::from([("kind".into(), "goods".into())]);
+                if self.can_price && self.company.is_some() && !self.currency_choices.is_empty() {
+                    let client = db.get().await?;
+                    if let Some(base) = self
+                        .pages
+                        .products
+                        .currencies
+                        .base(&**client, scope, scope.current_company())
+                        .await?
+                    {
+                        values.insert("currency".into(), base.code);
+                    }
+                    let locale = self
+                        .pages
+                        .locales
+                        .resolve(&**client, scope, None)
+                        .await?
+                        .locale;
+                    let display = self
+                        .pages
+                        .display
+                        .display(&**client, scope, None, locale)
+                        .await?;
+                    values.insert(
+                        "effective_on".into(),
+                        display
+                            .clock(None, jiff::Timestamp::now())
+                            .today
+                            .to_string(),
+                    );
+                }
                 self.draft = Some(Draft {
-                    values: [("kind".into(), "goods".into())].into(),
+                    values,
                     ..Draft::default()
                 });
                 self.flash.clear();
@@ -542,6 +575,9 @@ impl State {
                 let values = form_values(v, "product")?;
                 let get = |k: &str| values.get(k).cloned().unwrap_or_default();
                 let input = json!({"code":get("code"),"name":get("name"),"kind":get("kind"),"base_unit":get("base_unit"),"category":get("category")});
+                let amount = get("amount").trim().to_owned();
+                let currency = get("currency");
+                let effective_on = get("effective_on");
                 self.draft = Some(Draft {
                     values,
                     errors: BTreeMap::new(),
@@ -557,9 +593,29 @@ impl State {
                     )
                     .await?
                 {
-                    self.redirect = result["result"]["id"]
-                        .as_i64()
-                        .map(|id| format!("/products/{id}"));
+                    let id = result["result"]["id"].as_i64();
+                    if !amount.is_empty() {
+                        if let (Some(product), Some(company)) = (id, self.company) {
+                            let added = self
+                                .submit(
+                                    db,
+                                    scope,
+                                    credential,
+                                    "create",
+                                    "core.product.price.add",
+                                    json!({
+                                        "product": product,
+                                        "company_id": company,
+                                        "currency": currency,
+                                        "amount": amount,
+                                        "effective_on": effective_on,
+                                    }),
+                                )
+                                .await?;
+                            self.redirect_error = added.is_none();
+                        }
+                    }
+                    self.redirect = id.map(|id| format!("/products/{id}"));
                     self.draft = None;
                 }
             }
@@ -642,6 +698,20 @@ impl State {
                 render(field("category", "Category").attr("maxlength", "120"))?,
             ],
         ];
+        let mut rows = rows;
+        if self.can_price && self.company.is_some() && !self.currency_choices.is_empty() {
+            rows.push(vec![
+                render(field("amount", "Amount per base unit").attr("inputmode", "decimal"))?,
+                render(
+                    field("currency", "Currency")
+                        .kind(InputKind::Select)
+                        .options(self.currency_choices.clone()),
+                )?,
+            ]);
+            rows.push(vec![render(
+                field("effective_on", "Applies from").kind(InputKind::Date),
+            )?]);
+        }
         let mut actions = button("Cancel", "close_new")?;
         actions.push(&render(Button {
             body: Html::text("Create product"),
@@ -1033,9 +1103,14 @@ impl LiveState<Scope, Error> for State {
                 LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await?,
             };
             if let Some(path) = self.redirect.take() {
+                let flash = if self.redirect_error {
+                    (StatusKind::Error, std::mem::take(&mut self.flash))
+                } else {
+                    (StatusKind::Success, "Product created.".into())
+                };
                 return Ok(LiveBody {
                     redirect: Some(path),
-                    flash: Some((StatusKind::Success, "Product created.".into())),
+                    flash: Some(flash),
                     ..LiveBody::default()
                 });
             }

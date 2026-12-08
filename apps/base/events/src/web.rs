@@ -440,6 +440,7 @@ impl Index {
                     request.missed, request.pending
                 );
                 render(ConfirmDialog {
+                    destructive: true,
                     id: "events-replay-confirm",
                     consequence: &consequence,
                     detail: &detail,

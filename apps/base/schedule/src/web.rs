@@ -799,6 +799,7 @@ impl Board {
             Some((command, task)) => {
                 let (consequence, detail) = (command.consequence(task), command.detail(task));
                 render(ConfirmDialog {
+                    destructive: true,
                     id: "schedule-command-confirm",
                     consequence: &consequence,
                     detail: &detail,

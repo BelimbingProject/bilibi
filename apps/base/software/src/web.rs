@@ -786,6 +786,7 @@ impl View {
                     "It is removed from the queue. Nothing has changed.".to_owned()
                 };
                 render(ConfirmDialog {
+                    destructive: true,
                     id: "software-cancel-confirm",
                     consequence: &consequence,
                     detail: &detail,

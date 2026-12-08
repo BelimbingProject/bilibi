@@ -1610,6 +1610,7 @@ impl RequestPage {
                     )
                 };
                 render(ConfirmDialog {
+                    destructive: true,
                     id: "privacy-run-again-confirm",
                     consequence: &consequence,
                     detail: &detail,
@@ -1629,6 +1630,7 @@ impl RequestPage {
                     (format!("Export person {}'s data from every store?", request.person.get()), "Each store adds its records to one export, downloadable for a limited time.".to_owned())
                 };
                 render(ConfirmDialog {
+                    destructive: true,
                     id: "privacy-approve-confirm",
                     consequence: &consequence,
                     detail: &detail,

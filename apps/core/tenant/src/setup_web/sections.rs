@@ -651,6 +651,7 @@ impl SetupPage {
             return Ok(Html::EMPTY);
         };
         render(ConfirmDialog {
+            destructive: true,
             id: "tenant-setup-revoke",
             consequence: &format!("{}'s invitation will be revoked.", revoking.name),
             detail:

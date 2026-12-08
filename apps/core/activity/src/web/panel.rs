@@ -376,6 +376,7 @@ impl Panel {
         }
         if let Some((_, title, _)) = &self.confirm {
             content.push(&render(ConfirmDialog {
+                destructive: true,
                 id: &format!("{anchor}-confirm"),
                 consequence: &format!("“{title}” will be marked done."),
                 detail: "A call or meeting is marked held, a task completed.",

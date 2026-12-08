@@ -372,13 +372,14 @@ impl<'a> CreateDialog<'a> {
     }
 }
 
-/// A confirmation for an action that cannot be undone. `consequence` is the
-/// title and accessible name, `detail` the description; Cancel comes first and
-/// takes focus, and `confirm` is the verb alone. `working` replaces the
-/// confirm's label for the round trip.
+/// A confirmation. `consequence` is the title and accessible name, `detail`
+/// the description; Cancel comes first and takes focus, and `confirm` is the
+/// verb alone. `working` replaces the confirm's label for the round trip.
+/// `destructive` draws the confirm in the danger style; a confirmation that
+/// does not remove or withdraw data leaves it false and uses the primary style.
 #[derive(Template, Debug, Default)]
 #[template(
-    source = r#"{% import "dialog.html" as ui %}{% call ui::confirm_dialog(id=id, consequence=consequence, detail=detail, confirm=confirm, working=working, confirm_event=confirm_event, cancel_event=cancel_event) %}{% endcall %}"#,
+    source = r#"{% import "dialog.html" as ui %}{% call ui::confirm_dialog(id=id, consequence=consequence, detail=detail, confirm=confirm, working=working, confirm_event=confirm_event, cancel_event=cancel_event, destructive=destructive) %}{% endcall %}"#,
     ext = "html"
 )]
 pub struct ConfirmDialog<'a> {
@@ -389,6 +390,8 @@ pub struct ConfirmDialog<'a> {
     pub working: &'a str,
     pub confirm_event: &'a str,
     pub cancel_event: &'a str,
+    /// Danger confirm. False uses the primary button.
+    pub destructive: bool,
 }
 
 /// One tab. A tab with an `href` is a link; one without is a button that

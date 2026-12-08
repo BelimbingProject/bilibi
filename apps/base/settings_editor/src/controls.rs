@@ -576,6 +576,7 @@ pub(super) fn restore_dialog(
     let detail = "Each setting returns to its inherited value or default. This cannot be undone.";
     if step_up.is_empty() {
         return render(ConfirmDialog {
+            destructive: true,
             id: "restore-defaults-confirm",
             consequence: &consequence,
             detail,

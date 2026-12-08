@@ -21,8 +21,8 @@ const COLUMNS: [(&str, &str); 7] = [
     ("kind", "Kind"),
     ("is_primary", "Primary"),
     ("priority", "Priority"),
-    ("valid_from", "Valid From"),
-    ("valid_to", "Valid To"),
+    ("valid_from", "Valid from"),
+    ("valid_to", "Valid to"),
 ];
 
 /// What differs between a company's panel and a person's.
@@ -267,10 +267,18 @@ fn sort(addresses: &mut [AttachedAddress], by: &str, dir: SortDir) {
         order.then(a.address.id.cmp(&b.address.id))
     });
 }
-/// The address summary: line 1, locality and country.
+pub(super) fn shown_date(date: Option<&crate::CalendarDate>) -> String {
+    let Some(date) = date else {
+        return "—".into();
+    };
+    jiff::civil::Date::strptime("%Y-%m-%d", date.as_str())
+        .map(|day| day.strftime("%-d %b %Y").to_string())
+        .unwrap_or_else(|_| date.as_str().to_owned())
+}
+/// The address summary: line 1, locality, postal code and country.
 fn summary(address: &crate::Address) -> String {
     let a = &address.address;
-    [&a.line1, &a.locality, &a.country_iso]
+    [&a.line1, &a.locality, &a.postcode, &a.country_iso]
         .into_iter()
         .filter_map(|v| v.as_deref().filter(|v| !v.is_empty()))
         .collect::<Vec<_>>()

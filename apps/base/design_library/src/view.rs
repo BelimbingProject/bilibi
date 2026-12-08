@@ -542,6 +542,7 @@ impl View<'_> {
             "Limited Liability Company"
         };
         render(bilibi_ui::ConfirmDialog {
+            destructive: true,
             id: "design-library-confirm",
             consequence: &format!("Legal entity type “{name}” will be deleted."),
             detail: "It can no longer be chosen for a company. This cannot be undone.",

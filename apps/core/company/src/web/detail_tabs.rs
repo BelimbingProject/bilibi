@@ -426,6 +426,7 @@ pub(super) fn detail_modal(
 ) -> Result<Html> {
     if let Some((activity, _)) = pending_activity {
         return render(&ConfirmDialog {
+            destructive: true,
             id: "company-remove-activity-dialog",
             consequence: &format!(
                 "Business activity “{activity}” will be removed from this company."
