@@ -345,8 +345,8 @@ Use `lock_primary_company` when a write must use an active tenant's primary comp
 and the `dashboard.company` section (`current-company`: name, code, status and
 Open company). The current company is the one the session works in
 (`Scope::current_company`: the chosen, remembered or first valid desk). An
-account with no live desk sees "No company" and is told to ask an
-administrator. No account is shown a guessed company. The widget and section need no
+account with no live desk sees "No company" and is told to ask a tenant
+owner for one. No account is shown a guessed company. The widget and section need no
 capability to read; the links show only to a reader holding
 `admin.company.list` / `admin.company.view`.
 

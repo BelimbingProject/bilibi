@@ -17,7 +17,7 @@ pub enum RunState {
     Previewing,
     Previewed,
     Running,
-    /// Paused by its person; rows already written stay and Continue picks up from `next_row`.
+    /// Paused by someone; rows already written stay and Continue picks up from `next_row`.
     Paused,
     Completed,
     Undoing,
@@ -200,8 +200,8 @@ pub struct Run {
     pub preview: Counts,
     pub run: Counts,
     pub undo: UndoCounts,
-    /// The job working on the run ended without finishing it: its person
-    /// lost access, or it failed every attempt. Cancel to start again.
+    /// The job working on the run ended without finishing it: the person it
+    /// ran as lost access, or it failed every attempt. Cancel to start again.
     pub stopped: bool,
     /// The job was held when an administrator turned AI Connect off for the
     /// tenant; it can be resumed or cancelled in the browser.
@@ -555,7 +555,8 @@ pub(crate) async fn list(
 }
 
 /// The record types whose completed runs may be a parent. A company-bound
-/// type's records belong to its run's company, so only a desk there names it.
+/// type's records belong to its run's company, so only a scope working there
+/// names it.
 pub(crate) struct ParentTypes<'a> {
     pub shared: Vec<&'a str>,
     pub company_bound: Vec<&'a str>,

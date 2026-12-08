@@ -204,7 +204,7 @@ impl BulkData {
     }
 
     /// Prove that one owner record is still an untouched create result of the
-    /// person's currently undoing run. Owner removal operations call this in
+    /// run being undone. Owner removal operations call this in
     /// preview and repeat it with [`claim_undo`] in their mutation transaction.
     pub async fn preview_undo(
         &self,

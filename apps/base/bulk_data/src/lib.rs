@@ -65,14 +65,15 @@ use tokio::sync::broadcast;
 use tokio_postgres::GenericClient;
 
 pub const SERVICE: &str = "base/bulk_data.imports";
-/// Reach the Imports pages and read one's own runs and the saved mappings.
+/// Reach the Imports pages and read the tenant's runs and saved mappings.
 pub const VIEW: &str = "admin.import.view";
 /// Opens Export history and the CSV export operations.
 pub const EXPORT_VIEW: &str = "admin.export.view";
 /// Opens Bulk update history and the bulk update operations.
 pub const UPDATE_VIEW: &str = "admin.bulk-update.view";
-/// Start, check and cancel one's own imports and save mappings. Each record
-/// type's own import capability, and each contract's, still apply.
+/// Upload, work the tenant's import runs and save mappings; only a file's
+/// uploader maps or checks it. Each record type's own import capability, and
+/// each contract's, still apply.
 pub const CREATE: &str = "admin.import.create";
 /// The largest file accepted, in bytes.
 pub const MAX_BYTES: &str = "bulk_data.import_max_bytes";
@@ -216,7 +217,7 @@ pub enum Action {
         run: i64,
         version: i64,
     },
-    /// Save a mapping by name for a record type, shared in the company.
+    /// Save a mapping by name for a record type, shared in the tenant.
     SaveMapping {
         record_type: String,
         run: Option<i64>,
@@ -297,7 +298,7 @@ fn evidence(run: &Run) -> Value {
 }
 
 impl BulkData {
-    /// Wakes the person's open import pages after a commit.
+    /// Changes that wake open Bulk Data pages after a commit.
     pub fn subscribe(&self) -> broadcast::Receiver<bilibi_ui::page::Change> {
         self.changes.subscribe()
     }

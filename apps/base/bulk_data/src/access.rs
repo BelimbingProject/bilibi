@@ -9,7 +9,7 @@ use crate::{
 use bilibi_database::{Db, Error, MutationTransaction, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::Scope;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{btree_map::Entry, BTreeMap, HashSet};
 use tokio_postgres::GenericClient;
 
 pub(crate) const OTHER_STARTER: &str =
@@ -202,11 +202,13 @@ impl BulkData {
             {
                 continue;
             }
-            if !by_company.contains_key(&run.company) {
-                let name = crate::files::company_name(client, scope, run.company).await?;
-                by_company.insert(run.company, name);
-            }
-            names.insert(run.id, by_company[&run.company].clone());
+            let name = match by_company.entry(run.company) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(unknown) => {
+                    unknown.insert(crate::files::company_name(client, scope, run.company).await?)
+                }
+            };
+            names.insert(run.id, name.clone());
         }
         Ok(names)
     }

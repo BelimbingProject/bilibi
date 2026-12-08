@@ -1,4 +1,4 @@
-//! The import job: one pass over a run's file as the person who started it.
+//! The import job: one pass over a run's file as the person who queued it.
 //! Each row becomes the record type's create (or, for a match, update)
 //! contract input; the dry run asks the owner's preview and writes nothing,
 //! the real run commits each row in its own short transaction

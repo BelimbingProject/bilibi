@@ -108,7 +108,7 @@ This seam supports [CX lead import 117](https://github.com/cx2027/bilibi-dom-cx/
 | `draft` | Uploaded; map it, check it or import it |
 | `previewing`, `previewed` | The dry run is working or finished. The owner's preview checks each row before any import writes. |
 | `running`, `completed` | Rows are being written, or all are done; the person gets a notice |
-| `paused` | Temporarily paused by its person (`base.bulk_data.import.pause`); rows already written stay, and **Continue** (`base.bulk_data.import.resume`) picks up from `next_row` without duplicates |
+| `paused` | Temporarily paused (`base.bulk_data.import.pause`); rows already written stay, and **Continue** (`base.bulk_data.import.resume`) picks up from `next_row` without duplicates |
 | `held` (display state) | An AI-started run whose current or continuation job was held when AI Connect was turned off for the tenant. Turning AI Connect back on does not resume it; anyone holding `admin.import.create` can **Resume** (`base.bulk_data.import.resume`) or cancel it in the browser. It continues as the person who resumes it: another person's held job is cancelled and a new one queued |
 | `undoing`, `undone` | Created records are being checked and removed, or the undo has finished; changed and protected records stay and are listed |
 | `cancelled` | Stopped during the import; rows already written stay and can still be undone when the type supports `ImportUndo`. A cancelled check returns to `draft` |
