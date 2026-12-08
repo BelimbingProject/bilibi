@@ -103,6 +103,10 @@ pub struct Public {
     challenge: std::sync::RwLock<Option<challenge::Bound>>,
     /// Abuse counts waiting to be written (`actions.rs`).
     tallies: Mutex<actions::Tallies>,
+    /// One lock per challenge ticket being submitted (`actions.rs`). It is
+    /// this process's memory, so it assumes a single server process: copies
+    /// of one ticket that reach two processes do not wait for each other.
+    turns: Mutex<actions::Turns>,
     listener: Counter,
     policy: Mutex<Option<(Instant, SenderBudget)>>,
     /// Database lookups of a hostname per sender, before any other count.
@@ -136,6 +140,7 @@ impl Public {
             actions: Default::default(),
             challenge: std::sync::RwLock::default(),
             tallies: Mutex::default(),
+            turns: Mutex::default(),
             listener: Counter::with_capacity(LISTENER_SENDERS),
             policy: Mutex::default(),
             lookups: Counter::with_capacity(LISTENER_SENDERS),
