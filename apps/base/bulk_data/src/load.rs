@@ -717,6 +717,8 @@ impl BulkData {
                     .unwrap_or_default()))
             }
             Err(WriteError::Backend(error)) => return Err(error),
+            Err(WriteError::Access) => return Err(Error::Forbidden),
+            Err(WriteError::NotFound) => return Err(Error::NotFound),
             Err(_) => return Err(Error::Internal),
         };
         if duplicates == Policy::Update && import.duplicates.is_none() {
