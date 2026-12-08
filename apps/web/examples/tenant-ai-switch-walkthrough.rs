@@ -982,6 +982,7 @@ async fn main() -> Result<()> {
     // - Raising permission via /settings/ai-connections while off is refused (lowering still works).
     // - Status-bar AI tag reflects working tenant (active in Tenant 2 -> not "AI · Off").
     // - Browser recovery (work_in_current_tenant) rescues a portable connection stranded in an off tenant.
+    // - Pressing it again once the connection works here changes nothing and records nothing.
     {
         let client = db.get().await?;
         let manual_cancel_id = "dddddddddddddddddddddddddddddddd";
@@ -1139,7 +1140,7 @@ async fn main() -> Result<()> {
             matches!(agent_work_here, Err(OAuthError::AccessDenied)),
             format!("result={agent_work_here:?}"),
         );
-        grants
+        let moved = grants
             .work_in_current_tenant(db, &browser_t2, stranded_conn)
             .await
             .map_err(internal)?;
@@ -1164,15 +1165,44 @@ async fn main() -> Result<()> {
         .await?;
         run.check(
             "work_in_current_tenant clears acting_tenant_id, binds current session, preserves permission, and restores access in Tenant 2",
-            acting_after.is_none()
+            moved
+                && acting_after.is_none()
                 && perm_after == "skip_review"
                 && session_after.as_deref() == Some(session_t2_id.as_str())
                 && r.status == 200,
             format!(
-                "acting={acting_after:?} perm={perm_after} session_matches={} status={}",
+                "moved={moved} acting={acting_after:?} perm={perm_after} session_matches={} status={}",
                 session_after.as_deref() == Some(session_t2_id.as_str()),
                 r.status
             ),
+        );
+
+        // A stale page, a second tab or the AI app switching back first can
+        // send Work in this tenant for a connection already working here.
+        let work_here_state = "SELECT switched_at, (SELECT count(*) FROM base_audit_actions WHERE event='agent_access.connection.work_here') FROM core_agent_connections WHERE id=$1";
+        let before: (Option<std::time::SystemTime>, i64) = {
+            let row = db
+                .get()
+                .await?
+                .query_one(work_here_state, &[&stranded_conn])
+                .await?;
+            (row.get(0), row.get(1))
+        };
+        let again = grants
+            .work_in_current_tenant(db, &browser_t2, stranded_conn)
+            .await;
+        let after: (Option<std::time::SystemTime>, i64) = {
+            let row = db
+                .get()
+                .await?
+                .query_one(work_here_state, &[&stranded_conn])
+                .await?;
+            (row.get(0), row.get(1))
+        };
+        run.check(
+            "work_in_current_tenant on a connection already working here reports no move, writes nothing and records no audit row",
+            matches!(again, Ok(false)) && before.1 > 0 && before == after,
+            format!("result={again:?} before={before:?} after={after:?}"),
         );
     }
 

@@ -1701,10 +1701,16 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                 .work_in_current_tenant(request.db, request.scope, id)
                                 .await
                             {
-                                Ok(()) => {
+                                Ok(true) => {
                                     self.flash = Some(Flash {
                                         kind: StatusKind::Success,
                                         message: "Connection moved to this tenant.",
+                                    });
+                                }
+                                Ok(false) => {
+                                    self.flash = Some(Flash {
+                                        kind: StatusKind::Info,
+                                        message: "This connection already works in this tenant.",
                                     });
                                 }
                                 Err(OAuthError::NotFound) => {
