@@ -7,7 +7,7 @@ use bilibi_agent_api::{
     Registry,
 };
 use bilibi_base::{
-    bulk_data::{BulkData, ExportState, Run, SERVICE},
+    bulk_data::{BulkData, ExportState, Format, Run, UploadOptions, SERVICE},
     party_ids::OrganisationId,
 };
 use bilibi_database::Db;
@@ -468,6 +468,58 @@ async fn company_scope_proof(
             "a tenant-wide Grid source and export still work unchanged",
         )?;
     }
+
+    let admin = app
+        .user
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let user = app.security.guard(db, &admin.token).await?.user();
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM user_desks WHERE tenant_id=1 AND person_id=(SELECT person_id FROM users WHERE tenant_id=1 AND id=$1)",
+            &[&user],
+        )
+        .await?;
+    let deskless = app.security.guard(db, &admin.token).await?;
+    require(
+        deskless.current_company().is_none(),
+        "the uploader has no desk",
+    )?;
+    let options = |company| UploadOptions {
+        record_type: owner::TYPE,
+        format: Format::Csv,
+        file_name: "deskless.csv",
+        start_immediately: false,
+        dry_run: false,
+        duplicates: None,
+        source_key: None,
+        company,
+    };
+    let unnamed = bulk
+        .upload_raw(db, &deskless, options(None), b"Code\r\nDeskless\r\n", None)
+        .await?;
+    require(
+        unnamed.is_err_and(|why| why == "Choose the company these records belong to."),
+        "with several companies an upload naming none is refused",
+    )?;
+    let named = bulk
+        .upload_raw(
+            db,
+            &deskless,
+            options(Some(2)),
+            b"Code\r\nDeskless\r\n",
+            None,
+        )
+        .await?;
+    require(
+        named.is_ok_and(|run| run.company == 2),
+        "an upload naming a company is filed under it",
+    )?;
     Ok(())
 }
 

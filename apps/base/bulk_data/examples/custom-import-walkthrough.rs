@@ -192,7 +192,8 @@ fn import_mapping(mut mapping: Value) -> Value {
     mapping
 }
 /// A viewer restricted from phones opens another person's run: the file's
-/// phone column, headed otherwise, stays hidden on every path that shows it.
+/// phone column, headed otherwise, stays hidden on every path that shows it,
+/// and they cannot remap the run to expose it. Their own upload shows in full.
 async fn check_restricted_viewer(
     db: &mut Db,
     admin: &Person<'_>,
@@ -266,6 +267,63 @@ async fn check_restricted_viewer(
             )?;
         }
     }
+    let remap = import_mapping(json!({"fields":[
+        {"field":"name","column":"Mobile"},{"field":"email","column":"Email"}
+    ]}));
+    let version = viewer.run(db, id).await?.version;
+    for (action, key, input) in [
+        (
+            "check",
+            "base.bulk_data.import.preview",
+            json!({"run_id":id,"version":version,"mapping":remap}),
+        ),
+        (
+            "start with a changed mapping",
+            "base.bulk_data.import.start",
+            json!({"run_id":id,"version":version,"mapping":remap}),
+        ),
+        (
+            "save a mapping from",
+            "base.bulk_data.mapping.save",
+            json!({"run_id":id,"record_type":"core/person.contacts","name":"Remapped","mapping":remap}),
+        ),
+    ] {
+        check(
+            &format!("a person who did not upload the file cannot {action} it"),
+            viewer
+                .write(db, key, input)
+                .await
+                .is_err_and(|error| error.to_string().contains("Only the person who uploaded")),
+        )?;
+    }
+    let own = viewer
+        .upload(
+            db,
+            "own.csv",
+            "Name,Email,Mobile\nOwn Person,not-an-email,+60 19 111 2222\n",
+        )
+        .await?;
+    let mut page = viewer.page(db, own).await?;
+    let html = page
+        .update(LiveRequest {
+            db,
+            scope: &viewer.scope,
+            credential: viewer.token,
+            input: LiveInput::Refresh,
+        })
+        .await?
+        .html;
+    let mapping = import_mapping(json!({"fields":[
+        {"field":"name","column":"Name"},{"field":"email","column":"Email"}
+    ]}));
+    viewer.pass(db, own, &mapping, true).await?;
+    let (_, bytes, _) = bulk
+        .failed_rows(db, &viewer.scope, own, bilibi_bulk_data::Pass::Preview)
+        .await?;
+    check(
+        "a restricted person sees their own upload in full",
+        html.contains("Own Person") && String::from_utf8(bytes)?.contains("111 2222"),
+    )?;
     Ok(())
 }
 #[tokio::main]

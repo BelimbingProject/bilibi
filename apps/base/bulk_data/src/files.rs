@@ -6,8 +6,7 @@
 //! Neither is read once an owner's erasure has marked its run or export
 //! (`privacy`), which also lets that erasure delete it.
 //! Everyone in the tenant holding the import capability reaches a run's file,
-//! filed under its starter's desk company or the tenant's primary company,
-//! with no desk there. Only the person who started an export reaches its
+//! with no desk in the company it is filed under. Only the person who started an export reaches its
 //! file, with a desk in its company. Both kinds expire after `bulk_data.file_days`;
 //! each upload and each export first purges the company's expired ones
 //! (Artifacts' bounded batch, as Reports' prepared exports do), and an hourly
@@ -20,7 +19,7 @@ use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_party_ids::OrganisationId;
 use bilibi_personal_data::Erasure;
-use bilibi_tenancy::{PartyProofs, ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{NamedOrganisation, PartyProofs, ProofClient, ProofFuture, Scope};
 use bilibi_ui::download::{Download, DownloadFuture, DownloadRequest, FileBody};
 use std::sync::{Arc, OnceLock};
 
@@ -40,31 +39,73 @@ pub(crate) fn bind(parties: Arc<PartyProofs>) -> bilibi_module_registry::Result<
     })
 }
 
-/// The company a new run and its file are filed under: the desk's company
-/// when the person has one, otherwise the tenant's primary company. Filing
-/// is storage only: it grants nothing and needs no desk (ADR 19). A run that
-/// starts writing records of `one_company` takes that company from the desk.
+/// The tenant's companies a run of a company-scoped record type may be for.
+pub(crate) async fn companies(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+) -> bilibi_database::Result<Vec<NamedOrganisation>> {
+    let parties = PARTIES.get().ok_or(Error::Forbidden)?;
+    let mut companies = parties.organisations_in_scope(client, scope).await?;
+    companies.retain(|company| !company.archived);
+    Ok(companies)
+}
+
+/// The company a new run and its file are filed under. The records of a
+/// company-scoped type belong to the `named` company, else the desk's, else
+/// the tenant's only company, and a run that `starts` writing them needs the
+/// desk there. Any other run takes the desk's company or the tenant's primary
+/// one: that filing is storage only, grants nothing and needs no desk (ADR 19).
 pub(crate) async fn filing_company(
     client: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
-    one_company: bool,
+    company_scoped: bool,
+    named: Option<i64>,
+    starts: bool,
 ) -> std::result::Result<OrganisationId, crate::WriteError> {
-    if one_company {
-        return crate::work_company(scope, "import these records");
+    let no_company = || {
+        crate::refused(
+            "company",
+            "This tenant has no company yet. Add the tenant's own company first.",
+        )
+    };
+    let desk = scope.current_company();
+    if company_scoped {
+        let companies = companies(client, scope).await?;
+        let company = match named.or(desk.map(OrganisationId::get)) {
+            Some(id) => companies
+                .iter()
+                .find(|company| company.id.get() == id)
+                .ok_or_else(|| {
+                    crate::refused(
+                        "company_id",
+                        "Choose a company of this tenant that is not archived.",
+                    )
+                })?,
+            None => match companies.as_slice() {
+                [] => return Err(no_company()),
+                [only] => only,
+                _ => {
+                    return Err(crate::refused(
+                        "company_id",
+                        "Choose the company these records belong to.",
+                    ))
+                }
+            },
+        }
+        .id;
+        if starts && crate::work_company(scope, "import these records")? != company {
+            return Err(crate::refused("company_id", crate::access::OTHER_COMPANY));
+        }
+        return Ok(company);
     }
-    if let Some(company) = scope.current_company() {
+    if let Some(company) = desk {
         return Ok(company);
     }
     let parties = PARTIES.get().ok_or(Error::Forbidden)?;
     let company = parties
         .primary_organisation(client, scope)
         .await?
-        .ok_or_else(|| {
-            crate::refused(
-                "company",
-                "This tenant has no company yet. Add the tenant's own company first.",
-            )
-        })?;
+        .ok_or_else(no_company)?;
     parties.organisation(client, scope, company).await?;
     Ok(company)
 }

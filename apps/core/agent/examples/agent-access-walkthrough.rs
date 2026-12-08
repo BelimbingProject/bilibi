@@ -165,8 +165,9 @@ async fn check_deskless_contact_review(
     });
     // ADR 19: a desk is not a grant. A contact and its link to a company
     // belong to no one workplace, so neither step asks for a desk.
-    if let Err(error) = plans.preview(db, &authority, &mixed).await {
-        return Err(format!("a deskless contact-and-link plan was refused: {error:?}").into());
+    let preview = plans.preview(db, &authority, &mixed).await?;
+    if preview["valid"] != true {
+        return Err(format!("a deskless contact-and-link plan was refused: {preview}").into());
     }
     println!("Deskless plan with a contact and a company link previews without a desk");
     let load_plan = mcp::card_call(
@@ -182,7 +183,7 @@ async fn check_deskless_contact_review(
         }}]}),
     )
     .await?;
-    if load_plan["isError"] == true {
+    if load_plan["structuredContent"]["valid"] != true {
         return Err(format!(
             "a deskless fast-load dry run was refused: {}",
             load_plan["structuredContent"]

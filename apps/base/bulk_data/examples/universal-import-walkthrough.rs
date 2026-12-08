@@ -389,6 +389,7 @@ async fn main() -> Result<(), Failure> {
                 dry_run: false,
                 duplicates: None,
                 source_key: None,
+                company: None,
             },
             br#"{"name":"Expired draft","kind":"goods","base_unit":"pcs"}"#,
             None,
@@ -815,6 +816,7 @@ async fn main() -> Result<(), Failure> {
         dry_run: false,
         duplicates: None,
         source_key: None,
+        company: None,
     };
     let limit = raw_jsonl.len() as i64;
     sql.execute(

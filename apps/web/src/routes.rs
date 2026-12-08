@@ -810,7 +810,7 @@ async fn dispatch(
             return Ok(response);
         }
     }
-    // A missing desk does not stop the page (proposed revision of ADR 19).
+    // A missing desk does not stop the page (ADR 19).
     // The page runs; a desk is only a default the page may read.
     let signed_in = scope.is_some();
     let (rendered, early) = if bound.route.method == Method::Get {

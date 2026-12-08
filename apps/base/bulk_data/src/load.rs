@@ -31,6 +31,9 @@ pub struct UploadOptions<'a> {
     pub dry_run: bool,
     pub duplicates: Option<Policy>,
     pub source_key: Option<String>,
+    /// For a company-scoped record type, the company its records belong to;
+    /// the desk's when not given.
+    pub company: Option<i64>,
 }
 
 #[derive(Clone, Debug)]
@@ -54,6 +57,8 @@ pub struct LoadRequest {
     pub duplicates: Policy,
     pub source_key: Option<String>,
     pub dry_run: bool,
+    /// As [`UploadOptions::company`].
+    pub company: Option<i64>,
 }
 
 struct PreparedBytes {
@@ -191,13 +196,18 @@ impl BulkData {
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         request: &LoadRequest,
-    ) -> std::result::Result<(&Registered, PreparedBytes), WriteError> {
+    ) -> std::result::Result<(&Registered, OrganisationId, PreparedBytes), WriteError> {
         let registered = self.registered(&request.record_type)?;
         let import = registered.import()?;
-        if registered.company_scoped {
-            crate::work_company(scope, "import these records")?;
-        }
         Self::authorize_upload(client, scope, registered, true).await?;
+        let company = crate::files::filing_company(
+            client,
+            scope,
+            registered.company_scoped,
+            request.company,
+            true,
+        )
+        .await?;
         if request.duplicates == Policy::Update && import.duplicates.is_none() {
             return Err(crate::refused(
                 "duplicates",
@@ -329,7 +339,7 @@ impl BulkData {
                 .mapping
                 .check_structured(&prepared.header, import.duplicates.is_some())?;
         }
-        Ok((registered, prepared))
+        Ok((registered, company, prepared))
     }
 
     /// Previews a single-call fast load without creating any run or artifact.
@@ -339,7 +349,7 @@ impl BulkData {
         scope: &Scope,
         request: &LoadRequest,
     ) -> std::result::Result<Value, WriteError> {
-        let (registered, prepared) = self.validate_load(client, scope, request).await?;
+        let (registered, _, prepared) = self.validate_load(client, scope, request).await?;
         let verb = if request.dry_run { "Check" } else { "Import" };
         let summary = format!(
             "{verb} {} rows of {} as {}{}",
@@ -520,9 +530,7 @@ impl BulkData {
         authority: &dyn PlanAuthority,
     ) -> std::result::Result<Value, WriteError> {
         let client = db.get().await.map_err(Error::from)?;
-        let (registered, prepared) = self.validate_load(&**client, scope, request).await?;
-        let company =
-            crate::files::filing_company(&**client, scope, registered.company_scoped).await?;
+        let (registered, company, prepared) = self.validate_load(&**client, scope, request).await?;
         let proof = UploadProof {
             bulk: self,
             scope,
@@ -666,6 +674,7 @@ impl BulkData {
             dry_run,
             duplicates,
             source_key,
+            company,
         } = options;
         if format == Format::Csv
             && !start_immediately
@@ -681,8 +690,15 @@ impl BulkData {
         let object = db.get_mut().await?;
         let client: &mut tokio_postgres::Client = object;
         Self::authorize_upload(client, scope, registered, start_immediately).await?;
-        let one_company = registered.company_scoped && start_immediately;
-        let company = match crate::files::filing_company(&*client, scope, one_company).await {
+        let filed = crate::files::filing_company(
+            &*client,
+            scope,
+            registered.company_scoped,
+            company,
+            start_immediately,
+        )
+        .await;
+        let company = match filed {
             Ok(company) => company,
             Err(WriteError::Invalid(fields)) => {
                 return Ok(Err(fields

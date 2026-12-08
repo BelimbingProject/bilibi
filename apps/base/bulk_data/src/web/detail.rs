@@ -843,9 +843,12 @@ impl Detail {
             }
         }
         db.release();
+        let own = run.started_by == scope.user();
         let stored_mapping = run.mapping.take();
         if run.source.is_none() {
             self.draft = None;
+        } else if !own {
+            self.draft = stored_mapping;
         } else if let Some(info) = &info {
             if let Some(draft) = &mut self.draft {
                 redact_draft(draft, info, self.info.as_ref());
@@ -908,6 +911,7 @@ impl Detail {
                     class: "",
                     body: Html::text("The uploaded file is unavailable. Upload it again to check or import its rows."),
                 })?),
+                Some(info) if !own => parts.push(self.shared_ready_section(&run, info)?),
                 Some(info) if run.format == Format::Jsonl => {
                     parts.push(self.structured_ready_section(&run, info)?)
                 }
@@ -945,7 +949,7 @@ impl Detail {
         };
         if counts.done() > 0 || live_stream {
             let readable = info.as_ref().filter(|info| {
-                !crate::access::outside_run_company(scope, info.company_scoped, &run)
+                own || !crate::access::outside_run_company(scope, info.company_scoped, &run)
             });
             parts.push(self.results(&run, readable, pass, &results, total, counts)?);
         }
@@ -1407,7 +1411,7 @@ impl Detail {
                 for (row_idx, raw) in csv_rows.iter().enumerate() {
                     let row_num = (row_idx + 1).to_string();
                     let mut row = FlexRow::new(row_num.clone()).slot("row", Html::text(&row_num));
-                    for (col_pos, (field, header_idx, fixed)) in mapped.iter().enumerate() {
+                    for (col_pos, (_, header_idx, fixed)) in mapped.iter().enumerate() {
                         let value = if let Some(fixed) = fixed {
                             fixed
                         } else if let Some(idx) = header_idx {
@@ -1415,17 +1419,7 @@ impl Detail {
                         } else {
                             ""
                         };
-                        let shown = if value.trim().is_empty()
-                            || crate::mapping::fixed_contains_restricted(
-                                value,
-                                &field.blocked_properties,
-                            )
-                            || header_idx.is_some_and(|idx| {
-                                draft.fields.iter().any(|entry| {
-                                    entry.column.as_ref() == run.header.get(idx)
-                                        && info.restricted.contains(&entry.field)
-                                })
-                            }) {
+                        let shown = if value.trim().is_empty() {
                             "—"
                         } else {
                             value.trim()
@@ -1478,6 +1472,34 @@ impl Detail {
             body: render(table)?,
             ..Card::default()
         })?))
+    }
+
+    /// Another person's open run: its mapping is theirs to change.
+    fn shared_ready_section(&self, run: &Run, info: &TypeInfo) -> Result<Html> {
+        let mut body = Html::text(crate::access::OTHER_STARTER);
+        if self.draft.is_some() {
+            body.push(&render(Cluster {
+                parts: vec![render(Button {
+                    variant: ButtonVariant::Primary,
+                    id: "import-start",
+                    button_type: "button",
+                    event: "start",
+                    working: "Starting…",
+                    body: Html::text(&format!("Import {}", row_count_text(run.row_count))),
+                    ..Button::default()
+                })?],
+            })?);
+        }
+        let mut section = render(Card {
+            id: "import-mapping",
+            title: "Waiting to import",
+            body,
+            ..Card::default()
+        })?;
+        if let Some(preview) = self.sample_preview(run, info)? {
+            section.push(&preview);
+        }
+        Ok(section)
     }
 
     fn structured_ready_section(&self, run: &Run, info: &TypeInfo) -> Result<Html> {

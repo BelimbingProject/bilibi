@@ -552,6 +552,7 @@ impl BulkData {
                     dry_run: false,
                     duplicates: None,
                     source_key: None,
+                    company: None,
                 },
                 bytes,
                 None,
@@ -561,6 +562,15 @@ impl BulkData {
             Ok(run) => Ok(Ok(run.id)),
             Err(why) => Ok(Err(why)),
         }
+    }
+
+    /// The tenant's companies a company-scoped record type's file may be for.
+    pub(crate) async fn companies(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+    ) -> Result<Vec<bilibi_tenancy::NamedOrganisation>> {
+        files::companies(client, scope).await
     }
 
     /// The largest file and the most rows one import accepts.
@@ -637,7 +647,7 @@ impl BulkData {
             .map_err(artifact)
     }
 
-    /// The person's own run.
+    /// One run of the tenant.
     pub async fn run(
         &self,
         client: &(impl GenericClient + Sync),
@@ -652,7 +662,7 @@ impl BulkData {
             .await?;
         Ok(run)
     }
-    /// The person's runs, newest first.
+    /// The tenant's runs, newest first.
     pub async fn runs(
         &self,
         client: &(impl GenericClient + Sync),
@@ -669,7 +679,7 @@ impl BulkData {
 
     async fn redact_run_mappings(
         &self,
-        client: &impl GenericClient,
+        client: &(impl GenericClient + Sync),
         scope: &Scope,
         runs: &mut [Run],
     ) -> Result<()> {
@@ -682,17 +692,29 @@ impl BulkData {
         }
         let restricted = bilibi_authz::fields::restricted(client, scope).await?;
         for run in runs {
+            if run
+                .mapping
+                .as_ref()
+                .is_none_or(|mapping| mapping.fields.iter().all(|entry| entry.value.is_none()))
+            {
+                continue;
+            }
+            let readable = match self.file_access(client, scope, run).await? {
+                access::FileAccess::Own => match self.types.get(run.record_type.as_str()) {
+                    Some(registered) => Some((registered, registered.restrictions(&restricted)?)),
+                    None => None,
+                },
+                access::FileAccess::Shared(registered, fields) => Some((registered, fields)),
+                access::FileAccess::Hidden => None,
+            };
             let Some(mapping) = &mut run.mapping else {
                 continue;
             };
-            let record_type = &run.record_type;
-            if let Some(registered) = self.types.get(record_type.as_str()) {
-                let fields = registered.restrictions(&restricted)?;
-                mapping.redact_fixed_values(|field, fixed| {
+            match readable {
+                Some((registered, fields)) => mapping.redact_fixed_values(|field, fixed| {
                     registered.field_restricted(field, Some(fixed), &fields)
-                });
-            } else {
-                mapping.redact_fixed_values(|_, _| true);
+                }),
+                None => mapping.redact_fixed_values(|_, _| true),
             }
         }
         Ok(())
@@ -700,7 +722,7 @@ impl BulkData {
 
     async fn run_reply(
         &self,
-        client: &impl GenericClient,
+        client: &(impl GenericClient + Sync),
         scope: &Scope,
         mut run: Run,
     ) -> Result<Value> {
@@ -709,7 +731,7 @@ impl BulkData {
         Ok(run.json(self.label(&run.record_type)))
     }
 
-    /// One pass's row results of the person's run.
+    /// One pass's row results of a run.
     pub async fn rows(
         &self,
         client: &(impl GenericClient + Sync),
@@ -772,34 +794,39 @@ impl BulkData {
                 .iter()
                 .any(|row| row.data.is_some() || row.source_key.is_some() || row.message.is_some())
         {
-            if let Some((registered, restricted)) = self.readable(client, scope, &run).await? {
-                let produced = run.produced_mapping(query.pass);
-                let messages = access::messages_readable(registered, &run, produced, &restricted);
-                for row in &mut rows {
-                    match produced {
-                        Some(mapping) => {
-                            if row.source_key.as_deref().is_some_and(|value| {
-                                registered.source_key_restricted(mapping, value, &restricted)
-                            }) {
-                                row.source_key = None;
+            match self.file_access(client, scope, &run).await? {
+                access::FileAccess::Own => {}
+                access::FileAccess::Shared(registered, restricted) => {
+                    let produced = run.produced_mapping(query.pass);
+                    let messages =
+                        access::messages_readable(registered, &run, produced, &restricted);
+                    for row in &mut rows {
+                        match produced {
+                            Some(mapping) => {
+                                if row.source_key.as_deref().is_some_and(|value| {
+                                    registered.source_key_restricted(mapping, value, &restricted)
+                                }) {
+                                    row.source_key = None;
+                                }
                             }
+                            None => row.source_key = None,
                         }
-                        None => row.source_key = None,
-                    }
-                    if let Some(data) = row.data.as_mut() {
-                        data.retain(|field, value| {
-                            !registered.value_restricted(field, value, &restricted)
-                        });
-                    }
-                    if !messages {
-                        row.message = None;
+                        if let Some(data) = row.data.as_mut() {
+                            data.retain(|field, value| {
+                                !registered.value_restricted(field, value, &restricted)
+                            });
+                        }
+                        if !messages {
+                            row.message = None;
+                        }
                     }
                 }
-            } else {
-                for row in &mut rows {
-                    row.data = None;
-                    row.source_key = None;
-                    row.message = None;
+                access::FileAccess::Hidden => {
+                    for row in &mut rows {
+                        row.data = None;
+                        row.source_key = None;
+                        row.message = None;
+                    }
                 }
             }
         }
@@ -837,7 +864,7 @@ impl BulkData {
     /// as its parent, by field.
     pub async fn parents(
         &self,
-        client: &impl GenericClient,
+        client: &(impl GenericClient + Sync),
         scope: &Scope,
         record_type: &str,
     ) -> Result<BTreeMap<&'static str, Vec<Run>>> {
@@ -948,7 +975,8 @@ impl BulkData {
                     Pass::Run
                 };
                 let run = store::load(client, scope, *run, false).await?;
-                self.ready(client, scope, &run, *version, mapping).await?;
+                self.ready(client, scope, &run, *version, pass, mapping)
+                    .await?;
                 let label = self.label(&run.record_type);
                 let summary = match pass {
                     Pass::Preview => format!(
@@ -1128,7 +1156,8 @@ impl BulkData {
                     Pass::Run
                 };
                 let old = store::load(tx.sql(), scope, *run, true).await?;
-                self.ready(tx.sql(), scope, &old, *version, mapping).await?;
+                self.ready(tx.sql(), scope, &old, *version, pass, mapping)
+                    .await?;
                 let job = self
                     .queue
                     .enqueue_for(
@@ -1391,14 +1420,16 @@ impl BulkData {
         Ok(answer)
     }
 
-    /// The run is the person's, unchanged, waiting for a pass, its file is
-    /// stored, the type is theirs to import and the mapping fits.
+    /// The run is unchanged and waiting for a pass, its file is stored, the
+    /// type is the person's to import, the mapping fits and, unless they
+    /// uploaded the file, they import it with the mapping it already has.
     async fn ready(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         run: &Run,
         version: i64,
+        pass: Pass,
         mapping: &Mapping,
     ) -> std::result::Result<(), WriteError> {
         bilibi_authz::authorize_key(client, scope, VIEW).await?;
@@ -1420,7 +1451,14 @@ impl BulkData {
             return Err(refused("run_id", access::OTHER_COMPANY));
         }
         registered.authorize_import(client, scope).await?;
+        if run.started_by != scope.user()
+            && (pass == Pass::Preview || run.mapping.as_ref() != Some(mapping))
+        {
+            return Err(refused("run_id", access::OTHER_STARTER));
+        }
         if run.format == Format::Jsonl {
+            self.require_fields(client, scope, registered, run, Some(mapping))
+                .await?;
             return mapping.check_structured(&run.header, import.duplicates.is_some());
         }
         let (offered, restricted) = self.offered(client, scope, registered).await?;
@@ -1503,6 +1541,8 @@ impl BulkData {
             return Err(refused("run_id", access::OTHER_COMPANY));
         }
         registered.authorize_import(client, scope).await?;
+        self.require_fields(client, scope, registered, run, run.mapping.as_ref())
+            .await?;
         Ok(pass)
     }
     fn cancellable(run: &Run, version: i64) -> std::result::Result<(), WriteError> {
@@ -1533,6 +1573,9 @@ impl BulkData {
             || !self.source_available(client, scope, run).await?
         {
             return Err(WriteError::NotFound);
+        }
+        if run.started_by != scope.user() {
+            return Err(refused("run_id", access::OTHER_STARTER));
         }
         Ok(())
     }

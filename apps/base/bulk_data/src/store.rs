@@ -180,6 +180,7 @@ pub struct Run {
     pub id: i64,
     pub record_type: String,
     pub company: i64,
+    pub(crate) started_by: i64,
     pub file_name: String,
     pub format: Format,
     pub header: Vec<String>,
@@ -221,7 +222,7 @@ pub struct Run {
 /// The only file name an erased import run exposes.
 pub(crate) const ERASED_FILE_NAME: &str = "[erased]";
 
-pub(crate) const COLUMNS: &str = "id,record_type,company_id,file_name,format,source_artifact,header,row_count,mapping,pass_mappings,state,pass,next_row,undo_next_row,job_id,trace_id,version,floor(extract(epoch FROM created_at))::bigint AS created,floor(extract(epoch FROM updated_at))::bigint AS updated,floor(extract(epoch FROM finished_at))::bigint AS finished,floor(extract(epoch FROM undo_started_at))::bigint AS undo_started,floor(extract(epoch FROM undo_finished_at))::bigint AS undo_finished,cardinality(erased_for)>0 AS erased";
+pub(crate) const COLUMNS: &str = "id,record_type,company_id,started_by,file_name,format,source_artifact,header,row_count,mapping,pass_mappings,state,pass,next_row,undo_next_row,job_id,trace_id,version,floor(extract(epoch FROM created_at))::bigint AS created,floor(extract(epoch FROM updated_at))::bigint AS updated,floor(extract(epoch FROM finished_at))::bigint AS finished,floor(extract(epoch FROM undo_started_at))::bigint AS undo_started,floor(extract(epoch FROM undo_finished_at))::bigint AS undo_finished,cardinality(erased_for)>0 AS erased";
 
 pub(crate) fn instant(seconds: i64) -> Timestamp {
     Timestamp::from_second(seconds).unwrap_or(Timestamp::UNIX_EPOCH)
@@ -266,6 +267,7 @@ impl Run {
             id: row.get("id"),
             record_type: row.get("record_type"),
             company: row.get("company_id"),
+            started_by: row.get("started_by"),
             file_name: if erased {
                 ERASED_FILE_NAME.to_owned()
             } else {

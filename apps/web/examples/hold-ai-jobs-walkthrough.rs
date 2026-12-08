@@ -754,6 +754,7 @@ async fn main() -> Result<()> {
                 dry_run: false,
                 duplicates: Some(bilibi_base::bulk_data::Policy::Skip),
                 source_key: None,
+                company: None,
             },
             b"{\"code\":\"BROWSER-1\",\"name\":\"Browser Item 1\",\"kind\":\"goods\",\"base_unit\":\"pcs\"}\n",
             None,

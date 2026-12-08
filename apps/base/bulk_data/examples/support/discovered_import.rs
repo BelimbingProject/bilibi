@@ -1009,6 +1009,19 @@ pub(super) async fn contracts(
     restrictions
         .put(db, &administrator.scope, "persons", "email", &[role])
         .await?;
+    let own = manager
+        .read(
+            db,
+            "base.bulk_data.import.rows",
+            json!({"run_id":contacts,"pass":"preview"}),
+        )
+        .await?;
+    // Fixture-only: from here the run is a colleague's upload.
+    sql.execute(
+        "UPDATE base_bulk_data_runs SET started_by=$3 WHERE tenant_id=$1 AND id=$2",
+        &[&tenant, &contacts, &administrator.scope.user()],
+    )
+    .await?;
     let redacted = manager
         .read(
             db,
@@ -1024,6 +1037,7 @@ pub(super) async fn contracts(
         .await?
         .get(0);
     if stored.as_deref() != Some("ada-bulk@example.test")
+        || own[0]["source_key"] != "ada-bulk@example.test"
         || redacted
             .as_array()
             .is_none_or(|rows| rows.first().is_none_or(|row| !row["source_key"].is_null()))

@@ -1,6 +1,7 @@
 //! Who may act on a run and read its file. A run is the tenant's, but the
-//! records of a company-scoped type belong to one company, and a file's
-//! cells follow the same rules as the records.
+//! records of a company-scoped type belong to one company, only the person
+//! who uploaded a file changes its mapping, and another person's file cells
+//! follow the same rules as the records.
 use crate::{
     artifact, csv, files::FILES, record::Registered, structured, BulkData, Format, Mapping, Pass,
     Run, SampleRows, WriteError,
@@ -11,7 +12,17 @@ use bilibi_tenancy::Scope;
 use std::collections::HashSet;
 use tokio_postgres::GenericClient;
 
-pub(crate) const OTHER_COMPANY: &str = "This import writes records of one company. Only someone with a desk there can check, import, continue or undo it. Ask a tenant owner for a desk if you need one.";
+pub(crate) const OTHER_COMPANY: &str = "This import writes records of one company. Switch to your desk there to check, import, continue or undo it. Ask a tenant owner for a desk there if you have none.";
+pub(crate) const OTHER_STARTER: &str =
+    "Only the person who uploaded this file can change its mapping or check it.";
+
+pub(crate) enum FileAccess<'a> {
+    /// The person's own upload: every value of it.
+    Own,
+    /// Another person's upload, less the person's restricted fields.
+    Shared(&'a Registered, HashSet<String>),
+    Hidden,
+}
 
 /// Whether `scope` works outside the one company this run's records belong to.
 pub(crate) fn outside_run_company(scope: &Scope, company_scoped: bool, run: &Run) -> bool {
@@ -45,7 +56,7 @@ fn may_hold_restricted(registered: &Registered, field: &str, restricted: &HashSe
 }
 
 /// Whether a pass's row messages are free of values this viewer cannot read:
-/// a message quotes only what the pass read from the file.
+/// a message quotes only what the pass read from the file or the mapping.
 pub(crate) fn messages_readable(
     registered: &Registered,
     run: &Run,
@@ -55,12 +66,9 @@ pub(crate) fn messages_readable(
     let open = |field: &str| !may_hold_restricted(registered, field, restricted);
     restricted.is_empty()
         || match run.format {
-            Format::Csv => mapping.is_some_and(|mapping| {
-                mapping
-                    .fields
-                    .iter()
-                    .all(|entry| entry.column.is_none() || open(&entry.field))
-            }),
+            Format::Csv => {
+                mapping.is_some_and(|mapping| mapping.fields.iter().all(|entry| open(&entry.field)))
+            }
             Format::Jsonl => run.header.iter().all(|key| open(key)),
         }
 }
@@ -102,27 +110,58 @@ fn redact_cells(
 }
 
 impl BulkData {
-    /// The run's type and the viewer's restricted fields of it, or `None`
-    /// when they may read none of its file's values.
-    pub(crate) async fn readable(
+    pub(crate) async fn file_access(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         run: &Run,
-    ) -> Result<Option<(&Registered, HashSet<String>)>> {
+    ) -> Result<FileAccess<'_>> {
+        if run.started_by == scope.user() {
+            return Ok(FileAccess::Own);
+        }
         let Some(registered) = self.types.get(run.record_type.as_str()) else {
-            return Ok(None);
+            return Ok(FileAccess::Hidden);
         };
         if outside_run_company(scope, registered.company_scoped, run) {
-            return Ok(None);
+            return Ok(FileAccess::Hidden);
         }
         match registered.authorize_import(client, scope).await {
-            Ok(()) => Ok(Some((
+            Ok(()) => Ok(FileAccess::Shared(
                 registered,
                 registered.restrictions_for(client, scope).await?,
-            ))),
-            Err(Error::Forbidden | Error::NotFound) => Ok(None),
+            )),
+            Err(Error::Forbidden | Error::NotFound) => Ok(FileAccess::Hidden),
             Err(error) => Err(error),
+        }
+    }
+
+    /// A pass's job runs as the person who queues it, so a file field
+    /// restricted for them would fail every row.
+    pub(crate) async fn require_fields(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        registered: &Registered,
+        run: &Run,
+        mapping: Option<&Mapping>,
+    ) -> std::result::Result<(), WriteError> {
+        let restricted = self.offered(client, scope, registered).await?.1;
+        let used: Vec<&String> = match run.format {
+            Format::Csv => mapping
+                .into_iter()
+                .flat_map(|mapping| mapping.fields.iter().map(|entry| &entry.field))
+                .collect(),
+            Format::Jsonl => run.header.iter().collect(),
+        };
+        match used
+            .into_iter()
+            .find(|name| restricted.iter().any(|field| field.name == **name))
+        {
+            Some(name) => Err(crate::refused(
+                "run_id",
+                &format!("Field '{name}' is restricted for you, so you cannot import it."),
+            )),
+            None => Ok(()),
         }
     }
 
@@ -141,13 +180,16 @@ impl BulkData {
             return Ok(SampleRows::None);
         };
         let client = db.get().await?;
-        let Some((registered, restricted)) = self.readable(&**client, scope, run).await? else {
-            return Ok(SampleRows::Csv(Vec::new()));
+        let shared = match self.file_access(&**client, scope, run).await? {
+            FileAccess::Own => None,
+            FileAccess::Shared(registered, restricted) => Some((registered, restricted)),
+            FileAccess::Hidden => return Ok(SampleRows::Csv(Vec::new())),
         };
-        let offered = if run.format == Format::Jsonl {
-            self.offered(&**client, scope, registered).await?.0
-        } else {
-            Vec::new()
+        let offered = match &shared {
+            Some((registered, _)) if run.format == Format::Jsonl => {
+                self.offered(&**client, scope, registered).await?.0
+            }
+            _ => Vec::new(),
         };
         let company = OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
         let document = match self
@@ -162,14 +204,16 @@ impl BulkData {
         match run.format {
             Format::Csv => match csv::sample(&document.bytes, limit) {
                 Ok(mut parsed) => {
-                    for row in &mut parsed.rows {
-                        redact_cells(
-                            registered,
-                            run.mapping.as_ref(),
-                            &parsed.header,
-                            row,
-                            &restricted,
-                        );
+                    if let Some((registered, restricted)) = &shared {
+                        for row in &mut parsed.rows {
+                            redact_cells(
+                                registered,
+                                run.mapping.as_ref(),
+                                &parsed.header,
+                                row,
+                                restricted,
+                            );
+                        }
                     }
                     Ok(SampleRows::Csv(parsed.rows))
                 }
@@ -178,11 +222,13 @@ impl BulkData {
             Format::Jsonl => match structured::sample_jsonl(&document.bytes, limit) {
                 Ok(parsed) => {
                     let mut rows = parsed.rows;
-                    for row in &mut rows {
-                        row.retain(|key, value| {
-                            offered.iter().any(|field| field.name == *key)
-                                && !registered.value_restricted(key, value, &restricted)
-                        });
+                    if let Some((registered, restricted)) = &shared {
+                        for row in &mut rows {
+                            row.retain(|key, value| {
+                                offered.iter().any(|field| field.name == *key)
+                                    && !registered.value_restricted(key, value, restricted)
+                            });
+                        }
                     }
                     Ok(SampleRows::Jsonl(rows))
                 }
@@ -203,17 +249,21 @@ impl BulkData {
         let client = db.get().await?;
         let run = self.run(&**client, scope, id).await?;
         let source = run.source.clone().ok_or(Error::NotFound)?;
-        let (registered, restricted) = self
-            .readable(&**client, scope, &run)
-            .await?
-            .ok_or(Error::Forbidden)?;
-        let offered = if run.format == Format::Jsonl {
-            self.offered(&**client, scope, registered).await?.0
-        } else {
-            Vec::new()
+        let shared = match self.file_access(&**client, scope, &run).await? {
+            FileAccess::Own => None,
+            FileAccess::Shared(registered, restricted) => Some((registered, restricted)),
+            FileAccess::Hidden => return Err(Error::Forbidden),
+        };
+        let offered = match &shared {
+            Some((registered, _)) if run.format == Format::Jsonl => {
+                self.offered(&**client, scope, registered).await?.0
+            }
+            _ => Vec::new(),
         };
         let mapping = run.produced_mapping(pass);
-        let messages = messages_readable(registered, &run, mapping, &restricted);
+        let messages = shared.as_ref().is_none_or(|(registered, restricted)| {
+            messages_readable(registered, &run, mapping, restricted)
+        });
         let company = OrganisationId::new(run.company).map_err(|_| Error::Internal)?;
         let document = self
             .artifacts
@@ -245,7 +295,9 @@ impl BulkData {
                 let rows = failed.iter().filter_map(|row| {
                     let index = usize::try_from(row.get::<_, i32>(0)).ok()?.checked_sub(1)?;
                     let mut cells = parsed.rows.get(index)?.clone();
-                    redact_cells(registered, mapping, &parsed.header, &mut cells, &restricted);
+                    if let Some((registered, restricted)) = &shared {
+                        redact_cells(registered, mapping, &parsed.header, &mut cells, restricted);
+                    }
                     cells.push(reason(row));
                     Some(cells)
                 });
@@ -277,11 +329,13 @@ impl BulkData {
                     .filter_map(|row| {
                         let index = usize::try_from(row.get::<_, i32>(0)).ok()?.checked_sub(1)?;
                         let mut object = parsed.rows.get(index)?.clone();
-                        object.retain(|key, value| {
-                            !registered.value_restricted(key, value, &restricted)
-                                && (restricted.is_empty()
-                                    || offered.iter().any(|field| field.name == *key))
-                        });
+                        if let Some((registered, restricted)) = &shared {
+                            object.retain(|key, value| {
+                                !registered.value_restricted(key, value, restricted)
+                                    && (restricted.is_empty()
+                                        || offered.iter().any(|field| field.name == *key))
+                            });
+                        }
                         Some((object, reason(row)))
                     })
                     .collect();
