@@ -27,9 +27,10 @@ use std::{
     collections::HashMap,
     future::Future,
     pin::Pin,
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{Arc, Weak},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use tokio::sync::OwnedMutexGuard;
 
 type Mac256 = Hmac<Sha256>;
 /// The form the ticket's fields post under: `public[ticket]`, `public[check]`.
@@ -48,6 +49,8 @@ const COUNT_DAYS: i32 = 30;
 const PRUNE_BATCH: i64 = 100;
 /// The longest subject a page may name.
 pub const SUBJECT_MAX: usize = 100;
+/// How long a copy of a challenge ticket waits for the copy ahead of it.
+const TURN_WAIT: Duration = Duration::from_secs(10);
 /// Posted fields one action reads at most; more are refused.
 const FIELDS_MAX: usize = 100;
 /// The audit kinds of a receipt and of an hour of abuse counts.
@@ -155,6 +158,7 @@ enum Abuse {
     Expired,
 }
 pub(crate) type Tallies = HashMap<(i64, String, String), (i64, Tally, i64)>;
+pub(crate) type Turns = HashMap<Vec<u8>, Weak<tokio::sync::Mutex<()>>>;
 
 fn now() -> i64 {
     SystemTime::now()
@@ -447,7 +451,10 @@ impl Public {
         tx.sql()
             .execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
-                &[&ticket.lock_key()],
+                &[&format!(
+                    "base/public.ticket:{tenant}:{action}:{}",
+                    hex(ticket_hash)
+                )],
             )
             .await?;
         let used = tx
@@ -581,52 +588,23 @@ impl Public {
             .is_some())
     }
 
-    /// A pending receipt once the challenge and the places allow it:
-    /// `Ok(None)` when the ticket already has one, `Err(Refused(UNPASSED))`
-    /// for a failed challenge and `Err(Refused(BUSY))` for a full hour. With
-    /// a challenge it takes the ticket's session lock, so copies of one
-    /// ticket reach the provider one at a time; the caller ends the lock.
-    async fn pend(
-        &self,
-        db: &mut Db,
-        scope: &PublicScope,
-        action: &PublicAction,
-        used: &Used<'_>,
-        challenge: &str,
-    ) -> Result<Option<i64>> {
-        if action.checks.challenge {
-            db.mark_session_state();
-            db.get()
-                .await?
-                .execute(
-                    "SELECT pg_advisory_lock(hashtextextended($1,0))",
-                    &[&used.lock_key()],
-                )
-                .await?;
-            if self
-                .replayed(db, used.tenant, used.action, used.ticket_hash)
-                .await?
-            {
-                return Ok(None);
-            }
-            if self.verify_challenge(db, scope, challenge).await? == Verdict::Fail {
-                return Err(Error::Refused(UNPASSED.into()));
-            }
-        }
-        let places = match action.checks.places_per_hour {
-            Some(setting) => {
-                let client = db.get().await?;
-                Some(
-                    self.settings
-                        .get_tenant(&**client, used.tenant, setting)
-                        .await?
-                        .as_i64()
-                        .ok_or(Error::Internal)?,
-                )
-            }
-            None => None,
+    /// The ticket's turn at the challenge, or `None` when the copy ahead
+    /// still has it after [`TURN_WAIT`].
+    async fn turn(&self, ticket_hash: &[u8]) -> Option<OwnedMutexGuard<()>> {
+        let lock = {
+            let mut all = self.turns.lock().unwrap_or_else(|p| p.into_inner());
+            all.retain(|_, lock| lock.strong_count() > 0);
+            all.get(ticket_hash)
+                .and_then(Weak::upgrade)
+                .unwrap_or_else(|| {
+                    let lock = Arc::default();
+                    all.insert(ticket_hash.to_vec(), Arc::downgrade(&lock));
+                    lock
+                })
         };
-        self.record(db, used, "pending", None, places).await
+        tokio::time::timeout(TURN_WAIT, lock.lock_owned())
+            .await
+            .ok()
     }
 
     /// The host's call for a POST to an action: every check in order, then
@@ -714,13 +692,41 @@ impl Public {
             }
             return receipt();
         }
+        // Copies of one ticket take turns at an active challenge, so a
+        // single-use token is spent once. A waiting copy holds no connection.
+        let turn = if action.checks.challenge && self.challenge_active(db, scope).await? {
+            db.release();
+            let Some(turn) = self.turn(&ticket_hash).await else {
+                return again("busy");
+            };
+            if self.replayed(db, tenant, id, &ticket_hash).await? {
+                return receipt();
+            }
+            Some(turn)
+        } else {
+            None
+        };
         // A failed challenge spends no place and does not use the ticket up,
         // so the visitor can send the same form again with a new token.
-        let pended = self.pend(db, scope, action, &used, &challenge).await;
-        if action.checks.challenge {
-            db.discard();
+        if action.checks.challenge
+            && self.verify_challenge(db, scope, &challenge).await? == Verdict::Fail
+        {
+            return again("challenge");
         }
-        let receipt_id = match pended {
+        let places = match action.checks.places_per_hour {
+            Some(setting) => {
+                let client = db.get().await?;
+                Some(
+                    self.settings
+                        .get_tenant(&**client, tenant, setting)
+                        .await?
+                        .as_i64()
+                        .ok_or(Error::Internal)?,
+                )
+            }
+            None => None,
+        };
+        let receipt_id = match self.record(db, &used, "pending", None, places).await {
             Ok(Some(receipt_id)) => receipt_id,
             // The same ticket was used meanwhile: its receipt stands.
             Ok(None) => return receipt(),
@@ -728,9 +734,9 @@ impl Public {
                 self.count(db, tenant, id, &subject, Abuse::Busy).await?;
                 return again("busy");
             }
-            Err(Error::Refused(why)) if why == UNPASSED => return again("challenge"),
             Err(error) => return Err(error),
         };
+        drop(turn);
         let acted = owner
             .0
             .act(ActionRequest {
@@ -770,17 +776,6 @@ struct Used<'a> {
     ticket_hash: &'a [u8],
     receipt_hash: &'a [u8],
 }
-impl Used<'_> {
-    /// The advisory lock every copy of this ticket shares.
-    fn lock_key(&self) -> String {
-        format!(
-            "base/public.ticket:{}:{}:{}",
-            self.tenant,
-            self.action,
-            hex(self.ticket_hash)
-        )
-    }
-}
 
 /// One POST to an action, as the host hands it over.
 pub struct Submission<'a> {
@@ -798,5 +793,3 @@ pub struct Submission<'a> {
 
 /// The refusal a full hour answers with, inside this module.
 const BUSY: &str = "base/public.busy";
-/// The refusal a failed challenge answers with, inside this module.
-const UNPASSED: &str = "base/public.challenge";
