@@ -249,6 +249,8 @@ WALKTHROUGHS=(
   'web|public-actions|apps/web|public-actions-walkthrough|migrate||-'
   'web|public-challenge-refusals|apps/web|public-challenge-walkthrough|none||--refusals'
   'web|public-challenge|apps/web|public-challenge-walkthrough|migrate||-'
+  'web|public-allowance-refusals|apps/web|public-allowance-walkthrough|none||--refusals'
+  'web|public-allowance|apps/web|public-allowance-walkthrough|migrate||-'
   'web|scheduled-owner-catalog|apps/web|scheduled-owner-reference|none||catalog'
   'web|optional-capabilities-catalogs|apps/web|optional-capabilities|none||--catalogs'
   'web|staff-role|apps/web|staff-role|none||-'

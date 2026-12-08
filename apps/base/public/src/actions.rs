@@ -13,9 +13,10 @@
 //! are kept per subject and hour, written at most once a minute per subject
 //! by each server.
 use crate::{
-    challenge::{Verdict, CHALLENGE_FIELD},
-    contributions::PublicAction,
     Local, Public, PublicScope,
+    allowance::Destination,
+    challenge::{CHALLENGE_FIELD, Verdict},
+    contributions::PublicAction,
 };
 use bilibi_database::Db;
 use bilibi_database::{Change, Context, Error, Result};
@@ -55,7 +56,7 @@ const FIELDS_MAX: usize = 100;
 const RECEIPT_KIND: &str = "public.receipt";
 const ABUSE_KIND: &str = "public.abuse";
 /// Who audit names for a receipt or a count: this module, for a visitor.
-const PRINCIPAL: &str = "public-site";
+pub(crate) const PRINCIPAL: &str = "public-site";
 
 pub type ActionFuture<'a, Error> =
     Pin<Box<dyn Future<Output = std::result::Result<Acted, Error>> + Send + 'a>>;
@@ -605,7 +606,7 @@ impl Public {
 
     /// The host's call for a POST to an action: every check in order, then
     /// the owner, and the address the visitor is sent back to.
-    pub async fn submit(&self, db: &mut Db, submission: Submission<'_>) -> Result<Local> {
+    pub async fn submit(&self, db: &mut Db, submission: Submission<'_>) -> Result<Destination> {
         let Submission {
             scope,
             id,
@@ -631,7 +632,7 @@ impl Public {
             .unwrap_or_default();
         let challenge = fields.remove(CHALLENGE_FIELD).unwrap_or_default();
         fields.retain(|name, _| !name.starts_with("public["));
-        // The form is shown again with the visit's carried fields.
+        let stay = |local: Result<Local>| local.map(Destination::Stay);
         let again = |what: &str| -> Result<Local> {
             let mut query = url::form_urlencoded::Serializer::new(String::new());
             query.append_pair(what, "1");
@@ -648,7 +649,7 @@ impl Public {
         };
         let Some((subject, issued)) = read_ticket(&key, id, &ticket) else {
             self.count(db, tenant, id, "-", Abuse::Expired).await?;
-            return again("expired");
+            return stay(again("expired"));
         };
         let token = mac(&key, &format!("receipt~{ticket}"))?;
         let (ticket_hash, receipt_hash) = (digest(&ticket), digest(&token));
@@ -660,14 +661,13 @@ impl Public {
             ticket_hash: &ticket_hash,
             receipt_hash: &receipt_hash,
         };
-        // A ticket used before keeps its first answer.
         if self.replayed(db, tenant, id, &ticket_hash).await? {
-            return receipt();
+            return stay(receipt());
         }
         let age = now() - issued;
         if !(0..=TICKET_SECONDS).contains(&age) {
             self.count(db, tenant, id, &subject, Abuse::Expired).await?;
-            return again("expired");
+            return stay(again("expired"));
         }
         // Spam is decided before the hour's places, so it never spends a
         // visitor's place: a marker that uses its ticket up, and a count.
@@ -686,15 +686,16 @@ impl Public {
             {
                 self.count(db, tenant, id, &subject, abuse).await?;
             }
-            return receipt();
+            return self
+                .leave_or(db, scope, action.path, path, receipt()?)
+                .await;
         }
-        // Copies of one ticket take turns at an active challenge, so a
-        // single-use token is spent once. A waiting copy holds no connection.
+        // Copies of one ticket wait their turn while a challenge is active.
         let turn = if action.checks.challenge && self.challenge_active(db, scope).await? {
             db.release();
             let turn = self.turn(&ticket_hash).await;
             if self.replayed(db, tenant, id, &ticket_hash).await? {
-                return receipt();
+                return stay(receipt());
             }
             Some(turn)
         } else {
@@ -708,9 +709,9 @@ impl Public {
             // Another server process may have passed the challenge for this
             // ticket meanwhile: its receipt is the answer, not a failure.
             if self.replayed(db, tenant, id, &ticket_hash).await? {
-                return receipt();
+                return stay(receipt());
             }
-            return again("challenge");
+            return stay(again("challenge"));
         }
         let places = match action.checks.places_per_hour {
             Some(setting) => {
@@ -727,11 +728,10 @@ impl Public {
         };
         let receipt_id = match self.record(db, &used, "pending", None, places).await {
             Ok(Some(receipt_id)) => receipt_id,
-            // The same ticket was used meanwhile: its receipt stands.
-            Ok(None) => return receipt(),
+            Ok(None) => return stay(receipt()),
             Err(Error::Refused(why)) if why == BUSY => {
                 self.count(db, tenant, id, &subject, Abuse::Busy).await?;
-                return again("busy");
+                return stay(again("busy"));
             }
             Err(error) => return Err(error),
         };
@@ -748,10 +748,15 @@ impl Public {
             })
             .await;
         match acted {
+            Ok(Acted::Accepted) => {
+                self.settle(db, tenant, receipt_id, &Acted::Accepted)
+                    .await?;
+                return self
+                    .leave_or(db, scope, action.path, path, receipt()?)
+                    .await;
+            }
             Ok(acted) => self.settle(db, tenant, receipt_id, &acted).await?,
             Err(error) => {
-                // The visitor gets the page's own words; the fault is logged
-                // by the host when it is the server's.
                 self.settle(db, tenant, receipt_id, &Acted::Refused(String::new()))
                     .await?;
                 if !matches!(
@@ -762,7 +767,7 @@ impl Public {
                 }
             }
         }
-        receipt()
+        stay(receipt())
     }
 }
 

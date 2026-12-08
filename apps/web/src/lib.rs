@@ -33,12 +33,12 @@ mod visitor;
 mod webhooks;
 use askama::Template;
 use axum::{
+    Router,
     extract::{DefaultBodyLimit, Form, Query, State, WebSocketUpgrade},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
-    Router,
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_database_pool::Pool;
@@ -675,7 +675,7 @@ async fn response_headers(
         Site::Staff => "'self'",
         Site::Public => "'none'",
     };
-    let csp = format!("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors {frame_ancestors}; form-action 'self'; base-uri 'none'");
+    let csp = public::document_policy(frame_ancestors);
     for (key, value) in [
         ("cache-control", "no-store"),
         ("x-content-type-options", "nosniff"),
@@ -704,7 +704,7 @@ impl CredentialPaths {
     fn from_catalog(
         catalog: &bilibi_module_registry::Catalog,
     ) -> bilibi_module_registry::Result<Self> {
-        use bilibi_module_registry::contributions::{CredentialPath, CREDENTIAL_PATHS};
+        use bilibi_module_registry::contributions::{CREDENTIAL_PATHS, CredentialPath};
         Ok(Self(
             catalog
                 .entries::<CredentialPath>(CREDENTIAL_PATHS)?

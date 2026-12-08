@@ -6,8 +6,8 @@
 //! Contract: `README.md`.
 use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::{
-    contributions::{CredentialPath, CREDENTIAL_PATHS},
     Catalog, Module, RegistryError, Service,
+    contributions::{CREDENTIAL_PATHS, CredentialPath},
 };
 use bilibi_settings::Settings;
 use std::{
@@ -17,6 +17,7 @@ use std::{
 };
 
 mod actions;
+mod allowance;
 mod budget;
 mod challenge;
 mod contributions;
@@ -24,26 +25,31 @@ pub mod link;
 mod operations;
 mod resolve;
 mod sites;
+mod sweep;
 mod web;
 
 pub use actions::{
-    Acted, Action, ActionFuture, ActionRequest, ActionService, Receipt, Submission, Tally, Ticket,
-    SUBJECT_MAX, TICKET_SECONDS,
+    Acted, Action, ActionFuture, ActionRequest, ActionService, Receipt, SUBJECT_MAX, Submission,
+    TICKET_SECONDS, Tally, Ticket,
+};
+pub use allowance::{
+    Allow, AllowanceFuture, AllowanceRequest, AllowanceService, Destination, Framing, ORIGINS_MAX,
+    Origin, PUBLIC_ALLOWANCES, PublicAllowance, policy_with_allowance,
 };
 pub use budget::{Counter, SenderBudget};
 pub use challenge::{
-    Challenge, ChallengeFuture, ChallengeOffer, ChallengeService, Verdict, CHALLENGE,
-    CHALLENGE_FIELD, PUBLIC_CHALLENGES,
+    CHALLENGE, CHALLENGE_FIELD, Challenge, ChallengeFuture, ChallengeOffer, ChallengeService,
+    PUBLIC_CHALLENGES, Verdict,
 };
 pub use contributions::{
-    Checks, PublicAction, PublicLink, PublicPage, LOOKUPS_PER_HOUR, LOOKUPS_PER_MINUTE,
-    PUBLIC_ACTIONS, PUBLIC_LINKS, PUBLIC_PAGES, SENDER_PER_HOUR, SENDER_PER_MINUTE,
+    Checks, LOOKUPS_PER_HOUR, LOOKUPS_PER_MINUTE, PUBLIC_ACTIONS, PUBLIC_LINKS, PUBLIC_PAGES,
+    PublicAction, PublicLink, PublicPage, SENDER_PER_HOUR, SENDER_PER_MINUTE,
 };
-pub use link::{Cache, Link, LinkFuture, LinkRequest, LinkService, Local, Reply, Target, PIXEL};
+pub use link::{Cache, Link, LinkFuture, LinkRequest, LinkService, Local, PIXEL, Reply, Target};
 pub use resolve::Reached;
 pub use sites::{
-    address_shaped, hostname_shaped, Checked, FieldError, Hostname, LogoChange, Site, SiteInput,
-    MANAGE, TITLE_MAX, VIEW,
+    Checked, FieldError, Hostname, LogoChange, MANAGE, Site, SiteInput, TITLE_MAX, VIEW,
+    address_shaped, hostname_shaped,
 };
 
 /// The registry service ID of [`Public`].
@@ -101,6 +107,8 @@ pub struct Public {
     actions: std::sync::RwLock<HashMap<String, Checks>>,
     /// The Extension that answers the challenge port, when one is mounted.
     challenge: std::sync::RwLock<Option<challenge::Bound>>,
+    /// Allowances by public page path (`allowance.rs`).
+    allowances: std::sync::RwLock<HashMap<String, Arc<allowance::AllowanceService>>>,
     /// Abuse counts waiting to be written (`actions.rs`).
     tallies: Mutex<actions::Tallies>,
     /// One lock per challenge ticket being submitted (`actions.rs`). It is
@@ -139,6 +147,7 @@ impl Public {
             mutations,
             actions: Default::default(),
             challenge: std::sync::RwLock::default(),
+            allowances: std::sync::RwLock::default(),
             tallies: Mutex::default(),
             turns: Mutex::default(),
             listener: Counter::with_capacity(LISTENER_SENDERS),
@@ -266,7 +275,7 @@ impl Public {
 inventory::submit! {
     Module {
         id: "base/public", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/module_registry", "base/database", "base/settings", "base/ui", "base/authz", "base/media", "base/tenancy", "base/agent_api", "base/menu"],
+        dependencies: &["base/module_registry", "base/database", "base/settings", "base/ui", "base/authz", "base/media", "base/tenancy", "base/agent_api", "base/menu", "base/queue", "base/schedule"],
         migrations: &[
             ("base-public-001-sites", include_str!("../migrations/001-sites.sql")),
             ("base-public-002-actions", include_str!("../migrations/002-actions.sql")),
@@ -280,6 +289,12 @@ inventory::submit! {
                 ));
                 operations::bind(public.clone())?;
                 Ok(public)
+            } },
+            Service { id: sweep::SERVICE, factory: |services| {
+                Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(sweep::Sweep {
+                    public: services.get(SERVICE)?,
+                    schedule: services.get("base/schedule.store")?,
+                }))))
             } },
             Service { id: PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, Error>(Arc::new(web::Pages {
                 public: services.get(SERVICE)?,
@@ -306,10 +321,10 @@ macro_rules! provenance {
     };
 }
 use bilibi_module_registry::{
-    contributions::{
-        Access, CompanyScope, Method, PageWrites, Pending, Route, PAGE_WRITES, ROUTES,
-    },
     Contribution,
+    contributions::{
+        Access, CompanyScope, Method, PAGE_WRITES, PageWrites, Pending, ROUTES, Route,
+    },
 };
 inventory::submit! { Contribution::new(ROUTES, "base/public.site", provenance!(), &Route {
     company_scope: CompanyScope::Tenant, method: Method::Get, path: PAGE_PATH, service: PAGES,

@@ -13,6 +13,8 @@ bilibi-database.workspace = true
 bilibi-media.workspace = true
 bilibi-menu.workspace = true
 bilibi-module-registry.workspace = true
+bilibi-queue.workspace = true
+bilibi-schedule.workspace = true
 bilibi-settings = { path = "../settings" }
 bilibi-tenancy = { path = "../tenancy" }
 bilibi-ui.workspace = true

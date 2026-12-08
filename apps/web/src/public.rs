@@ -5,25 +5,25 @@
 //! sees the sender, a cookie or a header. A link's reply carries the headers
 //! `Reply::headers` decides; every refusal of a link is one fixed answer.
 use crate::{
-    api,
-    routes::{method_filter, validate_host_free, validate_pair, Downloads, Pages},
-    App, HttpError,
+    App, HttpError, api,
+    routes::{Downloads, Pages, method_filter, validate_host_free, validate_pair},
 };
 use axum::{
+    Extension, Router,
     body::{Body, Bytes},
     extract::{ConnectInfo, Path, Query, Request, State},
-    http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
     routing::{get, on},
-    Extension, Router,
 };
 use bilibi_base::public::{
-    ActionService, Counter, LinkRequest, LinkService, PageService, Public, PublicAction,
-    PublicLink, PublicPage, Reached, Reply, Submission, PUBLIC_ACTIONS, PUBLIC_LINKS, PUBLIC_PAGES,
+    ActionService, Counter, Destination, LinkRequest, LinkService, PUBLIC_ACTIONS, PUBLIC_LINKS,
+    PUBLIC_PAGES, PageService, Public, PublicAction, PublicLink, PublicPage, Reached, Reply,
+    Submission, policy_with_allowance,
 };
 use bilibi_database::{Error, Result};
-use bilibi_module_registry::{contributions::Method, Services};
+use bilibi_module_registry::{Services, contributions::Method};
 use bilibi_ui::page::PageRequest;
 use std::{collections::HashMap, net::SocketAddr, sync::Arc};
 
@@ -117,6 +117,7 @@ pub fn bind(services: &Services, pages: &Pages, downloads: &Downloads) -> Result
     let public = services.get::<Public>(bilibi_base::public::SERVICE)?;
     public.adopt(&declared);
     public.adopt_challenge(services)?;
+    public.adopt_allowances(services)?;
     let mut bound = PublicRoutes {
         pages: Vec::new(),
         links: Vec::new(),
@@ -344,11 +345,19 @@ async fn page(
     {
         return Ok(too_many());
     }
-    // The public site is never framed (`frame-ancestors 'none'`).
-    if framed(&headers) {
+    let scope = app.public_scope()?;
+    // A page that did not opt in, or named no embed origin, is not framed.
+    let framing = app
+        .public
+        .page_framing(db, &scope, bound.page.path, &path)
+        .await?;
+    if framing
+        .as_ref()
+        .is_none_or(|framing| !framing.allows_embed())
+        && framed(&headers)
+    {
         return Err(Error::Forbidden.into());
     }
-    let scope = app.public_scope()?;
     let page = crate::render_fields(db, None, async |db| {
         bound
             .service
@@ -376,17 +385,31 @@ async fn page(
         .unwrap_or(brand.product());
     let mut response = crate::document_themed(title, &page.html, "system", &brand)?.into_response();
     // A page that embeds the challenge may load the active provider's
-    // origins while this tenant asks for one. Otherwise the host's usual
-    // policy stands.
-    if bound.challenge {
-        if let Some(policy) = app.public.content_policy(db, &scope).await? {
-            let value = HeaderValue::from_str(&policy).map_err(|_| Error::Internal)?;
-            response
-                .headers_mut()
-                .insert(header::CONTENT_SECURITY_POLICY, value);
-        }
+    // origins while this tenant asks for one. An allowance replaces
+    // frame-ancestors and form-action on that policy, or on the host's
+    // usual one. A page with neither keeps the host default.
+    let mut policy = if bound.challenge {
+        app.public.content_policy(db, &scope).await?
+    } else {
+        None
+    };
+    if let Some(framing) = &framing {
+        let base = policy.unwrap_or_else(|| document_policy("'none'"));
+        policy = Some(policy_with_allowance(&base, framing));
+    }
+    if let Some(policy) = policy {
+        let value = HeaderValue::from_str(&policy).map_err(|_| Error::Internal)?;
+        response
+            .headers_mut()
+            .insert(header::CONTENT_SECURITY_POLICY, value);
     }
     Ok(response)
+}
+
+pub(crate) fn document_policy(frame_ancestors: &str) -> String {
+    format!(
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors {frame_ancestors}; form-action 'self'; base-uri 'none'"
+    )
 }
 
 /// The one answer to anything refused: an unknown token, a known one whose
@@ -488,10 +511,18 @@ async fn act(
         return Ok(too_many());
     }
     crate::origin(&app, &headers)?;
-    if framed(&headers) {
+    let scope = app.public_scope()?;
+    let framing = app
+        .public
+        .page_framing(db, &scope, bound.action.path, &path)
+        .await?;
+    if framing
+        .as_ref()
+        .is_none_or(|framing| !framing.allows_embed())
+        && framed(&headers)
+    {
         return Err(Error::Forbidden.into());
     }
-    let scope = app.public_scope()?;
     let posted: Vec<(String, String)> = url::form_urlencoded::parse(&body).into_owned().collect();
     let back = app
         .public
@@ -508,5 +539,9 @@ async fn act(
             },
         )
         .await?;
-    Ok(axum::response::Redirect::to(back.as_str()).into_response())
+    Ok(axum::response::Redirect::to(match &back {
+        Destination::Stay(local) => local.as_str(),
+        Destination::Leave(target) => target.as_str(),
+    })
+    .into_response())
 }
