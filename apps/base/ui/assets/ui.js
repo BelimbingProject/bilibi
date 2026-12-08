@@ -488,3 +488,5 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
   else start();
 })();
+
+// CI timing trial for #1207; not for merge.
