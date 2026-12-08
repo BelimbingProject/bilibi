@@ -13,7 +13,7 @@ use bilibi_database::Db;
 use bilibi_tenancy::Scope;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use tokio_postgres::GenericClient;
+use tokio_postgres::{Client, GenericClient};
 
 /// How long a recorded delivery covers later ranges of the same file for the
 /// same reader.
@@ -42,7 +42,8 @@ fn reader_key(scope: &Scope) -> String {
 /// (which also restarts the window), for a range only when this reader's
 /// delivery of the file was not recorded in the last ten minutes by any
 /// server process. One atomic upsert decides, so two processes never both
-/// claim the same window.
+/// claim the same window. The caller records on the same transaction: a claim
+/// stands only with its record.
 async fn claim(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
@@ -50,7 +51,7 @@ async fn claim(
     whole: bool,
 ) -> Result<bool> {
     let reader = reader_key(scope);
-    let claimed = client
+    Ok(client
         .query_opt(
             "INSERT INTO base_media_playback_windows AS w (tenant_id, attachment_public_id, reader, recorded_at) \
              VALUES ($1, $2, $3, now()) \
@@ -60,18 +61,7 @@ async fn claim(
             &[&scope.tenant(), &public_id, &reader, &whole, &WINDOW_SECONDS],
         )
         .await?
-        .is_some();
-    if claimed {
-        // Windows that ended are of no use: keep one file's rows to its live readers.
-        client
-            .execute(
-                "DELETE FROM base_media_playback_windows WHERE tenant_id=$1 AND attachment_public_id=$2 \
-                 AND recorded_at <= now() - make_interval(secs => $3)",
-                &[&scope.tenant(), &public_id, &WINDOW_SECONDS],
-            )
-            .await?;
-    }
-    Ok(claimed)
+        .is_some())
 }
 
 impl Media {
@@ -113,24 +103,28 @@ impl Media {
             None => None,
         };
         {
-            let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            let (current, mut trail) = self.downloadable(&**client, scope, public_id).await?;
+            let client: &mut Client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+            let (current, mut trail) = self.downloadable(&*client, scope, public_id).await?;
             if current.asset.id != asset.asset.id
                 || current.disk != asset.disk
                 || current.key != asset.key
             {
                 return Err(Error::NotFound);
             }
-            let record = match file.as_ref().map(|file| file.part) {
-                Some(Part::Whole) => claim(&**client, scope, public_id, true).await?,
+            let delivered_whole = match file.as_ref().map(|file| file.part) {
+                Some(Part::Whole) => Some(true),
                 Some(Part::Range { first, last, size }) => {
                     trail["range"] = json!(format!("{first}-{last}/{size}"));
-                    claim(&**client, scope, public_id, false).await?
+                    Some(false)
                 }
-                Some(Part::Unsatisfiable { .. }) | None => false,
+                Some(Part::Unsatisfiable { .. }) | None => None,
             };
-            if record {
-                audit_download(&**client, scope, DOWNLOADED, trail).await?;
+            if let Some(whole) = delivered_whole {
+                let tx = client.transaction().await?;
+                if claim(&tx, scope, public_id, whole).await? {
+                    audit_download(&tx, scope, DOWNLOADED, trail).await?;
+                }
+                tx.commit().await?;
             }
         }
         release_if_idle(db);

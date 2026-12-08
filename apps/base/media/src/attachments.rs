@@ -465,9 +465,8 @@ impl Media {
     /// this scope *now*. Releases the pooled checkout while waiting for a load
     /// slot and reading storage, then rechecks live owner permission and scan
     /// state and records `media.attachment.downloaded` before returning bytes.
-    /// A file above `media.max_bytes` (a streamed recording) is refused
-    /// `TooLargeToLoad` and nothing is recorded: send it with
-    /// [`Media::open_attachment`].
+    /// A file larger on disk than both `media.stream_max_bytes` and the size
+    /// it was stored with is refused `TooLargeToLoad` and nothing is recorded.
     pub async fn download_attachment(
         &self,
         db: &mut Db,
@@ -478,13 +477,11 @@ impl Media {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
             let (asset, _) = self.downloadable(&**client, scope, public_id).await?;
             let roots = self.disks(&**client).await?;
-            let (max, _) = self.limits(&**client).await?;
+            let max = self.load_bound(&**client, &asset).await?;
             (asset, roots, max)
         };
         release_if_idle(db);
-        let bytes = self
-            .load(&roots, &asset.disk, &asset.key, Some(max))
-            .await?;
+        let bytes = self.load(&roots, &asset.disk, &asset.key, max).await?;
         {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
             let (current, trail) = self.downloadable(&**client, scope, public_id).await?;

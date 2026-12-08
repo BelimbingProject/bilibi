@@ -700,6 +700,24 @@ async fn main() -> DbResult<()> {
         windows == 1,
     );
     let before_again = count(&client, &downloads).await?;
+    // Demonstration only: a trigger refusing the download's audit row stands
+    // in for any failure between the window claim and its record.
+    client.batch_execute("CREATE OR REPLACE FUNCTION walkthrough_refuse_download() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event='media.attachment.downloaded' THEN RAISE EXCEPTION 'walkthrough: the download cannot be audited'; END IF; RETURN NEW; END $$; DROP TRIGGER IF EXISTS walkthrough_refuse_download ON base_audit_actions; CREATE TRIGGER walkthrough_refuse_download BEFORE INSERT ON base_audit_actions FOR EACH ROW EXECUTE FUNCTION walkthrough_refuse_download()").await?;
+    let unrecorded = media
+        .open_attachment_range(
+            db,
+            &peer,
+            &recording.public_id,
+            Some(ByteRange::Between(0, 9)),
+        )
+        .await
+        .map(|file| file.part);
+    client.batch_execute("DROP TRIGGER walkthrough_refuse_download ON base_audit_actions; DROP FUNCTION walkthrough_refuse_download()").await?;
+    check(
+        &mut failed,
+        "a range whose record fails delivers nothing",
+        unrecorded.is_err() && count(&client, &downloads).await? == before_again,
+    );
     let again = media
         .open_attachment_range(
             db,
@@ -711,16 +729,8 @@ async fn main() -> DbResult<()> {
         .map(|file| file.part);
     check(
         &mut failed,
-        "a range after the window ended is recorded again",
+        "a range after the window ended is recorded again, the failed one having claimed nothing",
         again.is_ok() && count(&client, &downloads).await? - before_again == 1,
-    );
-    let too_large = media
-        .download_attachment(db, &peer, &recording.public_id)
-        .await;
-    check(
-        &mut failed,
-        "a whole-file read of the 200 MiB recording is refused before any byte is read",
-        matches!(too_large, Err(bilibi_media::Error::TooLargeToLoad)),
     );
     let whole = media
         .open_attachment(db, &peer, &recording.public_id)
@@ -843,6 +853,41 @@ async fn main() -> DbResult<()> {
         .await;
     tx.commit().await?;
     check(&mut failed, "the recording is submitted", submitted.is_ok());
+
+    println!("== lowering the size limits keeps a stored file readable");
+    for key in ["media.max_bytes", "media.stream_max_bytes"] {
+        let mut tx = boundary
+            .begin(
+                &mut client,
+                actor.mutation_context("media.walkthrough.limit"),
+            )
+            .await?;
+        settings
+            .put(&mut tx, &actor, Target::Global, key, json!(16))
+            .await?;
+        tx.commit().await?;
+    }
+    let lowered = media
+        .download_attachment(db, &peer, &recording.public_id)
+        .await
+        .map(|file| file.bytes.len() as u64);
+    check(
+        &mut failed,
+        "the 200 MiB recording is still read whole with both limits at 16 bytes",
+        lowered.is_ok_and(|len| len == size),
+    );
+    for key in ["media.max_bytes", "media.stream_max_bytes"] {
+        let mut tx = boundary
+            .begin(
+                &mut client,
+                actor.mutation_context("media.walkthrough.limit"),
+            )
+            .await?;
+        settings
+            .delete(&mut tx, &actor, Target::Global, key)
+            .await?;
+        tx.commit().await?;
+    }
 
     println!("== for the running app");
     println!("recording={}", recording.public_id);

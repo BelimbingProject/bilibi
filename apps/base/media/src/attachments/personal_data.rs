@@ -189,12 +189,13 @@ impl Media {
     /// The bytes of one of `subject`'s live attachments, for an approved
     /// access request's bundle, read whole once a load slot is free. A file
     /// that is not readable (the scan rule every download passes, purged
-    /// included) is [`File::Withheld`] `NotCleared`, one above `media.max_bytes`
-    /// `TooLarge`, one whose bytes are gone `Missing`: the bundle lists it instead of failing. Another subject's
-    /// file is `NotFound`; a disk that cannot be read is an error, never a
-    /// shorter export. Releases any idle pooled checkout across the load-slot
-    /// wait and disk read, then rechecks the disclosure and scan rules before
-    /// returning bytes.
+    /// included) is [`File::Withheld`] `NotCleared`, one larger on disk than
+    /// both `media.stream_max_bytes` and the size it was stored with
+    /// `TooLarge`, one whose bytes are gone `Missing`: the bundle lists it
+    /// instead of failing. Another subject's file is `NotFound`; a disk that
+    /// cannot be read is an error, never a shorter export. Releases any idle
+    /// pooled checkout across the load-slot wait and disk read, then rechecks
+    /// the disclosure and scan rules before returning bytes.
     pub async fn disclosed_attachment(
         &self,
         db: &mut Db,
@@ -211,15 +212,14 @@ impl Media {
             {
                 Ok((asset_id, asset)) => {
                     let roots = self.disks(&**client).await?;
-                    let (max, _) = self.limits(&**client).await?;
+                    let max = self.load_bound(&**client, &asset).await?;
                     (asset_id, asset, roots, max)
                 }
                 Err(withheld) => return Ok(File::Withheld(withheld)),
             }
         };
         crate::release_if_idle(db);
-        // A file above `media.max_bytes` is listed, not read into the bundle.
-        let (bytes, too_large) = match self.load(&roots, &asset.disk, &asset.key, Some(max)).await {
+        let (bytes, too_large) = match self.load(&roots, &asset.disk, &asset.key, max).await {
             Err(Error::TooLargeToLoad) => (None, true),
             other => (other?, false),
         };

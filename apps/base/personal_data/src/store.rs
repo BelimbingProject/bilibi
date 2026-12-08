@@ -198,8 +198,8 @@ pub enum Withheld {
     NotCleared,
     /// Its bytes are no longer stored.
     Missing,
-    /// It is too large to hold in the bundle's memory (a streamed recording
-    /// above the store's whole-file limit); an operator can raise the limit.
+    /// It is larger than its store will hold in memory for the bundle; an
+    /// operator can raise the store's limit.
     TooLarge,
 }
 impl Withheld {

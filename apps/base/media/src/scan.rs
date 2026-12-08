@@ -8,8 +8,7 @@
 //! `failed` for a quarantine manager to rescan. Each job carries the file's
 //! scan generation, which a rescan raises: only the newest job may decide.
 use crate::{
-    quarantine::MANAGE, storage, stored, Error, Media, Result, Stored, ASSET_BY_ID, COLUMNS,
-    EXTERNAL,
+    quarantine::MANAGE, stored, Error, Media, Result, Stored, ASSET_BY_ID, COLUMNS, EXTERNAL,
 };
 use bilibi_authz::SystemScope;
 use bilibi_database::Db;
@@ -71,7 +70,10 @@ pub trait Scanner: Send + Sync {
     /// The engine and signature version now; it may change between calls.
     fn version(&self) -> String;
     /// The largest file it accepts. A larger file is never sent: it is
-    /// `failed` under the `required` policy and `unscanned` otherwise.
+    /// `failed` under the `required` policy and `unscanned` otherwise. The
+    /// default sets no limit of its own; Media's whole-file bound
+    /// (`media.stream_max_bytes`, or the size the file was stored with when
+    /// larger) still applies.
     fn max_bytes(&self) -> Option<u64> {
         None
     }
@@ -374,14 +376,16 @@ impl Media {
             .as_u64()
             .ok_or(Error::InvalidRules)?;
         let roots = self.disks(&**client).await?;
+        let bound = self.load_bound(&**client, &row).await?;
         db.release();
         let scanner = self.scanner.get().cloned();
         let (finding, name, version) = match &scanner {
             None => (Finding::NoAnswer("scanner_unavailable"), None, None),
             Some(scanner) => {
-                let finding = match self.scanned_bytes(&roots, &row, scanner.max_bytes()).await {
-                    Err(_) => Finding::NoAnswer("file_unavailable"),
-                    Ok(None) => Finding::TooLarge,
+                let max = scanner.max_bytes().map_or(bound, |own| own.min(bound));
+                let finding = match self.load(&roots, &row.disk, &row.key, max).await {
+                    Err(Error::TooLargeToLoad) => Finding::TooLarge,
+                    Err(_) | Ok(None) => Finding::NoAnswer("file_unavailable"),
                     Ok(Some(bytes)) => {
                         let facts = ScanFacts {
                             mime_type: row.asset.mime_type.as_deref(),
@@ -430,29 +434,6 @@ impl Media {
             version,
         };
         self.record(db, execution, id, generation, decision).await
-    }
-
-    /// The bytes to scan, read whole once a load slot is free (`streams.rs`),
-    /// or `None` when the stored file is larger than the scanner accepts:
-    /// measured on disk, never the size an owner declared, and never read.
-    async fn scanned_bytes(
-        &self,
-        roots: &Value,
-        row: &Stored,
-        max: Option<u64>,
-    ) -> Result<Option<Vec<u8>>> {
-        let _slot = self
-            .loads
-            .acquire()
-            .await
-            .map_err(|_| Error::StorageUnavailable)?;
-        let opened = storage::open(roots, &row.disk, &row.key)
-            .await?
-            .ok_or(Error::StorageUnavailable)?;
-        if max.is_some_and(|max| opened.size() > max) {
-            return Ok(None);
-        }
-        Ok(Some(opened.read_all().await?))
     }
 
     /// Write one attempt's decision under the job's fenced lease, while the

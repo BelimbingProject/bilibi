@@ -18,8 +18,8 @@ use tokio_postgres::GenericClient;
 /// Files sent at once by the media routes. Each holds an open file and a
 /// small buffer, no connection; one more is refused `Busy` (503).
 pub(crate) const MAX_STREAMS: usize = 64;
-/// Whole files in memory at once (each at most `media.max_bytes`, except a
-/// scan up to its scanner's own limit); one more waits its turn.
+/// Whole files in memory at once (each at most [`Media::load_bound`]); one
+/// more waits its turn.
 pub(crate) const MAX_LOADS: usize = 4;
 
 fn now() -> u64 {
@@ -58,17 +58,35 @@ impl PublicAssetSource {
 }
 
 impl Media {
+    /// The most a whole-file read of `row` may hold: `media.stream_max_bytes`,
+    /// or the size `row` was stored with when that is larger, so lowering a
+    /// setting never makes a stored file unreadable.
+    pub(crate) async fn load_bound(
+        &self,
+        client: &(impl GenericClient + Sync),
+        row: &Stored,
+    ) -> Result<u64> {
+        let stream_max = self
+            .setting(client, "media.stream_max_bytes")
+            .await?
+            .as_u64()
+            .ok_or(Error::InvalidRules)?;
+        let stored = row
+            .asset
+            .file_size
+            .and_then(|size| u64::try_from(size).ok());
+        Ok(stream_max.max(stored.unwrap_or(0)))
+    }
     /// The whole file in memory, after waiting for a load slot, without holding
     /// a database checkout. `Ok(None)` means the disk is healthy and the file is
-    /// absent on disk. A file larger than `max` (a streamed attachment above
-    /// `media.max_bytes`) is refused [`Error::TooLargeToLoad`] before any byte
-    /// is read, so four loads never hold four recordings.
+    /// absent on disk. A file larger than `max` on disk is refused
+    /// [`Error::TooLargeToLoad`] before any byte is read.
     pub(crate) async fn load(
         &self,
         roots: &Value,
         disk: &str,
         key: &str,
-        max: Option<u64>,
+        max: u64,
     ) -> Result<Option<Vec<u8>>> {
         let _slot = self
             .loads
@@ -78,7 +96,7 @@ impl Media {
         let Some(opened) = storage::open(roots, disk, key).await? else {
             return Ok(None);
         };
-        if max.is_some_and(|max| opened.size() > max) {
+        if opened.size() > max {
             return Err(Error::TooLargeToLoad);
         }
         Ok(Some(opened.read_all().await?))
@@ -234,14 +252,15 @@ impl Media {
     /// state before returning bytes.
     pub async fn read_signed_asset(&self, db: &mut Db, id: i64, token: &str) -> Result<StreamFile> {
         let claims = self.signer.verify(id, token, now())?;
-        let (row, roots) = {
+        let (row, roots, max) = {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
             let row = self.public_stored(&**client, claims.tenant, id).await?;
             let roots = self.disks(&**client).await?;
-            (row, roots)
+            let max = self.load_bound(&**client, &row).await?;
+            (row, roots, max)
         };
         release_if_idle(db);
-        let bytes = self.load(&roots, &row.disk, &row.key, None).await?;
+        let bytes = self.load(&roots, &row.disk, &row.key, max).await?;
         {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
             let current = self.signed(&**client, id, token).await?;
