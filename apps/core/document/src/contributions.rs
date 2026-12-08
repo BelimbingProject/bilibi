@@ -494,7 +494,8 @@ static SEARCH: bilibi_search::Searchable =
         .title_trigrams()
         .subtitle(&["sync_id", "category"])
         .updated("updated_at")
-        .custom("custom_search_vector");
+        .custom("custom_search_vector")
+        .normalized();
 bilibi_search::contribute!("core/document", "document.search", &SEARCH);
 
 // Pages: the list and a document's record page.

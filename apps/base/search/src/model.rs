@@ -25,9 +25,9 @@ pub struct Searchable {
     /// The field a hit is named by; operators cannot restrict it.
     pub title: &'static str,
     /// Match inside the protected title and accept close spellings. The
-    /// owner's Grid source must expose a title indexed with
-    /// `lower(bilibi_searchable(title))` and `gin_trgm_ops` in the owner's
-    /// migration.
+    /// owner's Grid source must expose a title indexed with `lower(title)`
+    /// (`lower(bilibi_searchable(title))` when normalized) and `gin_trgm_ops`
+    /// in the owner's migration.
     pub title_trigrams: bool,
     /// Up to two fields shown under the title, each left out for a reader
     /// whose role restricts it.
@@ -57,6 +57,12 @@ pub struct Searchable {
     /// custom values (`jsonb_to_tsvector` over `custom_fields`), GIN-indexed.
     /// A record matches on it only through the tenant's active text fields.
     pub custom: Option<&'static str>,
+    /// The kind's vectors and title index are built with `bilibi_searchable`,
+    /// so matching ignores accents and the dots and ampersands inside names.
+    pub normalized: bool,
+    /// The fields holding a `base/records` reference (kind, id): its name, as
+    /// this reader may see it, leads the line under the title.
+    pub related: Option<(&'static str, &'static str)>,
 }
 
 /// A field whose listed values mean the record is retired or archived.
@@ -86,6 +92,8 @@ impl Searchable {
             updated: None,
             default_on: true,
             custom: None,
+            normalized: false,
+            related: None,
         }
     }
     pub const fn subtitle(self, fields: &'static [&'static str]) -> Self {
@@ -131,6 +139,20 @@ impl Searchable {
     pub const fn custom(self, field: &'static str) -> Self {
         Self {
             custom: Some(field),
+            ..self
+        }
+    }
+    /// Match ignoring accents and punctuation, over vectors built so.
+    pub const fn normalized(self) -> Self {
+        Self {
+            normalized: true,
+            ..self
+        }
+    }
+    /// Name the record these fields reference under the title.
+    pub const fn related(self, kind: &'static str, id: &'static str) -> Self {
+        Self {
+            related: Some((kind, id)),
             ..self
         }
     }
@@ -215,7 +237,8 @@ pub(crate) fn validate(entries: &[Entry]) -> Result<()> {
             .chain(decl.prefix.iter().copied())
             .chain(decl.digits.iter().copied())
             .chain(decl.state.map(|state| state.field))
-            .chain(decl.updated);
+            .chain(decl.updated)
+            .chain(decl.related.into_iter().flat_map(|(kind, id)| [kind, id]));
         if !bilibi_grid::id_valid(decl.table) {
             return Err(invalid(at, format!("invalid table id {}", decl.table)));
         }
@@ -353,6 +376,16 @@ fn check_fields(table: &Table, decl: &Searchable) -> std::result::Result<(), Str
         let digits = field(id)?;
         if digits.hidden || digits.ty != FieldType::String {
             return Err(format!("digits {id} must be a shown text field"));
+        }
+    }
+    if let Some((kind, id)) = decl.related {
+        for id in [kind, id] {
+            let related = field(id)?;
+            if related.hidden || !table.is_protected(id) || related.ty != FieldType::String {
+                return Err(format!(
+                    "related {id} must be a shown text field operators cannot restrict"
+                ));
+            }
         }
     }
     if let Some(state) = decl.state {

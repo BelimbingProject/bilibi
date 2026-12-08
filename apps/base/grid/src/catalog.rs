@@ -228,11 +228,7 @@ impl Catalog {
                     let source_masked = effective_masks
                         .get(derived.table)
                         .is_some_and(|fields| fields.contains_key(derived.field));
-                    let source_unread = installed
-                        .map()
-                        .get(derived.table)
-                        .is_some_and(|source| grants.reach_of(source.capability()).is_none());
-                    if source_hidden || source_masked || source_unread {
+                    if source_hidden || source_masked {
                         changed |= effective_hidden
                             .entry(*id)
                             .or_default()

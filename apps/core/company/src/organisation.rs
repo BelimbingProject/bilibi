@@ -862,7 +862,7 @@ pub async fn search(
     // name; none of them restrictable) as Base Search reads them: each word
     // as a word prefix, all required, and a plain lookup also as PostgreSQL
     // parses the whole text, so `amazon.com` or `po-2024-001` is found.
-    let terms = bilibi_search::terms(&query.search);
+    let terms = bilibi_search::normalized_terms(&query.search);
     let (words, plain) = (terms.query, terms.plain);
     if words.is_none() && !query.search.trim().is_empty() {
         return Ok(SearchPage {

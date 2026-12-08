@@ -17,7 +17,7 @@ mod query;
 mod web;
 
 pub use model::{Kind, Searchable, State};
-pub use query::{terms, Terms, MAX_KIND_HITS, MAX_TEXT, MAX_WORDS};
+pub use query::{normalized_terms, terms, Terms, MAX_KIND_HITS, MAX_TEXT, MAX_WORDS};
 
 use bilibi_authz::authorize_key;
 use bilibi_database::{Db, Error, MutationBoundary, Result};
@@ -26,6 +26,7 @@ use bilibi_module_registry::{
     contributions::{Access, Viewer},
     Catalog, RegistryError,
 };
+use bilibi_records::{Records, Reference};
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::{ReadClient, Scope};
 use query::Planned;
@@ -218,6 +219,7 @@ pub struct Search {
     settings: Arc<Settings>,
     boundary: Arc<MutationBoundary>,
     display: Arc<DisplayPolicy>,
+    records: Arc<Records>,
     kinds: &'static [Kind],
 }
 
@@ -439,9 +441,9 @@ impl Search {
         let client = db.get_mut().await?;
         // The owner decides again, logged, after the contract's own decision.
         authorize_key(&**client, scope, SEARCH).await?;
+        // Not read-only: naming a related record logs its owner's decision.
         let tx = client
             .build_transaction()
-            .read_only(true)
             .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
             .start()
             .await?;
@@ -506,20 +508,20 @@ impl Search {
                 .await?;
         }
         let prefix = terms.prefix.as_deref();
-        let digits = !terms.digits.is_empty();
+        let normalized = query::normalized_terms(text);
+        let normalized_words = normalized.query.as_deref().unwrap_or_default();
+        let lookup = query::Lookup {
+            prefix: prefix.is_some(),
+            digits: !terms.digits.is_empty(),
+            trigrams,
+        };
         let (tenant, user) = (scope.tenant(), scope.user());
         let company = scope.current_company().map(|company| company.get());
         let pattern = prefix.unwrap_or_default();
         let plain = terms.plain.as_deref().unwrap_or_default();
         let (sql, filter, limit, offset) = match mode {
             Mode::Suggest => (
-                query::suggestions(
-                    &planned,
-                    tuning.suggestions,
-                    prefix.is_some(),
-                    digits,
-                    trigrams,
-                ),
+                query::suggestions(&planned, tuning.suggestions, lookup),
                 String::new(),
                 0i64,
                 0i64,
@@ -529,7 +531,7 @@ impl Search {
                 page,
                 page_size,
             } => (
-                query::page(&planned, prefix.is_some(), digits, trigrams),
+                query::page(&planned, lookup),
                 kind.unwrap_or_default().to_owned(),
                 i64::try_from(page_size).map_err(|_| Error::Invalid)?,
                 i64::try_from((page - 1).saturating_mul(page_size)).map_err(|_| Error::Invalid)?,
@@ -544,6 +546,8 @@ impl Search {
             &plain,
             &terms.candidates,
             &title_words,
+            &normalized_words,
+            &normalized.candidates,
             &terms.digits,
         ];
         if matches!(mode, Mode::Page { .. }) {
@@ -585,7 +589,9 @@ impl Search {
             ),
             false => None,
         };
-        // Columns: counts, kind, id, title, sub0, sub1, state, inactive, updated.
+        // Columns: counts, kind, id, title, sub0, sub1, state, inactive,
+        // updated, related_kind, related_id.
+        let mut related = Vec::new();
         for row in &rows {
             if let (true, Some(Value::Object(counts))) =
                 (found.counts.is_empty(), row.try_get::<_, Option<Value>>(0)?)
@@ -631,6 +637,12 @@ impl Search {
             }
             let state: Option<String> = row.try_get(6)?;
             let inactive: bool = row.try_get(7)?;
+            if let (Some(kind), Some(record)) = (
+                row.try_get::<_, Option<String>>(9)?,
+                row.try_get::<_, Option<String>>(10)?,
+            ) {
+                related.push((found.hits.len(), Reference::new(kind, record)));
+            }
             found.hits.push(Hit {
                 kind,
                 href: kind.href(&id),
@@ -640,6 +652,15 @@ impl Search {
                 state: state.filter(|_| inactive),
                 updated: row.try_get(8)?,
             });
+        }
+        // Named as this reader may see them now; one they may not view
+        // stays unnamed.
+        let references: Vec<Reference> = related.iter().map(|(_, record)| record.clone()).collect();
+        let resolved = self.records.resolve_on(tx, scope, &references).await?;
+        for ((hit, _), record) in related.into_iter().zip(resolved) {
+            if let Some(label) = record.label {
+                found.hits[hit].detail.insert(0, label);
+            }
         }
         Ok(found)
     }
@@ -655,7 +676,7 @@ inventory::submit! { bilibi_module_registry::Consumer::new::<Searchable>(SOURCES
 inventory::submit! {
     bilibi_module_registry::Module {
         id: "base/search", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/grid", "base/settings", "base/datetime", "base/locale", "base/ui", "base/agent_api"],
+        dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/grid", "base/settings", "base/datetime", "base/locale", "base/records", "base/ui", "base/agent_api"],
         migrations: &[("base-search-001-unaccent", include_str!("../migrations/001-unaccent.sql"))],
         services: &[
             bilibi_module_registry::Service { id: SERVICE, factory: |services| {
@@ -664,6 +685,7 @@ inventory::submit! {
                     settings: services.get("base/settings.store")?,
                     boundary: services.get("base/database.mutations")?,
                     display: services.get("base/datetime.display")?,
+                    records: services.get(bilibi_records::SERVICE)?,
                     kinds: model::installed(&catalog)?,
                 });
                 BOUND.set(search.clone()).map_err(|_| RegistryError::Service("duplicate search binding".into()))?;

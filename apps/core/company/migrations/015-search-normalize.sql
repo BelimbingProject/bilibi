@@ -13,12 +13,10 @@ ALTER TABLE companies ADD COLUMN search_vector tsvector
     ) STORED;
 CREATE INDEX companies_search ON companies USING gin (search_vector);
 
--- The prefix fields (email, phone) match without accents too; these indexes
--- keep that lookup from reading every company.
+-- The email prefix field matches without accents too; this index
+-- keeps that lookup from reading every company.
 DROP INDEX IF EXISTS companies_email_prefix;
-DROP INDEX IF EXISTS companies_phone_prefix;
 CREATE INDEX companies_email_prefix ON companies (tenant_id, lower(bilibi_unaccent(email)) text_pattern_ops) WHERE email IS NOT NULL;
-CREATE INDEX companies_phone_prefix ON companies (tenant_id, lower(bilibi_unaccent(phone)) text_pattern_ops) WHERE phone IS NOT NULL;
 
 DROP INDEX IF EXISTS companies_custom_search;
 ALTER TABLE companies DROP COLUMN IF EXISTS custom_search_vector;

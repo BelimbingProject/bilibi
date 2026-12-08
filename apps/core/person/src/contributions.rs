@@ -1,5 +1,5 @@
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
-use bilibi_grid::{DerivedColumn, Field, FieldType, GridContribution, Source, TableDecl};
+use bilibi_grid::{Field, FieldType, GridContribution, Source, TableDecl};
 use bilibi_module_registry::{Contribution, Provenance};
 
 pub const LIST: &str = "admin.person.list";
@@ -54,13 +54,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/person", Provenance { m
 static GRID: GridContribution = GridContribution {
     record_fields: &[bilibi_grid::RecordFields { table: "persons", fields: crate::web::fields::ALL }],
     tables: &[TableDecl::new("persons", "Contacts", LIST,
-        Source::tenant("SELECT id,code,name,kind,CASE WHEN retired_at IS NULL THEN 'current' ELSE 'retired' END AS identity,email,phone,system_key,retired_at,version,created_at,updated_at,search_vector,custom_fields,custom_search_vector,(SELECT c.name FROM person_affiliations a JOIN companies c ON c.tenant_id=a.tenant_id AND c.id=a.organisation_id AND c.deleted_at IS NULL WHERE a.tenant_id=p.tenant_id AND a.person_id=p.id AND a.unlinked_at IS NULL AND (a.effective_from IS NULL OR a.effective_from <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date) AND (a.effective_to IS NULL OR a.effective_to >= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date) ORDER BY a.effective_from DESC NULLS LAST, a.id DESC LIMIT 1) AS work_company,(SELECT a.title FROM person_affiliations a JOIN companies c ON c.tenant_id=a.tenant_id AND c.id=a.organisation_id AND c.deleted_at IS NULL WHERE a.tenant_id=p.tenant_id AND a.person_id=p.id AND a.unlinked_at IS NULL AND (a.effective_from IS NULL OR a.effective_from <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date) AND (a.effective_to IS NULL OR a.effective_to >= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date) ORDER BY a.effective_from DESC NULLS LAST, a.id DESC LIMIT 1) AS work_title FROM persons p WHERE tenant_id=$1")
-            .reads(&["companies", "person_affiliations"])
-            .derives(&[
-                DerivedColumn::new("work_company", "companies", "name"),
-                DerivedColumn::new("work_company", "person_affiliations", "organisation_id"),
-                DerivedColumn::new("work_title", "person_affiliations", "title"),
-            ]), "id", &[
+        Source::tenant("SELECT id,code,name,kind,CASE WHEN retired_at IS NULL THEN 'current' ELSE 'retired' END AS identity,email,phone,system_key,retired_at,version,created_at,updated_at,search_vector,custom_fields,custom_search_vector FROM persons WHERE tenant_id=$1"), "id", &[
             Field::new("id", "ID", FieldType::Integer).protected(),
             Field::record(crate::web::fields::NAME).protected(),
             // Generated from the name, so as personal as the name (ADR 05).
@@ -74,8 +68,6 @@ static GRID: GridContribution = GridContribution {
             Field::new("version", "Version", FieldType::Integer).protected(),
             Field::new("created_at", "Created", FieldType::DateTime).protected(),
             Field::new("updated_at", "Updated", FieldType::DateTime).protected(),
-            Field::new("work_company", "Company", FieldType::String),
-            Field::new("work_title", "Role", FieldType::String),
             Field::new("search_vector", "Search terms", FieldType::String).hidden(),
             // The tenant's custom values; Grid adds each active field as `cf_<key>`.
             Field::new("custom_fields", "Custom fields", FieldType::String).hidden(),
@@ -92,12 +84,13 @@ inventory::submit! { Contribution::new(bilibi_custom_fields::GRID_SOURCES, "pers
 static SEARCH: bilibi_search::Searchable =
     bilibi_search::Searchable::new("persons", "name", "search_vector", "/contacts/{id}")
         .title_trigrams()
-        .subtitle(&["work_company", "work_title"])
+        .subtitle(&["email", "phone"])
         .prefix(&["code", "email", "phone"])
         .digits(&["phone"])
         .state("identity", &["retired"])
         .updated("updated_at")
-        .custom("custom_search_vector");
+        .custom("custom_search_vector")
+        .normalized();
 bilibi_search::contribute!("core/person", "person.search", &SEARCH);
 
 // Contacts import from CSV through the person contracts (issue 133). A row

@@ -215,11 +215,12 @@ static SEARCH: bilibi_search::Searchable =
     bilibi_search::Searchable::new("companies", "name", "search_vector", "/companies/{id}")
         .title_trigrams()
         .subtitle(&["phone", "legal_name"])
-        .prefix(&["email", "phone"])
+        .prefix(&["email"])
         .digits(&["phone"])
         .state("status", &["archived"])
         .updated("updated_at")
-        .custom("custom_search_vector");
+        .custom("custom_search_vector")
+        .normalized();
 bilibi_search::contribute!("core/company", "company.search", &SEARCH);
 
 inventory::submit! {

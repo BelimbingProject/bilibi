@@ -9,7 +9,7 @@
 //! BILIBI_SEARCH_PUNCTUATION=disposable cargo run -p bilibi-company --example search-punctuation --locked
 //! ```
 use bilibi_agent_api::Registry;
-use bilibi_core::activity::{Common, Patch, Reference, TaskInput};
+use bilibi_core::activity::{Common, Reference, TaskInput};
 use bilibi_database::Db;
 use bilibi_search::Search;
 use bilibi_tenancy::Scope;
@@ -44,13 +44,6 @@ const COMPANIES: [(&str, &str); 5] = [
     ("Plainword Holdings", "pw_five"),
 ];
 
-async fn activities_version(client: &tokio_postgres::Client, id: i64) -> Result<i64, Failure> {
-    Ok(client
-        .query_one("SELECT version FROM core_activities WHERE id=$1", &[&id])
-        .await?
-        .get(0))
-}
-
 async fn everyday_matching(
     db: &mut Db,
     search: &Search,
@@ -66,8 +59,6 @@ async fn everyday_matching(
          (3000032,1,'Short Number Co','eve_short','active','12');
          INSERT INTO persons (id,tenant_id,name,code,kind) VALUES
          (3000030,1,'Jürgen Müller','eve_jm','human');
-         INSERT INTO person_affiliations (tenant_id,person_id,organisation_id,title) VALUES
-         (1,3000030,3000030,'Buyer');
          INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'core.activity.manage') ON CONFLICT DO NOTHING;
          INSERT INTO role_capabilities(tenant_id,role_id,capability) VALUES(1,1,'core.activity.view') ON CONFLICT DO NOTHING;",
     )
@@ -116,11 +107,9 @@ async fn everyday_matching(
         hits.first()
             .is_some_and(|hit| hit.detail.iter().any(|detail| detail.contains("7722"))),
     )?;
-    let hits = found(db, "muller", "persons").await?;
     prove(
-        "a contact's subline shows their company and role",
-        hits.first()
-            .is_some_and(|hit| hit.detail == ["B.B. Plastics (M) Sdn Bhd", "Buyer"]),
+        "a typed modifier apostrophe searches without an error",
+        found(db, "O\u{2bc}brien", "companies").await?.is_empty(),
     )?;
     let titles: Vec<_> = found(db, "020 7946 0958", "companies")
         .await?
@@ -174,60 +163,39 @@ async fn everyday_matching(
             .await?;
         tx.commit().await?;
     }
-    let hits = search
-        .find(db, &filer, "thames muller", Some("activities"), 1, 20)
-        .await?
-        .hits;
-    println!(
-        "  activity sublines: {:?}",
-        hits.iter().map(|hit| &hit.detail).collect::<Vec<_>>()
-    );
-    prove(
-        "an activity is found by its related record, shown with its date",
-        hits.first()
-            .is_some_and(|hit| hit.detail == ["Thames Müller Ltd", "9 Dec 2026"]),
-    )?;
-    let id: i64 = hits.first().ok_or("no activity hit")?.id.parse()?;
-    for step in ["repoint", "update"] {
-        let connection = db.get_mut().await?;
-        let mut tx = app
-            .mutations
-            .begin(
-                &mut *connection,
-                filer.mutation_context("search.punctuation"),
-            )
-            .await?;
-        if step == "repoint" {
-            activities
-                .repoint(
-                    &mut tx,
-                    &filer,
-                    &Reference::new("company", "3000031"),
-                    &Reference::new("company", "3000030"),
+    for (viewer_may_name, expected) in [
+        (true, &["Thames Müller Ltd", "9 Dec 2026"][..]),
+        (false, &["9 Dec 2026"][..]),
+    ] {
+        if !viewer_may_name {
+            client
+                .execute(
+                    "UPDATE principal_capabilities SET is_allowed=false
+                     WHERE tenant_id=$1 AND user_id=$2 AND capability='admin.company.view'",
+                    &[&filer.tenant(), &filer.user()],
                 )
                 .await?;
-        } else {
-            let version = activities_version(client, id).await?;
-            let patch = Patch {
-                related: Some(Some(Reference::new("company", "3000032"))),
-                ..Patch::default()
-            };
-            activities
-                .update(&mut tx, &filer, id, version, &patch)
-                .await?;
         }
-        tx.commit().await?;
-        let name = if step == "repoint" {
-            "bb plastics"
-        } else {
-            "short number"
-        };
         let hits = search
-            .find(db, &filer, name, Some("activities"), 1, 20)
+            .find(db, &filer, "cheque", Some("activities"), 1, 20)
+            .await?
+            .hits;
+        println!(
+            "  activity sublines: {:?}",
+            hits.iter().map(|hit| &hit.detail).collect::<Vec<_>>()
+        );
+        prove(
+            "an activity names its related record only to a reader who may view it",
+            hits.first().is_some_and(|hit| hit.detail == expected),
+        )?;
+        let answered = app
+            .services
+            .get::<Registry>("base/agent_api.registry")?
+            .read(db, &filer, "base.search.records", &json!({"q": "cheque"}))
             .await?;
         prove(
-            &format!("after {step} an activity is found by its new related record"),
-            hits.hits.iter().any(|hit| hit.id == id.to_string()),
+            "the search operation answers the same subline",
+            answered["result"]["hits"][0]["detail"] == json!(expected),
         )?;
     }
     Ok(())
