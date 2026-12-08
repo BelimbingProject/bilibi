@@ -131,10 +131,10 @@ Theme is the Settings value `ui.theme` at the account's scope (`system` is the
 absence of a row); time-display mode and locale are the existing
 `ui.timezone.mode` and `ui.locale` values written through their owners
 (`base/datetime`, `base/locale`). On a first sign-in, when the person has
-never chosen a time display and neither the company nor the tenant has stored
-`localization.timezone`, the shell saves mode `local` from the browser's time
-zone. UTC is the clock only when that zone and the site zone are both unknown.
-An explicit site zone, or a saved Company, Local or UTC choice, is left alone. Pins are `user_pins`: one row per normalized
+no stored time display and the browser reports a time zone, the shell saves
+mode `local`, whether or not a site zone is set. Without a browser zone nothing
+is saved: the clock is the site zone, or UTC when there is none. A saved
+Company, Local or UTC choice is left alone. Pins are `user_pins`: one row per normalized
 URL per account (path with trailing slash, fragment and host dropped, query
 sorted; `url_hash` is md5 of it), up to 8192 bytes per URL and at most 100 pins, written under a lock on the
 account's row. A URL that would leave the site, or an icon name the UI catalogue does not know, is refused. Pins to a page this

@@ -515,7 +515,7 @@ impl Index {
                     self.slot = None;
                     let clock =
                         Clock::new(db, &self.pages, scope, self.zone.zone.as_deref()).await?;
-                    self.dialog = Some(Dialog::new(kind, related, &clock));
+                    self.dialog = Some(Dialog::new(kind, related, &clock).on_record());
                 } else {
                     self.flash = Some((
                         StatusKind::Error,

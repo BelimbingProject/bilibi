@@ -36,11 +36,9 @@
     }
   }
 
-  // The signed-in account's write requests: same-origin JSON with its CSRF token.
-  // First sign-in on a site that has never stored a time zone: save this
-  // device's zone as the person's time display (`local`). An explicit site
-  // zone or a saved display mode leaves the attribute off. Quiet on purpose:
-  // a "Time display saved" toast would greet every new tenant.
+  // First sign-in: a device that reports a zone saves `local` as the person's
+  // time display. A saved display mode leaves the attribute off. Quiet on
+  // purpose: a "Time display saved" toast would greet every new account.
   let captureStarted = false
   function applySavedMode(root, mode) {
     const label = MODE_LABELS[mode]
@@ -70,6 +68,7 @@
       .catch(() => { captureStarted = false })
   }
 
+  // The signed-in account's write requests: same-origin JSON with its CSRF token.
   function accountRequest(path, options = {}) {
     const csrf = document.querySelector('#app-shell input[name="csrf"]')?.value || document.querySelector('#app-shell')?.dataset.csrf || '';
     const headers = {Accept: 'application/json', ...(options.headers || {})};

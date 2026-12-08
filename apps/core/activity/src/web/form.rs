@@ -62,7 +62,7 @@ pub(crate) struct Dialog {
     /// It edits an existing activity rather than making one.
     editing: bool,
     /// The Starts and Ends the dialog filled in itself, and the length
-    /// between them.
+    /// between them; `None` once Ends is the person's or came from elsewhere.
     defaulted: Option<(String, String, jiff::SignedDuration)>,
 }
 
@@ -170,23 +170,6 @@ impl Dialog {
         self.values.insert("ends_at".into(), ends.clone());
         self.defaulted = Some((starts, ends, end.duration_since(start)));
     }
-    /// An Ends the dialog filled in keeps its length after Starts.
-    fn follow_start(&mut self) {
-        let Ok(Some(start)) = self.clock.parse(self.value("starts_at")) else {
-            return;
-        };
-        let Some((_, to, length)) = &mut self.defaulted else {
-            return;
-        };
-        if self.values.get("ends_at") != Some(&*to) {
-            return;
-        }
-        let Ok(end) = start.checked_add(*length) else {
-            return;
-        };
-        *to = self.clock.local(Some(end));
-        self.values.insert("ends_at".into(), to.clone());
-    }
     /// The dialog for a slot chosen on the calendar: a call or meeting
     /// starts and ends there (a call in the future is planned, not held), a
     /// task falls due at its start. The slot stays if the kind changes.
@@ -206,9 +189,9 @@ impl Dialog {
         self.assignee = assignee;
         self
     }
-    /// A dialog opened on a record's Activities panel: readers of that
-    /// record see the activity unless the person turns sharing off. The
-    /// personal calendar leaves sharing off.
+    /// A dialog opened on a record's Activities panel or its filtered
+    /// list: readers of that record see the activity unless the person turns
+    /// sharing off. The personal calendar leaves sharing off.
     pub fn on_record(mut self) -> Self {
         self.shared = self.related.is_some();
         self
@@ -339,18 +322,14 @@ impl Dialog {
     /// Who the box says will see it: the related record's name when sharing
     /// is on, and the people taking part when it is off.
     fn audience(&self) -> String {
-        if self.shared {
-            match self
-                .related
-                .as_ref()
-                .and_then(|record| record.label.as_deref())
-                .filter(|name| !name.is_empty())
-            {
-                Some(name) => format!("Everyone who can see {name} sees this"),
-                None => "Everyone who can see the related record sees this".to_owned(),
+        match &self.related {
+            Some(record) if self.shared => {
+                match record.label.as_deref().filter(|name| !name.is_empty()) {
+                    Some(name) => format!("Everyone who can see {name} sees this"),
+                    None => "Everyone who can see the related record sees this".to_owned(),
+                }
             }
-        } else {
-            "Only you, the assignee and guests see this".to_owned()
+            _ => "Only you, the assignee and guests see this".to_owned(),
         }
     }
 
@@ -499,6 +478,7 @@ impl Dialog {
             }
             "clear_related" => {
                 self.related = None;
+                self.shared = false;
                 self.hits.clear();
                 self.query.clear();
             }
@@ -551,7 +531,10 @@ impl Dialog {
                 self.values.insert(key.into(), v.clone());
             }
         }
-        self.follow_start();
+        // The browser marks an Ends the person edited.
+        if value.get("ends_typed").is_some() {
+            self.defaulted = None;
+        }
         // After the posted values, which still carry the old times.
         if before != (self.kind, self.value("status") == "held") {
             self.default_times();
@@ -683,7 +666,7 @@ impl Dialog {
             input["assignee_user_id"] = json!(user);
         }
         // Always the box's answer: a note's contract default is shared.
-        input["shared"] = json!(self.shared);
+        input["shared"] = json!(self.shared && self.related.is_some());
         if !self.tags.is_empty() {
             input["tags"] = json!(self.tags);
         }
@@ -967,12 +950,17 @@ impl Dialog {
                         .required()
                         .hint(&zone),
                 );
-                fields.push(
-                    self.field(words, prefix, "ends_at", "Ends")
-                        .kind(InputKind::DatetimeLocal)
-                        .required()
-                        .attr("data-follows", "activity[starts_at]"),
-                );
+                let mut ends = self
+                    .field(words, prefix, "ends_at", "Ends")
+                    .kind(InputKind::DatetimeLocal)
+                    .required()
+                    .attr("data-edited-marker", "ends_typed");
+                if let Some((_, _, length)) = &self.defaulted {
+                    ends = ends
+                        .attr("data-follows", "activity[starts_at]")
+                        .attr("data-follows-minutes", &length.as_mins().to_string());
+                }
+                fields.push(ends);
             }
             Kind::Task => fields.push(
                 self.field(words, prefix, "due_at", "Due")
@@ -1204,14 +1192,16 @@ impl Dialog {
         }
 
         let audience = self.audience();
-        body.push(&render(
-            Field::in_form(FORM, "shared")
-                .id(format!("{prefix}-shared"))
-                .label(words.field("shared", &audience))
-                .kind(InputKind::Checkbox)
-                .checked(self.shared)
-                .errors(self.sentences(words, "shared")),
-        )?);
+        let mut sharing = Field::in_form(FORM, "shared")
+            .id(format!("{prefix}-shared"))
+            .label(words.field("shared", &audience))
+            .kind(InputKind::Checkbox)
+            .checked(self.shared)
+            .errors(self.sentences(words, "shared"));
+        if self.related.is_none() {
+            sharing = sharing.disabled();
+        }
+        body.push(&render(sharing)?);
         if !self.guests.is_empty() {
             body.push(&Html::text(&format!(
                 "{} guest{} from the closed activity will be invited again.",

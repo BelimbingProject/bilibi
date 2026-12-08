@@ -12,8 +12,8 @@ pub struct DisplayPreferences {
     pub theme: String,
     pub mode: String,
     pub timezone: String,
-    /// The shell should save this device's zone as the person's time display.
-    /// Set only when they have never chosen a mode and the site has no time zone.
+    /// The shell should save `local` time display if this device reports a
+    /// zone. Set only while the person has no stored mode.
     pub capture_timezone: bool,
 }
 impl Default for DisplayPreferences {

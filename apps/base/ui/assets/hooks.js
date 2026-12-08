@@ -1792,39 +1792,21 @@
     picker.value = inside ? parsed : ""
   }
 
-  // A date-time box marked data-follows="<leader name>" keeps the same
-  // length when the leader changes. The length is wall-clock minutes
-  // (Date.UTC on the posted yyyy-mm-ddTHH:MM), so a meeting moved to next
-  // week still ends after it starts. Editing the follower sets a new length;
-  // it does not freeze the old end. Setting the follower's value does not
-  // dispatch an event: a data-change form would otherwise treat the move as
-  // a hand edit and a later reply would put the old end back.
-  const civilMs = (iso) => {
-    const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(iso || "")
-    if (!match) return null
-    return Date.UTC(+match[1], +match[2] - 1, +match[3], +match[4], +match[5])
-  }
-  const fromMs = (ms) => {
-    const date = new Date(ms)
-    return `${String(date.getUTCFullYear()).padStart(4, "0")}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}T${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`
-  }
-  const moveFollowers = (form, leader, previous, next) => {
-    if (!form || !leader) return
-    const from = civilMs(previous), to = civilMs(next)
-    if (from == null || to == null || from === to) return
+  // A date-time box with data-follows="<leader name>" is a filled-in default:
+  // each readable leader value sets it data-follows-minutes later on the wall
+  // clock. It dispatches no event, so the move is not taken for a hand edit.
+  const moveFollowers = (form, leader, start) => {
+    if (!form || !leader || !start) return
     for (const box of form.querySelectorAll("[data-follows]")) {
       if (box.dataset.follows !== leader) continue
       const root = box.closest('[data-hook="DateInput"]')
       const hidden = root?.querySelector("input[data-date-value]")
-      const picker = root?.querySelector("input[data-date-picker]")
-      if (!hidden || !hidden.name) continue
-      const end = civilMs(hidden.value)
-      if (end == null) continue
-      const moved = fromMs(end + (to - from))
-      const kind = root.dataset.dateKind || "datetime-local"
+      if (!hidden) continue
+      const end = Date.parse(`${start}Z`) + Number(box.dataset.followsMinutes) * 60000
+      const moved = new Date(end).toISOString().slice(0, 16)
       hidden.value = moved
-      box.value = show(kind, moved)
-      syncPicker(picker, moved)
+      box.value = show("datetime-local", moved)
+      syncPicker(root.querySelector("input[data-date-picker]"), moved)
     }
   }
 
@@ -1839,23 +1821,25 @@
       this.onInput = (event) => {
         const box = this.box(), value = this.value(), picker = this.picker(), kind = this.kind()
         if (!box || !value) return
+        if (event.target !== box && event.target !== picker) return
         const form = this.el.closest("form")
+        // Edited by hand, so no longer a default. live.js reads the marker
+        // off the event's own control, which may be the picker.
+        delete box.dataset.follows
+        if (box.dataset.editedMarker) event.target.dataset.editedMarker = box.dataset.editedMarker
         if (event.target === picker) {
           if (!picker.value) return
-          const previous = value.value
           value.value = picker.value
           box.value = show(kind, picker.value)
-          moveFollowers(form, value.name, previous, value.value)
+          moveFollowers(form, value.name, picker.value)
           return
         }
-        if (event.target !== box) return
-        const previous = value.value
         const parsed = parse(kind, box.value)
         value.value = parsed ?? box.value.trim()
         syncPicker(picker, parsed)
         // On leaving the box (change), show what was understood.
         if (event.type === "change" && parsed) box.value = show(kind, parsed)
-        moveFollowers(form, value.name, previous, value.value)
+        moveFollowers(form, value.name, parsed)
       }
       this.onClick = (event) => {
         const button = event.target instanceof Element ? event.target.closest("button") : null

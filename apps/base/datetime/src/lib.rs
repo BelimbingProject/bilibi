@@ -241,6 +241,22 @@ impl DisplayPolicy {
         company: Option<OrganisationId>,
         locale: &'static str,
     ) -> Result<DisplayContext> {
+        Ok(self
+            .display_and_choice(client, actor, company, locale)
+            .await?
+            .0)
+    }
+
+    /// `display`, and whether the person has a stored time-display mode, from
+    /// the same read. An unreadable stored value counts as chosen, so nothing
+    /// writes over it.
+    pub async fn display_and_choice(
+        &self,
+        client: &(impl GenericClient + Sync),
+        actor: &Scope,
+        company: Option<OrganisationId>,
+        locale: &'static str,
+    ) -> Result<(DisplayContext, bool)> {
         // No named company means the session's own: a company's zone must
         // reach every page the signed-in person reads, not only those whose
         // owner remembered to pass it. A session company that can no longer be
@@ -262,7 +278,7 @@ impl DisplayPolicy {
                 .resolve_many(client, actor, Target::User { company: None }, &keys)
                 .await;
         }
-        let (mode, timezone) = match read {
+        let (mode, timezone, chosen) = match read {
             Ok(found) => (
                 found
                     .get(MODE_KEY)
@@ -273,18 +289,20 @@ impl DisplayPolicy {
                     .and_then(|r| r.value.as_str())
                     .filter(|zone| valid_timezone(zone))
                     .map(str::to_owned),
+                found.get(MODE_KEY).is_some_and(|r| r.overridden),
             ),
             // A stored zone that no longer converts must not break every page:
             // present the declared default and leave the bad value visible on
             // the editor that can fix it.
-            Err(Error::Invalid) => (None, None),
+            Err(Error::Invalid) => (None, None, true),
             Err(error) => return Err(error),
         };
-        Ok(DisplayContext {
+        let context = DisplayContext {
             mode: mode.unwrap_or(Mode::DEFAULT),
             timezone: timezone.unwrap_or_else(|| DEFAULT_TIMEZONE.to_owned()),
             locale,
-        })
+        };
+        Ok((context, chosen))
     }
 
     pub async fn put_mode(
