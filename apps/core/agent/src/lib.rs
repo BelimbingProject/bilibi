@@ -290,7 +290,7 @@ pub(crate) fn end_reason_status(reason: Option<&str>) -> String {
 }
 
 /// Plain-English refusal reason in lower case (keeping proper names), for the
-/// AI Connect "Latest refusal" badge (which raises the first letter) and
+/// AI Connect "Latest refusal" cell (which raises the first letter) and
 /// [`refusal_words`].
 pub(crate) fn refusal_reason(code: &str) -> &'static str {
     match code {

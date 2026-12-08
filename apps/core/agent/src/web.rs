@@ -1121,11 +1121,11 @@ struct ConnectionInstant {
 }
 #[derive(Template)]
 #[template(
-    source = r#"{% import "datetime.html" as time %}{{ badge }} <span class="text-ink-subtle">· {% call time::datetime(instant=instant) %}{% endcall %}</span>"#,
+    source = r#"{% import "datetime.html" as time %}<span class="inline-block min-w-0 first-letter:uppercase"><span class="text-danger">{{ reason }}</span> <span class="text-ink-subtle">· {% call time::datetime(instant=instant) %}{% endcall %}</span></span>"#,
     ext = "html"
 )]
 struct ConnectionRefusalCell {
-    badge: Html,
+    reason: &'static str,
     instant: Instant,
 }
 
@@ -1317,17 +1317,13 @@ impl ConnectionsPage {
                                 .is_none_or(|at| *at <= refusal.occurred_at)
                         })
                         .map(|refusal| {
-                            let badge = Html::render(&Badge::status(
-                                BadgeKind::Danger,
-                                crate::refusal_reason(&refusal.code),
-                            ))
-                            .map_err(|_| Error::Internal)?;
                             let instant = instant(
                                 &display,
                                 format!("connection-{}-refusal", row.id),
                                 refusal.occurred_at,
                             )?;
-                            Html::render(&ConnectionRefusalCell { badge, instant })
+                            let reason = crate::refusal_reason(&refusal.code);
+                            Html::render(&ConnectionRefusalCell { reason, instant })
                                 .map_err(|_| Error::Internal)
                         })
                         .transpose()?
