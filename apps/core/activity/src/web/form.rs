@@ -139,9 +139,9 @@ impl Dialog {
         dialog
     }
     /// Fills Starts and Ends, so a call or meeting saves without typing
-    /// two times: a call is logged as the last 15 minutes (a held call has
-    /// ended), a meeting is planned for the next full hour. A time the
-    /// dialog did not fill in itself is kept.
+    /// two times: a held call is logged as the last 15 minutes (it has
+    /// ended), a planned call or a meeting gets the next full hour. A time
+    /// the dialog did not fill in itself is kept.
     fn default_times(&mut self) {
         let (starts, ends) = (self.value("starts_at"), self.value("ends_at"));
         let untouched = match &self.defaulted {
@@ -154,8 +154,8 @@ impl Dialog {
         let now = jiff::Timestamp::now();
         let minutes = jiff::SignedDuration::from_mins;
         let (start, end) = match self.kind {
-            Kind::Call => (now - minutes(15), now),
-            Kind::Meeting => {
+            Kind::Call if self.value("status") == "held" => (now - minutes(15), now),
+            Kind::Call | Kind::Meeting => {
                 // The next full hour on the reader's own clock.
                 let local = now.to_zoned(self.clock.tz());
                 let past = i64::from(local.minute()) * 60 + i64::from(local.second());
@@ -171,24 +171,19 @@ impl Dialog {
     }
     /// The dialog for a slot chosen on the calendar: a call or meeting
     /// starts and ends there (a call in the future is planned, not held), a
-    /// task falls due at its start.
+    /// task falls due at its start. The slot stays if the kind changes.
     pub fn at(mut self, start: jiff::Timestamp, end: jiff::Timestamp) -> Self {
-        match self.kind {
-            Kind::Task => {
-                self.values
-                    .insert("due_at".into(), self.clock.local(Some(start)));
-            }
-            Kind::Call | Kind::Meeting => {
-                self.values
-                    .insert("starts_at".into(), self.clock.local(Some(start)));
-                self.values
-                    .insert("ends_at".into(), self.clock.local(Some(end)));
-                self.defaulted = None;
-                if self.kind == Kind::Call && start > jiff::Timestamp::now() {
-                    self.values.insert("status".into(), "planned".into());
-                }
-            }
-            Kind::Note => {}
+        self.values
+            .insert("starts_at".into(), self.clock.local(Some(start)));
+        self.values
+            .insert("ends_at".into(), self.clock.local(Some(end)));
+        self.defaulted = None;
+        if self.kind == Kind::Task {
+            self.values
+                .insert("due_at".into(), self.clock.local(Some(start)));
+        }
+        if start > jiff::Timestamp::now() {
+            self.values.insert("status".into(), "planned".into());
         }
         self
     }
@@ -470,11 +465,10 @@ impl Dialog {
         value: &Value,
     ) -> Result<()> {
         let form = params::form_values_checked(value, FORM, LIMIT).map_err(Error::refused)?;
-        let mut switched = false;
+        let before = (self.kind, self.value("status") == "held");
         if let Some(kind) = form.get("kind").and_then(|kind| Kind::parse(kind)) {
             if kind != self.kind {
                 self.kind = kind;
-                switched = true;
                 // Each kind opens in its own status and reads its own fields.
                 if kind == Kind::Task {
                     self.values.insert("status".into(), "held".into());
@@ -510,8 +504,8 @@ impl Dialog {
                 self.values.insert(key.into(), v.clone());
             }
         }
-        // After the posted values, which still carry the old kind's times.
-        if switched {
+        // After the posted values, which still carry the old times.
+        if before != (self.kind, self.value("status") == "held") {
             self.default_times();
         }
         // The tags post as an array of codes, like the weekly days.

@@ -123,7 +123,7 @@ Errors: `Invalid` with field errors, `Stale`, `NotFound`, `Forbidden`, `AlreadyC
 
 The New dialog keeps the time zone shown when you opened it, even if you change the top-bar setting before saving.
 
-The New dialog shows the time fields its kind saves: Starts and Ends for a call or meeting, Due for a task, none for a note. Log call opens on the last 15 minutes and New meeting on the next full hour, so a subject alone saves. On a record's Activities panel, a held call or a note opens the History tab after the save, where the new row is.
+The New dialog shows the time fields its kind saves: Starts and Ends for a call or meeting, Due for a task, none for a note. Log call opens on the last 15 minutes and New meeting on the next full hour, so a subject alone saves. Those filled-in times follow **What it is** and a call's **Status**: a held call gets the last 15 minutes, a planned call or a meeting the next full hour. Times you typed, or that came from a calendar slot or Close and create new, are kept. On a record's Activities panel, a held call or a note opens the History tab after the save, where the new row is.
 
 ### Status tiles
 
