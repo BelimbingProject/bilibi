@@ -344,7 +344,7 @@ inventory::submit! {
             services.get::<bilibi_security::Authentication>("base/tenancy.authentication")?.bind(std::sync::Arc::new(AccountVerifier))?;
             services.get::<bilibi_notifications::NotificationBoundary>("base/notifications.sink")?.bind(std::sync::Arc::new(notifications.clone()))?;
             services.get::<bilibi_principal_directory::PrincipalDirectory>("base/principal_directory.directory")?.bind("core/user", std::sync::Arc::new(directory::UserDirectory))?;
-            privacy::bind(services.get("base/session.sessions")?)?;
+            privacy::bind(services.get("base/session.sessions")?, services.get(bilibi_records::SERVICE)?)?;
             services.get::<Sessions>("base/session.sessions")?.bind_end_notice(std::sync::Arc::new(session_notice::SessionNotice(services.get(bilibi_events::SERVICE)?)))?;
             let modules = bilibi_module_registry::discover()?;
             let catalog = bilibi_module_registry::Catalog::discover(&modules)?;

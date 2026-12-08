@@ -201,6 +201,29 @@ async fn main() -> Result<()> {
     assert_eq!(recent[0].id, "1");
     let named = records.resolve(db, &scope, &recent).await?;
     assert_eq!(named[0].label.as_deref(), Some("Company 001"));
+    let client = db.get().await?;
+    client
+        .execute(
+            "INSERT INTO base_settings(key, tenant_id, scope_type, scope_id, value, is_encrypted) VALUES ('ui.dashboard.layout', 1, 'user', $1, '[\"b\", \"a\"]', false)",
+            &[&scope.user()],
+        )
+        .await?;
+    client
+        .batch_execute(include_str!(
+            "../../../base/dashboard/migrations/001-home-panels.sql"
+        ))
+        .await?;
+    let kept: bool = client
+        .query_one(
+            "SELECT value = '[\"my-work\", \"recently-opened\", \"b\", \"a\"]'::jsonb FROM base_settings WHERE key = 'ui.dashboard.layout' AND tenant_id = 1 AND scope_id = $1",
+            &[&scope.user()],
+        )
+        .await?
+        .get(0);
+    assert!(
+        kept,
+        "a saved grid gains both panels in front of its own ids"
+    );
     println!("home work: my work and recently opened");
     Ok(())
 }

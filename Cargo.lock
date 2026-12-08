@@ -1793,6 +1793,7 @@ dependencies = [
  "bilibi-database",
  "bilibi-grid",
  "bilibi-module-registry",
+ "bilibi-personal-data",
  "bilibi-settings",
  "bilibi-step-up",
  "bilibi-tenancy",

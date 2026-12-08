@@ -6,10 +6,10 @@ use bilibi_dashboard::{PanelArgs, PanelCache};
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    page::*, BuiltinColumn, EmptyState, FlexRow, FlexTable, Html, ListColumns, SectionHeading,
-    TableEmpty,
+    page::*, params, BuiltinColumn, EmptyState, FlexRow, FlexTable, Html, ListColumns,
+    SectionHeading, TableEmpty,
 };
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 pub const SERVICE: &str = "base/records.dashboard";
 const SHOW: usize = 8;
@@ -53,8 +53,11 @@ impl Panel {
         };
         let resolved = self.records.resolve(db, scope, &opened).await?;
         let mut rows = Vec::new();
+        let mut listed = HashSet::new();
         for item in resolved {
-            if item.label.is_none() {
+            if item.label.is_none()
+                || !listed.insert((item.reference.kind.clone(), item.id.clone()))
+            {
                 continue;
             }
             if rows.len() == SHOW {
@@ -78,6 +81,9 @@ impl Panel {
         })?;
         let mut table = FlexTable::new("recently-opened", self.columns.flex_columns(), rows)
             .phone_columns(&["record"]);
+        table.zoom = self.columns.zoom;
+        table.suggestions = self.columns.flex_suggestions();
+        table.add_query = &self.columns.add_query;
         table.caption = "Recently opened";
         table.framed = false;
         table.empty = Some(TableEmpty::Content(render(
@@ -142,10 +148,14 @@ impl Page<Scope, Error> for Pages {
 impl LiveState<Scope, Error> for Panel {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            if !matches!(request.input, LiveInput::Refresh | LiveInput::Params(_)) {
-                return Err(Error::Invalid);
-            }
-            if let Some(html) = self.cache.fresh(&self.args) {
+            if let LiveInput::Event(value) = request.input {
+                if value["event"].as_str() != Some("grid") {
+                    return Err(Error::Invalid);
+                }
+                let values = params::string_values_checked(value, params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                self.columns.handle(&values);
+            } else if let Some(html) = self.cache.fresh(&self.args) {
                 return Ok(LiveBody {
                     html: html.to_owned(),
                     rows: 1,
