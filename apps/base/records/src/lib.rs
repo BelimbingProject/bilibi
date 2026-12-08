@@ -235,7 +235,7 @@ fn build(services: &bilibi_module_registry::Services) -> bilibi_module_registry:
 inventory::submit! {
     Module {
         id: "base/records", layer: bilibi_module_registry::Layer::Base,
-        dependencies: &["base/module_registry", "base/database", "base/dashboard", "base/tenancy", "base/authz", "base/grid", "base/ui", "base/settings", "base/agent_api", "base/step_up"],
+        dependencies: &["base/module_registry", "base/database", "base/dashboard", "base/tenancy", "base/authz", "base/grid", "base/ui", "base/settings", "base/agent_api", "base/step_up", "base/personal_data"],
         migrations: &[
             ("base-records-001-redirects", include_str!("../migrations/001-redirects.sql")),
             ("base-records-002-recents", include_str!("../migrations/002-recents.sql")),

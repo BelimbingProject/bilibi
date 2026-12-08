@@ -1050,7 +1050,7 @@ impl<S: Side> Session<S> {
             self.step_up = step_up;
             self.path = path;
             if S::records_opens() {
-                crate::recents::remember(app, db, S::scope(&scope), &self.path).await?;
+                crate::recents::remember(app, db, S::scope(&scope), &self.path).await;
             }
             self.route = bound.route.path.to_owned();
             self.page_route = Some(bound.route);
@@ -1100,7 +1100,7 @@ impl<S: Side> Session<S> {
         let scope = self.bound(scope)?;
         self.path = path.to_owned();
         if S::records_opens() {
-            crate::recents::remember(app, db, S::scope(&scope), path).await?;
+            crate::recents::remember(app, db, S::scope(&scope), path).await;
         }
         self.route = bound.route.path.to_owned();
         self.page_route = Some(bound.route);
@@ -1220,7 +1220,7 @@ impl<S: Side> Session<S> {
             let page = self.page.as_mut().ok_or(Error::Invalid)?;
             let mut body = update_state::<S>(db, app, page, scope, token, input).await?;
             if opened && S::records_opens() {
-                crate::recents::remember(app, db, S::scope(scope), &self.path).await?;
+                crate::recents::remember(app, db, S::scope(scope), &self.path).await;
             }
             hold_flash(app, token, &mut body);
             let moved = body.path.as_deref().is_some_and(|path| path != self.path);

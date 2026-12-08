@@ -983,7 +983,7 @@ async fn dispatch(
     }
     if !head && !posted {
         if let Some(scope) = &scope {
-            crate::recents::remember(&app, db, scope, uri.path()).await?;
+            crate::recents::remember(&app, db, scope, uri.path()).await;
         }
     }
     let title = page

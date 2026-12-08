@@ -60,11 +60,15 @@ const SCIM_FIELDS: [&str; 1] = ["*"];
 
 struct Bound {
     sessions: Arc<Sessions>,
+    records: Arc<bilibi_records::Records>,
 }
 static BOUND: OnceLock<Bound> = OnceLock::new();
 /// Bound once by the User service factory.
-pub(crate) fn bind(sessions: Arc<Sessions>) -> bilibi_module_registry::Result<()> {
-    BOUND.set(Bound { sessions }).map_err(|_| {
+pub(crate) fn bind(
+    sessions: Arc<Sessions>,
+    records: Arc<bilibi_records::Records>,
+) -> bilibi_module_registry::Result<()> {
+    BOUND.set(Bound { sessions, records }).map_err(|_| {
         bilibi_module_registry::RegistryError::Service("duplicate user privacy binding".into())
     })
 }
@@ -430,6 +434,10 @@ impl Handler for Accounts {
                             person: None,
                         }));
                 }
+                bound
+                    .records
+                    .forget_opened(tx.sql(), scope, grant, user)
+                    .await?;
                 // The sign-in history (time, address, device) is security
                 // evidence: erasure leaves it, and Session's expiry sweep
                 // deletes each record 90 days after the sign-in.
@@ -779,7 +787,7 @@ impl Handler for Accounts {
 
 inventory::submit! { Contribution::new(PERSONAL_DATA, "core/user.accounts",
 Provenance { module: "core/user", source: file!(), line: line!() },
-&PersonalData { label: "User accounts and notifications", kinds: &[USER_KIND, IDENTITY_KIND, NOTIFICATION_KIND, INVITATION_KIND, SCIM_KIND, EXTERNAL_IDENTITY_KIND, BOOTSTRAP_KIND, TWO_FACTOR_RESET_KIND, TWO_FACTOR_RESET_REQUEST_KIND, OWNERSHIP_TRANSFER_KIND], person_subjects: &[], handler: &ACCOUNTS }) }
+&PersonalData { label: "User accounts, notifications and recently opened records (history erased, not exported)", kinds: &[USER_KIND, IDENTITY_KIND, NOTIFICATION_KIND, INVITATION_KIND, SCIM_KIND, EXTERNAL_IDENTITY_KIND, BOOTSTRAP_KIND, TWO_FACTOR_RESET_KIND, TWO_FACTOR_RESET_REQUEST_KIND, OWNERSHIP_TRANSFER_KIND], person_subjects: &[], handler: &ACCOUNTS }) }
 inventory::submit! { Contribution::new(RECORD_KINDS, "core/user.user",
 Provenance { module: "core/user", source: file!(), line: line!() },
 &RecordKind { kind: USER_KIND, fields: &["name", "email"], subject_identifier: false, person: false }) }
