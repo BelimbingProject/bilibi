@@ -35,14 +35,15 @@ compare a credential yourself.
 - Refresh tokens last until the connection ends and rotate on every use. A
   spent refresh token presented again with the same `client_id` and `resource`
   within 10 seconds of its first rotation (`REFRESH_REUSE_GRACE_SECONDS`)
-  returns a fresh token pair without extending the window, as often as needed,
-  so several concurrent client processes racing an hourly renewal do not revoke
-  each other (for public CIMD clients, `client_id` and `resource` are public
-  values, so this is a 10-second reuse window for any holder of the
-  just-rotated token). Any refresh token reuse after 10 seconds, or any spent
-  authorization code presented again, revokes the whole connection, and that
-  revocation commits before the refusal is returned. Old access tokens stay
-  valid until they expire unless the connection is revoked.
+  returns the same successor pair the first rotation issued, without extending
+  the window and without starting another chain, so several concurrent client
+  processes racing an hourly renewal end with one chain and do not revoke each
+  other. The successor is kept sealed on the spent row for that window; a
+  copied token replayed inside it gains nothing that the first renewal did not
+  already give its holder. Any refresh token reuse after 10 seconds, or any
+  spent authorization code presented again, revokes the whole connection, and
+  that revocation commits before the refusal is returned. Old access tokens
+  stay valid until they expire unless the connection is revoked.
 - The parent connection row is locked before any receipt, code or token row,
   everywhere, so concurrent redemption, refresh and replay cannot invert lock
   order. A receipt is spent by a conditional update, so a racing poll loses.
@@ -187,7 +188,7 @@ granting account through `base/tenancy.authentication` (tenant and account
 must still authenticate) and each party facet recorded on the connection
 through `base/tenancy.parties`. New connections record the staff actor's Person
 facet and the absence of the customer-only organisation and affiliation facets.
-Every issuance and bearer request requires the fresh actor's facets to equal them exactly. A suspended account, a retired Person, or a Person link changed since consent makes the grant `invalid_grant` (`invalid_token` at the bearer edge) without spending the presented token; the person connects again from the account as it now is. An account-wide password or 2FA reset calls the registered Base Session revoker in the same mutation. Every live connection is revoked, every access and refresh token below it is deleted and audited, and unexpired ended access-token digests are retained in `core_agent_ended_tokens` so the next bearer request from that token's holder gets `401 invalid_token` with `reason: "connection_ended"` and the recorded `end_reason` category (distinct from `reason: "access_token_expired"` on a live connection, and from generic `invalid_token` for unknown or wrong-resource tokens); the ended connection remains in My Settings. Like `core_agent_tokens` and `core_agent_devices`, `core_agent_ended_tokens` (written inside the audited revocation transaction) and `core_agent_connection_refusals` (a best-effort bearer-edge diagnostic upsert that derives `tenant_id` and `user_id` from `core_agent_connections`) are token-lifecycle housekeeping outside `MutationBoundary`. Desk changes do not rewrite an ordinary OAuth connection, but each operation and reviewed plan still proves its exact workplace. The User account binder supplies the identity facets to the browser session and to this module's bearer proof alike. This module runs no SQL against account, company or person tables; the schema references them only through scoped foreign keys (`migrations/001-agent-access.sql`).
+Every issuance and bearer request requires the fresh actor's facets to equal them exactly. A suspended account, a retired Person, or a Person link changed since consent makes the grant `invalid_grant` (`invalid_token` at the bearer edge) without spending the presented token; the person connects again from the account as it now is. An account-wide password or 2FA reset calls the registered Base Session revoker in the same mutation. Every live connection is revoked, every access and refresh token below it is deleted and audited, and ended access-token digests (every unexpired one plus each connection's newest, even when it had expired) are retained in `core_agent_ended_tokens` so the next bearer request from that token's holder gets `401 invalid_token` with `reason: "connection_ended"` and the recorded `end_reason` category (distinct from `reason: "access_token_expired"` on a live connection, and from generic `invalid_token` for unknown or wrong-resource tokens); the ended connection remains in My Settings. Like `core_agent_tokens` and `core_agent_devices`, `core_agent_ended_tokens` (written inside the audited revocation transaction) and `core_agent_connection_refusals` (a best-effort bearer-edge diagnostic upsert, cleared by a successful idle poll, that derives `tenant_id` and `user_id` from `core_agent_connections`; the row names the request's working tenant except a `tenant_unavailable` refusal, kept in the home tenant) are token-lifecycle housekeeping outside `MutationBoundary`. Desk changes do not rewrite an ordinary OAuth connection, but each operation and reviewed plan still proves its exact workplace. The User account binder supplies the identity facets to the browser session and to this module's bearer proof alike. This module runs no SQL against account, company or person tables; the schema references them only through scoped foreign keys (`migrations/001-agent-access.sql`).
 
 ## Audit
 
@@ -202,8 +203,8 @@ housekeeping like a password-reset token and is not a business mutation.
 Against a disposable database after the host's `migrate`, run
 
 ```sh
-BILIBI_DISPOSABLE_AGENT_ACCESS_DEMO=yes DATABASE_URL=... \
-  cargo run -p bilibi-agent --locked --example agent-access-walkthrough
+BILIBI_DISPOSABLE_AGENT_ACCESS_DEMO=yes BILIBI_SETTINGS_KEY=<64-hex-character-key> \
+  DATABASE_URL=... cargo run -p bilibi-agent --locked --example agent-access-walkthrough
 ```
 
 It prints device start, pending, `slow_down` with the growing interval, review, approval, redemption and spent receipt; a device request bound to the MCP resource, its token accepted for that audience alone, a foreign resource refused and an unnamed request; digest-only storage; bearer claims and resource binding; provider access through the exact linked company's live staff desk; bounded held-company and held-desk refusals; an archive that finishes behind a held desk row and keeps the desk; agent dry-run stability across an unrelated browser desk switch; write refusal after the explicit target desk is removed; observed IDs and the 20-entry limit; refresh rotation, within-grace reuse, post-grace replay revocation and its effect on every token; refusal; receipt expiry through explicit SQL time travel; the injected account proof refusing a suspended account; owner revocation and tenant isolation; the full PKCE consent/redemption/replay path for a registered client; the host throttle; the shared AI Connect connection list, switch-off, revoke, replacement and `PageContracts` paths; per-role permission caps across seal, plan, commit and confirmations; ended-connection and expired-token refusal reasons (password reset, revoked, replaced, refresh-token reuse, expired access token, unknown/wrong-resource non-leakage) and per-connection latest refusal recording; and the audit rows. It uses only its own disposable rows. Raw codes and tokens are never printed in full. This is an opt-in demonstration, not a test suite.

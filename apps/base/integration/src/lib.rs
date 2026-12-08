@@ -195,12 +195,13 @@ impl Outcome {
         .into_iter()
         .find(|outcome| outcome.as_str() == value)
     }
-    fn of(status: Option<i16>, error_class: Option<&str>) -> Self {
+    fn of(status: Option<i16>, error_class: Option<&str>, incoming: bool) -> Self {
         match (status, error_class) {
             (Some(status), _) if status >= 400 => Self::HttpError,
-            // An answer with a status below 400 that still carries an error
-            // class is the application refusing, not a broken connection.
-            (Some(_), Some(_)) => Self::Refused,
+            // An incoming answer with a status below 400 that still carries an
+            // error class is the application refusing, not a broken
+            // connection. Outgoing failures stay connection errors.
+            (Some(_), Some(_)) if incoming => Self::Refused,
             (_, Some(_)) => Self::ConnectionError,
             (None, None) => Self::Unknown,
             _ => Self::Success,
@@ -567,7 +568,11 @@ impl Integration {
         if !valid {
             return Err(Error::Invalid);
         }
-        let outcome = Outcome::of(record.response_status, record.error_class);
+        let outcome = Outcome::of(
+            record.response_status,
+            record.error_class,
+            matches!(record.direction, Direction::Incoming),
+        );
         let targets = Value::Array(
             record
                 .targets
@@ -983,7 +988,8 @@ inventory::submit! {
             ("base-integration-005-agent-activity-index", include_str!("../migrations/005-agent-activity-index.sql")),
             ("base-integration-006-agent-targets", include_str!("../migrations/006-agent-targets.sql")),
             ("base-integration-007-payload-index", include_str!("../migrations/007-payload-index.sql")),
-            ("base-integration-008-scorer-deliveries", include_str!("../migrations/008-scorer-deliveries.sql"))],
+            ("base-integration-008-scorer-deliveries", include_str!("../migrations/008-scorer-deliveries.sql")),
+            ("base-integration-009-refused-outcome", include_str!("../migrations/009-refused-outcome.sql"))],
         services: &[Service { id: SERVICE, factory: |services| {
             let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
             let settings = services.get::<bilibi_settings::Settings>("base/settings.store")?;

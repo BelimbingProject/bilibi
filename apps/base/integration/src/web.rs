@@ -46,7 +46,14 @@ use std::{
 const DESCRIPTION: &str = "Review calls to and from other systems.";
 pub const INDEX_PATH: &str = "/system/api-exchanges";
 const PAGE_SIZES: [u64; 4] = [25, 50, 100, 300];
-const OUTCOMES: [&str; 5] = ["", "success", "http_error", "connection_error", "unknown"];
+const OUTCOMES: [&str; 6] = [
+    "",
+    "success",
+    "refused",
+    "http_error",
+    "connection_error",
+    "unknown",
+];
 const DIRECTIONS: [(&str, &str); 2] = [("outgoing", "Outgoing"), ("incoming", "Incoming")];
 /// The period's URL keys, kept beside the list's own so filtering preserves
 /// the range and the range preserves the filters.

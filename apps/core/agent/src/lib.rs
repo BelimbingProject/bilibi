@@ -106,6 +106,8 @@ pub const ACCESS_TOKEN_SECONDS: i64 = 3600;
 /// and resource may present it again (covering concurrent client processes
 /// racing an hourly renewal) without triggering replay revocation.
 pub const REFRESH_REUSE_GRACE_SECONDS: i64 = 10;
+/// Associated-data owner for the sealed successor pair of a rotation.
+const GRACE_SUCCESSOR: &str = "core/agent.refresh-successor";
 pub const SEEN_LIMIT: usize = 20;
 pub const UNSTATED: &str = "(not stated)";
 /// How long a registration outlives its last use or its last connection.
@@ -235,6 +237,16 @@ pub struct TokenResponse {
     pub expires_in: i64,
     pub scope: Option<String>,
 }
+/// The pair a rotation issued, kept sealed on the spent token for the grace
+/// window so a concurrent reuse returns the same grant.
+#[derive(Deserialize)]
+struct GraceSuccessor {
+    access_token: String,
+    refresh_token: String,
+    expires_in: i64,
+    scope: Option<String>,
+}
+
 /// Stable claims of a live access token, before any tenant scope exists. The
 /// host's agent authentication (E5) seals these into a scope with an agent
 /// facet; they are never a scope themselves.
@@ -1301,7 +1313,8 @@ impl AgentAccess {
     }
     /// Rotates a refresh token. A spent token presented again by the same
     /// client and resource within `REFRESH_REUSE_GRACE_SECONDS` of its first
-    /// rotation returns a fresh pair without extending the window, as often as
+    /// rotation returns the same successor pair the first rotation issued,
+    /// without extending the window or starting another chain, as often as
     /// concurrent client processes race an hourly renewal; any reuse after the
     /// window revokes the whole connection, committing before the refusal.
     pub async fn refresh(
@@ -1340,7 +1353,7 @@ impl AgentAccess {
         let token = tx
             .sql()
             .query_one(
-                "SELECT used_at IS NOT NULL AS used,used_at>=now()-make_interval(secs => $2::double precision) AS within_grace,expires_at>now() AS live FROM core_agent_tokens WHERE id=$1 FOR UPDATE",
+                "SELECT used_at IS NOT NULL AS used,used_at>=now()-make_interval(secs => $2::double precision) AS within_grace,expires_at>now() AS live,successor_sealed FROM core_agent_tokens WHERE id=$1 FOR UPDATE",
                 &[&token_id, &(REFRESH_REUSE_GRACE_SECONDS as f64)],
             )
             .await?;
@@ -1364,6 +1377,27 @@ impl AgentAccess {
             return Err(OAuthError::InvalidGrant);
         }
         self.live(tx.sql(), &connection).await?;
+        if used {
+            let Some(sealed) = token.get::<_, Option<Value>>("successor_sealed") else {
+                // A spent token from before a successor was sealed: never
+                // start a second chain, but do not call it theft either.
+                tx.rollback().await?;
+                return Err(OAuthError::InvalidGrant);
+            };
+            let successor =
+                self.settings
+                    .open_owned(GRACE_SUCCESSOR, connection.tenant, token_id, &sealed)?;
+            let successor: GraceSuccessor = serde_json::from_value(successor)
+                .map_err(|_| OAuthError::Other(Error::Internal))?;
+            tx.commit().await?;
+            return Ok(TokenResponse {
+                access_token: successor.access_token,
+                refresh_token: successor.refresh_token,
+                token_type: "Bearer",
+                expires_in: successor.expires_in,
+                scope: successor.scope,
+            });
+        }
         if !used {
             tx.mutate(move |sql| {
                 Box::pin(async move {
@@ -1386,6 +1420,36 @@ impl AgentAccess {
             .await?;
         }
         let tokens = self.issue(&mut tx, &connection).await?;
+        let sealed = self.settings.seal_owned(
+            GRACE_SUCCESSOR,
+            connection.tenant,
+            token_id,
+            &json!({
+                "access_token": tokens.access_token.clone(),
+                "refresh_token": tokens.refresh_token.clone(),
+                "expires_in": tokens.expires_in,
+                "scope": tokens.scope.clone(),
+            }),
+        )?;
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                sql.execute(
+                    "UPDATE core_agent_tokens SET successor_sealed=$2 WHERE id=$1",
+                    &[&token_id, &sealed],
+                )
+                .await?;
+                Ok((
+                    (),
+                    vec![change(
+                        "agent_token",
+                        token_id,
+                        json!({"grace_successor":false}),
+                        json!({"grace_successor":true,"connection_id":connection_id}),
+                    )],
+                ))
+            })
+        })
+        .await?;
         tx.commit().await?;
         Ok(tokens)
     }
@@ -1492,10 +1556,9 @@ impl AgentAccess {
         self.notify_recipients(recipients);
         Ok(())
     }
-    /// Clear the refusal recorded for a connection in the tenant this request
-    /// works in, after a successful idle poll proves the app recovered, and
-    /// wake the owner's views only when a row was removed. A refusal recorded
-    /// in another working tenant stays there.
+    /// Clear the refusal recorded for a connection, whichever tenant stored
+    /// it, after a successful idle poll proves the app recovered, and wake the
+    /// owner's views only when a row was removed.
     pub async fn clear_refusal(&self, db: &Db, scope: &Scope) -> Result<()> {
         let Some(agent) = scope.agent() else {
             return Ok(());
@@ -1512,8 +1575,8 @@ impl AgentAccess {
         };
         let removed = client
             .execute(
-                "DELETE FROM core_agent_connection_refusals WHERE connection_id=$1 AND tenant_id=$2",
-                &[&agent.connection(), &scope.tenant()],
+                "DELETE FROM core_agent_connection_refusals WHERE connection_id=$1",
+                &[&agent.connection()],
             )
             .await?;
         if removed == 0 {
@@ -2542,7 +2605,7 @@ inventory::submit! {
     bilibi_module_registry::Module {
         id: "core/agent", layer: bilibi_module_registry::Layer::Core,
         dependencies: &["base/database", "base/settings", "base/session", "base/tenancy", "base/integration", "base/agent_api", "base/records", "base/audit", "base/authz", "base/party_ids", "base/ui", "base/menu", "base/personal_data", "base/datetime", "base/locale", "base/system", "base/step_up", "base/queue", "base/schedule", "core/user", "core/company"],
-        migrations: &[MIGRATION, SELF_REPORT_MIGRATION, ("core-agent-access-003-client-identity", include_str!("../migrations/003-client-identity.sql")), ("core-agent-access-004-client-registration", include_str!("../migrations/004-client-registration.sql")), ("core-agent-access-005-provider-access", include_str!("../migrations/005-provider-access.sql")), ("core-agent-access-006-session-switch", include_str!("../migrations/006-session-switch.sql")), ("core-agent-access-007-session-holder-id", include_str!("../migrations/007-session-holder-id.sql")), ("core-agent-access-008-pending-authorization", include_str!("../migrations/008-pending-authorization.sql")), ("core-agent-access-009-connection-end-reason", include_str!("../migrations/009-connection-end-reason.sql")), ("core-agent-access-010-approved-session", include_str!("../migrations/010-approved-session.sql")), ("core-agent-access-011-device-resource", include_str!("../migrations/011-device-resource.sql")), ("core-agent-access-012-device-expiry-index", include_str!("../migrations/012-device-expiry-index.sql")), ("core-agent-access-013-acting-membership", include_str!("../migrations/013-acting-membership.sql")), ("core-agent-access-014-save-without-asking", include_str!("../migrations/014-save-without-asking.sql")), ("core-agent-access-015-confirmations", include_str!("../migrations/015-confirmations.sql")), ("core-agent-access-016-connection-permissions", include_str!("../migrations/016-connection-permissions.sql")), ("core-agent-access-017-portable-identity", include_str!("../migrations/017-portable-identity.sql")), ("core-agent-access-018-confirmation-target", include_str!("../migrations/018-confirmation-target.sql")), ("core-agent-access-019-confirmation-cancelled-by", include_str!("../migrations/019-confirmation-cancelled-by.sql")), ("core-agent-access-020-agent-chat", include_str!("../migrations/020-agent-chat.sql")), ("core-agent-access-021-chat-view-grant", include_str!("../migrations/021-chat-view-grant.sql")), ("core-agent-access-022-refusal-details", include_str!("../migrations/022-refusal-details.sql")), ("core-agent-access-023-chat-title-derived", include_str!("../migrations/023-chat-title-derived.sql"))],
+        migrations: &[MIGRATION, SELF_REPORT_MIGRATION, ("core-agent-access-003-client-identity", include_str!("../migrations/003-client-identity.sql")), ("core-agent-access-004-client-registration", include_str!("../migrations/004-client-registration.sql")), ("core-agent-access-005-provider-access", include_str!("../migrations/005-provider-access.sql")), ("core-agent-access-006-session-switch", include_str!("../migrations/006-session-switch.sql")), ("core-agent-access-007-session-holder-id", include_str!("../migrations/007-session-holder-id.sql")), ("core-agent-access-008-pending-authorization", include_str!("../migrations/008-pending-authorization.sql")), ("core-agent-access-009-connection-end-reason", include_str!("../migrations/009-connection-end-reason.sql")), ("core-agent-access-010-approved-session", include_str!("../migrations/010-approved-session.sql")), ("core-agent-access-011-device-resource", include_str!("../migrations/011-device-resource.sql")), ("core-agent-access-012-device-expiry-index", include_str!("../migrations/012-device-expiry-index.sql")), ("core-agent-access-013-acting-membership", include_str!("../migrations/013-acting-membership.sql")), ("core-agent-access-014-save-without-asking", include_str!("../migrations/014-save-without-asking.sql")), ("core-agent-access-015-confirmations", include_str!("../migrations/015-confirmations.sql")), ("core-agent-access-016-connection-permissions", include_str!("../migrations/016-connection-permissions.sql")), ("core-agent-access-017-portable-identity", include_str!("../migrations/017-portable-identity.sql")), ("core-agent-access-018-confirmation-target", include_str!("../migrations/018-confirmation-target.sql")), ("core-agent-access-019-confirmation-cancelled-by", include_str!("../migrations/019-confirmation-cancelled-by.sql")), ("core-agent-access-020-agent-chat", include_str!("../migrations/020-agent-chat.sql")), ("core-agent-access-021-chat-view-grant", include_str!("../migrations/021-chat-view-grant.sql")), ("core-agent-access-022-refusal-details", include_str!("../migrations/022-refusal-details.sql")), ("core-agent-access-023-chat-title-derived", include_str!("../migrations/023-chat-title-derived.sql")), ("core-agent-access-023-refresh-successor", include_str!("../migrations/023-refresh-successor.sql"))],
         services: &[bilibi_module_registry::Service { id: "core/agent.grants", factory: |services| {
             let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
             let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;

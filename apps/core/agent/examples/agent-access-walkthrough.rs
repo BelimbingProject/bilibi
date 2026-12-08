@@ -3609,9 +3609,26 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?;
     // Sequential reuses take the same row lock concurrent processes would.
     for _ in 0..3 {
-        grants
+        let again = grants
             .refresh(db, CLIENT_ID, &reuse_tokens.refresh_token, None)
             .await?;
+        if again.refresh_token != reuse_rotated.refresh_token
+            || again.access_token != reuse_rotated.access_token
+        {
+            return Err(Error::Internal.into());
+        }
+    }
+    let chains: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM core_agent_tokens WHERE connection_id=$1 AND kind='refresh'",
+            &[&reuse_id],
+        )
+        .await?
+        .get(0);
+    if chains != 2 {
+        return Err(Error::Internal.into());
     }
     db.get()
         .await?
