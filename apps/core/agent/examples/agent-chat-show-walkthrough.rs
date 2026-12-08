@@ -1,4 +1,4 @@
-//! Running-system walkthrough of the AI bot showing a page (ADR 41).
+//! Running-system walkthrough of the AI bot showing a page (ADR 42).
 //!
 //! Proves `core.agent.chat.show` over `/mcp`: no chat window is a clear
 //! answer, a registered workspace receives main, tile and link, a main move

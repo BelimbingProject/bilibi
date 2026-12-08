@@ -1,4 +1,4 @@
-# ADR 41: The AI bot chat is a page in the workspace
+# ADR 42: The AI bot chat is a page in the workspace
 
 **Document Type:** Architecture Decision Record
 **Status:** Accepted; implemented
