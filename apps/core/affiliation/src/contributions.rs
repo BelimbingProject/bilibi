@@ -36,38 +36,15 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/affiliation", Provenanc
 // Affiliations import from CSV through `core.affiliation.create` (issue 133).
 // The contact is a row of an earlier contacts import, by its source key, or
 // is found by email; the organisation is a column of company ids, one fixed
-// company, or a name or registration number Company's exact lookup finds.
+// company, or the `company` column of names or registration numbers.
 inventory::submit! { Contribution::new(bilibi_bulk_data::RECORD_TYPES, "core/affiliation.affiliations", Provenance { module: "core/affiliation", source: file!(), line: line!() }, &bilibi_bulk_data::RecordType {
     label: "Affiliations", table: "person_affiliations", path: None,
     id: "id", import: Some(bilibi_bulk_data::Import {
         capability: IMPORT, create: "core.affiliation.create", duplicates: None,
-        references: &[
-            bilibi_bulk_data::Reference {
-                field: "person_id",
-                parent: Some("core/person.contacts"),
-                lookup: Some(bilibi_bulk_data::Lookup { read: "core.person.duplicates", by: &["email"], noun: "contact" }),
-            },
-            bilibi_bulk_data::Reference {
-                field: "organisation_id",
-                parent: None,
-                lookup: Some(bilibi_bulk_data::Lookup { read: "core.company.lookup", by: &["text"], noun: "company" }),
-            },
-        ],
-    }),
-    export: None,
-    bulk_update: None,
-}) }
-// A contacts file with a company column creates the contact and their
-// affiliation in one write (`core.affiliation.contact.create`), so no
-// affiliation is added by hand afterwards.
-inventory::submit! { Contribution::new(bilibi_bulk_data::RECORD_TYPES, "core/affiliation.namecards", Provenance { module: "core/affiliation", source: file!(), line: line!() }, &bilibi_bulk_data::RecordType {
-    label: "Namecard contacts", table: "persons", path: Some("/contacts/{id}"),
-    id: "person/id", import: Some(bilibi_bulk_data::Import {
-        capability: IMPORT, create: "core.affiliation.contact.create", duplicates: None,
         references: &[bilibi_bulk_data::Reference {
-            field: "organisation_id",
-            parent: None,
-            lookup: Some(bilibi_bulk_data::Lookup { read: "core.company.lookup", by: &["text"], noun: "company" }),
+            field: "person_id",
+            parent: Some("core/person.contacts"),
+            lookup: Some(bilibi_bulk_data::Lookup { read: "core.person.duplicates", by: "email", noun: "contact" }),
         }],
     }),
     export: None,

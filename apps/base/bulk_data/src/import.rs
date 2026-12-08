@@ -378,18 +378,19 @@ impl Work<'_> {
         structured: bool,
     ) -> Result<Planned> {
         let import = self.registered.import()?;
-        for field in &self.offered {
-            if let Some(default) = &field.default {
-                input
-                    .entry(field.name.clone())
-                    .or_insert_with(|| default.clone());
-            }
-        }
         let custom = self
             .registered
             .custom
             .map(|_| crate::custom::take(&mut input));
+        let defaults: Vec<(String, Value)> = self
+            .offered
+            .iter()
+            .filter_map(|field| Some((field.name.clone(), field.default.clone()?)))
+            .collect();
         let create_input = |mut input: Map<String, Value>| {
+            for (name, default) in &defaults {
+                input.entry(name.clone()).or_insert_with(|| default.clone());
+            }
             if let (Some(binding), Some(custom)) = (self.registered.custom, &custom) {
                 if !custom.is_empty() {
                     input.insert(binding.create_field.into(), json!(custom));
@@ -472,7 +473,7 @@ impl Work<'_> {
                 }
                 let mut fields = Map::new();
                 for name in &self.registered.update_fields {
-                    if self.registered.custom.is_some_and(|binding| binding.update_field == name) {
+                    if self.registered.custom.is_some_and(|binding| binding.update_field.rsplit('.').next() == Some(name.as_str())) {
                         continue;
                     }
                     let value = input.get(name).cloned().or_else(|| {
@@ -495,7 +496,12 @@ impl Work<'_> {
                 }
                 if let (Some(binding), Some(custom)) = (self.registered.custom, custom) {
                     if !custom.is_empty() {
-                        update.insert(binding.update_field.into(), json!(custom));
+                        match binding.update_field.split_once('.') {
+                            Some((holder, name)) => update.entry(holder).or_insert_with(|| json!({}))[name] = json!(custom),
+                            None => {
+                                update.insert(binding.update_field.into(), json!(custom));
+                            }
+                        }
                     }
                 }
                 Ok(Planned::Write {
@@ -554,7 +560,10 @@ impl Work<'_> {
         if value.is_empty() {
             return Ok(Ok(None));
         }
-        let Some(lookup) = field.lookup() else {
+        let Some(lookup) = field
+            .reference
+            .and_then(|reference| reference.lookup.as_ref())
+        else {
             return Ok(Err("cannot be looked up".into()));
         };
         let cache = (field.name.clone(), value.clone());
@@ -565,9 +574,7 @@ impl Work<'_> {
                 .and_then(|id| id));
         }
         let mut query = Map::new();
-        for by in lookup.by {
-            query.insert((*by).into(), Value::String(value.clone()));
-        }
+        query.insert(lookup.by.into(), Value::String(value.clone()));
         if self.registered.limited.get(lookup.read) == Some(&true) {
             query.insert("limit".into(), json!(2));
         }
@@ -584,9 +591,7 @@ impl Work<'_> {
                 Some(_) => Err(format!("\"{value}\" matches more than one {}", lookup.noun)),
             },
             Err(error) => match refusal(&error, &self.offered) {
-                Some(message) => Err(format!(
-                    "could not look up \"{value}\": {message} [{error:?}]"
-                )),
+                Some(message) => Err(format!("could not look up \"{value}\": {message}")),
                 None => return Err(error_of(error)),
             },
         };
@@ -1086,6 +1091,23 @@ impl Work<'_> {
         Ok(result)
     }
 
+    /// What a later row of the file would match this new record by. Only the
+    /// dry run needs it: the real run finds the committed record itself.
+    fn row_keys(&self, outcome: Outcome, input: &Value) -> ReservedValues {
+        let (Outcome::Create, Some(keys), Some(input)) =
+            (outcome, self.registered.row_keys, input.as_object())
+        else {
+            return ReservedValues::new();
+        };
+        if self.mapping.duplicates == Policy::Create {
+            return ReservedValues::new();
+        }
+        keys(input)
+            .into_iter()
+            .map(|key| ("base.bulk_data.row".to_owned(), key))
+            .collect()
+    }
+
     /// A dry-run row: the owner's preview of the write, nothing written.
     async fn check(
         &self,
@@ -1111,6 +1133,30 @@ impl Work<'_> {
                 input,
                 outcome,
             } => {
+                let keys = self.row_keys(outcome, &input);
+                if keys.iter().any(|key| prior.contains(key)) {
+                    let (outcome, message) = match self.mapping.duplicates {
+                        Policy::Update => (
+                            Outcome::Update,
+                            "Matches an earlier row of this file, which it would update.",
+                        ),
+                        _ => (
+                            Outcome::Skip,
+                            "Matches an earlier row of this file, so it would be skipped.",
+                        ),
+                    };
+                    return Ok(Recorded {
+                        row,
+                        outcome,
+                        record: None,
+                        version: None,
+                        key,
+                        message: Some(message.into()),
+                        links: Vec::new(),
+                        data,
+                        reservations,
+                    });
+                }
                 match self
                     .bulk
                     .jobs
@@ -1130,6 +1176,7 @@ impl Work<'_> {
                     }) {
                     Ok((answer, added)) => {
                         reservations = added;
+                        reservations.extend(keys);
                         answer
                     }
                     Err(error) => match refusal(&error, &self.offered) {

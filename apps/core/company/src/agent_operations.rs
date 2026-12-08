@@ -334,43 +334,15 @@ impl ReadHandler for Get {
 
 enum Lookup {
     Duplicates,
-    Exact,
     Hierarchy,
 }
 impl ReadHandler for Lookup {
     fn owner(&self) -> &'static str {
         "core/company"
     }
-    /// Matching runs in a transaction of its own, under its timeout. An
-    /// exact lookup is a plain read, so an import can gather it.
+    /// Matching runs in a transaction of its own, under its timeout.
     fn on_unit(&self) -> bool {
-        !matches!(self, Self::Exact)
-    }
-    fn call<'a>(
-        &'a self,
-        client: &'a dyn OperationClient,
-        scope: &'a Scope,
-        input: &'a Value,
-    ) -> OperationFuture<'a> {
-        Box::pin(async move {
-            let client = client.sql_client().await?;
-            match self {
-                Self::Exact => {
-                    let found = crate::duplicates::exact(
-                        client,
-                        scope,
-                        input["text"]
-                            .as_str()
-                            .ok_or(bilibi_database::Error::Invalid)?,
-                    )
-                    .await?;
-                    Ok(serde_json::to_value(found)
-                        .map_err(|_| bilibi_database::Error::Internal)?
-                        .into())
-                }
-                _ => Err(bilibi_agent_api::Error::ChannelNotAllowed),
-            }
-        })
+        true
     }
     fn call_unit<'a>(
         &'a self,
@@ -393,16 +365,6 @@ impl ReadHandler for Lookup {
                     let found = crate::duplicates::duplicates(&tx, scope, &query).await;
                     serde_json::to_value(crate::duplicates::settle(tx, found).await?)
                 }
-                Self::Exact => serde_json::to_value(
-                    crate::duplicates::exact(
-                        &*client,
-                        scope,
-                        input["text"]
-                            .as_str()
-                            .ok_or(bilibi_database::Error::Invalid)?,
-                    )
-                    .await?,
-                ),
                 Self::Hierarchy => serde_json::to_value(
                     crate::hierarchy::hierarchy(
                         &*client,
@@ -419,6 +381,34 @@ impl ReadHandler for Lookup {
         })
     }
 }
+/// A plain read, so an import can gather it.
+struct Exact;
+impl ReadHandler for Exact {
+    fn owner(&self) -> &'static str {
+        "core/company"
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let client = client.sql_client().await?;
+            let given = |field: &str| input[field].as_str().or_else(|| input["text"].as_str());
+            let found = crate::duplicates::exact(
+                client,
+                scope,
+                given("name").unwrap_or_default(),
+                given("registration_number").unwrap_or_default(),
+            )
+            .await?;
+            Ok(serde_json::to_value(found)
+                .map_err(|_| bilibi_database::Error::Internal)?
+                .into())
+        })
+    }
+}
 fn duplicates_schema() -> Value {
     json!({"type":"object","properties":{
         "name":crate::web::fields::NAME.input(json!({"maxLength":160})), "website":crate::web::fields::WEBSITE.input(json!({"maxLength":255})), "email":crate::web::fields::EMAIL.input(json!({"maxLength":254})),
@@ -427,9 +417,14 @@ fn duplicates_schema() -> Value {
     }})
 }
 fn exact_schema() -> Value {
-    json!({"type":"object","required":["text"],"properties":{
-        "text":{"type":"string","maxLength":255,"description":"A company name or registration number, as typed or exported."}
+    json!({"type":"object","properties":{
+        "text":{"type":"string","maxLength":255,"description":"A company name or registration number, as typed or exported."},
+        "name":crate::web::fields::NAME.input(json!({"maxLength":160})),
+        "registration_number":crate::web::fields::REGISTRATION_NUMBER.input(json!({"maxLength":255}))
     }})
+}
+fn exact_output() -> Value {
+    json!({"type":"array","description":"At most two matching companies as id, name, status and version."})
 }
 fn duplicates_output() -> Value {
     json!({"type":"array","description":"Candidate id, name, status, score and matched_facts. Archived companies are included. Never chooses or merges."})
@@ -440,6 +435,29 @@ fn hierarchy_output() -> Value {
 
 struct Create;
 impl WriteHandler for Create {
+    fn validate_supplied_fields<'a>(
+        &'a self,
+        client: &'a dyn bilibi_tenancy::ReadClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = bilibi_agent_api::Result<()>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let (mut new, fields, ..) = parse(input)?;
+            new.code = None;
+            organisation::preview_create_with_hierarchy(
+                client,
+                scope,
+                &new,
+                &fields,
+                &ParentChanges::default(),
+            )
+            .await?
+            .map_err(invalid)?;
+            Ok(())
+        })
+    }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
         Some(bilibi_agent_api::CreatedRecord {
             kind: "company",
@@ -1602,7 +1620,12 @@ fn import_undo_output() -> Value {
 }
 
 inventory::submit! { Contribution::new(bilibi_bulk_data::CUSTOM_IMPORTS, "core.company.create", Provenance { module: "core/company", source: file!(), line: line!() }, &bilibi_bulk_data::CustomImport {
-    record_type: "company", create_field: "custom", update_field: "custom",
+    record_type: "company", create_field: "custom", update_field: "fields.custom",
+}) }
+
+inventory::submit! { Contribution::new(bilibi_bulk_data::IMPORT_MATCHING, "core.company.create", Provenance { module: "core/company", source: file!(), line: line!() }, &bilibi_bulk_data::ImportMatching {
+    duplicates: bilibi_bulk_data::Duplicates { read: "core.company.lookup", fields: &["name", "registration_number"], update: "core.company.update", update_id: "company_id", update_version: "version", update_fields: "fields" },
+    keys: crate::duplicates::match_keys,
 }) }
 
 inventory::submit! { Contribution::new(bilibi_bulk_data::IMPORT_UNDO, "core.company.create", Provenance { module: "core/company", source: file!(), line: line!() }, &bilibi_bulk_data::ImportUndo {
@@ -1613,7 +1636,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/company.agent", Proven
     operations: &[
         Operation { key: "core.company.duplicates", title: "Find duplicate companies", summary: "Find scored candidates from company names, registration numbers, websites, email domains and phone numbers.", keywords: &["reuse", "match", "organisation"], capability: LIST, input: duplicates_schema, output: duplicates_output, handler: Handler::Read(&Lookup::Duplicates), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.hierarchy", title: "Read a company hierarchy", summary: "Read a bounded parent chain and subsidiary tree.", keywords: &["parent", "subsidiary", "tree"], capability: VIEW, input: get_schema, output: hierarchy_output, handler: Handler::Read(&Lookup::Hierarchy), channels: Channels::Every, step_up: &[] },
-        Operation { key: "core.company.lookup", title: "Find a company by name or registration number", summary: "Find companies whose registration number or name is exactly the given text, ignoring case, punctuation and spacing.", keywords: &["find", "match", "organisation", "import"], capability: LIST, input: exact_schema, output: duplicates_output, handler: Handler::Read(&Lookup::Exact), channels: Channels::Every, step_up: &[] },
+        Operation { key: "core.company.lookup", title: "Find a company by name or registration number", summary: "Find companies with this registration number or name, ignoring case, punctuation, spacing and how Sdn Bhd is spelled.", keywords: &["find", "match", "organisation", "import"], capability: LIST, input: exact_schema, output: exact_output, handler: Handler::Read(&Exact), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.create", title: "Create a company", summary: "Create an organisation in your tenant after searching for an existing company.", keywords: &["add", "organisation", "business"], capability: CREATE, input: create_schema, output: create_output, handler: Handler::SafeWrite(&Create), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.import.undo", title: "Remove an imported company", summary: "Remove an unchanged company created by an import that is currently being undone. Referenced or primary companies are left in place.", keywords: &["organisation", "import", "undo"], capability: CREATE, input: import_undo_schema, output: import_undo_output, handler: Handler::SafeWrite(&ImportUndo), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.company.update", title: "Update a Company's fields", summary: "Review and update the current Company's own facts, legal entity type, structured metadata, business activities, contributed fields and custom fields, or another Company's with tenant-wide administration reach.", keywords: &["edit", "update", "legal name", "registration", "tax", "legal entity", "metadata", "business activity", "email", "phone", "website", "segment", "choice"], capability: UPDATE, input: update_schema, output: update_output, handler: Handler::SafeWrite(&Update), channels: Channels::Every, step_up: &[] },

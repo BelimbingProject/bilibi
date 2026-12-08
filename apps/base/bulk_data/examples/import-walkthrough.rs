@@ -630,7 +630,7 @@ async fn main() -> Result<(), Failure> {
                 run,
                 &json!({"fields": [
                     {"field": "person_id", "column": "Email"},
-                    {"field": "organisation_id", "column": "Company"}
+                    {"field": "company", "column": "Company"}
                 ]}),
             )
             .await?;
@@ -643,49 +643,84 @@ async fn main() -> Result<(), Failure> {
     }
 
     println!("\n== a contacts file with a company column creates the affiliation too");
-    let namecards = admin
+    let employed = admin
         .upload(
             db,
-            "core/affiliation.namecards",
-            "namecards.csv",
+            "core/person.contacts",
+            "employed.csv",
             &csv(
-                "Contact,Company,Title",
+                "Contact Name,Company Name",
                 [
-                    "Namecard Person,Exact Lookup Sdn Bhd,Manager".into(),
-                    "Unlinked Person,Nowhere Holdings,Owner".into(),
+                    "Employed Person,EXACT LOOKUP SDN. BHD.".into(),
+                    "Free Person,".into(),
+                    "Unlinked Person,Nowhere Holdings".into(),
                 ],
             ),
         )
         .await?;
-    let namecard_run = admin
+    let employed_run = admin
         .pass(
             db,
             "base.bulk_data.import.start",
-            namecards,
+            employed,
             &json!({"fields": [
-                {"field": "name", "column": "Contact"},
-                {"field": "organisation_id", "column": "Company"},
-                {"field": "title", "column": "Title"}
+                {"field": "name", "column": "Contact Name"},
+                {"field": "company", "column": "Company Name"}
             ]}),
         )
         .await?;
-    counts("namecard contacts", &namecard_run);
-    if namecard_run.run.create != 1 || namecard_run.run.error != 1 {
-        return Err(
-            "a namecard import must create the found company's contact and refuse the missing one"
-                .into(),
-        );
-    }
-    admin.errors(db, namecards, "run", 5).await;
-    println!(
-        "    linked affiliations for the found company: {}",
-        sql.query_one(
-            "SELECT count(*) FROM person_affiliations a JOIN persons p ON p.tenant_id=a.tenant_id AND p.id=a.person_id WHERE a.tenant_id=1 AND p.name='Namecard Person'",
+    counts("contacts with a company", &employed_run);
+    admin.errors(db, employed, "run", 5).await;
+    let linked: i64 = sql
+        .query_one(
+            "SELECT count(*) FROM person_affiliations a JOIN persons p ON p.tenant_id=a.tenant_id AND p.id=a.person_id WHERE a.tenant_id=1 AND p.name='Employed Person'",
             &[],
         )
         .await?
-        .get::<_, i64>(0)
-    );
+        .get(0);
+    if employed_run.run.create != 2 || employed_run.run.error != 1 || linked != 1 {
+        return Err(
+            "contacts must link the found company, keep a blank one and refuse a missing one"
+                .into(),
+        );
+    }
+
+    println!("\n== likely duplicate companies are skipped, in the dry run and the run");
+    let twins = admin
+        .upload(
+            db,
+            "core.company.create",
+            "twins.csv",
+            &csv(
+                "Company Name,Reg No",
+                [
+                    "Tan & Sons Hardware Sdn Bhd,".into(),
+                    "TAN & SONS HARDWARE SDN. BHD.,".into(),
+                    "Exact lookup Sendirian Berhad,".into(),
+                    "Another Name,2024-999-888".into(),
+                ],
+            ),
+        )
+        .await?;
+    let twin_mapping = json!({"fields": [
+        {"field": "name", "column": "Company Name"},
+        {"field": "registration_number", "column": "Reg No"}
+    ]});
+    for action in [
+        "base.bulk_data.import.preview",
+        "base.bulk_data.import.start",
+    ] {
+        let finished = admin.pass(db, action, twins, &twin_mapping).await?;
+        counts(action, &finished);
+        let pass = if action.ends_with("preview") {
+            finished.preview
+        } else {
+            finished.run
+        };
+        if pass.create != 1 || pass.skip != 3 {
+            return Err(format!("{action} must create one company and skip three").into());
+        }
+    }
 
     println!("\n== a grant revoked mid-run refuses the remaining rows");
     let revoked = admin

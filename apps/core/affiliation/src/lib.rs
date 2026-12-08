@@ -2,6 +2,7 @@
 mod agent_operations;
 mod contact_lookup;
 pub mod contributions;
+mod employer;
 pub mod identity;
 pub mod model;
 mod privacy;
@@ -205,6 +206,7 @@ inventory::submit! {
         services: &[bilibi_module_registry::Service { id: SERVICE, factory: |services| {
             CHANGES.set(broadcast::channel(128).0).map_err(|_| bilibi_module_registry::RegistryError::Service("duplicate affiliation change sender".into()))?;
             agent_operations::bind(services.get("base/tenancy.parties")?, services.get(bilibi_bulk_data::SERVICE)?)?;
+            bilibi_person::bind_employers(Arc::new(employer::AffiliationEmployers))?;
             Ok(Arc::new(AffiliationService {
                 mutations: services.get("base/database.mutations")?,
                 authentication: services.get("base/tenancy.authentication")?,

@@ -41,6 +41,7 @@ pub use record::{
     BulkUpdate, Duplicates, Export, Field, Import, Kind, Lookup, RecordType, Reference, Structure,
     RECORD_TYPES,
 };
+pub use record::{ImportMatching, IMPORT_MATCHING};
 pub use result::{ImportOutcome, ImportResult, ImportResults, ResultLink, IMPORT_RESULTS};
 pub use store::{
     Counts, Outcome, Pass, RowResult, Run, RunState, SavedMapping, UndoCounts, UndoOutcome,

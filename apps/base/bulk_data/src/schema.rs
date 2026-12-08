@@ -310,6 +310,6 @@ pub(crate) fn field_json(field: &Field) -> Value {
         "required": field.required,
         "choices": field.choices,
         "parent": field.reference.and_then(|r| r.parent),
-        "lookup": field.lookup().map(|lookup| json!({"by": lookup.by, "noun": lookup.noun})),
+        "lookup": field.reference.and_then(|r| r.lookup.as_ref()).map(|lookup| json!({"by": lookup.by, "noun": lookup.noun})),
     })
 }

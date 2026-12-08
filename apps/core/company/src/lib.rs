@@ -40,6 +40,7 @@ pub use contributions::{CAPABILITIES, CREATE, DELETE, LIST, TENANT_WIDE, UPDATE,
 pub use duplicates::{
     create_matches, duplicates, CreateAnyway, CreateMatches, DuplicateCandidate, DuplicateQuery,
 };
+pub use duplicates::{exact as find_exact, ExactMatch};
 pub use hierarchy::{Hierarchy, HierarchyNode};
 // Departments, and the head directory another owner binds (K3).
 pub use departments::{

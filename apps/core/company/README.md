@@ -193,7 +193,7 @@ edits are rejected in the domain too.
 
 ## Agent operations
 
-`agent_operations.rs` registers `core.company.list`, `core.company.get`, `core.company.reachable` (the companies the caller may work in, see [The current company](#the-current-company)), `core.company.duplicates`, `core.company.lookup` (an exact name or registration number, for an import column) and `core.company.hierarchy` (see [Duplicate candidates](#duplicate-candidates) and [Company hierarchies](#company-hierarchies)).
+`agent_operations.rs` registers `core.company.list`, `core.company.get`, `core.company.reachable` (the companies the caller may work in, see [The current company](#the-current-company)), `core.company.duplicates`, `core.company.lookup` (at most two companies with a registration number or name, ignoring case, punctuation, spacing and how Sdn Bhd is spelled; imports use it to find duplicates) and `core.company.hierarchy` (see [Duplicate candidates](#duplicate-candidates) and [Company hierarchies](#company-hierarchies)).
 
 `core.company.create` validates the draft, previews [duplicate candidates](#duplicate-candidates) and reserves the proposed code within the plan. It saves scalar, contributed and custom fields along with the optional JSON objects `scope_activities` and `metadata` in the plan's transaction.
 

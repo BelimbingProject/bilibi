@@ -33,12 +33,67 @@ fn parse<T: for<'a> Deserialize<'a>>(value: &Value) -> bilibi_agent_api::Result<
 fn create_input(input: &Value) -> bilibi_agent_api::Result<(PersonInput, Option<String>, Custom)> {
     let mut identity = input.clone();
     let object = identity.as_object_mut().ok_or(Error::Invalid)?;
+    object.remove("company");
     let code = object
         .remove("code")
         .map(|value| value.as_str().map(str::to_owned).ok_or(Error::Invalid))
         .transpose()?;
     let values = custom::patch(&object.remove("custom").unwrap_or(Value::Null))?;
     Ok((parse(&identity)?, code, values))
+}
+pub type EmployerFuture<'a, T> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = bilibi_agent_api::Result<T>> + Send + 'a>>;
+/// The companies a contact can be created with, answered by the owner of
+/// affiliations, which depends on this module and so is bound at start-up.
+pub trait Employers: Send + Sync {
+    /// The one company a name or registration number means, checked for a new
+    /// affiliation; anything else is refused on `company`.
+    fn find<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        company: &'a str,
+    ) -> EmployerFuture<'a, i64>;
+    fn attach<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        person: PersonId,
+        company: i64,
+    ) -> EmployerFuture<'a, ()>;
+    /// Removes the unchanged affiliations made with the person, so that the
+    /// person's import can be undone.
+    fn release<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        person: PersonId,
+    ) -> EmployerFuture<'a, ()>;
+}
+static EMPLOYERS: OnceLock<Arc<dyn Employers>> = OnceLock::new();
+pub fn bind_employers(employers: Arc<dyn Employers>) -> bilibi_module_registry::Result<()> {
+    EMPLOYERS.set(employers).map_err(|_| {
+        bilibi_module_registry::RegistryError::Service("duplicate employer binding".into())
+    })
+}
+fn employers() -> bilibi_agent_api::Result<&'static dyn Employers> {
+    EMPLOYERS
+        .get()
+        .map(Arc::as_ref)
+        .ok_or(Error::Internal.into())
+}
+async fn employer(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    input: &Value,
+) -> bilibi_agent_api::Result<Option<i64>> {
+    match input["company"]
+        .as_str()
+        .filter(|company| !company.trim().is_empty())
+    {
+        Some(company) => employers()?.find(client, scope, company).await.map(Some),
+        None => Ok(None),
+    }
 }
 /// The update an input asks for. A contact its identity leaves out is kept as
 /// stored, and only `""` clears one: a plan built while a contact was hidden
@@ -285,7 +340,8 @@ impl WriteHandler for Write {
                             "has already been taken",
                         )])));
                     }
-                    json!({"summary":"Create person without an account or access grants", "identity":person})
+                    let company = employer(client, scope, input).await?;
+                    json!({"summary":"Create person without an account or access grants", "identity":person, "company_id":company})
                 }
                 Self::Update => {
                     // On the plan's own connection: a second pooled
@@ -361,7 +417,15 @@ impl WriteHandler for Write {
             let person = match self {
                 Self::Create => {
                     let (identity, code, values) = create_input(input)?;
-                    identity::create_with_code(tx, scope, &identity, code.as_deref(), &values).await
+                    let company = employer(tx.sql(), scope, input).await?;
+                    let person =
+                        identity::create_with_code(tx, scope, &identity, code.as_deref(), &values)
+                            .await
+                            .map_err(invalid)?;
+                    if let Some(company) = company {
+                        employers()?.attach(tx, scope, person.id, company).await?;
+                    }
+                    Ok(person)
                 }
                 Self::Update => {
                     let update = update_input(tx.sql(), scope, input, true).await?;
@@ -384,6 +448,7 @@ impl WriteHandler for Write {
                             version,
                         )
                         .await?;
+                    employers()?.release(tx, scope, person).await?;
                     identity::undo_import(tx, scope, person, version)
                         .await
                         .map_err(invalid)?;
@@ -405,8 +470,8 @@ fn identity_schema() -> Value {
 }
 fn create_schema() -> Value {
     let mut schema = identity_schema();
-    schema["properties"]["name"]["x-bilibi-headers"] =
-        json!(["company name", "customer", "contact name"]);
+    schema["properties"]["name"]["x-bilibi-headers"] = json!(["contact name", "full name"]);
+    schema["properties"]["company"] = json!({"type":"string","maxLength":255,"title":"Company","description":"Optional. The name or registration number of an existing company to affiliate the new person with.","x-bilibi-headers":["company name","employer"]});
     schema["properties"]["kind"]["default"] = json!("human");
     schema["properties"]["kind"]["x-bilibi-headers"] = json!(["type", "contact type"]);
     schema["properties"]["email"]["x-bilibi-headers"] = json!(["e-mail", "email address"]);
