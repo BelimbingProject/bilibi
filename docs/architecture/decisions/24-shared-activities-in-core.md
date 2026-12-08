@@ -77,7 +77,7 @@ Core records `core/activity.happened` (`base/events`) when a shared activity has
 
 ## Consequences
 
-`cx/activities` hands over the records, pages, panels, operations and capabilities; it keeps the timeline projection as a `core/activity.happened` subscriber. Capability, operation, route, table and record-kind names change from `cx.activities.*` to `core.activity.*` in the same change, with no aliases. Under the no-production-users rule (valid before 2027-01-01) the CX table is dropped in a new CX migration and disposable databases are recreated; nothing is copied across.
+`cx/activities` hands over the records, pages, panels, operations and capabilities; it keeps the timeline projection as a `core/activity.happened` subscriber. Capability, operation, route, table and record-kind names change from `cx.activities.*` to `core.activity.*` in the same change, with no aliases. A new migration converts the rows an installed site holds in the CX table before dropping it.
 
 Reminders depend on each tenant allowing the scheduler (Automation access). Without it no reminder is sent, and the To do stays empty.
 
