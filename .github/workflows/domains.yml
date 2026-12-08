@@ -71,7 +71,7 @@ jobs:
     needs: catalogue
     if: needs.catalogue.outputs.has_containers == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     outputs:
       finance_lint: ${{ matrix.phase == 'lint' && steps.composition.outputs.identity || '' }}
       finance_debug: ${{ matrix.phase == 'build' && matrix.build == 'check' && steps.composition.outputs.identity || '' }}

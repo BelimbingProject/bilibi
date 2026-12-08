@@ -18,7 +18,7 @@ use serde_json::json;
 use std::time::SystemTime;
 use tokio_postgres::{GenericClient, Row, Transaction};
 
-const SUMMARY_SELECT: &str = "SELECT c.id,c.agent_id,COALESCE(c.display_label,c.agent_id),c.seen_agent_ids,c.revoked_at,c.end_reason,c.self_reported_agents,c.observed_clients,c.created_at,c.approved_client,c.enabled_session_id,wt.name,c.permission_level,c.acting_tenant_id,c.acting_user_id,c.acting_company_id,c.tenant_id,c.user_id,c.identity_id,lr.reason,lr.occurred_at FROM core_agent_connections c LEFT JOIN tenants wt ON wt.id=COALESCE(c.acting_tenant_id,c.tenant_id) AND COALESCE(c.acting_tenant_id,c.tenant_id)<>$1 LEFT JOIN core_agent_connection_refusals lr ON lr.connection_id=c.id";
+const SUMMARY_SELECT: &str = "SELECT c.id,c.agent_id,COALESCE(c.display_label,c.agent_id),c.seen_agent_ids,c.revoked_at,c.end_reason,c.self_reported_agents,c.observed_clients,c.created_at,c.approved_client,c.enabled_session_id,wt.name,c.permission_level,c.acting_tenant_id,c.acting_user_id,c.acting_company_id,c.tenant_id,c.user_id,c.identity_id,COALESCE(c.handle,''),lr.reason,lr.occurred_at FROM core_agent_connections c LEFT JOIN tenants wt ON wt.id=COALESCE(c.acting_tenant_id,c.tenant_id) AND COALESCE(c.acting_tenant_id,c.tenant_id)<>$1 LEFT JOIN core_agent_connection_refusals lr ON lr.connection_id=c.id";
 
 /// Which AI connections a verified caller may read and control.
 #[derive(Clone, Copy, Debug)]
@@ -376,16 +376,19 @@ impl AgentAccess {
             None => bilibi_tenancy::AgentPermission::Full,
         };
         let permission = stored_permission.min(permission_cap);
+        let label: String = row.get(2);
+        let handle: String = row.get(19);
         Ok(ConnectionSummary {
             id: row.get(0),
             agent_id: row.get(1),
-            label: row.get(2),
+            label,
+            handle,
             seen_agent_ids: serde_json::from_value(row.get(3)).unwrap_or_default(),
             revoked_at,
             end_reason: row.get(5),
             last_refusal: row
-                .get::<_, Option<String>>(19)
-                .zip(row.get::<_, Option<SystemTime>>(20))
+                .get::<_, Option<String>>(20)
+                .zip(row.get::<_, Option<SystemTime>>(21))
                 .map(|(code, occurred_at)| crate::ConnectionRefusal { code, occurred_at }),
             self_reported_agents: serde_json::from_value(row.get(6)).unwrap_or_default(),
             observed_clients: serde_json::from_value(row.get(7)).unwrap_or_default(),
@@ -486,14 +489,34 @@ impl AgentAccess {
                     } else {
                         Vec::new()
                     };
+                    let mut changes = vec![change(
+                        "agent_connection",
+                        id,
+                        json!({"enabled":was_enabled,"permission":permission}),
+                        json!({"enabled":is_enabled,"session_bound":is_enabled,"permission":permission}),
+                    )];
+                    if !is_enabled {
+                        let (_, chat_changes) = crate::chat::fail_queued_for_connections_in(
+                            sql,
+                            &[id],
+                            None,
+                            crate::chat::REASON_SWITCHED_OFF,
+                        )
+                        .await?;
+                        changes.extend(chat_changes);
+                    } else if tenant_changed {
+                        let (_, chat_changes) = crate::chat::fail_queued_for_connections_in(
+                            sql,
+                            &[id],
+                            Some(old_working),
+                            crate::chat::REASON_TENANT_MOVED,
+                        )
+                        .await?;
+                        changes.extend(chat_changes);
+                    }
                     Ok((
                         (previous, conn_tenant, conn_user, conn_identity, cancelled),
-                        vec![change(
-                            "agent_connection",
-                            id,
-                            json!({"enabled":was_enabled,"permission":permission}),
-                            json!({"enabled":is_enabled,"session_bound":is_enabled,"permission":permission}),
-                        )],
+                        changes,
                     ))
                 })
             })
@@ -681,6 +704,8 @@ impl TenantSessionSwitch for AgentAccess {
                                 )
                             })
                             .collect();
+                        let detached_ids = affected_ids.clone();
+                        let mut moved_ids = Vec::new();
                         let portable_rows = sql
                             .query(
                                 "SELECT id,tenant_id,acting_tenant_id FROM core_agent_connections WHERE identity_id=$1 AND enabled_session_id=$2 AND revoked_at IS NULL ORDER BY id FOR UPDATE",
@@ -703,6 +728,7 @@ impl TenantSessionSwitch for AgentAccess {
                                     &[&id, &new_session, &next_acting_t, &next_acting_u],
                                 )
                                 .await?;
+                                moved_ids.push(id);
                             } else {
                                 sql.execute(
                                     "UPDATE core_agent_connections SET enabled_session_id=$2,acting_tenant_id=$3,acting_user_id=$4,updated_at=now() WHERE id=$1",
@@ -717,6 +743,24 @@ impl TenantSessionSwitch for AgentAccess {
                         }
                         let cancelled =
                             confirmations::cancel_pending_in(sql, &affected_ids).await?;
+                        let (_, detached_chat_changes) =
+                            crate::chat::fail_queued_for_connections_in(
+                                sql,
+                                &detached_ids,
+                                Some(from_tenant),
+                                crate::chat::REASON_SWITCHED_OFF,
+                            )
+                            .await?;
+                        changes.extend(detached_chat_changes);
+                        let (_, moved_chat_changes) =
+                            crate::chat::fail_queued_for_connections_in(
+                                sql,
+                                &moved_ids,
+                                Some(from_tenant),
+                                crate::chat::REASON_TENANT_MOVED,
+                            )
+                            .await?;
+                        changes.extend(moved_chat_changes);
                         Ok((cancelled, changes))
                     })
                 })

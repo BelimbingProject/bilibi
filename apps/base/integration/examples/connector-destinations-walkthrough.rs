@@ -8,21 +8,28 @@
 //! gives no address is the same refusal, so a tenant cannot tell which internal
 //! names exist. Public addresses are admitted; an allowed host or block
 //! connects to a local server on the checked address only, within one time
-//! limit. Refused setting values are named. Exits non-zero when a check fails.
+//! limit. An HTTP call pinned to a checked destination reaches only the checked
+//! address, even when the URL's name now resolves to an internal service (DNS
+//! rebinding). Refused setting values are named. Exits non-zero when a check
+//! fails.
 //! Run against a freshly migrated database.
 use bilibi_database::Db;
 use bilibi_database::MutationBoundary;
 use bilibi_integration::{
-    ConnectorPolicy, Unusable, CONNECTOR_ALLOWED_DESTINATIONS, CONNECTOR_PRIVATE_NETWORKS,
-    DESTINATION_REFUSED,
+    Call, ConnectorPolicy, Destination, Failure, Integration, Origin, Outgoing, Unusable,
+    CONNECTOR_ALLOWED_DESTINATIONS, CONNECTOR_PRIVATE_NETWORKS, DESTINATION_REFUSED, SERVICE,
 };
 use bilibi_module_registry::Services;
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::{Authentication, Scope};
 use serde_json::{json, Value};
 use std::{
+    io::{Read, Write},
     net::{SocketAddr, TcpListener},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -71,6 +78,60 @@ impl Proof {
     async fn policy(&self, db: &Db) -> Outcome<ConnectorPolicy> {
         let client = db.get().await?;
         Ok(ConnectorPolicy::load(&self.settings, &**client).await?)
+    }
+}
+
+/// A tiny HTTP server that answers every request with its own `name`, or with
+/// a redirect to `/elsewhere` on the request's own host for `/redirect`, and
+/// counts the requests it was sent.
+fn http_server(listener: TcpListener, name: &'static str) -> Arc<AtomicUsize> {
+    let seen = Arc::new(AtomicUsize::new(0));
+    let counter = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                match stream.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => request.extend_from_slice(&buffer[..read]),
+                }
+            }
+            counter.fetch_add(1, Ordering::SeqCst);
+            let reply = if request.starts_with(b"GET /redirect ") {
+                "HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+            } else {
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{name}",
+                    name.len()
+                )
+            };
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    seen
+}
+
+/// A call to `url`, pinned to `destination` when there is one. The body on a
+/// 200 answer, the status otherwise, or how it failed.
+async fn fetch(integration: &Integration, url: &str, destination: Option<&Destination>) -> String {
+    let outgoing = Outgoing::get(url).timeout(Duration::from_secs(5));
+    let outgoing = match destination {
+        Some(destination) => outgoing.pinned(destination),
+        None => outgoing,
+    };
+    let call = Call {
+        system: "connector-walkthrough".into(),
+        operation: "recording.fetch".into(),
+        ..Call::default()
+    };
+    match integration.send(Origin::System, &call, outgoing).await {
+        Ok(reply) if reply.status == 200 => String::from_utf8_lossy(&reply.body).into_owned(),
+        Ok(reply) => format!("status {}", reply.status),
+        Err(Failure::Invalid) => "invalid".into(),
+        Err(Failure::Transport { class, .. }) => class.into(),
+        Err(Failure::Unrecorded) => "unrecorded".into(),
     }
 }
 
@@ -143,6 +204,7 @@ async fn main() -> Outcome {
             .authenticate(&**client, 1, 4, "walkthrough".into())
             .await?
     };
+    let integration = services.get::<Integration>(SERVICE)?;
     let mut proof = Proof {
         settings: services.get::<Settings>("base/settings.store")?,
         boundary: services.get::<MutationBoundary>("base/database.mutations")?,
@@ -432,6 +494,107 @@ async fn main() -> Outcome {
             ("fe80::1", 993),
         ],
         DESTINATION_REFUSED,
+    );
+
+    println!("== an HTTP call connects only to the addresses the check admitted");
+    // The operator's phone system answers on 127.0.0.2; an internal service
+    // answers on 127.0.0.1 at the same port. `localhost` stands in for a
+    // tenant's name that gave the phone system's address to the check and now
+    // gives the internal one (DNS rebinding).
+    let (approved, internal, pbx_port) = loop {
+        let approved = TcpListener::bind("127.0.0.2:0")?;
+        let pbx_port = approved.local_addr()?.port();
+        if let Ok(internal) = TcpListener::bind(("127.0.0.1", pbx_port)) {
+            break (approved, internal, pbx_port);
+        }
+    };
+    let approved_seen = http_server(approved, "phone system");
+    let internal_seen = http_server(internal, "internal service");
+    proof.check(
+        "the operator allows the phone system's address",
+        proof
+            .put(
+                db,
+                CONNECTOR_ALLOWED_DESTINATIONS,
+                json!([format!("127.0.0.2:{pbx_port}")]),
+            )
+            .await?,
+    );
+    let policy = proof.policy(db).await?;
+    let checked = policy.resolve("127.0.0.2", pbx_port);
+    proof.check(
+        "the check admits the phone system's address",
+        checked.is_ok(),
+    );
+    let checked = checked.map_err(|Unusable| "the check refused the phone system")?;
+    proof.check(
+        "the name, checked again now that it resolves to the internal address, is refused",
+        verdict(&policy, "localhost", pbx_port) == DESTINATION_REFUSED,
+    );
+    let got = fetch(&integration, &format!("http://localhost:{pbx_port}/"), None).await;
+    proof.check(
+        &format!("without pinning, the name now reaches the internal service: {got}"),
+        got == "internal service",
+    );
+    let before = internal_seen.load(Ordering::SeqCst);
+    let got = fetch(
+        &integration,
+        &format!("http://localhost:{pbx_port}/recording"),
+        Some(&checked),
+    )
+    .await;
+    proof.check(
+        &format!("pinned to the checked destination, the same URL reaches the phone system: {got}"),
+        got == "phone system",
+    );
+    let got = fetch(
+        &integration,
+        &format!("http://pbx.invalid:{pbx_port}/recording"),
+        Some(&checked),
+    )
+    .await;
+    proof.check(
+        &format!("a pinned call never resolves the name again: a name that gives no address still reaches the phone system: {got}"),
+        got == "phone system",
+    );
+    let got = fetch(
+        &integration,
+        &format!("http://localhost:{pbx_port}/redirect"),
+        Some(&checked),
+    )
+    .await;
+    proof.check(
+        &format!("a pinned call returns a redirect instead of following it: {got}"),
+        got == "status 302",
+    );
+    let unchecked = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+    let got = fetch(
+        &integration,
+        &format!("http://localhost:{unchecked}/"),
+        Some(&checked),
+    )
+    .await;
+    proof.check(
+        &format!("a URL on a port the check did not cover sends nothing: {got}"),
+        got == "invalid",
+    );
+    let got = fetch(
+        &integration,
+        &format!("http://127.0.0.1:{pbx_port}/"),
+        Some(&checked),
+    )
+    .await;
+    proof.check(
+        &format!("a URL naming an address the check did not admit sends nothing: {got}"),
+        got == "invalid",
+    );
+    proof.check(
+        "the internal service saw none of the pinned calls",
+        internal_seen.load(Ordering::SeqCst) == before,
+    );
+    proof.check(
+        "the phone system saw each pinned call that was sent, and nothing else",
+        approved_seen.load(Ordering::SeqCst) == 3,
     );
 
     println!("== the operator's entries are checked when saved");

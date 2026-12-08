@@ -1,0 +1,9 @@
+{% import "components.html" as ui %}
+{% call ui::card(id="specimen-chat-thread", title="Message thread") %}
+<p class="text-sm text-ink-muted">Shared message thread for staff and AI conversations with status badges and failure reasons.</p>
+{{ chat_thread|safe }}
+{% endcall %}
+{% call ui::card(id="specimen-mention-input", title="Mention input") %}
+<p class="text-sm text-ink-muted">Shared @handle mention composer with handle chips and ARIA listbox autocomplete.</p>
+{{ mention_input|safe }}
+{% endcall %}

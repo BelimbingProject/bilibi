@@ -300,6 +300,12 @@ Set `PickerHit::instant` from the reader’s `DisplayContext::render` when a hit
 
 See [`base/system`](../system/README.md) for Banner colour on Server Instance.
 
+## MessageThread and MentionInput
+
+`MessageThread` (`src/chat.rs`, `templates/message_thread.html`) renders a paged chronological slice of `ThreadMessage` items with author, metadata, escaped `status_badge` and `when` (`Html`), plain-text body, optional failure reason, an `EmptyState` when empty, and optional `earlier_href` / `latest_href` navigation links (`<nav aria-label="Message history">`). The owning page parses its cursor query parameter on load and in `LiveInput::Params`, authorizes the viewer before querying, and bounds each slice.
+
+`MentionInput` (`src/chat.rs`, `templates/mention_input.html`) owns the `ChatMention` hook container, handle chips, ARIA listbox (`role="listbox"`, container-prefixed option IDs and `aria-activedescendant`), and textarea form (`Field` with its default-recipient guidance in `Field::hint`). Callers pass typed `choices: Vec<MentionChoice>` once; `MentionInput::handles_json` serializes them for the hook. The owning page rechecks authority, target handle eligibility, and message bounds on submit.
+
 ## Softphone
 
 `Softphone` renders a Domain-owned call projection: its last confirmed `CallPhase`, separate `PhoneHealth`, caller, action availability and an escaped `Html` screen-pop. Omit actions the actor cannot use; supply an unavailable reason for a temporarily disabled supported action. The shared control sends the enclosing page or panel its event with `action` and an opaque `version`. The owner binds the call in mounted state, checks the actor, current version and action again, and renders only an authoritative response. It owns transfer and conference inputs, provider I/O and the refusal text. Phone unavailability disables controls while preserving the last call phase and the rest of the page. On reconnect the owner reloads a scoped projection; event wakes are hints and must not be treated as ordered state.

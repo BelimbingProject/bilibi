@@ -5,6 +5,11 @@
 //! (ADR 10).
 mod audience_preview;
 pub use audience_preview::AudiencePreview;
+mod chat;
+pub use chat::{
+    valid_chat_id, ChatError, ChatFuture, ChatNextInput, ChatRefusal, ChatReplyInput,
+    ChatTransport, CHAT_MESSAGE_ID_ARGUMENT, CHAT_MESSAGE_ID_HEADER,
+};
 mod hello;
 pub use hello::{hello, HELLO_MESSAGE_LIMIT};
 mod input;

@@ -78,7 +78,8 @@ impl AgentAccess {
             let resource = resource.map(str::to_owned);
             let (version, link, expires) = (admitted.version, admitted.link, admitted.expires_at);
             let id: i64 = tx.mutate(move|sql|Box::pin(async move {
-                let id:i64 = sql.query_opt("INSERT INTO core_agent_connections(tenant_id,user_id,organisation_id,person_id,agent_id,client_id,resource,expires_at,provider_public,provider_version,provider_link,provider_token_hash) VALUES($1,$2,$3,$4,'Company identity provider','company-provider',$5,$6,$7,$8,$9,$10) ON CONFLICT(provider_token_hash) DO NOTHING RETURNING id", &[&tenant,&user,&organisation,&person,&resource,&expires,&public,&version,&link,&digest]).await?.ok_or(Error::Unauthorized)?.get(0);
+                let handle = crate::chat::allocate_handle_in(sql, tenant, user, None, "company-provider").await?;
+                let id:i64 = sql.query_opt("INSERT INTO core_agent_connections(tenant_id,user_id,organisation_id,person_id,agent_id,handle,client_id,resource,expires_at,provider_public,provider_version,provider_link,provider_token_hash) VALUES($1,$2,$3,$4,'Company identity provider',$11,'company-provider',$5,$6,$7,$8,$9,$10) ON CONFLICT(provider_token_hash) DO NOTHING RETURNING id", &[&tenant,&user,&organisation,&person,&resource,&expires,&public,&version,&link,&digest,&handle]).await?.ok_or(Error::Unauthorized)?.get(0);
                 Ok((id,vec![change("agent_connection",id,json!(null),json!({"provider":public,"expires_at":expires,"resource":resource}))]))
             })).await.map_err(refused)?;
             (id, None)

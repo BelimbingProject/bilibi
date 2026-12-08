@@ -3,13 +3,13 @@
 //! authentication or mutation audit. Bodies and headers are omitted unless a
 //! caller opts into bounded, mandatory-redacted structured previews.
 //!
-//! `send`/`stream` are the only outgoing HTTP path; `ConnectorPolicy` is the
-//! operator's check on where a connector's own socket may go; `record_incoming` and
-//! `record_incoming_system` are the API adapter seam, called once after
-//! dispatch. Recording is a machine measurement on an independent connection,
-//! outside the caller's transaction and outside mutation capture; manual
-//! deletion is an audited mutation. `web` is the API Exchanges list and
-//! detail (`/system/api-exchanges`).
+//! `send`/`stream` are the only outgoing HTTP path; `ConnectorPolicy` checks
+//! where a connector's own socket, or an `Outgoing::pinned` HTTP call, may go;
+//! `record_incoming` and `record_incoming_system` are the API adapter seam,
+//! called once after dispatch. Recording is a machine measurement on an
+//! independent connection, outside the caller's transaction and mutation
+//! capture; manual deletion is an audited mutation. `web` is the API Exchanges
+//! list and detail (`/system/api-exchanges`).
 mod agent;
 mod contributions;
 mod destination;
@@ -419,19 +419,41 @@ impl Integration {
     /// one of its connections, newest first, at most `limit`: what the person's
     /// own AI read and did. Bound by the scope's tenant and user, so it needs
     /// no capability; an operator's wider view is `list`.
+    ///
+    /// Scans at most the newest 1,000 incoming rows via the timeline index
+    /// before filtering out `exclude_operations`, keeping per-render work fixed
+    /// even when a polling app writes thousands of rows a day.
     pub async fn own_agent_activity(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         limit: i64,
+        exclude_operations: &[&str],
     ) -> Result<Vec<Summary>> {
+        const SCAN_LIMIT: i64 = 1000;
         if !(1..=300).contains(&limit) {
             return Err(Error::Invalid);
         }
+        let excluded: Vec<String> = exclude_operations.iter().map(|s| (*s).to_owned()).collect();
         let rows = client
             .query(
-                &format!("SELECT {SUMMARY} FROM base_integration_exchanges WHERE tenant_id=$1 AND user_id=$2 AND direction='incoming' AND connection_id IS NOT NULL ORDER BY occurred_at DESC,id DESC LIMIT $3"),
-                &[&scope.tenant(), &scope.user(), &limit],
+                &format!(
+                    "SELECT {SUMMARY} FROM (\
+                         SELECT id,{SUMMARY} FROM base_integration_exchanges \
+                         WHERE tenant_id=$1 AND user_id=$2 AND direction='incoming' \
+                           AND connection_id IS NOT NULL \
+                         ORDER BY occurred_at DESC,id DESC LIMIT $5\
+                     ) recent \
+                     WHERE NOT (operation = ANY($4)) \
+                     ORDER BY occurred_at DESC,id DESC LIMIT $3"
+                ),
+                &[
+                    &scope.tenant(),
+                    &scope.user(),
+                    &limit,
+                    &excluded,
+                    &SCAN_LIMIT,
+                ],
             )
             .await?;
         Ok(rows.iter().map(Summary::from_row).collect())

@@ -61,7 +61,7 @@
 </section>
 {% endif %}
 {% endif %}
-<p class="text-ink-muted">{{ manage_link }}</p>
+{% call ui::cluster(parts=footer_links) %}{% endcall %}
 </div>
 {% endcall %}
 {{ auto_save_modal }}

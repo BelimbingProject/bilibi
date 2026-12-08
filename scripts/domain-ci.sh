@@ -23,7 +23,78 @@ esac
 if [[ "$build" == check ]]; then
   export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
 fi
+# Share build output across the composed workspace and any standalone walkthrough workspace.
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}"
 step() { printf '\n== %s\n' "$*"; }
+
+check_walkthroughs() {
+  local shopt_nullglob
+  shopt_nullglob=$(shopt -p nullglob || true)
+  shopt -s nullglob
+  local manifests=(apps/domains/*/fixtures/walkthrough/Cargo.toml apps/extensions/*/fixtures/walkthrough/Cargo.toml)
+  eval "$shopt_nullglob"
+  if [[ ${#manifests[@]} -eq 0 ]]; then
+    return 0
+  fi
+
+  local entries
+  entries=$(python3 - "${manifests[@]}" <<'PY'
+import json, subprocess, sys, tomllib
+from pathlib import Path
+
+meta = json.loads(subprocess.check_output(
+    ["cargo", "metadata", "--no-deps", "--format-version", "1"], text=True
+))
+members = set(meta["workspace_members"])
+member_manifests = {
+    Path(pkg["manifest_path"]).resolve()
+    for pkg in meta["packages"]
+    if pkg["id"] in members
+}
+
+for raw in sys.argv[1:]:
+    manifest = Path(raw)
+    if manifest.resolve() in member_manifests:
+        print(f"{raw}\tmember")
+    elif "workspace" in tomllib.loads(manifest.read_text()):
+        print(f"{raw}\tworkspace")
+    else:
+        print(f"{raw}\tunreachable")
+PY
+  )
+
+  local manifest kind dir
+  while IFS=$'\t' read -r manifest kind; do
+    [[ -n "$manifest" ]] || continue
+    case "$kind" in
+      member)
+        # Already format-checked and clippy-checked by the root workspace pass above.
+        ;;
+      workspace)
+        dir=$(dirname "$manifest")
+        step "Format and lint walkthrough workspace (${manifest})"
+        cargo fmt --manifest-path "$manifest" --all -- --check
+        if [[ -f "$dir/Cargo.lock" ]]; then
+          cargo clippy --manifest-path "$manifest" --workspace --all-targets --locked -- -D warnings
+        else
+          # Seed from the composed Platform Cargo.lock so Cargo keeps the pinned
+          # dependency versions; --locked cannot be used because the root lockfile
+          # includes packages outside the walkthrough workspace.
+          (
+            lockfile="$dir/Cargo.lock"
+            trap 'rm -f "$lockfile"' EXIT
+            cp "$root/Cargo.lock" "$lockfile"
+            cargo clippy --manifest-path "$manifest" --workspace --all-targets -- -D warnings
+          )
+        fi
+        ;;
+      *)
+        echo "${manifest} is neither a [workspace] root nor a member of the root workspace" >&2
+        exit 1
+        ;;
+    esac
+  done <<< "$entries"
+}
 
 step 'Discovery refuses any container shape the Platform does not accept'
 python3 scripts/discover-modules.py
@@ -46,6 +117,7 @@ if [[ "$phase" != build ]]; then
   step "Format and lint every workspace member (profile: ${build})"
   cargo fmt --all -- --check
   cargo clippy --workspace --all-targets --locked -- -D warnings
+  check_walkthroughs
 fi
 if [[ "$phase" == lint ]]; then
   exit 0

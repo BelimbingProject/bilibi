@@ -2,7 +2,7 @@
 
 **Use it for:** every outgoing HTTP call, the log of incoming and outgoing exchanges, and checking where a connector's own socket (a mail server, a phone system) may connect.
 
-**Not for:** an HTTP client crate (`reqwest`, `hyper`, `ureq`) of your own, or a connector socket opened to a configured host without `ConnectorPolicy`.
+**Not for:** an HTTP client crate (`reqwest`, `hyper`, `ureq`) of your own, or a connector socket or HTTP call to a configured host that is not checked by `ConnectorPolicy` and pinned to what it checked.
 
 `base/integration` records incoming and outgoing HTTP exchanges in one log, `base_integration_exchanges`, and is the only outgoing HTTP client. Domain modules own request meaning, response parsing, retries and user-facing outcomes. API adapters own authentication and call the incoming recorder after dispatch. Business writes keep using the ordinary mutation audit. Exchange logging uses an independent connection so an HTTP exchange remains recorded if the caller’s transaction rolls back.
 
@@ -10,7 +10,7 @@ The service is `base/integration.exchanges` (`Integration`).
 
 An incoming request made by an AI app also records what it operated on, `Incoming::targets` (`agent_targets jsonb`, migration 006): one `Target` per operation with its registry key, the record kind its key belongs to (`Records::kind_of_operation`), a count and, for exactly one record, its id. It holds kinds and ids only, never names or values; the reader's panel looks a name up with its own access. Rows recorded earlier have an empty list. At most 20 targets are kept per row.
 
-A person's own agent requests are theirs to see without a capability: `own_agent_activity(client, scope, limit)` lists the newest incoming requests recorded under one of the account's agent connections (tenant and user from the scope), `own_agent_last_use` gives each connection's latest request time, and `subscribe_agent_activity` wakes a live panel when `record_incoming` stores a request with a connection id. Both reads use partial indexes over incoming rows with a connection id: `base_integration_exchanges_agent_timeline_idx` lets `own_agent_activity` read its newest rows in order and stop at its limit, and `base_integration_exchanges_agent_activity_idx` serves `own_agent_last_use`, so the status bar's per-page render does not scan the tenant's whole exchange log. The status bar's AI tag (Core Agent Access) is the reader. An operator's view over everyone's exchanges stays `list`, behind `admin.system.outbound-exchange.list`.
+A person's own agent requests are theirs to see without a capability: `own_agent_activity(client, scope, limit, exclude_operations)` lists the newest incoming requests recorded under one of the account's agent connections (tenant and user from the scope, scanning at most the newest 1,000 incoming rows via the timeline index and skipping excluded protocol/chat polling operations in SQL before applying the limit), `own_agent_last_use` gives each connection's latest request time, and `subscribe_agent_activity` wakes a live panel when `record_incoming` stores a request with a connection id. Both reads use partial indexes over incoming rows with a connection id: `base_integration_exchanges_agent_timeline_idx` lets `own_agent_activity` read its newest 1,000 rows in order with bounded work, and `base_integration_exchanges_agent_activity_idx` serves `own_agent_last_use`, so the status bar's per-page render does not scan the tenant's whole exchange log. The status bar's AI tag (Core Agent Access) is the reader. An operator's view over everyone's exchanges stays `list`, behind `admin.system.outbound-exchange.list`.
 
 ## Outgoing calls: use `send`/`stream`, not `reqwest` directly
 
@@ -55,6 +55,8 @@ The `Location` target, including a signed download query, is not stored.
 
 For URLs supplied by an untrusted caller, use `Outgoing::public_https()`. It accepts HTTPS only, resolves the host once, refuses non-public addresses, pins the accepted addresses for the TLS connection and disables proxies and redirects. Public certificate roots still verify the original host. Set a short timeout and body limit for metadata documents; never fetch an untrusted URL with the ordinary redirecting client.
 
+For an HTTP call to a server a tenant configured (a phone system's recording download, which may sit on a private network the operator opened), `public_https` refuses the private address. Check the host with `ConnectorPolicy` instead and pin the call to what it checked: see [HTTP to a configured server](#http-to-a-configured-server-outgoingpinned).
+
 ## Connector sockets: `ConnectorPolicy`
 
 A connector that speaks its own protocol to a server a tenant configures (IMAP, SMTP, a phone system's manager interface) opens a TCP socket, not an HTTP call, so `public_https` cannot guard it. Without a check, a tenant administrator could point it at the loopback, the installation's private network or a cloud metadata address, and read from its health codes which internal addresses answer. `ConnectorPolicy` is the installation's check, applied when connecting, not only when saving, so a name cannot be re-pointed after it was accepted.
@@ -75,12 +77,30 @@ let tcp = destination.connect(timeout)?; // only the checked addresses, one time
 - A connection kept open between uses (a phone system's event stream) asks `policy.admits(host, peer)` with a freshly loaded policy before each use, so a policy the operator tightened ends it.
 - Every failure before connecting is the one `Unusable`, which carries no reason: a name that gives no address, an address outside the policy, an empty host and port 0. A connector reports it as the one code `DESTINATION_REFUSED` (`destination_refused`), decided before anything is sent. It must not map any of these to a code of its own, such as `unreachable`: a tenant who could tell "no such name" from "a name that resolves to a forbidden address" could enumerate the installation's internal DNS names without making a connection. `unreachable` is only for a checked destination that did not accept in time.
 
+### HTTP to a configured server: `Outgoing::pinned`
+
+A connector that sends HTTP to a tenant's server (a recording download, a lookup that carries a password, or the URL such a lookup returns) checks the URL's host and port with `resolve` and pins the call to the result. Never send to a checked name without pinning: the ordinary client resolves the name again, and a name the tenant controls can answer the check with a public address and the connection with a private or metadata one (DNS rebinding).
+
+```rust
+// On the blocking pool, right before sending; port is the URL's port or its scheme's default.
+let destination = tokio::task::spawn_blocking(move || policy.resolve(&host, port)).await?
+    .map_err(|Unusable| ConnectorError::DestinationRefused)?; // report DESTINATION_REFUSED
+let reply = integration.send(origin, &call, Outgoing::get(url).pinned(&destination)).await?;
+```
+
+- The call connects only to `destination.addresses()`; the URL's host is never resolved again. A name that now gives another address, or none, changes nothing.
+- Proxies and redirects are off: a 3xx is the reply. A `Location` the server returns is a new URL: check its host and pin it like the first.
+- TLS still verifies the URL's host: against the public roots, and also the server's own store when the call asks `trust_system_roots()` (a private phone system whose authority the operator installed). The store is read once per process.
+- `Failure::Invalid`, sending and recording nothing: a URL whose port is not the checked one, or whose host is an address the check did not admit.
+- `public_https()` and `pinned` replace each other: the last one set applies.
+
 | Global operator setting (System Settings, group Connectors) | Default | Meaning |
 | --- | --- | --- |
 | `integration.connector_private_networks` | `false` | `true` admits the private ranges above. |
 | `integration.connector_allowed_destinations` | `[]` | At most 200 entries: `host` or `host:port` (a name: every address it resolves to is admitted), `a.b.c.d[/len][:port]` or `[v6[/len]][:port]` (an address or block). No port means any port. Anything else is refused when saved. |
 
-Proof: `examples/connector-destinations-walkthrough.rs` (in `scripts/run-walkthroughs.sh`) sets both settings as the operator on a disposable database and checks each class above, IPv4-mapped forms, names that resolve to local addresses, a name that gives no address getting exactly the refusal a forbidden name gets (with private networks closed and open), a public address admitted, an allowed name, address and block connecting to a local server on the checked address only, an allowed address that does not answer giving up within its one time limit, ports, a kept connection re-checked with `admits`, and the refused setting values.
+Proof: `examples/connector-destinations-walkthrough.rs` (in `scripts/run-walkthroughs.sh`) sets both settings as the operator on a disposable database and checks each class above, IPv4-mapped forms, names that resolve to local addresses, a name that gives no address getting exactly the refusal a forbidden name gets (with private networks closed and open), a public address admitted, an allowed name, address and block connecting to a local server on the checked address only, an allowed address that does not answer giving up within its one time limit, ports, a kept connection re-checked with `admits`, an HTTP call pinned to a checked address reaching it while its URL's name now resolves to an internal service (and never resolving the name again, not following a redirect, refusing an unchecked port or address), and the refused setting values.
+
 ## Customer-hosted scorers
 
 A reviewed Platform module or reviewed Extension contributes one `Scorer` under `SCORERS`. Customer-code Extensions are refused at boot. The contract fixes one event name, the exact field keys that leave, tenant consent/destination/signing-secret setting keys, a timeout and expiry, one action key, and each typed result's fixed JSON input. The three settings must be editable tenant definitions: boolean consent, a plain string destination and an encrypted string secret. This is the reviewed connector boundary; a reply supplies no action name or input.

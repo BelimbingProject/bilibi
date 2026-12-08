@@ -135,6 +135,7 @@ async fn mcp_call(
             authority,
             step_up,
             reviews,
+            chat: None,
         }),
         &message,
     )

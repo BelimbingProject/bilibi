@@ -186,6 +186,7 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
         authority: &authority,
         step_up: &app.step_up,
         reviews: &edge.reviews,
+        chat: Some(edge.access.as_ref()),
     };
     let mut outcome =
         protocol::dispatch(db, &edge.registry, &edge.plans, Some(session), &message).await;

@@ -1073,6 +1073,7 @@ async fn main() -> Result<(), Error> {
         authority: &agent,
         step_up: &step_up,
         reviews: &reviews,
+        chat: None,
     };
     let tool = |name: &str, arguments: Value| {
         json!({
