@@ -202,6 +202,45 @@ async fn main() -> Result<()> {
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+    // An ended discard job queues the next one an hour later while the file
+    // still waits, so a `discarding` row is never left without its job.
+    let ending_file = documents
+        .store_file(
+            db,
+            &scope,
+            Upload {
+                bytes: b"Ending proof\n",
+                file_name: "discard-ending.txt",
+            },
+        )
+        .await?;
+    let (ending_id, _) = ledger(&ending_file.artifact_id)
+        .await?
+        .ok_or("no ledger row")?;
+    let ended_job: i64 = client.query_one(
+        "SELECT id FROM base_queue_jobs WHERE tenant_id=$1 AND worker_id='core/document-file-discard' AND args->>'file'=$2::text AND state='scheduled'",
+        &[&tenant, &ending_id.to_string()],
+    ).await?.get(0);
+    client.execute(
+        "UPDATE base_queue_jobs SET state='cancelled', cancelled_at=now(), updated_at=now(), failure_code='probe_cancelled' WHERE id=$1",
+        &[&ended_job],
+    ).await?;
+    let mut next = None;
+    for _ in 0..150 {
+        next = client.query_opt(
+            "SELECT id,state,available_at > now() + interval '55 minutes' FROM base_queue_jobs WHERE tenant_id=$1 AND worker_id='core/document-file-discard' AND args->>'file'=$2::text AND id<>$3 ORDER BY id DESC LIMIT 1",
+            &[&tenant, &ending_id.to_string(), &ended_job],
+        ).await?;
+        if next.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let next = next.ok_or("the ended discard job queued nothing")?;
+    check(
+        next.get::<_, String>(1) == "scheduled" && next.get::<_, bool>(2),
+        &format!("file {ending_id}: an ended discard job queues the next one an hour later"),
+    )?;
     let _ = stop.send(true);
     let _ = worker.await;
     check(settled, "every discard job finished")?;

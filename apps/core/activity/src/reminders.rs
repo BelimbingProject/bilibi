@@ -149,7 +149,7 @@ impl Sweep {
         for reminder in reminded.iter().filter(|r| r.email) {
             self.mail(db, execution.tenant(), reminder).await;
             if reminder.kind.timed() {
-                self.queue_guests(db, execution.tenant(), reminder).await;
+                self.queue_guests(db, execution, reminder).await;
             }
         }
         Ok(())
@@ -272,8 +272,8 @@ impl Sweep {
     /// with someone to remind) as the assignee, else the creator: the job
     /// asks every invitation gate as that person, as an invitation does. A
     /// failure is logged and not retried, like the assignee's email.
-    async fn queue_guests(&self, db: &mut Db, tenant: i64, reminder: &Reminded) {
-        if let Err(error) = self.try_queue_guests(db, tenant, reminder).await {
+    async fn queue_guests(&self, db: &mut Db, execution: &Execution, reminder: &Reminded) {
+        if let Err(error) = self.try_queue_guests(db, execution, reminder).await {
             bilibi_module_registry::server_log!(
                 Error,
                 "error: activity {} guest reminders could not be queued: {error}",
@@ -281,7 +281,13 @@ impl Sweep {
             );
         }
     }
-    async fn try_queue_guests(&self, db: &mut Db, tenant: i64, reminder: &Reminded) -> Result<()> {
+    async fn try_queue_guests(
+        &self,
+        db: &mut Db,
+        execution: &Execution,
+        reminder: &Reminded,
+    ) -> Result<()> {
+        let tenant = execution.tenant();
         let Some(due) = reminder.due else {
             return Ok(());
         };
@@ -312,8 +318,9 @@ impl Sweep {
                 )
                 .await?;
             self.queue
-                .enqueue_for(
+                .enqueue_next(
                     &mut tx,
+                    execution,
                     &scope,
                     crate::guest_reminders::WORKER,
                     json!({"activity_id": reminder.id, "at": due.to_string(), "minutes": reminder.minutes}),

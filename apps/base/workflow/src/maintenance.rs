@@ -51,10 +51,14 @@ fn delivery_arguments(args: Value) -> Result<Value> {
 }
 inventory::submit! {Contribution::new(WORKERS,outbox::DELIVERY_WORKER,provenance!(),&Worker {max_attempts:outbox::DELIVERY_ATTEMPTS,validate:delivery_arguments})}
 inventory::submit! {Contribution::new(HANDLERS,outbox::DELIVERY_WORKER,provenance!(),&HandlerBinding {service:"base/workflow.delivery",capability:outbox::DELIVER})}
+/// The principal the transition outbox delivery runs as: delivering a
+/// committed transition is Platform work, not the transition author's command.
+pub const DELIVERY_PRINCIPAL: &str = "workflow-delivery";
 inventory::submit! {Contribution::new(bilibi_authz::VOCABULARY,"workflow.delivery.vocabulary",provenance!(),&bilibi_authz::VocabularyContribution {
     domains:&[],verbs:&["deliver"],capabilities:&[bilibi_authz::CapabilityDefinition::tenant(outbox::DELIVER)],
-    roles:&[],system_principals:&[],
+    roles:&[],system_principals:&[bilibi_authz::SystemPrincipalDefinition { name: DELIVERY_PRINCIPAL, capabilities: &[outbox::DELIVER] }],
 })}
+inventory::submit! { Contribution::new(bilibi_authz::STANDING_GRANTS, DELIVERY_PRINCIPAL, provenance!(), &bilibi_authz::StandingGrant { principal: DELIVERY_PRINCIPAL, capabilities: &[outbox::DELIVER] }) }
 inventory::submit! {Contribution::new(WORKERS,WORKER,provenance!(),&Worker {max_attempts:3,validate:|args|worker::validate(args,no_arguments)})}
 inventory::submit! {Contribution::new(HANDLERS,WORKER,provenance!(),&HandlerBinding {service:"base/workflow.maintenance",capability:EXECUTE})}
 inventory::submit! {Contribution::new(DEFINITIONS,"base/workflow-maintenance",provenance!(),&Definition {

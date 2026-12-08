@@ -49,6 +49,14 @@ impl Queue {
         worker_id: &str,
         args: Value,
     ) -> Result<JobRef> {
+        // A job's next slice must keep its `ai_connection_id`; only
+        // [`Queue::enqueue_next`] does, so a handler may not start one with
+        // this method by mistake.
+        if scope.channel() == bilibi_tenancy::Channel::Job {
+            return Err(Error::Refused(
+                "A job's next slice uses enqueue_next, not enqueue_for.".into(),
+            ));
+        }
         if scope.principal().is_some()
             || tx.context().tenant != scope.tenant()
             || tx.context().actor.kind != "user"

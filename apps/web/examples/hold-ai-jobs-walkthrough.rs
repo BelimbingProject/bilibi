@@ -65,6 +65,8 @@ static SLICE2_JOB_ID: AtomicI64 = AtomicI64::new(0);
 static SLICE2_RAN: AtomicBool = AtomicBool::new(false);
 static SLICE3_JOB_ID: AtomicI64 = AtomicI64::new(0);
 static SLICE3_RAN: AtomicBool = AtomicBool::new(false);
+/// Whether `Queue::enqueue_for` refused the slice's job-channel scope.
+static ENQUEUE_FOR_REFUSED: AtomicBool = AtomicBool::new(false);
 
 fn slice1_started() -> &'static Arc<Notify> {
     SLICE1_STARTED.get_or_init(|| Arc::new(Notify::new()))
@@ -109,6 +111,18 @@ impl Handler for SliceHandler {
             else {
                 return Outcome::Retry("tx_unavailable");
             };
+            // A job-channel scope may not start a new job: the next slice
+            // goes through enqueue_next so its AI marker carries.
+            let refused = matches!(
+                self.queue
+                    .enqueue_for(&mut tx, scope, SLICE_WORKER, json!({"slice": slice + 1}))
+                    .await,
+                Err(Error::Refused(_))
+            );
+            ENQUEUE_FOR_REFUSED.store(refused, Ordering::SeqCst);
+            if !refused {
+                return Outcome::Cancel("enqueue_for_not_refused");
+            }
             let Ok(next) = self
                 .queue
                 .enqueue_next(
@@ -1204,6 +1218,11 @@ async fn main() -> Result<()> {
                 s_slice3.hold_reason,
                 SLICE3_RAN.load(Ordering::SeqCst)
             ),
+        );
+        checks.check(
+            "Queue::enqueue_for refuses a job-channel scope; the slice continues with enqueue_next",
+            ENQUEUE_FOR_REFUSED.load(Ordering::SeqCst),
+            format!("refused={}", ENQUEUE_FOR_REFUSED.load(Ordering::SeqCst)),
         );
     }
 

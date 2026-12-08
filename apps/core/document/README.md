@@ -137,6 +137,7 @@ A file stored but never attached is removed at once when the dialog lets go of i
 - Every other case (a tab closed, a dropped connection, a refused copy, a discard that failed) waits for the job: storing a file queues a `core/document-file-discard` job, available 24 hours later, in the transaction that reserves its ledger row, so every stored file has its way out.
 - The job runs as the system principal `document-file-cleaner`, which holds only `core.document.discard.settle` (a standing grant). A file attached by then is left alone.
 - Otherwise the job moves the ledger row to `discarding`, which no write can attach ("is not a file you stored"), deletes its Artifact, then removes the row. Each step is audited as `System · document-file-cleaner`; a failed step retries with Queue's backoff.
+- A job that ends without finishing (cancelled, or out of attempts) is told to its owner by Queue's ending hook, as `document-file-cleaner`: while the row still waits (`stored` or `discarding`) it queues the next discard an hour later, so no file is left in `discarding` without its job.
 - A held upload's staged bytes stay Media's: its draft cleanup removes them.
 
 ## Tenant retention and due documents

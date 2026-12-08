@@ -521,7 +521,11 @@ using `TransitionEvent::event_key` for remote idempotency.
 
 A transition atomically writes owner effects, history, one
 `base_workflow_transition_outbox` row keyed by history ID and an immediate
-`base/workflow-transition-delivery` queue job. Initial records and comments
+`base/workflow-transition-delivery` queue job. The job is Platform delivery,
+not the transition author's command, so it is enqueued as the
+`workflow-delivery` system principal (standing grant for
+`workflow.transition.deliver`) from any transaction, impersonated or
+job-scoped included. Initial records and comments
 produce no transition event. Event facts contain the stored edge and immutable
 history, including status, version, attribution, comments and time. Delivery
 resolves tenant, subject, flow and owner through history's proven binding;
@@ -535,9 +539,10 @@ for up to five minutes) or the event is not due yet, the job retries with
 `transition_delivery_deferred` instead of completing. It has ten attempts,
 which Queue spreads over about 17 minutes, so a retry arrives after the lease
 has run out.
-The immediate job needs `workflow.transition.deliver`, which no product role
-carries: grant it to the roles that deliver (`core_admin`'s grant-all permits
-it; the walkthrough fixture's manager holds it).
+The immediate job needs `workflow.transition.deliver`. It runs as
+`workflow-delivery`, which holds it by standing grant so no tenant has to
+switch delivery on; a tenant's deny still wins, and the maintenance pass
+delivers the event anyway.
 
 `base/workflow-maintenance` appears on `/system/schedule` with a once-per-minute
 UTC recurrence, coalesced downtime and forbidden overlap. It stays unreviewed

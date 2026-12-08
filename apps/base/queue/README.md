@@ -15,7 +15,9 @@ supported. Callers cannot choose attempts, transport metadata, or actor identity
 
 Use `Queue::enqueue_for` with the sealed `Scope` and the owner's existing
 `MutationTransaction`. The audit context must match the tenant/user in that
-scope. Queue inserts through `mutate`, so insertion or audit failure poisons the
+scope. It refuses a job-channel scope (`Channel::Job`): a handler continues its
+work with `Queue::enqueue_next`, which carries the AI marker, or enqueues
+Platform work with `Queue::enqueue_system_within`. Queue inserts through `mutate`, so insertion or audit failure poisons the
 transaction. Owner writes, job insertion, and audit evidence commit or roll back
 together. A returned `JobRef` is provisional until the outer commit. Queue audit
 rows exclude arguments; jobs should contain references, never secrets.

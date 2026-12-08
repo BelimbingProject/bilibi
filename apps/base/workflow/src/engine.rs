@@ -347,32 +347,28 @@ impl Engine {
             Ok((fact,changes))
         })).await?;
         if matches!(operation, Operation::Transition) {
-            let queued = if let Some(principal) = delivery_scope.principal() {
-                let system =
-                    SystemScope::rehydrate(tx.sql(), delivery_scope.tenant(), Some(principal))
-                        .await;
-                match system {
-                    Ok(system) => {
-                        self.queue
-                            .enqueue_system(
-                                tx,
-                                &system,
-                                crate::outbox::DELIVERY_WORKER,
-                                json!({"history_id":fact.id}),
-                            )
-                            .await
-                    }
-                    Err(error) => Err(error),
+            // Delivery is Platform work, not the transition author's command,
+            // so it is enqueued as the delivery principal. This also works
+            // from an impersonated or job-scoped transaction, where
+            // `enqueue_for` refuses.
+            let queued = match SystemScope::rehydrate(
+                tx.sql(),
+                delivery_scope.tenant(),
+                Some(crate::maintenance::DELIVERY_PRINCIPAL),
+            )
+            .await
+            {
+                Ok(system) => {
+                    self.queue
+                        .enqueue_system_within(
+                            tx,
+                            &system,
+                            crate::outbox::DELIVERY_WORKER,
+                            json!({"history_id":fact.id}),
+                        )
+                        .await
                 }
-            } else {
-                self.queue
-                    .enqueue_for(
-                        tx,
-                        &delivery_scope,
-                        crate::outbox::DELIVERY_WORKER,
-                        json!({"history_id":fact.id}),
-                    )
-                    .await
+                Err(error) => Err(error),
             };
             if let Err(error) = queued {
                 // Even a pre-insert queue refusal must poison the caller's
