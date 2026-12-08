@@ -1566,6 +1566,7 @@ dependencies = [
  "inventory",
  "serde",
  "serde_json",
+ "tokio",
  "tokio-postgres",
 ]
 

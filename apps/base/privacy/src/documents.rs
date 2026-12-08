@@ -344,31 +344,26 @@ pub(crate) async fn export(
         let folder = key.replace(['/', '.'], "-");
         let mut files = Vec::with_capacity(refs.len());
         for (index, file) in refs.iter().enumerate() {
-            let (content_type, bytes) = match data
+            // Listed without bytes: a file that has not cleared its malware
+            // check never leaves, and a removed one cannot.
+            match data
                 .handler
                 .file(db, scope, &grant, &file.reference)
                 .await?
             {
-                File::Read {
-                    content_type,
-                    bytes,
-                } => (content_type, bytes),
-                // Listed without bytes: a file that has not cleared its
-                // malware check never leaves, and a removed one cannot.
                 File::Withheld(reason) => {
                     files.push(json!({"name": file.name, "withheld": reason.as_str()}));
-                    continue;
                 }
-            };
-            size += bytes.len();
-            if size > limit {
-                return Err(Error::Invalid);
+                read => {
+                    let path = format!("files/{folder}/{}-{}", index + 1, bundle_name(&file.name));
+                    let content_type =
+                        crate::bundle::write(&mut zip, options, &path, read, &mut size, limit)
+                            .await?;
+                    files.push(
+                        json!({"name": file.name, "path": path, "content_type": content_type}),
+                    );
+                }
             }
-            let path = format!("files/{folder}/{}-{}", index + 1, bundle_name(&file.name));
-            zip.start_file(path.as_str(), options)
-                .map_err(|_| Error::Internal)?;
-            zip.write_all(&bytes).map_err(|_| Error::Internal)?;
-            files.push(json!({"name": file.name, "path": path, "content_type": content_type}));
         }
         stores.push(json!({"store": key, "label": data.label, "records": row.get::<_, Value>(1), "files": files,
             "unconfirmed_matches": unconfirmed}));

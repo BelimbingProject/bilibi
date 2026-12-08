@@ -8,7 +8,7 @@
 //! (`base_media_playback_windows`): at least one record per reader, file
 //! and window, never one per seek.
 use super::{audit_download, DOWNLOADED};
-use crate::{release_if_idle, ByteRange, Error, FileStream, Media, Part, Result};
+use crate::{release_if_idle, storage, streams, ByteRange, Error, FileStream, Media, Part, Result};
 use bilibi_database::Db;
 use bilibi_tenancy::Scope;
 use serde_json::json;
@@ -77,6 +77,50 @@ impl Media {
         public_id: &str,
     ) -> Result<FileStream> {
         self.open_attachment_range(db, scope, public_id, None).await
+    }
+
+    /// The whole file, for a clean upload's settlement (Artifacts stores it
+    /// whole). Waits for one of [`streams::MAX_SETTLEMENTS`] slots and never a
+    /// browser stream slot, so open downloads cannot fail or delay it, and
+    /// concurrent settlements stay at four copies. The same owner and scan
+    /// checks as [`Media::open_attachment`], and the same download audit when
+    /// the bytes are returned. `Busy` is not an answer.
+    pub async fn read_attachment(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        public_id: &str,
+    ) -> Result<Vec<u8>> {
+        let (asset, roots) = {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            let (asset, _) = self.downloadable(&**client, scope, public_id).await?;
+            let roots = self.disks(&**client).await?;
+            (asset, roots)
+        };
+        release_if_idle(db);
+        let _slot = streams::settlements()
+            .acquire()
+            .await
+            .map_err(|_| Error::StorageUnavailable)?;
+        let bytes = match storage::open(&roots, &asset.disk, &asset.key).await? {
+            Some(opened) => Some(opened.read_all().await?),
+            None => None,
+        };
+        {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            let (current, trail) = self.downloadable(&**client, scope, public_id).await?;
+            if current.asset.id != asset.asset.id
+                || current.disk != asset.disk
+                || current.key != asset.key
+            {
+                return Err(Error::NotFound);
+            }
+            if bytes.is_some() {
+                audit_download(&**client, scope, DOWNLOADED, trail).await?;
+            }
+        }
+        release_if_idle(db);
+        bytes.ok_or(Error::StorageUnavailable)
     }
 
     /// [`Media::open_attachment`] narrowed to one byte range, for a player that

@@ -424,6 +424,38 @@ async fn main() -> DbResult<()> {
         fetch(&media, db, &actor, &receipt.public_id).await,
     );
 
+    println!("== a settlement read does not take a browser stream slot (#1218)");
+    let mut held = Vec::new();
+    let mut full = false;
+    for _ in 0..128 {
+        match media.open_attachment(db, &actor, &receipt.public_id).await {
+            Ok(file) => held.push(file),
+            Err(bilibi_media::Error::Busy) => {
+                full = true;
+                break;
+            }
+            Err(error) => {
+                println!("filling stream slots failed: {error}");
+                return Err(bilibi_database::Error::Internal);
+            }
+        }
+    }
+    let slots = held.len();
+    let settled = media.read_attachment(db, &actor, &receipt.public_id).await;
+    let still_busy = matches!(
+        media.open_attachment(db, &actor, &receipt.public_id).await,
+        Err(bilibi_media::Error::Busy)
+    );
+    let bytes_match = matches!(settled, Ok(ref bytes) if bytes.as_slice() == PNG);
+    drop(held);
+    if !full || slots < 2 || !still_busy || !bytes_match {
+        println!(
+            "settlement read while stream slots are full failed (full={full} slots={slots} still_busy={still_busy} bytes_match={bytes_match})"
+        );
+        return Err(bilibi_database::Error::Internal);
+    }
+    println!("settlement read the file while all {slots} stream slots were taken");
+
     println!("== every delivery and every owner refusal is an audit action (#568)");
     // Alex Admin (4) viewing as Ada Manager (1), as an impersonated session does.
     let impersonated_reader = authentication

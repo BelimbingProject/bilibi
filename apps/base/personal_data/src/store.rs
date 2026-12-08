@@ -17,6 +17,7 @@ use std::{
     pin::Pin,
     sync::{Arc, OnceLock},
 };
+use tokio::io::AsyncRead;
 use tokio_postgres::Client;
 
 /// The catalog stores contribute to:
@@ -179,13 +180,21 @@ pub struct FileRef {
     pub name: String,
     pub content_type: String,
 }
-/// One file a store's export listed, read through its owner: its bytes, or
-/// why its owner keeps them back. A withheld file is listed in the bundle
-/// with its reason and no bytes, so it never fails the export.
+/// One file a store's export listed, read through its owner. `Read` is bytes
+/// the owner already holds (an artifact). `Stream` is read from disk as the
+/// bundle copies it, so the export does not also hold that file. A withheld
+/// file is listed in the bundle with its reason and no bytes, so it never
+/// fails the export.
 pub enum File {
     Read {
         content_type: String,
         bytes: Vec<u8>,
+    },
+    /// `len` bytes from `reader`, copied into the bundle in chunks.
+    Stream {
+        content_type: String,
+        len: u64,
+        reader: Pin<Box<dyn AsyncRead + Send>>,
     },
     Withheld(Withheld),
 }
@@ -348,8 +357,9 @@ pub trait Handler: Send + Sync {
         subject: &'a Subject,
         grant: &'a Disclosure,
     ) -> HandlerFuture<'a, Exported>;
-    /// One file the store's export listed, read through its owner, or
-    /// [`File::Withheld`] when its owner keeps the bytes back.
+    /// One file the store's export listed, read through its owner (`File::Read`
+    /// or `File::Stream`), or [`File::Withheld`] when its owner keeps the bytes
+    /// back. A stream is copied in chunks; the bundle does not hold that file.
     fn file<'a>(
         &'a self,
         _db: &'a mut Db,

@@ -7,7 +7,7 @@
 //! `base_media_assets`. Filesystem and database work cannot share a rollback,
 //! so calls that write, read, stream or remove stored bytes take `&mut Db`:
 //! Media owns its transactions (preventing a rolled-back file write) and
-//! releases any idle pooled connection across disk I/O and load-slot waits.
+//! releases any idle pooled connection across disk I/O and slot waits.
 //! `register_*` only records metadata for bytes an owner already placed, and
 //! composes into the owner's `MutationTransaction`.
 mod agent;
@@ -260,7 +260,7 @@ pub struct Media {
     scanner: OnceLock<Arc<dyn scan::Scanner>>,
     /// Stream slots and whole-file load slots (`streams.rs`).
     streams: Arc<Semaphore>,
-    loads: Semaphore,
+    loads: Arc<Semaphore>,
 }
 impl Media {
     async fn setting(&self, client: &(impl GenericClient + Sync), key: &str) -> Result<Value> {
@@ -1001,7 +1001,7 @@ inventory::submit! {
                     authentication: services.get("base/tenancy.authentication")?,
                     scanner: OnceLock::new(),
                     streams: Arc::new(Semaphore::new(streams::MAX_STREAMS)),
-                    loads: Semaphore::new(streams::MAX_LOADS),
+                    loads: Arc::new(Semaphore::new(streams::MAX_LOADS)),
                 }))
             }},
             Service { id: scan::HANDLER, factory: |services| {
