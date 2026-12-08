@@ -128,8 +128,7 @@ impl Write {
         let reached = layouts
             .parties
             .work_organisations(client, scope, &[layouts::PUBLISH])
-            .await
-            .map_err(Error::from)?;
+            .await?;
         if !reached.iter().any(|item| item.id == company) {
             bilibi_authz::authorize_key(client, scope, layouts::PUBLISH).await?;
             return Err(Error::Forbidden.into());
