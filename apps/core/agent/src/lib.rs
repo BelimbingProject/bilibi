@@ -62,7 +62,11 @@ use bilibi_tenancy::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime},
+};
 use tokio_postgres::{Row, Transaction};
 
 /// The built-in public client: no secret and no installation registration.
@@ -106,8 +110,8 @@ pub const ACCESS_TOKEN_SECONDS: i64 = 3600;
 /// and resource may present it again (covering concurrent client processes
 /// racing an hourly renewal) without triggering replay revocation.
 pub const REFRESH_REUSE_GRACE_SECONDS: i64 = 10;
-/// Associated-data owner for the sealed successor pair of a rotation.
-const GRACE_SUCCESSOR: &str = "core/agent.refresh-successor";
+/// Rotations kept for the reuse window; an entry is tiny and lives seconds.
+const GRACE_SUCCESSOR_LIMIT: usize = 1024;
 pub const SEEN_LIMIT: usize = 20;
 pub const UNSTATED: &str = "(not stated)";
 /// How long a registration outlives its last use or its last connection.
@@ -237,16 +241,6 @@ pub struct TokenResponse {
     pub expires_in: i64,
     pub scope: Option<String>,
 }
-/// The pair a rotation issued, kept sealed on the spent token for the grace
-/// window so a concurrent reuse returns the same grant.
-#[derive(Deserialize)]
-struct GraceSuccessor {
-    access_token: String,
-    refresh_token: String,
-    expires_in: i64,
-    scope: Option<String>,
-}
-
 /// Stable claims of a live access token, before any tenant scope exists. The
 /// host's agent authentication (E5) seals these into a scope with an agent
 /// facet; they are never a scope themselves.
@@ -501,6 +495,9 @@ pub struct AgentAccess {
     chat_changes: tokio::sync::broadcast::Sender<bilibi_ui::page::Change>,
     /// Per-connection reply rate limiter for `chat_reply`.
     chat_reply_throttle: Throttle,
+    /// Successor pairs of recent rotations, held in memory only for the reuse
+    /// window so a concurrent renewal returns the same grant and chain.
+    grace_successors: Mutex<HashMap<Vec<u8>, (TokenResponse, Instant)>>,
     /// Host-provided PostgreSQL LISTEN/NOTIFY relay for `chat_next` waits.
     notifications: Option<Arc<bilibi_database::Notifications>>,
     session_bridge: std::sync::Once,
@@ -1331,12 +1328,13 @@ impl AgentAccess {
                 OAuthError::InvalidClient
             });
         }
+        let digest = secrets::digest(refresh_token);
         let client = db.get_mut().await?;
         // Locate the immutable parent first, then lock parent before token.
         let found = client
             .query_opt(
                 "SELECT id,connection_id FROM core_agent_tokens WHERE token_hash=$1 AND kind='refresh'",
-                &[&secrets::digest(refresh_token)],
+                &[&digest],
             )
             .await?
             .ok_or(OAuthError::InvalidGrant)?;
@@ -1353,7 +1351,7 @@ impl AgentAccess {
         let token = tx
             .sql()
             .query_one(
-                "SELECT used_at IS NOT NULL AS used,used_at>=now()-make_interval(secs => $2::double precision) AS within_grace,expires_at>now() AS live,successor_sealed FROM core_agent_tokens WHERE id=$1 FOR UPDATE",
+                "SELECT used_at IS NOT NULL AS used,used_at>=now()-make_interval(secs => $2::double precision) AS within_grace,expires_at>now() AS live FROM core_agent_tokens WHERE id=$1 FOR UPDATE",
                 &[&token_id, &(REFRESH_REUSE_GRACE_SECONDS as f64)],
             )
             .await?;
@@ -1378,64 +1376,21 @@ impl AgentAccess {
         }
         self.live(tx.sql(), &connection).await?;
         if used {
-            let Some(sealed) = token.get::<_, Option<Value>>("successor_sealed") else {
-                // A spent token from before a successor was sealed: never
-                // start a second chain, but do not call it theft either.
+            // A reuse inside the window returns the pair the first rotation
+            // issued, so it starts no second chain. Without that pair (another
+            // process, or a restart) refuse rather than chain.
+            let Some(tokens) = self.grace_successor(&digest)? else {
                 tx.rollback().await?;
                 return Err(OAuthError::InvalidGrant);
             };
-            let successor =
-                self.settings
-                    .open_owned(GRACE_SUCCESSOR, connection.tenant, token_id, &sealed)?;
-            let successor: GraceSuccessor = serde_json::from_value(successor)
-                .map_err(|_| OAuthError::Other(Error::Internal))?;
             tx.commit().await?;
-            return Ok(TokenResponse {
-                access_token: successor.access_token,
-                refresh_token: successor.refresh_token,
-                token_type: "Bearer",
-                expires_in: successor.expires_in,
-                scope: successor.scope,
-            });
+            return Ok(tokens);
         }
-        if !used {
-            tx.mutate(move |sql| {
-                Box::pin(async move {
-                    sql.execute(
-                        "UPDATE core_agent_tokens SET used_at=now() WHERE id=$1",
-                        &[&token_id],
-                    )
-                    .await?;
-                    Ok((
-                        (),
-                        vec![change(
-                            "agent_token",
-                            token_id,
-                            json!({"used":false}),
-                            json!({"used":true}),
-                        )],
-                    ))
-                })
-            })
-            .await?;
-        }
-        let tokens = self.issue(&mut tx, &connection).await?;
-        let sealed = self.settings.seal_owned(
-            GRACE_SUCCESSOR,
-            connection.tenant,
-            token_id,
-            &json!({
-                "access_token": tokens.access_token.clone(),
-                "refresh_token": tokens.refresh_token.clone(),
-                "expires_in": tokens.expires_in,
-                "scope": tokens.scope.clone(),
-            }),
-        )?;
         tx.mutate(move |sql| {
             Box::pin(async move {
                 sql.execute(
-                    "UPDATE core_agent_tokens SET successor_sealed=$2 WHERE id=$1",
-                    &[&token_id, &sealed],
+                    "UPDATE core_agent_tokens SET used_at=now() WHERE id=$1",
+                    &[&token_id],
                 )
                 .await?;
                 Ok((
@@ -1443,15 +1398,55 @@ impl AgentAccess {
                     vec![change(
                         "agent_token",
                         token_id,
-                        json!({"grace_successor":false}),
-                        json!({"grace_successor":true,"connection_id":connection_id}),
+                        json!({"used":false}),
+                        json!({"used":true}),
                     )],
                 ))
             })
         })
         .await?;
+        let tokens = self.issue(&mut tx, &connection).await?;
+        self.remember_grace_successor(digest, &tokens)?;
         tx.commit().await?;
         Ok(tokens)
+    }
+    /// The successor pair of a rotation still inside the reuse window, if this
+    /// process issued it. Raw tokens are held in memory, never stored.
+    fn grace_successor(
+        &self,
+        digest: &[u8],
+    ) -> std::result::Result<Option<TokenResponse>, OAuthError> {
+        let mut cache = self
+            .grace_successors
+            .lock()
+            .map_err(|_| OAuthError::Other(Error::Internal))?;
+        let now = Instant::now();
+        cache.retain(|_, (_, expires)| *expires > now);
+        Ok(cache.get(digest).map(|(tokens, _)| tokens.clone()))
+    }
+    /// Keep one rotation's successor for the reuse window, without extending it.
+    fn remember_grace_successor(
+        &self,
+        digest: Vec<u8>,
+        tokens: &TokenResponse,
+    ) -> std::result::Result<(), OAuthError> {
+        let mut cache = self
+            .grace_successors
+            .lock()
+            .map_err(|_| OAuthError::Other(Error::Internal))?;
+        let now = Instant::now();
+        cache.retain(|_, (_, expires)| *expires > now);
+        if cache.len() >= GRACE_SUCCESSOR_LIMIT {
+            cache.clear();
+        }
+        cache.insert(
+            digest,
+            (
+                tokens.clone(),
+                now + Duration::from_secs(REFRESH_REUSE_GRACE_SECONDS as u64),
+            ),
+        );
+        Ok(())
     }
     /// Opaque credential lookup before a tenant is known: the one unscoped
     /// connection read. Returns stable claims only, never a scope.
@@ -2605,7 +2600,7 @@ inventory::submit! {
     bilibi_module_registry::Module {
         id: "core/agent", layer: bilibi_module_registry::Layer::Core,
         dependencies: &["base/database", "base/settings", "base/session", "base/tenancy", "base/integration", "base/agent_api", "base/records", "base/audit", "base/authz", "base/party_ids", "base/ui", "base/menu", "base/personal_data", "base/datetime", "base/locale", "base/system", "base/step_up", "base/queue", "base/schedule", "core/user", "core/company"],
-        migrations: &[MIGRATION, SELF_REPORT_MIGRATION, ("core-agent-access-003-client-identity", include_str!("../migrations/003-client-identity.sql")), ("core-agent-access-004-client-registration", include_str!("../migrations/004-client-registration.sql")), ("core-agent-access-005-provider-access", include_str!("../migrations/005-provider-access.sql")), ("core-agent-access-006-session-switch", include_str!("../migrations/006-session-switch.sql")), ("core-agent-access-007-session-holder-id", include_str!("../migrations/007-session-holder-id.sql")), ("core-agent-access-008-pending-authorization", include_str!("../migrations/008-pending-authorization.sql")), ("core-agent-access-009-connection-end-reason", include_str!("../migrations/009-connection-end-reason.sql")), ("core-agent-access-010-approved-session", include_str!("../migrations/010-approved-session.sql")), ("core-agent-access-011-device-resource", include_str!("../migrations/011-device-resource.sql")), ("core-agent-access-012-device-expiry-index", include_str!("../migrations/012-device-expiry-index.sql")), ("core-agent-access-013-acting-membership", include_str!("../migrations/013-acting-membership.sql")), ("core-agent-access-014-save-without-asking", include_str!("../migrations/014-save-without-asking.sql")), ("core-agent-access-015-confirmations", include_str!("../migrations/015-confirmations.sql")), ("core-agent-access-016-connection-permissions", include_str!("../migrations/016-connection-permissions.sql")), ("core-agent-access-017-portable-identity", include_str!("../migrations/017-portable-identity.sql")), ("core-agent-access-018-confirmation-target", include_str!("../migrations/018-confirmation-target.sql")), ("core-agent-access-019-confirmation-cancelled-by", include_str!("../migrations/019-confirmation-cancelled-by.sql")), ("core-agent-access-020-agent-chat", include_str!("../migrations/020-agent-chat.sql")), ("core-agent-access-021-chat-view-grant", include_str!("../migrations/021-chat-view-grant.sql")), ("core-agent-access-022-refusal-details", include_str!("../migrations/022-refusal-details.sql")), ("core-agent-access-023-chat-title-derived", include_str!("../migrations/023-chat-title-derived.sql")), ("core-agent-access-023-refresh-successor", include_str!("../migrations/023-refresh-successor.sql"))],
+        migrations: &[MIGRATION, SELF_REPORT_MIGRATION, ("core-agent-access-003-client-identity", include_str!("../migrations/003-client-identity.sql")), ("core-agent-access-004-client-registration", include_str!("../migrations/004-client-registration.sql")), ("core-agent-access-005-provider-access", include_str!("../migrations/005-provider-access.sql")), ("core-agent-access-006-session-switch", include_str!("../migrations/006-session-switch.sql")), ("core-agent-access-007-session-holder-id", include_str!("../migrations/007-session-holder-id.sql")), ("core-agent-access-008-pending-authorization", include_str!("../migrations/008-pending-authorization.sql")), ("core-agent-access-009-connection-end-reason", include_str!("../migrations/009-connection-end-reason.sql")), ("core-agent-access-010-approved-session", include_str!("../migrations/010-approved-session.sql")), ("core-agent-access-011-device-resource", include_str!("../migrations/011-device-resource.sql")), ("core-agent-access-012-device-expiry-index", include_str!("../migrations/012-device-expiry-index.sql")), ("core-agent-access-013-acting-membership", include_str!("../migrations/013-acting-membership.sql")), ("core-agent-access-014-save-without-asking", include_str!("../migrations/014-save-without-asking.sql")), ("core-agent-access-015-confirmations", include_str!("../migrations/015-confirmations.sql")), ("core-agent-access-016-connection-permissions", include_str!("../migrations/016-connection-permissions.sql")), ("core-agent-access-017-portable-identity", include_str!("../migrations/017-portable-identity.sql")), ("core-agent-access-018-confirmation-target", include_str!("../migrations/018-confirmation-target.sql")), ("core-agent-access-019-confirmation-cancelled-by", include_str!("../migrations/019-confirmation-cancelled-by.sql")), ("core-agent-access-020-agent-chat", include_str!("../migrations/020-agent-chat.sql")), ("core-agent-access-021-chat-view-grant", include_str!("../migrations/021-chat-view-grant.sql")), ("core-agent-access-022-refusal-details", include_str!("../migrations/022-refusal-details.sql")), ("core-agent-access-023-chat-title-derived", include_str!("../migrations/023-chat-title-derived.sql"))],
         services: &[bilibi_module_registry::Service { id: "core/agent.grants", factory: |services| {
             let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
             let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
@@ -2631,6 +2626,7 @@ inventory::submit! {
             confirmations: tokio::sync::broadcast::channel(128).0,
             chat_changes: tokio::sync::broadcast::channel(128).0,
             chat_reply_throttle: Throttle::default(),
+            grace_successors: Mutex::new(HashMap::new()),
             notifications: services.get(bilibi_database::NOTIFICATIONS).ok(),
             session_bridge: std::sync::Once::new(),
             background: services.get(bilibi_database::BACKGROUND)?,

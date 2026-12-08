@@ -38,12 +38,14 @@ compare a credential yourself.
   returns the same successor pair the first rotation issued, without extending
   the window and without starting another chain, so several concurrent client
   processes racing an hourly renewal end with one chain and do not revoke each
-  other. The successor is kept sealed on the spent row for that window; a
-  copied token replayed inside it gains nothing that the first renewal did not
-  already give its holder. Any refresh token reuse after 10 seconds, or any
-  spent authorization code presented again, revokes the whole connection, and
-  that revocation commits before the refusal is returned. Old access tokens
-  stay valid until they expire unless the connection is revoked.
+  other. That pair is held in memory by the process that rotated it and never
+  stored: a copied token replayed inside the window gains nothing the first
+  renewal did not already give its holder, and after a restart or in another
+  process the reuse is refused with `invalid_grant` (the client reconnects)
+  rather than starting a second chain. Any refresh token reuse after 10
+  seconds, or any spent authorization code presented again, revokes the whole
+  connection, and that revocation commits before the refusal is returned. Old
+  access tokens stay valid until they expire unless the connection is revoked.
 - The parent connection row is locked before any receipt, code or token row,
   everywhere, so concurrent redemption, refresh and replay cannot invert lock
   order. A receipt is spent by a conditional update, so a racing poll loses.
