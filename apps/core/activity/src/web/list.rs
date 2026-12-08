@@ -649,7 +649,8 @@ impl Index {
                 event: "request_close",
                 name: "id",
                 value: &id,
-                ..IconButton::new("check-circle", "Close")
+                class: "ui-named-action",
+                ..IconButton::new("check-circle", "Mark done")
             })?);
         }
         if activity.series_id.is_some()
@@ -1097,10 +1098,10 @@ impl Index {
         if let Some((_, title, _)) = &self.confirm {
             body.push(&render(ConfirmDialog {
                 id: "activities-confirm",
-                consequence: &format!("“{title}” will be closed."),
+                consequence: &format!("“{title}” will be marked done."),
                 detail: "A call or meeting is marked held, a task completed.",
-                confirm: "Close",
-                working: "Closing…",
+                confirm: "Mark done",
+                working: "Marking done…",
                 confirm_event: "close",
                 cancel_event: "cancel_close",
             })?);

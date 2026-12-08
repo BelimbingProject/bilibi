@@ -259,7 +259,8 @@ impl Panel {
                 event: "request_close",
                 name: "id",
                 value: &id,
-                ..IconButton::new("check-circle", "Close")
+                class: "ui-named-action",
+                ..IconButton::new("check-circle", "Mark done")
             })?);
         }
         row.dom_id = Some(format!("{}-activity-{id}", self.anchor));
@@ -380,10 +381,10 @@ impl Panel {
         if let Some((_, title, _)) = &self.confirm {
             content.push(&render(ConfirmDialog {
                 id: &format!("{anchor}-confirm"),
-                consequence: &format!("“{title}” will be closed."),
+                consequence: &format!("“{title}” will be marked done."),
                 detail: "A call or meeting is marked held, a task completed.",
-                confirm: "Close",
-                working: "Closing…",
+                confirm: "Mark done",
+                working: "Marking done…",
                 confirm_event: "close",
                 cancel_event: "cancel_close",
             })?);

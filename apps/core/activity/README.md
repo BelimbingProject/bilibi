@@ -72,7 +72,7 @@ Every write runs in the caller's `MutationTransaction` with its sealed scope and
 | `update_series`, `delete_series` | Change or delete one occurrence and the later ones (`Apply::Following`), or every live one (`Apply::All`) |
 | `series` | The rule of the series an activity belongs to, in words and parts, and how many occurrences are live |
 | `create_system_task` | A named principal with `core.activity.system.create` creates a task for an active originating account in an explicitly checked company, within the caller's transaction. The account is the creator and defaults as assignee. |
-| `update` | Changes the fields a `Patch` names, fenced on `version`; reassigning keeps the old assignee as a guest |
+| `update` | Changes the fields a `Patch` names, fenced on `version`; reassigning keeps the old assignee as a guest. A status that is no longer a closing one clears `closed_at`, which the record page's **Reopen** does |
 | `close` | Calls and meetings to `held`, tasks to `completed` |
 | `close_and_create_new` | Closes, and returns an unsaved copy with the same values and guests |
 | `delete` | Soft delete, fenced on `version` |

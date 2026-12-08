@@ -168,6 +168,10 @@ bilibi_picklists::declare!(
             Start::new("sales", "Sales"),
             Start::new("marketing", "Marketing"),
             Start::new("support", "Support"),
+            Start::new("quotation", "Quotation"),
+            Start::new("invoice", "Invoice"),
+            Start::new("purchase_order", "Purchase order"),
+            Start::new("contract", "Contract"),
             Start::new("other", "Other"),
         ]
     )
@@ -212,6 +216,10 @@ inventory::submit! { Contribution::new(SEEDS, "core/document.picklists", provena
 inventory::submit! { Contribution::new(SEEDS, "core/document.picklists-v2", provenance!(), &Seed {
     version: "core-document-picklists-v2", mode: SeedMode::Production,
     action: SeedAction::Service { service: bilibi_picklists::SEEDS_SERVICE, operation: "reconcile-locked:core.document.status" },
+}) }
+inventory::submit! { Contribution::new(SEEDS, "core/document.picklists-v3", provenance!(), &Seed {
+    version: "core-document-picklists-v3", mode: SeedMode::Production,
+    action: SeedAction::Service { service: bilibi_picklists::SEEDS_SERVICE, operation: "reconcile" },
 }) }
 
 fn allowed_types() -> Value {

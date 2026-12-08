@@ -1241,6 +1241,20 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
     display: none;
   }
 
+  /* A row action whose name matters more than its icon on a phone, where a
+   * hover tooltip is unavailable: the label follows the icon. */
+  .flex-table [data-viewport] td[data-phone-role="actions"] .ui-named-action {
+    display: inline-flex;
+    width: auto;
+    align-items: center;
+    gap: 4px;
+    padding-inline: 6px;
+  }
+
+  .flex-table [data-viewport] td[data-phone-role="actions"] .ui-named-action > [data-icon-label] {
+    display: inline;
+  }
+
   .flex-table [data-viewport] td[data-phone-role="empty"] {
     display: block;
     padding: 1rem 0.5rem;

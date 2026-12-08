@@ -186,14 +186,8 @@ impl Panel {
                 id: &format!("{anchor}-quick"),
                 button_type: "button",
                 event: "quick",
-                body: Html::text("Quick add"),
-                ..Button::default()
-            })?);
-            actions.push(&render(ActionLink {
-                id: &format!("{anchor}-add"),
-                href: &list,
                 body: Html::text("Add document"),
-                ..ActionLink::default()
+                ..Button::default()
             })?);
         }
         let heading_id = format!("{anchor}-heading");

@@ -7,7 +7,9 @@ use bilibi_database::Db;
 use bilibi_database::Result;
 use bilibi_records::Resolved;
 use bilibi_tenancy::Scope;
-use bilibi_ui::{choices, error_sentence, page::Uploads, Html, InputKind, Modal, ModalWidth};
+use bilibi_ui::{
+    choices, error_sentence, page::Uploads, ActionLink, Html, InputKind, Modal, ModalWidth,
+};
 use serde_json::{json, Value};
 
 /// The document a quick add filed.
@@ -225,6 +227,19 @@ impl QuickDocument {
                 fixed.pill(format!("{prefix}-related-pill"), framed),
             )?);
         }
+        let more_href = match &self.fixed {
+            Some(fixed) => format!(
+                "/documents?related={}:{}&new=1",
+                fixed.reference.kind, fixed.id
+            ),
+            None => "/documents?new=1".to_owned(),
+        };
+        details.push(&render(ActionLink {
+            id: &format!("{prefix}-more"),
+            href: &more_href,
+            body: Html::text("More details"),
+            ..ActionLink::default()
+        })?);
         let mut body = state.feedback(words, words, prefix)?;
         body.push(&details_form(
             prefix,
@@ -235,7 +250,7 @@ impl QuickDocument {
         )?);
         render(Modal {
             id: &format!("{prefix}-modal"),
-            title: "Quick add",
+            title: "Add document",
             cancel_event,
             width: ModalWidth::Narrow,
             body,
