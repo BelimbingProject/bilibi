@@ -1,6 +1,8 @@
 # Restores the newest saved Rust build of this kind (from main, for a pull
 # request) and dates the checkout so Cargo recompiles only the crates changed
-# since that build (scripts/rust-cache.py). Pair it with rust-cache-save.
+# since that build (scripts/rust-cache.py). The key holds the ISO week and a
+# push to main restores only this week's build, so each week's builds start
+# from empty. Pair it with rust-cache-save.
 # docs/runtime-parity.md, "CI build cache".
 name: Restore the Rust build
 description: Restore the newest saved Rust build of one kind and keep its unchanged crates fresh
@@ -9,7 +11,7 @@ inputs:
     description: What the build is (check, walkthroughs, domains-check-<mount>, ...); one saved build per kind
     required: true
   fallback:
-    description: A key prefix to restore from when this kind has no saved build yet
+    description: A key prefix a run other than a push to main restores from when this kind has no saved build
     default: ''
   root:
     description: The Platform checkout, relative to the workspace
@@ -25,9 +27,19 @@ runs:
       shell: bash
       env:
         PREFIX: rust-${{ inputs.kind }}-${{ runner.os }}-${{ hashFiles(format('{0}/rust-toolchain.toml', inputs.root)) }}
+        FALLBACK: ${{ inputs.fallback }}
       run: |
-        echo "prefix=$PREFIX-" >> "$GITHUB_OUTPUT"
-        echo "key=$PREFIX-$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+        week=$(date -u +%G-W%V)
+        {
+          echo "key=$PREFIX-$week-$GITHUB_SHA"
+          echo 'restore<<END'
+          echo "$PREFIX-$week-"
+          if [ "$GITHUB_EVENT_NAME" != push ] || [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "$PREFIX-"
+            echo "$FALLBACK"
+          fi
+          echo END
+        } >> "$GITHUB_OUTPUT"
     - uses: actions/cache/restore@v5
       with:
         # The generated stylesheet is an input of bilibi-ui: an unchanged copy
@@ -39,9 +51,7 @@ runs:
           ${{ inputs.root }}/target/
           ${{ inputs.root }}/.local/dev/app.css
         key: ${{ steps.key.outputs.key }}
-        restore-keys: |
-          ${{ steps.key.outputs.prefix }}
-          ${{ inputs.fallback }}
+        restore-keys: ${{ steps.key.outputs.restore }}
     - name: Keep unchanged crates compiled
       shell: bash
       working-directory: ${{ inputs.root }}

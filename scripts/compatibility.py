@@ -113,9 +113,9 @@ def matrix(event, event_name, ref, domains_at):
                 'phase': phase,
             } for build, phase in phases)
     # A pull request's check build restores the build main saved for its own
-    # mount. Release and lint run on main only, so one row of each saves the
-    # build the other mounts restore: a build per mount would not fit the
-    # repository's caches.
+    # mount. Pull requests run no release build, so one release row saves the
+    # build every mount restores: a build per mount would not fit the
+    # repository's caches. Only Finance has a lint row, on every event.
     caches = set()
     for entry in entries:
         if entry['phase'] == 'lint':

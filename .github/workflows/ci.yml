@@ -24,6 +24,8 @@ jobs:
     permissions:
       actions: write
       contents: read
+    env:
+      CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@v7
         with:

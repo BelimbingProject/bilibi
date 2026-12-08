@@ -5,12 +5,12 @@ Every example links the whole app, so Cargo's graph says every walkthrough
 depends on every crate. The selection reads each example's own source instead:
 a walkthrough is selected when its module, or a crate its source names
 (`bilibi_<crate>`, `bilibi_base::<module>`, `bilibi_core::<module>`, or the
-owner of a file it includes), is a changed crate or depends on one. One whose
-source names no module drives the app over HTTP, so any module change selects
-it. A pull request that
-changes something every walkthrough runs (the host `apps/web`, the walkthrough
-fixture, Cargo.lock, the runner, a file this script does not classify) selects
-them all. Pushes, hand runs and tags select them all.
+owner of a file it includes), is a changed crate or depends on one. The
+walkthroughs under apps/web (all but the mounted group) drive the app over
+HTTP, so any module change selects them. A pull request that changes something
+every walkthrough runs (the host `apps/web`, the walkthrough fixture,
+Cargo.lock, the runner, a file this script does not classify) selects them
+all. Pushes, hand runs and tags select them all.
 
   select-walkthroughs.py --files PATH...          print the selection for these changed files
   select-walkthroughs.py --github                 write the selection for this GitHub event
@@ -36,9 +36,8 @@ GROUPS = ('base', 'privacy', 'core', 'web', 'mounted')
 HOSTS = {'bilibi-web', 'bilibi-base', 'bilibi-core', 'bilibi-domains', 'bilibi-extensions',
          'bilibi-walkthrough-fixture'}
 
-# Crates an example imports to boot the app on its database. Naming only these
-# and hosts names no module: such a walkthrough drives the app over HTTP.
-BOOT = {'bilibi-database', 'bilibi-database-pool'}
+# A change to a package under one of these folders is a module change.
+MODULE_FOLDERS = ('apps/base/', 'apps/core/', 'apps/domains/', 'apps/extensions/')
 
 # Files every walkthrough run reads: the runner, its selection, the build and
 # cache, the launcher, the composition, and the shared walkthrough fixture.
@@ -199,7 +198,7 @@ def plan():
                 package = owner(target.relative_to(ROOT).as_posix(), crates)
                 if package:
                     named.add(package)
-        entry['any_module'] = not named - HOSTS - BOOT
+        entry['any_module'] = entry['folder'] == 'apps/web' and entry['group'] != 'mounted'
         if entry['prepare'] == 'geonames':
             named.add('bilibi-geonames')
         entry['package'] = own
@@ -358,7 +357,7 @@ def select(paths, entries, crates, base=None):
         changed.add(package)
     reached = dependents(changed, crates)
     names = {entry['name'] for entry in entries if entry['proves'] & reached} | direct
-    if changed:
+    if any(crates[name][0].startswith(MODULE_FOLDERS) for name in changed):
         names |= EVERY_MODULE | {entry['name'] for entry in entries if entry['any_module']}
     if len(names) == len(entries):
         return None, 'every walkthrough proves a changed package'
@@ -425,8 +424,8 @@ def report(entries, names, reason, seconds, output=None):
     mode = 'all' if names is None else ('none' if not chosen else 'some')
     planned = jobs(chosen, seconds)
     line = f'Walkthroughs selected: {mode} ({len(chosen)} of {len(entries)}): {reason}'
-    any_module = ', '.join(entry['name'] for entry in entries if entry.get('any_module'))
-    rule = f'Run on any module change (the example names no module): {any_module}'
+    any_module = sum(bool(entry.get('any_module')) for entry in entries)
+    rule = f'Any module change runs the {any_module} walkthroughs under apps/web (the mounted group keeps its own rules)'
     print(line)
     print(rule)
     for job in planned:
@@ -480,13 +479,12 @@ def main(argv):
     mode.add_argument('--files', nargs='*')
     mode.add_argument('--github', action='store_true')
     parser.add_argument('--seconds', help="a folder holding an earlier run's seconds.tsv files")
-    parser.add_argument('--base', help='with --files: the base commit, to read Cargo.lock and runner list changes')
     args = parser.parse_args(argv)
     try:
         entries, crates = plan()
         check(entries)
         if args.files is not None:
-            names, reason = select(args.files, entries, crates, args.base)
+            names, reason = select(args.files, entries, crates)
             report(entries, names, reason, recorded_seconds(args.seconds))
             return 0
         names, reason = github(entries, crates)

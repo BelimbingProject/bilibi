@@ -8,7 +8,8 @@ recompiled all Platform crates even on a full cache hit. A saved build
 records the commit it was compiled from; `settle` dates every tracked file
 long ago and only the files changed since that commit now (for a deleted one,
 the nearest folder still there), so Cargo recompiles exactly the crates the
-change can reach.
+change can reach. When the build was compiled from the checked-out commit, the
+Git ref files apps/web/build.rs watches are dated long ago too.
 
   rust-cache.py settle         after restoring a build, before Cargo runs
   rust-cache.py mark           record the commit the build in target was compiled from
@@ -47,7 +48,12 @@ def settle():
         return
     files = [name for name in git('ls-files', '-z').stdout.split('\0') if name]
     folders = {str(Path(name).parent) for name in files}
-    for name in [*files, *folders]:
+    refs = []
+    if commit == git('rev-parse', 'HEAD').stdout.strip():
+        for name in ('HEAD', 'refs/heads', 'packed-refs'):
+            path = ROOT / git('rev-parse', '--git-path', name).stdout.strip()
+            refs += [path, *path.rglob('*')]
+    for name in [*files, *folders, *refs]:
         path = ROOT / name
         if path.exists() and not path.is_symlink():
             os.utime(path, (LONG_AGO, LONG_AGO))
@@ -88,13 +94,17 @@ def save():
 
 def drop_older(saved_key):
     repository = os.environ['GITHUB_REPOSITORY']
-    # The key ends in the commit it was saved from; the rest names the build.
-    kind = saved_key.rsplit('-', 1)[0] + '-'
+    # The key ends in the ISO week (2026-W50) and the commit it was saved from;
+    # the rest names the build.
+    kind = saved_key.rsplit('-', 3)[0] + '-'
     listed = subprocess.run(
         ['gh', 'api', '--paginate', f'repos/{repository}/actions/caches?ref=refs/heads/main&key={kind}&per_page=100',
          '--jq', '.actions_caches[] | [.id, .key, .created_at] | @tsv'],
-        capture_output=True, text=True, check=True).stdout
-    entries = [line.split('\t') for line in listed.splitlines()]
+        capture_output=True, text=True, check=False)
+    if listed.returncode != 0:
+        print(f'::warning::Could not list the saved builds: {listed.stderr.strip()}')
+        return
+    entries = [line.split('\t') for line in listed.stdout.splitlines()]
     saved = next((created for _, key, created in entries if key == saved_key), None)
     if saved is None:
         print(f'{saved_key} was not saved: keeping the older builds')

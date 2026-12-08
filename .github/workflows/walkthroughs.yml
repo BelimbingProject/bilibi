@@ -10,9 +10,9 @@
 #
 # - Select: on a pull request, scripts/select-walkthroughs.py picks the
 #   walkthroughs the change can affect (a module, the crates that depend on
-#   it, the examples it touched, and for any module change the ones that name
-#   no module; everything for a change to the host, the fixture, Cargo.lock's
-#   shared crates or the runner). Pushes to main and hand runs run every
+#   it, the examples it touched, and for any module change the walkthroughs
+#   under apps/web; everything for a change to the host, the fixture,
+#   Cargo.lock's shared crates or the runner). Pushes to main and hand runs run every
 #   walkthrough. It spreads them over at most nine jobs by the build and run
 #   times the last main run recorded, plus one job for the `mounted` group.
 # - Build once: one job restores main's Rust build, compiles the app, the
@@ -67,6 +67,7 @@ concurrency:
 env:
   # Debug info dominates compile and link time, and the walkthroughs do not read it.
   CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
 
 jobs:
   decide:
@@ -108,7 +109,7 @@ jobs:
     needs: decide
     if: needs.decide.outputs.affected == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     permissions:
       actions: write
       contents: read

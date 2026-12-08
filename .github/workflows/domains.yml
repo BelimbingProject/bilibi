@@ -86,6 +86,7 @@ jobs:
       matrix: ${{ fromJSON(needs.catalogue.outputs.matrix) }}
 
     env:
+      CARGO_INCREMENTAL: '0'
       CONTAINER_ROLE: ${{ matrix.role }}
       CONTAINER_ID: ${{ matrix.id }}
       CONTAINER_REPOSITORY: ${{ matrix.repository }}
