@@ -109,6 +109,28 @@ impl AgentAccess {
         }
     }
 
+    async fn peek_open_staff(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        conn_id: i64,
+        skip_ids: &[String],
+    ) -> std::result::Result<bool, ChatError> {
+        let client = db.get().await.map_err(db_err)?;
+        let found = client
+            .query_opt(
+                "SELECT 1 FROM core_agent_chat_messages \
+                 WHERE connection_id=$1 AND tenant_id=$2 AND user_id=$3 \
+                   AND direction='staff' AND status IN ('queued','delivered') \
+                   AND erased_at IS NULL AND NOT (id = ANY($4)) \
+                 LIMIT 1",
+                &[&conn_id, &scope.tenant(), &scope.user(), &skip_ids],
+            )
+            .await
+            .map_err(pg_err)?;
+        Ok(found.is_some())
+    }
+
     async fn try_deliver_batch(
         &self,
         db: &mut Db,
@@ -118,7 +140,6 @@ impl AgentAccess {
         limit: i64,
     ) -> std::result::Result<Vec<Value>, ChatError> {
         let client = db.get_mut().await.map_err(db_err)?;
-        let _ = self.check_agent_chat_ready(&**client, scope).await?;
         let mut tx = self
             .mutations
             .begin(client, scope.mutation_context("agent_chat.message.deliver"))
@@ -146,6 +167,7 @@ impl AgentAccess {
             .await
             .map_err(pg_err)?;
         if rows.is_empty() {
+            tx.rollback().await.map_err(ChatError::Backend)?;
             return Ok(Vec::new());
         }
         let mut items = Vec::with_capacity(rows.len());
@@ -357,14 +379,23 @@ impl ChatTransport for AgentAccess {
                     });
                 }
             };
-            let conn_id = {
+            let conn_id = scope.agent().ok_or(ChatError::Forbidden)?.connection();
+            let acked = if input.ack.is_empty() {
                 let client = db.get().await.map_err(db_err)?;
-                self.check_agent_chat_ready(&**client, scope).await?
+                let checked = self.check_agent_chat_ready(&**client, scope).await?;
+                if checked != conn_id {
+                    return Err(ChatError::Unauthorized);
+                }
+                Vec::new()
+            } else {
+                self.ack_messages(db, scope, conn_id, &input.ack).await?
             };
-            let acked = self.ack_messages(db, scope, conn_id, &input.ack).await?;
-            let first = self
-                .try_deliver_batch(db, scope, conn_id, &acked, limit)
-                .await?;
+            let first = if self.peek_open_staff(db, scope, conn_id, &acked).await? {
+                self.try_deliver_batch(db, scope, conn_id, &acked, limit)
+                    .await?
+            } else {
+                Vec::new()
+            };
             if !first.is_empty() || input.wait_seconds == 0 {
                 return Ok(json!({
                     "messages": first,
@@ -389,9 +420,16 @@ impl ChatTransport for AgentAccess {
                 .subscribe(CHAT_NOTIFY_CHANNEL)
                 .await
                 .map_err(ChatError::Backend)?;
-            let second = self
-                .try_deliver_batch(db, scope, conn_id, &acked, limit)
-                .await?;
+            {
+                let client = db.get().await.map_err(db_err)?;
+                let _ = self.check_agent_chat_ready(&**client, scope).await?;
+            }
+            let second = if self.peek_open_staff(db, scope, conn_id, &acked).await? {
+                self.try_deliver_batch(db, scope, conn_id, &acked, limit)
+                    .await?
+            } else {
+                Vec::new()
+            };
             if !second.is_empty() {
                 return Ok(json!({
                     "messages": second,
@@ -434,9 +472,16 @@ impl ChatTransport for AgentAccess {
                         continue;
                     }
                     Ok(Some(Notice::Payload(_) | Notice::Refresh)) => {
-                        let delivered = self
-                            .try_deliver_batch(db, scope, conn_id, &acked, limit)
-                            .await?;
+                        {
+                            let client = db.get().await.map_err(db_err)?;
+                            let _ = self.check_agent_chat_ready(&**client, scope).await?;
+                        }
+                        let delivered = if self.peek_open_staff(db, scope, conn_id, &acked).await? {
+                            self.try_deliver_batch(db, scope, conn_id, &acked, limit)
+                                .await?
+                        } else {
+                            Vec::new()
+                        };
                         if !delivered.is_empty() {
                             return Ok(json!({
                                 "messages": delivered,

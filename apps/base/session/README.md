@@ -145,7 +145,11 @@ lagged subscriber may miss an announcement; the next guarded action or 15 s
 refresh still refuses an ended session, so promptness, not correctness, depends
 on the broadcast. `prune_expired` announces each session it removes, so what a
 session held (an AI connection's switch) can be shown as ended. The broadcast
-is in process and carries the stored session id; Domains use the durable notice
+is in process and carries the stored session id and the tenant that owned that
+session (`Terminated::tenant`). `Sessions::announce` publishes `(tenant_id, session_id)`
+pairs, and `announce_tenant_switch(tenant, token)` carries the tenant of the
+session being replaced. The row is often already gone, so a listener uses this
+tenant instead of reading `sessions`. Domains use the durable notice
 above instead. A session that
 expired but is not yet pruned announces nothing; its holders re-check on their
 own schedule.

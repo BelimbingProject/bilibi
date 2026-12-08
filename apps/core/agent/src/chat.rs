@@ -28,6 +28,8 @@ pub const CHAT_MAX_QUEUED: &str = "agent_chat.max_queued_per_connection";
 pub const MAX_MESSAGE_CHARS: usize = 4_000;
 /// Maximum conversation title length in Unicode scalar values.
 pub const MAX_TITLE_CHARS: usize = 200;
+/// Conversations one person may have in one tenant. There is no delete, so the cap only blocks new ones.
+pub const MAX_CONVERSATIONS_PER_PERSON: i64 = 100;
 /// Number of messages loaded per page in a conversation thread.
 const THREAD_PAGE_SIZE: i64 = 50;
 /// Maximum replies an AI app may send to one staff message.
@@ -90,29 +92,7 @@ pub(crate) async fn allocate_handle_in(
     name: &str,
 ) -> Result<String> {
     let base = slugify_handle(name);
-    let existing: BTreeSet<String> = if let Some(identity) = identity {
-        sql.query(
-            "SELECT handle FROM core_agent_connections \
-             WHERE revoked_at IS NULL AND handle IS NOT NULL \
-               AND ((tenant_id=$1 AND user_id=$2) OR identity_id=$3)",
-            &[&tenant, &user, &identity],
-        )
-        .await?
-        .into_iter()
-        .map(|row| row.get(0))
-        .collect()
-    } else {
-        sql.query(
-            "SELECT handle FROM core_agent_connections \
-             WHERE revoked_at IS NULL AND handle IS NOT NULL \
-               AND tenant_id=$1 AND user_id=$2",
-            &[&tenant, &user],
-        )
-        .await?
-        .into_iter()
-        .map(|row| row.get(0))
-        .collect()
-    };
+    let existing = handles_blocking(sql, tenant, user, identity, None).await?;
     if !existing.contains(&base) {
         return Ok(base);
     }
@@ -123,6 +103,121 @@ pub(crate) async fn allocate_handle_in(
         }
     }
     Ok(format!("app-{}", &random_hex_id()[..8]))
+}
+
+/// Live handles this person must not reuse: the account's own rows, the
+/// portable identity's rows, and company rows on that identity's memberships.
+/// The two unique indexes do not cover that cross-type clash.
+async fn handles_blocking(
+    sql: &Transaction<'_>,
+    tenant: i64,
+    user: i64,
+    identity: Option<i64>,
+    except_id: Option<i64>,
+) -> Result<BTreeSet<String>> {
+    let except = except_id.unwrap_or(0);
+    Ok(sql
+        .query(
+            "SELECT handle FROM core_agent_connections c \
+             WHERE c.revoked_at IS NULL AND c.handle IS NOT NULL AND c.id <> $4 AND ( \
+               (c.tenant_id=$1 AND c.user_id=$2) \
+               OR ($3::bigint IS NOT NULL AND c.identity_id=$3) \
+               OR (c.identity_id IS NOT NULL AND c.identity_id = ( \
+                     SELECT u.identity_id FROM users u \
+                     WHERE u.tenant_id=$1 AND u.id=$2 AND u.deleted_at IS NULL)) \
+               OR (c.identity_id IS NULL AND EXISTS ( \
+                     SELECT 1 FROM users owner \
+                     JOIN users other ON other.identity_id = owner.identity_id \
+                     WHERE owner.tenant_id=$1 AND owner.id=$2 \
+                       AND owner.identity_id IS NOT NULL \
+                       AND other.tenant_id = c.tenant_id AND other.id = c.user_id \
+                       AND other.deleted_at IS NULL)) \
+             )",
+            &[&tenant, &user, &identity, &except],
+        )
+        .await?
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect())
+}
+
+/// Title of a conversation started from its first message: drop one leading
+/// `@handle`, collapse whitespace, and keep at most [`MAX_TITLE_CHARS`].
+pub(crate) fn conversation_title_from_message(body: &str) -> String {
+    let trimmed = body.trim();
+    let rest = if let Some(after_at) = trimmed.strip_prefix('@') {
+        let handle_end = after_at.find(char::is_whitespace).unwrap_or(after_at.len());
+        let handle = after_at[..handle_end].to_ascii_lowercase();
+        if valid_handle(&handle) {
+            after_at[handle_end..].trim_start()
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    let collapsed = rest.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title: String = collapsed.chars().take(MAX_TITLE_CHARS).collect();
+    if title.is_empty() {
+        "New conversation".to_owned()
+    } else {
+        title
+    }
+}
+
+fn ambiguous_handle(handle: &str) -> ChatError {
+    ChatError::Invalid {
+        field: "message".into(),
+        message: format!(
+            "Two of your AI apps use @{handle}. Rename one of them on AI Connect, then send again."
+        ),
+    }
+}
+
+fn addressed_app<'a>(
+    apps: &'a [AddressableApp],
+    handle: &str,
+) -> std::result::Result<&'a AddressableApp, ChatError> {
+    let mut found = apps.iter().filter(|app| app.handle == handle);
+    match (found.next(), found.next()) {
+        (Some(_), Some(_)) => Err(ambiguous_handle(handle)),
+        (Some(app), None) => Ok(app),
+        (None, _) => Err(ChatError::Invalid {
+            field: "message".into(),
+            message: format!("@{handle} is not one of your switched-on AI apps in this tenant."),
+        }),
+    }
+}
+
+async fn reserve_conversation_slot(
+    sql: &Transaction<'_>,
+    tenant: i64,
+    user: i64,
+) -> std::result::Result<(), ChatError> {
+    let key = format!("agent_chat.conversations:{tenant}:{user}");
+    sql.query_opt(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        &[&key],
+    )
+    .await
+    .map_err(pg_err)?;
+    let count: i64 = sql
+        .query_one(
+            "SELECT count(*) FROM core_agent_chat_conversations WHERE tenant_id=$1 AND user_id=$2",
+            &[&tenant, &user],
+        )
+        .await
+        .map_err(pg_err)?
+        .get(0);
+    if count >= MAX_CONVERSATIONS_PER_PERSON {
+        return Err(ChatError::Invalid {
+            field: "message".into(),
+            message: format!(
+                "You already have {MAX_CONVERSATIONS_PER_PERSON} conversations. You cannot start another."
+            ),
+        });
+    }
+    Ok(())
 }
 
 pub(crate) fn random_hex_id() -> String {
@@ -278,28 +373,9 @@ impl AgentAccess {
         if expected.is_some_and(|exp| !exp.is_empty() && exp != old) {
             return Ok(Some(old));
         }
-        // Check uniqueness among live connections of the same owner/identity.
-        let taken = if let Some(identity) = conn_identity {
-            tx.sql()
-                .query_opt(
-                    "SELECT 1 FROM core_agent_connections \
-                     WHERE id<>$1 AND revoked_at IS NULL AND handle=$2 \
-                       AND ((tenant_id=$3 AND user_id=$4) OR identity_id=$5)",
-                    &[&id, &handle, &conn_tenant, &conn_user, &identity],
-                )
-                .await?
-                .is_some()
-        } else {
-            tx.sql()
-                .query_opt(
-                    "SELECT 1 FROM core_agent_connections \
-                     WHERE id<>$1 AND revoked_at IS NULL AND handle=$2 \
-                       AND tenant_id=$3 AND user_id=$4",
-                    &[&id, &handle, &conn_tenant, &conn_user],
-                )
-                .await?
-                .is_some()
-        };
+        let taken = handles_blocking(tx.sql(), conn_tenant, conn_user, conn_identity, Some(id))
+            .await?
+            .contains(&handle);
         if taken {
             return Err(OAuthError::HandleTaken);
         }
@@ -512,6 +588,12 @@ impl AgentAccess {
                 Error::Forbidden => OAuthError::AccessDenied,
                 other => OAuthError::Other(other),
             })?;
+        if reserve_conversation_slot(tx.sql(), tenant, user)
+            .await
+            .is_err()
+        {
+            return Err(OAuthError::InvalidRequest);
+        }
         let conv_id = id.clone();
         let title_owned = title.to_owned();
         tx.mutate(move |sql| {
@@ -547,6 +629,229 @@ impl AgentAccess {
         Ok(id)
     }
 
+    /// Starts a conversation from its first `@handle` message. The title comes
+    /// from that message. Create and the first send share one transaction.
+    pub async fn start_conversation(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        body: &str,
+    ) -> std::result::Result<String, ChatError> {
+        if self_service(scope).is_err() {
+            return Err(ChatError::Forbidden);
+        }
+        let trimmed = body.trim();
+        let char_count = trimmed.chars().count();
+        if char_count == 0 {
+            return Err(ChatError::Invalid {
+                field: "message".into(),
+                message: "Write a message before sending.".into(),
+            });
+        }
+        if char_count > MAX_MESSAGE_CHARS {
+            return Err(ChatError::Invalid {
+                field: "message".into(),
+                message: format!("Messages are limited to {MAX_MESSAGE_CHARS} characters."),
+            });
+        }
+        let mentions = extract_mentions(trimmed);
+        if mentions.len() != 1 {
+            return Err(ChatError::Invalid {
+                field: "message".into(),
+                message: "Address one AI app with @handle to start a conversation.".into(),
+            });
+        }
+        let handle = mentions[0].clone();
+        let addressable =
+            self.addressable_chat_apps(db, scope)
+                .await
+                .map_err(|error| match error {
+                    OAuthError::Other(err) => ChatError::Backend(err),
+                    _ => ChatError::Forbidden,
+                })?;
+        let target = addressed_app(&addressable, &handle)?.clone();
+        let client = db.get_mut().await.map_err(db_err)?;
+        if !tenant_switch::is_enabled(&**client, &self.settings, scope.tenant())
+            .await
+            .map_err(ChatError::Backend)?
+        {
+            return Err(ChatError::Refusal(ChatRefusal::new(
+                403,
+                "ai_tenant_off",
+                REASON_TENANT_OFF,
+            )));
+        }
+        let max_queued = self
+            .settings
+            .get_tenant(&**client, scope.tenant(), CHAT_MAX_QUEUED)
+            .await
+            .map_err(ChatError::Backend)?
+            .as_i64()
+            .unwrap_or(50)
+            .clamp(1, 1000);
+        let mut tx = self
+            .mutations
+            .begin(
+                client,
+                scope.mutation_context("agent_chat.conversation.start"),
+            )
+            .await
+            .map_err(ChatError::Backend)?;
+        bilibi_authz::authorize_key(tx.sql(), scope, crate::contributions::CHAT_VIEW)
+            .await
+            .map_err(|error| match error {
+                Error::Forbidden => ChatError::Forbidden,
+                other => ChatError::Backend(other),
+            })?;
+        self.settings
+            .lock_tenant_override_shared(tx.sql(), scope.tenant(), tenant_switch::TENANT_AI_ENABLED)
+            .await
+            .map_err(ChatError::Backend)?;
+        if !tenant_switch::is_enabled(tx.sql(), &self.settings, scope.tenant())
+            .await
+            .map_err(ChatError::Backend)?
+        {
+            return Err(ChatError::Refusal(ChatRefusal::new(
+                403,
+                "ai_tenant_off",
+                REASON_TENANT_OFF,
+            )));
+        }
+        let tenant = scope.tenant();
+        let user = scope.user();
+        reserve_conversation_slot(tx.sql(), tenant, user).await?;
+        let conn_row = tx
+            .sql()
+            .query_opt(
+                "SELECT c.enabled_session_id, c.tenant_id, c.user_id, c.identity_id \
+                 FROM core_agent_connections c \
+                 WHERE c.id=$1 AND c.revoked_at IS NULL \
+                   AND COALESCE(c.acting_tenant_id, c.tenant_id)=$2 \
+                   AND COALESCE(c.acting_user_id, c.user_id)=$3 \
+                 FOR SHARE OF c",
+                &[&target.connection_id, &tenant, &user],
+            )
+            .await
+            .map_err(pg_err)?;
+        let conn_ok = match conn_row {
+            Some(row) => {
+                let enabled_session: Option<String> = row.get(0);
+                let conn_tenant: i64 = row.get(1);
+                let conn_user: i64 = row.get(2);
+                let conn_identity: Option<i64> = row.get(3);
+                match enabled_session.as_deref() {
+                    Some(session_id) => self
+                        .holder_live(tx.sql(), conn_tenant, conn_user, conn_identity, session_id)
+                        .await
+                        .map_err(db_err)?,
+                    None => false,
+                }
+            }
+            None => false,
+        };
+        if !conn_ok {
+            return Err(ChatError::Invalid {
+                field: "message".into(),
+                message: format!("@{handle} is no longer switched on in this tenant."),
+            });
+        }
+        let queued_count: i64 = tx
+            .sql()
+            .query_one(
+                "SELECT count(*) FROM core_agent_chat_messages \
+                 WHERE connection_id=$1 AND tenant_id=$2 AND direction='staff' \
+                   AND status IN ('queued','delivered') AND erased_at IS NULL",
+                &[&target.connection_id, &tenant],
+            )
+            .await
+            .map_err(pg_err)?
+            .get(0);
+        if queued_count >= max_queued {
+            return Err(ChatError::Refusal(ChatRefusal::new(
+                429,
+                "queue_full",
+                format!(
+                    "@{handle} already has {max_queued} waiting messages. Wait for it to collect them before sending more."
+                ),
+            )));
+        }
+        let conv_id = random_hex_id();
+        let msg_id = random_hex_id();
+        let title = conversation_title_from_message(trimmed);
+        let body_owned = trimmed.to_owned();
+        let conn_id = target.connection_id;
+        let conv_for_mut = conv_id.clone();
+        let msg_for_mut = msg_id.clone();
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                let conv_seq: i64 = sql
+                    .query_one(
+                        "INSERT INTO core_agent_chat_conversations(id, tenant_id, user_id, title) \
+                         VALUES($1, $2, $3, $4) RETURNING seq",
+                        &[&conv_for_mut, &tenant, &user, &title],
+                    )
+                    .await?
+                    .get(0);
+                let msg_seq: i64 = sql
+                    .query_one(
+                        "INSERT INTO core_agent_chat_messages \
+                         (id, conversation_id, tenant_id, user_id, direction, connection_id, body, status) \
+                         VALUES ($1, $2, $3, $4, 'staff', $5, $6, 'queued') \
+                         RETURNING seq",
+                        &[
+                            &msg_for_mut,
+                            &conv_for_mut,
+                            &tenant,
+                            &user,
+                            &conn_id,
+                            &body_owned,
+                        ],
+                    )
+                    .await?
+                    .get(0);
+                sql.execute(
+                    "SELECT pg_notify($1, $2)",
+                    &[&CHAT_NOTIFY_CHANNEL, &format!("conn:{conn_id}")],
+                )
+                .await?;
+                Ok((
+                    (),
+                    vec![
+                        Change {
+                            kind: "agent_chat_conversation".into(),
+                            id: conv_seq,
+                            old: Value::Null,
+                            new: json!({"conversation_id": conv_for_mut}),
+                        },
+                        Change {
+                            kind: "agent_chat_message".into(),
+                            id: msg_seq,
+                            old: Value::Null,
+                            new: json!({
+                                "message_id": msg_for_mut,
+                                "conversation_id": conv_for_mut,
+                                "direction": "staff",
+                                "connection_id": conn_id,
+                                "status": "queued",
+                                "char_count": char_count,
+                            }),
+                        },
+                    ],
+                ))
+            })
+        })
+        .await?;
+        let chat_changes = self.chat_changes.clone();
+        tx.after_commit(move || {
+            let _ = chat_changes.send(bilibi_ui::page::Change {
+                tenant,
+                user: Some(user),
+            });
+        });
+        tx.commit().await?;
+        Ok(conv_id)
+    }
+
     /// Loads one conversation and a bounded page of its messages for the owning
     /// staff person (refusing impersonation, delegation, and setup operators).
     /// Returns `(detail, messages_in_chronological_order, has_older)`.
@@ -561,7 +866,6 @@ impl AgentAccess {
         if !valid_chat_id(conversation_id) {
             return Err(OAuthError::NotFound);
         }
-        let _ = self.fail_orphaned_chat_messages(db, scope).await;
         let client = db.get().await?;
         let row = client
             .query_opt(
@@ -709,6 +1013,23 @@ impl AgentAccess {
                 Error::Forbidden => ChatError::Forbidden,
                 other => ChatError::Backend(other),
             })?;
+        // Shared lock before the conversation row. Turning AI Connect off takes
+        // the exclusive lock first, then the open messages, so the two cannot
+        // pass each other.
+        self.settings
+            .lock_tenant_override_shared(tx.sql(), scope.tenant(), tenant_switch::TENANT_AI_ENABLED)
+            .await
+            .map_err(ChatError::Backend)?;
+        if !tenant_switch::is_enabled(tx.sql(), &self.settings, scope.tenant())
+            .await
+            .map_err(ChatError::Backend)?
+        {
+            return Err(ChatError::Refusal(ChatRefusal::new(
+                403,
+                "ai_tenant_off",
+                REASON_TENANT_OFF,
+            )));
+        }
         let conv_row = tx
             .sql()
             .query_opt(
@@ -721,17 +1042,7 @@ impl AgentAccess {
             .ok_or(ChatError::NotFound)?;
         let last_replied: Option<i64> = conv_row.get(0);
         let target = if let Some(handle) = mentions.first() {
-            match addressable.iter().find(|app| &app.handle == handle) {
-                Some(app) => app.clone(),
-                None => {
-                    return Err(ChatError::Invalid {
-                        field: "message".into(),
-                        message: format!(
-                            "@{handle} is not one of your switched-on AI apps in this tenant."
-                        ),
-                    });
-                }
-            }
+            addressed_app(&addressable, handle)?.clone()
         } else if let Some(conn_id) = last_replied {
             match addressable.iter().find(|app| app.connection_id == conn_id) {
                 Some(app) => app.clone(),

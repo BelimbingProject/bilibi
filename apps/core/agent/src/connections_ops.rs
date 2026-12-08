@@ -631,7 +631,7 @@ inventory::submit! {
                     "confirm_permission",
                     "rename_connection_label",
                     "rename_connection_handle",
-                    "create_conversation",
+                    "start_conversation",
                     "send_chat_message",
                     "role_cap",
                     "cancel_role_cap",

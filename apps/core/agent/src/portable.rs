@@ -76,6 +76,35 @@ impl ConnectionOwner {
     }
 }
 
+/// Whether `session` is a live holder of the connection, matching
+/// [`AgentAccess::holder_authority`] without building a scope. The orphan
+/// sweep calls this so it does not need `&AgentAccess`.
+pub(crate) async fn connection_holder_live(
+    sessions: &bilibi_session::Sessions,
+    users: &bilibi_user::UserService,
+    client: &(impl GenericClient + Sync),
+    conn_tenant: i64,
+    conn_user: i64,
+    conn_identity: Option<i64>,
+    session: &str,
+) -> Result<bool> {
+    let Some((holder, authority)) = sessions.live_session(client, session).await? else {
+        return Ok(false);
+    };
+    if (holder.tenant(), holder.user()) == (conn_tenant, conn_user) {
+        return Ok(true);
+    }
+    let Some(identity) = conn_identity else {
+        return Ok(false);
+    };
+    if !authority.is_portable() {
+        return Ok(false);
+    }
+    users
+        .holds_portable_identity(client, holder.tenant(), holder.user(), identity)
+        .await
+}
+
 impl AgentAccess {
     /// Resolves whether `scope` manages portable connections across the
     /// person's `identity_id` or only tenant-bound connections in `scope`.
@@ -177,10 +206,16 @@ impl AgentAccess {
         conn_identity: Option<i64>,
         session: &str,
     ) -> Result<bool> {
-        Ok(self
-            .holder_authority(client, conn_tenant, conn_user, conn_identity, session)
-            .await?
-            .is_some())
+        connection_holder_live(
+            &self.sessions,
+            &self.users,
+            client,
+            conn_tenant,
+            conn_user,
+            conn_identity,
+            session,
+        )
+        .await
     }
 
     /// Host-edge check for whether `claims` currently holds a live browser

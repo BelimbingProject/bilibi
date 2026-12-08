@@ -73,7 +73,7 @@ pub(crate) async fn end_everywhere(
     identity: i64,
     user: i64,
     keep: Option<&str>,
-) -> Result<Vec<String>> {
+) -> Result<Vec<(i64, String)>> {
     let tenant = tx.context().tenant;
     let elsewhere: Vec<(i64, i64)> = tx
         .sql()

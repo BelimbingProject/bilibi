@@ -153,7 +153,7 @@ pub(crate) async fn switch_off_in(
         .sql()
         .query(
             "SELECT seq FROM core_agent_chat_messages \
-             WHERE tenant_id=$1 AND direction='staff' AND status='queued' \
+             WHERE tenant_id=$1 AND direction='staff' AND status IN ('queued','delivered') \
              FOR UPDATE",
             &[&tenant_for_chat],
         )

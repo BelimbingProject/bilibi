@@ -25,6 +25,7 @@ use std::sync::Arc;
 use tokio_postgres::Client;
 
 pub const KIND: &str = "core/agent.chat_message";
+pub const CONVERSATION_KIND: &str = "core/agent.chat_conversation";
 const RETENTION_WORKER: &str = "core/agent-chat-retention";
 pub(crate) const RETENTION_SERVICE: &str = "core/agent.chat_retention";
 const BATCH: i64 = 500;
@@ -42,6 +43,10 @@ macro_rules! provenance {
 
 fn matching() -> &'static str {
     "tenant_id=$1 AND erased_at IS NULL AND (body ILIKE ANY($2) OR regexp_replace(body,'[^0-9]','','g') LIKE ANY($3))"
+}
+
+fn title_matching() -> &'static str {
+    "tenant_id=$1 AND (title ILIKE ANY($2) OR regexp_replace(title,'[^0-9]','','g') LIKE ANY($3))"
 }
 
 struct ChatStore;
@@ -80,7 +85,7 @@ impl Handler for ChatStore {
                     &[&scope.tenant(), &emails, &phones, &(MAX_CANDIDATES as i64 + 1)],
                 )
                 .await?;
-            let candidates = rows
+            let mut candidates: Vec<Candidate> = rows
                 .iter()
                 .take(MAX_CANDIDATES)
                 .map(|row| Candidate {
@@ -95,14 +100,55 @@ impl Handler for ChatStore {
                     ),
                 })
                 .collect();
+            let conv_count: i64 = client
+                .query_one(
+                    &format!(
+                        "SELECT count(*) FROM core_agent_chat_conversations WHERE {}",
+                        title_matching()
+                    ),
+                    &[&scope.tenant(), &emails, &phones],
+                )
+                .await?
+                .get(0);
+            let conv_rows = client
+                .query(
+                    &format!(
+                        "SELECT seq, to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') \
+                         FROM core_agent_chat_conversations WHERE {} ORDER BY seq LIMIT $4",
+                        title_matching()
+                    ),
+                    &[
+                        &scope.tenant(),
+                        &emails,
+                        &phones,
+                        &(MAX_CANDIDATES as i64 + 1),
+                    ],
+                )
+                .await?;
+            candidates.extend(conv_rows.iter().take(MAX_CANDIDATES).map(|row| Candidate {
+                kind: CONVERSATION_KIND.into(),
+                id: row.get::<_, i64>(0).to_string(),
+                summary: format!(
+                    "AI chat conversation {}, {} UTC",
+                    row.get::<_, i64>(0),
+                    row.get::<_, String>(1),
+                ),
+            }));
             Ok(Located {
-                kinds: vec![KindCount {
-                    kind: KIND.into(),
-                    by_person: 0,
-                    by_identifier: count,
-                }],
+                kinds: vec![
+                    KindCount {
+                        kind: KIND.into(),
+                        by_person: 0,
+                        by_identifier: count,
+                    },
+                    KindCount {
+                        kind: CONVERSATION_KIND.into(),
+                        by_person: 0,
+                        by_identifier: conv_count,
+                    },
+                ],
                 candidates,
-                truncated: rows.len() > MAX_CANDIDATES,
+                truncated: rows.len() > MAX_CANDIDATES || conv_rows.len() > MAX_CANDIDATES,
             })
         })
     }
@@ -117,7 +163,8 @@ impl Handler for ChatStore {
         Box::pin(async move {
             grant.check_subject(scope, subject)?;
             let ids = subject.confirmed_ids(KIND);
-            if ids.is_empty() {
+            let conv_ids = subject.confirmed_ids(CONVERSATION_KIND);
+            if ids.is_empty() && conv_ids.is_empty() {
                 return Ok(Exported::default());
             }
             let rows = client
@@ -143,8 +190,39 @@ impl Handler for ChatStore {
                     })
                 })
                 .collect();
+            let conv_rows = if conv_ids.is_empty() {
+                Vec::new()
+            } else {
+                client
+                    .query(
+                        "SELECT seq, id, title, created_at::text \
+                         FROM core_agent_chat_conversations \
+                         WHERE tenant_id=$1 AND seq=ANY($2) \
+                         ORDER BY seq",
+                        &[&scope.tenant(), &conv_ids],
+                    )
+                    .await?
+            };
+            let conversations: Vec<Value> = conv_rows
+                .iter()
+                .map(|row| {
+                    json!({
+                        "seq": row.get::<_, i64>(0),
+                        "conversation_id": row.get::<_, String>(1),
+                        "title": row.get::<_, String>(2),
+                        "created_at": row.get::<_, String>(3),
+                    })
+                })
+                .collect();
+            let mut records = serde_json::Map::new();
+            if !ids.is_empty() {
+                records.insert("ai_chat_messages".into(), json!(messages));
+            }
+            if !conv_ids.is_empty() {
+                records.insert("ai_chat_conversations".into(), json!(conversations));
+            }
             Ok(Exported {
-                records: json!({"ai_chat_messages": messages}),
+                records: Value::Object(records),
                 files: Vec::new(),
             })
         })
@@ -162,35 +240,35 @@ impl Handler for ChatStore {
             grant.check_subject(scope, subject)?;
             let mut erased = Erased::default();
             let ids = subject.confirmed_ids(KIND);
-            if ids.is_empty() {
+            let conv_ids = subject.confirmed_ids(CONVERSATION_KIND);
+            if ids.is_empty() && conv_ids.is_empty() {
                 return Ok(erased);
             }
             let tenant = scope.tenant();
-            let rows: Vec<i64> = tx
-                .sql()
-                .query(
-                    "SELECT seq FROM core_agent_chat_messages \
+            if !ids.is_empty() {
+                let rows: Vec<i64> = tx
+                    .sql()
+                    .query(
+                        "SELECT seq FROM core_agent_chat_messages \
                      WHERE tenant_id=$1 AND seq=ANY($2) AND erased_at IS NULL \
                      ORDER BY seq FOR UPDATE",
-                    &[&tenant, &ids],
-                )
-                .await?
-                .iter()
-                .map(|row| row.get(0))
-                .collect();
-            let held = holds.records(tx.sql(), grant, KIND, &rows).await?;
-            let mut erase = Vec::new();
-            for seq in rows {
-                match held.get(&seq) {
-                    Some(hold) => erased.kept.push(Kept::held(KIND, seq, *hold)),
-                    None => erase.push(seq),
+                        &[&tenant, &ids],
+                    )
+                    .await?
+                    .iter()
+                    .map(|row| row.get(0))
+                    .collect();
+                let held = holds.records(tx.sql(), grant, KIND, &rows).await?;
+                let mut erase = Vec::new();
+                for seq in rows {
+                    match held.get(&seq) {
+                        Some(hold) => erased.kept.push(Kept::held(KIND, seq, *hold)),
+                        None => erase.push(seq),
+                    }
                 }
-            }
-            if erase.is_empty() {
-                return Ok(erased);
-            }
-            let count = erase.len() as i64;
-            tx.mutate(move |sql| {
+                if !erase.is_empty() {
+                    let count = erase.len() as i64;
+                    tx.mutate(move |sql| {
                 Box::pin(async move {
                     let rows = sql
                         .query(
@@ -217,20 +295,80 @@ impl Handler for ChatStore {
                 })
             })
             .await?;
-            erased.count(KIND, Action::Anonymised, count);
+                    erased.count(KIND, Action::Anonymised, count);
+                }
+            }
+            if !conv_ids.is_empty() {
+                let rows: Vec<i64> = tx
+                    .sql()
+                    .query(
+                        "SELECT seq FROM core_agent_chat_conversations \
+                         WHERE tenant_id=$1 AND seq=ANY($2) \
+                         ORDER BY seq FOR UPDATE",
+                        &[&tenant, &conv_ids],
+                    )
+                    .await?
+                    .iter()
+                    .map(|row| row.get(0))
+                    .collect();
+                let held = holds
+                    .records(tx.sql(), grant, CONVERSATION_KIND, &rows)
+                    .await?;
+                let mut erase = Vec::new();
+                for seq in rows {
+                    match held.get(&seq) {
+                        Some(hold) => erased.kept.push(Kept::held(CONVERSATION_KIND, seq, *hold)),
+                        None => erase.push(seq),
+                    }
+                }
+                if !erase.is_empty() {
+                    let count = erase.len() as i64;
+                    tx.mutate(move |sql| {
+                        Box::pin(async move {
+                            let rows = sql
+                                .query(
+                                    "UPDATE core_agent_chat_conversations \
+                                     SET title=$3 \
+                                     WHERE tenant_id=$1 AND seq=ANY($2) \
+                                     RETURNING seq",
+                                    &[&tenant, &erase, &ERASED],
+                                )
+                                .await?;
+                            let changes = rows
+                                .iter()
+                                .map(|row| Change {
+                                    kind: "agent_chat_conversation".into(),
+                                    id: row.get(0),
+                                    old: json!({"conversation": "kept"}),
+                                    new: json!({"erased": true}),
+                                })
+                                .collect();
+                            Ok(((), changes))
+                        })
+                    })
+                    .await?;
+                    erased.count(CONVERSATION_KIND, Action::Anonymised, count);
+                }
+            }
             Ok(erased)
         })
     }
 }
 
 inventory::submit! { Contribution::new(PERSONAL_DATA, "core/agent.chat", provenance!(), &PersonalData {
-    label: "AI chat messages",
-    kinds: &[KIND],
+    label: "AI chat",
+    kinds: &[KIND, CONVERSATION_KIND],
     person_subjects: &[],
     handler: &CHAT_STORE,
 }) }
 inventory::submit! { Contribution::new(RECORD_KINDS, KIND, provenance!(), &RecordKind {
     kind: KIND,
+    fields: &[],
+    subject_identifier: false,
+    person: false,
+}) }
+inventory::submit! { Contribution::new(RECORD_KINDS, CONVERSATION_KIND, provenance!(), &RecordKind {
+    kind: CONVERSATION_KIND,
     fields: &[],
     subject_identifier: false,
     person: false,

@@ -1288,6 +1288,205 @@ async fn main() {
         ),
     );
 
+    // 9c. First message names the conversation. A delivered-but-unacked row ends on sweep.
+    // Opening the thread does not write. The cap blocks the 101st conversation.
+    let bare = access
+        .start_conversation(&mut db, &scope_a, "no handle here")
+        .await;
+    ensure(
+        matches!(bare, Err(ChatError::Invalid { .. })),
+        "starting a conversation requires exactly one @handle",
+    );
+    let started = access
+        .start_conversation(
+            &mut db,
+            &scope_a,
+            "@rate-limit-app   Title   from the first message",
+        )
+        .await
+        .expect("start from first message");
+    let (started_detail, started_msgs, _) = access
+        .get_conversation(&mut db, &scope_a, &started, None)
+        .await
+        .expect("started thread");
+    ensure(
+        started_detail.title == "Title from the first message",
+        "title drops the leading handle and collapses whitespace",
+    );
+    ensure(
+        started_msgs.len() == 1 && started_msgs[0].status == "queued",
+        "the first message is the opening staff message",
+    );
+    let saved: String = {
+        let c = db.get_mut().await.expect("db");
+        c.execute(
+            "UPDATE core_agent_chat_messages SET status='delivered', delivered_at=now() WHERE id=$1",
+            &[&started_msgs[0].id],
+        )
+        .await
+        .expect("mark delivered");
+        let saved: String = c
+            .query_one(
+                "SELECT enabled_session_id FROM core_agent_connections WHERE id=$1",
+                &[&_conn6],
+            )
+            .await
+            .expect("session id")
+            .get(0);
+        c.execute(
+            "UPDATE core_agent_connections SET enabled_session_id=NULL WHERE id=$1",
+            &[&_conn6],
+        )
+        .await
+        .expect("clear session");
+        saved
+    };
+    {
+        let (_, still, _) = access
+            .get_conversation(&mut db, &scope_a, &started, None)
+            .await
+            .expect("read without sweep");
+        ensure(
+            still.iter().any(|m| m.status == "delivered"),
+            "reading a conversation must not end a delivered message",
+        );
+        access.sweep_orphaned_chat(&mut db).await.expect("sweep");
+        let (_, swept, _) = access
+            .get_conversation(&mut db, &scope_a, &started, None)
+            .await
+            .expect("after sweep");
+        ensure(
+            swept
+                .iter()
+                .any(|m| m.id == started_msgs[0].id && m.status == "not_delivered"),
+            "sweep ends a delivered message whose app is switched off",
+        );
+        {
+            let c = db.get_mut().await.expect("db");
+            c.execute(
+                "UPDATE core_agent_connections SET enabled_session_id=$2 WHERE id=$1",
+                &[&_conn6, &saved],
+            )
+            .await
+            .expect("restore session");
+        }
+        let (st, again) = mcp_call(&origin, &token6, "chat_next", json!({"wait_seconds": 0})).await;
+        ensure(st == 200, "chat_next after sweep");
+        let returned = again.to_string();
+        ensure(
+            !returned.contains(&started_msgs[0].id),
+            "a shut-off delivered message is not sent again",
+        );
+    }
+    {
+        let c = db.get_mut().await.expect("db");
+        let existing: i64 = c
+            .query_one(
+                "SELECT count(*) FROM core_agent_chat_conversations WHERE tenant_id=$1 AND user_id=$2",
+                &[&scope_a.tenant(), &scope_a.user()],
+            )
+            .await
+            .expect("count conversations")
+            .get(0);
+        for n in existing..100 {
+            let id = format!("{n:032x}");
+            c.execute(
+                "INSERT INTO core_agent_chat_conversations(id, tenant_id, user_id, title) VALUES($1,$2,$3,$4)",
+                &[&id, &scope_a.tenant(), &scope_a.user(), &format!("Cap filler {n}")],
+            )
+            .await
+            .expect("cap filler");
+        }
+    }
+    {
+        let capped = access
+            .start_conversation(&mut db, &scope_a, "@rate-limit-app one more")
+            .await;
+        ensure(
+            matches!(capped, Err(ChatError::Invalid { .. })),
+            "the 101st conversation is refused",
+        );
+        let c = db.get_mut().await.expect("db");
+        c.execute(
+            "DELETE FROM core_agent_chat_conversations WHERE tenant_id=$1 AND user_id=$2 AND title LIKE 'Cap filler %'",
+            &[&scope_a.tenant(), &scope_a.user()],
+        )
+        .await
+        .expect("remove fillers");
+    }
+    // The rate-limit app is already portable, so the identity handle index
+    // holds `@rate-limit-app`. Make that row the company app for this account
+    // and add the portable copy on Ada's other membership, working here.
+    let (saved_identity, clash_id): (Option<i64>, i64) = {
+        let c = db.get_mut().await.expect("db");
+        let saved_identity: Option<i64> = c
+            .query_one(
+                "SELECT identity_id FROM core_agent_connections WHERE id=$1",
+                &[&_conn6],
+            )
+            .await
+            .expect("connection identity")
+            .get(0);
+        c.execute(
+            "UPDATE core_agent_connections SET identity_id=NULL WHERE id=$1",
+            &[&_conn6],
+        )
+        .await
+        .expect("company copy of the handle");
+        let clash_id: i64 = c
+            .query_one(
+                "INSERT INTO core_agent_connections(tenant_id, user_id, identity_id, agent_id, handle, client_id, resource, oauth_scope, expires_at, approved_client, enabled_session_id, permission_level, acting_tenant_id, acting_user_id) \
+                 SELECT 2, 5, 1, 'clash-app', handle, client_id, resource, oauth_scope, expires_at, approved_client, $2, permission_level, tenant_id, user_id \
+                 FROM core_agent_connections WHERE id=$1 RETURNING id",
+                &[&_conn6, &session_id],
+            )
+            .await
+            .expect("clash connection")
+            .get(0);
+        (saved_identity, clash_id)
+    };
+    {
+        let clash = access
+            .send_chat_message(&mut db, &scope_a, &conv_id, "@rate-limit-app which one")
+            .await;
+        let clash_msg = match clash {
+            Err(ChatError::Invalid { message, .. }) => message,
+            other => format!("expected ambiguous handle, got {other:?}"),
+        };
+        ensure(
+            clash_msg.contains("Two of your AI apps use @rate-limit-app"),
+            &clash_msg,
+        );
+        let renamed = access
+            .rename_handle(
+                &mut db,
+                &scope_a,
+                _conn6,
+                Some("rate-limit-app"),
+                "rate-limit-app",
+            )
+            .await;
+        ensure(
+            matches!(renamed, Err(bilibi_agent::OAuthError::HandleTaken)),
+            "a handle held by the other membership cannot be reused",
+        );
+        {
+            let c = db.get_mut().await.expect("db");
+            c.execute(
+                "DELETE FROM core_agent_connections WHERE id=$1",
+                &[&clash_id],
+            )
+            .await
+            .expect("remove clash");
+            c.execute(
+                "UPDATE core_agent_connections SET identity_id=$2 WHERE id=$1",
+                &[&_conn6, &saved_identity],
+            )
+            .await
+            .expect("restore connection identity");
+        }
+    }
+
     // End browser session -> waiting chat_next ends immediately AND q1 becomes Not delivered.
     let origin_sess = origin.clone();
     let token2_sess = token2.clone();
@@ -1477,6 +1676,24 @@ async fn main() {
         Executor::from_services(&app.services, &pool, QueueConfig::default()).expect("executor");
     let workers = tokio::spawn(executor.run(stop_rx));
 
+    let conv_seq: i64 = {
+        let c = db.get_mut().await.expect("db");
+        let title = format!("{erase_email} conversation");
+        c.execute(
+            "UPDATE core_agent_chat_conversations SET title=$2 WHERE id=$1",
+            &[&conv_id, &title],
+        )
+        .await
+        .expect("title holds the email");
+        c.query_one(
+            "SELECT seq FROM core_agent_chat_conversations WHERE id=$1",
+            &[&conv_id],
+        )
+        .await
+        .expect("conversation seq")
+        .get(0)
+    };
+
     // 10a. Run a real personal-data access (export) request and verify core/agent.chat exports both messages.
     let access_req = {
         let c = db.get_mut().await.expect("db");
@@ -1634,6 +1851,11 @@ async fn main() {
                         kind: "core/agent.chat_message".into(),
                         id: held_seq.to_string(),
                     },
+                    ConfirmedRecord {
+                        store: "core/agent.chat".into(),
+                        kind: "core/agent.chat_conversation".into(),
+                        id: conv_seq.to_string(),
+                    },
                 ],
             )
             .await
@@ -1726,6 +1948,18 @@ async fn main() {
             ensure(
                 !held_erased && held_body.contains(erase_email),
                 "erasure must keep legally held chat message intact",
+            );
+            let title: String = c
+                .query_one(
+                    "SELECT title FROM core_agent_chat_conversations WHERE seq=$1",
+                    &[&conv_seq],
+                )
+                .await
+                .expect("conversation title")
+                .get(0);
+            ensure(
+                title == "[erased]",
+                "erasure sets the conversation title to [erased]",
             );
             erased_ok = true;
             break;

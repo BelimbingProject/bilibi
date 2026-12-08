@@ -1983,21 +1983,41 @@ impl AgentAccess {
             let chat_changes = self.chat_changes.clone();
             let mutations = self.mutations.clone();
             let users = self.users.clone();
+            let sessions = self.sessions.clone();
             self.background.spawn("ending agent reviews of ended sessions", move |mut db| async move {
+                let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
                     // No connection waits with the listener.
                     db.release();
-                    let id = match ended.recv().await {
-                        Ok(terminated) => terminated.id,
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    let terminated = tokio::select! {
+                        _ = tick.tick() => {
+                            crate::chat_shutoff::sweep_orphaned_chat(&mut db, &sessions, &users, &mutations, &chat_changes).await;
+                            continue;
+                        }
+                        ended = ended.recv() => match ended {
+                            Ok(terminated) => terminated,
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                crate::chat_shutoff::sweep_orphaned_chat(&mut db, &sessions, &users, &mutations, &chat_changes).await;
+                                continue;
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        },
                     };
+                    let id = terminated.id;
+                    let session_tenant = terminated.tenant;
                     let _ = reviews.cancel_session(&db, &id).await;
                     confirmations::cancel_pending_for_session(&db, &confirmations, &id).await;
                     let (conn_ids, recipients, chat_tenants) = {
                         let Ok(client) = db.get().await else { continue };
                         let Ok(conn_rows) = client
-                            .query("SELECT id, tenant_id, user_id, identity_id FROM core_agent_connections WHERE enabled_session_id=$1 AND revoked_at IS NULL", &[&id])
+                            .query(
+                                "SELECT id, tenant_id, user_id, identity_id, acting_tenant_id, previous_tenant_id \
+                                 FROM core_agent_connections \
+                                 WHERE enabled_session_id=$1 AND revoked_at IS NULL \
+                                   AND (tenant_id=$2 OR acting_tenant_id=$2 OR previous_tenant_id=$2 OR identity_id IS NOT NULL)",
+                                &[&id, &session_tenant],
+                            )
                             .await
                         else {
                             continue;
@@ -2019,13 +2039,27 @@ impl AgentAccess {
                                 }
                             }
                         }
+                        let mut known_tenants = vec![session_tenant];
+                        for row in &conn_rows {
+                            known_tenants.push(row.get(1));
+                            if let Some(acting) = row.get::<_, Option<i64>>(4) {
+                                known_tenants.push(acting);
+                            }
+                            if let Some(previous) = row.get::<_, Option<i64>>(5) {
+                                known_tenants.push(previous);
+                            }
+                        }
+                        known_tenants.sort_unstable();
+                        known_tenants.dedup();
                         let chat_tenants: Vec<i64> = if conn_ids.is_empty() {
                             Vec::new()
                         } else {
                             client
                                 .query(
-                                    "SELECT DISTINCT tenant_id FROM core_agent_chat_messages WHERE connection_id = ANY($1) AND status = 'queued'",
-                                    &[&conn_ids],
+                                    "SELECT DISTINCT tenant_id FROM core_agent_chat_messages \
+                                     WHERE connection_id = ANY($1) AND direction='staff' \
+                                       AND status IN ('queued','delivered') AND tenant_id = ANY($2)",
+                                    &[&conn_ids, &known_tenants],
                                 )
                                 .await
                                 .map(|rows| rows.into_iter().map(|row| row.get(0)).collect())
@@ -2068,7 +2102,7 @@ impl AgentAccess {
                             .query(
                                 "SELECT seq FROM core_agent_chat_messages \
                                  WHERE tenant_id=$1 AND connection_id=ANY($2) \
-                                   AND direction='staff' AND status='queued' \
+                                   AND direction='staff' AND status IN ('queued','delivered') \
                                  FOR UPDATE",
                                 &[&tenant_id, &conn_ids],
                             )
@@ -2076,6 +2110,7 @@ impl AgentAccess {
                             .map(|rows| !rows.is_empty())
                             .unwrap_or(false);
                         if !has_queued {
+                            let _ = tx.rollback().await;
                             continue;
                         }
                         let ids_clone = conn_ids.clone();

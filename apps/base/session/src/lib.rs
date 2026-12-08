@@ -95,6 +95,9 @@ impl Default for Policy {
 #[derive(Clone, Debug)]
 pub struct Terminated {
     pub id: String,
+    /// Tenant that owned the session row. The row is often already gone when
+    /// this is delivered, so listeners use this instead of reading `sessions`.
+    pub tenant: i64,
     /// The session ended because the browser moved to another tenant: its
     /// pages reconnect once the replacement cookie is in place and resolve
     /// their active page against the new tenant. Ordinary endings return
@@ -519,7 +522,7 @@ impl Sessions {
         tx: &mut MutationTransaction<'_>,
         user: i64,
         keep: Option<&str>,
-    ) -> Result<Vec<String>> {
+    ) -> Result<Vec<(i64, String)>> {
         if keep.is_some_and(str::is_empty) {
             return Err(Error::Invalid);
         }
@@ -1059,11 +1062,13 @@ impl Sessions {
             .await?
             .is_some())
     }
-    /// Publishes terminations the caller already committed.
-    pub fn announce(&self, ids: Vec<String>) {
-        for id in ids {
+    /// Publishes terminations the caller already committed. Each pair is
+    /// `(tenant_id, session_id)` for the session row that ended.
+    pub fn announce(&self, ended: Vec<(i64, String)>) {
+        for (tenant, id) in ended {
             let _ = self.terminations.send(Terminated {
                 id,
+                tenant,
                 tenant_switch: false,
             });
         }
@@ -1072,9 +1077,11 @@ impl Sessions {
     /// rotated while moving tenants. Each page reconnects with the
     /// replacement cookie, and the host resolves its active page against the
     /// new tenant, falling back to `/dashboard` when it is unavailable there.
-    pub fn announce_tenant_switch(&self, token: &str) {
+    /// `tenant` is the tenant that owned the session being replaced.
+    pub fn announce_tenant_switch(&self, tenant: i64, token: &str) {
         let _ = self.terminations.send(Terminated {
             id: session_id(token),
+            tenant,
             tenant_switch: true,
         });
     }

@@ -14,9 +14,9 @@ use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Subscription},
     params, ActionLink, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant,
-    CreateButton, EmptyState, Field, FilterToolbar, FlashMap, FlexRow, FlexTable, Html, InputKind,
-    ListColumns, ListSpec, ListState, MentionChoice, MentionInput, MessageThread, PageCounts,
-    Pagination, StatusKind, TableEmpty, ThreadMessage, ToolbarControl, NO_FLASH,
+    EmptyState, Field, FilterToolbar, FlashMap, FlexRow, FlexTable, Html, InputKind, ListColumns,
+    ListSpec, ListState, MentionChoice, MentionInput, MessageThread, PageCounts, Pagination,
+    StatusKind, TableEmpty, ThreadMessage, ToolbarControl, NO_FLASH,
 };
 use std::{
     collections::HashMap,
@@ -93,13 +93,6 @@ struct RecordLink<'a> {
 
 #[derive(Template)]
 #[template(
-    source = r#"{% import "components.html" as ui %}{% call ui::button(id="new-chat-cancel", event="cancel_create", variant=bilibi_ui::ButtonVariant::Secondary) %}Cancel{% endcall %}{% call ui::button(id="new-chat-submit", button_type="submit", variant=bilibi_ui::ButtonVariant::Primary, working="Creating…") %}Start conversation{% endcall %}"#,
-    ext = "html"
-)]
-struct CreateActions;
-
-#[derive(Template)]
-#[template(
     source = r#"{% import "components.html" as ui %}{% call ui::button(id="chat-send-btn", button_type="submit", variant=bilibi_ui::ButtonVariant::Primary, working="Sending…") %}Send{% endcall %}"#,
     ext = "html"
 )]
@@ -116,9 +109,7 @@ struct ChatListView {
     toolbar: Html,
     table: Html,
     pagination: Html,
-    creating: bool,
-    title_field: Field,
-    create_actions: Html,
+    composer: Html,
 }
 
 pub(crate) struct ChatListPage {
@@ -126,9 +117,8 @@ pub(crate) struct ChatListPage {
     viewer: Option<Scope>,
     state: ListState,
     columns: ListColumns,
-    creating: bool,
-    draft_title: String,
-    title_error: Option<String>,
+    draft_message: String,
+    message_error: Option<String>,
     flash: Option<LocalFlash>,
     framed: bool,
 }
@@ -146,9 +136,8 @@ impl ChatListPage {
             viewer,
             state,
             columns: chat_columns()?,
-            creating: false,
-            draft_title: String::new(),
-            title_error: None,
+            draft_message: String::new(),
+            message_error: None,
             flash: None,
             framed,
         })
@@ -175,7 +164,6 @@ impl ChatListPage {
         {
             Ok(pair) => pair,
             Err(OAuthError::AccessDenied) => {
-                let title_field = Field::named("title").id("new-chat-title").label("Title");
                 return ChatListView {
                     flash: flash_map(self.flash),
                     subtitle: CHAT_DESCRIPTION.into(),
@@ -185,9 +173,7 @@ impl ChatListPage {
                     toolbar: Html::EMPTY,
                     table: Html::EMPTY,
                     pagination: Html::EMPTY,
-                    creating: false,
-                    title_field,
-                    create_actions: Html::EMPTY,
+                    composer: Html::EMPTY,
                 }
                 .render()
                 .map_err(|_| Error::Internal);
@@ -238,7 +224,7 @@ impl ChatListPage {
         let empty = if self.state.search.is_empty() {
             TableEmpty::State(EmptyState::missing(
                 "No conversations yet",
-                "Start a conversation to talk with your own switched-on AI apps.",
+                "Write the first message with @handle.",
             ))
         } else {
             TableEmpty::State(EmptyState::missing(
@@ -267,35 +253,74 @@ impl ChatListPage {
         let counts = PageCounts::new(page, page_size, u64::try_from(total).unwrap_or(0));
         let pagination = Html::render(&Pagination::new("ai-chat-pagination", counts, &PAGE_SIZES))
             .map_err(|_| Error::Internal)?;
-        let header_actions = Html::render(&CreateButton {
-            id: "new-chat-button",
-            noun: "Conversation",
-            event: "open_create",
-            ..CreateButton::default()
-        })
-        .map_err(|_| Error::Internal)?;
-        let mut title_field = Field::named("title")
-            .id("new-chat-title")
-            .label("Title")
-            .value(&self.draft_title)
-            .required()
-            .placeholder("Import companies from CSV");
-        if let Some(err) = &self.title_error {
-            title_field = title_field.error(err);
-        }
-        let create_actions = Html::render(&CreateActions).map_err(|_| Error::Internal)?;
+        let composer = if tenant_ai_enabled {
+            let apps = self
+                .pages
+                .access
+                .addressable_chat_apps(db, scope)
+                .await
+                .unwrap_or_default();
+            let mut message_field = Field::named("message")
+                .id("chat-list-message")
+                .kind(InputKind::Textarea)
+                .label("Message")
+                .hint("The conversation name comes from this message.")
+                .value(&self.draft_message)
+                .placeholder("@app-handle What do you need?");
+            if let Some(err) = &self.message_error {
+                message_field = message_field.error(err);
+            }
+            let send_actions = Html::render(&SendActions).map_err(|_| Error::Internal)?;
+            let no_apps_link = Html::render(&ActionLink {
+                id: "chat-list-no-apps-link",
+                icon: "",
+                title: "Open AI Connect",
+                href: "/settings/ai-connections",
+                method: "",
+                body: Html::text("AI Connect"),
+            })
+            .map_err(|_| Error::Internal)?;
+            let no_apps_empty = Html::render(
+                &EmptyState::missing(
+                    "No AI apps switched on",
+                    "Switch one on in AI Connect, then write the first message with @handle.",
+                )
+                .id("chat-list-no-apps")
+                .action(no_apps_link),
+            )
+            .map_err(|_| Error::Internal)?;
+            let choices = apps
+                .into_iter()
+                .map(|app| MentionChoice {
+                    handle: app.handle,
+                    label: app.label,
+                })
+                .collect();
+            Html::render(&MentionInput {
+                id: "chat-list-composer".into(),
+                form_id: "chat-list-start-form".into(),
+                event: "start_conversation".into(),
+                chips_label: "Switched on:".into(),
+                choices,
+                empty_choices: no_apps_empty,
+                menu_label: "Switched-on AI apps".into(),
+                field: message_field,
+                actions: send_actions,
+            })
+            .map_err(|_| Error::Internal)?
+        } else {
+            Html::EMPTY
+        };
         ChatListView {
             flash: flash_map(self.flash),
             subtitle: CHAT_DESCRIPTION.into(),
-            header_actions,
+            header_actions: Html::EMPTY,
             tenant_ai_enabled,
             unavailable: false,
             toolbar,
             table,
             pagination,
-            creating: self.creating,
-            title_field,
-            create_actions,
+            composer,
         }
         .render()
         .map_err(|_| Error::Internal)
@@ -342,46 +367,38 @@ impl LiveState<Scope, Error> for ChatListPage {
                             params::string_values_checked(payload, 255).map_err(Error::refused)?;
                         self.columns.handle(&values);
                     }
-                    "open_create" => {
-                        self.creating = true;
-                        self.draft_title.clear();
-                        self.title_error = None;
-                    }
-                    "cancel_create" => {
-                        self.creating = false;
-                        self.title_error = None;
-                    }
-                    "create_conversation" => {
-                        let values =
-                            params::string_values_checked(payload, 255).map_err(Error::refused)?;
-                        let title = values.get("title").map(String::as_str).unwrap_or("").trim();
-                        self.draft_title = title.to_owned();
-                        if title.is_empty() || title.chars().count() > 200 {
-                            self.title_error = Some("Title must be 1 to 200 characters.".into());
-                        } else {
-                            match self
-                                .pages
-                                .access
-                                .create_conversation(request.db, request.scope, title)
-                                .await
-                            {
-                                Ok(id) => {
-                                    self.creating = false;
-                                    self.draft_title.clear();
-                                    self.title_error = None;
-                                    redirect = Some(format!("{CHAT_LIST_PATH}/{id}"));
-                                }
-                                Err(OAuthError::AccessDenied) => {
-                                    self.creating = false;
-                                    self.flash = Some(LocalFlash {
-                                        kind: StatusKind::Error,
-                                        message: "You cannot start AI chat conversations from this session.",
-                                    });
-                                }
-                                Err(_) => {
-                                    self.title_error =
-                                        Some("Could not create conversation.".into());
-                                }
+                    "start_conversation" => {
+                        let values = params::string_values_checked(payload, 4_200)
+                            .map_err(Error::refused)?;
+                        let text = values.get("message").map(String::as_str).unwrap_or("");
+                        self.draft_message = text.to_owned();
+                        self.message_error = None;
+                        match self
+                            .pages
+                            .access
+                            .start_conversation(request.db, request.scope, text)
+                            .await
+                        {
+                            Ok(id) => {
+                                self.draft_message.clear();
+                                redirect = Some(format!("{CHAT_LIST_PATH}/{id}"));
+                            }
+                            Err(ChatError::Invalid { message, .. }) => {
+                                self.message_error = Some(message);
+                            }
+                            Err(ChatError::Refusal(refusal)) => {
+                                self.message_error = Some(refusal.message);
+                            }
+                            Err(ChatError::Forbidden) => {
+                                self.flash = Some(LocalFlash {
+                                    kind: StatusKind::Error,
+                                    message:
+                                        "You cannot start AI chat conversations from this session.",
+                                });
+                            }
+                            Err(_) => {
+                                self.message_error =
+                                    Some("Could not start the conversation.".into());
                             }
                         }
                     }

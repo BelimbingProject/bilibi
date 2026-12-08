@@ -291,7 +291,7 @@ impl UserService {
         )
         .await?;
         tx.commit().await?;
-        self.sessions.announce_tenant_switch(token);
+        self.sessions.announce_tenant_switch(from_tenant, token);
         Ok(TenantEntry::Entered(Login {
             token: new_token,
             csrf: new_csrf,
@@ -358,7 +358,7 @@ impl UserService {
         }
         tx.commit().await?;
         if replaced.is_some() {
-            self.sessions.announce_tenant_switch(old);
+            self.sessions.announce_tenant_switch(tenant, old);
         }
         Ok(())
     }
