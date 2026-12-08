@@ -1,4 +1,4 @@
-//! Public actions: a POST from the public site's own pages that makes a
+//! Public actions: a POST from the public site's own pages that makes a (CI timing trial for #1207; not for merge.)
 //! record with no session behind it. Before the owner is called, this module
 //! proves a signed one-time ticket the page showed (a replay answers with the
 //! first receipt), the trap field a person never fills, the time a person
