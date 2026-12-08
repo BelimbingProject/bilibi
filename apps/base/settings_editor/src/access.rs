@@ -3,13 +3,14 @@
 //!
 //! Platform operators with `base.settings.global.manage` keep full access.
 //! Staff without `base.settings.global.manage` may open `/system/settings` and
-//! use `base.settings_editor.company.*` only for companies where Core Company's
-//! `authorize_work_target` (`PartyProofs::work_target`) proves both an explicit
-//! desk and a live grant of at least one setting's declared `manage_capability`.
+//! use `base.settings_editor.company.*` only for operating companies where Core
+//! Company's `authorize_work_target` (`PartyProofs::work_target`) proves a live
+//! grant of at least one setting's declared `manage_capability`. A desk is not
+//! a grant.
 use crate::{form::Field, COMPANY_MANAGE, GLOBAL_MANAGE};
 use bilibi_authz::{
-    authorize_company_proof, authorize_operator, authorize_proof, companies_holding_any,
-    decide_company_proof, effective_grants_in_company, holds_any_in_companies, holds_proof,
+    authorize_company_proof, authorize_operator, authorize_proof, decide_company_proof,
+    effective_grants_in_company, holds_proof,
 };
 use bilibi_database::{Error, MutationTransaction, Result};
 use bilibi_party_ids::OrganisationId;
@@ -41,11 +42,11 @@ pub(crate) async fn is_operator_manager(
     }
 }
 
-/// Reachable companies of `scope` where the actor currently holds at least one
-/// delegated setting's `manage_capability` in that company (unlogged, for
-/// pickers and default selection). Archived desks remain flagged on
-/// `NamedOrganisation::archived` so callers can exclude them from pickers while
-/// still permitting read-only inspection when no active desk exists.
+/// Operating companies where the actor holds at least one delegated setting's
+/// `manage_capability` (unlogged, for pickers and default selection). A desk is
+/// not required. An archived company stays flagged on
+/// `NamedOrganisation::archived` so a picker can leave it out while a read of
+/// it still works.
 pub(crate) async fn delegated_companies(
     client: &(impl GenericClient + Sync),
     settings: &Settings,
@@ -56,17 +57,8 @@ pub(crate) async fn delegated_companies(
     if delegated.is_empty() {
         return Ok(Vec::new());
     }
-    let reachable = parties.reachable_organisations(client, scope).await?;
-    if reachable.is_empty() {
-        return Ok(Vec::new());
-    }
-    let company_ids: Vec<i64> = reachable.iter().map(|company| company.id.get()).collect();
     let keys: Vec<&str> = delegated.iter().copied().collect();
-    let allowed = companies_holding_any(client, scope, &company_ids, &keys).await?;
-    Ok(reachable
-        .into_iter()
-        .filter(|company| allowed.contains(&company.id.get()))
-        .collect())
+    parties.work_organisations(client, scope, &keys).await
 }
 
 /// Picks the default company for a non-operator: prefers `scope.current_company()`
@@ -96,10 +88,10 @@ pub(crate) async fn default_delegated_company(
 
 /// Proves `company` on `client` (a connection or `MutationTransaction::sql()`)
 /// for a delegated administrator through `PartyProofs::work_target` (Core
-/// Company's `authorize_work_target`: logged live Authz check in `company`,
-/// tenant-bound `companies FOR KEY SHARE`, and explicit desk reach), returning
-/// the named company and the live proved capability set (`manage_capability`
-/// keys plus any distinct `editor.capability` keys on those delegated settings).
+/// Company's `authorize_work_target`: logged live Authz check in `company` and
+/// the tenant-bound company fence), returning the named company and the live
+/// proved capability set (`manage_capability` keys plus any distinct
+/// `editor.capability` keys on those delegated settings). A desk is not a grant.
 pub(crate) async fn prove_delegated_company(
     client: &(impl GenericClient + Sync),
     settings: &Settings,
@@ -199,8 +191,7 @@ pub async fn admit_page(
 }
 
 /// Unlogged page-search check for delegated `/system/settings` access when the
-/// caller is not already an operator with `GLOBAL_MANAGE`. Short-circuits on
-/// the first matching reachable company in one batched Authz query.
+/// caller is not already an operator with `GLOBAL_MANAGE`.
 pub async fn has_delegated_company(
     client: &(impl GenericClient + Sync),
     settings: &Settings,
@@ -211,13 +202,9 @@ pub async fn has_delegated_company(
     if delegated.is_empty() {
         return Ok(false);
     }
-    let reachable = parties.reachable_organisations(client, scope).await?;
-    if reachable.is_empty() {
-        return Ok(false);
-    }
-    let company_ids: Vec<i64> = reachable.iter().map(|company| company.id.get()).collect();
-    let keys: Vec<&str> = delegated.iter().copied().collect();
-    holds_any_in_companies(client, scope, &company_ids, &keys).await
+    Ok(!delegated_companies(client, settings, parties, scope)
+        .await?
+        .is_empty())
 }
 
 /// Unlogged check for whether `scope` may open `/system/settings?company={company}`

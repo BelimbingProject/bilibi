@@ -12,7 +12,7 @@
 //! (Artifacts' bounded batch, as Reports' prepared exports do), and an hourly
 //! scheduled sweep purges the rest in every tenant, so expired bytes go even
 //! from a company where nobody uploads or exports again.
-use crate::{BulkData, CREATE, EXPORT_VIEW, EXPORTED, Pass, VIEW};
+use crate::{BulkData, Pass, CREATE, EXPORTED, EXPORT_VIEW, VIEW};
 use bilibi_artifacts::{Operation, Owner, Reference};
 use bilibi_authz::authorize_proof;
 use bilibi_database::Db;

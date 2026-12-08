@@ -7,10 +7,10 @@ use bilibi_database::Result;
 use bilibi_module_registry::contributions::{Method, Route};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_settings::{
-    DEFINITIONS, Definition, ScopeKind, Setting, Settings, Target, Validator, ValueType,
+    Definition, ScopeKind, Setting, Settings, Target, Validator, ValueType, DEFINITIONS,
 };
 use bilibi_tenancy::Scope;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{collections::BTreeSet, sync::Arc};
 use tokio_postgres::GenericClient;
 
@@ -152,6 +152,16 @@ impl Layouts {
             .parties
             .work_organisations(client, scope, &[PUBLISH])
             .await?;
+        self.stored(client, scope, &named).await
+    }
+
+    /// Layouts stored for these companies. The caller has already chosen them.
+    async fn stored(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        named: &[bilibi_tenancy::NamedOrganisation],
+    ) -> Result<Vec<Entry>> {
         if named.is_empty() {
             return Ok(Vec::new());
         }
@@ -195,15 +205,17 @@ impl Layouts {
         Ok(entries(&value))
     }
 
-    /// The shared layouts the actor may see: those for the whole company and
-    /// those limited to a role the actor holds in that company. A desk is not
+    /// The shared layouts the actor may see: those for a company they can work
+    /// in, for the whole company or limited to a role they hold there. Seeing
+    /// a layout does not require the publish capability, and a desk is not
     /// required.
     pub async fn shared_visible(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
     ) -> Result<Vec<Entry>> {
-        let listed = self.shared(client, scope).await?;
+        let named = self.parties.reachable_organisations(client, scope).await?;
+        let listed = self.stored(client, scope, &named).await?;
         if listed.is_empty() {
             return Ok(listed);
         }

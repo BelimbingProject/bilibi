@@ -5,8 +5,9 @@
 //! Suppressions page's `core.consent.suppressions.view`. An unsuppressed
 //! guest passes; hard-bounced and complained-about addresses and people are
 //! stopped; an unrequested reason, another channel, another company, a lifted
-//! suppression and another tenant's rows stop nothing; no desk, no
-//! `core.consent.check` and invalid input are refused. Explicit disposable DB
+//! suppression and another tenant's rows stop nothing; a company the role
+//! does not reach, no `core.consent.check` and invalid input are refused.
+//! A missing desk does not refuse a company the role reaches. Explicit disposable DB
 //! only; fails the executable when a check does not hold.
 use bilibi_authz::grants::Grants;
 use bilibi_consent::{
@@ -344,8 +345,10 @@ async fn main() -> Result<()> {
         )
         .await?;
     ensure(
-        refused(&outside),
-        &format!("a company the organizer has no desk in is refused ({outside:?})"),
+        matches!(outside, Ok(true)),
+        &format!(
+            "a company the organizer's role reaches is answered without a desk there ({outside:?})"
+        ),
     )?;
     let foreign = proof
         .ask(

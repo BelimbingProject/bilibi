@@ -201,6 +201,9 @@ pub(crate) async fn load(
         crate::files::operating(client, scope, &[EXPORT_VIEW]).await?
     };
     if companies.is_empty() {
+        // A missing capability is a logged denial. An empty reach after that
+        // grant is a missing export, not a second decision.
+        bilibi_authz::authorize_key(client, scope, EXPORT_VIEW).await?;
         return Err(Error::NotFound);
     }
     let sql = format!(

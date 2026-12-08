@@ -42,7 +42,14 @@ pub(crate) fn layouts() -> bilibi_agent_api::Result<&'static Layouts> {
 
 pub(crate) fn version(entry: Option<&Entry>) -> String {
     entry.map_or_else(String::new, |entry| {
-        Sha256::digest(json!(entry).to_string().as_bytes())
+        // The company name is display, filled in when the list is read. The
+        // stored layout is the slug, label, tree and roles.
+        let mut stored = json!(entry);
+        if let Some(object) = stored.as_object_mut() {
+            object.remove("company_id");
+            object.remove("company_name");
+        }
+        Sha256::digest(stored.to_string().as_bytes())
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect()
