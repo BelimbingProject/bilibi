@@ -13,13 +13,31 @@ The walkthrough fixture (`fixtures/walkthrough`) creates tenants 1 and 2, five p
 
 ## Walkthroughs in CI
 
-Every example under `apps/**/examples` that checks and exits runs on each pull request, each on its own fresh database: the **Walkthroughs** workflow (`.github/workflows/walkthroughs.yml`, stable check `Run the walkthroughs`).
+Every example under `apps/**/examples` that checks and exits runs, each on its own fresh database: on each pull request that can affect it, and on every push to `main`. The **Walkthroughs** workflow (`.github/workflows/walkthroughs.yml`, stable check `Run the walkthroughs`) does it in three steps.
+
+| Step | Job | What it does |
+| --- | --- | --- |
+| Select | `Select the walkthroughs` | `scripts/select-walkthroughs.py` picks what the change can affect, then spreads it over at most nine jobs by the times the last `main` run recorded, plus one for the mounted group. |
+| Build once | `Build the walkthroughs` | Compiles the app, the fixture and each module's dependencies once, from `main`'s saved Rust build, and hands that build to every walkthrough job as an artifact. |
+| Run | `Walkthroughs (N of M)`, `Walkthroughs (mounted)` | Restores the build, compiles and links only its own examples, and runs them with `scripts/run-walkthroughs.sh`. |
+
+- **What a pull request runs:** a walkthrough runs when its module, or a crate its example source names (`bilibi_<crate>`), changed or depends on a changed crate; when its example changed; or when its line in the runner changed. The walkthroughs that check every module's contributions run for any module change. Everything runs for a change to the host (`apps/web`), the walkthrough fixture, a shared crate in `Cargo.lock`, the runner itself or a file the selector does not classify. Docs-only changes run nothing. See what a change selects with `python3 scripts/select-walkthroughs.py --files <path>…`.
+- **Why not Cargo's graph:** every example dev-depends on `bilibi-web`, so Cargo says every walkthrough depends on every crate. The selector reads each example's source instead. A rare effect it cannot see (a contribution read only through the composed app) is still caught by the full run on `main` and by **Official compatibility**, which migrates, seeds and boots every official Domain on the change.
 
 - **Run them yourself:** `DATABASE_URL=postgres://…/postgres scripts/run-walkthroughs.sh [name…]`, with a role that may create databases. The script's header lists the programs some walkthroughs call (Chromium, qpdf, pdftotext, the language model).
 - **Add an example:** add its line to `WALKTHROUGHS` in that script (the database it starts from, its environment, its steps). One that cannot run unattended (it only serves a page for a browser, or needs something a person supplies) goes in `NOT_RUN` with the reason. The check fails while an example is in neither list.
-- **Mounted compositions:** the `mounted` group (events, ports, watchers, session-ended) mounts a reference container from `fixtures/containers` under `apps/domains`, rebuilds without `--locked`, runs and unmounts. Its steps `@mount:`, `@unmount:`, `@expect:` and `@absent:` are described in the script's header. It runs in the `Walkthroughs (mounted)` job on a GitHub-hosted runner like the other groups, for fork pull requests too: the runner is disposable and the repository is public. Locally, run `scripts/run-walkthroughs.sh events-mounted ports-mounted watchers-mounted session-ended` in a checkout with nothing mounted and no tracked change: it refuses otherwise, and `scripts/run-walkthroughs.sh --unmount` removes any fixture container a killed run left.
+- **Mounted compositions:** the `mounted` group (events, ports, watchers, session-ended) mounts a reference container from `fixtures/containers` under `apps/domains`, rebuilds without `--locked`, runs and unmounts. Its steps `@mount:`, `@unmount:`, `@expect:` and `@absent:` are described in the script's header. It runs in the `Walkthroughs (mounted)` job on a GitHub-hosted runner like the other jobs, for fork pull requests too: the runner is disposable and the repository is public. Locally, run `scripts/run-walkthroughs.sh events-mounted ports-mounted watchers-mounted session-ended` in a checkout with nothing mounted and no tracked change: it refuses otherwise, and `scripts/run-walkthroughs.sh --unmount` removes any fixture container a killed run left.
 - **A failure is real:** a walkthrough that fails on `main` gets an issue and a line in the script's `KNOWN_FAILURES` (`name|issue`). It still runs: while it fails it is reported with a warning and does not fail the check; once it passes the check fails with "remove it from the known list", so the change that fixes it deletes its line. An unlisted failure fails the check. Never add a line to get a pull request through.
-- **Another revision:** start the workflow by hand with `ref` to run the current script against the chosen checkout. The script uses `cargo build` from PATH if that checkout predates `./bilibi cargo`. Use `extra` to register any new examples in the chosen checkout.
+- **Another revision:** start the workflow by hand with `ref` to run the current script against the chosen checkout. The script uses `cargo build` from PATH if that checkout predates `./bilibi cargo`. Use `extra` to register any new examples in the chosen checkout, and `only` to run some walkthroughs.
+
+## CI build cache
+
+Each Rust job restores the newest Rust build `main` saved for its kind (`check`, `walkthroughs`, `domains-check`, `domains-release`, `domains-lint`) and recompiles only the crates the change reaches.
+
+- **Restore and save:** `.github/actions/rust-cache-restore` and `rust-cache-save`. Pull requests restore `main`'s build and never save one, so the repository's 10 GB of caches hold one build per kind; the Rust workflow's `Drop older Rust builds` job deletes the older ones.
+- **Fresh crates:** Cargo compares source and output modification times, and a checkout dates every file now. `scripts/rust-cache.py settle` dates each tracked file long ago and each file changed since the saved build's commit now, so unchanged crates stay compiled.
+- **The stylesheet:** every job builds it once and passes it as `BILIBI_DEV_CSS`, as `./bilibi` does. Without that, `bilibi-ui` rebuilds it and recompiles, with every crate that uses it, whenever any file under `apps` changes.
+- **Domains:** one saved build per profile serves every mount; a job compiles its own Domain or Extension and what changed.
 
 ## Smoke checks
 

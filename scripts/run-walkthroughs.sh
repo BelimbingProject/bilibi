@@ -12,9 +12,13 @@
 #   scripts/run-walkthroughs.sh               every walkthrough in WALKTHROUGHS
 #   scripts/run-walkthroughs.sh visitor p6    only the named ones
 #   scripts/run-walkthroughs.sh --check       only check that every example is listed
+#   scripts/run-walkthroughs.sh --build [name…]  only build what the named (default, all)
+#                                             walkthroughs need, without a database: CI builds
+#                                             once and hands the build to every walkthrough job
 #   scripts/run-walkthroughs.sh --unmount     remove any fixture container left mounted
 #
-# WALKTHROUGH_GROUP=base|privacy|core|web|mounted runs one group (CI runs them side by side).
+# WALKTHROUGH_GROUP=base|privacy|core|web|mounted runs one group. CI instead runs the
+# walkthroughs scripts/select-walkthroughs.py picks, spread over jobs by time.
 # WALKTHROUGH_EXTRA holds extra WALKTHROUGHS lines, one per line, for a branch
 # whose new walkthrough is not listed yet. WALKTHROUGH_ALLOW_MISSING=1 skips a
 # listed example an older checkout does not have. The workflow sets both when
@@ -476,12 +480,20 @@ if [[ ${1:-} == --check ]]; then
   echo "Every example is listed: ${#WALKTHROUGHS[@]} runs, ${#NOT_RUN[@]} examples not run"
   exit 0
 fi
+build_only=0
+if [[ ${1:-} == --build ]]; then
+  build_only=1
+  shift
+fi
 check_lists
 
-: "${DATABASE_URL:?DATABASE_URL must name a PostgreSQL 18 role that may create databases}"
+if [[ $build_only == 0 ]]; then
+  : "${DATABASE_URL:?DATABASE_URL must name a PostgreSQL 18 role that may create databases}"
+fi
 target=${CARGO_TARGET_DIR:-$root/target}
 timeout_seconds=${WALKTHROUGH_TIMEOUT:-900}
-base_url=${DATABASE_URL%/*}
+base_url=${DATABASE_URL:-}
+base_url=${base_url%/*}
 admin_url="$base_url/postgres"
 work=$(mktemp -d)
 logs=${WALKTHROUGH_LOGS:-$work/logs}
@@ -507,8 +519,17 @@ package_of() {
   sed -n 's/^name *= *"\(.*\)"/\1/p' "$1/Cargo.toml" | head -n 1
 }
 
-# The entries this run covers, in list order.
+# The entries this run covers, in list order. A name that is not listed is
+# refused: a selection that names nothing real must not pass by running nothing.
 selected=("$@")
+for name in "${selected[@]}"; do
+  for entry in "${WALKTHROUGHS[@]}"; do
+    IFS='|' read -r _ entry_name _ <<<"$entry"
+    [[ $entry_name == "$name" ]] && continue 2
+  done
+  echo "No walkthrough is named $name" >&2
+  exit 1
+done
 entries=()
 for entry in "${WALKTHROUGHS[@]}"; do
   IFS='|' read -r group name folder example _ <<<"$entry"
@@ -552,7 +573,7 @@ for entry in "${entries[@]}"; do
   IFS='|' read -r group _ <<<"$entry"
   [[ $group == mounted ]] && mounted_run=1
 done
-if [[ $mounted_run == 1 ]]; then
+if [[ $mounted_run == 1 && $build_only == 0 ]]; then
   if [[ -n $(foreign_mounts) ]]; then
     echo "The mounted group needs nothing mounted under apps/domains or apps/extensions; found:" >&2
     foreign_mounts >&2
@@ -575,7 +596,7 @@ mounts="$work/mounts"
 # nothing mounted and no tracked file changed remain. It runs after every
 # mounted walkthrough and when the script ends, however it ends.
 restore_checkout() {
-  [[ $mounted_run == 1 ]] || return 0
+  [[ $mounted_run == 1 && $build_only == 0 ]] || return 0
   local names=() failed=0
   [[ -s $mounts ]] && mapfile -t names <"$mounts"
   if [[ ${#names[@]} -gt 0 ]]; then
@@ -663,6 +684,27 @@ python3 scripts/discover-modules.py --pin ||
   echo '::warning::The composition is not pinned, so records-equivalence will fail'
 prepare_stylesheet
 "${cargo_build[@]}" --locked -p bilibi-web -p bilibi-walkthrough-fixture --bins
+
+# Each module's examples are built with that module's own dependencies, which
+# can compile some shared crates a second way. Building one example per module
+# compiles all of them; the job that runs a walkthrough then only compiles and
+# links its own example. The examples themselves are not kept: each is a whole
+# linked app, too large to hand between jobs.
+if [[ $build_only == 1 ]]; then
+  built=()
+  for entry in "${entries[@]}"; do
+    IFS='|' read -r group _ folder example _ <<<"$entry"
+    # A mounted composition is rebuilt when it is mounted.
+    [[ $group == mounted || " ${built[*]} " == *" $folder "* ]] && continue
+    built+=("$folder")
+    step "Build the dependencies of $folder's walkthroughs"
+    "${cargo_build[@]}" --locked -p "$(package_of "$folder")" --example "$example"
+    rm -f "$target/debug/examples/$example" "$target/debug/examples/${example//-/_}"-*
+  done
+  echo "Built the app, the fixture and the dependencies of ${#built[@]} module(s)"
+  rm -rf "$work"
+  exit 0
+fi
 
 step 'Browser write contracts are available to AI Connect'
 "$app" page-writes
@@ -876,6 +918,8 @@ for folder in "${folders[@]}"; do
     started=$SECONDS
     run_one "$name" "$example" "$prepare" "$environment" "${steps:--}" "${kind:-}"
     elapsed=$((SECONDS - started))
+    # CI spreads the next run's walkthroughs over its jobs by these times.
+    printf '%s\t%s\n' "$name" "$elapsed" >>"$logs/seconds.tsv"
     if [[ $entry_group == mounted ]]; then
       # Whatever the verdict, the next walkthrough starts unmounted. A checkout
       # that cannot be restored ends the run: nothing after it can be trusted.

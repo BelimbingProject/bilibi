@@ -170,24 +170,18 @@ jobs:
           printf 'Mounted %s (%s) at %s\n' "$CONTAINER_REPOSITORY" "$CONTAINER_REF" "$(git -C "bilibi/apps/$CONTAINER_ROLE/$CONTAINER_ID" rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - run: rustup show active-toolchain || rustup toolchain install
-      # Set before the cache so the key matches the profile the build uses.
       - name: Keep pull-request debug builds small
         if: env.DOMAIN_CI_BUILD == 'check'
         run: echo CARGO_PROFILE_DEV_DEBUG=0 >> "$GITHUB_ENV"
-      # discover-modules rewrites the workspace before the cache hashes it,
-      # so a Domain's own manifests are part of the key.
-      - name: Register mounted modules so the cache key sees them
-        run: python3 scripts/discover-modules.py
-      # prefix-key bumps the cache so the saved blob includes workspace crates,
-      # not only dependencies. The profile is part of the key: main stores both
-      # the debug build for pull requests and the release build.
-      - uses: Swatinem/rust-cache@v2.9.2
+      # One saved build per profile for every mount: the Platform crates are
+      # the same in each, and one build per Domain would not fit the
+      # repository's caches. main saves it from one row (cache_saver); a
+      # pull request restores it and compiles its own mount and what changed.
+      - id: cache
+        uses: ./bilibi/.github/actions/rust-cache-restore
         with:
-          workspaces: bilibi
-          prefix-key: v1-workspace
-          key: ${{ matrix.role }}-${{ matrix.id }}-${{ env.DOMAIN_CI_BUILD }}${{ matrix.phase == 'lint' && '-lint' || '' }}
-          cache-workspace-crates: true
-          cache-on-failure: true
+          kind: domains-${{ matrix.phase == 'lint' && 'lint' || matrix.build }}
+          root: bilibi
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
@@ -202,6 +196,12 @@ jobs:
 
       - name: Verify the gates left the Domain or Extension clean
         run: git -C "apps/$CONTAINER_ROLE/$CONTAINER_ID" diff --exit-code
+
+      - if: matrix.cache_saver && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: ./bilibi/.github/actions/rust-cache-save
+        with:
+          key: ${{ steps.cache.outputs.key }}
+          root: bilibi
 
       - name: Report the Finance composition
         id: composition

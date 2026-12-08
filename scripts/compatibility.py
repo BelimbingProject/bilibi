@@ -112,6 +112,12 @@ def matrix(event, event_name, ref, domains_at):
                 'build': build,
                 'phase': phase,
             } for build, phase in phases)
+    # One row of each build kind on main saves the build the others restore.
+    kinds = set()
+    for entry in entries:
+        kind = 'lint' if entry['phase'] == 'lint' else entry['build']
+        entry['cache_saver'] = kind not in kinds
+        kinds.add(kind)
     return {'include': entries}
 
 
@@ -142,7 +148,7 @@ def affects_domains(path):
     if harmless(path):
         return False
     if path.startswith('.github/'):
-        return path == '.github/workflows/domains.yml'
+        return path == '.github/workflows/domains.yml' or path.startswith('.github/actions/')
     return True
 
 
@@ -151,7 +157,8 @@ def affects_platform(path):
     if harmless(path):
         return False
     if path.startswith('.github/'):
-        return path in ('.github/workflows/ci.yml', '.github/workflows/walkthroughs.yml')
+        return (path in ('.github/workflows/ci.yml', '.github/workflows/walkthroughs.yml')
+                or path.startswith('.github/actions/'))
     return True
 
 
