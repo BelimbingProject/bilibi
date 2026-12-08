@@ -5,11 +5,11 @@
 //! schedule visits every active tenant and deletes what is past the keep
 //! time, audited the same way as that write. Like every contributed schedule
 //! it runs nothing until an operator reviews and enables it.
-use crate::{Public, actions::PRINCIPAL};
+use crate::{actions::PRINCIPAL, Public};
 use bilibi_database::{Change, Context, Db, Error, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_queue::{Execution, Handler, HandlerFuture, Outcome};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::sync::Arc;
 
 pub(crate) const SERVICE: &str = "base/public.abuse-sweep";

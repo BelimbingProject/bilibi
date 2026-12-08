@@ -5,25 +5,26 @@
 //! sees the sender, a cookie or a header. A link's reply carries the headers
 //! `Reply::headers` decides; every refusal of a link is one fixed answer.
 use crate::{
-    App, HttpError, api,
-    routes::{Downloads, Pages, method_filter, validate_host_free, validate_pair},
+    api,
+    routes::{method_filter, validate_host_free, validate_pair, Downloads, Pages},
+    App, HttpError,
 };
 use axum::{
-    Extension, Router,
     body::{Body, Bytes},
     extract::{ConnectInfo, Path, Query, Request, State},
-    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
+    http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
     routing::{get, on},
+    Extension, Router,
 };
 use bilibi_base::public::{
-    ActionService, Counter, Destination, LinkRequest, LinkService, PUBLIC_ACTIONS, PUBLIC_LINKS,
-    PUBLIC_PAGES, PageService, Public, PublicAction, PublicLink, PublicPage, Reached, Reply,
-    Submission, policy_with_allowance,
+    policy_with_allowance, ActionService, Counter, LinkRequest, LinkService, PageService, Public,
+    PublicAction, PublicLink, PublicPage, Reached, Reply, Submission, PUBLIC_ACTIONS, PUBLIC_LINKS,
+    PUBLIC_PAGES,
 };
 use bilibi_database::{Error, Result};
-use bilibi_module_registry::{Services, contributions::Method};
+use bilibi_module_registry::{contributions::Method, Services};
 use bilibi_ui::page::PageRequest;
 use std::{collections::HashMap, net::SocketAddr, sync::Arc};
 
@@ -350,7 +351,7 @@ async fn page(
     let framing = app
         .public
         .page_framing(db, &scope, bound.page.path, &path)
-        .await?;
+        .await;
     if framing
         .as_ref()
         .is_none_or(|framing| !framing.allows_embed())
@@ -515,7 +516,7 @@ async fn act(
     let framing = app
         .public
         .page_framing(db, &scope, bound.action.path, &path)
-        .await?;
+        .await;
     if framing
         .as_ref()
         .is_none_or(|framing| !framing.allows_embed())
@@ -539,9 +540,5 @@ async fn act(
             },
         )
         .await?;
-    Ok(axum::response::Redirect::to(match &back {
-        Destination::Stay(local) => local.as_str(),
-        Destination::Leave(target) => target.as_str(),
-    })
-    .into_response())
+    Ok(axum::response::Redirect::to(back.location()).into_response())
 }

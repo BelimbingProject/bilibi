@@ -4,19 +4,20 @@
 //! this site. A page that contributes one names a service the host asks while
 //! rendering and after an accepted submission. The service returns only https
 //! origins; the host still ignores a redirect whose origin was not named.
-use crate::{Public, PublicScope, link::Target};
-use bilibi_database::Result;
+use crate::{actions::Used, challenge::host_ok, link::Target, Public, PublicScope};
+use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::{Entry, RegistryError, Result as RegistryResult};
 use std::{
     collections::{BTreeSet, HashMap},
     future::Future,
     pin::Pin,
     sync::Arc,
+    time::Duration,
 };
 
 /// `Contribution::new(PUBLIC_ALLOWANCES, id, provenance, &PublicAllowance { .. })`.
 pub const PUBLIC_ALLOWANCES: &str = "base/public.allowances";
-/// Origins one page may name. The same bound as a challenge provider's list.
+/// Origins one list may name: a page's allowance or a challenge directive.
 pub const ORIGINS_MAX: usize = 8;
 
 /// A public page that may be framed by origins it names, or whose accepted
@@ -28,8 +29,8 @@ pub struct PublicAllowance {
     pub service: &'static str,
 }
 
-/// An https origin: `https://host` or `https://host:port`. No user, path,
-/// query, fragment or wildcard.
+/// An https origin: `https://host` or `https://host:port`, a host of
+/// letters, digits, `-` and `.`. No user, path, query, fragment or wildcard.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Origin(String);
 impl Origin {
@@ -37,7 +38,6 @@ impl Origin {
     pub fn parse(raw: &str) -> Option<Self> {
         let raw = raw.trim();
         if raw.len() > 200
-            || raw.contains('*')
             || raw.contains('\\')
             || raw.chars().any(|c| c.is_control() || c.is_whitespace())
         {
@@ -63,16 +63,10 @@ impl Origin {
 }
 
 fn from_url(url: &url::Url) -> Option<Origin> {
-    if url.scheme() != "https"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url
-            .host_str()
-            .is_none_or(|host| host.is_empty() || host.contains('*'))
-    {
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
         return None;
     }
-    let host = url.host_str()?.to_ascii_lowercase();
+    let host = url.host_str().filter(|host| host_ok(host))?;
     let origin = match url.port() {
         Some(port) => format!("https://{host}:{port}"),
         None => format!("https://{host}"),
@@ -113,7 +107,7 @@ pub type AllowanceFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send 
 pub trait Allow: Send + Sync {
     fn framing<'a>(&'a self, request: AllowanceRequest<'a>) -> AllowanceFuture<'a, Framing>;
     fn redirect<'a>(&'a self, request: AllowanceRequest<'a>)
-    -> AllowanceFuture<'a, Option<Target>>;
+        -> AllowanceFuture<'a, Option<Target>>;
 }
 /// Registry service type. Contribute its id in [`PublicAllowance::service`].
 pub struct AllowanceService(pub Arc<dyn Allow>);
@@ -168,6 +162,26 @@ impl Destination {
             Self::Leave(target) => target.as_str(),
         }
     }
+    /// The address off this site, which a receipt keeps for later copies.
+    pub(crate) fn external(&self) -> Option<&str> {
+        match self {
+            Self::Stay(_) => None,
+            Self::Leave(target) => Some(target.as_str()),
+        }
+    }
+}
+
+/// An error that is not an answer about the request, so the host logs it.
+pub(crate) fn server_fault(error: &Error) -> bool {
+    !matches!(
+        error,
+        Error::Invalid | Error::NotFound | Error::Forbidden | Error::Refused(_)
+    )
+}
+fn log_failed(error: &Error) {
+    if server_fault(error) {
+        bilibi_module_registry::server_log!(Error, "public allowance failed: {error}");
+    }
 }
 
 /// Replaces `frame-ancestors` and `form-action` on a policy the host already
@@ -203,6 +217,9 @@ pub fn policy_with_allowance(policy: &str, framing: &Framing) -> String {
     parts.join("; ")
 }
 
+/// How long a repeat waits for the first copy's pending receipt to settle.
+const PENDING_WAIT: Duration = Duration::from_secs(10);
+
 impl Public {
     pub fn adopt_allowances(&self, services: &bilibi_module_registry::Services) -> Result<()> {
         let catalog = services.catalog()?;
@@ -223,13 +240,7 @@ impl Public {
                 .into());
             }
             let service: Arc<AllowanceService> = services.get(allowance.service)?;
-            if bound.insert(allowance.path.to_owned(), service).is_some() {
-                return Err(RegistryError::Contribution(format!(
-                    "duplicate public allowance {}",
-                    allowance.path
-                ))
-                .into());
-            }
+            bound.insert(allowance.path.to_owned(), service);
         }
         *self
             .allowances
@@ -246,61 +257,92 @@ impl Public {
             .cloned()
     }
 
-    /// The framing for this page, or `None` when the page did not opt in.
+    /// The framing for this page, or `None` when the page did not opt in. An
+    /// owner that cannot answer names no origin, and at most [`ORIGINS_MAX`]
+    /// of each list count.
     pub async fn page_framing(
         &self,
-        db: &mut bilibi_database::Db,
+        db: &mut Db,
         scope: &PublicScope,
         path: &str,
         params: &HashMap<String, String>,
-    ) -> Result<Option<Framing>> {
-        let Some(service) = self.allowance(path) else {
-            return Ok(None);
+    ) -> Option<Framing> {
+        let service = self.allowance(path)?;
+        let request = AllowanceRequest {
+            db,
+            scope,
+            path: params,
         };
-        Ok(Some(
-            service
-                .0
-                .framing(AllowanceRequest {
-                    db,
-                    scope,
-                    path: params,
-                })
-                .await?,
-        ))
+        let mut framing = service.0.framing(request).await.unwrap_or_else(|error| {
+            log_failed(&error);
+            Framing::default()
+        });
+        framing.frame_ancestors.truncate(ORIGINS_MAX);
+        framing.form_actions.truncate(ORIGINS_MAX);
+        Some(framing)
     }
 
     /// The external thank-you when this page opted in, the address parses as
-    /// https and its origin is one the page named. Anything else stays.
+    /// https and its origin is one the page named. Anything else stays, and
+    /// so does a failure: the submission is already taken.
     pub(crate) async fn leave_or(
         &self,
-        db: &mut bilibi_database::Db,
+        db: &mut Db,
         scope: &PublicScope,
         path: &str,
         params: &HashMap<String, String>,
         stay: crate::Local,
-    ) -> Result<Destination> {
-        let Some(service) = self.allowance(path) else {
-            return Ok(Destination::Stay(stay));
+    ) -> Destination {
+        let (Some(framing), Some(service)) = (
+            self.page_framing(db, scope, path, params).await,
+            self.allowance(path),
+        ) else {
+            return Destination::Stay(stay);
         };
-        let framing = service
-            .0
-            .framing(AllowanceRequest {
-                db,
-                scope,
-                path: params,
-            })
-            .await?;
-        let target = service
-            .0
-            .redirect(AllowanceRequest {
-                db,
-                scope,
-                path: params,
-            })
-            .await?;
-        Ok(match target {
-            Some(target) if framing.allows_redirect(&target) => Destination::Leave(target),
-            _ => Destination::Stay(stay),
-        })
+        let request = AllowanceRequest {
+            db,
+            scope,
+            path: params,
+        };
+        match service.0.redirect(request).await {
+            Ok(Some(target)) if framing.allows_redirect(&target) => Destination::Leave(target),
+            Ok(_) => Destination::Stay(stay),
+            Err(error) => {
+                log_failed(&error);
+                Destination::Stay(stay)
+            }
+        }
+    }
+
+    /// Where the first copy of a used ticket was sent, which its receipt
+    /// keeps once it is no longer pending. A copy on a page with an allowance
+    /// waits for that, holding no connection; one still pending after
+    /// `PENDING_WAIT` stays.
+    pub(crate) async fn first_answer(
+        &self,
+        db: &mut Db,
+        ticket: &Used<'_>,
+        path: &str,
+        stay: crate::Local,
+    ) -> Result<Destination> {
+        let waits = self.allowance(path).is_some();
+        let until = tokio::time::Instant::now() + PENDING_WAIT;
+        loop {
+            let row = db
+                .get()
+                .await?
+                .query_one(
+                    "SELECT outcome,redirect_to FROM public_receipts WHERE tenant_id=$1 AND action=$2 AND ticket_hash=$3",
+                    &[&ticket.tenant, &ticket.action, &ticket.ticket_hash],
+                )
+                .await?;
+            let pending = row.get::<_, &str>(0) == "pending";
+            if !(waits && pending && tokio::time::Instant::now() < until) {
+                let target = row.get::<_, Option<&str>>(1).and_then(Target::parse);
+                return Ok(target.map_or(Destination::Stay(stay), Destination::Leave));
+            }
+            db.release();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 }

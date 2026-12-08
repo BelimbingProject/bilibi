@@ -13,6 +13,11 @@
 //! - an accepted submission and a trap-field spam submission redirect to
 //!   `https://thanks.example.test/done`;
 //! - a refused submission stays on the form;
+//! - a repeat of a ticket, also one sent while the first is still being
+//!   taken, goes where the first went;
+//! - an allowance that fails after a submission leaves the visitor on a
+//!   receipt that opens;
+//! - a host holding a policy delimiter is not an origin;
 //! - a page whose thank-you address is not one of its named origins stays on
 //!   the form;
 //! - `Public::prune_abuse` deletes an abuse-count hour older than 30 days,
@@ -22,21 +27,24 @@
 //! no database.
 use bilibi_base::public::{
     Acted, Action, ActionFuture, ActionRequest, ActionService, Allow, AllowanceFuture,
-    AllowanceRequest, AllowanceService, Checks, Framing, Origin, PUBLIC_ACTIONS, PUBLIC_ALLOWANCES,
-    PUBLIC_PAGES, Public, PublicAction, PublicAllowance, PublicPage, PublicScope, SenderBudget,
-    Target,
+    AllowanceRequest, AllowanceService, Checks, Framing, Origin, Public, PublicAction,
+    PublicAllowance, PublicPage, PublicScope, SenderBudget, Target, PUBLIC_ACTIONS,
+    PUBLIC_ALLOWANCES, PUBLIC_PAGES,
 };
 use bilibi_database::{Error, Result};
 use bilibi_module_registry::{
-    Consumer, Contribution, Layer, Module, Provenance, Service, contributions::Catalog,
+    contributions::Catalog, Consumer, Contribution, Layer, Module, Provenance, Service,
 };
 use bilibi_ui::{
-    Field, FlashMap, Html, PortalCard, PortalForm,
     page::{Page, PageBody, PageFuture, PageRequest},
+    Field, FlashMap, Html, PortalCard, PortalForm,
 };
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc,
+    },
+    time::Duration,
 };
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -59,6 +67,11 @@ const THANKS_ORIGIN: &str = "https://thanks.example.test";
 const THANKS: &str = "https://thanks.example.test/done";
 const EVIL: &str = "https://evil.example.test/phish";
 static CALLS: AtomicUsize = AtomicUsize::new(0);
+/// The owner takes a second over this address.
+const SLOW: &str = "slow@example.test";
+/// This address closes the form, so its allowance stops answering.
+const LAST: &str = "last@example.test";
+static CLOSED: AtomicBool = AtomicBool::new(false);
 
 macro_rules! provenance {
     () => {
@@ -130,6 +143,11 @@ impl Action<Error> for Contact {
     fn act<'a>(&'a self, request: ActionRequest<'a>) -> ActionFuture<'a, Error> {
         Box::pin(async move {
             CALLS.fetch_add(1, Ordering::SeqCst);
+            match request.fields.get("contact[email]").map(String::as_str) {
+                Some(SLOW) => tokio::time::sleep(Duration::from_secs(1)).await,
+                Some(LAST) => CLOSED.store(true, Ordering::SeqCst),
+                _ => {}
+            }
             if request
                 .fields
                 .get("contact[email]")
@@ -151,6 +169,9 @@ struct Named {
 impl Allow for Named {
     fn framing<'a>(&'a self, _: AllowanceRequest<'a>) -> AllowanceFuture<'a, Framing> {
         Box::pin(async move {
+            if CLOSED.load(Ordering::SeqCst) {
+                return Err(Error::NotFound);
+            }
             let parse = |raw: &str| Origin::parse(raw).ok_or(Error::Internal);
             Ok(Framing {
                 frame_ancestors: self
@@ -357,7 +378,11 @@ fn ticket_of(html: &str) -> Result<String> {
 
 fn check(label: &str, ok: bool) -> Result<()> {
     println!("{} {label}", if ok { "ok  " } else { "FAIL" });
-    if ok { Ok(()) } else { Err(Error::Internal) }
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::Internal)
+    }
 }
 
 fn form(ticket: &str, email: &str, trap: bool) -> String {
@@ -462,6 +487,50 @@ async fn main() -> Result<std::process::ExitCode> {
             && CALLS.load(Ordering::SeqCst) == calls + 1,
     )?;
 
+    let calls = CALLS.load(Ordering::SeqCst);
+    let repeat = request(
+        &address,
+        ONE,
+        "POST",
+        EMBED_PATH,
+        origin.as_deref(),
+        true,
+        &form(&ticket, "ada@example.test", false),
+    )
+    .await?;
+    check(
+        "a repeat of an accepted submission goes to the thank-you again without reaching the owner",
+        repeat.status == 303 && repeat.location == THANKS && CALLS.load(Ordering::SeqCst) == calls,
+    )?;
+
+    let again = request(&address, ONE, "GET", EMBED_PATH, None, false, "").await?;
+    let ticket = ticket_of(&again.body)?;
+    let calls = CALLS.load(Ordering::SeqCst);
+    let body = form(&ticket, SLOW, false);
+    let copy = || {
+        request(
+            &address,
+            ONE,
+            "POST",
+            EMBED_PATH,
+            origin.as_deref(),
+            false,
+            &body,
+        )
+    };
+    let later = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        copy().await
+    };
+    let (first, second) = tokio::join!(copy(), later);
+    let (first, second) = (first?, second?);
+    check(
+        "a copy sent while the first is still being taken waits and goes to the thank-you too",
+        first.location == THANKS
+            && second.location == THANKS
+            && CALLS.load(Ordering::SeqCst) == calls + 1,
+    )?;
+
     let again = request(&address, ONE, "GET", EMBED_PATH, None, false, "").await?;
     let ticket = ticket_of(&again.body)?;
     let calls = CALLS.load(Ordering::SeqCst);
@@ -478,6 +547,20 @@ async fn main() -> Result<std::process::ExitCode> {
     check(
         "spam takes the same thank-you redirect and does not reach the owner",
         spam.status == 303 && spam.location == THANKS && CALLS.load(Ordering::SeqCst) == calls,
+    )?;
+    let repeat = request(
+        &address,
+        ONE,
+        "POST",
+        EMBED_PATH,
+        origin.as_deref(),
+        false,
+        &form(&ticket, "ada@example.test", false),
+    )
+    .await?;
+    check(
+        "a repeat of a spam ticket goes to the thank-you again",
+        repeat.location == THANKS && CALLS.load(Ordering::SeqCst) == calls,
     )?;
 
     let again = request(&address, ONE, "GET", EMBED_PATH, None, false, "").await?;
@@ -499,6 +582,64 @@ async fn main() -> Result<std::process::ExitCode> {
             && refused.location.contains("receipt=")
             && !refused.location.contains("thanks.example.test")
             && CALLS.load(Ordering::SeqCst) == calls + 1,
+    )?;
+    let repeat = request(
+        &address,
+        ONE,
+        "POST",
+        EMBED_PATH,
+        origin.as_deref(),
+        false,
+        &form(&ticket, "", false),
+    )
+    .await?;
+    check(
+        "a repeat of a refused submission stays on the same receipt",
+        repeat.location == refused.location,
+    )?;
+
+    let again = request(&address, ONE, "GET", EMBED_PATH, None, false, "").await?;
+    let ticket = ticket_of(&again.body)?;
+    let body = form(&ticket, LAST, false);
+    let last = request(
+        &address,
+        ONE,
+        "POST",
+        EMBED_PATH,
+        origin.as_deref(),
+        false,
+        &body,
+    )
+    .await?;
+    let repeat = request(
+        &address,
+        ONE,
+        "POST",
+        EMBED_PATH,
+        origin.as_deref(),
+        false,
+        &body,
+    )
+    .await?;
+    let receipt = request(&address, ONE, "GET", &last.location, None, false, "").await?;
+    CLOSED.store(false, Ordering::SeqCst);
+    check(
+        "when the allowance fails after the last submission, it and its repeat stay on a receipt that opens",
+        last.status == 303
+            && last.location.contains("receipt=")
+            && repeat.location == last.location
+            && receipt.status == 200
+            && receipt.csp.contains("frame-ancestors 'none'"),
+    )?;
+    check(
+        "an origin with a policy delimiter in its host is not an origin",
+        [
+            "https://a.example,",
+            "https://a.example;script-src-elem",
+            "https://a.example'",
+        ]
+        .iter()
+        .all(|raw| Origin::parse(raw).is_none()),
     )?;
 
     let bad = request(&address, ONE, "GET", BAD_PATH, None, true, "").await?;

@@ -4,7 +4,7 @@
 //! installed, a form renders and accepts exactly as it does without this port.
 //! A Domain calls [`Public::challenge`] and never names a vendor. The host
 //! calls [`Public::verify_challenge`] with the posted token.
-use crate::{Public, PublicScope};
+use crate::{allowance::ORIGINS_MAX, Public, PublicScope};
 use bilibi_database::{Db, Result};
 use bilibi_module_registry::{
     Consumer, Contribution, Entry, Layer, Module, Provenance, RegistryError,
@@ -27,8 +27,6 @@ pub const CHALLENGE: &str = "public.challenge";
 /// The posted name of the token. The embed writes it; the host reads it and
 /// removes it before the owner sees the fields.
 pub const CHALLENGE_FIELD: &str = "public[challenge]";
-/// Origins one directive may name. A real provider names a handful.
-const ORIGINS_MAX: usize = 8;
 /// A posted token longer than this fails closed, without calling the provider.
 const TOKEN_MAX: usize = 4_096;
 
@@ -86,7 +84,7 @@ fn at(entry: &Entry) -> String {
         entry.id, entry.provenance.source, entry.provenance.line
     )
 }
-fn host_ok(host: &str) -> bool {
+pub(crate) fn host_ok(host: &str) -> bool {
     !host.is_empty()
         && host.len() <= 253
         && !host.starts_with('.')

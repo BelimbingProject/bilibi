@@ -6,8 +6,8 @@
 //! Contract: `README.md`.
 use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::{
+    contributions::{CredentialPath, CREDENTIAL_PATHS},
     Catalog, Module, RegistryError, Service,
-    contributions::{CREDENTIAL_PATHS, CredentialPath},
 };
 use bilibi_settings::Settings;
 use std::{
@@ -29,27 +29,27 @@ mod sweep;
 mod web;
 
 pub use actions::{
-    Acted, Action, ActionFuture, ActionRequest, ActionService, Receipt, SUBJECT_MAX, Submission,
-    TICKET_SECONDS, Tally, Ticket,
+    Acted, Action, ActionFuture, ActionRequest, ActionService, Receipt, Submission, Tally, Ticket,
+    SUBJECT_MAX, TICKET_SECONDS,
 };
 pub use allowance::{
-    Allow, AllowanceFuture, AllowanceRequest, AllowanceService, Destination, Framing, ORIGINS_MAX,
-    Origin, PUBLIC_ALLOWANCES, PublicAllowance, policy_with_allowance,
+    policy_with_allowance, Allow, AllowanceFuture, AllowanceRequest, AllowanceService, Destination,
+    Framing, Origin, PublicAllowance, ORIGINS_MAX, PUBLIC_ALLOWANCES,
 };
 pub use budget::{Counter, SenderBudget};
 pub use challenge::{
-    CHALLENGE, CHALLENGE_FIELD, Challenge, ChallengeFuture, ChallengeOffer, ChallengeService,
-    PUBLIC_CHALLENGES, Verdict,
+    Challenge, ChallengeFuture, ChallengeOffer, ChallengeService, Verdict, CHALLENGE,
+    CHALLENGE_FIELD, PUBLIC_CHALLENGES,
 };
 pub use contributions::{
-    Checks, LOOKUPS_PER_HOUR, LOOKUPS_PER_MINUTE, PUBLIC_ACTIONS, PUBLIC_LINKS, PUBLIC_PAGES,
-    PublicAction, PublicLink, PublicPage, SENDER_PER_HOUR, SENDER_PER_MINUTE,
+    Checks, PublicAction, PublicLink, PublicPage, LOOKUPS_PER_HOUR, LOOKUPS_PER_MINUTE,
+    PUBLIC_ACTIONS, PUBLIC_LINKS, PUBLIC_PAGES, SENDER_PER_HOUR, SENDER_PER_MINUTE,
 };
-pub use link::{Cache, Link, LinkFuture, LinkRequest, LinkService, Local, PIXEL, Reply, Target};
+pub use link::{Cache, Link, LinkFuture, LinkRequest, LinkService, Local, Reply, Target, PIXEL};
 pub use resolve::Reached;
 pub use sites::{
-    Checked, FieldError, Hostname, LogoChange, MANAGE, Site, SiteInput, TITLE_MAX, VIEW,
-    address_shaped, hostname_shaped,
+    address_shaped, hostname_shaped, Checked, FieldError, Hostname, LogoChange, Site, SiteInput,
+    MANAGE, TITLE_MAX, VIEW,
 };
 
 /// The registry service ID of [`Public`].
@@ -279,6 +279,7 @@ inventory::submit! {
         migrations: &[
             ("base-public-001-sites", include_str!("../migrations/001-sites.sql")),
             ("base-public-002-actions", include_str!("../migrations/002-actions.sql")),
+            ("base-public-003-receipt-redirect", include_str!("../migrations/003-receipt-redirect.sql")),
         ],
         services: &[
             Service { id: SERVICE, factory: |services| {
@@ -321,10 +322,10 @@ macro_rules! provenance {
     };
 }
 use bilibi_module_registry::{
-    Contribution,
     contributions::{
-        Access, CompanyScope, Method, PAGE_WRITES, PageWrites, Pending, ROUTES, Route,
+        Access, CompanyScope, Method, PageWrites, Pending, Route, PAGE_WRITES, ROUTES,
     },
+    Contribution,
 };
 inventory::submit! { Contribution::new(ROUTES, "base/public.site", provenance!(), &Route {
     company_scope: CompanyScope::Tenant, method: Method::Get, path: PAGE_PATH, service: PAGES,

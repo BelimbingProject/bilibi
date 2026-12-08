@@ -33,12 +33,12 @@ mod visitor;
 mod webhooks;
 use askama::Template;
 use axum::{
-    Router,
     extract::{DefaultBodyLimit, Form, Query, State, WebSocketUpgrade},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
+    Router,
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_database_pool::Pool;
@@ -704,7 +704,7 @@ impl CredentialPaths {
     fn from_catalog(
         catalog: &bilibi_module_registry::Catalog,
     ) -> bilibi_module_registry::Result<Self> {
-        use bilibi_module_registry::contributions::{CREDENTIAL_PATHS, CredentialPath};
+        use bilibi_module_registry::contributions::{CredentialPath, CREDENTIAL_PATHS};
         Ok(Self(
             catalog
                 .entries::<CredentialPath>(CREDENTIAL_PATHS)?
