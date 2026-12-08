@@ -135,9 +135,7 @@ impl Engine {
     /// preview (a review or a confirm step) to refuse the same way. Today that
     /// is a session viewing as someone else (Administration › View as):
     /// `Error::Refused("Not while viewing as someone else.")`. View as is for
-    /// seeing what someone sees, not for doing their work, and a transition's
-    /// outbox delivery is a queued job, which Queue refuses from an
-    /// impersonated transaction.
+    /// seeing what someone sees, not for doing their work.
     pub fn preview_transition(&self, scope: &Scope) -> Result<()> {
         viewing_as(scope.impersonator().is_some())
     }
@@ -349,8 +347,7 @@ impl Engine {
         if matches!(operation, Operation::Transition) {
             // Delivery is Platform work, not the transition author's command,
             // so it is enqueued as the delivery principal. This also works
-            // from an impersonated or job-scoped transaction, where
-            // `enqueue_for` refuses.
+            // from a job-scoped transaction, where `enqueue_for` refuses.
             let queued = match SystemScope::rehydrate(
                 tx.sql(),
                 delivery_scope.tenant(),
