@@ -28,7 +28,7 @@ fn canonical(value: &Value) -> Value {
 /// plan was made with, the ordered operations, and the server's review
 /// itself (every preview, the company it resolved and the instance), so
 /// `commit` goes ahead only when the same sign-in would still get the same
-/// review for the same operations. The digest is not cut short: a ref that
+/// review for the operations saved under the ref. The digest is not cut short: a ref that
 /// two different plans share must not be findable. The server rechecks every
 /// operation when it commits whatever the ref says.
 fn plan_ref(address: &str, sign_in: &str, operations: &Value, review: &Value) -> String {
@@ -349,7 +349,7 @@ impl Cli {
     }
 
     pub(crate) async fn plan(&mut self, args: Vec<String>) -> Done {
-        let operations = self.operations(args)?;
+        let mut operations = self.operations(args)?;
         let first = operations
             .pointer("/0/key")
             .and_then(Value::as_str)
@@ -375,12 +375,15 @@ impl Cli {
         let mut doc = Doc::default().put("valid", valid);
         let help = if valid {
             let (address, sign_in) = self.bound_to()?;
+            bind(&mut operations, &preview);
             let reference = plan_ref(&address, &sign_in, &operations, &preview);
+            let name = self.name().ok_or_else(Self::not_signed_in)?;
+            self.store.save_plan(&name, &reference, &operations)?;
             raw["ref"] = json!(reference);
             doc = doc.put("ref", reference);
             vec![
                 "Show the person this whole review, naming the instance, and wait for their explicit approval".to_owned(),
-                "Then run `bilibi-axi commit <ref>` followed by the same operation arguments. It is refused as a stale ref if the operations, the sign-in or what Bilibi would write has changed since".to_owned(),
+                "Then run `bilibi-axi commit <ref>`: it writes the operations saved under the ref. It is refused as a stale ref if the sign-in or what Bilibi would write has changed since".to_owned(),
             ]
         } else {
             vec![
@@ -397,9 +400,7 @@ impl Cli {
 
     pub(crate) async fn commit(&mut self, mut args: Vec<String>) -> Done {
         if args.is_empty() {
-            return Err(Problem::usage(
-                "give the ref `plan` printed, then the same operations: commit <ref> <key> [field=value ...]",
-            ));
+            return Err(Problem::usage("give the ref `plan` printed: commit <ref>"));
         }
         let reference = args.remove(0);
         let without_review = flag(&mut args, "--without-review");
@@ -417,9 +418,22 @@ impl Cli {
         } else {
             None
         };
-        let operations = self.operations(args)?;
+        if !args.is_empty() {
+            return Err(Problem::usage(
+                "commit takes only the ref: the operations are the ones `plan` saved under it",
+            ));
+        }
+        let stale = || {
+            Problem::new(
+                "STALE_REF",
+                "This is not what was reviewed under that ref: there is no such plan here, or the sign-in or what Bilibi would now write has changed. Nothing was written",
+            )
+            .help("Run `bilibi-axi plan`, show the person the new review, and commit with the ref it prints")
+        };
+        let name = self.name().ok_or_else(Self::not_signed_in)?;
+        let operations = self.store.load_plan(&name, &reference)?.ok_or_else(stale)?;
         // Ask for the review again and commit only if it is the one the
-        // person saw: same operations, same sign-in, same answer.
+        // person saw: same sign-in, same answer.
         let review = self
             .api("/plans", Some(&json!({"operations": operations})))
             .await?;
@@ -436,11 +450,7 @@ impl Cli {
         }
         let (address, sign_in) = self.bound_to()?;
         if plan_ref(&address, &sign_in, &operations, &review) != reference {
-            return Err(Problem::new(
-                "STALE_REF",
-                "This is not what was reviewed under that ref: the operations, the sign-in, or what Bilibi would now write has changed. Nothing was written",
-            )
-            .help("Run `bilibi-axi plan` with these operations, show the person the new review, and commit with the ref it prints"));
+            return Err(stale());
         }
         let mut body = json!({"operations": operations});
         if let Some(code) = code {
@@ -450,6 +460,7 @@ impl Cli {
             body["without_review"] = json!(true);
         }
         let committed = self.api("/plans/commit", Some(&body)).await?;
+        self.store.forget_plan(&name, &reference);
         let doc = Doc::default()
             .put("committed", true)
             .put_some("instance", committed.pointer("/instance/notice").cloned());
@@ -459,6 +470,33 @@ impl Cli {
             ]),
             raw: committed,
         })
+    }
+}
+
+/// Adds to each step the values the server's review filled in, so the saved
+/// operations are the ones reviewed. What was given stays as given: the
+/// review omits write-only fields.
+fn bind(operations: &mut Value, review: &Value) {
+    let Some(steps) = operations.as_array_mut() else {
+        return;
+    };
+    for (index, step) in steps.iter_mut().enumerate() {
+        let (Some(input), Some(reviewed)) = (
+            step.get_mut("input").and_then(Value::as_object_mut),
+            review
+                .pointer(&format!("/operations/{index}/input"))
+                .and_then(Value::as_object),
+        ) else {
+            continue;
+        };
+        for (name, value) in reviewed {
+            let given = input
+                .get(name)
+                .is_some_and(|given| given.as_str().is_none_or(|text| !text.trim().is_empty()));
+            if !given {
+                input.insert(name.clone(), value.clone());
+            }
+        }
     }
 }
 

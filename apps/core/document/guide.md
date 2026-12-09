@@ -10,7 +10,12 @@ Use `core.document.get` for one document, its revisions and its related records.
 
 ## Create and revise
 
-Use `core.document.create` for an internal file, or for an external HTTPS link. To send a file, give `core.document.create` or `core.document.add_revision` its bytes as base64 `content` (at most 8 MiB decoded) with `file_name`, through plan and commit, sending `content` in both. Only on an MCP connection where you hold the bearer token, a larger file (at most `max_bytes`, 64 MiB) can instead be POSTed to `/mcp/uploads?file_name=<name with extension>` on the same origin, with `Content-Type: application/octet-stream`; pass the answered `artifact_id`. Either way the Documents page's type, size, malware-scan and permission rules apply. Add later versions with `core.document.add_revision` and explain the change in `change_log`.
+Use `core.document.create` for an internal file, or for an external HTTPS link. How to send a file depends on how you are connected. Either way the Documents page's type, size, malware-scan and permission rules apply.
+
+- **On `/api/v1` (including `bilibi-axi`):** give `core.document.create` or `core.document.add_revision` the bytes as base64 `content` (at most 8 MiB decoded) with `file_name`, through plan and commit.
+- **On MCP:** send `content` the same way, in both plan and commit. For a larger file (at most `max_bytes`, 64 MiB), and only if you hold the connection's bearer token, POST it to `/mcp/uploads?file_name=<name with extension>` on the same origin with `Content-Type: application/octet-stream`, then pass the answered `artifact_id`. `/mcp/uploads` is MCP-only.
+
+Add later versions with `core.document.add_revision` and explain the change in `change_log`.
 
 Use `core.document.update` for the document's name, publication date, category, subcategory, type, status, integration sync ID or document relation. The sync ID is unique within the tenant. `core.document.add_revision` accepts an optional label and an earlier revision ID from the same document in `replaces_revision_id`. The revision IDs are returned by `core.document.get`. Link and unlink work records with `core.document.link` and `core.document.unlink`.
 

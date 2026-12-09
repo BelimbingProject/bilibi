@@ -172,8 +172,76 @@ impl Store {
         self.replace(&path, saved.to_json().to_string().as_bytes())?;
         self.replace(&self.dir.join("current"), saved.server_name.as_bytes())
     }
+    /// The folder of a sign-in's planned operations.
+    fn plans(&self, server: &str) -> Result<PathBuf, Refusal> {
+        Ok(self.file(server)?.with_extension("plans"))
+    }
+    /// `None` for anything but a ref's own 64 hex characters, so a ref never
+    /// names another path.
+    fn plan(&self, server: &str, reference: &str) -> Result<Option<PathBuf>, Refusal> {
+        let safe = reference.len() == 64 && reference.bytes().all(|b| b.is_ascii_hexdigit());
+        let folder = self.plans(server)?;
+        Ok(safe.then(|| folder.join(reference)))
+    }
+    /// Keeps what `commit <ref>` will send, for a day at most.
+    pub fn save_plan(
+        &self,
+        server: &str,
+        reference: &str,
+        operations: &Value,
+    ) -> Result<(), Refusal> {
+        self.prepare()?;
+        let folder = self.plans(server)?;
+        let failed = |_| format!("could not prepare {}", folder.display());
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&folder).map_err(failed)?;
+        private(&folder, 0o700)?;
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        for entry in fs::read_dir(&folder).map_err(failed)?.flatten() {
+            let old = entry
+                .metadata()
+                .and_then(|found| found.modified())
+                .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > day));
+            if old {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+        match self.plan(server, reference)? {
+            Some(path) => self.replace(&path, operations.to_string().as_bytes()),
+            None => Err(format!("`{reference}` is not a plan ref")),
+        }
+    }
+    pub fn load_plan(&self, server: &str, reference: &str) -> Result<Option<Value>, Refusal> {
+        supported()?;
+        let Some(path) = self.plan(server, reference)? else {
+            return Ok(None);
+        };
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(format!("could not read {}", path.display())),
+        };
+        private(&path, 0o600)?;
+        Ok(serde_json::from_str(&text).ok())
+    }
+    /// Drops a committed plan. The write has happened, so a file that cannot
+    /// be deleted is left to age out.
+    pub fn forget_plan(&self, server: &str, reference: &str) {
+        if let Ok(Some(path)) = self.plan(server, reference) {
+            let _ = fs::remove_file(path);
+        }
+    }
     pub fn forget(&self, server: &str) -> Result<bool, Refusal> {
         let path = self.file(server)?;
+        let plans = self.plans(server)?;
+        match fs::remove_dir_all(&plans) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(format!("could not delete {}", plans.display())),
+        }
         match fs::remove_file(&path) {
             Ok(()) => {
                 if self.current().as_deref() == Some(server) {

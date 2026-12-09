@@ -290,18 +290,22 @@ fn apply(input: &Value) -> bilibi_agent_api::Result<Apply> {
         })
 }
 
-/// A held call's times, with the omitted ones filled: 15 minutes, never
-/// ending after now unless it starts after now.
+/// A held call's times, with the omitted ones filled to the minute: 15
+/// minutes, not ending after now unless the call starts in this minute or
+/// later.
 fn held_times(
     start: Option<jiff::Timestamp>,
     end: Option<jiff::Timestamp>,
 ) -> (jiff::Timestamp, jiff::Timestamp) {
-    let now = jiff::Timestamp::now();
-    let now = jiff::Timestamp::from_second(now.as_second()).unwrap_or(now);
+    let clock = jiff::Timestamp::now();
+    let now = jiff::Timestamp::from_second(clock.as_second().div_euclid(60) * 60).unwrap_or(clock);
     let span = jiff::SignedDuration::from_mins(15);
     match (start, end) {
         (Some(start), Some(end)) => (start, end),
-        (Some(start), None) if start < now => (start, (start + span).min(now)),
+        (Some(start), None) if start < clock => {
+            let least = start + jiff::SignedDuration::from_mins(1);
+            (start, (start + span).min(now.max(least)))
+        }
         (Some(start), None) => (start, start + span),
         (None, Some(end)) => (end - span, end),
         (None, None) => (now - span, now),
@@ -372,24 +376,17 @@ fn draft(kind: Kind, input: &Value) -> bilibi_agent_api::Result<Draft> {
                     CallStatus::Held
                 }
             };
-            // The page's defaults: a held call is the last 15 minutes. A
-            // planned call still needs its times, as the page asks for them.
-            let (starts_at, ends_at) = match status {
-                CallStatus::Held => {
-                    let (start, end) = held_times(starts_at, ends_at);
-                    (Some(start), Some(end))
+            for key in ["starts_at", "ends_at"] {
+                if !reader.present(key) {
+                    reader.refuse(
+                        key,
+                        match status {
+                            CallStatus::Planned => "is needed for a planned call",
+                            CallStatus::Held => "is needed: commit the operations plan returned",
+                        },
+                    );
                 }
-                CallStatus::Planned => {
-                    if starts_at.is_none() || ends_at.is_none() {
-                        for key in ["starts_at", "ends_at"] {
-                            if !reader.present(key) {
-                                reader.refuse(key, "is needed for a planned call");
-                            }
-                        }
-                    }
-                    (starts_at, ends_at)
-                }
-            };
+            }
             let direction = reader
                 .code("direction", Direction::parse)
                 .unwrap_or(Direction::Outbound);
@@ -1377,11 +1374,11 @@ fn call_schema() -> Value {
     let mut properties = common_properties();
     properties.insert(
         "starts_at".into(),
-        time_schema("When the call started or starts, with an offset. Omitted for a held call: 15 minutes before ends_at (or now). The plan returns the times it filled; commit those."),
+        time_schema("When the call started or starts, with an offset. Omitted for a held call: 15 minutes before ends_at (or now). The plan fills it, to the minute; commit the operations the plan returned."),
     );
     properties.insert(
         "ends_at".into(),
-        time_schema("When it ended or ends; after starts_at. A held call has ended. Omitted for a held call: starts_at plus 15 minutes, but not after now when starts_at is past."),
+        time_schema("When it ended or ends; after starts_at. A held call has ended. Omitted for a held call: starts_at plus 15 minutes, but not after now when starts_at is past. The plan fills it; commit the operations the plan returned."),
     );
     properties.insert("status".into(), json!({"type":"string","enum":["held","planned"],"description":"held (the default) for a call that took place, planned for one to make."}));
     properties.insert(

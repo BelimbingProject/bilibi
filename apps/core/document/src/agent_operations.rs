@@ -297,7 +297,15 @@ async fn store_inline(
         file_name,
     };
     match owner()?.store_file(db, scope, upload).await {
-        Ok(file) => Ok(Some(json!({"artifact_id": file.artifact_id}))),
+        Ok(file) => Ok(Some(json!({
+            "artifact_id": file.artifact_id,
+            "file": {
+                "file_name": file.file_name,
+                "byte_size": file.byte_size,
+                "sha256": file.sha256,
+                "max_bytes": INLINE_FILE_BYTES,
+            },
+        }))),
         Err(error) => match invalid(error, "", "content") {
             bilibi_agent_api::Error::InvalidInput(fields) => Ok(Some(json!({"fields": fields}))),
             error => Err(error),
@@ -814,7 +822,14 @@ impl WriteHandler for Create {
                 .preview_create(client, scope, &draft)
                 .await
                 .map_err(|e| invalid(e, "", "related"))?;
-            Ok(json!({"creates": draft_record(&checked)}).into())
+            let mut creates = draft_record(&checked);
+            if let Some(file) = stored.and_then(|stored| stored.get("file")) {
+                if let Some(fields) = creates.as_object_mut() {
+                    fields.remove("artifact_id");
+                }
+                creates["file"] = file.clone();
+            }
+            Ok(json!({"creates": creates}).into())
         })
     }
     fn commit<'a>(
@@ -1270,7 +1285,7 @@ fn create_schema() -> Value {
         "source":{"type":"string","enum":["internal","external"],"description":"internal (a stored file, the default) or external (an https link)."},
         "content":{"type":"string","writeOnly":true,"maxLength":INLINE_FILE_BASE64,"description":"An internal document's file, sent here as standard base64, at most 8 MiB (8388608 bytes) decoded, with file_name and without artifact_id. Use plan and commit, sending content in both; plan does not echo it."},
         "file_name":{"type":"string","maxLength":255,"description":"The name of the file in content, with its extension."},
-        "artifact_id":{"type":"string","maxLength":64,"description":"An internal document's file already stored. Only on an MCP connection with your own bearer token, a larger file (at most 64 MiB) can be POSTed to /mcp/uploads?file_name=... on this origin as application/octet-stream, which answers its artifact_id. Otherwise use content."},
+        "artifact_id":{"type":"string","maxLength":64,"description":"An internal document's file already stored. On /api/v1 (including bilibi-axi): do not use this to send a file; send it as content (at most 8 MiB decoded). On MCP: send content, or, for a larger file (at most 64 MiB) and only if you hold the connection's bearer token, POST it to the MCP-only /mcp/uploads?file_name=... as application/octet-stream and give the artifact_id it answers."},
         "external_url":{"type":"string","maxLength":2000,"description":"An external document's https link."},
         "category":{"type":"string","maxLength":64,"x-bilibi-picklist":crate::LIST_CATEGORY,"description":"A code of the core.document.category pick-list."},
         "sub_category":{"type":"string","maxLength":64,"x-bilibi-picklist":crate::LIST_SUB_CATEGORY,"description":"A code of core.document.sub_category under the category."},
@@ -1320,7 +1335,7 @@ fn revision_schema() -> Value {
         "version":{"type":"integer","minimum":1},
         "content":{"type":"string","writeOnly":true,"maxLength":INLINE_FILE_BASE64,"description":"An internal document's new file, sent here as standard base64, at most 8 MiB (8388608 bytes) decoded, with file_name and without artifact_id. Use plan and commit, sending content in both; plan does not echo it."},
         "file_name":{"type":"string","maxLength":255,"description":"The name of the file in content, with its extension."},
-        "artifact_id":{"type":"string","maxLength":64,"description":"An internal document's new file already stored. Only on an MCP connection with your own bearer token, a larger file (at most 64 MiB) can be POSTed to /mcp/uploads?file_name=... on this origin as application/octet-stream, which answers its artifact_id. Otherwise use content."},
+        "artifact_id":{"type":"string","maxLength":64,"description":"An internal document's new file already stored. On /api/v1 (including bilibi-axi): do not use this to send a file; send it as content (at most 8 MiB decoded). On MCP: send content, or, for a larger file (at most 64 MiB) and only if you hold the connection's bearer token, POST it to the MCP-only /mcp/uploads?file_name=... as application/octet-stream and give the artifact_id it answers."},
         "external_url":{"type":"string","maxLength":2000,"description":"An external document's new https link."},
         "revision":{"type":"integer","minimum":1,"description":"Above the latest; the latest plus one when omitted."},
         "change_log":{"type":"string","maxLength":2000,"description":"What changed, 1–2,000 characters."},

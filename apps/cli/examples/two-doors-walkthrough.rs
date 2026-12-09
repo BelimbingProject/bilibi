@@ -448,20 +448,21 @@ async fn main() -> Outcome {
     );
 
     println!("== the command line commits only what was reviewed");
-    let (stale, exit) = cli
+    let (stale, exit) = cli.json(&["commit", &"0".repeat(64)]).await?;
+    checks.expect(
+        "an unknown ref is a stale ref, and nothing is written",
+        exit == 1 && stale["code"] == "STALE_REF",
+        &stale,
+    );
+    let (_, exit) = cli
         .json(&[
             "commit",
             &reference,
             write_key,
             "name=Two Doors Trading Two",
-            "status=active",
         ])
         .await?;
-    checks.expect(
-        "a changed operation is a stale ref, and nothing is written",
-        exit == 1 && stale["code"] == "STALE_REF",
-        &stale,
-    );
+    checks.expect("commit takes no operations beside the ref", exit == 2, exit);
     // The ref names the sign-in it was reviewed under: the same account,
     // signed in again elsewhere, cannot commit under it.
     let mut again = sign_in(
@@ -473,39 +474,11 @@ async fn main() -> Outcome {
         "two doors: second sign-in",
     )
     .await?;
-    let (crossed, exit) = again
-        .json(&[
-            "commit",
-            &reference,
-            write_key,
-            "name=Two Doors Trading",
-            "status=active",
-        ])
-        .await?;
+    let (crossed, exit) = again.json(&["commit", &reference]).await?;
     checks.expect(
         "a ref does not cross to another sign-in",
         exit == 1 && crossed["code"] == "STALE_REF",
         &crossed,
-    );
-    // Only the whole reviewed set passes: one step of a two-step review is another plan.
-    let step = |name: &str| json!({"key": write_key, "input": {"name": name, "status": "active"}});
-    let (both, one) = (scratch.join("both.json"), scratch.join("one.json"));
-    std::fs::write(
-        &both,
-        json!([step("Two Doors North"), step("Two Doors South")]).to_string(),
-    )?;
-    std::fs::write(&one, json!([step("Two Doors North")]).to_string())?;
-    let (pair, _) = cli
-        .json(&["plan", "--file", &both.to_string_lossy()])
-        .await?;
-    let pair_ref = pair["ref"].as_str().unwrap_or_default().to_owned();
-    let (partial, exit) = cli
-        .json(&["commit", &pair_ref, "--file", &one.to_string_lossy()])
-        .await?;
-    checks.expect(
-        "part of a reviewed set is a stale ref",
-        pair_ref.len() == 64 && exit == 1 && partial["code"] == "STALE_REF",
-        &partial,
     );
     let written: i64 = {
         let client = db.get().await?;
@@ -521,17 +494,7 @@ async fn main() -> Outcome {
     // The person's 2FA code travels on standard input and is never printed.
     const CODE: &str = "731964-two-doors-code";
     let (committed, exit) = cli
-        .json_with(
-            &[
-                "commit",
-                &reference,
-                write_key,
-                "name=Two Doors Trading",
-                "status=active",
-                "--code-stdin",
-            ],
-            Some(CODE),
-        )
+        .json_with(&["commit", &reference, "--code-stdin"], Some(CODE))
         .await?;
     let id = committed
         .pointer("/results/0/result/result/record/id")
@@ -646,6 +609,57 @@ async fn main() -> Outcome {
     let (attached, failed) = mcp(&addr, &token, "commit", json!({"operations": document})).await?;
     checks.expect("the uploaded file becomes a document", !failed, &attached);
 
+    // The command line saves what was reviewed: a slow approval changes nothing.
+    let (planned, _) = cli
+        .json(&[
+            "plan",
+            "core.activity.log_call",
+            "title=Called Mr Lim",
+            "direction=inbound",
+        ])
+        .await?;
+    let reviewed = planned["operations"][0]["input"].clone();
+    let call_ref = planned["ref"].as_str().unwrap_or_default().to_owned();
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let (saved, exit) = cli.json(&["commit", &call_ref]).await?;
+    let times = |record: &Value| {
+        ["starts_at", "ends_at"].map(|key| record[key].as_str()?.parse::<jiff::Timestamp>().ok())
+    };
+    let record = &saved["results"][0]["result"]["result"];
+    checks.expect(
+        "a call committed by ref saves the reviewed times, whole minutes",
+        exit == 0
+            && times(&reviewed) == times(record)
+            && times(record)
+                .iter()
+                .all(|at| at.is_some_and(|at| at.as_second() % 60 == 0)),
+        format!("reviewed {reviewed} / saved {saved}"),
+    );
+    let (unreviewed, failed) = mcp(&addr, &token, "commit", json!({"operations": call})).await?;
+    checks.expect(
+        "a commit never fills a call's times itself",
+        failed,
+        &unreviewed,
+    );
+    let minutes = scratch.join("minutes.json");
+    std::fs::write(
+        &minutes,
+        json!([{"key":"core.document.create","input":{
+            "file_name":"minutes.txt",
+            "content":"TWludXRlcw=="
+        }}])
+        .to_string(),
+    )?;
+    let (planned, _) = cli
+        .json(&["plan", "--file", &minutes.to_string_lossy()])
+        .await?;
+    let file_ref = planned["ref"].as_str().unwrap_or_default().to_owned();
+    let (saved, exit) = cli.json(&["commit", &file_ref]).await?;
+    checks.expect(
+        "the command line attaches a file sent as content",
+        exit == 0 && saved["results"].is_array(),
+        &saved,
+    );
     // A hosted app holds no token: the file travels in the tool call itself.
     let inline = |content: String| {
         json!([{"key":"core.document.create","input":{

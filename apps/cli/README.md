@@ -31,7 +31,7 @@ bilibi-axi hello
 | `guide <key>` | A guide's text | `GET /api/v1/guides/{key}` |
 | `read <key> [field=value ...] [--input <json\|@file\|->]` | Calls a read operation | `POST /api/v1/operations/{key}/call` |
 | `plan <key> [field=value ...]` or `plan --file <path\|->` | Checks writes without writing; prints the review and a `ref` | `POST /api/v1/plans` |
-| `commit <ref> <same operations> [--code-stdin] [--without-review]` | Asks for the review again, and writes when it is still the one reviewed (`--without-review` sends `without_review: true` when Permissions is **Save without asking** or **Full access**) | `POST /api/v1/plans`, then `POST /api/v1/plans/commit` |
+| `commit <ref> [--code-stdin] [--without-review]` | Sends the operations `plan` saved under the ref: asks for their review again, and writes when it is still the one reviewed (`--without-review` sends `without_review: true` when Permissions is **Save without asking** or **Full access**) | `POST /api/v1/plans`, then `POST /api/v1/plans/commit` |
 
 - **Values.** `field=value` reads the value as JSON when it parses (`3`, `true`, `[1,2]`) and as text otherwise; write `field='"3"'` for the text 3. A `--file` is a JSON list of `{"key":…,"input":{…}}` steps, as `plan` takes them everywhere.
 - **Output** is [TOON](https://toonformat.dev): `key: value` lines, `name[N]{columns}:` tables and a `help[N]:` list of the next commands. `--json` prints the server's JSON instead.
@@ -45,14 +45,14 @@ bilibi-axi hello
 | The ref binds | So that |
 | --- | --- |
 | The address and the sign-in the plan was made with | A ref cannot be used on another Bilibi, or under another sign-in to the same one |
-| The ordered operations and their inputs | A changed, added or dropped step is another plan |
+| The ordered operations and their inputs, with the values the review filled in | What is written is what was reviewed, such as a call's default times |
 | The server's review itself: every preview, the company it resolved, the instance | A record that changed since, or a different company, is another plan |
 
-`commit <ref> <same operations>` asks the server for the review again and goes ahead only when all of that still gives the same ref; otherwise it answers `STALE_REF` and writes nothing. Nothing about a plan is kept on disk. The server still rechecks every operation when it commits: the ref is this door's guard, not an approval Bilibi relies on.
+`commit <ref>` takes the saved operations, asks the server for their review again and goes ahead only when all of that still gives the same ref; otherwise it answers `STALE_REF` and writes nothing. `plan` keeps the operations, including any write-only values and file content, in an owner-only file beside the sign-in until they are committed, the sign-in is forgotten, or a later `plan` finds them more than a day old. The server still rechecks every operation when it commits: the ref is this door's guard, not an approval Bilibi relies on.
 
 **Permissions.** `hello` prints the effective `permission` and `permission_label`. Pass `--without-review` only for **Save without asking** or **Full access**; **Ask before saving** refuses with `REVIEW_REQUIRED` and `settings_url` ([ADR 37](../../docs/architecture/decisions/37-save-without-asking-on-ai-connections.md)). Actions that always need 2FA still ask for it.
 
-**2FA.** When a commit answers `STEP_UP_REQUIRED`, show the person the returned `confirm_url` in Bilibi. Wait with `read core.agent.confirm.status confirm_id=… wait_seconds=25`, then repeat the commit after confirmation. If the operation [accepts a code on commit](../base/step_up/README.md#agent-flow), you can use `bilibi-axi commit <ref> … --code-stdin` and supply the code on standard input. This keeps the code out of arguments, shell history and inherited environment variables.
+**2FA.** When a commit answers `STEP_UP_REQUIRED`, show the person the returned `confirm_url` in Bilibi. Wait with `read core.agent.confirm.status confirm_id=… wait_seconds=25`, then repeat the commit after confirmation. If the operation [accepts a code on commit](../base/step_up/README.md#agent-flow), you can use `bilibi-axi commit <ref> --code-stdin` and supply the code on standard input. This keeps the code out of arguments, shell history and inherited environment variables.
 
 ### What a failure means
 
@@ -82,7 +82,7 @@ bilibi-axi hello
 | Check | What it holds | Where |
 | --- | --- | --- |
 | Structure | The program links no workspace crate and no database driver, so it has nothing to decide with and no path to data but the API | `scripts/cli-door.py`, run by CI |
-| Behaviour | The same request through the command line and through MCP gives the same JSON: `hello`, search, describe, read, a refused input, an unknown key, a write's review, and a write the account may not make. Every request it made reached `/api/v1`. A ref refuses a changed operation, another sign-in and part of a reviewed set. The AI Connect flows log a call from a title alone, find it by search (with the record kind a reference uses), upload a file and attach it as a document, send an 8 MiB file inside the tool call (one byte more, bad base64 and a nameless upload are refused), and show the 406 naming the Accept header. No token, no 2FA code and no credential from a malformed sign-in answer is printed, and the saved sign-in is private | `examples/two-doors-walkthrough.rs`, run by `scripts/run-walkthroughs.sh two-doors` |
+| Behaviour | The same request through the command line and through MCP gives the same JSON: `hello`, search, describe, read, a refused input, an unknown key, a write's review, and a write the account may not make. Every request it made reached `/api/v1`. An unknown ref and another sign-in are refused, and `commit` takes no operations. A call planned without times saves the reviewed ones after a delay, and a file sent as `content` commits by ref. The AI Connect flows log a call from a title alone, find it by search (with the record kind a reference uses), upload a file and attach it as a document, send an 8 MiB file inside the tool call (one byte more, bad base64 and a nameless upload are refused), and show the 406 naming the Accept header. No token, no 2FA code and no credential from a malformed sign-in answer is printed, and the saved sign-in is private | `examples/two-doors-walkthrough.rs`, run by `scripts/run-walkthroughs.sh two-doors` |
 
 To add a command: add the operation or the endpoint on the server first, make the command print its answer, and add the same call through MCP to the walkthrough. A command that needs a rule of its own is a sign the rule belongs in the contract.
 

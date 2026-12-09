@@ -45,7 +45,7 @@ commands[11]:
   guide <key>                     a guide's text
   read <key> [field=value ...] [--input <json|@file|->]
   plan <key> [field=value ...] | plan --file <path|->     check writes; prints a ref
-  commit <ref> <key> [field=value ...] | commit <ref> --file <path|->   [--code-stdin]
+  commit <ref> [--code-stdin]     write the operations saved under that ref
 flags[3]:
   --json           print the server's JSON instead of TOON
   --server <name>  use this saved sign-in instead of the last one
