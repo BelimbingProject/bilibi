@@ -448,20 +448,20 @@ impl PersonPortalAccess {
             None => None,
         };
         let dialog = if self.revoke_invitation.is_some() {
-            render(&ConfirmDialog {
-                destructive: true,
-                id: &self.dom("revoke-confirm"),
-                consequence: "Revoke invitation?",
-                detail: "Its link stops working. You can invite the address again later.",
-                confirm: "Revoke",
-                working: "Revoking…",
-                confirm_event: "confirm_revoke",
-                cancel_event: "cancel_revoke",
-            })?
+            render(
+                &(ConfirmDialog {
+                    id: &self.dom("revoke-confirm"),
+                    consequence: "Revoke invitation?",
+                    detail: "Its link stops working. You can invite the address again later.",
+                    confirm: "Revoke",
+                    working: "Revoking…",
+                    confirm_event: "confirm_revoke",
+                    cancel_event: "cancel_revoke",
+                }
+                .destructive()),
+            )?
         } else if self.revoke_access.is_some() {
-            render(&ConfirmDialog {
-                destructive: true,
-                id: &self.dom("revoke-access-confirm"),
+            render(&(ConfirmDialog{ id: &self.dom("revoke-access-confirm"),
                 consequence: "Revoke portal access?",
                 detail:
                     "The customer is signed out now and cannot sign in until access is restored.",
@@ -469,7 +469,7 @@ impl PersonPortalAccess {
                 working: "Revoking…",
                 confirm_event: "confirm_revoke_access",
                 cancel_event: "cancel_revoke_access",
-            })?
+            }.destructive()))?
         } else {
             Html::EMPTY
         };

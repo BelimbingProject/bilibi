@@ -853,9 +853,7 @@ impl Departments {
             None => Html::EMPTY,
         };
         let confirm = match &self.pending_delete {
-            Some(department) => render(&ConfirmDialog {
-                destructive: true,
-                id: "delete-dept-confirm",
+            Some(department) => render(&(ConfirmDialog{ id: "delete-dept-confirm",
                 consequence: &format!(
                     "The {} department will be removed from this company.",
                     department.type_name
@@ -865,7 +863,7 @@ impl Departments {
                 working: "Removing…",
                 confirm_event: "delete",
                 cancel_event: "cancel_delete",
-            })?,
+            }.destructive()))?,
             None => Html::EMPTY,
         };
         View {

@@ -759,16 +759,14 @@ impl StepUpPolicy {
                     "Save requirement",
                 ),
             };
-            html.push(&render(ConfirmDialog {
-                destructive: true,
-                id: "step-up-confirm",
+            html.push(&render(ConfirmDialog{ id: "step-up-confirm",
                 consequence: &consequence,
                 detail: "You will be asked for your own 2FA code, and the change is recorded in the audit log.",
                 confirm,
                 working: "Saving…",
                 confirm_event: "confirm",
                 cancel_event: "cancel",
-            })?);
+            }.destructive())?);
         }
         Ok(render(bilibi_ui::Page {
             id: "step-up-index",

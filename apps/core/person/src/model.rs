@@ -148,7 +148,7 @@ pub fn validate(input: &PersonInput) -> std::result::Result<PersonInput, Vec<Fie
     let input = PersonInput {
         name: input.name.trim().to_owned(),
         kind: input.kind,
-        email: optional(&input.email).map(|email| email.to_lowercase()),
+        email: optional(&input.email),
         phone: optional(&input.phone),
     };
     let mut errors = Vec::new();

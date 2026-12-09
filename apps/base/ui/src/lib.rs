@@ -112,9 +112,9 @@ pub use error_page::{
     DebugFrame, DebugReport, ErrorCopy,
 };
 pub use feedback::{
-    Alert, ConfirmDialog, ConnectionBanners, CreateDialog, ErrorSummary, Flash, FlashGroup,
-    FlashMap, FloatingFlashGroup, Modal, ModalWidth, NoticeKind, PanelNotice, StatusKind,
-    SummaryItem, Tab, Tabs, AUTO_DISMISS_MS, NO_FLASH,
+    Alert, ConfirmDialog, ConnectionBanners, CreateDialog, DestructiveConfirm, ErrorSummary, Flash,
+    FlashGroup, FlashMap, FloatingFlashGroup, Modal, ModalWidth, NoticeKind, PanelNotice,
+    StatusKind, SummaryItem, Tab, Tabs, AUTO_DISMISS_MS, NO_FLASH,
 };
 pub use feedback_specimen::FeedbackSpecimen;
 pub use flex_table::{

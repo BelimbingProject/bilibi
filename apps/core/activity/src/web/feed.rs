@@ -420,26 +420,30 @@ impl Feed {
         let dialog = match &self.confirm {
             None => Html::EMPTY,
             Some(Confirm::Make | Confirm::Replace) => Html::EMPTY,
-            Some(Confirm::Revoke) => render(ConfirmDialog {
-                destructive: true,
-                id: "feed-confirm",
-                consequence: "Revoke your calendar link?",
-                detail: "It stops working at once. Make a new one any time.",
-                confirm: "Revoke",
-                working: "Revoking…",
-                confirm_event: "revoke_link",
-                cancel_event: "cancel_confirm",
-            })?,
-            Some(Confirm::RevokeUser(_, name)) => render(ConfirmDialog {
-                destructive: true,
-                id: "feed-confirm",
-                consequence: &format!("Revoke {name}’s calendar link?"),
-                detail: "It stops working at once. They can make a new one.",
-                confirm: "Revoke",
-                working: "Revoking…",
-                confirm_event: "revoke_link",
-                cancel_event: "cancel_confirm",
-            })?,
+            Some(Confirm::Revoke) => render(
+                ConfirmDialog {
+                    id: "feed-confirm",
+                    consequence: "Revoke your calendar link?",
+                    detail: "It stops working at once. Make a new one any time.",
+                    confirm: "Revoke",
+                    working: "Revoking…",
+                    confirm_event: "revoke_link",
+                    cancel_event: "cancel_confirm",
+                }
+                .destructive(),
+            )?,
+            Some(Confirm::RevokeUser(_, name)) => render(
+                ConfirmDialog {
+                    id: "feed-confirm",
+                    consequence: &format!("Revoke {name}’s calendar link?"),
+                    detail: "It stops working at once. They can make a new one.",
+                    confirm: "Revoke",
+                    working: "Revoking…",
+                    confirm_event: "revoke_link",
+                    cancel_event: "cancel_confirm",
+                }
+                .destructive(),
+            )?,
         };
         let mut flash = NO_FLASH;
         if let Some((kind, message)) = &self.flash {

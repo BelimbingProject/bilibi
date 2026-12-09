@@ -212,20 +212,22 @@ impl Panel {
     pub(super) async fn view(&mut self, db: &Db, scope: &Scope) -> Result<String> {
         let modal_open = self.attach.is_some() || self.create.is_some();
         let dialog = if let Some(pending) = &self.pending {
-            render(ConfirmDialog {
-                destructive: true,
-                id: "unlink-address-confirm",
-                consequence: &format!(
-                    "{} will be unlinked from this {}.",
-                    address_name(pending.label.as_deref()),
-                    self.profile.noun
-                ),
-                detail: "The address itself is kept and can be attached again.",
-                confirm: "Unlink",
-                working: "Unlinking…",
-                confirm_event: "detach_address",
-                cancel_event: "cancel_detach",
-            })?
+            render(
+                ConfirmDialog {
+                    id: "unlink-address-confirm",
+                    consequence: &format!(
+                        "{} will be unlinked from this {}.",
+                        address_name(pending.label.as_deref()),
+                        self.profile.noun
+                    ),
+                    detail: "The address itself is kept and can be attached again.",
+                    confirm: "Unlink",
+                    working: "Unlinking…",
+                    confirm_event: "detach_address",
+                    cancel_event: "cancel_detach",
+                }
+                .destructive(),
+            )?
         } else if self.attach.is_some() {
             self.attach_modal()?
         } else if self.create.is_some() {

@@ -712,24 +712,20 @@ impl Record {
             ..Header::default()
         })?;
         let dialog = match &self.confirm {
-            Some(removal) => render(ConfirmDialog {
-                destructive: true,
-                id: "holiday-set-remove-confirm",
+            Some(removal) => render(ConfirmDialog{ id: "holiday-set-remove-confirm",
                 consequence: &format!(
                     "Remove {} ({})?",
                     removal.holiday.name,
                     long_date(removal.holiday.date)
                 ),
-                detail: if set.installation {
-                    "This changes calendars in every company that includes this installation-wide set. They work that day again, unless another set or an exception closes it."
-                } else {
-                    "Calendars that include this set work that day again, unless another set or an exception closes it."
+                detail: if set.installation { "This changes calendars in every company that includes this installation-wide set. They work that day again, unless another set or an exception closes it."
+                } else { "Calendars that include this set work that day again, unless another set or an exception closes it."
                 },
                 confirm: "Remove",
                 working: "Removing…",
                 confirm_event: "remove_holiday",
                 cancel_event: "cancel_confirm",
-            })?,
+            }.destructive())?,
             None => match &self.copy {
                 Some(draft) => self.copy_dialog(draft)?,
                 None => Html::EMPTY,

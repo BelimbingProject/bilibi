@@ -776,16 +776,18 @@ impl Show {
                         view.summary.trigger_title
                     ),
                 };
-                render(ConfirmDialog {
-                    destructive: true,
-                    id: "watcher-approve-confirm",
-                    consequence: &consequence,
-                    detail: &detail,
-                    confirm: "Approve",
-                    working: "Approving…",
-                    confirm_event: "approve",
-                    cancel_event: "cancel_approve",
-                })?
+                render(
+                    ConfirmDialog {
+                        id: "watcher-approve-confirm",
+                        consequence: &consequence,
+                        detail: &detail,
+                        confirm: "Approve",
+                        working: "Approving…",
+                        confirm_event: "approve",
+                        cancel_event: "cancel_approve",
+                    }
+                    .destructive(),
+                )?
             }
             None => Html::EMPTY,
         };

@@ -650,9 +650,7 @@ impl SetupPage {
         let Some(revoking) = &self.revoking else {
             return Ok(Html::EMPTY);
         };
-        render(ConfirmDialog {
-            destructive: true,
-            id: "tenant-setup-revoke",
+        render(ConfirmDialog{ id: "tenant-setup-revoke",
             consequence: &format!("{}'s invitation will be revoked.", revoking.name),
             detail:
                 "The invitation link will stop working and the pending membership will be removed.",
@@ -660,7 +658,7 @@ impl SetupPage {
             working: "Revoking…",
             confirm_event: "confirm_revoke",
             cancel_event: "cancel_revoke",
-        })
+        }.destructive())
     }
 }
 

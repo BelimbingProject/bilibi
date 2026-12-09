@@ -1946,16 +1946,18 @@ impl Detail {
                     "send_invites",
                 ),
             };
-            body.push(&render(ConfirmDialog {
-                destructive: true,
-                id: "activity-confirm",
-                consequence: &consequence,
-                detail,
-                confirm: verb,
-                working,
-                confirm_event: event,
-                cancel_event: "cancel_confirm",
-            })?);
+            body.push(&render(
+                ConfirmDialog {
+                    id: "activity-confirm",
+                    consequence: &consequence,
+                    detail,
+                    confirm: verb,
+                    working,
+                    confirm_event: event,
+                    cancel_event: "cancel_confirm",
+                }
+                .destructive(),
+            )?);
         }
         if let Some(dialog) = &self.dialog {
             body.push(&dialog.render(

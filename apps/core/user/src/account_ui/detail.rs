@@ -940,38 +940,32 @@ impl Detail {
         let name = &loaded.account.name;
         Ok(match &self.pending {
             None => Html::EMPTY,
-            Some(Pending::Delete) => render(&ConfirmDialog {
-                destructive: true,
-                id: "delete-user-confirm",
+            Some(Pending::Delete) => render(&(ConfirmDialog{ id: "delete-user-confirm",
                 consequence: &format!("{name}'s membership in this workspace will be removed."),
                 detail: "Their portable identity and access to other workspaces remain available.",
                 confirm: "Remove",
                 working: "Removing…",
                 confirm_event: "delete",
                 cancel_event: "cancel_delete",
-            })?,
-            Some(Pending::Unlink { person, name, .. }) => render(&ConfirmDialog {
-                destructive: true,
-                id: "unlink-person-confirm",
+            }.destructive()))?,
+            Some(Pending::Unlink { person, name, .. }) => render(&(ConfirmDialog{ id: "unlink-person-confirm",
                 consequence: &format!("{person} will be unlinked from {name}."),
                 detail: "The person, affiliations and desks are kept and can be linked again. The account then has no workplace, and its open sessions end.",
                 confirm: "Unlink",
                 working: "Unlinking…",
                 confirm_event: if scope.user() == self.id { UNLINK_SELF } else { "unlink" },
                 cancel_event: "cancel_unlink",
-            })?,
+            }.destructive()))?,
             Some(Pending::Authz(rule)) => {
                 let (confirm, working, event) = rule.verb();
-                render(&ConfirmDialog {
-                    destructive: true,
-                    id: "user-authz-confirm",
+                render(&(ConfirmDialog{ id: "user-authz-confirm",
                     consequence: &rule.consequence(),
                     detail: "This changes your own access, and it takes effect at once.",
                     confirm,
                     working,
                     confirm_event: event,
                     cancel_event: "cancel_authz",
-                })?
+                }.destructive()))?
             }
         })
     }

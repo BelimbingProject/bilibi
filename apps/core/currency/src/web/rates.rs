@@ -674,9 +674,7 @@ impl Rates {
         self.calculate(db, scope, self.check.side).await?;
         body.push(&self.check_card(&current, edits)?);
         let dialog = match (&self.confirm, &self.draft) {
-            (Some(rate), _) => render(ConfirmDialog {
-                destructive: true,
-                id: "currency-rate-delete-confirm",
+            (Some(rate), _) => render(ConfirmDialog{ id: "currency-rate-delete-confirm",
                 consequence: &format!(
                     "Delete the {} to {} rate from {}?",
                     rate.from, rate.to, rate.effective_on
@@ -686,7 +684,7 @@ impl Rates {
                 working: "Deleting…",
                 confirm_event: "delete_rate",
                 cancel_event: "cancel_confirm",
-            })?,
+            }.destructive())?,
             (None, Some(draft)) => self.new_dialog(&current, draft)?,
             (None, None) => Html::EMPTY,
         };

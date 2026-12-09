@@ -895,20 +895,16 @@ impl Show {
         let dialog = match self.confirm {
             Some(Confirm::Copy) => {
                 let consequence = format!("Copy {}?", report.name);
-                render(ConfirmDialog {
-                    destructive: true,
-                    id: "report-copy-confirm",
+                render(ConfirmDialog{ id: "report-copy-confirm",
                     consequence: &consequence,
                     detail: "You get your own copy to change. It is not shared with anyone until you share it.",
                     confirm: "Copy",
                     working: "Copying…",
                     confirm_event: "copy",
                     cancel_event: "cancel_confirm",
-                })?
+                }.destructive())?
             }
-            Some(Confirm::Unsubscribe(..)) => render(ConfirmDialog {
-                destructive: true,
-                id: "report-unsubscribe-confirm",
+            Some(Confirm::Unsubscribe(..)) => render(ConfirmDialog{ id: "report-unsubscribe-confirm",
                 consequence: "Delete this schedule?",
                 detail:
                     "Its deliveries stop, for everyone it reached, and its history goes with it.",
@@ -916,19 +912,17 @@ impl Show {
                 working: "Deleting…",
                 confirm_event: "unsubscribe",
                 cancel_event: "cancel_confirm",
-            })?,
+            }.destructive())?,
             Some(Confirm::Delete(_)) => {
                 let consequence = format!("Delete {}?", report.name);
-                render(ConfirmDialog {
-                    destructive: true,
-                    id: "report-delete-confirm",
+                render(ConfirmDialog{ id: "report-delete-confirm",
                     consequence: &consequence,
                     detail: "It disappears for everyone it is shared with. This cannot be undone.",
                     confirm: "Delete",
                     working: "Deleting…",
                     confirm_event: "delete",
                     cancel_event: "cancel_confirm",
-                })?
+                }.destructive())?
             }
             None => Html::EMPTY,
         };

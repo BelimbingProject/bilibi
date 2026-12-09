@@ -401,16 +401,14 @@ impl Detail {
                 ..bilibi_ui::Modal::default()
             })?
         } else if let Some((name, _)) = &self.pending_retire {
-            render(ConfirmDialog {
-                destructive: true,
-                id: "person-retire-confirm",
+            render(ConfirmDialog{ id: "person-retire-confirm",
                 consequence: &format!("{name} will be retired."),
                 detail: "Their details, history and affiliations are kept. The contact cannot be edited or linked again.",
                 confirm: "Retire",
                 working: "Retiring…",
                 confirm_event: "retire",
                 cancel_event: "cancel_retire",
-            })?
+            }.destructive())?
         } else {
             Html::EMPTY
         };

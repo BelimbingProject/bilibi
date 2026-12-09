@@ -517,16 +517,14 @@ impl Index {
         let dialog = match &self.pending {
             Some(session) => {
                 let consequence = format!("{} will be terminated.", session_name(session, &names));
-                render(ConfirmDialog {
-                    destructive: true,
-                    id: "terminate-session-confirm",
+                render(ConfirmDialog{ id: "terminate-session-confirm",
                     consequence: &consequence,
                     detail: "Whoever holds it is signed out on that device at once and must sign in again. This cannot be undone.",
                     confirm: "Terminate",
                     working: "Terminating…",
                     confirm_event: "terminate",
                     cancel_event: "cancel_terminate",
-                })?
+                }.destructive())?
             }
             None => Html::EMPTY,
         };
@@ -970,16 +968,18 @@ impl Own {
                     .as_deref()
                     .unwrap_or("an unknown address");
                 let consequence = format!("{device} at {address} will be signed out.");
-                render(ConfirmDialog {
-                    destructive: true,
-                    id: "sign-out-session-confirm",
-                    consequence: &consequence,
-                    detail: "That device will need to sign in again. This cannot be undone.",
-                    confirm: "Sign out",
-                    working: "Signing out…",
-                    confirm_event: "sign_out",
-                    cancel_event: "cancel_sign_out",
-                })?
+                render(
+                    ConfirmDialog {
+                        id: "sign-out-session-confirm",
+                        consequence: &consequence,
+                        detail: "That device will need to sign in again. This cannot be undone.",
+                        confirm: "Sign out",
+                        working: "Signing out…",
+                        confirm_event: "sign_out",
+                        cancel_event: "cancel_sign_out",
+                    }
+                    .destructive(),
+                )?
             }
             Some(OwnPending::Others(count)) => {
                 let consequence = if *count == 1 {
@@ -987,16 +987,14 @@ impl Own {
                 } else {
                     format!("{count} other sessions will be signed out.")
                 };
-                render(ConfirmDialog {
-                    destructive: true,
-                    id: "sign-out-other-sessions-confirm",
+                render(ConfirmDialog{ id: "sign-out-other-sessions-confirm",
                     consequence: &consequence,
                     detail: "This device stays signed in. Every other device will need to sign in again.",
                     confirm: "Sign out everywhere else",
                     working: "Signing out…",
                     confirm_event: "sign_out_others",
                     cancel_event: "cancel_sign_out",
-                })?
+                }.destructive())?
             }
             None => Html::EMPTY,
         };

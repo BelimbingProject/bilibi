@@ -439,16 +439,18 @@ impl Index {
                     "{} missed events will be sent and {} waiting deliveries retried. Previously delivered events are skipped. The subscriber will act on each replayed event as if it just happened.",
                     request.missed, request.pending
                 );
-                render(ConfirmDialog {
-                    destructive: true,
-                    id: "events-replay-confirm",
-                    consequence: &consequence,
-                    detail: &detail,
-                    confirm: "Replay",
-                    working: "Replaying…",
-                    confirm_event: "replay",
-                    cancel_event: "cancel_replay",
-                })?
+                render(
+                    ConfirmDialog {
+                        id: "events-replay-confirm",
+                        consequence: &consequence,
+                        detail: &detail,
+                        confirm: "Replay",
+                        working: "Replaying…",
+                        confirm_event: "replay",
+                        cancel_event: "cancel_replay",
+                    }
+                    .destructive(),
+                )?
             }
             None => Html::EMPTY,
         };

@@ -265,16 +265,14 @@ impl Sharing {
             ..Card::default()
         })?;
         if self.confirm.is_some() {
-            card.push(&render(ConfirmDialog {
-                destructive: true,
-                id: "document-customer-confirm",
+            card.push(&render(ConfirmDialog{ id: "document-customer-confirm",
                 consequence: "The customer will no longer see this document.",
                 detail: "It leaves their portal at once. A file they already downloaded stays with them.",
                 confirm: "Stop sharing",
                 working: "Stopping…",
                 confirm_event: "customer_unshare",
                 cancel_event: "cancel_customer_unshare",
-            })?);
+            }.destructive())?);
         }
         Ok(Some(card))
     }

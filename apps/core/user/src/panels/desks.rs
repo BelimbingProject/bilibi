@@ -524,16 +524,14 @@ impl Desks {
             } else {
                 format!("Remove access to {}?", pending.label)
             };
-            render(&ConfirmDialog {
-                destructive: true,
-                id: &format!("{}-remove", self.anchor),
+            render(&(ConfirmDialog{ id: &format!("{}-remove", self.anchor),
                 consequence: &consequence,
                 detail: "They will no longer be able to choose that company, and any active session in it signs out immediately.",
                 confirm: "Remove access",
                 working: "Removing…",
                 confirm_event: "desk_confirm_remove",
                 cancel_event: "desk_cancel_remove",
-            })?
+            }.destructive()))?
         } else {
             Html::EMPTY
         };

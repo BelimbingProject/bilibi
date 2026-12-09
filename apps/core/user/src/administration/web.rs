@@ -880,26 +880,22 @@ impl Index {
             ..Card::default()
         })?;
         let dialog = match (&self.pending_delete, &self.pending_revoke, &self.pending_reset) {
-            (Some(entry), _, _) => render(&ConfirmDialog {
-                destructive: true,
-                id: "delete-user-confirm",
+            (Some(entry), _, _) => render(&(ConfirmDialog{ id: "delete-user-confirm",
                 consequence: &format!("{}'s membership in this workspace will be removed.", entry.name),
                 detail: "Their portable identity and access to other workspaces remain available.",
                 confirm: "Remove",
                 working: "Removing…",
                 confirm_event: "delete",
                 cancel_event: "cancel_delete",
-            })?,
-            (_, Some(entry), _) => render(&ConfirmDialog {
-                destructive: true,
-                id: "revoke-invitation-confirm",
+            }.destructive()))?,
+            (_, Some(entry), _) => render(&(ConfirmDialog{ id: "revoke-invitation-confirm",
                 consequence: &format!("{}'s invitation will be revoked.", entry.name),
                 detail: "The invitation link will stop working and the pending membership will be removed.",
                 confirm: "Revoke",
                 working: "Revoking…",
                 confirm_event: "revoke",
                 cancel_event: "cancel_revoke",
-            })?,
+            }.destructive()))?,
             (_, _, Some((entry, _))) => self.pages.users.two_factor_reset_dialog(scope, &entry.name, crate::PATH, self.reset_error.as_deref()).await?,
             (None, None, None) => Html::EMPTY,
         };

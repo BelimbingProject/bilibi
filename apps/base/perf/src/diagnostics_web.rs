@@ -394,16 +394,14 @@ impl State {
         );
         if self.confirm_clear {
             body.push(
-                &Html::render(&ConfirmDialog {
-                    destructive: true,
-                    id: "diagnostics-clear-confirm",
+                &Html::render(&(ConfirmDialog{ id: "diagnostics-clear-confirm",
                     consequence: "Clear recorded server diagnostics?",
                     detail: "Removes all recorded server errors and warnings and clears the status-bar warning for operators. New errors and warnings will continue to be recorded. This cannot be undone.",
                     confirm: "Clear",
                     working: "Clearing…",
                     confirm_event: "confirm_clear_diagnostics",
                     cancel_event: "cancel_clear_diagnostics",
-                })
+                }.destructive()))
                 .map_err(|_| Error::Internal)?,
             );
         }

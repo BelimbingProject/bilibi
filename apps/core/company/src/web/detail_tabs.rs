@@ -425,18 +425,20 @@ pub(super) fn detail_modal(
     pending: Option<&Pending>,
 ) -> Result<Html> {
     if let Some((activity, _)) = pending_activity {
-        return render(&ConfirmDialog {
-            destructive: true,
-            id: "company-remove-activity-dialog",
-            consequence: &format!(
-                "Business activity “{activity}” will be removed from this company."
-            ),
-            detail: "The company and its other activities are kept.",
-            confirm: "Remove",
-            working: "Removing…",
-            confirm_event: "remove_activity",
-            cancel_event: "cancel_remove_activity",
-        });
+        return render(
+            &(ConfirmDialog {
+                id: "company-remove-activity-dialog",
+                consequence: &format!(
+                    "Business activity “{activity}” will be removed from this company."
+                ),
+                detail: "The company and its other activities are kept.",
+                confirm: "Remove",
+                working: "Removing…",
+                confirm_event: "remove_activity",
+                cancel_event: "cancel_remove_activity",
+            }
+            .destructive()),
+        );
     }
     let Some(pending) = pending else {
         return Ok(Html::EMPTY);

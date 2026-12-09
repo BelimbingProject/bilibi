@@ -375,11 +375,13 @@ impl<'a> CreateDialog<'a> {
 /// A confirmation. `consequence` is the title and accessible name, `detail`
 /// the description; Cancel comes first and takes focus, and `confirm` is the
 /// verb alone. `working` replaces the confirm's label for the round trip.
-/// `destructive` draws the confirm in the danger style; a confirmation that
-/// does not remove or withdraw data leaves it false and uses the primary style.
+/// The confirm uses the primary button. [`ConfirmDialog::destructive`] switches
+/// that one button to the danger style when the confirm removes, retires,
+/// withdraws, or cannot be undone. A literal that does not call it stays primary,
+/// so existing callers keep compiling.
 #[derive(Template, Debug, Default)]
 #[template(
-    source = r#"{% import "dialog.html" as ui %}{% call ui::confirm_dialog(id=id, consequence=consequence, detail=detail, confirm=confirm, working=working, confirm_event=confirm_event, cancel_event=cancel_event, destructive=destructive) %}{% endcall %}"#,
+    source = r#"{% import "dialog.html" as ui %}{% call ui::confirm_dialog(id=id, consequence=consequence, detail=detail, confirm=confirm, working=working, confirm_event=confirm_event, cancel_event=cancel_event, destructive=false) %}{% endcall %}"#,
     ext = "html"
 )]
 pub struct ConfirmDialog<'a> {
@@ -390,8 +392,37 @@ pub struct ConfirmDialog<'a> {
     pub working: &'a str,
     pub confirm_event: &'a str,
     pub cancel_event: &'a str,
-    /// Danger confirm. False uses the primary button.
-    pub destructive: bool,
+}
+
+/// The same confirmation with the danger button.
+#[derive(Template, Debug)]
+#[template(
+    source = r#"{% import "dialog.html" as ui %}{% call ui::confirm_dialog(id=id, consequence=consequence, detail=detail, confirm=confirm, working=working, confirm_event=confirm_event, cancel_event=cancel_event, destructive=true) %}{% endcall %}"#,
+    ext = "html"
+)]
+pub struct DestructiveConfirm<'a> {
+    pub id: &'a str,
+    pub consequence: &'a str,
+    pub detail: &'a str,
+    pub confirm: &'a str,
+    pub working: &'a str,
+    pub confirm_event: &'a str,
+    pub cancel_event: &'a str,
+}
+
+impl<'a> ConfirmDialog<'a> {
+    /// The danger button. The words are unchanged.
+    pub fn destructive(self) -> DestructiveConfirm<'a> {
+        DestructiveConfirm {
+            id: self.id,
+            consequence: self.consequence,
+            detail: self.detail,
+            confirm: self.confirm,
+            working: self.working,
+            confirm_event: self.confirm_event,
+            cancel_event: self.cancel_event,
+        }
+    }
 }
 
 /// One tab. A tab with an `href` is a link; one without is a button that

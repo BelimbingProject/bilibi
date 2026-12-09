@@ -1023,19 +1023,15 @@ impl Values {
             ..Card::default()
         })?;
         let dialog = match (&self.confirm, &self.draft) {
-            (Some((Confirm::Retire, value)), _) => render(ConfirmDialog {
-                destructive: true,
-                id: "picklist-retire-confirm",
+            (Some((Confirm::Retire, value)), _) => render(ConfirmDialog{ id: "picklist-retire-confirm",
                 consequence: &format!("Retire “{}”?", value.label),
                 detail: "New records cannot use this value. Existing records keep it, marked as retired. You can restore it later.",
                 confirm: "Retire",
                 working: "Retiring…",
                 confirm_event: "retire",
                 cancel_event: "cancel_confirm",
-            })?,
-            (Some((Confirm::Restore, value)), _) => render(ConfirmDialog {
-                destructive: false,
-                id: "picklist-restore-confirm",
+            }.destructive())?,
+            (Some((Confirm::Restore, value)), _) => render(ConfirmDialog{ id: "picklist-restore-confirm",
                 consequence: &format!("Restore “{}”?", value.label),
                 detail: "New records can choose it again.",
                 confirm: "Restore",

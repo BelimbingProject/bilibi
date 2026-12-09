@@ -323,9 +323,7 @@ impl PersonAccounts {
             None => Html::EMPTY,
         };
         let dialog = match &self.pending_unlink {
-            Some(user) => render(&ConfirmDialog {
-                destructive: true,
-                id: &self.dom("unlink-confirm"),
+            Some(user) => render(&(ConfirmDialog{ id: &self.dom("unlink-confirm"),
                 consequence: &format!(
                     "{} will be unlinked from {}.",
                     user.account.name, person.name
@@ -335,7 +333,7 @@ impl PersonAccounts {
                 working: "Unlinking…",
                 confirm_event: if user.account.id == scope.user() { UNLINK_SELF } else { "unlink" },
                 cancel_event: "cancel_unlink",
-            })?,
+            }.destructive()))?,
             None => Html::EMPTY,
         };
         let rows = arranged.len();
