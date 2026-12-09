@@ -499,10 +499,25 @@ impl Plans {
             &serde_json::to_value(operations).map_err(|_| bilibi_database::Error::Invalid)?,
         )
         .to_string();
-        if encoded.len() > 1_048_576 {
+        let inline: usize = operations
+            .iter()
+            .filter_map(|op| {
+                match self
+                    .registry
+                    .operations
+                    .get(op.key.as_str())?
+                    .definition
+                    .handler
+                {
+                    Handler::SafeWrite(owner) => Some(owner.inline_file_len(&op.input)),
+                    _ => None,
+                }
+            })
+            .sum();
+        if encoded.len() > 1_048_576 + inline.min(crate::INLINE_FILE_BASE64) {
             return Err(Error::InvalidInput(std::collections::BTreeMap::from([(
                 "operations".into(),
-                vec!["must fit within 1 MiB".into()],
+                vec!["must fit within 1 MiB, plus at most 8 MiB of inline file content".into()],
             )])));
         }
         Ok(encoded)
@@ -686,6 +701,9 @@ impl Plans {
         authority: &dyn PlanAuthority,
         operations: &[PlannedOperation],
     ) -> Result<Value> {
+        let mut operations = operations.to_vec();
+        self.bind_defaults(&mut operations);
+        let operations = operations.as_slice();
         let prepared = self
             .prepare_previews(db, None, authority, operations, None)
             .await?;
@@ -694,6 +712,18 @@ impl Plans {
                 .await
         })
         .await
+    }
+    pub(crate) fn bind_defaults(&self, operations: &mut [PlannedOperation]) {
+        for op in operations {
+            if let Some(Handler::SafeWrite(owner)) = self
+                .registry
+                .operations
+                .get(op.key.as_str())
+                .map(|registered| &registered.definition.handler)
+            {
+                owner.bind_defaults(&mut op.input);
+            }
+        }
     }
     async fn on_connection<T>(
         &self,

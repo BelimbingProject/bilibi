@@ -19,6 +19,9 @@ pub use input::{invalid, optional_text_field, text_field};
 pub mod mcp;
 pub mod page;
 mod plan_prepare;
+/// The largest file a write's input may carry inline, decoded and as base64.
+pub const INLINE_FILE_BYTES: usize = 8 << 20;
+pub const INLINE_FILE_BASE64: usize = INLINE_FILE_BYTES.div_ceil(3) * 4;
 mod plan_references;
 pub mod plans;
 /// The door argument (MCP `read`, `plan`, `commit`; the HTTP body of
@@ -566,6 +569,15 @@ pub trait WriteHandler: Send + Sync {
                 vec!["this operation does not support new-record references".into()],
             )])))
         })
+    }
+    /// Fills the defaults that depend on when they are read (the time now),
+    /// as a plan or review card is built, so the person approves, and commit
+    /// saves, those exact values.
+    fn bind_defaults(&self, _input: &mut Value) {}
+    /// The characters of an inline base64 file in `input`, which a plan admits
+    /// on top of its own size bound, up to [`INLINE_FILE_BASE64`].
+    fn inline_file_len(&self, _input: &Value) -> usize {
+        0
     }
     fn owner(&self) -> &'static str;
     fn preview<'a>(

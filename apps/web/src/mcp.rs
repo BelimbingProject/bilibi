@@ -12,8 +12,8 @@
 //!
 //! `/mcp/uploads` is the file door beside the messages: the same bearer
 //! token, a raw body, stored by Core Document's `store_file` so its page
-//! rules (size, type, scan, permission) apply, answering the `artifact_id`
-//! a document write takes.
+//! rules (type, scan, permission) apply, answering the `artifact_id` a
+//! document write takes.
 use crate::{
     agent_targets,
     api::{self, Exchange, Grant, Reported},
@@ -227,15 +227,13 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
 /// `POST /mcp/uploads?file_name=quotation.pdf`: the AI Connect file door.
 /// It takes the same bearer token as `/mcp` (audience: the MCP resource)
 /// and stores the raw body through Core Document's `store_file`, so the
-/// page's size, type, malware-scan and permission checks apply unchanged.
-/// It answers the `artifact_id` that `core.document.create` and
-/// `core.document.add_revision` take. This is a transport beside the MCP
-/// messages, not a JSON-RPC tool: an AI app sends bytes, not base64 text.
+/// page's type, malware-scan and permission checks apply, with the body
+/// capped at `UPLOAD_LIMIT`. It answers the `artifact_id` that
+/// `core.document.create` and `core.document.add_revision` take.
 async fn upload(State(app): State<App>, request: Request) -> Response {
     let mut unit = app.pool.open();
     let db = &mut unit;
     let trace = api::trace(&request);
-    let uri = request.uri().clone();
     let headers = request.headers().clone();
     if !single_or_absent(&headers, "origin", |value| value == api::origin(&app)) {
         return api::reply(StatusCode::FORBIDDEN, json!({"error": "invalid_origin"}));
@@ -251,82 +249,103 @@ async fn upload(State(app): State<App>, request: Request) -> Response {
         }
         Err(error) => return api::unavailable(&error).into_response(),
     }
-    let agent =
+    let (scope, reported, mut response, refusal) =
         match api::authenticate(db, &app, &headers, &trace, Some(&api::mcp_resource(&app))).await {
-            Ok(agent) => agent,
-            Err(refusal) => return refusal.into_response(),
+            Ok(agent) => {
+                let scope = agent.scope.over_mcp();
+                let (response, refusal) = match store_upload(db, &app, &scope, request).await {
+                    Ok(body) => (api::reply(StatusCode::OK, body), None),
+                    Err(response) => response,
+                };
+                (Some(scope), agent.trace.reported, response, refusal)
+            }
+            Err(refused) => (None, trace.reported, refused.into_response(), None),
         };
-    let Query(query) = match Query::<HashMap<String, String>>::try_from_uri(&uri) {
-        Ok(query) => query,
-        Err(_) => {
-            return api::error(StatusCode::BAD_REQUEST, "invalid_request").into_response();
-        }
-    };
-    let file_name = query
-        .get("file_name")
-        .map(String::as_str)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("upload");
-    db.release();
-    let bytes = match axum::body::to_bytes(
-        request.into_body(),
-        usize::try_from(bilibi_ui::upload::MAX_FILE_SIZE).unwrap_or(usize::MAX),
-    )
-    .await
-    {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return api::reply(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                json!({"error": "payload_too_large"}),
-            );
-        }
-    };
-    let stored = match app
-        .api
-        .documents
-        .store_file(
-            db,
-            &agent.scope,
-            bilibi_core::document::Upload {
-                bytes: &bytes,
-                file_name,
-            },
-        )
-        .await
-    {
-        Ok(stored) => stored,
-        Err(failure) => return document_error(failure),
-    };
-    let mut response = api::reply(
-        StatusCode::OK,
-        json!({"result": {
-            "artifact_id": stored.artifact_id,
-            "scan_status": stored.scan_status.code(),
-            "file_name": stored.file_name,
-            "content_type": stored.content_type,
-            "byte_size": stored.byte_size,
-            "sha256": stored.sha256,
-            "next": "Pass artifact_id to core.document.create or core.document.add_revision."
-        }}),
-    );
+    if response.status() == StatusCode::UNAUTHORIZED {
+        response = challenge(&app, response);
+    }
     response.extensions_mut().insert(Exchange {
-        scope: Some(agent.scope),
+        scope,
         operation: Some("core.document.store_file".into()),
-        reported: Some(trace.reported),
+        reported: Some(reported),
         client_identity: None,
         targets: Vec::new(),
-        refusal: None,
-        error_class: None,
+        error_class: refusal.clone(),
+        refusal,
         idle_poll: false,
     });
     response
 }
 
-fn document_error(failure: bilibi_core::document::WriteError) -> Response {
+/// The largest body `/mcp/uploads` buffers.
+const UPLOAD_LIMIT: u64 = bilibi_ui::upload::MAX_FILE_SIZE;
+
+/// A refused upload's answer and the policy refusal to note on the connection.
+type Refused = (Response, Option<String>);
+
+async fn store_upload(
+    db: &mut Db,
+    app: &App,
+    scope: &Scope,
+    request: Request,
+) -> Result<Value, Refused> {
+    let file_name = Query::<HashMap<String, String>>::try_from_uri(request.uri())
+        .ok()
+        .and_then(|Query(mut query)| query.remove("file_name"))
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| {
+            (
+                api::reply(
+                    StatusCode::BAD_REQUEST,
+                    json!({"error": "invalid_request", "message": "Name the file: ?file_name=<name with extension>."}),
+                ),
+                None,
+            )
+        })?;
+    db.release();
+    let bytes = axum::body::to_bytes(
+        request.into_body(),
+        usize::try_from(UPLOAD_LIMIT).unwrap_or(usize::MAX),
+    )
+    .await
+    .map_err(|_| {
+        (
+            api::reply(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                json!({"error": "payload_too_large", "max_bytes": UPLOAD_LIMIT}),
+            ),
+            None,
+        )
+    })?;
+    let stored = app
+        .api
+        .documents
+        .store_file(
+            db,
+            scope,
+            bilibi_core::document::Upload {
+                bytes: &bytes,
+                file_name: &file_name,
+            },
+        )
+        .await
+        .map_err(document_error)?;
+    Ok(json!({"result": {
+        "artifact_id": stored.artifact_id,
+        "scan_status": stored.scan_status.code(),
+        "file_name": stored.file_name,
+        "content_type": stored.content_type,
+        "byte_size": stored.byte_size,
+        "sha256": stored.sha256,
+        "max_bytes": UPLOAD_LIMIT,
+        "next": "Pass artifact_id to core.document.create or core.document.add_revision."
+    }}))
+}
+
+fn document_error(failure: bilibi_core::document::WriteError) -> Refused {
     use bilibi_core::document::WriteError as E;
-    match failure {
-        E::Invalid(fields) => api::reply(
+    let (status, body) = match failure {
+        E::Invalid(fields) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             json!({
                 "error": "invalid_input",
@@ -336,18 +355,31 @@ fn document_error(failure: bilibi_core::document::WriteError) -> Response {
                     .collect::<Vec<_>>()
             }),
         ),
-        E::TooLarge { max_bytes } => api::reply(
+        E::TooLarge { max_bytes } => (
             StatusCode::PAYLOAD_TOO_LARGE,
-            json!({"error": "payload_too_large", "max_bytes": max_bytes}),
+            json!({"error": "payload_too_large", "max_bytes": max_bytes.min(UPLOAD_LIMIT)}),
         ),
-        E::Forbidden => api::error(StatusCode::FORBIDDEN, "forbidden").into_response(),
-        E::NotFound => api::error(StatusCode::NOT_FOUND, "not_found").into_response(),
-        E::Access(error) => api::unavailable(&error).into_response(),
-        other => api::reply(
+        E::Forbidden | E::Access(Error::Forbidden) => {
+            (StatusCode::FORBIDDEN, json!({"error": "forbidden"}))
+        }
+        E::NotFound | E::Access(Error::NotFound) => {
+            (StatusCode::NOT_FOUND, json!({"error": "not_found"}))
+        }
+        E::Access(Error::Unauthorized) => return (api::refused().into_response(), None),
+        E::Access(Error::Refused(why)) if why == "ai_tenant_off" => {
+            return (
+                api::tenant_off_refusal().into_response(),
+                Some("ai_tenant_off".into()),
+            )
+        }
+        E::Access(error) => return (api::unavailable(&error).into_response(), None),
+        other => (
             StatusCode::UNPROCESSABLE_ENTITY,
             json!({"error": "invalid_input", "message": other.to_string()}),
         ),
-    }
+    };
+    let refusal = api::policy_refusal_code(&body);
+    (api::reply(status, body), refusal)
 }
 
 async fn step_up_confirm_link(

@@ -290,6 +290,53 @@ fn apply(input: &Value) -> bilibi_agent_api::Result<Apply> {
         })
 }
 
+/// A held call's times, with the omitted ones filled: 15 minutes, never
+/// ending after now unless it starts after now.
+fn held_times(
+    start: Option<jiff::Timestamp>,
+    end: Option<jiff::Timestamp>,
+) -> (jiff::Timestamp, jiff::Timestamp) {
+    let now = jiff::Timestamp::now();
+    let now = jiff::Timestamp::from_second(now.as_second()).unwrap_or(now);
+    let span = jiff::SignedDuration::from_mins(15);
+    match (start, end) {
+        (Some(start), Some(end)) => (start, end),
+        (Some(start), None) if start < now => (start, (start + span).min(now)),
+        (Some(start), None) => (start, start + span),
+        (None, Some(end)) => (end - span, end),
+        (None, None) => (now - span, now),
+    }
+}
+
+fn bind_held_times(input: &mut Value) {
+    let Some(fields) = input.as_object_mut() else {
+        return;
+    };
+    if !matches!(
+        fields.get("status").map(Value::as_str),
+        None | Some(Some("held"))
+    ) {
+        return;
+    }
+    let given = |key: &str| match fields.get(key).map(Value::as_str) {
+        None => Ok(None),
+        Some(Some(text)) if text.trim().is_empty() => Ok(None),
+        Some(text) => text
+            .and_then(|text| text.trim().parse::<jiff::Timestamp>().ok())
+            .map(Some)
+            .ok_or(()),
+    };
+    let (Ok(start), Ok(end)) = (given("starts_at"), given("ends_at")) else {
+        return;
+    };
+    let times = held_times(start, end);
+    for (key, given, time) in [("starts_at", start, times.0), ("ends_at", end, times.1)] {
+        if given.is_none() {
+            fields.insert(key.into(), json!(time.to_string()));
+        }
+    }
+}
+
 fn draft(kind: Kind, input: &Value) -> bilibi_agent_api::Result<Draft> {
     let mut reader = Reader::new(input, "");
     let mut common = reader.common();
@@ -329,14 +376,8 @@ fn draft(kind: Kind, input: &Value) -> bilibi_agent_api::Result<Draft> {
             // planned call still needs its times, as the page asks for them.
             let (starts_at, ends_at) = match status {
                 CallStatus::Held => {
-                    let now = jiff::Timestamp::now();
-                    let span = jiff::SignedDuration::from_mins(15);
-                    match (starts_at, ends_at) {
-                        (Some(start), Some(end)) => (Some(start), Some(end)),
-                        (Some(start), None) => (Some(start), Some(start + span)),
-                        (None, Some(end)) => (Some(end - span), Some(end)),
-                        (None, None) => (Some(now - span), Some(now)),
-                    }
+                    let (start, end) = held_times(starts_at, ends_at);
+                    (Some(start), Some(end))
                 }
                 CallStatus::Planned => {
                     if starts_at.is_none() || ends_at.is_none() {
@@ -750,6 +791,11 @@ impl WriteHandler for Create {
             Kind::Note => Some("Note"),
             Kind::Call => Some("Call"),
             Kind::Task => None,
+        }
+    }
+    fn bind_defaults(&self, input: &mut Value) {
+        if self.0 == Kind::Call {
+            bind_held_times(input);
         }
     }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
@@ -1331,11 +1377,11 @@ fn call_schema() -> Value {
     let mut properties = common_properties();
     properties.insert(
         "starts_at".into(),
-        time_schema("When the call started or starts, with an offset. Omitted for a held call: 15 minutes before ends_at (or now)."),
+        time_schema("When the call started or starts, with an offset. Omitted for a held call: 15 minutes before ends_at (or now). The plan returns the times it filled; commit those."),
     );
     properties.insert(
         "ends_at".into(),
-        time_schema("When it ended or ends; after starts_at. A held call has ended. Omitted for a held call: starts_at plus 15 minutes (or now)."),
+        time_schema("When it ended or ends; after starts_at. A held call has ended. Omitted for a held call: starts_at plus 15 minutes, but not after now when starts_at is past."),
     );
     properties.insert("status".into(), json!({"type":"string","enum":["held","planned"],"description":"held (the default) for a call that took place, planned for one to make."}));
     properties.insert(

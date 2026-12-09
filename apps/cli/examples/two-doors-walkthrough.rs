@@ -572,7 +572,13 @@ async fn main() -> Outcome {
         call_plan["valid"] == true,
         &call_plan,
     );
-    let (logged, failed) = mcp(&addr, &token, "commit", json!({"operations": call})).await?;
+    let planned = call_plan["operations"].clone();
+    checks.expect(
+        "the plan binds the call's times for the person to approve",
+        planned[0]["input"]["starts_at"].is_string() && planned[0]["input"]["ends_at"].is_string(),
+        &call_plan,
+    );
+    let (logged, failed) = mcp(&addr, &token, "commit", json!({"operations": planned})).await?;
     checks.expect("the call logs", !failed, &logged);
     // Find it the way an AI would: one search, no company id, no kind guess.
     let (found, _) = mcp(
@@ -639,6 +645,51 @@ async fn main() -> Outcome {
     );
     let (attached, failed) = mcp(&addr, &token, "commit", json!({"operations": document})).await?;
     checks.expect("the uploaded file becomes a document", !failed, &attached);
+
+    // A hosted app holds no token: the file travels in the tool call itself.
+    let inline = |content: String| {
+        json!([{"key":"core.document.create","input":{
+            "source":"internal",
+            "file_name":"minutes.txt",
+            "content":content
+        }}])
+    };
+    // 8 MiB of "a", and one byte more, as base64.
+    let largest = inline(format!("{}YWE=", "YWFh".repeat(2_796_202)));
+    let (inline_plan, _) = mcp(&addr, &token, "plan", json!({"operations": largest})).await?;
+    checks.expect(
+        "an 8 MiB file plans from tool calls alone, without being echoed",
+        inline_plan["valid"] == true && inline_plan["operations"][0]["input"]["content"].is_null(),
+        &inline_plan["results"],
+    );
+    let (inline_saved, failed) =
+        mcp(&addr, &token, "commit", json!({"operations": largest})).await?;
+    checks.expect("the inline file becomes a document", !failed, &inline_saved);
+    let over = inline("YWFh".repeat(2_796_203));
+    let (over_plan, _) = mcp(&addr, &token, "plan", json!({"operations": over})).await?;
+    checks.expect(
+        "one byte over 8 MiB is refused",
+        over_plan["valid"] == false && over_plan.to_string().contains("at most 8 MiB"),
+        &over_plan["results"],
+    );
+    let (bad_plan, _) = mcp(
+        &addr,
+        &token,
+        "plan",
+        json!({"operations": inline("not base64".into())}),
+    )
+    .await?;
+    checks.expect(
+        "invalid base64 is refused",
+        bad_plan["valid"] == false && bad_plan.to_string().contains("not valid base64"),
+        &bad_plan["results"],
+    );
+    let (status, unnamed) = post_bytes(&addr, &token, "/mcp/uploads", bytes).await?;
+    checks.expect(
+        "an upload without a file name is an invalid request",
+        status == 400 && unnamed["error"] == "invalid_request",
+        &unnamed,
+    );
 
     println!("== the 406 names the header it wants");
     {

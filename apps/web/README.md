@@ -239,12 +239,12 @@ anything but POST is `405` with `Allow: POST`; an `Accept` lacking both
 the header to send; the per-sender bucket from
 `agent_api.mcp_requests_per_minute` answers `429` with `Retry-After: 60`.
 Malformed JSON is a `400` JSON-RPC parse error. Notifications answer `202` with
-no body. Bodies are capped like `/api/v1`.
+no body. Bodies are capped like `/api/v1`: 2 MiB plus one 8 MiB file sent as base64.
 
 `POST /mcp/uploads?file_name=<name>` is the AI Connect file door beside the
 messages: a bearer-authenticated raw body (the same MCP-resource token) stored
 through Core Document's `store_file`, so the Documents page's size, type,
-malware-scan and permission checks apply. It answers the `artifact_id` that
+malware-scan and permission checks apply. The body is buffered and capped at 64 MiB (`max_bytes`), even where the tenant's limit is higher. It answers the `artifact_id` that
 `core.document.create` and `core.document.add_revision` take; see
 [Documents](../core/document/README.md#files-and-uploads).
 
