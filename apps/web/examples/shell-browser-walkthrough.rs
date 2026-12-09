@@ -315,7 +315,63 @@ async fn check_pins(browser: &mut Browser, run: &mut Run, when: &str) -> Result<
     Ok(())
 }
 
-async fn drive(browser: &mut Browser, run: &mut Run, host: &str) -> Result<()> {
+/// Sets the stored server role, as Server Instance would.
+async fn set_role(pool: &bilibi_database_pool::Pool, role: &str) -> Result<()> {
+    let mut unit = pool.open();
+    bilibi_walkthrough_fixture::set_instance_role(&unit, role).await?;
+    unit.release();
+    Ok(())
+}
+
+/// The one rule for the role tag: the status bar shows it whenever the role
+/// is not Production, the top bar never shows it, and Production shows none.
+async fn check_role_tags(
+    browser: &mut Browser,
+    run: &mut Run,
+    host: &str,
+    pool: &bilibi_database_pool::Pool,
+) -> Result<()> {
+    let topbar = "document.querySelector('#app-topbar [data-instance]')";
+    let status = "document.querySelector('#app-statusbar #app-env')";
+    for (role, shown) in [("staging", true), ("production", false)] {
+        set_role(pool, role).await?;
+        browser.go(&format!("{host}/")).await?;
+        browser
+            .until(
+                &format!("the {role} shell"),
+                "!!document.querySelector('#app-shell')",
+            )
+            .await?;
+        let saw_status = browser.read(&format!("!!{status}")).await;
+        let saw_topbar = browser.read(&format!("!!{topbar}")).await;
+        run.expect(
+            &format!("on {role}, the status bar shows the role tag"),
+            saw_status == json!(shown),
+            if saw_status == json!(true) {
+                "shown"
+            } else {
+                "none"
+            },
+        );
+        run.expect(
+            &format!("on {role}, the top bar shows no role tag"),
+            saw_topbar == json!(false),
+            if saw_topbar == json!(true) {
+                "shown"
+            } else {
+                "none"
+            },
+        );
+    }
+    set_role(pool, "development").await
+}
+
+async fn drive(
+    browser: &mut Browser,
+    run: &mut Run,
+    host: &str,
+    pool: &bilibi_database_pool::Pool,
+) -> Result<()> {
     browser.open_page().await?;
     println!("== the manager signs in");
     browser.go(&format!("{host}/login")).await?;
@@ -370,7 +426,10 @@ async fn drive(browser: &mut Browser, run: &mut Run, host: &str) -> Result<()> {
             "!window.beforeReload && document.readyState === 'complete'",
         )
         .await?;
-    check_pins(browser, run, "after a reload").await
+    check_pins(browser, run, "after a reload").await?;
+
+    println!("== the role tag lives only in the status bar");
+    check_role_tags(browser, run, host, pool).await
 }
 
 #[tokio::main]
@@ -422,7 +481,7 @@ async fn main() -> Result<()> {
 
     let mut run = Run { failures: 0 };
     let mut browser = Browser::launch(&chromium).await?;
-    let driven = drive(&mut browser, &mut run, &host).await;
+    let driven = drive(&mut browser, &mut run, &host, &pool).await;
     let left = browser.close().await;
     run.expect(
         "no browser process is left behind",
