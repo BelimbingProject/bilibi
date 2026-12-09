@@ -9,7 +9,7 @@ use crate::{
     csv,
     files::FILES,
     mapping::{FieldMap, Mapping, Policy},
-    record::Registered,
+    record::{header_key, Registered},
     store, structured, BulkData, Field, Format, Pass, Run, RunState, WriteError, CREATE, FILE_DAYS,
     VIEW, WORKER,
 };
@@ -163,26 +163,56 @@ fn sanitize_name(raw: Option<&str>, format: Format, record_type: &str) -> String
     format!("{slug}.{ext}")
 }
 
-/// Auto-maps CSV columns to offered fields when the caller supplies CSV without
-/// an explicit mapping.
+/// Auto-maps CSV columns to offered fields. Every field's own name and label
+/// is matched before any owner synonym, and a column fills one field.
 pub(crate) fn auto_mapping(
     offered: &[Field],
     header: &[String],
     duplicates: Policy,
     source_key: Option<String>,
 ) -> Mapping {
-    let fields = offered
+    let eligible: Vec<&Field> = offered
         .iter()
         .filter(|field| {
             field
                 .reference
                 .is_none_or(|reference| reference.lookup.is_some())
         })
-        .filter_map(|field| {
-            let column = header.iter().find(|col| *col == &field.name)?;
+        .collect();
+    let mut columns: Vec<Option<&String>> = vec![None; eligible.len()];
+    for synonyms in [false, true] {
+        for (index, field) in eligible.iter().enumerate() {
+            if columns[index].is_some() {
+                continue;
+            }
+            let names: Vec<&String> = if synonyms {
+                field.synonyms.iter().collect()
+            } else {
+                vec![&field.name, &field.label]
+            };
+            let column = names.into_iter().find_map(|name| {
+                let free = |column: &&String| !columns.contains(&Some(*column));
+                header
+                    .iter()
+                    .filter(free)
+                    .find(|column| *column == name)
+                    .or_else(|| {
+                        header.iter().filter(free).find(|column| {
+                            let key = header_key(column);
+                            !key.is_empty() && key == header_key(name)
+                        })
+                    })
+            });
+            columns[index] = column;
+        }
+    }
+    let fields = eligible
+        .iter()
+        .zip(columns)
+        .filter_map(|(field, column)| {
             Some(FieldMap {
                 field: field.name.clone(),
-                column: Some(column.clone()),
+                column: Some(column?.clone()),
                 ..FieldMap::default()
             })
         })

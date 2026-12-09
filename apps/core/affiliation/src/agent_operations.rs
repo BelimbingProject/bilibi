@@ -136,6 +136,63 @@ fn create_input(input: &Value) -> bilibi_agent_api::Result<AffiliationInput> {
         dates: dates(input)?,
     })
 }
+/// The one company a name or registration number means, checked for a new
+/// affiliation, or the words a row is refused with.
+pub(crate) async fn named_company(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    text: &str,
+) -> bilibi_database::Result<std::result::Result<OrganisationId, String>> {
+    let text = text.trim();
+    let found = bilibi_company::find_exact(client, scope, text, text).await?;
+    let id = match found.as_slice() {
+        [company] => OrganisationId::new(company.id).map_err(|_| Error::Internal)?,
+        [] => return Ok(Err(format!("no company matches \"{text}\""))),
+        _ => return Ok(Err(format!("\"{text}\" matches more than one company"))),
+    };
+    identity::preview_contact(
+        client,
+        scope,
+        &ContactFacts {
+            organisation_id: id,
+            title: None,
+            work_email: None,
+            work_phone: None,
+            dates: EffectiveDates::new(None, None).map_err(|_| Error::Internal)?,
+        },
+    )
+    .await?;
+    Ok(Ok(id))
+}
+/// A create input with its `company` resolved into `organisation_id`.
+async fn with_company(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    input: &Value,
+) -> bilibi_agent_api::Result<Value> {
+    let mut input = input.clone();
+    let company = bilibi_agent_api::optional_text_field(&input, "company")
+        .filter(|company| !company.trim().is_empty());
+    let given = input.get("organisation_id").is_some();
+    match company {
+        Some(_) if given => Err(bilibi_agent_api::invalid(
+            "company",
+            "give a company or a company id, not both",
+        )),
+        Some(company) => {
+            let id = named_company(client, scope, &company)
+                .await?
+                .map_err(|why| bilibi_agent_api::invalid("company", &why))?;
+            input["organisation_id"] = json!(id.get());
+            Ok(input)
+        }
+        None if given => Ok(input),
+        None => Err(bilibi_agent_api::invalid(
+            "company",
+            "is required: give a company or a company id",
+        )),
+    }
+}
 /// The replacement facts of an update keep the record's immutable endpoints.
 fn update_input(before: &Affiliation, input: &Value) -> bilibi_agent_api::Result<Update> {
     Ok(Update {
@@ -224,10 +281,10 @@ impl Write {
         let bound = bound()?;
         let value = match self {
             Self::Create => {
-                let input =
-                    identity::preview_create(client, scope, &bound.proofs, &create_input(input)?)
-                        .await
-                        .map_err(shape)?;
+                let input = create_input(&with_company(client, scope, input).await?)?;
+                let input = identity::preview_create(client, scope, &bound.proofs, &input)
+                    .await
+                    .map_err(shape)?;
                 bilibi_company::preview_writable_company(
                     plan,
                     input.organisation_id.get(),
@@ -336,6 +393,13 @@ impl Write {
     }
 }
 impl WriteHandler for Write {
+    fn record_name(&self) -> Option<&'static str> {
+        matches!(self, Self::Contact).then_some("Contact")
+    }
+    /// People's Contacts import is the one contact import a person picks.
+    fn in_import_picker(&self) -> bool {
+        !matches!(self, Self::Contact)
+    }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
         match self {
             Self::Create => Some(bilibi_agent_api::CreatedRecord {
@@ -367,6 +431,13 @@ impl WriteHandler for Write {
             references.require(self.accepts_references())?;
             let plan = client;
             let client = plan.transaction().ok_or(Error::Internal)?;
+            let resolved;
+            let input = if matches!(self, Self::Create) && !references.contains("organisation_id") {
+                resolved = with_company(client, scope, input).await?;
+                &resolved
+            } else {
+                input
+            };
             let (title, email, phone) = crate::model::normalize_work(
                 &bilibi_agent_api::optional_text_field(input, "title"),
                 &bilibi_agent_api::optional_text_field(input, "work_email"),
@@ -460,7 +531,10 @@ impl WriteHandler for Write {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let affiliation = match self {
-                Self::Create => identity::create(tx, scope, &create_input(input)?).await,
+                Self::Create => {
+                    let input = with_company(tx.sql(), scope, input).await?;
+                    identity::create(tx, scope, &create_input(&input)?).await
+                }
                 Self::Contact => {
                     let (person, facts) = contact_input(input)?;
                     let person = bilibi_person::create_person(tx, scope, &person)
@@ -555,9 +629,13 @@ fn create_schema() -> Value {
     properties.insert("person_id".into(), id_schema());
     properties.insert(
         "organisation_id".into(),
-        crate::web::fields::ORGANISATION_ID.input(json!({"minimum":1})),
+        json!({"type":"integer","minimum":1,"title":"Company ID","x-bilibi-reference":"company"}),
     );
-    json!({"type":"object","required":["person_id","organisation_id"],"properties":properties})
+    properties.insert(
+        "company".into(),
+        json!({"type":"string","maxLength":255,"title":"Company","description":"The company's name or registration number, instead of organisation_id.","x-bilibi-headers":["company name","employer"]}),
+    );
+    json!({"type":"object","required":["person_id"],"properties":properties})
 }
 fn contact_schema() -> Value {
     let mut properties = facts();
@@ -607,5 +685,5 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/affiliation.agent", Pr
         Operation { key:"core.affiliation.import.undo", title:"Remove an imported affiliation", summary:"Remove an unchanged affiliation created by an import that is currently being undone. Referenced affiliations are left in place.", keywords:&["affiliation","import","undo"], capability:IMPORT, input:import_undo_schema, output:import_undo_output, handler:Handler::SafeWrite(&Write::ImportUndo),channels:Channels::Every,step_up:&[] },
     ],
     guides: &[Guide { key:"core.affiliation", title:"Work affiliations", summary:"Dated person-to-organisation positions with work contacts, independent of accounts and People employment.", keywords:&["affiliation","work","contact","organisation","person","employment"], capability:LIST,
-        body:"Postal addresses are saved and linked through core.address, not a scalar field here. Search address or read guide core.address. Use core.address.company.list or core.address.person.list to find existing addresses; create_and_attach or attach links an office, billing or other address to its company or contact. Use one ordered plan for new companies, contacts, affiliations and addresses, with {\"$ref\":\"1.id\"} for the record created by step 1; review_entries accepts operations for linked steps.\n\nAn affiliation links one Person to one Organisation for a dated position: optional title, work email and work phone, and inclusive effective_from/effective_to calendar dates (YYYY-MM-DD); a missing bound is open. A person may hold several affiliations at once, including several positions at one organisation. Work contacts never replace personal contacts (core.person.*), and no affiliation creates a login, grant or employment: People owns Employment and points at an affiliation with our own company.\n\nFor a namecard (vendor or customer contact), search core.company.list, core.person.list and core.person.duplicates first; create or reuse the company and assign its role with core.company.relationship.assign. A new person and their position are one write, core.affiliation.contact.create (name, organisation_id, optional title, work_email, work_phone and dates); an existing person gets core.affiliation.create. List with core.affiliation.list by person_id or organisation_id; add on=YYYY-MM-DD to keep only affiliations in effect that day, and include_unlinked=true to see retained unlinked records. Create, update, end and unlink go through a dry run and explicit review before the write. Update sends affiliation_id, the current version and the replacement title, work_email, work_phone, effective_from and effective_to; an omitted or empty visible contact clears it, and a hidden contact (read as restricted) must be omitted and is preserved. The person and organisation of an affiliation never change: create another affiliation to move someone. End sets effective_to; unlink keeps the record read-only. Archived companies and retired or protected system persons refuse new or changed affiliations." }],
+        body:"Postal addresses are saved and linked through core.address, not a scalar field here. Search address or read guide core.address. Use core.address.company.list or core.address.person.list to find existing addresses; create_and_attach or attach links an office, billing or other address to its company or contact. Use one ordered plan for new companies, contacts, affiliations and addresses, with {\"$ref\":\"1.id\"} for the record created by step 1; review_entries accepts operations for linked steps.\n\nAn affiliation links one Person to one Organisation (organisation_id, or company with its exact name or registration number) for a dated position: optional title, work email and work phone, and inclusive effective_from/effective_to calendar dates (YYYY-MM-DD); a missing bound is open. A person may hold several affiliations at once, including several positions at one organisation. Work contacts never replace personal contacts (core.person.*), and no affiliation creates a login, grant or employment: People owns Employment and points at an affiliation with our own company.\n\nFor a namecard (vendor or customer contact), search core.company.list, core.person.list and core.person.duplicates first; create or reuse the company and assign its role with core.company.relationship.assign. A new person and their position are one write, core.affiliation.contact.create (name, organisation_id, optional title, work_email, work_phone and dates); an existing person gets core.affiliation.create. List with core.affiliation.list by person_id or organisation_id; add on=YYYY-MM-DD to keep only affiliations in effect that day, and include_unlinked=true to see retained unlinked records. Create, update, end and unlink go through a dry run and explicit review before the write. Update sends affiliation_id, the current version and the replacement title, work_email, work_phone, effective_from and effective_to; an omitted or empty visible contact clears it, and a hidden contact (read as restricted) must be omitted and is preserved. The person and organisation of an affiliation never change: create another affiliation to move someone. End sets effective_to; unlink keeps the record read-only. Archived companies and retired or protected system persons refuse new or changed affiliations." }],
 }) }

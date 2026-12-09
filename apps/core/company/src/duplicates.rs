@@ -148,6 +148,87 @@ pub async fn duplicates(
     find(client, scope, query).await
 }
 
+/// A company an exact match names, with the version an update needs.
+#[derive(Clone, Debug, Serialize)]
+pub struct ExactMatch {
+    pub id: i64,
+    pub name: String,
+    pub status: String,
+    pub version: i64,
+}
+
+fn registration_key(text: &str) -> String {
+    text.chars()
+        .filter(|character| character.is_alphanumeric())
+        .collect::<String>()
+        .to_uppercase()
+}
+
+/// A name ignoring case, punctuation, spacing and how Sdn Bhd is spelled.
+fn name_key(name: &str) -> String {
+    registration_key(name)
+        .replace("SENDIRIAN", "SDN")
+        .replace("BERHAD", "BHD")
+}
+
+pub(crate) fn match_keys(input: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
+    let text = |field: &str| input.get(field).and_then(|value| value.as_str());
+    [
+        ("name", text("name").map(name_key)),
+        (
+            "registration_number",
+            text("registration_number").map(registration_key),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(field, key)| Some(format!("{field}:{}", key.filter(|key| !key.is_empty())?)))
+    .collect()
+}
+
+/// Companies with this registration number or this name (see [`match_keys`]).
+/// An empty or restricted field matches nothing. At most two are read so a
+/// caller can tell "one" from "more than one".
+pub async fn exact(
+    client: &dyn ReadClient,
+    scope: &Scope,
+    name: &str,
+    registration_number: &str,
+) -> Result<Vec<ExactMatch>> {
+    crate::setup::refuse(scope)?;
+    bilibi_authz::authorize_proof(client, scope, crate::LIST).await?;
+    if [name, registration_number]
+        .iter()
+        .any(|text| text.chars().count() > 255 || text.contains('\0'))
+    {
+        return Err(Error::Invalid);
+    }
+    let restricted = crate::field_contributions::effective_restrictions_read(client, scope).await?;
+    let visible = |field: &str, key: String| {
+        if restricted.contains(field) {
+            String::new()
+        } else {
+            key
+        }
+    };
+    let name = visible("name", name_key(name));
+    let registration = visible("registration_number", registration_key(registration_number));
+    let rows = client
+        .query(
+            "SELECT id,name,status,version FROM companies WHERE tenant_id=$1 AND deleted_at IS NULL AND (($2<>'' AND registration_key=$2) OR ($3<>'' AND replace(replace(regexp_replace(upper(name),'[^[:alnum:]]','','g'),'SENDIRIAN','SDN'),'BERHAD','BHD')=$3)) ORDER BY id LIMIT 2",
+            &[&scope.tenant(), &registration, &name],
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| ExactMatch {
+            id: row.get(0),
+            name: row.get(1),
+            status: row.get(2),
+            version: row.get(3),
+        })
+        .collect())
+}
+
 pub(super) async fn can_list(client: &dyn ReadClient, scope: &Scope) -> Result<bool> {
     match bilibi_authz::authorize_proof(client, scope, crate::LIST).await {
         Ok(()) => Ok(true),

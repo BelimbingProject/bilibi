@@ -1323,6 +1323,8 @@ pub struct Combobox {
     /// The words before the typed name in that choice, such as "Create contact".
     pub create_label: String,
     pub attrs: Attrs,
+    /// Whether each option's detail takes its own line under the name.
+    pub detail_below: bool,
 }
 
 impl Combobox {
@@ -1359,6 +1361,13 @@ impl Combobox {
 
     pub fn options(mut self, options: Vec<Choice>) -> Self {
         self.options = options;
+        self
+    }
+
+    /// Draws each option's detail smaller, on a second line, and only the
+    /// name in the closed box. The detail is still searched.
+    pub fn detail_below(mut self) -> Self {
+        self.detail_below = true;
         self
     }
 

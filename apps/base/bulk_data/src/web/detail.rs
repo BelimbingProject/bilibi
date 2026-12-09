@@ -5,6 +5,7 @@
 //! with the file of failed rows. The mapping is kept here as the person edits
 //! it, and sent with the contract that starts a pass.
 use super::{banner, dismiss, render, status, view, when, Confirmation, Pages, INDEX};
+use crate::load::auto_mapping;
 use crate::{
     mapping::FieldErrors, FieldMap, Format, Kind, Mapping, Outcome, Pass, Policy, RowQuery, Run,
     RunState, SampleRows, TypeInfo, CREATE,
@@ -220,47 +221,6 @@ fn dom(name: &str) -> String {
 fn row_count_text(count: i32) -> String {
     let unit = if count == 1 { "row" } else { "rows" };
     format!("{count} {unit}")
-}
-
-fn normal(text: &str) -> String {
-    text.chars()
-        .filter(char::is_ascii_alphanumeric)
-        .collect::<String>()
-        .to_ascii_lowercase()
-}
-
-/// A first mapping: each field whose name or label a column carries.
-fn guess(info: &TypeInfo, header: &[String]) -> Mapping {
-    let fields = info
-        .fields
-        .iter()
-        .filter(|field| {
-            field
-                .reference
-                .is_none_or(|reference| reference.lookup.is_some())
-        })
-        .filter_map(|field| {
-            let column = header
-                .iter()
-                .find(|column| *column == &field.name)
-                .or_else(|| {
-                    header.iter().find(|column| {
-                        let column = normal(column);
-                        column == normal(&field.name) || column == normal(&field.label)
-                    })
-                })?;
-            Some(FieldMap {
-                field: field.name.clone(),
-                column: Some(column.clone()),
-                ..FieldMap::default()
-            })
-        })
-        .collect();
-    Mapping {
-        fields,
-        source_key: None,
-        duplicates: Policy::Skip,
-    }
 }
 
 fn redact_draft(draft: &mut Mapping, info: &TypeInfo, previous: Option<&TypeInfo>) {
@@ -771,6 +731,20 @@ impl Detail {
         let object = db.get_mut().await?;
         let client: &tokio_postgres::Client = object;
         let mut run = pages.bulk.run(client, scope, self.id).await?;
+        // The start message is about work in progress; once the run ends it
+        // would sit on the finished page as if nothing had happened.
+        let finished_message = self.flash.as_ref().is_some_and(|(kind, message)| {
+            *kind == StatusKind::Success
+                && (message.starts_with("Importing ") || message.starts_with("Checking "))
+        });
+        if finished_message
+            && matches!(
+                run.state,
+                RunState::Previewed | RunState::Completed | RunState::Cancelled | RunState::Undone
+            )
+        {
+            self.flash = None;
+        }
         let at = pages.bulk.run_scope(client, scope, &run).await?;
         let viewer = at.as_ref().unwrap_or(scope);
         let company = pages
@@ -867,7 +841,7 @@ impl Detail {
                         redact_draft(&mut mapping, info, None);
                         mapping
                     }
-                    None => guess(info, &run.header),
+                    None => auto_mapping(&info.fields, &run.header, Policy::Skip, None),
                 });
             }
         }
@@ -1933,6 +1907,18 @@ impl Detail {
             })?,
             ..Card::default()
         })?);
+        if preview && counts.skip > 0 {
+            html.push(&render(Alert {
+                kind: StatusKind::Warning,
+                id: "import-duplicates-warning",
+                class: "",
+                body: Html::text(&format!(
+                    "{} {} an existing record or an earlier row and would be skipped. To change this, choose another option for matching rows, then check again.",
+                    row_count_text(counts.skip as i32),
+                    if counts.skip == 1 { "matches" } else { "each match" }
+                )),
+            })?);
+        }
         let mut outcomes = vec![
             ("All rows", "all"),
             ("Errors", "error"),

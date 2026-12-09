@@ -70,6 +70,8 @@ pub(crate) fn publish(tx: &mut MutationTransaction<'_>, tenant: i64, id: PersonI
     }
 }
 
+pub use agent_operations::{bind_employers, EmployerFuture, Employers};
+
 pub struct PersonService {
     mutations: Arc<MutationBoundary>,
     authentication: Arc<Authentication>,

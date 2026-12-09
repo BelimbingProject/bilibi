@@ -21,6 +21,9 @@ fn name(input: &Value) -> bilibi_agent_api::Result<&str> {
 
 struct CreatePersonGuest;
 impl WriteHandler for CreatePersonGuest {
+    fn record_name(&self) -> Option<&'static str> {
+        Some("Guest")
+    }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
         // The commit id is the guest, not the activity, so it has no activity page.
         Some(bilibi_agent_api::CreatedRecord {

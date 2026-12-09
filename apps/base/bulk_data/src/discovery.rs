@@ -112,11 +112,11 @@ pub(super) fn register(
             Registered {
                 key: contract.key,
                 owner_module: operation.provenance.module,
-                label: match (primary_create, table) {
-                    (true, Some(table)) => table.label(),
-                    _ => contract.title,
-                }
-                .to_owned(),
+                label: match (handler.record_name(), table) {
+                    (Some(name), _) => name.to_owned(),
+                    (None, Some(table)) if primary_create => table.label().to_owned(),
+                    _ => record_name(contract.title),
+                },
                 table: table.map(|table| table.id()),
                 record_kind: created
                     .map(|created| created.kind)
@@ -138,6 +138,7 @@ pub(super) fn register(
                 create_capability: None,
                 input_schema: operation.input.clone(),
                 supports_csv,
+                in_picker: handler.in_import_picker(),
                 enrichment,
                 fields,
                 nested_fields,
@@ -145,14 +146,31 @@ pub(super) fn register(
                 withheld_fields,
                 custom: None,
                 results: None,
+                row_keys: None,
                 undo: None,
                 update_fields: Vec::new(),
+                update_beside: Vec::new(),
                 bulk_fields: Vec::new(),
                 bulk_update_fields: Vec::new(),
                 limited: BTreeMap::new(),
             },
         );
     }
+}
+
+/// A record's name from an operation title: "Create a relationship role…"
+/// reads "Relationship role".
+fn record_name(title: &str) -> String {
+    let title = title.trim().trim_end_matches('…').trim();
+    let name = title
+        .strip_prefix("Create a ")
+        .or_else(|| title.strip_prefix("Create an "))
+        .unwrap_or(title);
+    let mut chars = name.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 fn csv_field(name: &str, schema: &Value, required: bool) -> Option<Field> {

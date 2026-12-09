@@ -88,7 +88,10 @@ enum Planned {
         input: Value,
         outcome: Outcome,
     },
-    Skip(String),
+    Skip {
+        id: String,
+        unapplied: Option<String>,
+    },
     Refused(String),
 }
 
@@ -382,7 +385,15 @@ impl Work<'_> {
             .registered
             .custom
             .map(|_| crate::custom::take(&mut input));
+        let defaults: Vec<(String, Value)> = self
+            .offered
+            .iter()
+            .filter_map(|field| Some((field.name.clone(), field.default.clone()?)))
+            .collect();
         let create_input = |mut input: Map<String, Value>| {
+            for (name, default) in &defaults {
+                input.entry(name.clone()).or_insert_with(|| default.clone());
+            }
             if let (Some(binding), Some(custom)) = (self.registered.custom, &custom) {
                 if !custom.is_empty() {
                     input.insert(binding.create_field.into(), json!(custom));
@@ -461,11 +472,28 @@ impl Work<'_> {
                 }
                 let id = text_id(&candidate[id_key]).ok_or(Error::Internal)?;
                 if self.mapping.duplicates == Policy::Skip {
-                    return Ok(Planned::Skip(id));
+                    let labels: Vec<&str> = self
+                        .offered
+                        .iter()
+                        .filter(|field| {
+                            self.registered.update_beside.contains(&field.name)
+                                && input.get(&field.name).is_some_and(|value| {
+                                    !value.is_null() && value.as_str() != Some("")
+                                })
+                        })
+                        .map(|field| field.label.as_str())
+                        .collect();
+                    let unapplied = (!labels.is_empty()).then(|| {
+                        format!(
+                            " {} was not applied because the row was skipped.",
+                            labels.join(", ")
+                        )
+                    });
+                    return Ok(Planned::Skip { id, unapplied });
                 }
                 let mut fields = Map::new();
                 for name in &self.registered.update_fields {
-                    if self.registered.custom.is_some_and(|binding| binding.update_field == name) {
+                    if self.registered.custom.is_some_and(|binding| binding.update_field.rsplit('.').next() == Some(name.as_str())) {
                         continue;
                     }
                     let value = input.get(name).cloned().or_else(|| {
@@ -479,6 +507,11 @@ impl Work<'_> {
                     }
                 }
                 let mut update = Map::new();
+                for name in &self.registered.update_beside {
+                    if let Some(value) = input.get(name) {
+                        update.insert(name.clone(), value.clone());
+                    }
+                }
                 update.insert(duplicates.update_id.into(), candidate[id_key].clone());
                 update.insert(duplicates.update_version.into(), candidate["version"].clone());
                 if duplicates.update_fields.is_empty() {
@@ -488,7 +521,12 @@ impl Work<'_> {
                 }
                 if let (Some(binding), Some(custom)) = (self.registered.custom, custom) {
                     if !custom.is_empty() {
-                        update.insert(binding.update_field.into(), json!(custom));
+                        match binding.update_field.split_once('.') {
+                            Some((holder, name)) => update.entry(holder).or_insert_with(|| json!({}))[name] = json!(custom),
+                            None => {
+                                update.insert(binding.update_field.into(), json!(custom));
+                            }
+                        }
                     }
                 }
                 Ok(Planned::Write {
@@ -822,8 +860,9 @@ impl BulkData {
             };
             match pass {
                 Pass::Preview => {
+                    let structured = matches!(rows, SourceRows::Jsonl(_));
                     let checked = work
-                        .check(client, planned, row, key, data, &reservations)
+                        .check(client, planned, structured, row, key, data, &reservations)
                         .await?;
                     reservations.extend(checked.reservations.iter().cloned());
                     batch.push(checked);
@@ -1078,11 +1117,74 @@ impl Work<'_> {
         Ok(result)
     }
 
+    /// What a later row of the file would match this new record by. Only the
+    /// dry run needs it: the real run finds the committed record itself.
+    fn row_keys(&self, outcome: Outcome, input: &Value) -> ReservedValues {
+        let (Outcome::Create, Some(keys), Some(input)) =
+            (outcome, self.registered.row_keys, input.as_object())
+        else {
+            return ReservedValues::new();
+        };
+        if self.mapping.duplicates == Policy::Create {
+            return ReservedValues::new();
+        }
+        keys(input)
+            .into_iter()
+            .map(|key| ("base.bulk_data.row".to_owned(), key))
+            .collect()
+    }
+
+    /// Why the real run would refuse a row matching an earlier row of its
+    /// file. That record does not exist yet, so the owner checks the values
+    /// apart from it: all of a JSON row, as for any match, and what an update
+    /// would take from a CSV row.
+    async fn earlier_match_refusal(
+        &self,
+        client: &tokio_postgres::Client,
+        create: &str,
+        input: &Value,
+        structured: bool,
+    ) -> Result<Option<String>> {
+        let mut input = input.clone();
+        if !structured {
+            if self.mapping.duplicates != Policy::Update {
+                return Ok(None);
+            }
+            let custom = self.registered.custom.map(|binding| binding.create_field);
+            let fields = input.as_object_mut().ok_or(Error::Internal)?;
+            fields.retain(|name, _| {
+                self.registered.update_fields.contains(name) || custom == Some(name.as_str())
+            });
+            // An update keeps the record's value where the cell is blank.
+            for name in self.registered.input_schema["required"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                fields.entry(name).or_insert_with(|| json!("-"));
+            }
+        }
+        match self
+            .bulk
+            .jobs
+            .validate_supplied_fields(client, self.execution, create, &input)
+            .await
+        {
+            Ok(()) => Ok(None),
+            Err(error) => match refusal(&error, &self.offered) {
+                Some(message) => Ok(Some(message)),
+                None => Err(error_of(error)),
+            },
+        }
+    }
+
     /// A dry-run row: the owner's preview of the write, nothing written.
     async fn check(
         &self,
         client: &mut tokio_postgres::Client,
         planned: Planned,
+        structured: bool,
         row: i32,
         key: Option<String>,
         data: Option<Value>,
@@ -1091,11 +1193,14 @@ impl Work<'_> {
         let mut reservations = ReservedValues::new();
         let (outcome, record, version, message, links) = match planned {
             Planned::Refused(message) => (Outcome::Error, None, None, Some(message), Vec::new()),
-            Planned::Skip(id) => (
+            Planned::Skip { id, unapplied } => (
                 Outcome::Skip,
                 Some(id),
                 None,
-                Some("Matches an existing record, which is left alone.".into()),
+                Some(format!(
+                    "Matches an existing record, which is left alone.{}",
+                    unapplied.unwrap_or_default()
+                )),
                 Vec::new(),
             ),
             Planned::Write {
@@ -1103,6 +1208,46 @@ impl Work<'_> {
                 input,
                 outcome,
             } => {
+                let keys = self.row_keys(outcome, &input);
+                if keys.iter().any(|key| prior.contains(key)) {
+                    if let Some(message) = self
+                        .earlier_match_refusal(client, contract, &input, structured)
+                        .await?
+                    {
+                        return Ok(Recorded {
+                            row,
+                            outcome: Outcome::Error,
+                            record: None,
+                            version: None,
+                            key,
+                            message: Some(bounded(message)),
+                            links: Vec::new(),
+                            data,
+                            reservations,
+                        });
+                    }
+                    let (outcome, message) = match self.mapping.duplicates {
+                        Policy::Update => (
+                            Outcome::Update,
+                            "Matches an earlier row of this file, which it would update.",
+                        ),
+                        _ => (
+                            Outcome::Skip,
+                            "Matches an earlier row of this file, so it would be skipped.",
+                        ),
+                    };
+                    return Ok(Recorded {
+                        row,
+                        outcome,
+                        record: None,
+                        version: None,
+                        key,
+                        message: Some(message.into()),
+                        links: Vec::new(),
+                        data,
+                        reservations,
+                    });
+                }
                 match self
                     .bulk
                     .jobs
@@ -1122,6 +1267,7 @@ impl Work<'_> {
                     }) {
                     Ok((answer, added)) => {
                         reservations = added;
+                        reservations.extend(keys);
                         answer
                     }
                     Err(error) => match refusal(&error, &self.offered) {
@@ -1212,7 +1358,7 @@ impl Work<'_> {
                     message: Some(bounded(message)),
                     data,
                 },
-                Planned::Skip(id) => Recorded {
+                Planned::Skip { id, unapplied } => Recorded {
                     row,
                     outcome: Outcome::Skip,
                     record: Some(id),
@@ -1220,7 +1366,10 @@ impl Work<'_> {
                     links: Vec::new(),
                     reservations: ReservedValues::new(),
                     key,
-                    message: Some("Matched an existing record, which was left alone.".into()),
+                    message: Some(format!(
+                        "Matched an existing record, which was left alone.{}",
+                        unapplied.unwrap_or_default()
+                    )),
                     data,
                 },
                 Planned::Write {

@@ -112,6 +112,22 @@ pub struct Duplicates {
     pub update_fields: &'static str,
 }
 
+/// The match values of one create input.
+pub type RowKeys = fn(&serde_json::Map<String, Value>) -> Vec<String>;
+
+/// Matching for a record type declared by its create contract alone,
+/// contributed to [`IMPORT_MATCHING`] under that type's key by its owner.
+#[derive(Debug)]
+pub struct ImportMatching {
+    pub duplicates: Duplicates,
+    /// The values by which a create input matches another row of its file,
+    /// equal exactly when `duplicates.read` would match the two records.
+    pub keys: RowKeys,
+}
+
+pub const IMPORT_MATCHING: &str = "base/bulk_data.import_matching";
+inventory::submit! { Consumer::new::<ImportMatching>(IMPORT_MATCHING, "base/bulk_data", |_| Ok(())) }
+
 /// A create field holding another record's id.
 #[derive(Debug)]
 pub struct Reference {
@@ -175,6 +191,10 @@ pub struct Field {
     pub structure: Option<Structure>,
     /// Property names withheld from this caller in a structured CSV value.
     pub blocked_properties: std::collections::BTreeSet<String>,
+    /// Other header names this field answers to, declared by its owner.
+    pub synonyms: Vec<String>,
+    /// The value the owner gives when a row leaves it out.
+    pub default: Option<Value>,
 }
 
 impl Field {
@@ -213,6 +233,7 @@ pub(crate) struct Registered {
     pub import: Option<ImportSpec>,
     pub fields: Vec<Field>,
     pub supports_csv: bool,
+    pub in_picker: bool,
     pub input_schema: Value,
     /// The create grant remains required on enriched imports.
     pub create_capability: Option<&'static str>,
@@ -221,9 +242,12 @@ pub(crate) struct Registered {
     pub nested_fields: BTreeMap<String, std::collections::BTreeSet<String>>,
     pub field_tables: BTreeMap<&'static str, &'static str>,
     pub results: Option<&'static crate::ImportResults>,
+    pub row_keys: Option<RowKeys>,
     pub undo: Option<&'static crate::ImportUndo>,
     /// The update contract's field properties.
     pub update_fields: Vec<String>,
+    /// Create fields the update takes beside the record's fields object.
+    pub update_beside: Vec<String>,
     /// The fields a bulk update may set, and every field property of its
     /// update contract (kept from the record when not the one set).
     pub bulk_fields: Vec<Field>,
@@ -421,7 +445,27 @@ pub(super) fn field_with_kind(name: &str, schema: &Value, required: bool, kind: 
         reference: None,
         structure: None,
         blocked_properties: Default::default(),
+        synonyms: schema
+            .get("x-bilibi-headers")
+            .and_then(Value::as_array)
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        default: schema.get("default").cloned(),
     }
+}
+
+/// A header or field name reduced to its letters and digits, in lower case.
+pub(crate) fn header_key(text: &str) -> String {
+    text.chars()
+        .filter(|character| character.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 /// Whether a list read takes integer `page` and `page_size`.
 fn paged(list: &RegisteredOperation) -> bool {
@@ -433,6 +477,74 @@ fn paged(list: &RegisteredOperation) -> bool {
                 == Some("integer")
         })
     })
+}
+fn takes_limit(read: &RegisteredOperation) -> bool {
+    properties(&read.input).is_some_and(|p| p.contains_key("limit"))
+}
+/// A type's duplicate matching checked against its owner's contracts: the
+/// update's field properties, the create fields it takes beside them and
+/// whether the read takes a `limit`.
+fn matching(
+    jobs: &JobContracts,
+    module: &str,
+    fields: &[Field],
+    duplicates: &Duplicates,
+) -> Result<(Vec<String>, Vec<String>, bool), String> {
+    let read = jobs.readable(duplicates.read).map_err(|error| {
+        format!(
+            "names {}, which is not a read contract open to the job door ({error})",
+            duplicates.read
+        )
+    })?;
+    let update = jobs.writable(duplicates.update).map_err(|error| {
+        format!(
+            "names {}, which a queued job cannot call ({error}): it must be a registered reviewed write, open to the job door, with no step-up",
+            duplicates.update
+        )
+    })?;
+    if read.provenance.module != module || update.provenance.module != module {
+        return Err("names a duplicates read or update contract of another module".into());
+    }
+    let read_properties = properties(&read.input).cloned().unwrap_or_default();
+    if duplicates.fields.is_empty()
+        || duplicates.fields.iter().any(|name| {
+            !fields.iter().any(|field| field.name == *name) || !read_properties.contains_key(*name)
+        })
+    {
+        return Err(
+            "matches on a field the create contract or the duplicates read does not take".into(),
+        );
+    }
+    if properties(&update.input).is_none_or(|properties| properties.is_empty()) {
+        return Err("names an update contract whose input has no properties".into());
+    }
+    let Some((_, names)) = update_holder(
+        update,
+        duplicates.update_id,
+        duplicates.update_version,
+        duplicates.update_fields,
+    ) else {
+        return Err(format!(
+            "names an id, version or fields property ({:?}) {} does not take",
+            duplicates.update_fields, duplicates.update
+        ));
+    };
+    let beside = fields
+        .iter()
+        .map(|field| &field.name)
+        .filter(|name| {
+            !duplicates.update_fields.is_empty()
+                && ![
+                    duplicates.update_id,
+                    duplicates.update_version,
+                    duplicates.update_fields,
+                ]
+                .contains(&name.as_str())
+                && properties(&update.input).is_some_and(|p| p.contains_key(*name))
+        })
+        .cloned()
+        .collect();
+    Ok((names, beside, takes_limit(read)))
 }
 /// An update contract's fields: the object under `fields`, or the input
 /// itself without its id and version when `fields` is empty.
@@ -557,12 +669,9 @@ pub(crate) fn register(
         let mut fields = Vec::new();
         let mut create_capability = None;
         let mut update_fields = Vec::new();
+        let mut update_beside = Vec::new();
         let mut limited = BTreeMap::new();
         let mut input_schema = Value::Null;
-        let mut take_limit = |operation: &RegisteredOperation| {
-            let limit = properties(&operation.input).is_some_and(|p| p.contains_key("limit"));
-            limited.insert(operation.definition.key, limit);
-        };
         if let Some(import) = &record.import {
             let create = writable(import.create)?;
             own(create, "create contract")?;
@@ -596,50 +705,11 @@ pub(crate) fn register(
                 ));
             }
             if let Some(duplicates) = &import.duplicates {
-                let read = readable(duplicates.read)?;
-                own(read, "duplicates read")?;
-                take_limit(read);
-                let read_properties = properties(&read.input).cloned().unwrap_or_default();
-                if duplicates.fields.is_empty()
-                    || duplicates.fields.iter().any(|name| {
-                        !fields.iter().any(|field| field.name == *name)
-                            || !read_properties.contains_key(*name)
-                    })
-                {
-                    return Err(invalid(
-                    entry,
-                    "matches on a field the create contract or the duplicates read does not take",
-                ));
-                }
-                let update = writable(duplicates.update)?;
-                own(update, "update contract")?;
-                let update_properties = properties(&update.input).ok_or_else(|| {
-                    invalid(
-                        entry,
-                        "names an update contract whose input has no properties",
-                    )
-                })?;
-                if update_properties.is_empty() {
-                    return Err(invalid(
-                        entry,
-                        "names an update contract whose input has no properties",
-                    ));
-                }
-                let Some((_, names)) = update_holder(
-                    update,
-                    duplicates.update_id,
-                    duplicates.update_version,
-                    duplicates.update_fields,
-                ) else {
-                    return Err(invalid(
-                        entry,
-                        format!(
-                            "names an id, version or fields property ({:?}) {} does not take",
-                            duplicates.update_fields, duplicates.update
-                        ),
-                    ));
-                };
+                let (names, beside, limit) = matching(jobs, module, &fields, duplicates)
+                    .map_err(|why| invalid(entry, why))?;
                 update_fields = names;
+                update_beside = beside;
+                limited.insert(duplicates.read, limit);
             }
         }
         let (mut bulk_fields, mut bulk_update_fields) = (Vec::new(), Vec::new());
@@ -737,7 +807,7 @@ pub(crate) fn register(
             field.reference = Some(reference);
             if let Some(lookup) = &reference.lookup {
                 let read = readable(lookup.read)?;
-                take_limit(read);
+                limited.insert(read.definition.key, takes_limit(read));
                 if !properties(&read.input).is_some_and(|p| p.contains_key(lookup.by)) {
                     return Err(invalid(
                         entry,
@@ -776,6 +846,7 @@ pub(crate) fn register(
                 import: import_spec,
                 fields,
                 supports_csv,
+                in_picker: true,
                 input_schema,
                 create_capability,
                 enrichment: Vec::new(),
@@ -783,8 +854,10 @@ pub(crate) fn register(
                 nested_fields: BTreeMap::new(),
                 field_tables: BTreeMap::new(),
                 results: None,
+                row_keys: None,
                 undo: None,
                 update_fields,
+                update_beside,
                 bulk_fields,
                 bulk_update_fields,
                 limited,
@@ -793,6 +866,31 @@ pub(crate) fn register(
     }
     let results = catalog.entries::<crate::ImportResults>(crate::IMPORT_RESULTS)?;
     super::discovery::register(jobs, records, grid, &vocabulary, results, &mut types);
+    for entry in catalog.entries::<ImportMatching>(IMPORT_MATCHING)? {
+        let declared = entry.get::<ImportMatching>()?;
+        let Some(registered) = types.get_mut(entry.id).filter(|registered| {
+            registered.definition.is_none() && registered.owner_module == entry.provenance.module
+        }) else {
+            return Err(invalid(
+                entry,
+                "must add matching to its owner's create-contract type",
+            ));
+        };
+        let (names, beside, limit) = matching(
+            jobs,
+            entry.provenance.module,
+            &registered.fields,
+            &declared.duplicates,
+        )
+        .map_err(|why| invalid(entry, why))?;
+        registered.update_fields = names;
+        registered.update_beside = beside;
+        registered.limited.insert(declared.duplicates.read, limit);
+        registered.row_keys = Some(declared.keys);
+        if let Some(import) = &mut registered.import {
+            import.duplicates = Some(&declared.duplicates);
+        }
+    }
     super::custom::register(catalog, jobs, &mut types)?;
     for entry in results {
         let registered = types

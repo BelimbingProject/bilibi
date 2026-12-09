@@ -239,3 +239,10 @@ Companies and contacts have linked postal addresses, owned by [Core Address](../
 ## Linked agent steps
 
 `core.affiliation.create` and `core.affiliation.contact.create` accept a company created earlier in the same plan; the former also accepts an earlier new person. Work facts, dates, restrictions, existing endpoints and company reach are checked during preview; new endpoint proofs run through the ordinary commit. See [same-plan record references](../../base/agent_api/README.md#new-records-in-later-steps) for the wire format and owner contract.
+
+## Company by name
+
+**A company can be named instead of numbered.**
+
+- `core.affiliation.create` takes `organisation_id` or `company` (a name or registration number that matches exactly one company), never both.
+- This module binds `bilibi_person::Employers`, so `core.person.create` and `core.person.update` take an optional `company` and affiliate the person in the same write, unless already affiliated. Undoing a contacts import removes that unchanged affiliation with the contact.

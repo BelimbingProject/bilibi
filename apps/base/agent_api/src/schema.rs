@@ -144,11 +144,42 @@ fn check_node(node: &Value, depth: usize, array_item: bool) -> Result<(), String
             "x-bilibi-boolean-labels",
             "x-bilibi-field",
             "x-bilibi-personal-data",
+            "x-bilibi-headers",
+            "default",
         ]
         .contains(&key.as_str())
             && !keywords.contains(&key.as_str())
         {
             return Err(format!("unknown {kind} keyword {key}"));
+        }
+    }
+    if let Some(headers) = node.get("x-bilibi-headers") {
+        let valid = matches!(kind, "string" | "integer" | "number" | "boolean")
+            && headers.as_array().is_some_and(|headers| {
+                !headers.is_empty()
+                    && headers.iter().all(|header| {
+                        header.as_str().is_some_and(|header| {
+                            !header.trim().is_empty() && header.chars().count() <= 60
+                        })
+                    })
+            });
+        if !valid {
+            return Err(
+                "x-bilibi-headers needs a non-empty list of 1-60 character names on a scalar field"
+                    .into(),
+            );
+        }
+    }
+    if let Some(default) = node.get("default") {
+        let matches_kind = match kind {
+            "string" => default.is_string(),
+            "integer" => default.as_i64().is_some() || default.as_u64().is_some(),
+            "number" => default.is_number(),
+            "boolean" => default.is_boolean(),
+            _ => false,
+        };
+        if !matches_kind {
+            return Err("default must be a value of the field's type".into());
         }
     }
     if node.get("x-bilibi-literal-json").is_some_and(|literal| {

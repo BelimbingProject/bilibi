@@ -138,6 +138,9 @@ enum Write {
     ImportUndo,
 }
 impl WriteHandler for Write {
+    fn record_name(&self) -> Option<&'static str> {
+        matches!(self, Self::Price).then_some("Selling price")
+    }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
         match self {
             Self::Create => Some(bilibi_agent_api::CreatedRecord {

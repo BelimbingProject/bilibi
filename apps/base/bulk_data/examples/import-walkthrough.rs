@@ -397,7 +397,7 @@ async fn main() -> Result<(), Failure> {
         {"field": "email", "column": "E-mail"}, {"field": "phone", "column": "Phone"}
     ], "source_key": "Ref", "duplicates": "skip"});
     show("a mapping naming a missing column", admin.write(db, "base.bulk_data.import.preview", json!({"run_id": first, "version": run.version, "mapping": {"fields": [{"field": "name", "column": "Nope"}, {"field": "kind", "value": "human"}]}})).await);
-    show("a mapping leaving the required kind out", admin.write(db, "base.bulk_data.import.preview", json!({"run_id": first, "version": run.version, "mapping": {"fields": [{"field": "name", "column": "Full name"}]}})).await);
+    show("a mapping leaving the required name out", admin.write(db, "base.bulk_data.import.preview", json!({"run_id": first, "version": run.version, "mapping": {"fields": [{"field": "kind", "column": "Kind"}]}})).await);
     show("save the mapping as \"CRM contacts\"", admin.write(db, "base.bulk_data.mapping.save", json!({"record_type": "core/person.contacts", "name": "CRM contacts", "mapping": mapping})).await);
 
     println!("\n-- the dry run");
@@ -600,6 +600,127 @@ async fn main() -> Result<(), Failure> {
         .await?;
     counts("affiliations by email", &admin.pass(db, "base.bulk_data.import.start", by_email, &json!({"fields": [{"field": "person_id", "column": "Email"}, {"field": "organisation_id", "value": company.to_string()}, {"field": "title", "column": "Role"}]})).await?);
     admin.errors(db, by_email, "run", 5).await;
+    show(
+        "an exact-lookup company",
+        admin
+            .write(
+                db,
+                "core.company.create",
+                json!({"name": "Exact Lookup Sdn Bhd", "registration_number": "2024999888"}),
+            )
+            .await,
+    );
+    for (label, value) in [
+        ("by company name", "Exact Lookup Sdn Bhd"),
+        ("by registration number", "2024999888"),
+        ("by a company that does not exist", "Nowhere Holdings"),
+    ] {
+        let run = admin
+            .upload(
+                db,
+                "core/affiliation.affiliations",
+                "by-company.csv",
+                &csv("Email,Company", [format!("import.3@import.test,{value}")]),
+            )
+            .await?;
+        let finished = admin
+            .pass(
+                db,
+                "base.bulk_data.import.start",
+                run,
+                &json!({"fields": [
+                    {"field": "person_id", "column": "Email"},
+                    {"field": "company", "column": "Company"}
+                ]}),
+            )
+            .await?;
+        counts(label, &finished);
+        admin.errors(db, run, "run", 2).await;
+        let expected = i64::from(value.starts_with("Nowhere"));
+        if finished.run.create != 1 - expected || finished.run.error != expected {
+            return Err(format!("{label} did not create one affiliation, or refuse one").into());
+        }
+    }
+
+    println!("\n== a contacts file with a company column creates the affiliation too");
+    let employed = admin
+        .upload(
+            db,
+            "core/person.contacts",
+            "employed.csv",
+            &csv(
+                "Contact Name,Company Name",
+                [
+                    "Employed Person,EXACT LOOKUP SDN. BHD.".into(),
+                    "Free Person,".into(),
+                    "Unlinked Person,Nowhere Holdings".into(),
+                ],
+            ),
+        )
+        .await?;
+    let employed_run = admin
+        .pass(
+            db,
+            "base.bulk_data.import.start",
+            employed,
+            &json!({"fields": [
+                {"field": "name", "column": "Contact Name"},
+                {"field": "company", "column": "Company Name"}
+            ]}),
+        )
+        .await?;
+    counts("contacts with a company", &employed_run);
+    admin.errors(db, employed, "run", 5).await;
+    let linked: i64 = sql
+        .query_one(
+            "SELECT count(*) FROM person_affiliations a JOIN persons p ON p.tenant_id=a.tenant_id AND p.id=a.person_id WHERE a.tenant_id=1 AND p.name='Employed Person'",
+            &[],
+        )
+        .await?
+        .get(0);
+    if employed_run.run.create != 2 || employed_run.run.error != 1 || linked != 1 {
+        return Err(
+            "contacts must link the found company, keep a blank one and refuse a missing one"
+                .into(),
+        );
+    }
+
+    println!("\n== likely duplicate companies are skipped, in the dry run and the run");
+    let twins = admin
+        .upload(
+            db,
+            "core.company.create",
+            "twins.csv",
+            &csv(
+                "Company Name,Reg No",
+                [
+                    "Tan & Sons Hardware Sdn Bhd,".into(),
+                    "TAN & SONS HARDWARE SDN. BHD.,".into(),
+                    "Exact lookup Sendirian Berhad,".into(),
+                    "Another Name,2024-999-888".into(),
+                ],
+            ),
+        )
+        .await?;
+    let twin_mapping = json!({"fields": [
+        {"field": "name", "column": "Company Name"},
+        {"field": "registration_number", "column": "Reg No"}
+    ]});
+    for action in [
+        "base.bulk_data.import.preview",
+        "base.bulk_data.import.start",
+    ] {
+        let finished = admin.pass(db, action, twins, &twin_mapping).await?;
+        counts(action, &finished);
+        let pass = if action.ends_with("preview") {
+            finished.preview
+        } else {
+            finished.run
+        };
+        if pass.create != 1 || pass.skip != 3 {
+            return Err(format!("{action} must create one company and skip three").into());
+        }
+    }
 
     println!("\n== a grant revoked mid-run refuses the remaining rows");
     let revoked = admin

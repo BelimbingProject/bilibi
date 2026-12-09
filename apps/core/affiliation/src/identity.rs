@@ -256,9 +256,19 @@ pub(crate) async fn undo_import(
     id: AffiliationId,
     version: i64,
 ) -> Result<()> {
+    remove_created(tx, scope, id, version, IMPORT).await
+}
+/// Deletes an unchanged affiliation under `capability`.
+pub(crate) async fn remove_created(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    id: AffiliationId,
+    version: i64,
+    capability: &str,
+) -> Result<()> {
     check_context(tx, scope)?;
-    authorize_key(tx.sql(), scope, IMPORT).await?;
-    let old = lock_existing(tx, scope, id, version, IMPORT).await?;
+    authorize_key(tx.sql(), scope, capability).await?;
+    let old = lock_existing(tx, scope, id, version, capability).await?;
     let tenant = scope.tenant();
     let changed = old.clone();
     tx.mutate(move |sql| Box::pin(async move {

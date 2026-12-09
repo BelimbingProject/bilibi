@@ -60,9 +60,13 @@ pub(crate) fn register(
             return Err(invalid(entry));
         }
         let accepts = |operation: &str, field: &str| {
-            jobs.writable(operation)
-                .ok()
-                .is_some_and(|operation| patch_schema(&operation.input["properties"][field]))
+            jobs.writable(operation).ok().is_some_and(|operation| {
+                patch_schema(
+                    field
+                        .split('.')
+                        .fold(&operation.input, |schema, name| &schema["properties"][name]),
+                )
+            })
         };
         let Some(import) = &registered.import else {
             return Err(invalid(entry));
@@ -111,6 +115,8 @@ pub(crate) fn field(definition: &bilibi_custom_fields::Definition) -> Field {
         reference: None,
         structure: None,
         blocked_properties: Default::default(),
+        synonyms: Vec::new(),
+        default: None,
     }
 }
 

@@ -35,9 +35,8 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/affiliation", Provenanc
 
 // Affiliations import from CSV through `core.affiliation.create` (issue 133).
 // The contact is a row of an earlier contacts import, by its source key, or
-// is found by email; the organisation is a column of company ids or one
-// fixed company (Company's duplicates read scores names, so it cannot be a
-// lookup that must find exactly one).
+// is found by email; the organisation is a column of company ids, one fixed
+// company, or the `company` column of names or registration numbers.
 inventory::submit! { Contribution::new(bilibi_bulk_data::RECORD_TYPES, "core/affiliation.affiliations", Provenance { module: "core/affiliation", source: file!(), line: line!() }, &bilibi_bulk_data::RecordType {
     label: "Affiliations", table: "person_affiliations", path: None,
     id: "id", import: Some(bilibi_bulk_data::Import {

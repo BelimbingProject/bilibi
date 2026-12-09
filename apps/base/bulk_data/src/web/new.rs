@@ -44,7 +44,8 @@ impl Upload {
         let pages = self.pages.clone();
         let object = db.get().await?;
         let client: &tokio_postgres::Client = object;
-        let types = pages.bulk.types(client, scope).await?;
+        let mut types = pages.bulk.types(client, scope).await?;
+        types.retain(|info| info.in_picker);
         let (max_bytes, max_rows) = pages.bulk.limits(client).await?;
         let header = render(Header {
             title: Html::text("New Import"),
@@ -62,14 +63,7 @@ impl Upload {
         } else {
             let options: Vec<Choice> = types
                 .iter()
-                .map(|info| {
-                    let detail = if info.supports_csv {
-                        info.key.to_owned()
-                    } else {
-                        format!("{} · JSONL", info.key)
-                    };
-                    Choice::new(info.label.clone(), info.key).detail(detail)
-                })
+                .map(|info| Choice::new(info.label.clone(), info.key).detail(info.key))
                 .collect();
             let chosen = types.iter().find(|info| info.key == self.record_type);
             let companies = if chosen.is_some_and(|info| info.company_scoped) {
@@ -85,6 +79,7 @@ impl Upload {
                     .label("Records")
                     .placeholder("Find a record type")
                     .options(options)
+                    .detail_below()
                     .value(self.record_type.clone())
                     .errors(self.error.iter().cloned().collect()),
             )?;

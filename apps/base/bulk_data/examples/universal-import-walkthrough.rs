@@ -802,6 +802,248 @@ async fn main() -> Result<(), Failure> {
         }
     }
 
+    println!("\n== 6b. Messy headers auto-map, and an unmapped Kind defaults to human");
+    let messy_csv =
+        "Contact Name,Mobile,E-mail\nAuto Mapped Person,+60 3-1234 5678,auto.mapped@import.test\n";
+    let messy = admin
+        .write(
+            db,
+            "base.bulk_data.import.load",
+            json!({
+                "record_type": "core/person.contacts",
+                "file_name": "messy-contacts.csv",
+                "csv": messy_csv,
+            }),
+        )
+        .await?;
+    let messy_run = admin
+        .settle(db, messy["id"].as_i64().ok_or("missing messy run")?)
+        .await;
+    println!(
+        "  contacts: state={} create={} error={}",
+        messy_run.state.as_str(),
+        messy_run.run.create,
+        messy_run.run.error
+    );
+    if messy_run.run.create != 1 || messy_run.run.error != 0 {
+        return Err("plain headers and the default Kind must import one contact".into());
+    }
+    let kind: String = sql
+        .query_one(
+            "SELECT kind FROM persons WHERE tenant_id=1 AND email='auto.mapped@import.test'",
+            &[],
+        )
+        .await?
+        .get(0);
+    if kind != "human" {
+        return Err(format!("an unmapped Kind must default to human, not {kind}").into());
+    }
+    let messy_company_csv =
+        "Company Name,Reg No,Phone\nAuto Mapped Company Sdn Bhd,202401234567,+60 3-2222 3333\n";
+    let messy_company = admin
+        .write(
+            db,
+            "base.bulk_data.import.load",
+            json!({
+                "record_type": "core.company.create",
+                "file_name": "messy-companies.csv",
+                "csv": messy_company_csv,
+            }),
+        )
+        .await?;
+    let company_run = admin
+        .settle(
+            db,
+            messy_company["id"].as_i64().ok_or("missing company run")?,
+        )
+        .await;
+    println!(
+        "  companies: state={} create={} error={}",
+        company_run.state.as_str(),
+        company_run.run.create,
+        company_run.run.error
+    );
+    if company_run.run.create != 1 || company_run.run.error != 0 {
+        return Err("plain company headers must import one company".into());
+    }
+    let (registration, phone): (Option<String>, Option<String>) = sql
+        .query_one(
+            "SELECT registration_number,phone FROM companies WHERE tenant_id=1 AND name='Auto Mapped Company Sdn Bhd'",
+            &[],
+        )
+        .await
+        .map(|row| (row.get(0), row.get(1)))?;
+    if registration.as_deref() != Some("202401234567")
+        || phone.as_deref() != Some("+60 3-2222 3333")
+    {
+        return Err(format!("company headers mapped to {registration:?} and {phone:?}").into());
+    }
+
+    println!("\n== 6c. Company Name is the company, Contact Name the person; undo removes both");
+    let employed = admin
+        .write(
+            db,
+            "base.bulk_data.import.load",
+            json!({
+                "record_type": "core/person.contacts",
+                "file_name": "employed-contacts.csv",
+                "csv": "Company Name,Contact Name,Mobile\nAUTO MAPPED COMPANY SDN. BHD.,Employed Contact,+60 12-000 0001\n",
+            }),
+        )
+        .await?;
+    let employed_id = employed["id"].as_i64().ok_or("missing employed run")?;
+    let employed_run = admin.settle(db, employed_id).await;
+    let linked = "SELECT count(*) FROM person_affiliations a JOIN persons p ON p.tenant_id=a.tenant_id AND p.id=a.person_id JOIN companies c ON c.tenant_id=a.tenant_id AND c.id=a.organisation_id WHERE a.tenant_id=1 AND p.name='Employed Contact' AND c.name='Auto Mapped Company Sdn Bhd'";
+    let links: i64 = sql.query_one(linked, &[]).await?.get(0);
+    println!(
+        "  create={} error={} links={links}",
+        employed_run.run.create, employed_run.run.error
+    );
+    if employed_run.run.create != 1 || links != 1 {
+        return Err("a company column must create one contact and one affiliation".into());
+    }
+    admin
+        .write(
+            db,
+            "base.bulk_data.import.undo",
+            json!({"run_id": employed_id, "version": employed_run.version}),
+        )
+        .await?;
+    let undone = admin.settle(db, employed_id).await;
+    println!("  undo removed={}", undone.undo.removed);
+    if undone.undo.removed != 1 {
+        return Err("undo must remove the contact with its affiliation".into());
+    }
+
+    println!("\n== 6d. Updating matches keeps an unmapped Kind, and updates a company");
+    sql.execute(
+        "UPDATE persons SET kind='agent' WHERE tenant_id=1 AND email='auto.mapped@import.test'",
+        &[],
+    )
+    .await?;
+    for (record_type, csv) in [
+        (
+            "core/person.contacts",
+            "Name,Email\nRenamed Person,auto.mapped@import.test\n",
+        ),
+        (
+            "core.company.create",
+            "Company Name,Phone\nAUTO MAPPED COMPANY SDN BHD,+60 3-9999 0000\n",
+        ),
+    ] {
+        let update = admin
+            .write(
+                db,
+                "base.bulk_data.import.load",
+                json!({"record_type": record_type, "csv": csv, "duplicates": "update"}),
+            )
+            .await?;
+        let run = admin
+            .settle(db, update["id"].as_i64().ok_or("missing update run")?)
+            .await;
+        println!(
+            "  {record_type}: update={} error={}",
+            run.run.update, run.run.error
+        );
+        if run.run.update != 1 {
+            return Err(format!("{record_type} must update its match").into());
+        }
+    }
+    let kind: String = sql
+        .query_one(
+            "SELECT kind FROM persons WHERE tenant_id=1 AND email='auto.mapped@import.test'",
+            &[],
+        )
+        .await?
+        .get(0);
+    if kind != "agent" {
+        return Err(format!("an unmapped Kind must not overwrite {kind}").into());
+    }
+
+    println!("\n== 6e. A matched contact's Company: linked once on update, named on skip");
+    for (duplicates, company, updated, skipped, errors) in [
+        ("skip", "Auto Mapped Company Sdn Bhd", 0, 1, 0),
+        ("update", "Nowhere Holdings", 0, 0, 1),
+        ("update", "Auto Mapped Company Sdn Bhd", 1, 0, 0),
+        ("update", "Auto Mapped Company Sdn Bhd", 1, 0, 0),
+    ] {
+        let csv = format!("Name,Email,Company\nRenamed Person,auto.mapped@import.test,{company}\n");
+        let load = admin
+            .write(
+                db,
+                "base.bulk_data.import.load",
+                json!({"record_type": "core/person.contacts", "csv": csv, "duplicates": duplicates}),
+            )
+            .await?;
+        let id = load["id"].as_i64().ok_or("missing run")?;
+        let run = admin.settle(db, id).await;
+        let message: Option<String> = sql
+            .query_one(
+                "SELECT message FROM base_bulk_data_rows WHERE tenant_id=1 AND run_id=$1 AND pass='run'",
+                &[&id],
+            )
+            .await?
+            .get(0);
+        println!("  {duplicates} {company}: {message:?}");
+        if (run.run.update, run.run.skip, run.run.error) != (updated, skipped, errors) {
+            return Err(format!("{duplicates} {company} recorded the wrong outcome").into());
+        }
+        if skipped == 1
+            && !message.is_some_and(|message| message.contains("Company was not applied"))
+        {
+            return Err("a skipped row must say the company was not applied".into());
+        }
+    }
+    let links: i64 = sql
+        .query_one(
+            "SELECT count(*) FROM person_affiliations a JOIN persons p ON p.tenant_id=a.tenant_id AND p.id=a.person_id WHERE a.tenant_id=1 AND p.email='auto.mapped@import.test'",
+            &[],
+        )
+        .await?
+        .get(0);
+    if links != 1 {
+        return Err(format!("updating twice must leave one affiliation, not {links}").into());
+    }
+
+    println!("\n== 6f. A row repeating an earlier row is checked as the run checks it");
+    for (duplicates, name, expected) in [
+        ("update", "Repeated Row", (1, 0, 0, 1)),
+        ("skip", "Skipped Row", (1, 0, 1, 0)),
+    ] {
+        // The second row's email is bad: an update refuses it, a skip never reads it.
+        let csv = format!(
+            "Company Name,Email\n{name} Sdn Bhd,ok@import.test\n{name} SDN. BHD.,not-an-email\n"
+        );
+        let load = admin
+            .write(
+                db,
+                "base.bulk_data.import.load",
+                json!({"record_type": "core.company.create", "csv": csv, "duplicates": duplicates, "dry_run": true}),
+            )
+            .await?;
+        let id = load["id"].as_i64().ok_or("missing run")?;
+        let checked = admin.settle(db, id).await;
+        let mapping = json!({"duplicates": duplicates, "fields": [
+            {"field": "name", "column": "Company Name"},
+            {"field": "email", "column": "Email"}
+        ]});
+        admin
+            .write(
+                db,
+                "base.bulk_data.import.start",
+                json!({"run_id": id, "version": checked.version, "mapping": mapping}),
+            )
+            .await?;
+        let run = admin.settle(db, id).await;
+        for (pass, counts) in [("preview", checked.preview), ("run", run.run)] {
+            let counts = (counts.create, counts.update, counts.skip, counts.error);
+            println!("  {duplicates} {pass}: create, update, skip, error = {counts:?}");
+            if counts != expected {
+                return Err(format!("{duplicates} {pass} must record {expected:?}").into());
+            }
+        }
+    }
+
     println!("\n== 7. Raw upload (upload_raw, powers POST /api/v1/bulk-data/uploads)");
     let raw_jsonl = [
         json!({"code": "RAW-001", "name": "Raw Upload Item", "kind": "goods", "base_unit": "box"})
