@@ -1552,7 +1552,7 @@ async fn main() {
             other => format!("expected ambiguous handle, got {other:?}"),
         };
         ensure(
-            clash_msg.contains("Two of your AI apps use @rate-limit-app"),
+            clash_msg.contains("Two of your AI bots use @rate-limit-app"),
             &clash_msg,
         );
         {

@@ -304,7 +304,7 @@ impl ChatListPage {
             .map_err(|_| Error::Internal)?;
             let no_apps_empty = Html::render(
                 &EmptyState::missing(
-                    "No AI apps switched on",
+                    "No AI bots switched on",
                     "Switch one on in AI Connect, then write the first message with @handle.",
                 )
                 .id("chat-list-no-apps")
@@ -325,7 +325,7 @@ impl ChatListPage {
                 chips_label: "Switched on:".into(),
                 choices,
                 empty_choices: no_apps_empty,
-                menu_label: "Switched-on AI apps".into(),
+                menu_label: "Switched-on AI bots".into(),
                 field: message_field,
                 actions: send_actions,
             })

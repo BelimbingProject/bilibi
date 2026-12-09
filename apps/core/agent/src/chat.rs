@@ -178,7 +178,7 @@ fn ambiguous_handle(handle: &str) -> ChatError {
     ChatError::Invalid {
         field: "message".into(),
         message: format!(
-            "Two of your AI apps use @{handle}. Rename one of them on AI Connect, then send again."
+            "Two of your AI bots use @{handle}. Rename one of them on AI Connect, then send again."
         ),
     }
 }
@@ -592,7 +592,7 @@ impl AgentAccess {
         let [handle] = mentions.as_slice() else {
             return Err(ChatError::Invalid {
                 field: "message".into(),
-                message: "Address one AI app with @handle to start a conversation.".into(),
+                message: "Address one AI bot with @handle to start a conversation.".into(),
             });
         };
         let addressable =
