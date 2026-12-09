@@ -318,4 +318,6 @@ Several-choice inline editors preserve held code order and append new selections
 
 The host scopes `FieldLabels` to each render; shared form controls and `ListColumns` apply the tenant word at that boundary. The context never survives a render or crosses tenants. UI has no dependency on Grid or the database, and a render without a tenant context uses the owner's default word.
 
+A `Combobox` draws a choice's `detail` after its name; `detail_below()` draws it smaller on a second line in the list and leaves it out of the closed box, while still searching it.
+
 `BuiltinColumn`, `Field`, `Combobox`, `RestrictedField` and `ToolbarControl` accept `grid_field("table.field")`, keeping the field identity separate from the column slot, filter key, input name or DOM ID; a filter applies the tenant word to its label and its chip. `ListColumns::mount` and `projection` default to `list_id.column_id`; declare an explicit identity when those names differ from Grid. `RecordField::builtin` supplies its registered vocabulary identity, which [Grid resolves through the declared column path](../grid/README.md#shared-label-rendering). Composite display columns without a single Grid field keep their owner's label.

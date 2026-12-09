@@ -233,6 +233,7 @@ pub(crate) struct Registered {
     pub import: Option<ImportSpec>,
     pub fields: Vec<Field>,
     pub supports_csv: bool,
+    pub in_picker: bool,
     pub input_schema: Value,
     /// The create grant remains required on enriched imports.
     pub create_capability: Option<&'static str>,
@@ -845,6 +846,7 @@ pub(crate) fn register(
                 import: import_spec,
                 fields,
                 supports_csv,
+                in_picker: true,
                 input_schema,
                 create_capability,
                 enrichment: Vec::new(),

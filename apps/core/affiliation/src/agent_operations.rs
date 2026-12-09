@@ -396,6 +396,10 @@ impl WriteHandler for Write {
     fn record_name(&self) -> Option<&'static str> {
         matches!(self, Self::Contact).then_some("Contact")
     }
+    /// People's Contacts import is the one contact import a person picks.
+    fn in_import_picker(&self) -> bool {
+        !matches!(self, Self::Contact)
+    }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
         match self {
             Self::Create => Some(bilibi_agent_api::CreatedRecord {

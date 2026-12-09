@@ -44,7 +44,8 @@ impl Upload {
         let pages = self.pages.clone();
         let object = db.get().await?;
         let client: &tokio_postgres::Client = object;
-        let types = pages.bulk.types(client, scope).await?;
+        let mut types = pages.bulk.types(client, scope).await?;
+        types.retain(|info| info.in_picker);
         let (max_bytes, max_rows) = pages.bulk.limits(client).await?;
         let header = render(Header {
             title: Html::text("New Import"),
@@ -78,6 +79,7 @@ impl Upload {
                     .label("Records")
                     .placeholder("Find a record type")
                     .options(options)
+                    .detail_below()
                     .value(self.record_type.clone())
                     .errors(self.error.iter().cloned().collect()),
             )?;

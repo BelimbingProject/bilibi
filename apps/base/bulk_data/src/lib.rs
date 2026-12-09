@@ -98,6 +98,8 @@ pub struct TypeInfo {
     pub operation: &'static str,
     pub company_scoped: bool,
     pub supports_csv: bool,
+    /// Whether the New Import page offers it.
+    pub in_picker: bool,
     pub formats: Vec<&'static str>,
     pub path: Option<&'static str>,
     /// Fields a column or fixed value may fill.
@@ -464,6 +466,7 @@ impl BulkData {
             operation: import.create,
             company_scoped: registered.company_scoped,
             supports_csv: registered.supports_csv,
+            in_picker: registered.in_picker,
             formats: schema::formats_for(registered),
             path: registered.path,
             fields,

@@ -138,6 +138,7 @@ pub(super) fn register(
                 create_capability: None,
                 input_schema: operation.input.clone(),
                 supports_csv,
+                in_picker: handler.in_import_picker(),
                 enrichment,
                 fields,
                 nested_fields,

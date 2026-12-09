@@ -1525,6 +1525,11 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   margin-left: 0.35em;
 }
 
+/* `Combobox::detail_below` keeps the code to the list's second line. */
+.ui-combobox-display.ui-combobox-display-name-only > span + span {
+  display: none;
+}
+
 [data-hook="Combobox"][data-detailed]:not([data-editing]) [data-combobox-display] {
   display: flex;
 }
