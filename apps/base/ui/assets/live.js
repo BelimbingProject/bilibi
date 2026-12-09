@@ -85,7 +85,14 @@
   const params = () => Object.fromEntries(new URLSearchParams(location.search));
   const address = () => location.pathname + location.search;
   let shown = address(); // The path and query the page on screen was mounted for.
-  const addressIntent = () => ({type: 'mount', path: location.pathname, params: params()});
+  // Names this page instance across a dropped socket. The server keeps what it
+  // last mounted under this name for a short while, so a reconnect resumes the
+  // page (an open dialog and its typed values) instead of mounting it anew.
+  // It lives only in this page's memory, so a reload starts fresh.
+  const resumeId = crypto.randomUUID
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  const addressIntent = () => ({type: 'mount', path: location.pathname, params: params(), resume: resumeId});
   const gateSelector = '[data-hook="StepUpGate"]';
   const draftSelector = 'form[data-preserve-newer-draft]';
   let stepUpDraft = null;
@@ -455,6 +462,7 @@
         });
         lastHTML = message.html;
       }
+      if (entry?.intent.type === 'mount') resumeDialogs();
       panelPath = message.panel_params ? new URL(message.url || location.href, location.href).pathname : null;
       if (message.notice) feedback.textContent = message.notice;
     } else if (message.type === 'fragment') {
@@ -897,6 +905,22 @@
   }
   function protectDraft(form) {
     return newerDrafts.has(form) || (form.matches(draftSelector) && preservedForms.has(form));
+  }
+
+  // After a mount the server state is the page again. A dialog it still
+  // renders may hold values typed just before the socket dropped, including
+  // one change that was in flight and never confirmed: send them once so the
+  // server's draft matches what the person sees. A closed dialog is gone, so
+  // nothing a page closed on purpose is sent again.
+  function resumeDialogs() {
+    if (document.querySelector(gateSelector)) return;
+    for (const dialog of document.querySelectorAll('dialog[open]')) {
+      for (const form of dialog.querySelectorAll('form[data-event][data-change]')) {
+        if (![...form.elements].some(dirty)) continue;
+        changeSent.delete(form);
+        sendChange(form);
+      }
+    }
   }
 
   function sendChange(form) {

@@ -157,9 +157,15 @@ Form authors follow [Shared UI's form-size rule](../apps/base/ui/README.md#form-
   cannot be confirmed; when one of them was an event, the shared flash asks the
   person to check that their last change was saved. A reconnect does
   not reload the page: the remount patches the existing DOM and keeps scroll, focus and
-  drafts, and a dialog the server still renders stays open. The server can
-  still send the page back through its address when the session ended or its
-  company changed. A `clear` error on the page removes
+  drafts, and a dialog the server still renders stays open. The browser names
+  its page instance on each mount (`resume`), and a reconnect to the same
+  address, identity and framing resumes the page, panel and dialog state that
+  instance's last socket mounted instead of mounting it anew; the state stays
+  on the server for two minutes, is bounded, and is forgotten when the session
+  ends. So an event-opened dialog with typed values comes back, and one the
+  page closed on purpose stays closed: the page, not the browser, decides. The
+  server can still send the page back through its address when the session
+  ended or its company changed. A `clear` error on the page removes
   `#app`, offers sign-in and stops reconnecting.
 
 Forms raise intent with `data-event`: `params` sends the form values as a
