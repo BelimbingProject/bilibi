@@ -258,9 +258,10 @@ pub struct Media {
     authentication: Arc<Authentication>,
     /// The installation's one malware scanner, bound by an Extension (`scan.rs`).
     scanner: OnceLock<Arc<dyn scan::Scanner>>,
-    /// Stream slots and whole-file load slots (`streams.rs`).
+    /// Stream slots, whole-file load slots and settlement slots (`streams.rs`).
     streams: Arc<Semaphore>,
     loads: Semaphore,
+    settlements: Arc<Semaphore>,
 }
 impl Media {
     async fn setting(&self, client: &(impl GenericClient + Sync), key: &str) -> Result<Value> {
@@ -1002,6 +1003,7 @@ inventory::submit! {
                     scanner: OnceLock::new(),
                     streams: Arc::new(Semaphore::new(streams::MAX_STREAMS)),
                     loads: Semaphore::new(streams::MAX_LOADS),
+                    settlements: Arc::new(Semaphore::new(streams::MAX_SETTLEMENTS)),
                 }))
             }},
             Service { id: scan::HANDLER, factory: |services| {

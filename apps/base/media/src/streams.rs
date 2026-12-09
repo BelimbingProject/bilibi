@@ -29,13 +29,6 @@ pub(crate) const MAX_LOADS: usize = 4;
 /// neither fail nor delay one. One more waits its turn.
 pub(crate) const MAX_SETTLEMENTS: usize = 4;
 
-/// The process's settlement slots. One Media serves the process, and the bound
-/// is about copies in memory, so every settlement in the process shares them.
-pub(crate) fn settlements() -> &'static Semaphore {
-    static SLOTS: std::sync::OnceLock<Semaphore> = std::sync::OnceLock::new();
-    SLOTS.get_or_init(|| Semaphore::new(MAX_SETTLEMENTS))
-}
-
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
