@@ -401,7 +401,7 @@ async fn main() -> Result<(), Failure> {
     };
     let (two, three, five) = ("2030-01-07T14:00", "2030-01-07T15:00", "2030-01-07T17:00");
     let refused = proof
-        .slot(db, &manager, slot("soon", three, false, false))
+        .slot(db, &manager, vec![slot("soon", three, false, false)])
         .await?;
     prove(
         "a refused slot save keeps an untouched Ends following",
@@ -409,7 +409,7 @@ async fn main() -> Result<(), Failure> {
             && refused.contains(r#"data-follows-minutes="60""#),
     )?;
     let untouched = proof
-        .slot(db, &manager, slot(two, three, true, false))
+        .slot(db, &manager, vec![slot(two, three, true, false)])
         .await?;
     prove(
         "More options keeps an untouched Ends following",
@@ -417,7 +417,7 @@ async fn main() -> Result<(), Failure> {
             && untouched.contains(r#"data-follows-minutes="60""#),
     )?;
     let typed = proof
-        .slot(db, &manager, slot(two, five, true, true))
+        .slot(db, &manager, vec![slot(two, five, true, true)])
         .await?;
     prove(
         "More options keeps a typed Ends put",
@@ -484,6 +484,55 @@ async fn main() -> Result<(), Failure> {
             && back.contains(&format!(r#"value="{start}""#))
             && back.contains(&format!(r#"value="{due}""#)),
     )?;
+    let shown = |html: &str, time: &str| html.matches(&format!(r#"value="{time}""#)).count();
+    let slot_task = proof
+        .slot(
+            db,
+            &manager,
+            vec![
+                slot(two, three, true, false),
+                serde_json::json!({
+                    "type": "activity_change",
+                    "activity[kind]": "task",
+                    "activity[starts_at]": two,
+                    "activity[ends_at]": three,
+                }),
+            ],
+        )
+        .await?;
+    prove(
+        "a slot opened as a meeting and switched to a task falls due at its start, with no Start",
+        names(&slot_task) == [false, false, true, true]
+            && shown(&slot_task, two) == 1
+            && shown(&slot_task, three) == 0,
+    )?;
+    let round_trip = proof
+        .events(
+            db,
+            &manager,
+            vec![
+                new("task"),
+                serde_json::json!({
+                    "type": "activity_change",
+                    "activity[kind]": "meeting",
+                    "activity[due_at]": start,
+                    "activity[start_at]": "",
+                }),
+                serde_json::json!({
+                    "type": "activity_change",
+                    "activity[kind]": "task",
+                    "activity[starts_at]": start,
+                    "activity[ends_at]": due,
+                }),
+            ],
+        )
+        .await?;
+    prove(
+        "a task with only Due typed keeps it, with no Start, after Meeting and back",
+        names(&round_trip) == [false, false, true, true]
+            && shown(&round_trip, start) == 1
+            && shown(&round_trip, due) == 0,
+    )?;
     const DIALOG_TASK: &str = "Call back the supplier";
     proof
         .events(
@@ -519,12 +568,12 @@ async fn main() -> Result<(), Failure> {
 }
 
 impl Proof {
-    /// Mounts the Activities list, chooses a free slot and sends `event`.
+    /// Mounts the Activities list, chooses a free slot and sends `events`.
     async fn slot(
         &self,
         db: &mut Db,
         scope: &Scope,
-        event: serde_json::Value,
+        events: Vec<serde_json::Value>,
     ) -> Result<String, Failure> {
         let choose = serde_json::json!({
             "type": "calendar_slot",
@@ -533,7 +582,8 @@ impl Proof {
             "minute": 840,
             "length": 60,
         });
-        self.events(db, scope, vec![choose, event]).await
+        let events = std::iter::once(choose).chain(events).collect();
+        self.events(db, scope, events).await
     }
 
     /// Mounts the Activities list and sends `events` in order: the page's

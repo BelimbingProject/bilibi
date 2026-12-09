@@ -67,6 +67,10 @@ pub(crate) struct Dialog {
     /// The Start and Due the dialog put there itself (a calendar slot, a
     /// draft), which a change of kind does not carry.
     placed: Option<(String, String)>,
+    /// The Starts and Ends the dialog put there itself (a calendar slot, a
+    /// draft, a task's times carried over), which a change of kind does not
+    /// carry.
+    placed_span: Option<(String, String)>,
     /// How far after Starts a pre-filled Ends stays; `None` once the person
     /// edits Ends.
     follows: Option<jiff::SignedDuration>,
@@ -142,6 +146,7 @@ impl Dialog {
             editing: false,
             defaulted: None,
             placed: None,
+            placed_span: None,
             follows: None,
         };
         dialog.default_times();
@@ -191,11 +196,13 @@ impl Dialog {
         match from {
             Kind::Call | Kind::Meeting => {
                 let (starts, ends) = pair(self, "starts_at", "ends_at");
-                let defaulted = self
-                    .defaulted
-                    .as_ref()
-                    .is_some_and(|(from, to)| *from == starts && *to == ends);
-                if defaulted || (starts.is_empty() && ends.is_empty()) {
+                let filled = [&self.defaulted, &self.placed_span]
+                    .into_iter()
+                    .any(|pair| {
+                        pair.as_ref()
+                            .is_some_and(|(from, to)| *from == starts && *to == ends)
+                    });
+                if filled || (starts.is_empty() && ends.is_empty()) {
                     return;
                 }
                 self.values.insert("start_at".into(), starts);
@@ -224,9 +231,10 @@ impl Dialog {
                     self.follows = None;
                     (start, due)
                 };
-                self.values.insert("starts_at".into(), starts);
-                self.values.insert("ends_at".into(), ends);
+                self.values.insert("starts_at".into(), starts.clone());
+                self.values.insert("ends_at".into(), ends.clone());
                 self.defaulted = None;
+                self.placed_span = Some((starts, ends));
             }
             Kind::Note => {}
         }
@@ -248,6 +256,10 @@ impl Dialog {
         self.placed = Some((
             self.value("start_at").to_owned(),
             self.value("due_at").to_owned(),
+        ));
+        self.placed_span = Some((
+            self.value("starts_at").to_owned(),
+            self.value("ends_at").to_owned(),
         ));
         self.follows = follows;
         if start > jiff::Timestamp::now() {
@@ -355,6 +367,10 @@ impl Dialog {
         dialog.placed = Some((
             dialog.value("start_at").to_owned(),
             dialog.value("due_at").to_owned(),
+        ));
+        dialog.placed_span = Some((
+            dialog.value("starts_at").to_owned(),
+            dialog.value("ends_at").to_owned(),
         ));
         dialog.follows = draft
             .starts_at
