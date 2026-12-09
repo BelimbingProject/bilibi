@@ -902,7 +902,7 @@ impl Show {
                     working: "Copying…",
                     confirm_event: "copy",
                     cancel_event: "cancel_confirm",
-                }.destructive())?
+                })?
             }
             Some(Confirm::Unsubscribe(..)) => render(ConfirmDialog{ id: "report-unsubscribe-confirm",
                 consequence: "Delete this schedule?",

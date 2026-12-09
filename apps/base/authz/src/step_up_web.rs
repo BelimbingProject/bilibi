@@ -766,7 +766,7 @@ impl StepUpPolicy {
                 working: "Saving…",
                 confirm_event: "confirm",
                 cancel_event: "cancel",
-            }.destructive())?);
+            })?);
         }
         Ok(render(bilibi_ui::Page {
             id: "step-up-index",

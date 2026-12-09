@@ -1609,18 +1609,20 @@ impl RequestPage {
                         "Every store that has not answered adds its records, in the background, as you.".to_owned(),
                     )
                 };
-                render(
-                    ConfirmDialog {
-                        id: "privacy-run-again-confirm",
-                        consequence: &consequence,
-                        detail: &detail,
-                        confirm: "Run again",
-                        working: "Starting…",
-                        confirm_event: "run_again",
-                        cancel_event: "cancel_run_again",
-                    }
-                    .destructive(),
-                )?
+                let dialog = ConfirmDialog {
+                    id: "privacy-run-again-confirm",
+                    consequence: &consequence,
+                    detail: &detail,
+                    confirm: "Run again",
+                    working: "Starting…",
+                    confirm_event: "run_again",
+                    cancel_event: "cancel_run_again",
+                };
+                if request.kind == RequestKind::Erasure {
+                    render(dialog.destructive())?
+                } else {
+                    render(dialog)?
+                }
             }
             Some(Dialog::Approve) => {
                 let (consequence, detail) = if request.kind == RequestKind::Erasure {
@@ -1631,18 +1633,20 @@ impl RequestPage {
                 } else {
                     (format!("Export person {}'s data from every store?", request.person.get()), "Each store adds its records to one export, downloadable for a limited time.".to_owned())
                 };
-                render(
-                    ConfirmDialog {
-                        id: "privacy-approve-confirm",
-                        consequence: &consequence,
-                        detail: &detail,
-                        confirm: "Approve",
-                        working: "Approving…",
-                        confirm_event: "approve",
-                        cancel_event: "cancel_approve",
-                    }
-                    .destructive(),
-                )?
+                let dialog = ConfirmDialog {
+                    id: "privacy-approve-confirm",
+                    consequence: &consequence,
+                    detail: &detail,
+                    confirm: "Approve",
+                    working: "Approving…",
+                    confirm_event: "approve",
+                    cancel_event: "cancel_approve",
+                };
+                if request.kind == RequestKind::Erasure {
+                    render(dialog.destructive())?
+                } else {
+                    render(dialog)?
+                }
             }
             None => Html::EMPTY,
         };

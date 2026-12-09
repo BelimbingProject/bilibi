@@ -1088,18 +1088,15 @@ impl Index {
             body.push(&series_delete::dialog(&open.title, &open.errors, false)?);
         }
         if let Some((_, title, _)) = &self.confirm {
-            body.push(&render(
-                ConfirmDialog {
-                    id: "activities-confirm",
-                    consequence: &format!("“{title}” will be marked done."),
-                    detail: "A call or meeting is marked held, a task completed.",
-                    confirm: "Mark done",
-                    working: "Marking done…",
-                    confirm_event: "close",
-                    cancel_event: "cancel_close",
-                }
-                .destructive(),
-            )?);
+            body.push(&render(ConfirmDialog {
+                id: "activities-confirm",
+                consequence: &format!("“{title}” will be marked done."),
+                detail: "A call or meeting is marked held, a task completed.",
+                confirm: "Mark done",
+                working: "Marking done…",
+                confirm_event: "close",
+                cancel_event: "cancel_close",
+            })?);
         }
         if let Some(dialog) = &self.dialog {
             body.push(&dialog.render(
