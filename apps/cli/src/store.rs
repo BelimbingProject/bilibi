@@ -172,6 +172,14 @@ impl Store {
         self.replace(&path, saved.to_json().to_string().as_bytes())?;
         self.replace(&self.dir.join("current"), saved.server_name.as_bytes())
     }
+    /// How long a saved plan is kept, in `save_plan`'s cleanup and on load.
+    const PLAN_LIFETIME: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+    /// Whether a saved plan is past its lifetime.
+    fn expired(metadata: &fs::Metadata) -> bool {
+        metadata
+            .modified()
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > Self::PLAN_LIFETIME))
+    }
     /// The folder of a sign-in's planned operations.
     fn plans(&self, server: &str) -> Result<PathBuf, Refusal> {
         Ok(self.file(server)?.with_extension("plans"))
@@ -199,12 +207,8 @@ impl Store {
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(&folder).map_err(failed)?;
         private(&folder, 0o700)?;
-        let day = std::time::Duration::from_secs(24 * 60 * 60);
         for entry in fs::read_dir(&folder).map_err(failed)?.flatten() {
-            let old = entry
-                .metadata()
-                .and_then(|found| found.modified())
-                .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > day));
+            let old = entry.metadata().is_ok_and(|found| Self::expired(&found));
             if old {
                 let _ = fs::remove_file(entry.path());
             }
@@ -219,12 +223,23 @@ impl Store {
         let Some(path) = self.plan(server, reference)? else {
             return Ok(None);
         };
+        // A plan can hold document contents, so it is read only by its owner
+        // and only within its lifetime; an expired one is removed, not read.
+        let metadata = match fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(format!("could not read {}", path.display())),
+        };
+        private(&path, 0o600)?;
+        if Self::expired(&metadata) {
+            let _ = fs::remove_file(&path);
+            return Ok(None);
+        }
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err(format!("could not read {}", path.display())),
         };
-        private(&path, 0o600)?;
         Ok(serde_json::from_str(&text).ok())
     }
     /// Drops a committed plan. The write has happened, so a file that cannot

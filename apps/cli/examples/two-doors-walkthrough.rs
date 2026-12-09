@@ -526,6 +526,31 @@ async fn main() -> Outcome {
         &mcp_again["results"],
     );
 
+    println!("== a saved plan ages out");
+    // A saved plan can hold document contents: one past its day is removed
+    // unread, and the commit refuses as stale.
+    let (aged, _) = cli
+        .json(&["plan", write_key, "name=Two Doors Aged", "status=active"])
+        .await?;
+    let aged_ref = aged["ref"].as_str().unwrap_or_default().to_owned();
+    let folder = std::fs::read_dir(&cli.home)?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "plans"))
+        .ok_or("the plan folder is not beside the saved sign-in")?;
+    let saved = folder.join(&aged_ref);
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 60 * 60);
+    std::fs::File::options()
+        .write(true)
+        .open(&saved)?
+        .set_modified(old)?;
+    let (expired, exit) = cli.json(&["commit", &aged_ref]).await?;
+    checks.expect(
+        "an expired saved plan is refused as stale and deleted",
+        exit == 1 && expired["code"] == "STALE_REF" && !saved.exists(),
+        &expired,
+    );
+
     println!("== AI Connect: log a call, find it, attach a file");
     // Log a call with only what the person said: no times, no status.
     let call = json!([{"key":"core.activity.log_call","input":{"title":"Called Mdm Tan","direction":"outbound"}}]);
