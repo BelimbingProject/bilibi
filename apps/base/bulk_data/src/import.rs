@@ -860,8 +860,9 @@ impl BulkData {
             };
             match pass {
                 Pass::Preview => {
+                    let structured = matches!(rows, SourceRows::Jsonl(_));
                     let checked = work
-                        .check(client, planned, row, key, data, &reservations)
+                        .check(client, planned, structured, row, key, data, &reservations)
                         .await?;
                     reservations.extend(checked.reservations.iter().cloned());
                     batch.push(checked);
@@ -1133,11 +1134,57 @@ impl Work<'_> {
             .collect()
     }
 
+    /// Why the real run would refuse a row matching an earlier row of its
+    /// file. That record does not exist yet, so the owner checks the values
+    /// apart from it: all of a JSON row, as for any match, and what an update
+    /// would take from a CSV row.
+    async fn earlier_match_refusal(
+        &self,
+        client: &tokio_postgres::Client,
+        create: &str,
+        input: &Value,
+        structured: bool,
+    ) -> Result<Option<String>> {
+        let mut input = input.clone();
+        if !structured {
+            if self.mapping.duplicates != Policy::Update {
+                return Ok(None);
+            }
+            let custom = self.registered.custom.map(|binding| binding.create_field);
+            let fields = input.as_object_mut().ok_or(Error::Internal)?;
+            fields.retain(|name, _| {
+                self.registered.update_fields.contains(name) || custom == Some(name.as_str())
+            });
+            // An update keeps the record's value where the cell is blank.
+            for name in self.registered.input_schema["required"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                fields.entry(name).or_insert_with(|| json!("-"));
+            }
+        }
+        match self
+            .bulk
+            .jobs
+            .validate_supplied_fields(client, self.execution, create, &input)
+            .await
+        {
+            Ok(()) => Ok(None),
+            Err(error) => match refusal(&error, &self.offered) {
+                Some(message) => Ok(Some(message)),
+                None => Err(error_of(error)),
+            },
+        }
+    }
+
     /// A dry-run row: the owner's preview of the write, nothing written.
     async fn check(
         &self,
         client: &mut tokio_postgres::Client,
         planned: Planned,
+        structured: bool,
         row: i32,
         key: Option<String>,
         data: Option<Value>,
@@ -1163,6 +1210,22 @@ impl Work<'_> {
             } => {
                 let keys = self.row_keys(outcome, &input);
                 if keys.iter().any(|key| prior.contains(key)) {
+                    if let Some(message) = self
+                        .earlier_match_refusal(client, contract, &input, structured)
+                        .await?
+                    {
+                        return Ok(Recorded {
+                            row,
+                            outcome: Outcome::Error,
+                            record: None,
+                            version: None,
+                            key,
+                            message: Some(bounded(message)),
+                            links: Vec::new(),
+                            data,
+                            reservations,
+                        });
+                    }
                     let (outcome, message) = match self.mapping.duplicates {
                         Policy::Update => (
                             Outcome::Update,

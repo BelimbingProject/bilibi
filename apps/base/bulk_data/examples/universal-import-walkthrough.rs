@@ -1005,6 +1005,45 @@ async fn main() -> Result<(), Failure> {
         return Err(format!("updating twice must leave one affiliation, not {links}").into());
     }
 
+    println!("\n== 6f. A row repeating an earlier row is checked as the run checks it");
+    for (duplicates, name, expected) in [
+        ("update", "Repeated Row", (1, 0, 0, 1)),
+        ("skip", "Skipped Row", (1, 0, 1, 0)),
+    ] {
+        // The second row's email is bad: an update refuses it, a skip never reads it.
+        let csv = format!(
+            "Company Name,Email\n{name} Sdn Bhd,ok@import.test\n{name} SDN. BHD.,not-an-email\n"
+        );
+        let load = admin
+            .write(
+                db,
+                "base.bulk_data.import.load",
+                json!({"record_type": "core.company.create", "csv": csv, "duplicates": duplicates, "dry_run": true}),
+            )
+            .await?;
+        let id = load["id"].as_i64().ok_or("missing run")?;
+        let checked = admin.settle(db, id).await;
+        let mapping = json!({"duplicates": duplicates, "fields": [
+            {"field": "name", "column": "Company Name"},
+            {"field": "email", "column": "Email"}
+        ]});
+        admin
+            .write(
+                db,
+                "base.bulk_data.import.start",
+                json!({"run_id": id, "version": checked.version, "mapping": mapping}),
+            )
+            .await?;
+        let run = admin.settle(db, id).await;
+        for (pass, counts) in [("preview", checked.preview), ("run", run.run)] {
+            let counts = (counts.create, counts.update, counts.skip, counts.error);
+            println!("  {duplicates} {pass}: create, update, skip, error = {counts:?}");
+            if counts != expected {
+                return Err(format!("{duplicates} {pass} must record {expected:?}").into());
+            }
+        }
+    }
+
     println!("\n== 7. Raw upload (upload_raw, powers POST /api/v1/bulk-data/uploads)");
     let raw_jsonl = [
         json!({"code": "RAW-001", "name": "Raw Upload Item", "kind": "goods", "base_unit": "box"})
