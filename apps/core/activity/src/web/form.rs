@@ -64,6 +64,9 @@ pub(crate) struct Dialog {
     /// The Starts and Ends the dialog filled in itself, which a change of
     /// kind or status fills in again.
     defaulted: Option<(String, String)>,
+    /// The Start and Due the dialog put there itself (a calendar slot, a
+    /// draft), which a change of kind does not carry.
+    placed: Option<(String, String)>,
     /// How far after Starts a pre-filled Ends stays; `None` once the person
     /// edits Ends.
     follows: Option<jiff::SignedDuration>,
@@ -138,6 +141,7 @@ impl Dialog {
             created: 0,
             editing: false,
             defaulted: None,
+            placed: None,
             follows: None,
         };
         dialog.default_times();
@@ -199,6 +203,13 @@ impl Dialog {
             }
             Kind::Task => {
                 let (start, due) = pair(self, "start_at", "due_at");
+                if self
+                    .placed
+                    .as_ref()
+                    .is_some_and(|(from, to)| *from == start && *to == due)
+                {
+                    return;
+                }
                 let (starts, ends) = if start.is_empty() || due.is_empty() {
                     // Only one typed: it starts then, and an Ends filled in
                     // here follows Starts an hour later.
@@ -234,6 +245,10 @@ impl Dialog {
             self.values.insert(key.into(), self.clock.local(Some(time)));
         }
         self.defaulted = None;
+        self.placed = Some((
+            self.value("start_at").to_owned(),
+            self.value("due_at").to_owned(),
+        ));
         self.follows = follows;
         if start > jiff::Timestamp::now() {
             self.values.insert("status".into(), "planned".into());
@@ -337,6 +352,10 @@ impl Dialog {
         // A follow-up call is planned.
         put("status", "planned".into());
         dialog.defaulted = None;
+        dialog.placed = Some((
+            dialog.value("start_at").to_owned(),
+            dialog.value("due_at").to_owned(),
+        ));
         dialog.follows = draft
             .starts_at
             .zip(draft.ends_at)
