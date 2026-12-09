@@ -319,9 +319,34 @@ fn draft(kind: Kind, input: &Value) -> bilibi_agent_api::Result<Draft> {
             let status = match reader.text("status").as_deref() {
                 Some("held") => CallStatus::Held,
                 Some("planned") => CallStatus::Planned,
-                _ => {
+                None => CallStatus::Held,
+                Some(_) => {
                     reader.refuse("status", "must be held or planned");
                     CallStatus::Held
+                }
+            };
+            // The page's defaults: a held call is the last 15 minutes. A
+            // planned call still needs its times, as the page asks for them.
+            let (starts_at, ends_at) = match status {
+                CallStatus::Held => {
+                    let now = jiff::Timestamp::now();
+                    let span = jiff::SignedDuration::from_mins(15);
+                    match (starts_at, ends_at) {
+                        (Some(start), Some(end)) => (Some(start), Some(end)),
+                        (Some(start), None) => (Some(start), Some(start + span)),
+                        (None, Some(end)) => (Some(end - span), Some(end)),
+                        (None, None) => (Some(now - span), Some(now)),
+                    }
+                }
+                CallStatus::Planned => {
+                    if starts_at.is_none() || ends_at.is_none() {
+                        for key in ["starts_at", "ends_at"] {
+                            if !reader.present(key) {
+                                reader.refuse(key, "is needed for a planned call");
+                            }
+                        }
+                    }
+                    (starts_at, ends_at)
                 }
             };
             let direction = reader
@@ -1306,13 +1331,13 @@ fn call_schema() -> Value {
     let mut properties = common_properties();
     properties.insert(
         "starts_at".into(),
-        time_schema("When the call started or starts, with an offset."),
+        time_schema("When the call started or starts, with an offset. Omitted for a held call: 15 minutes before ends_at (or now)."),
     );
     properties.insert(
         "ends_at".into(),
-        time_schema("When it ended or ends; after starts_at. A held call has ended."),
+        time_schema("When it ended or ends; after starts_at. A held call has ended. Omitted for a held call: starts_at plus 15 minutes (or now)."),
     );
-    properties.insert("status".into(), json!({"type":"string","enum":["held","planned"],"description":"held for a call that took place, planned for one to make."}));
+    properties.insert("status".into(), json!({"type":"string","enum":["held","planned"],"description":"held (the default) for a call that took place, planned for one to make."}));
     properties.insert(
         "outcome".into(),
         json!({"type":"string","maxLength":100,"description":"How the call went."}),
@@ -1322,7 +1347,7 @@ fn call_schema() -> Value {
         json!({"type":"string","enum":["inbound","outbound"]}),
     );
     properties.insert("repeat".into(), repeat_schema());
-    json!({"type":"object","required":["title","starts_at","ends_at","status","direction"],"properties":properties})
+    json!({"type":"object","required":["title","direction"],"properties":properties})
 }
 fn meeting_schema() -> Value {
     let mut properties = common_properties();

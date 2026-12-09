@@ -10,7 +10,7 @@ Use `core.document.get` for one document, its revisions and its related records.
 
 ## Create and revise
 
-Use `core.document.create` for an internal file already stored through the Documents page, or for an external HTTPS link. Add later versions with `core.document.add_revision` and explain the change in `change_log`.
+Use `core.document.create` for an internal file, or for an external HTTPS link. To send a file from AI Connect, first POST its bytes to `/mcp/uploads?file_name=<name with extension>` on the same origin as this MCP connection, with `Content-Type: application/octet-stream` and your bearer token. The answer's `artifact_id` (and `scan_status`) is what `core.document.create` and `core.document.add_revision` take; the upload follows the same size, type, malware-scan and permission rules as the Documents page's file input. Add later versions with `core.document.add_revision` and explain the change in `change_log`.
 
 Use `core.document.update` for the document's name, publication date, category, subcategory, type, status, integration sync ID or document relation. The sync ID is unique within the tenant. `core.document.add_revision` accepts an optional label and an earlier revision ID from the same document in `replaces_revision_id`. The revision IDs are returned by `core.document.get`. Link and unlink work records with `core.document.link` and `core.document.unlink`.
 

@@ -82,7 +82,7 @@ bilibi-axi hello
 | Check | What it holds | Where |
 | --- | --- | --- |
 | Structure | The program links no workspace crate and no database driver, so it has nothing to decide with and no path to data but the API | `scripts/cli-door.py`, run by CI |
-| Behaviour | The same request through the command line and through MCP gives the same JSON: `hello`, search, describe, read, a refused input, an unknown key, a write's review, and a write the account may not make. Every request it made reached `/api/v1`. A ref refuses a changed operation, another sign-in and part of a reviewed set. No token, no 2FA code and no credential from a malformed sign-in answer is printed, and the saved sign-in is private | `examples/two-doors-walkthrough.rs`, run by `scripts/run-walkthroughs.sh two-doors` |
+| Behaviour | The same request through the command line and through MCP gives the same JSON: `hello`, search, describe, read, a refused input, an unknown key, a write's review, and a write the account may not make. Every request it made reached `/api/v1`. A ref refuses a changed operation, another sign-in and part of a reviewed set. The AI Connect flows log a call from a title alone, find it by search (with the record kind a reference uses), upload a file and attach it as a document, and show the 406 naming the Accept header. No token, no 2FA code and no credential from a malformed sign-in answer is printed, and the saved sign-in is private | `examples/two-doors-walkthrough.rs`, run by `scripts/run-walkthroughs.sh two-doors` |
 
 To add a command: add the operation or the endpoint on the server first, make the command print its answer, and add the same call through MCP to the walkthrough. A command that needs a rule of its own is a sign the rule belongs in the contract.
 

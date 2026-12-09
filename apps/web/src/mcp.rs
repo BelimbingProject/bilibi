@@ -9,16 +9,21 @@
 //! domain or permission decision depends on. The agent's self-report may come
 //! in `params._meta` under `SelfReport::MCP_META` as well as in the header; the
 //! body's value wins, and both are evidence only.
+//!
+//! `/mcp/uploads` is the file door beside the messages: the same bearer
+//! token, a raw body, stored by Core Document's `store_file` so its page
+//! rules (size, type, scan, permission) apply, answering the `artifact_id`
+//! a document write takes.
 use crate::{
     agent_targets,
     api::{self, Exchange, Grant, Reported},
     App,
 };
 use axum::{
-    extract::{Request, State},
+    extract::{Query, Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
-    routing::any,
+    routing::{any, post},
     Router,
 };
 use bilibi_base::{
@@ -33,9 +38,12 @@ use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_tenancy::{ClientIdentity, Scope, SelfReport};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 pub fn router() -> Router<App> {
-    Router::new().route("/mcp", any(handle))
+    Router::new()
+        .route("/mcp", any(handle))
+        .route("/mcp/uploads", post(upload))
 }
 
 /// True when the header is absent or has exactly one acceptable value.
@@ -78,7 +86,13 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
         .collect();
     let accept = accept.join(",");
     if !(accept.contains("application/json") && accept.contains("text/event-stream")) {
-        return StatusCode::NOT_ACCEPTABLE.into_response();
+        return api::reply(
+            StatusCode::NOT_ACCEPTABLE,
+            json!({
+                "error": "not_acceptable",
+                "message": "Send Accept: application/json, text/event-stream on every /mcp request."
+            }),
+        );
     }
     match allowed(db, &app, api::peer_address(&request)).await {
         Ok(true) => {}
@@ -208,6 +222,132 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
         &trace.reported,
         targets,
     )
+}
+
+/// `POST /mcp/uploads?file_name=quotation.pdf`: the AI Connect file door.
+/// It takes the same bearer token as `/mcp` (audience: the MCP resource)
+/// and stores the raw body through Core Document's `store_file`, so the
+/// page's size, type, malware-scan and permission checks apply unchanged.
+/// It answers the `artifact_id` that `core.document.create` and
+/// `core.document.add_revision` take. This is a transport beside the MCP
+/// messages, not a JSON-RPC tool: an AI app sends bytes, not base64 text.
+async fn upload(State(app): State<App>, request: Request) -> Response {
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    let trace = api::trace(&request);
+    let uri = request.uri().clone();
+    let headers = request.headers().clone();
+    if !single_or_absent(&headers, "origin", |value| value == api::origin(&app)) {
+        return api::reply(StatusCode::FORBIDDEN, json!({"error": "invalid_origin"}));
+    }
+    match allowed(db, &app, api::peer_address(&request)).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, HeaderValue::from_static("60"))],
+            )
+                .into_response()
+        }
+        Err(error) => return api::unavailable(&error).into_response(),
+    }
+    let agent =
+        match api::authenticate(db, &app, &headers, &trace, Some(&api::mcp_resource(&app))).await {
+            Ok(agent) => agent,
+            Err(refusal) => return refusal.into_response(),
+        };
+    let Query(query) = match Query::<HashMap<String, String>>::try_from_uri(&uri) {
+        Ok(query) => query,
+        Err(_) => {
+            return api::error(StatusCode::BAD_REQUEST, "invalid_request").into_response();
+        }
+    };
+    let file_name = query
+        .get("file_name")
+        .map(String::as_str)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("upload");
+    db.release();
+    let bytes = match axum::body::to_bytes(
+        request.into_body(),
+        usize::try_from(bilibi_ui::upload::MAX_FILE_SIZE).unwrap_or(usize::MAX),
+    )
+    .await
+    {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return api::reply(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                json!({"error": "payload_too_large"}),
+            );
+        }
+    };
+    let stored = match app
+        .api
+        .documents
+        .store_file(
+            db,
+            &agent.scope,
+            bilibi_core::document::Upload {
+                bytes: &bytes,
+                file_name,
+            },
+        )
+        .await
+    {
+        Ok(stored) => stored,
+        Err(failure) => return document_error(failure),
+    };
+    let mut response = api::reply(
+        StatusCode::OK,
+        json!({"result": {
+            "artifact_id": stored.artifact_id,
+            "scan_status": stored.scan_status.code(),
+            "file_name": stored.file_name,
+            "content_type": stored.content_type,
+            "byte_size": stored.byte_size,
+            "sha256": stored.sha256,
+            "next": "Pass artifact_id to core.document.create or core.document.add_revision."
+        }}),
+    );
+    response.extensions_mut().insert(Exchange {
+        scope: Some(agent.scope),
+        operation: Some("core.document.store_file".into()),
+        reported: Some(trace.reported),
+        client_identity: None,
+        targets: Vec::new(),
+        refusal: None,
+        error_class: None,
+        idle_poll: false,
+    });
+    response
+}
+
+fn document_error(failure: bilibi_core::document::WriteError) -> Response {
+    use bilibi_core::document::WriteError as E;
+    match failure {
+        E::Invalid(fields) => api::reply(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({
+                "error": "invalid_input",
+                "fields": fields
+                    .iter()
+                    .map(|field| json!({"field": field.field, "message": field.message}))
+                    .collect::<Vec<_>>()
+            }),
+        ),
+        E::TooLarge { max_bytes } => api::reply(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            json!({"error": "payload_too_large", "max_bytes": max_bytes}),
+        ),
+        E::Forbidden => api::error(StatusCode::FORBIDDEN, "forbidden").into_response(),
+        E::NotFound => api::error(StatusCode::NOT_FOUND, "not_found").into_response(),
+        E::Access(error) => api::unavailable(&error).into_response(),
+        other => api::reply(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({"error": "invalid_input", "message": other.to_string()}),
+        ),
+    }
 }
 
 async fn step_up_confirm_link(

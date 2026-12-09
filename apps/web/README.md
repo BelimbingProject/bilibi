@@ -235,10 +235,18 @@ store, no server-initiated messages. The host negotiates in this order and
 answers: a foreign `Origin` is `403 invalid_origin`; an unknown
 `MCP-Protocol-Version` is `400 unsupported_protocol_version` (absent is fine);
 anything but POST is `405` with `Allow: POST`; an `Accept` lacking both
-`application/json` and `text/event-stream` is `406`; the per-sender bucket from
+`application/json` and `text/event-stream` is `406` with a JSON body naming
+the header to send; the per-sender bucket from
 `agent_api.mcp_requests_per_minute` answers `429` with `Retry-After: 60`.
 Malformed JSON is a `400` JSON-RPC parse error. Notifications answer `202` with
 no body. Bodies are capped like `/api/v1`.
+
+`POST /mcp/uploads?file_name=<name>` is the AI Connect file door beside the
+messages: a bearer-authenticated raw body (the same MCP-resource token) stored
+through Core Document's `store_file`, so the Documents page's size, type,
+malware-scan and permission checks apply. It answers the `artifact_id` that
+`core.document.create` and `core.document.add_revision` take; see
+[Documents](../core/document/README.md#files-and-uploads).
 
 `initialize`, `ping`, `tools/list`, `resources/list`, `resources/read` and
 the two notifications are public: the tool list and a card's HTML hold no data

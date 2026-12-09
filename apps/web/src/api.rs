@@ -77,6 +77,7 @@ pub struct Edge {
     pub(crate) reviews: Arc<bilibi_base::agent_api::Reviews>,
     /// Names the record kind an operation acts on, for the exchange row.
     pub(crate) records: Arc<bilibi_base::records::Records>,
+    pub(crate) documents: Arc<bilibi_core::document::Documents>,
     bulk_data: Arc<bilibi_base::bulk_data::BulkData>,
     integration: Arc<Integration>,
     pub(crate) settings: Arc<Settings>,
@@ -97,6 +98,7 @@ impl Edge {
             plans: services.get("base/agent_api.plans")?,
             reviews: services.get("base/agent_api.reviews")?,
             records: services.get(bilibi_base::records::SERVICE)?,
+            documents: services.get(bilibi_core::document::SERVICE)?,
             bulk_data: services.get(bilibi_base::bulk_data::SERVICE)?,
             integration: services.get(bilibi_base::integration::SERVICE)?,
             settings: services.get("base/settings.store")?,

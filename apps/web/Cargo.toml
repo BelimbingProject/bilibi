@@ -15,6 +15,7 @@ bilibi-ui.workspace = true
 bilibi-address.workspace = true
 bilibi-agent.workspace = true
 bilibi-company.workspace = true
+bilibi-document.workspace = true
 bilibi-geonames.workspace = true
 bilibi-portal.workspace = true
 # The operator's Tenants page, where every tenant starts.

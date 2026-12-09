@@ -173,6 +173,9 @@ pub struct Kind {
     pub id: &'static str,
     /// The Grid table's label (`Contacts`).
     pub label: &'static str,
+    /// The `base/records` kind a reference to this record uses (`person`),
+    /// when the owner registered one.
+    pub record_kind: Option<&'static str>,
     /// The module that owns the table and declared it searchable.
     pub owner: &'static str,
     pub(crate) decl: &'static Searchable,
@@ -290,6 +293,11 @@ pub(crate) fn installed(catalog: &Catalog) -> Result<&'static [Kind]> {
         return Ok(kinds);
     }
     let grid = bilibi_grid::installed()?;
+    let record_kinds = catalog
+        .entries::<bilibi_records::RecordKind>(bilibi_records::KINDS)?
+        .iter()
+        .map(Entry::get::<bilibi_records::RecordKind>)
+        .collect::<Result<Vec<_>>>()?;
     let routes = catalog
         .entries::<Route>(ROUTES)?
         .iter()
@@ -320,6 +328,10 @@ pub(crate) fn installed(catalog: &Catalog) -> Result<&'static [Kind]> {
         kinds.push(Kind {
             id: decl.table,
             label: table.label(),
+            record_kind: record_kinds
+                .iter()
+                .find(|kind| kind.table == decl.table)
+                .map(|kind| kind.key),
             owner: at.module,
             decl,
             access,

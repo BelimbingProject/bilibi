@@ -1099,7 +1099,7 @@ fn create_schema() -> Value {
         "name":{"type":"string","maxLength":255,"description":"1–255 characters; the file's name when omitted."},
         "publish_date":{"type":"string","format":"date","description":"Today in your zone when omitted."},
         "source":{"type":"string","enum":["internal","external"],"description":"internal (a stored file, the default) or external (an https link)."},
-        "artifact_id":{"type":"string","maxLength":64,"description":"An internal document's file, stored by you through the documents pages."},
+        "artifact_id":{"type":"string","maxLength":64,"description":"An internal document's file: the artifact_id the upload endpoint returned (POST the bytes to /mcp/uploads?file_name=... on this origin with Content-Type: application/octet-stream and your bearer token)."},
         "external_url":{"type":"string","maxLength":2000,"description":"An external document's https link."},
         "category":{"type":"string","maxLength":64,"x-bilibi-picklist":crate::LIST_CATEGORY,"description":"A code of the core.document.category pick-list."},
         "sub_category":{"type":"string","maxLength":64,"x-bilibi-picklist":crate::LIST_SUB_CATEGORY,"description":"A code of core.document.sub_category under the category."},
@@ -1147,7 +1147,7 @@ fn revision_schema() -> Value {
     json!({"type":"object","required":["id","version","change_log"],"properties":{
         "id":{"type":"integer","minimum":1},
         "version":{"type":"integer","minimum":1},
-        "artifact_id":{"type":"string","maxLength":64,"description":"An internal document's new file, stored by you through the documents pages."},
+        "artifact_id":{"type":"string","maxLength":64,"description":"An internal document's new file: the artifact_id the upload endpoint returned (POST the bytes to /mcp/uploads?file_name=... on this origin with Content-Type: application/octet-stream and your bearer token)."},
         "external_url":{"type":"string","maxLength":2000,"description":"An external document's new https link."},
         "revision":{"type":"integer","minimum":1,"description":"Above the latest; the latest plus one when omitted."},
         "change_log":{"type":"string","maxLength":2000,"description":"What changed, 1–2,000 characters."},
