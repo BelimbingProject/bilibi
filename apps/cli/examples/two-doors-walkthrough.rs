@@ -147,10 +147,18 @@ async fn mcp(addr: &str, token: &str, tool: &str, arguments: Value) -> Outcome<(
 
 /// One raw HTTP POST of bytes with a bearer token: the AI Connect upload
 /// door. Returns the status and the JSON answer.
-async fn post_bytes(addr: &str, token: &str, path: &str, bytes: &[u8]) -> Outcome<(u16, Value)> {
+async fn post_bytes(
+    addr: &str,
+    token: Option<&str>,
+    path: &str,
+    bytes: &[u8],
+) -> Outcome<(u16, Value)> {
     let mut stream = TcpStream::connect(addr).await?;
+    let authorization = token
+        .map(|token| format!("Authorization: Bearer {token}\r\n"))
+        .unwrap_or_default();
     let request = format!(
-        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: application/octet-stream\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n",
+        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: application/octet-stream\r\n{authorization}Content-Length: {}\r\n\r\n",
         bytes.len()
     );
     stream.write_all(request.as_bytes()).await?;
@@ -265,6 +273,26 @@ async fn main() -> Outcome {
                 &[&key, &value],
             )
             .await?;
+    }
+    // Room above the old 64 MiB buffered cap, for the optional large-upload
+    // proof below (BILIBI_LARGE_UPLOAD_PROOF=1); it moves 65 MiB, so CI keeps
+    // it off and the small uploads prove the same code path.
+    let large_proof = std::env::var("BILIBI_LARGE_UPLOAD_PROOF").is_ok();
+    if large_proof {
+        let limits = 80 * 1024 * 1024;
+        for (key, tenant, scope_type, scope_id) in [
+            ("artifacts.max_bytes", 0_i64, "global", 0_i64),
+            ("media.stream_max_bytes", 0_i64, "global", 0_i64),
+            ("core.document.max_upload_bytes", 1_i64, "tenant", 1_i64),
+        ] {
+            db.get()
+                .await?
+                .execute(
+                    "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES($1,$2,$3,$4,$5,false) ON CONFLICT (key,tenant_id,scope_type,scope_id) DO UPDATE SET value = excluded.value",
+                    &[&key, &tenant, &scope_type, &scope_id, &json!(limits)],
+                )
+                .await?;
+        }
     }
     app.services
         .get::<Media>(bilibi_media::SERVICE)?
@@ -615,8 +643,13 @@ async fn main() -> Outcome {
     );
     // Attach a file: the raw upload door, then the reviewed create.
     let bytes = b"Quotation for Mdm Tan: two chairs, RM 1,200.\n";
-    let (status, uploaded) =
-        post_bytes(&addr, &token, "/mcp/uploads?file_name=quotation.txt", bytes).await?;
+    let (status, uploaded) = post_bytes(
+        &addr,
+        Some(&token),
+        "/mcp/uploads?file_name=quotation.txt",
+        bytes,
+    )
+    .await?;
     let artifact = uploaded["result"]["artifact_id"]
         .as_str()
         .unwrap_or_default();
@@ -625,6 +658,28 @@ async fn main() -> Outcome {
         status == 200 && !artifact.is_empty(),
         &uploaded,
     );
+    // Above the old 64 MiB buffered cap: the body is streamed to disk.
+    if large_proof {
+        let mut large = String::from("Minutes:\n");
+        while large.len() < 65 * 1024 * 1024 {
+            large.push_str("line of minutes\n");
+        }
+        let (status, large_file) = post_bytes(
+            &addr,
+            Some(&token),
+            "/mcp/uploads?file_name=minutes.txt",
+            large.as_bytes(),
+        )
+        .await?;
+        checks.expect(
+            "a 65 MiB upload streams through with its artifact_id",
+            status == 200
+                && large_file["result"]["artifact_id"].is_string()
+                && large_file["result"]["byte_size"].as_u64() == Some(large.len() as u64),
+            &large_file,
+        );
+    }
+
     let document = json!([{"key":"core.document.create","input":{
         "name":"Quotation for Mdm Tan",
         "source":"internal",
@@ -639,6 +694,42 @@ async fn main() -> Outcome {
     );
     let (attached, failed) = mcp(&addr, &token, "commit", json!({"operations": document})).await?;
     checks.expect("the uploaded file becomes a document", !failed, &attached);
+
+    // A hosted client that cannot send raw HTTP asks for a short-lived link.
+    let link = json!([{"key":"core.document.upload_link","input":{"file_name":"ticket.txt"}}]);
+    let (link_plan, _) = mcp(&addr, &token, "plan", json!({"operations": link})).await?;
+    checks.expect(
+        "an upload link plans",
+        link_plan["valid"] == true,
+        &link_plan,
+    );
+    let (made, failed) = mcp(
+        &addr,
+        &token,
+        "commit",
+        json!({"operations": link_plan["operations"]}),
+    )
+    .await?;
+    let made = &made["results"][0]["result"]["result"];
+    let url = made["url"].as_str().unwrap_or_default();
+    checks.expect(
+        "the upload link is returned once, with its expiry",
+        !failed && !url.is_empty() && made["expires_at"].is_string(),
+        made,
+    );
+    let path = url.strip_prefix(&origin).unwrap_or(url);
+    let (status, ticket_file) = post_bytes(&addr, None, path, b"Ticket upload.\n").await?;
+    checks.expect(
+        "the upload link takes one file without a bearer token",
+        status == 200 && ticket_file["result"]["artifact_id"].is_string(),
+        &ticket_file,
+    );
+    let (spent, _) = post_bytes(&addr, None, path, b"Ticket upload again.\n").await?;
+    checks.expect(
+        "the upload link is spent after one use",
+        spent == 404,
+        spent,
+    );
 
     // The command line saves what was reviewed: a slow approval changes nothing.
     let (planned, _) = cli
@@ -764,7 +855,7 @@ async fn main() -> Outcome {
         bad_plan["valid"] == false && bad_plan.to_string().contains("not valid base64"),
         &bad_plan["results"],
     );
-    let (status, unnamed) = post_bytes(&addr, &token, "/mcp/uploads", bytes).await?;
+    let (status, unnamed) = post_bytes(&addr, Some(&token), "/mcp/uploads", bytes).await?;
     checks.expect(
         "an upload without a file name is an invalid request",
         status == 400 && unnamed["error"] == "invalid_request",

@@ -125,6 +125,51 @@ impl Media {
         Ok((bytes.ok_or(Error::StorageUnavailable)?, slot))
     }
 
+    /// Copies the whole attachment into `writer` for upload settlement that
+    /// stores it from a file, never holding it whole. Waits for a settlement
+    /// slot (never a browser stream slot), and makes the same owner, scan and
+    /// download-audit checks as [`Media::read_attachment`]. The caller flushes
+    /// `writer`; a failure leaves a partial private file to be discarded.
+    pub async fn copy_attachment_to<W: tokio::io::AsyncWrite + Unpin>(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        public_id: &str,
+        writer: &mut W,
+    ) -> Result<u64> {
+        let (asset, roots) = {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            let (asset, _) = self.downloadable(&**client, scope, public_id).await?;
+            let roots = self.disks(&**client).await?;
+            (asset, roots)
+        };
+        release_if_idle(db);
+        let _slot = streams::settlements()
+            .acquire()
+            .await
+            .map_err(|_| Error::StorageUnavailable)?;
+        let opened = storage::open(&roots, &asset.disk, &asset.key)
+            .await?
+            .ok_or(Error::StorageUnavailable)?;
+        let mut reader = opened.into_reader();
+        let copied = tokio::io::copy(&mut reader, writer)
+            .await
+            .map_err(|_| Error::StorageUnavailable)?;
+        {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            let (current, trail) = self.downloadable(&**client, scope, public_id).await?;
+            if current.asset.id != asset.asset.id
+                || current.disk != asset.disk
+                || current.key != asset.key
+            {
+                return Err(Error::NotFound);
+            }
+            audit_download(&**client, scope, DOWNLOADED, trail).await?;
+        }
+        release_if_idle(db);
+        Ok(copied)
+    }
+
     /// [`Media::open_attachment`] narrowed to one byte range, for a player that
     /// seeks. The stream's [`FileStream::part`] says what it yields: the whole
     /// file when `range` is `None`, the range's bytes, or none when the range

@@ -34,11 +34,19 @@ use bilibi_base::{
     },
     integration::Target,
 };
+use bilibi_core::document::StreamUpload;
 use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_tenancy::{ClientIdentity, Scope, SelfReport};
+use futures_util::Stream;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    io,
+    pin::Pin,
+    task::{Context, Poll},
+};
+use tokio::io::{AsyncRead, ReadBuf};
 
 pub fn router() -> Router<App> {
     Router::new()
@@ -226,15 +234,22 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
 
 /// `POST /mcp/uploads?file_name=quotation.pdf`: the AI Connect file door.
 /// It takes the same bearer token as `/mcp` (audience: the MCP resource)
-/// and stores the raw body through Core Document's `store_file`, so the
-/// page's type, malware-scan and permission checks apply, with the body
-/// capped at `UPLOAD_LIMIT`. It answers the `artifact_id` that
-/// `core.document.create` and `core.document.add_revision` take.
+/// and streams the raw body through Core Document's file rules, so the
+/// page's type, malware-scan and permission checks apply. It answers the
+/// `artifact_id` that `core.document.create` and
+/// `core.document.add_revision` take.
+///
+/// `POST /mcp/uploads?ticket=<token>` is the short-lived, single-use form
+/// `core.document.upload_link` issues: no bearer token, the ticket names its
+/// file, and its owner and workplace are re-proved before the bytes arrive.
 async fn upload(State(app): State<App>, request: Request) -> Response {
     let mut unit = app.pool.open();
     let db = &mut unit;
     let trace = api::trace(&request);
     let headers = request.headers().clone();
+    let query = Query::<HashMap<String, String>>::try_from_uri(request.uri())
+        .map(|Query(query)| query)
+        .unwrap_or_default();
     if !single_or_absent(&headers, "origin", |value| value == api::origin(&app)) {
         return api::reply(StatusCode::FORBIDDEN, json!({"error": "invalid_origin"}));
     }
@@ -249,21 +264,50 @@ async fn upload(State(app): State<App>, request: Request) -> Response {
         }
         Err(error) => return api::unavailable(&error).into_response(),
     }
-    let (scope, reported, mut response, refusal) =
+    let ticket = query
+        .get("ticket")
+        .filter(|ticket| !ticket.is_empty())
+        .cloned();
+    let (scope, reported, mut response, refusal) = if let Some(ticket) = ticket {
+        let reader = BodyReader::new(request.into_body());
+        let (response, refusal) = match app
+            .api
+            .documents
+            .store_link_upload(db, &ticket, reader)
+            .await
+        {
+            Ok(stored) => (api::reply(StatusCode::OK, uploaded(stored)), None),
+            Err(error) => {
+                let (response, refusal) = document_error(error);
+                (*response, refusal)
+            }
+        };
+        (None, trace.reported, response, refusal)
+    } else {
         match api::authenticate(db, &app, &headers, &trace, Some(&api::mcp_resource(&app))).await {
             Ok(agent) => {
                 let scope = agent.scope.over_mcp();
-                let (response, refusal) = match store_upload(db, &app, &scope, request).await {
-                    Ok(body) => (api::reply(StatusCode::OK, body), None),
-                    Err((response, refusal)) => (*response, refusal),
-                };
+                let (response, refusal) =
+                    match store_upload(db, &app, &scope, &query, request).await {
+                        Ok(body) => (api::reply(StatusCode::OK, body), None),
+                        Err((response, refusal)) => (*response, refusal),
+                    };
                 (Some(scope), agent.trace.reported, response, refusal)
             }
             Err(refused) => (None, trace.reported, refused.into_response(), None),
-        };
+        }
+    };
     if response.status() == StatusCode::UNAUTHORIZED {
         response = challenge(&app, response);
     }
+    // A ticket lives in the query, and the answer may carry a fresh one.
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
     response.extensions_mut().insert(Exchange {
         scope,
         operation: Some("core.document.store_file".into()),
@@ -277,9 +321,6 @@ async fn upload(State(app): State<App>, request: Request) -> Response {
     response
 }
 
-/// The largest body `/mcp/uploads` buffers.
-const UPLOAD_LIMIT: u64 = bilibi_ui::upload::MAX_FILE_SIZE;
-
 /// A refused upload's answer and the policy refusal to note on the connection.
 type Refused = (Box<Response>, Option<String>);
 
@@ -287,12 +328,13 @@ async fn store_upload(
     db: &mut Db,
     app: &App,
     scope: &Scope,
+    query: &HashMap<String, String>,
     request: Request,
 ) -> Result<Value, Refused> {
-    let file_name = Query::<HashMap<String, String>>::try_from_uri(request.uri())
-        .ok()
-        .and_then(|Query(mut query)| query.remove("file_name"))
+    let file_name = query
+        .get("file_name")
         .filter(|name| !name.is_empty())
+        .cloned()
         .ok_or_else(|| {
             (
                 Box::new(api::reply(
@@ -303,43 +345,72 @@ async fn store_upload(
             )
         })?;
     db.release();
-    let bytes = axum::body::to_bytes(
-        request.into_body(),
-        usize::try_from(UPLOAD_LIMIT).unwrap_or(usize::MAX),
-    )
-    .await
-    .map_err(|_| {
-        (
-            Box::new(api::reply(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                json!({"error": "payload_too_large", "max_bytes": UPLOAD_LIMIT}),
-            )),
-            None,
-        )
-    })?;
+    let reader = BodyReader::new(request.into_body());
     let stored = app
         .api
         .documents
-        .store_file(
-            db,
-            scope,
-            bilibi_core::document::Upload {
-                bytes: &bytes,
-                file_name: &file_name,
-            },
-        )
+        .store_file_stream(db, scope, StreamUpload { file_name, reader })
         .await
         .map_err(document_error)?;
-    Ok(json!({"result": {
+    Ok(uploaded(stored))
+}
+
+fn uploaded(stored: bilibi_core::document::StoredFile) -> Value {
+    json!({"result": {
         "artifact_id": stored.artifact_id,
         "scan_status": stored.scan_status.code(),
         "file_name": stored.file_name,
         "content_type": stored.content_type,
         "byte_size": stored.byte_size,
         "sha256": stored.sha256,
-        "max_bytes": UPLOAD_LIMIT,
+        "max_bytes": stored.max_bytes,
         "next": "Pass artifact_id to core.document.create or core.document.add_revision."
-    }}))
+    }})
+}
+
+/// The request body as an `AsyncRead` the document store can stream.
+struct BodyReader {
+    stream: axum::body::BodyDataStream,
+    current: Vec<u8>,
+    offset: usize,
+}
+impl BodyReader {
+    fn new(body: axum::body::Body) -> Self {
+        Self {
+            stream: body.into_data_stream(),
+            current: Vec::new(),
+            offset: 0,
+        }
+    }
+}
+impl AsyncRead for BodyReader {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.as_mut().get_mut();
+        loop {
+            if this.offset < this.current.len() {
+                let rest = &this.current[this.offset..];
+                let take = rest.len().min(buf.remaining());
+                buf.put_slice(&rest[..take]);
+                this.offset += take;
+                return Poll::Ready(Ok(()));
+            }
+            match Pin::new(&mut this.stream).poll_next(cx) {
+                Poll::Ready(Some(Ok(chunk))) => {
+                    this.current = chunk.to_vec();
+                    this.offset = 0;
+                }
+                Poll::Ready(Some(Err(_))) => {
+                    return Poll::Ready(Err(io::Error::other("the upload body failed")))
+                }
+                Poll::Ready(None) => return Poll::Ready(Ok(())),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    }
 }
 
 fn document_error(failure: bilibi_core::document::WriteError) -> Refused {
@@ -357,7 +428,7 @@ fn document_error(failure: bilibi_core::document::WriteError) -> Refused {
         ),
         E::TooLarge { max_bytes } => (
             StatusCode::PAYLOAD_TOO_LARGE,
-            json!({"error": "payload_too_large", "max_bytes": max_bytes.min(UPLOAD_LIMIT)}),
+            json!({"error": "payload_too_large", "max_bytes": max_bytes}),
         ),
         E::Forbidden | E::Access(Error::Forbidden) => {
             (StatusCode::FORBIDDEN, json!({"error": "forbidden"}))

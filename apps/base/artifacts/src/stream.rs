@@ -26,6 +26,20 @@ impl Artifacts {
 }
 
 impl<O: Owner> Owned<'_, O> {
+    /// `put` for a document already in a file: the same checks and metadata,
+    /// read from the file instead of held in memory.
+    pub async fn put_file(
+        &self,
+        db: &mut Db,
+        reference: Reference,
+        file: std::fs::File,
+        content_type: &str,
+    ) -> Result<Metadata> {
+        let payload = storage::Payload::File(Arc::new(file));
+        self.store(db, reference, payload, content_type, (None, None), None)
+            .await
+    }
+
     /// `put_expiring` for a document already in a file.
     pub async fn put_file_expiring(
         &self,

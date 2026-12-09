@@ -54,6 +54,8 @@ pub const EXPIRED: &str = "expired";
 
 /// The tenant's upload limit in bytes, never above `artifacts.max_bytes`.
 pub const MAX_UPLOAD_BYTES: &str = "core.document.max_upload_bytes";
+/// How long a short-lived AI upload link stays valid.
+pub const UPLOAD_LINK_MINUTES: &str = "core.document.upload_link_minutes";
 /// The file types the tenant accepts, from `FILE_TYPES`.
 pub const ALLOWED_TYPES: &str = "core.document.allowed_types";
 /// Minimum number of days to keep each newly attached private revision.
@@ -245,6 +247,19 @@ inventory::submit! { Contribution::new(DEFINITIONS, MAX_UPLOAD_BYTES, provenance
         group: "Documents",
         label: "Largest document file (bytes)",
         help: "The largest file a document revision may have. The server's private document limit still applies.",
+        capability: None,
+        reveal_duration_ms: 5_000,
+    }),
+})) }
+// A single-use link an AI app that cannot hold the bearer token can post a
+// file to. Short by default: it is a credential in a URL.
+inventory::submit! { Contribution::new(DEFINITIONS, UPLOAD_LINK_MINUTES, provenance!(), &Setting::Definition(Definition {
+    value_type: ValueType::Integer, scopes: &[ScopeKind::Global, ScopeKind::Tenant], default: || json!(15),
+    nullable: false, encrypted: false, minimum: Some(1.0), maximum: Some(60.0), validator: None,
+    editor: Some(Editor {
+        group: "Documents",
+        label: "Upload link lifetime (minutes)",
+        help: "How long a single-use upload link made by an AI app stays valid. It works once.",
         capability: None,
         reveal_duration_ms: 5_000,
     }),

@@ -289,6 +289,16 @@ impl Media {
         Ok((max, types))
     }
 
+    /// The largest file a module may stream to disk (`media.stream_max_bytes`),
+    /// so an owner can report and pre-check the same ceiling Media enforces.
+    pub async fn stream_limit(&self, db: &Db) -> Result<u64> {
+        let client = db.get().await?;
+        self.setting(&**client, "media.stream_max_bytes")
+            .await?
+            .as_u64()
+            .ok_or(Error::InvalidRules)
+    }
+
     /// Row lookup scoped to the tenant: another tenant's id is simply absent.
     async fn fetch(
         &self,
