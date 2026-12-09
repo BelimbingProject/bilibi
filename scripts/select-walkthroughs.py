@@ -175,11 +175,20 @@ def changed_files(base):
 
 # Walkthrough jobs: each takes about this many seconds, running
 # WALKTHROUGH_PARALLEL walkthroughs at once, and a run uses at most this many
-# besides the mounted one. Every job starts from the one shared build, so a job
-# costs little more than its walkthroughs; the cap keeps one pull request from
-# taking most of the shared runners.
+# besides the reports timing job and the mounted one. Every job starts from the
+# one shared build, so a job costs little more than its walkthroughs; the cap
+# keeps one pull request from taking most of the shared runners.
 JOB_SECONDS = 300
 MAX_JOBS = 6
+# `reports` proves eight oversight children overlap under 2.1s: each child's
+# audit insert sleeps 0.3s and the default concurrency is 4, so the bound is
+# two waves plus the queries. Greedy packing can seat it beside a long
+# neighbour. On the AI bot chat pull request that neighbour was bulk-import,
+# which held the job's Postgres for the whole step, and the proof took 2.66s,
+# 2.73s and 3.05s with every child still ok. A new walkthrough changes the
+# packing, so the neighbour is not stable. Its own job keeps the bound meaning
+# overlap. docs/runtime-parity.md, "The reports timing proof runs alone".
+ALONE = frozenset({'reports'})
 # A walkthrough with no recorded time yet.
 UNTIMED_SECONDS = 30
 
@@ -196,16 +205,24 @@ def recorded_seconds(folder):
 
 
 def jobs(chosen, seconds, parallel):
-    """Spread the walkthroughs over jobs: the mounted ones together, the rest by time."""
+    """Spread the walkthroughs over jobs: the mounted ones together, the rest by time.
+
+    Names in `ALONE` each get their own job, outside the six. See `ALONE`.
+    """
     timed = lambda entry: seconds.get(entry['name'], UNTIMED_SECONDS)
-    rest = sorted((entry for entry in chosen if entry['group'] != 'mounted'), key=timed, reverse=True)
+    mounted = [entry for entry in chosen if entry['group'] == 'mounted']
+    alone = [entry for entry in chosen if entry['name'] in ALONE and entry['group'] != 'mounted']
+    rest = sorted((entry for entry in chosen
+                   if entry['group'] != 'mounted' and entry['name'] not in ALONE),
+                  key=timed, reverse=True)
     count = max(1, min(MAX_JOBS, -(-sum(map(timed, rest)) // (JOB_SECONDS * parallel)))) if rest else 0
     bins = [[] for _ in range(count)]
     for entry in rest:
         min(bins, key=lambda names: sum(map(timed, names))).append(entry)
     bins = [names for names in bins if names]
     planned = [(f'{index} of {len(bins)}', names, parallel) for index, names in enumerate(bins, 1)]
-    mounted = [entry for entry in chosen if entry['group'] == 'mounted']
+    for entry in alone:
+        planned.append((entry['name'], [entry], 1))
     if mounted:
         # The mounted group changes the checkout, so it runs one at a time.
         planned.append(('mounted', mounted, 1))

@@ -1959,6 +1959,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await;
     let elapsed = started.elapsed();
     client.batch_execute("DROP TRIGGER r1_delay_oversight_child ON base_audit_actions; DROP FUNCTION r1_delay_oversight_child(); DELETE FROM base_tenancy_oversight WHERE tenant_id BETWEEN 10001 AND 10008;").await?;
+    // Under 2.1s is two overlapped waves of the 0.3s sleep (concurrency 4).
+    // Eight in a row is 2.4s before the queries. CI runs this walkthrough in
+    // its own job so a long neighbour cannot queue the sleeps; the bound stays
+    // 2.1s. docs/runtime-parity.md, "The reports timing proof runs alone".
     checks.check(
         "eight delayed oversight children finish concurrently",
         elapsed < Duration::from_millis(2100)
