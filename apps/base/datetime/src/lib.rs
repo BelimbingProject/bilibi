@@ -326,6 +326,28 @@ impl DisplayPolicy {
         Ok(mode)
     }
 
+    /// Stores `mode` only while the person has no stored mode. The check and
+    /// the write are one locked settings operation, so a capture that arrives
+    /// after an explicit choice leaves that choice alone. Returns whether it
+    /// stored the mode.
+    pub async fn put_mode_if_unset(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        actor: &Scope,
+        mode: &str,
+    ) -> Result<bool> {
+        let mode = Mode::parse(mode).ok_or(Error::Invalid)?;
+        self.settings
+            .put_if_absent(
+                tx,
+                actor,
+                Target::User { company: None },
+                MODE_KEY,
+                json!(mode.as_str()),
+            )
+            .await
+    }
+
     pub async fn delete_mode(&self, tx: &mut MutationTransaction<'_>, actor: &Scope) -> Result<()> {
         self.settings
             .delete(tx, actor, Target::User { company: None }, MODE_KEY)

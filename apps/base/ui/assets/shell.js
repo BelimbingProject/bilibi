@@ -71,7 +71,7 @@
     if (!zone) return
     captureStarted = true
     captureAbort = new AbortController()
-    accountRequest('/preferences', {method: 'POST', signal: captureAbort.signal, body: JSON.stringify({kind: 'timezone', value: 'local'})})
+    accountRequest('/preferences', {method: 'POST', signal: captureAbort.signal, body: JSON.stringify({kind: 'timezone', value: 'local', capture: true})})
       .then((response) => (response.ok ? response.json() : Promise.reject(response.status)))
       .then((reply) => { if (root.hasAttribute('data-capture-timezone')) applySavedMode(root, reply.mode) })
       .catch(() => { if (root.hasAttribute('data-capture-timezone')) captureStarted = false })

@@ -132,7 +132,9 @@ absence of a row); time-display mode and locale are the existing
 `ui.timezone.mode` and `ui.locale` values written through their owners
 (`base/datetime`, `base/locale`). On a first sign-in, when the person has
 no stored time display and the browser reports a time zone, the shell saves
-mode `local`, whether or not a site zone is set. Without a browser zone nothing
+mode `local` through `capture_local_time_display`, which writes only while no
+mode is stored (one locked settings operation), whether or not a site zone is
+set. Without a browser zone nothing
 is saved: the clock is the site zone, or UTC when there is none. A saved
 Company, Local or UTC choice is left alone, and an explicit choice made while
 the first-sign-in save is pending or retrying ends it, so a late reply cannot

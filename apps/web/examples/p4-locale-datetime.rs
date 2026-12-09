@@ -363,6 +363,47 @@ async fn main() -> Result<()> {
         .display(&**client, &actor, Some(company), "en-MY")
         .await?;
     show("mode deleted -> declared default", &display);
+    println!("== A late first-sign-in capture cannot replace an explicit choice");
+    for chosen in [Mode::Utc, Mode::Company] {
+        let mut tx = boundary
+            .begin(client, actor.mutation_context("p4.datetime.capture"))
+            .await?;
+        policy.put_mode(&mut tx, &actor, chosen.as_str()).await?;
+        let captured = policy.put_mode_if_unset(&mut tx, &actor, "local").await?;
+        tx.commit().await?;
+        let kept = policy
+            .display(&**client, &actor, Some(company), "en-MY")
+            .await?;
+        println!(
+            "  chosen={} capture wrote={captured} mode now={}",
+            chosen.as_str(),
+            kept.mode.as_str()
+        );
+        if captured || kept.mode != chosen {
+            return Err(Error::Invalid);
+        }
+    }
+    let mut tx = boundary
+        .begin(client, actor.mutation_context("p4.datetime.capture"))
+        .await?;
+    policy.delete_mode(&mut tx, &actor).await?;
+    let captured = policy.put_mode_if_unset(&mut tx, &actor, "local").await?;
+    tx.commit().await?;
+    let captured_display = policy
+        .display(&**client, &actor, Some(company), "en-MY")
+        .await?;
+    println!(
+        "  unchosen: capture wrote={captured} mode now={}",
+        captured_display.mode.as_str()
+    );
+    if !captured || captured_display.mode != Mode::Local {
+        return Err(Error::Invalid);
+    }
+    let mut tx = boundary
+        .begin(client, actor.mutation_context("p4.datetime.capture"))
+        .await?;
+    policy.delete_mode(&mut tx, &actor).await?;
+    tx.commit().await?;
     let r = display.render(at("2026-10-14T16:30:45Z"), Format::Time, Precision::Second);
     println!(
         "  time with seconds: {}   iso attribute: {}",

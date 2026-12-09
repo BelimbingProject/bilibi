@@ -684,6 +684,9 @@ fn refusal(error: PreferenceError, code: &str) -> std::result::Result<Response, 
 struct Preference {
     kind: String,
     value: String,
+    /// The shell's first-sign-in capture: save `local` only while nothing is stored.
+    #[serde(default)]
+    capture: bool,
 }
 
 /// `POST /preferences`: the shell's theme and time-display choosers. The
@@ -701,17 +704,25 @@ pub async fn save(
     if !["theme", "timezone", "locale"].contains(&preference.kind.as_str()) {
         return Err(Error::Invalid.into());
     }
-    if let Err(error) = app
-        .user
-        .save_preference(
-            db,
-            &credential,
-            &scope.csrf,
-            &preference.kind,
-            &preference.value,
-        )
-        .await
-    {
+    if preference.capture && (preference.kind != "timezone" || preference.value != "local") {
+        return Err(Error::Invalid.into());
+    }
+    let saved = if preference.capture {
+        app.user
+            .capture_local_time_display(db, &credential, &scope.csrf)
+            .await
+    } else {
+        app.user
+            .save_preference(
+                db,
+                &credential,
+                &scope.csrf,
+                &preference.kind,
+                &preference.value,
+            )
+            .await
+    };
+    if let Err(error) = saved {
         return refusal(error, "invalid_preference");
     }
     let saved = app.user.presentation(db, &scope).await?;

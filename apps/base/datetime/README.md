@@ -14,6 +14,9 @@ definitions and the request-scoped display context presentation renders with.
   editor and writes through Settings under its own capability; Base never
   queries Core. Editor metadata is attached by P3.
 - `ui.timezone.mode` — the actor's own `company | local | utc`, default `company`.
+  `DisplayPolicy::put_mode_if_unset` stores one only while the person has none,
+  under the settings lock, so the first-sign-in capture cannot replace a choice
+  made while it was in flight.
 - `DisplayPolicy::display(client, actor, company, locale)` returns a
   `DisplayContext { mode, timezone, locale }`. The locale is the one the caller
   already resolved; pass `bilibi_locale::Resolved::locale`. `company` is a
