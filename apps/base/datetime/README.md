@@ -28,7 +28,10 @@ definitions and the request-scoped display context presentation renders with.
   texts (`company`, `utc`), the mode's own `text` and an RFC 3339 `iso` value.
   The shared timestamp template must emit both (`data-text-company`,
   `data-text-utc`) so the browser follows a mode change by copying a server
-  string; `Local` is the only mode the browser formats. Dates are zone-free
+  string; `Local` is the only mode the browser formats. Outside a browser
+  (mail, exports, a client without scripts) `Local` reads as the site zone,
+  the same fallback `Clock::resolve` uses, so a server-rendered time is never
+  silently UTC. Dates are zone-free
   (`render_date`). Format is `6 Nov 2026` for a date and `6 Nov 2026, 09:13`
   plus a zone abbreviation for a date and time; the `local` mode in the browser
   writes the same shape, and the shared date input (`forms::input` with

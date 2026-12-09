@@ -21,6 +21,7 @@
 use crate::store::Store;
 use crate::{Document, EmailOutcome, WriteResult, MANAGE, VIEW};
 use bilibi_database::{Change, Db, Error, MutationTransaction, Result};
+use bilibi_datetime::{DisplayPolicy, Format, Precision};
 use bilibi_mail::{Address, Mailer};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_queue::{
@@ -222,6 +223,7 @@ impl Store<'_> {
 pub(crate) struct EmailJob {
     pub mailer: Arc<Mailer>,
     pub locales: Arc<bilibi_locale::Locales>,
+    pub display: Arc<DisplayPolicy>,
     pub templates: Arc<bilibi_templates::Templates>,
     pub authentication: Arc<Authentication>,
     /// The public origin the link points at (`APP_ORIGIN`).
@@ -308,8 +310,22 @@ impl EmailJob {
         let name: String = current.get(0);
         let ends = current
             .get::<_, Option<std::time::SystemTime>>(1)
-            .and_then(|t| jiff::Timestamp::try_from(t).ok())
-            .map(|t| t.strftime("%Y-%m-%d %H:%M UTC").to_string());
+            .and_then(|t| jiff::Timestamp::try_from(t).ok());
+        let company =
+            bilibi_party_ids::OrganisationId::new(current.get(2)).map_err(|_| Error::Internal)?;
+        let locale = self.locales.resolve(&**client, &to, None).await?.locale;
+        // The mail has no browser to format `Local`: the display context reads
+        // it as the site zone, and Company and UTC stay themselves. A failed
+        // preference read falls back to the stored UTC text rather than
+        // failing the delivery.
+        let display = self
+            .display
+            .display(&**client, &to, Some(company), locale)
+            .await;
+        let ends = ends.map(|t| match &display {
+            Ok(display) => display.render(t, Format::DateTime, Precision::Minute).text,
+            Err(_) => t.strftime("%Y-%m-%d %H:%M UTC").to_string(),
+        });
         let mut values = vec![
             ("sender_name", Fact::Text(&scope.user_name)),
             ("document_name", Fact::Text(&name)),
@@ -322,9 +338,6 @@ impl EmailJob {
         } else {
             &[]
         };
-        let company =
-            bilibi_party_ids::OrganisationId::new(current.get(2)).map_err(|_| Error::Internal)?;
-        let locale = self.locales.resolve(&**client, &to, None).await?.locale;
         let wording = self
             .templates
             .wording(

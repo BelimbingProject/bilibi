@@ -132,10 +132,9 @@ impl DisplayContext {
             .unwrap_or_else(|_| utc.clone());
         Rendered {
             iso: instant.to_string(),
-            text: if self.mode == Mode::Company {
-                company.clone()
-            } else {
-                utc.clone()
+            text: match self.mode {
+                Mode::Company | Mode::Local => company.clone(),
+                Mode::Utc => utc.clone(),
             },
             company,
             utc,
@@ -214,7 +213,9 @@ pub struct Rendered {
     pub iso: String,
     pub company: String,
     pub utc: String,
-    /// The text for the context's own mode (`utc` text for `Local`).
+    /// The text for the context's own mode. `Local` is formatted by the
+    /// browser, so outside one it reads as the site zone (`company`), never
+    /// a silent UTC; `Utc` is the UTC text.
     pub text: String,
     pub mode: Mode,
 }

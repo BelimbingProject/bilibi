@@ -134,7 +134,9 @@ absence of a row); time-display mode and locale are the existing
 no stored time display and the browser reports a time zone, the shell saves
 mode `local`, whether or not a site zone is set. Without a browser zone nothing
 is saved: the clock is the site zone, or UTC when there is none. A saved
-Company, Local or UTC choice is left alone, and nothing is saved while impersonating. Pins are `user_pins`: one row per normalized
+Company, Local or UTC choice is left alone, and an explicit choice made while
+the first-sign-in save is pending or retrying ends it, so a late reply cannot
+overwrite the choice. Nothing is saved while impersonating. Pins are `user_pins`: one row per normalized
 URL per account (path with trailing slash, fragment and host dropped, query
 sorted; `url_hash` is md5 of it), up to 8192 bytes per URL and at most 100 pins, written under a lock on the
 account's row. A URL that would leave the site, or an icon name the UI catalogue does not know, is refused. Pins to a page this
