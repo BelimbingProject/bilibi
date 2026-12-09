@@ -668,8 +668,10 @@ async fn main() -> Outcome {
             "content":content
         }}])
     };
-    // 8 MiB of "a", and one byte more, as base64.
-    let largest = inline(format!("{}YWE=", "YWFh".repeat(2_796_202)));
+    // 8 MiB of text, and one byte more of "a", as base64. The first line
+    // matters: libmagic 5.46 takes a file of one repeated letter for a tape
+    // image.
+    let largest = inline(format!("TWludXRlczoK{}YWE=", "YWFh".repeat(2_796_199)));
     let (inline_plan, _) = mcp(&addr, &token, "plan", json!({"operations": largest})).await?;
     checks.expect(
         "an 8 MiB file plans from tool calls alone, without being echoed",
