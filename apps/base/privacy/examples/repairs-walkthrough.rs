@@ -690,6 +690,12 @@ async fn main() -> Result<()> {
     hurry(&client, bilibi_privacy::FINISH_WORKER, first.id, false).await?;
     let first = settle(&privacy, &client, &second.scope, first.id, 90).await?;
     summary(&first);
+    // The finish job removes unfiled exports after the completion commits.
+    let removed = format!(
+        "SELECT count(*) FROM base_artifacts WHERE public_id='{}' AND deleted_at IS NOT NULL",
+        orphans[0]
+    );
+    reach(&client, &removed, 1, 90).await?;
     let live = documents(&client, first.id, "export").await?;
     check(
         first.status == "completed"
