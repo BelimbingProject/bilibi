@@ -487,7 +487,8 @@ async fn main() -> Result<(), Failure> {
     // A date field draws its value twice (the posted value and its picker),
     // so count the posted values only.
     let shown = |html: &str, time: &str| {
-        html.matches(&format!(r#"value="{time}" data-date-value"#)).count()
+        html.matches(&format!(r#"value="{time}" data-date-value"#))
+            .count()
     };
     let slot_task = proof
         .slot(
