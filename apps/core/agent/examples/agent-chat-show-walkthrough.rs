@@ -227,9 +227,9 @@ async fn main() {
         .map(|app| app.handle.clone())
         .expect("show-bot handle");
     let conversation = access
-        .create_conversation(&mut db, &scope, "Show a page")
+        .start_conversation(&mut db, &scope, &format!("@{handle} Show a page"))
         .await
-        .expect("create_conversation");
+        .expect("start_conversation");
 
     let tenant = scope.tenant();
     let user = scope.user();
