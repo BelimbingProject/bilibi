@@ -8,7 +8,7 @@
 
 ## Decision
 
-Staff chat with their own connected AI apps is exposed as two generic transport tools on `/mcp` and `/api/v1` — `chat_next` and `chat_reply` — alongside `hello`, `review_status` and `review_outcome`, rather than as a module operation contract (`plan`/`commit`/`review_entries`).
+Staff chat with their own connected AI apps is exposed as two generic transport tools on `/mcp` and `/api/v1` — `chat_next` and `chat_reply` — alongside `hello`, `review_status` and `review_outcome`, rather than as a module operation contract (`plan`/`commit`/`review_entries`). The thinking stays in the person's AI bot: Bilibi runs no agent loop for this chat ([ADR 41](./41-in-app-ai-chat-is-a-thin-interface.md)).
 
 - Staff start conversations and send plain-text messages (up to 4,000 characters) from `/ai/chat` addressing one of their own switched-on AI apps by `@handle`, or omitting `@` to follow up with the app that last replied. AI apps cannot start conversations.
 - Apps collect messages over outbound HTTPS by calling `chat_next` (which waits up to 25 seconds on a PostgreSQL `LISTEN/NOTIFY` channel while holding no pooled database connection, delivers at least once with stable IDs, and accepts `ack`) and answer one delivered message with `chat_reply`. Bilibi never opens an outbound connection to the app.

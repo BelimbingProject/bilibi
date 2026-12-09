@@ -7,6 +7,16 @@
 
 Each record states one decision, its context and its consequences. The architecture overview is [`../README.md`](../README.md).
 
+## Records are a reference, not law
+
+A record shows the best thinking when the record was written.
+Follow records by default.
+Do not let a stale record block a better design or a better user experience.
+When you learn a fact that makes a record wrong or out of date, propose the change.
+Then amend that record, or supersede that record with a new record, in the same pull request, and say why.
+The owner decides.
+The reasons, the rejected alternatives and **Revisit when** show whether a record is stale when circumstances change.
+
 ## When to write a record
 
 Write one only when a change departs from Bilibi's existing conventions, or picks between real options whose effect lasts beyond the change, so that a later contributor would otherwise ask "why is it like this?" or undo it. Do not write one when the implementation is straightforward and follows the norm: the code, the module's contract and the PR description are enough.
@@ -27,6 +37,8 @@ Delete a record only when it never warranted one under the [when-to-write rule](
 
 Every record carries these header lines: Document Type, Status, Agents, Scope, Last Updated.
 
+The body follows [Record shape](#record-shape).
+
 `**Agents:**` lists who wrote and who reviewed the record. Each agent is written as `harness/model-version-effort`, in lower case. The value is self-reporting: what the agent reports about itself.
 
 - One agent: `claude-cloud/sonnet-5.5-default`
@@ -34,6 +46,14 @@ Every record carries these header lines: Document Type, Status, Agents, Scope, L
 - Other examples: `amp/gpt-6-astra-high`, `codex/gpt-6.1-sol-high`, `codex/gpt-6.1-terra-medium`, `codex/gpt-daybreak-blue-medium`. The model part names the specific model (for example Luna, Terra, Sol, Astra or Daybreak), never only the family such as `gpt-6`.
 - A reviewer is appended after the review.
 - If the agent does not know a part, it asks the user who is using the harness (the person who chose the model there, normally the account the agent acts for) and writes what that user says. It never asks the installation owner or a Bilibi administrator. It never guesses. Omit a part nobody can give.
+
+## Record shape
+
+Every record has these parts, in this order: Context, Decision, Rejected alternatives, Consequences, Revisit when.
+
+- Context and Decision say why, not only what was chosen.
+- Rejected alternatives names each option that was set aside, and why that option was set aside.
+- **Revisit when** names the concrete changes in circumstances that would make the record worth reopening. Keep that section short.
 
 ## Numbering
 
@@ -62,6 +82,7 @@ Every record carries these header lines: Document Type, Status, Agents, Scope, L
 | [10 Queued jobs call operation contracts for CSV import, export and bulk updates](./10-queued-jobs-call-contracts.md) | Proposed |
 | [39 Universal contract-driven imports, AI Connect fast load and live run controls](./39-universal-ai-bulk-imports.md) | Accepted |
 | [40 AI chat is transport, not an operation contract](./40-ai-chat-is-transport-not-operation-contract.md) | Accepted; implemented |
+| [41 In-app AI chat is a thin interface; Bilibi runs no AI harness](./41-in-app-ai-chat-is-a-thin-interface.md) | Accepted |
 
 ### Scheduled work
 
