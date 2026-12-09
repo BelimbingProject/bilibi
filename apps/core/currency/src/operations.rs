@@ -338,6 +338,9 @@ inventory::submit! { Contribution::new(bilibi_bulk_data::IMPORT_RESULTS, "core.c
 ) }
 
 impl WriteHandler for Write {
+    fn record_name(&self) -> Option<&'static str> {
+        matches!(self, Self::SetRate).then_some("Exchange rate")
+    }
     fn owner(&self) -> &'static str {
         "core/currency"
     }

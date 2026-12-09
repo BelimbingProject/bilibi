@@ -723,7 +723,8 @@ impl WriteHandler for Create {
         match self.0 {
             Kind::Meeting => Some("Meeting"),
             Kind::Note => Some("Note"),
-            Kind::Task | Kind::Call => None,
+            Kind::Call => Some("Call"),
+            Kind::Task => None,
         }
     }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
