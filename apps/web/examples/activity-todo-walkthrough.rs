@@ -44,15 +44,23 @@ fn prove(label: &str, passed: bool) -> Result<(), Failure> {
     Ok(())
 }
 
-async fn login(db: &mut Db, app: &bilibi_web::App, email: &str) -> Result<Scope, Failure> {
+/// The signed-in scope and its session token, which a live save carries as
+/// its credential.
+async fn login(
+    db: &mut Db,
+    app: &bilibi_web::App,
+    email: &str,
+) -> Result<(Scope, String), Failure> {
     let login = app
         .user
         .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
         .await?;
-    Ok(app.security.guard(db, &login.token).await?)
+    let scope = app.security.guard(db, &login.token).await?;
+    Ok((scope, login.token))
 }
 
 struct Proof {
+    credential: String,
     boundary: std::sync::Arc<MutationBoundary>,
     activities: std::sync::Arc<Activities>,
     bells: std::sync::Arc<NotificationBoundary>,
@@ -194,8 +202,9 @@ async fn main() -> Result<(), Failure> {
         .get::<Grants>("base/authz.grants")?
         .reconcile(db)
         .await?;
-    let manager = login(db, &app, "manager@example.test").await?;
+    let (manager, credential) = login(db, &app, "manager@example.test").await?;
     let proof = Proof {
+        credential,
         boundary: app
             .services
             .get::<MutationBoundary>("base/database.mutations")?,
@@ -414,6 +423,97 @@ async fn main() -> Result<(), Failure> {
         "More options keeps a typed Ends put",
         typed.contains(five) && !typed.contains("data-follows="),
     )?;
+    // New task and New note show only the times their kind saves, so a
+    // typed time is never dropped, and a change of kind carries them.
+    let new = |kind: &str| serde_json::json!({"type": "new", "kind": kind});
+    let names = |html: &str| {
+        ["starts_at", "ends_at", "due_at", "start_at"]
+            .map(|key| html.contains(&format!(r#"name="activity[{key}]""#)))
+    };
+    let task = proof.events(db, &manager, vec![new("task")]).await?;
+    prove(
+        "New task shows Due and Start, not Starts and Ends",
+        names(&task) == [false, false, true, true],
+    )?;
+    let note = proof.events(db, &manager, vec![new("note")]).await?;
+    prove(
+        "New note shows no time fields",
+        names(&note) == [false, false, false, false],
+    )?;
+    let (start, due) = ("2030-01-08T10:00", "2030-01-08T11:00");
+    let carried = proof
+        .events(
+            db,
+            &manager,
+            vec![
+                new("meeting"),
+                serde_json::json!({
+                    "type": "activity_change",
+                    "activity[title]": "Plan the visit",
+                    "activity[kind]": "task",
+                    "activity[starts_at]": start,
+                    "activity[ends_at]": due,
+                }),
+            ],
+        )
+        .await?;
+    prove(
+        "a meeting's typed Starts and Ends become the task's Start and Due",
+        names(&carried) == [false, false, true, true]
+            && carried.contains(&format!(r#"value="{start}""#))
+            && carried.contains(&format!(r#"value="{due}""#)),
+    )?;
+    let back = proof
+        .events(
+            db,
+            &manager,
+            vec![
+                new("task"),
+                serde_json::json!({
+                    "type": "activity_change",
+                    "activity[kind]": "meeting",
+                    "activity[due_at]": due,
+                    "activity[start_at]": start,
+                }),
+            ],
+        )
+        .await?;
+    prove(
+        "a task's typed Start and Due become the meeting's Starts and Ends",
+        names(&back) == [true, true, false, false]
+            && back.contains(&format!(r#"value="{start}""#))
+            && back.contains(&format!(r#"value="{due}""#)),
+    )?;
+    const DIALOG_TASK: &str = "Call back the supplier";
+    proof
+        .events(
+            db,
+            &manager,
+            vec![
+                new("task"),
+                serde_json::json!({
+                    "type": "save_event",
+                    "activity[title]": DIALOG_TASK,
+                    "activity[kind]": "task",
+                    "activity[due_at]": due,
+                    "activity[start_at]": start,
+                }),
+            ],
+        )
+        .await?;
+    let saved: Option<(bool, bool, f64)> = db
+        .get()
+        .await?
+        .query_opt(
+            "SELECT due_at IS NOT NULL, start_at IS NOT NULL, extract(epoch FROM due_at - start_at)::float8 FROM core_activities WHERE tenant_id=$1 AND subject=$2",
+            &[&manager.tenant(), &DIALOG_TASK],
+        )
+        .await?
+        .map(|row| (row.get(0), row.get(1), row.get(2)));
+    prove(
+        "a task saved from the dialog keeps its Due and Start",
+        saved == Some((true, true, 3600.0)),
+    )?;
     println!("activity to-do walkthrough passed");
     Ok(())
 }
@@ -425,6 +525,24 @@ impl Proof {
         db: &mut Db,
         scope: &Scope,
         event: serde_json::Value,
+    ) -> Result<String, Failure> {
+        let choose = serde_json::json!({
+            "type": "calendar_slot",
+            "timezone": "UTC",
+            "date": "2030-01-07",
+            "minute": 840,
+            "length": 60,
+        });
+        self.events(db, scope, vec![choose, event]).await
+    }
+
+    /// Mounts the Activities list and sends `events` in order: the page's
+    /// HTML after the last one.
+    async fn events(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        events: Vec<serde_json::Value>,
     ) -> Result<String, Failure> {
         let (path, query) = (HashMap::new(), HashMap::new());
         let mut page = self
@@ -441,20 +559,13 @@ impl Proof {
             })
             .await?
             .ok_or("the Activities list is not live")?;
-        let choose = serde_json::json!({
-            "type": "calendar_slot",
-            "timezone": "UTC",
-            "date": "2030-01-07",
-            "minute": 840,
-            "length": 60,
-        });
         let mut html = String::new();
-        for value in [choose, event] {
+        for value in events {
             html = page
                 .update(LiveRequest {
                     db,
                     scope,
-                    credential: "",
+                    credential: &self.credential,
                     input: LiveInput::Event(&value),
                 })
                 .await?
