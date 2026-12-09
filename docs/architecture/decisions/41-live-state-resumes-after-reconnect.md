@@ -17,12 +17,14 @@ A live page keeps its state on the server: which dialog is open, the values type
 1. The browser names its page instance (`resume`) on each mount intent. The name is random and lives only in that page's memory, so a reload starts fresh and two tabs never share one.
 2. When a socket ends, Web stores the page, its panels, its address and its dialog/draft state under the session's stored id and that name, unless the session ended, the page was cleared, or a step-up prompt was mounted. The store is bounded (32 pages, two minutes) and is forgotten when the session ends.
 3. A mount resumes a kept page only when its path, browser address, identity (tenant, company, account, impersonation and CSRF proof) and framing all match. A mismatch mounts normally. Taking an entry removes it, so one socket resumes it.
-4. The page state is authoritative after the resume: a dialog the page closed stays closed, and one it kept comes back with its values. Once the mount reply is patched, the browser sends the open dialogs' current form values once, so a change that was in flight at the drop also reaches the server state.
+4. Each mount carries a sequence. A newer socket claims the page instance: it asks the older socket to hand over and waits (briefly) for its final save, so a socket that has not noticed its drop cannot save late over newer state. A save older than the newest claim is refused.
+5. The page state is authoritative after the resume: a dialog the page closed stays closed, and one it kept comes back with its values. The browser holds the open dialogs' typed values by target while the mount reply patches the page, then sends them once that target's reply is in and only into a dialog the server kept open, so a change that was in flight at the drop also reaches the server state.
 
 ## Consequences
 
 - Owners need no new code: an open dialog and its draft are ordinary mounted state and come back with it.
 - Resumable uploads keep their staging files and entries across the reconnect, and their existing re-announcement continues from the staged bytes.
+- The handover wait is bounded (two seconds) and runs on the reconnect only; a stuck older socket is superseded rather than resumed.
 - Subscriptions are aborted with the old socket and created again on the resumed one.
 - State is held in memory after the person's last action, so the bound is deliberately small and short; a page larger than the upload budget's share is not kept.
 

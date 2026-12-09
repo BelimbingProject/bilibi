@@ -246,10 +246,10 @@ async fn frames(socket: &mut Socket) -> String {
     }
     seen
 }
-async fn mount(socket: &mut Socket, resume: &str, params: Value) -> String {
+async fn mount(socket: &mut Socket, resume: &str, seq: u64, params: Value) -> String {
     send(
         socket,
-        json!({"type": "mount", "path": PATH, "params": params, "resume": resume, "request_id": 1}),
+        json!({"type": "mount", "path": PATH, "params": params, "resume": {"id": resume, "seq": seq}, "request_id": 1}),
     )
     .await
     .ok();
@@ -301,7 +301,7 @@ async fn main() -> Result<()> {
 
     println!("== a dialog and its typed value wait across a drop");
     let mut first = connect(&addr, &host, &token).await?;
-    mount(&mut first, "page-a", json!({})).await;
+    mount(&mut first, "page-a", 1, json!({})).await;
     let seen = event(&mut first, "page", json!({"type": "open"})).await;
     run.expect(
         "the page opens its dialog",
@@ -336,12 +336,10 @@ async fn main() -> Result<()> {
         seen.contains("value=\"typed-panel\""),
         "panel value typed",
     );
-    let _ = first.close(None).await;
-    drop(first);
-    tokio::time::sleep(Duration::from_millis(500)).await;
-
+    // The second socket mounts while the first has not exited: it takes the
+    // page instance over and the first hands its state over.
     let mut second = connect(&addr, &host, &token).await?;
-    let seen = mount(&mut second, "page-a", json!({})).await;
+    let seen = mount(&mut second, "page-a", 2, json!({})).await;
     run.expect(
         "the reconnect reopens the page dialog with its typed value",
         seen.contains("id=page-dialog") && seen.contains("value=\"typed\""),
@@ -352,13 +350,15 @@ async fn main() -> Result<()> {
         seen.contains("id=panel-dialog") && seen.contains("value=\"typed-panel\""),
         "panel dialog and value restored",
     );
+    let _ = first.close(None).await;
+    drop(first);
     let _ = second.close(None).await;
     drop(second);
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     println!("== another page name or address gets a fresh page");
     let mut third = connect(&addr, &host, &token).await?;
-    let seen = mount(&mut third, "page-b", json!({})).await;
+    let seen = mount(&mut third, "page-b", 1, json!({})).await;
     run.expect(
         "another browser page name does not resume",
         !seen.contains("id=page-dialog") && !seen.contains("id=panel-dialog"),
@@ -369,7 +369,7 @@ async fn main() -> Result<()> {
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     let mut fourth = connect(&addr, &host, &token).await?;
-    let seen = mount(&mut fourth, "page-a", json!({"x": "1"})).await;
+    let seen = mount(&mut fourth, "page-a", 3, json!({"x": "1"})).await;
     run.expect(
         "another address does not resume",
         !seen.contains("id=page-dialog"),
@@ -381,14 +381,14 @@ async fn main() -> Result<()> {
 
     println!("== a dialog the server closed stays closed");
     let mut fifth = connect(&addr, &host, &token).await?;
-    mount(&mut fifth, "page-c", json!({})).await;
+    mount(&mut fifth, "page-c", 1, json!({})).await;
     event(&mut fifth, "page", json!({"type": "open"})).await;
     event(&mut fifth, "page", json!({"type": "close"})).await;
     let _ = fifth.close(None).await;
     drop(fifth);
     tokio::time::sleep(Duration::from_millis(500)).await;
     let mut sixth = connect(&addr, &host, &token).await?;
-    let seen = mount(&mut sixth, "page-c", json!({})).await;
+    let seen = mount(&mut sixth, "page-c", 2, json!({})).await;
     run.expect(
         "a closed dialog is not reopened",
         !seen.contains("id=page-dialog"),
@@ -401,7 +401,7 @@ async fn main() -> Result<()> {
     println!("== another session cannot resume it");
     let other = sign_in(db, 1, 2).await?;
     let mut seventh = connect(&addr, &host, &other).await?;
-    let seen = mount(&mut seventh, "page-a", json!({})).await;
+    let seen = mount(&mut seventh, "page-a", 4, json!({})).await;
     run.expect(
         "another session's page does not resume",
         !seen.contains("id=page-dialog"),

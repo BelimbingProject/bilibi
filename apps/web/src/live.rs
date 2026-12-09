@@ -75,20 +75,36 @@ const RESUMES_MAX: usize = 32;
 #[derive(Default)]
 struct Resumes {
     entries: std::sync::Mutex<HashMap<(String, String), ResumeEntry>>,
+    /// The socket serving each page instance now, so a newer socket can ask
+    /// it to hand over instead of racing its final save.
+    active: std::sync::Mutex<HashMap<(String, String), Active>>,
 }
 struct ResumeEntry {
     at: Instant,
+    seq: u64,
     path: String,
     query: HashMap<String, String>,
     identity: Identity,
     framed: bool,
     state: Box<dyn Any + Send>,
 }
+/// The socket now serving one page instance. `stop` carries the newest
+/// requested sequence; `saved` is raised once that socket has kept its state.
+struct Active {
+    seq: u64,
+    /// A newer socket is waiting for this one's state, so its late save is
+    /// the handover rather than a stale snapshot.
+    handover: bool,
+    /// Wakes the socket serving this page so it hands over and exits.
+    stop: mpsc::Sender<Wake>,
+    saved: Arc<tokio::sync::Notify>,
+}
 /// What a kept page must match to be resumed: the page instance, its address,
 /// the identity that mounted it and how it was framed.
 struct ResumeKey<'a> {
     session: &'a str,
     id: &'a str,
+    seq: u64,
     path: &'a str,
     query: &'a HashMap<String, String>,
     identity: &'a Identity,
@@ -106,7 +122,8 @@ impl Resumes {
         Self::prune(&mut entries);
         let key = (wanted.session.to_owned(), wanted.id.to_owned());
         let entry = entries.get(&key)?;
-        if entry.path != wanted.path
+        if entry.seq >= wanted.seq
+            || entry.path != wanted.path
             || entry.query != *wanted.query
             || entry.identity != *wanted.identity
             || entry.framed != wanted.framed
@@ -118,8 +135,25 @@ impl Resumes {
     /// Keeps a page's state, replacing an older one for the same instance and
     /// evicting the oldest when full.
     fn put(&self, wanted: ResumeKey<'_>, state: Box<dyn Any + Send>) {
+        // A newer socket has taken this page instance over: this late state
+        // must not replace what it mounted.
+        if self
+            .active
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&(wanted.session.to_owned(), wanted.id.to_owned()))
+            .is_some_and(|active| active.seq > wanted.seq && !active.handover)
+        {
+            return;
+        }
         let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         Self::prune(&mut entries);
+        if entries
+            .get(&(wanted.session.to_owned(), wanted.id.to_owned()))
+            .is_some_and(|entry| entry.seq >= wanted.seq)
+        {
+            return;
+        }
         if entries.len() >= RESUMES_MAX {
             if let Some(oldest) = entries
                 .iter()
@@ -133,6 +167,7 @@ impl Resumes {
             (wanted.session.to_owned(), wanted.id.to_owned()),
             ResumeEntry {
                 at: Instant::now(),
+                seq: wanted.seq,
                 path: wanted.path.to_owned(),
                 query: wanted.query.clone(),
                 identity: wanted.identity.clone(),
@@ -145,6 +180,56 @@ impl Resumes {
     fn forget(&self, session: &str) {
         let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         entries.retain(|(key, _), _| key != session);
+        let mut active = self.active.lock().unwrap_or_else(|p| p.into_inner());
+        active.retain(|(key, _), _| key != session);
+    }
+    /// Takes this page instance for sequence `seq`, asking an older socket to
+    /// hand its state over and waiting briefly for it. The returned receiver
+    /// stops this socket when a newer one takes over.
+    async fn claim(&self, session: &str, id: &str, seq: u64, stop: &mpsc::Sender<Wake>) {
+        let key = (session.to_owned(), id.to_owned());
+        let waiting = {
+            let mut active = self.active.lock().unwrap_or_else(|p| p.into_inner());
+            match active.get_mut(&key) {
+                Some(old) if old.seq < seq => {
+                    old.seq = seq;
+                    old.handover = true;
+                    Some((old.stop.clone(), old.saved.clone()))
+                }
+                _ => None,
+            }
+        };
+        if let Some((stop, saved)) = waiting {
+            if stop.send(Wake::takeover()).await.is_ok() {
+                let _ = tokio::time::timeout(Duration::from_secs(2), saved.notified()).await;
+            }
+        }
+        let mut active = self.active.lock().unwrap_or_else(|p| p.into_inner());
+        if active.get(&key).is_none_or(|current| current.seq <= seq) {
+            active.insert(
+                key,
+                Active {
+                    seq,
+                    handover: false,
+                    stop: stop.clone(),
+                    saved: Arc::new(tokio::sync::Notify::new()),
+                },
+            );
+        }
+    }
+    /// Says this socket is leaving sequence `seq`: a newer socket waiting on
+    /// it is woken, and it is forgotten when it is still the newest.
+    fn release(&self, session: &str, id: &str, seq: u64) {
+        let key = (session.to_owned(), id.to_owned());
+        let mut active = self.active.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(current) = active.get(&key) else {
+            return;
+        };
+        if current.seq > seq {
+            current.saved.notify_one();
+        } else if current.seq == seq {
+            active.remove(&key);
+        }
     }
 }
 #[derive(Default)]
@@ -468,6 +553,13 @@ impl Side for Staff {
 fn page_target() -> String {
     "page".into()
 }
+/// A browser page instance asking to resume, and which of its mounts this is:
+/// a newer sequence takes over an older socket of the same instance.
+#[derive(Deserialize)]
+struct Resume {
+    id: String,
+    seq: u64,
+}
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Event {
@@ -486,7 +578,7 @@ enum Event {
         /// The browser page instance, unchanged across its reconnects, so a
         /// remount can resume the state the last socket left.
         #[serde(default)]
-        resume: Option<String>,
+        resume: Option<Resume>,
     },
     Navigate {
         path: String,
@@ -609,6 +701,18 @@ struct Wake {
     generation: u64,
     target: String,
     change: Option<Change>,
+    /// A newer socket of this page instance asks this one to hand over.
+    takeover: bool,
+}
+impl Wake {
+    fn takeover() -> Self {
+        Self {
+            generation: u64::MAX,
+            target: String::new(),
+            change: None,
+            takeover: true,
+        }
+    }
 }
 /// Whom a socket's subscriptions are for. A change for another tenant, or for
 /// another person of this one, is dropped where it is heard, before it becomes
@@ -826,6 +930,7 @@ impl<C: 'static> Mounted<C> {
                             generation,
                             target: target.clone(),
                             change,
+                            takeover: false,
                         })
                         .await
                         .is_err()
@@ -914,6 +1019,8 @@ struct Session<S: Side> {
     /// The browser page instance's name, kept across its reconnects so the
     /// state it last mounted can be resumed; set by a mount intent.
     resume_id: Option<String>,
+    /// Which mount of that instance this socket serves.
+    resume_seq: u64,
     identity: Identity,
     /// Set when the session no longer holds `identity`: the socket then
     /// reloads its page under the session's current identity instead of
@@ -1005,6 +1112,7 @@ impl<S: Side> Session<S> {
             ResumeKey {
                 session: &session,
                 id: &saved_id,
+                seq: self.resume_seq,
                 path: &path,
                 query: &browser,
                 identity: &identity,
@@ -1197,7 +1305,7 @@ impl<S: Side> Session<S> {
         query: HashMap<String, String>,
         step_up_return: Option<String>,
         body_digest: Option<String>,
-        resume: Option<String>,
+        resume: Option<Resume>,
     ) -> Result<(Vec<Value>, S::Context)> {
         let bound = S::resolve(app, &path)?;
         let params = &bound.params;
@@ -1255,16 +1363,24 @@ impl<S: Side> Session<S> {
         } else {
             None
         };
-        if let Some(id) = &resume {
-            self.resume_id = Some(id.clone());
+        if let Some(resume) = &resume {
+            self.resume_id = Some(resume.id.clone());
+            self.resume_seq = resume.seq;
         }
         // A reconnect to the same page, address, identity and framing picks up
         // the state its last socket kept, instead of mounting the page anew.
+        // Taking the instance over first makes a socket that has not noticed
+        // its drop yet hand its state over, rather than save it late.
         if step_up.is_none() {
-            if let Some(id) = resume.as_deref() {
+            if let Some(resume) = &resume {
+                app.live
+                    .resumes
+                    .claim(&self.session_key, &resume.id, resume.seq, &self.sender)
+                    .await;
                 if let Some(state) = app.live.resumes.take(ResumeKey {
                     session: &self.session_key,
-                    id,
+                    id: &resume.id,
+                    seq: resume.seq,
                     path: &path,
                     query: &query,
                     identity: &self.identity,
@@ -2295,10 +2411,12 @@ impl<S: Side> Session<S> {
                 body_digest,
                 resume,
             } => {
-                if let Some(id) = &resume {
-                    if id.is_empty()
-                        || id.len() > 64
-                        || !id
+                if let Some(resume) = &resume {
+                    if resume.id.is_empty()
+                        || resume.id.len() > 64
+                        || resume.seq == 0
+                        || !resume
+                            .id
                             .bytes()
                             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
                     {
@@ -2541,6 +2659,7 @@ pub async fn run<S: Side>(
     let mut session = Session::<S> {
         session_key: stored.clone(),
         resume_id: None,
+        resume_seq: 0,
         identity,
         stale: false,
         framed,
@@ -2696,6 +2815,7 @@ pub async fn run<S: Side>(
             },
             wake = next_wake(&mut waiting, &mut wakes) => {
                 let Some(wake) = wake else {break;};
+                if wake.takeover { break; }
                 let mounted = if wake.target == "page" { session.page.as_ref() } else { session.shell.get(&wake.target).or_else(|| session.panels.get(&wake.target)).map(|p| &p.mounted) };
                 if !mounted.is_some_and(|m| m.generation == wake.generation) {continue;}
                 target = wake.target;
@@ -2843,7 +2963,15 @@ pub async fn run<S: Side>(
     }
     // A page that is still usable waits briefly for its browser to reconnect;
     // otherwise dropping Session aborts the subscriptions and drops the state.
+    let (session_key, resume, seq) = (
+        session.session_key.clone(),
+        session.resume_id.clone(),
+        session.resume_seq,
+    );
     if keep {
         session.keep(&app.live.resumes);
+    }
+    if let Some(id) = resume {
+        app.live.resumes.release(&session_key, &id, seq);
     }
 }
