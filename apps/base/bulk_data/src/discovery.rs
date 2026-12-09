@@ -112,8 +112,9 @@ pub(super) fn register(
             Registered {
                 key: contract.key,
                 owner_module: operation.provenance.module,
-                label: match table {
-                    Some(table) if primary_create => table.label().to_owned(),
+                label: match (handler.record_name(), table) {
+                    (Some(name), _) => name.to_owned(),
+                    (None, Some(table)) if primary_create => table.label().to_owned(),
                     _ => record_name(contract.title),
                 },
                 table: table.map(|table| table.id()),
@@ -147,6 +148,7 @@ pub(super) fn register(
                 row_keys: None,
                 undo: None,
                 update_fields: Vec::new(),
+                update_beside: Vec::new(),
                 bulk_fields: Vec::new(),
                 bulk_update_fields: Vec::new(),
                 limited: BTreeMap::new(),

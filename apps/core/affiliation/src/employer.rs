@@ -29,6 +29,17 @@ impl Employers for AffiliationEmployers {
         company: i64,
     ) -> EmployerFuture<'a, ()> {
         Box::pin(async move {
+            let linked = tx
+                .sql()
+                .query_opt(
+                    "SELECT 1 FROM person_affiliations WHERE tenant_id=$1 AND person_id=$2 AND organisation_id=$3 AND unlinked_at IS NULL AND (effective_to IS NULL OR effective_to >= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date) LIMIT 1",
+                    &[&scope.tenant(), &person.get(), &company],
+                )
+                .await
+                .map_err(Error::from)?;
+            if linked.is_some() {
+                return Ok(());
+            }
             let input = AffiliationInput {
                 person_id: person,
                 organisation_id: OrganisationId::new(company).map_err(|_| Error::Internal)?,

@@ -960,6 +960,51 @@ async fn main() -> Result<(), Failure> {
         return Err(format!("an unmapped Kind must not overwrite {kind}").into());
     }
 
+    println!("\n== 6e. A matched contact's Company: linked once on update, named on skip");
+    for (duplicates, company, updated, skipped, errors) in [
+        ("skip", "Auto Mapped Company Sdn Bhd", 0, 1, 0),
+        ("update", "Nowhere Holdings", 0, 0, 1),
+        ("update", "Auto Mapped Company Sdn Bhd", 1, 0, 0),
+        ("update", "Auto Mapped Company Sdn Bhd", 1, 0, 0),
+    ] {
+        let csv = format!("Name,Email,Company\nRenamed Person,auto.mapped@import.test,{company}\n");
+        let load = admin
+            .write(
+                db,
+                "base.bulk_data.import.load",
+                json!({"record_type": "core/person.contacts", "csv": csv, "duplicates": duplicates}),
+            )
+            .await?;
+        let id = load["id"].as_i64().ok_or("missing run")?;
+        let run = admin.settle(db, id).await;
+        let message: Option<String> = sql
+            .query_one(
+                "SELECT message FROM base_bulk_data_rows WHERE tenant_id=1 AND run_id=$1 AND pass='run'",
+                &[&id],
+            )
+            .await?
+            .get(0);
+        println!("  {duplicates} {company}: {message:?}");
+        if (run.run.update, run.run.skip, run.run.error) != (updated, skipped, errors) {
+            return Err(format!("{duplicates} {company} recorded the wrong outcome").into());
+        }
+        if skipped == 1
+            && !message.is_some_and(|message| message.contains("Company was not applied"))
+        {
+            return Err("a skipped row must say the company was not applied".into());
+        }
+    }
+    let links: i64 = sql
+        .query_one(
+            "SELECT count(*) FROM person_affiliations a JOIN persons p ON p.tenant_id=a.tenant_id AND p.id=a.person_id WHERE a.tenant_id=1 AND p.email='auto.mapped@import.test'",
+            &[],
+        )
+        .await?
+        .get(0);
+    if links != 1 {
+        return Err(format!("updating twice must leave one affiliation, not {links}").into());
+    }
+
     println!("\n== 7. Raw upload (upload_raw, powers POST /api/v1/bulk-data/uploads)");
     let raw_jsonl = [
         json!({"code": "RAW-001", "name": "Raw Upload Item", "kind": "goods", "base_unit": "box"})

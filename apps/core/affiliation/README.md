@@ -245,4 +245,4 @@ Companies and contacts have linked postal addresses, owned by [Core Address](../
 **A company can be named instead of numbered.**
 
 - `core.affiliation.create` takes `organisation_id` or `company` (a name or registration number that matches exactly one company), never both.
-- This module binds `bilibi_person::Employers`, so `core.person.create` takes an optional `company` and affiliates the new person in the same write. Undoing a contacts import removes that unchanged affiliation with the contact.
+- This module binds `bilibi_person::Employers`, so `core.person.create` and `core.person.update` take an optional `company` and affiliate the person in the same write, unless already affiliated. Undoing a contacts import removes that unchanged affiliation with the contact.

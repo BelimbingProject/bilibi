@@ -719,6 +719,13 @@ impl Create {
 /// The new record a note in the same plan may be about: a contact.
 const NEW_RELATED: &[(&str, &str)] = &[("related.id", "person")];
 impl WriteHandler for Create {
+    fn record_name(&self) -> Option<&'static str> {
+        match self.0 {
+            Kind::Meeting => Some("Meeting"),
+            Kind::Note => Some("Note"),
+            Kind::Task | Kind::Call => None,
+        }
+    }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
         // log_call is not create-shaped. Every activity create returns this kind.
         Some(bilibi_agent_api::CreatedRecord {

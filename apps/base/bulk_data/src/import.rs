@@ -88,7 +88,10 @@ enum Planned {
         input: Value,
         outcome: Outcome,
     },
-    Skip(String),
+    Skip {
+        id: String,
+        unapplied: Option<String>,
+    },
     Refused(String),
 }
 
@@ -469,7 +472,24 @@ impl Work<'_> {
                 }
                 let id = text_id(&candidate[id_key]).ok_or(Error::Internal)?;
                 if self.mapping.duplicates == Policy::Skip {
-                    return Ok(Planned::Skip(id));
+                    let labels: Vec<&str> = self
+                        .offered
+                        .iter()
+                        .filter(|field| {
+                            self.registered.update_beside.contains(&field.name)
+                                && input.get(&field.name).is_some_and(|value| {
+                                    !value.is_null() && value.as_str() != Some("")
+                                })
+                        })
+                        .map(|field| field.label.as_str())
+                        .collect();
+                    let unapplied = (!labels.is_empty()).then(|| {
+                        format!(
+                            " {} was not applied because the row was skipped.",
+                            labels.join(", ")
+                        )
+                    });
+                    return Ok(Planned::Skip { id, unapplied });
                 }
                 let mut fields = Map::new();
                 for name in &self.registered.update_fields {
@@ -487,6 +507,11 @@ impl Work<'_> {
                     }
                 }
                 let mut update = Map::new();
+                for name in &self.registered.update_beside {
+                    if let Some(value) = input.get(name) {
+                        update.insert(name.clone(), value.clone());
+                    }
+                }
                 update.insert(duplicates.update_id.into(), candidate[id_key].clone());
                 update.insert(duplicates.update_version.into(), candidate["version"].clone());
                 if duplicates.update_fields.is_empty() {
@@ -1121,11 +1146,14 @@ impl Work<'_> {
         let mut reservations = ReservedValues::new();
         let (outcome, record, version, message, links) = match planned {
             Planned::Refused(message) => (Outcome::Error, None, None, Some(message), Vec::new()),
-            Planned::Skip(id) => (
+            Planned::Skip { id, unapplied } => (
                 Outcome::Skip,
                 Some(id),
                 None,
-                Some("Matches an existing record, which is left alone.".into()),
+                Some(format!(
+                    "Matches an existing record, which is left alone.{}",
+                    unapplied.unwrap_or_default()
+                )),
                 Vec::new(),
             ),
             Planned::Write {
@@ -1267,7 +1295,7 @@ impl Work<'_> {
                     message: Some(bounded(message)),
                     data,
                 },
-                Planned::Skip(id) => Recorded {
+                Planned::Skip { id, unapplied } => Recorded {
                     row,
                     outcome: Outcome::Skip,
                     record: Some(id),
@@ -1275,7 +1303,10 @@ impl Work<'_> {
                     links: Vec::new(),
                     reservations: ReservedValues::new(),
                     key,
-                    message: Some("Matched an existing record, which was left alone.".into()),
+                    message: Some(format!(
+                        "Matched an existing record, which was left alone.{}",
+                        unapplied.unwrap_or_default()
+                    )),
                     data,
                 },
                 Planned::Write {

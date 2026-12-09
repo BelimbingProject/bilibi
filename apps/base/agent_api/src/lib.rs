@@ -532,6 +532,11 @@ pub trait WriteHandler: Send + Sync {
     fn creates(&self) -> Option<CreatedRecord> {
         None
     }
+    /// What this create makes, in the glossary's words, where a list of
+    /// things to create (the import picker) would otherwise show the title.
+    fn record_name(&self) -> Option<&'static str> {
+        None
+    }
     /// The links to an earlier step's new record this write takes, as
     /// `(input field path, created record kind)` pairs such as
     /// `("person_id", "person")`. A plan refuses any other link before the
