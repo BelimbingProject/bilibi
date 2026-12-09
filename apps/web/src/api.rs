@@ -47,8 +47,9 @@ use tokio_postgres::Transaction;
 pub const AGENT_ID_HEADER: &str = "x-bilibi-agent-id";
 const RUN_ID_HEADER: &str = "x-bilibi-run-id";
 const TRACE_HEADER: &str = "x-bilibi-trace-id";
-/// A plan may encode up to 1 MiB canonically; leave room for whitespace.
-pub(crate) const API_BODY_LIMIT: usize = 2 << 20;
+/// A plan may encode up to 1 MiB canonically, plus inline file content; leave
+/// room for whitespace.
+pub(crate) const API_BODY_LIMIT: usize = (2 << 20) + bilibi_base::agent_api::INLINE_FILE_BASE64;
 
 /// Host-owned paths no discovered page may claim.
 pub fn reserved(path: &str) -> bool {
@@ -77,6 +78,7 @@ pub struct Edge {
     pub(crate) reviews: Arc<bilibi_base::agent_api::Reviews>,
     /// Names the record kind an operation acts on, for the exchange row.
     pub(crate) records: Arc<bilibi_base::records::Records>,
+    pub(crate) documents: Arc<bilibi_core::document::Documents>,
     bulk_data: Arc<bilibi_base::bulk_data::BulkData>,
     integration: Arc<Integration>,
     pub(crate) settings: Arc<Settings>,
@@ -97,6 +99,7 @@ impl Edge {
             plans: services.get("base/agent_api.plans")?,
             reviews: services.get("base/agent_api.reviews")?,
             records: services.get(bilibi_base::records::SERVICE)?,
+            documents: services.get(bilibi_core::document::SERVICE)?,
             bulk_data: services.get(bilibi_base::bulk_data::SERVICE)?,
             integration: services.get(bilibi_base::integration::SERVICE)?,
             settings: services.get("base/settings.store")?,
@@ -283,7 +286,10 @@ async fn record(State(app): State<App>, mut request: Request, next: Next) -> Res
     let agent_id = label(request.headers(), AGENT_ID_HEADER);
     let run_id = label(request.headers(), RUN_ID_HEADER);
     let reported = Reported::from_headers(request.headers());
-    let client_identity = client_identity(request.headers(), endpoint == "/mcp");
+    let client_identity = client_identity(
+        request.headers(),
+        matches!(endpoint.as_str(), "/mcp" | "/mcp/uploads"),
+    );
     // Before anything else is read: a sender out of budget costs no lookup,
     // no handler and no row.
     let gate = &app.api.gate;
@@ -926,7 +932,7 @@ async fn note_refusal(access: &AgentAccess, db: &Db, connection: i64, code: &str
     }
 }
 
-fn tenant_off_refusal() -> Refusal {
+pub(crate) fn tenant_off_refusal() -> Refusal {
     refusal(
         StatusCode::FORBIDDEN,
         json!({

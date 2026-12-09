@@ -172,8 +172,95 @@ impl Store {
         self.replace(&path, saved.to_json().to_string().as_bytes())?;
         self.replace(&self.dir.join("current"), saved.server_name.as_bytes())
     }
+    /// How long a saved plan is kept.
+    const PLAN_LIFETIME: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+    /// Whether a saved plan is past its lifetime.
+    fn expired(metadata: &fs::Metadata) -> bool {
+        metadata
+            .modified()
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > Self::PLAN_LIFETIME))
+    }
+    /// The folder of a sign-in's planned operations.
+    fn plans(&self, server: &str) -> Result<PathBuf, Refusal> {
+        Ok(self.file(server)?.with_extension("plans"))
+    }
+    /// `None` for anything but a ref's own 64 hex characters, so a ref never
+    /// names another path.
+    fn plan(&self, server: &str, reference: &str) -> Result<Option<PathBuf>, Refusal> {
+        let safe = reference.len() == 64 && reference.bytes().all(|b| b.is_ascii_hexdigit());
+        let folder = self.plans(server)?;
+        Ok(safe.then(|| folder.join(reference)))
+    }
+    /// Removes every sign-in's expired plans, unread.
+    pub fn sweep_plans(&self) {
+        let entries = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
+        for folder in entries(&self.dir) {
+            if folder.path().extension().is_none_or(|ext| ext != "plans") {
+                continue;
+            }
+            for entry in entries(&folder.path()) {
+                if entry.metadata().is_ok_and(|found| Self::expired(&found)) {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+    /// Keeps what `commit <ref>` needs, for a day at most. Never a write-only
+    /// value: the caller passes only what the server's review echoed.
+    pub fn save_plan(&self, server: &str, reference: &str, plan: &Value) -> Result<(), Refusal> {
+        self.prepare()?;
+        let folder = self.plans(server)?;
+        let failed = |_| format!("could not prepare {}", folder.display());
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&folder).map_err(failed)?;
+        private(&folder, 0o700)?;
+        match self.plan(server, reference)? {
+            Some(path) => self.replace(&path, plan.to_string().as_bytes()),
+            None => Err(format!("`{reference}` is not a plan ref")),
+        }
+    }
+    pub fn load_plan(&self, server: &str, reference: &str) -> Result<Option<Value>, Refusal> {
+        supported()?;
+        let Some(path) = self.plan(server, reference)? else {
+            return Ok(None);
+        };
+        // A plan holds business data, so it is read only by its owner
+        // and only within its lifetime; an expired one is removed, not read.
+        let metadata = match fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(format!("could not read {}", path.display())),
+        };
+        private(&path, 0o600)?;
+        if Self::expired(&metadata) {
+            let _ = fs::remove_file(&path);
+            return Ok(None);
+        }
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(format!("could not read {}", path.display())),
+        };
+        Ok(serde_json::from_str(&text).ok())
+    }
+    /// Drops a committed or refused plan. A file that cannot be deleted is
+    /// left to age out.
+    pub fn forget_plan(&self, server: &str, reference: &str) {
+        if let Ok(Some(path)) = self.plan(server, reference) {
+            let _ = fs::remove_file(path);
+        }
+    }
     pub fn forget(&self, server: &str) -> Result<bool, Refusal> {
         let path = self.file(server)?;
+        let plans = self.plans(server)?;
+        match fs::remove_dir_all(&plans) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(format!("could not delete {}", plans.display())),
+        }
         match fs::remove_file(&path) {
             Ok(()) => {
                 if self.current().as_deref() == Some(server) {

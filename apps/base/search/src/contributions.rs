@@ -160,7 +160,7 @@ fn answer(found: &Found, page: Option<(Option<&str>, u64, u64)>) -> Value {
         "min_chars": found.min_chars,
         "too_broad": found.broad,
         "hits": found.hits.iter().map(|hit| json!({
-            "kind": hit.kind.id, "kind_label": hit.kind.label, "id": hit.id, "title": hit.title,
+            "kind": hit.kind.id, "kind_label": hit.kind.label, "record_kind": hit.kind.record_kind, "id": hit.id, "title": hit.title,
             "detail": hit.detail, "state": hit.state, "link": hit.href, "updated": hit.updated.and_then(iso),
         })).collect::<Vec<_>>(),
     });
@@ -169,7 +169,7 @@ fn answer(found: &Found, page: Option<(Option<&str>, u64, u64)>) -> Value {
         answer["page_size"] = json!(page_size);
         answer["total"] = json!(found.total(kind));
         answer["counts"] = found.counts.iter().map(|count| json!({
-            "kind": count.kind.id, "label": count.kind.label, "matched": count.matched, "capped": count.capped(),
+            "kind": count.kind.id, "label": count.kind.label, "record_kind": count.kind.record_kind, "matched": count.matched, "capped": count.capped(),
         })).collect();
     }
     answer
@@ -234,11 +234,11 @@ fn input_schema() -> Value {
         "page_size":{"type":"integer","minimum":1,"maximum":100}}})
 }
 fn output_schema() -> Value {
-    json!({"type":"object","description":"The hits, each kind's together and best first, the kinds in the order of their best hit: kind, id, title, detail, state (set when no longer current), link and updated. A page also says which page it is and how many records each kind matched (capped at 500). too_short and too_broad when nothing was searched."})
+    json!({"type":"object","description":"The hits, each kind's together and best first, the kinds in the order of their best hit: kind (the search kind, which is also the Grid table id and the key search settings use), record_kind (the spelling a record reference uses, such as related.kind, when the kind is registered with base.records), id, title, detail, state (set when no longer current), link and updated. A page also says which page it is and how many records each kind matched (capped at 500). too_short and too_broad when nothing was searched."})
 }
 
 inventory::submit! { Contribution::new(bilibi_agent_api::DEFINITIONS, "base/search", provenance!(), &Definitions {
     operations: &[Operation { key: RECORDS, title: "Search records", summary: "Find records of every kind the person may open, such as contacts and companies, by name, code or other words, without knowing which list holds them. Returns each hit's kind, id, title and link.", keywords: &["search", "find", "lookup", "record", "name", "code", "contact", "company"], capability: SEARCH, input: input_schema, output: output_schema, handler: Handler::Read(&Records), channels: Channels::Every, step_up: &[] }],
     guides: &[Guide { key: "base.search", title: "Finding a record", summary: "How to look up a record when you do not know which list holds it.", keywords: &["search", "find", "lookup", "record"], capability: SEARCH,
-        body: "Call base.search.records with the words you have: a name, a code, an email or phone the person may see. Hits come grouped by kind, best first within each kind and the kinds in the order of their best hit, each with its kind, id, title and link; counts say how many records of each kind matched, and kind narrows to one. To read or change a hit, find that kind's own operations (search for the kind, for example core.person.get with the id) and use them; search only finds. A hit marked with a state such as retired or archived is no longer current. too_short means the query has fewer characters than the tenant asks for; too_broad means too many records matched, so add a word." }],
+        body: "Call base.search.records with the words you have: a name, a code, an email or phone the person may see. Hits come grouped by kind, best first within each kind and the kinds in the order of their best hit, each with its kind, id, title and link; counts say how many records of each kind matched, and kind narrows to one. A hit's kind is the search kind (the Grid table id, also the key search settings use); its record_kind is the spelling a record reference uses, such as a write's related.kind, so use that when you point at the record. To read or change a hit, find that kind's own operations (search for the kind, for example core.person.get with the id) and use them; search only finds. A hit marked with a state such as retired or archived is no longer current. too_short means the query has fewer characters than the tenant asks for; too_broad means too many records matched, so add a word." }],
 }) }

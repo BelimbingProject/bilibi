@@ -290,6 +290,57 @@ fn apply(input: &Value) -> bilibi_agent_api::Result<Apply> {
         })
 }
 
+/// A held call's times, with the omitted ones filled to the minute: 15
+/// minutes, not ending after now unless the call starts in this minute or
+/// later.
+fn held_times(
+    start: Option<jiff::Timestamp>,
+    end: Option<jiff::Timestamp>,
+) -> (jiff::Timestamp, jiff::Timestamp) {
+    let clock = jiff::Timestamp::now();
+    let now = jiff::Timestamp::from_second(clock.as_second().div_euclid(60) * 60).unwrap_or(clock);
+    let span = jiff::SignedDuration::from_mins(15);
+    match (start, end) {
+        (Some(start), Some(end)) => (start, end),
+        (Some(start), None) if start < clock => {
+            let least = start + jiff::SignedDuration::from_mins(1);
+            (start, (start + span).min(now.max(least)))
+        }
+        (Some(start), None) => (start, start + span),
+        (None, Some(end)) => (end - span, end),
+        (None, None) => (now - span, now),
+    }
+}
+
+fn bind_held_times(input: &mut Value) {
+    let Some(fields) = input.as_object_mut() else {
+        return;
+    };
+    if !matches!(
+        fields.get("status").map(Value::as_str),
+        None | Some(Some("held"))
+    ) {
+        return;
+    }
+    let given = |key: &str| match fields.get(key).map(Value::as_str) {
+        None => Ok(None),
+        Some(Some(text)) if text.trim().is_empty() => Ok(None),
+        Some(text) => text
+            .and_then(|text| text.trim().parse::<jiff::Timestamp>().ok())
+            .map(Some)
+            .ok_or(()),
+    };
+    let (Ok(start), Ok(end)) = (given("starts_at"), given("ends_at")) else {
+        return;
+    };
+    let times = held_times(start, end);
+    for (key, given, time) in [("starts_at", start, times.0), ("ends_at", end, times.1)] {
+        if given.is_none() {
+            fields.insert(key.into(), json!(time.to_string()));
+        }
+    }
+}
+
 fn draft(kind: Kind, input: &Value) -> bilibi_agent_api::Result<Draft> {
     let mut reader = Reader::new(input, "");
     let mut common = reader.common();
@@ -319,11 +370,23 @@ fn draft(kind: Kind, input: &Value) -> bilibi_agent_api::Result<Draft> {
             let status = match reader.text("status").as_deref() {
                 Some("held") => CallStatus::Held,
                 Some("planned") => CallStatus::Planned,
-                _ => {
+                None => CallStatus::Held,
+                Some(_) => {
                     reader.refuse("status", "must be held or planned");
                     CallStatus::Held
                 }
             };
+            for key in ["starts_at", "ends_at"] {
+                if !reader.present(key) {
+                    reader.refuse(
+                        key,
+                        match status {
+                            CallStatus::Planned => "is needed for a planned call",
+                            CallStatus::Held => "is needed: commit the operations plan returned",
+                        },
+                    );
+                }
+            }
             let direction = reader
                 .code("direction", Direction::parse)
                 .unwrap_or(Direction::Outbound);
@@ -725,6 +788,11 @@ impl WriteHandler for Create {
             Kind::Note => Some("Note"),
             Kind::Call => Some("Call"),
             Kind::Task => None,
+        }
+    }
+    fn bind_defaults(&self, input: &mut Value) {
+        if self.0 == Kind::Call {
+            bind_held_times(input);
         }
     }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
@@ -1306,13 +1374,13 @@ fn call_schema() -> Value {
     let mut properties = common_properties();
     properties.insert(
         "starts_at".into(),
-        time_schema("When the call started or starts, with an offset."),
+        time_schema("When the call started or starts, with an offset. Omitted for a held call: 15 minutes before ends_at (or now). The plan fills it, to the minute; commit the operations the plan returned."),
     );
     properties.insert(
         "ends_at".into(),
-        time_schema("When it ended or ends; after starts_at. A held call has ended."),
+        time_schema("When it ended or ends; after starts_at. A held call has ended. Omitted for a held call: starts_at plus 15 minutes, but not after now when starts_at is past. The plan fills it; commit the operations the plan returned."),
     );
-    properties.insert("status".into(), json!({"type":"string","enum":["held","planned"],"description":"held for a call that took place, planned for one to make."}));
+    properties.insert("status".into(), json!({"type":"string","enum":["held","planned"],"description":"held (the default) for a call that took place, planned for one to make."}));
     properties.insert(
         "outcome".into(),
         json!({"type":"string","maxLength":100,"description":"How the call went."}),
@@ -1322,7 +1390,7 @@ fn call_schema() -> Value {
         json!({"type":"string","enum":["inbound","outbound"]}),
     );
     properties.insert("repeat".into(), repeat_schema());
-    json!({"type":"object","required":["title","starts_at","ends_at","status","direction"],"properties":properties})
+    json!({"type":"object","required":["title","direction"],"properties":properties})
 }
 fn meeting_schema() -> Value {
     let mut properties = common_properties();

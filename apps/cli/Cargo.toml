@@ -27,6 +27,8 @@ bilibi-agent = { path = "../core/agent" }
 bilibi-base.workspace = true
 bilibi-core.workspace = true
 bilibi-database.workspace = true
+bilibi-media.workspace = true
+jiff.workspace = true
 bilibi-tenancy = { path = "../base/tenancy" }
 bilibi-walkthrough-fixture = { path = "../../fixtures/walkthrough" }
 bilibi-web.workspace = true

@@ -698,7 +698,8 @@ pub(crate) async fn open(
             ))
         }
     };
-    let (operations, linked) = draft(input)?;
+    let (mut operations, linked) = draft(input)?;
+    plans.bind_defaults(&mut operations);
     if operations.len() > review_max_entries {
         return Err(too_many("operations"));
     }

@@ -1,18 +1,19 @@
 //! Operation contracts for documents. The pages and panels call the write
 //! contracts too, so every door shares one rule set. Records are
-//! `{kind, id}` in input; reads add `label` and `path`. Files come only from
-//! the pages' uploads (`store_file`): an agent names a file by its
-//! `artifact_id` or keeps an external document's link.
+//! `{kind, id}` in input; reads add `label` and `path`. Every file is stored
+//! by `store_file`: an agent names it by its `artifact_id`, sends it inline
+//! as base64 `content`, or keeps an external document's link.
 use crate::{
     AccessGrant, Document, Documents, Draft, Duplicate, Filter, Link, MarkFilter, MarkPatch, Marks,
     MergeSource, Patch, PlannedRevision, Reference, Revision, RevisionInput, Sort, Source,
     WriteError, MANAGE, MERGE, VIEW,
 };
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use bilibi_agent_api::{
     Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
-    ReadHandler, WriteHandler, DEFINITIONS,
+    PrepareFuture, ReadHandler, WriteHandler, DEFINITIONS, INLINE_FILE_BASE64, INLINE_FILE_BYTES,
 };
-use bilibi_database::{Error, MutationTransaction};
+use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_records::Resolved;
 use bilibi_tenancy::Scope;
@@ -20,6 +21,8 @@ use jiff::civil::Date;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
+    future::Future,
+    pin::Pin,
     sync::{Arc, OnceLock},
 };
 
@@ -248,6 +251,94 @@ fn record_input(input: &Value) -> Reference {
         input["record"]["kind"].as_str().unwrap_or_default(),
         input["record"]["id"].as_str().unwrap_or_default(),
     )
+}
+
+/// The file an input carries as base64 `content`, decoded, with its name.
+fn inline_file(input: &Value) -> bilibi_agent_api::Result<Option<(Vec<u8>, &str)>> {
+    let file_name = input["file_name"].as_str();
+    let Some(content) = input["content"].as_str() else {
+        return match file_name {
+            Some(_) => Err(bilibi_agent_api::invalid("file_name", "goes with content")),
+            None => Ok(None),
+        };
+    };
+    if input.get("artifact_id").is_some() {
+        return Err(bilibi_agent_api::invalid(
+            "content",
+            "give content or artifact_id, not both",
+        ));
+    }
+    let file_name = file_name
+        .ok_or_else(|| bilibi_agent_api::invalid("file_name", "is needed with content"))?;
+    let bytes = STANDARD
+        .decode(content)
+        .map_err(|_| bilibi_agent_api::invalid("content", "is not valid base64"))?;
+    if bytes.len() > INLINE_FILE_BYTES {
+        return Err(bilibi_agent_api::invalid(
+            "content",
+            format!("must be at most 8 MiB ({INLINE_FILE_BYTES} bytes) decoded"),
+        ));
+    }
+    Ok(Some((bytes, file_name)))
+}
+
+/// Stores inline content through `store_file`, outside the plan's
+/// transaction. A refusal is kept for the preview to answer.
+async fn store_inline(
+    db: &mut Db,
+    scope: &Scope,
+    input: &Value,
+) -> bilibi_agent_api::Result<Option<Value>> {
+    let Some((bytes, file_name)) = inline_file(input)? else {
+        return Ok(None);
+    };
+    let upload = crate::Upload {
+        bytes: &bytes,
+        file_name,
+    };
+    match owner()?.store_file(db, scope, upload).await {
+        Ok(file) => Ok(Some(json!({
+            "artifact_id": file.artifact_id,
+            "file": {
+                "file_name": file.file_name,
+                "byte_size": file.byte_size,
+                "sha256": file.sha256,
+                "max_bytes": INLINE_FILE_BYTES,
+            },
+        }))),
+        Err(error) => match invalid(error, "", "content") {
+            bilibi_agent_api::Error::InvalidInput(fields) => Ok(Some(json!({"fields": fields}))),
+            error => Err(error),
+        },
+    }
+}
+
+/// The input with inline content replaced by the file stored for it.
+fn with_stored_file(input: &Value, stored: Option<&Value>) -> bilibi_agent_api::Result<Value> {
+    let mut input = input.clone();
+    if inline_file(&input)?.is_none() {
+        return Ok(input);
+    }
+    let stored = stored.ok_or_else(|| {
+        bilibi_agent_api::invalid("content", "was not stored; send it through plan and commit")
+    })?;
+    if let Some(artifact) = stored.get("artifact_id") {
+        input["artifact_id"] = artifact.clone();
+        return Ok(input);
+    }
+    Err(bilibi_agent_api::Error::InvalidInput(
+        serde_json::from_value(stored["fields"].clone()).map_err(|_| Error::Internal)?,
+    ))
+}
+
+fn refuse_review_content(input: &Value) -> bilibi_agent_api::Result<()> {
+    if input.get("content").is_some() {
+        return Err(bilibi_agent_api::invalid(
+            "content",
+            "cannot go through a review card; use plan and commit",
+        ));
+    }
+    Ok(())
 }
 
 /// An owner refusal, typed for every door. Field errors keep their input
@@ -686,19 +777,59 @@ impl WriteHandler for Create {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
+    fn inline_file_len(&self, input: &Value) -> usize {
+        input["content"].as_str().map_or(0, str::len)
+    }
+    fn check_review_draft<'a>(
+        &'a self,
+        _client: &'a dyn OperationClient,
+        _scope: &'a Scope,
+        input: &'a Value,
+        _review_schema: &'a mut Value,
+    ) -> Pin<Box<dyn Future<Output = bilibi_agent_api::Result<()>> + Send + 'a>> {
+        Box::pin(async move { refuse_review_content(input) })
+    }
+    fn prepares_preview(&self) -> bool {
+        true
+    }
+    fn prepare_preview<'a>(
+        &'a self,
+        db: &'a mut Db,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> PrepareFuture<'a> {
+        Box::pin(store_inline(db, scope, input))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
+        self.preview_prepared(client, scope, input, None)
+    }
+    fn preview_prepared<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+        stored: Option<&'a Value>,
+    ) -> OperationFuture<'a> {
         Box::pin(async move {
+            let input = &with_stored_file(input, stored)?;
             let draft = draft(input)?;
             let checked = owner()?
                 .preview_create(client, scope, &draft)
                 .await
                 .map_err(|e| invalid(e, "", "related"))?;
-            Ok(json!({"creates": draft_record(&checked)}).into())
+            let mut creates = draft_record(&checked);
+            if let Some(file) = stored.and_then(|stored| stored.get("file")) {
+                if let Some(fields) = creates.as_object_mut() {
+                    fields.remove("artifact_id");
+                }
+                creates["file"] = file.clone();
+            }
+            Ok(json!({"creates": creates}).into())
         })
     }
     fn commit<'a>(
@@ -707,7 +838,17 @@ impl WriteHandler for Create {
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
+        self.commit_prepared(tx, scope, input, None)
+    }
+    fn commit_prepared<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+        stored: Option<&'a Value>,
+    ) -> OperationFuture<'a> {
         Box::pin(async move {
+            let input = &with_stored_file(input, stored)?;
             let draft = draft(input)?;
             let document = owner()?
                 .create(tx, scope, &draft)
@@ -760,13 +901,46 @@ impl WriteHandler for AddRevision {
     fn owner(&self) -> &'static str {
         crate::MODULE
     }
+    fn inline_file_len(&self, input: &Value) -> usize {
+        input["content"].as_str().map_or(0, str::len)
+    }
+    fn check_review_draft<'a>(
+        &'a self,
+        _client: &'a dyn OperationClient,
+        _scope: &'a Scope,
+        input: &'a Value,
+        _review_schema: &'a mut Value,
+    ) -> Pin<Box<dyn Future<Output = bilibi_agent_api::Result<()>> + Send + 'a>> {
+        Box::pin(async move { refuse_review_content(input) })
+    }
+    fn prepares_preview(&self) -> bool {
+        true
+    }
+    fn prepare_preview<'a>(
+        &'a self,
+        db: &'a mut Db,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> PrepareFuture<'a> {
+        Box::pin(store_inline(db, scope, input))
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
+        self.preview_prepared(client, scope, input, None)
+    }
+    fn preview_prepared<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+        stored: Option<&'a Value>,
+    ) -> OperationFuture<'a> {
         Box::pin(async move {
+            let input = &with_stored_file(input, stored)?;
             let (id, version) = (id(input)?, version(input)?);
             let (document, planned) = owner()?
                 .preview_revision(client, scope, id, version, &revision_input(input))
@@ -781,7 +955,17 @@ impl WriteHandler for AddRevision {
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
+        self.commit_prepared(tx, scope, input, None)
+    }
+    fn commit_prepared<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+        stored: Option<&'a Value>,
+    ) -> OperationFuture<'a> {
         Box::pin(async move {
+            let input = &with_stored_file(input, stored)?;
             let (id, version) = (id(input)?, version(input)?);
             let revision = owner()?
                 .add_revision(tx, scope, id, version, &revision_input(input))
@@ -1099,7 +1283,9 @@ fn create_schema() -> Value {
         "name":{"type":"string","maxLength":255,"description":"1–255 characters; the file's name when omitted."},
         "publish_date":{"type":"string","format":"date","description":"Today in your zone when omitted."},
         "source":{"type":"string","enum":["internal","external"],"description":"internal (a stored file, the default) or external (an https link)."},
-        "artifact_id":{"type":"string","maxLength":64,"description":"An internal document's file, stored by you through the documents pages."},
+        "content":{"type":"string","writeOnly":true,"maxLength":INLINE_FILE_BASE64,"description":"An internal document's file, sent here as standard base64, at most 8 MiB (8388608 bytes) decoded, with file_name and without artifact_id. Use plan and commit, sending content in both; plan does not echo it."},
+        "file_name":{"type":"string","maxLength":255,"description":"The name of the file in content, with its extension."},
+        "artifact_id":{"type":"string","maxLength":64,"description":"An internal document's file already stored. On /api/v1 (including bilibi-axi): do not use this to send a file; send it as content (at most 8 MiB decoded). On MCP: send content, or, for a larger file (at most 64 MiB) and only if you hold the connection's bearer token, POST it to the MCP-only /mcp/uploads?file_name=... as application/octet-stream and give the artifact_id it answers."},
         "external_url":{"type":"string","maxLength":2000,"description":"An external document's https link."},
         "category":{"type":"string","maxLength":64,"x-bilibi-picklist":crate::LIST_CATEGORY,"description":"A code of the core.document.category pick-list."},
         "sub_category":{"type":"string","maxLength":64,"x-bilibi-picklist":crate::LIST_SUB_CATEGORY,"description":"A code of core.document.sub_category under the category."},
@@ -1147,7 +1333,9 @@ fn revision_schema() -> Value {
     json!({"type":"object","required":["id","version","change_log"],"properties":{
         "id":{"type":"integer","minimum":1},
         "version":{"type":"integer","minimum":1},
-        "artifact_id":{"type":"string","maxLength":64,"description":"An internal document's new file, stored by you through the documents pages."},
+        "content":{"type":"string","writeOnly":true,"maxLength":INLINE_FILE_BASE64,"description":"An internal document's new file, sent here as standard base64, at most 8 MiB (8388608 bytes) decoded, with file_name and without artifact_id. Use plan and commit, sending content in both; plan does not echo it."},
+        "file_name":{"type":"string","maxLength":255,"description":"The name of the file in content, with its extension."},
+        "artifact_id":{"type":"string","maxLength":64,"description":"An internal document's new file already stored. On /api/v1 (including bilibi-axi): do not use this to send a file; send it as content (at most 8 MiB decoded). On MCP: send content, or, for a larger file (at most 64 MiB) and only if you hold the connection's bearer token, POST it to the MCP-only /mcp/uploads?file_name=... as application/octet-stream and give the artifact_id it answers."},
         "external_url":{"type":"string","maxLength":2000,"description":"An external document's new https link."},
         "revision":{"type":"integer","minimum":1,"description":"Above the latest; the latest plus one when omitted."},
         "change_log":{"type":"string","maxLength":2000,"description":"What changed, 1–2,000 characters."},
@@ -1265,7 +1453,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/document.operations", 
         Operation { key: "core.document.access", title: "List document access", summary: "The people explicitly allowed to use one document. Needs sharing permission on that document.", keywords: KEYWORDS, capability: VIEW, input: get_schema, output: review_output, handler: Handler::Read(&ACCESS), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.share", title: "Share a document", summary: "Give an active account explicit document access.", keywords: KEYWORDS, capability: MANAGE, input: share_schema, output: review_output, handler: Handler::SafeWrite(&SHARE), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.unshare", title: "Remove document access", summary: "Remove one explicit access grant. You cannot remove your own grant.", keywords: KEYWORDS, capability: MANAGE, input: unshare_schema, output: review_output, handler: Handler::SafeWrite(&UNSHARE), channels: Channels::Every, step_up: &[] },
-        Operation { key: "core.document.create", title: "Create a document", summary: "A document from a file you stored, or an external https link, optionally related to records.", keywords: KEYWORDS, capability: MANAGE, input: create_schema, output: review_output, handler: Handler::SafeWrite(&CREATE), channels: Channels::Every, step_up: &[] },
+        Operation { key: "core.document.create", title: "Create a document", summary: "A document from a file you stored or send, or an external https link, optionally related to records.", keywords: KEYWORDS, capability: MANAGE, input: create_schema, output: review_output, handler: Handler::SafeWrite(&CREATE), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.update", title: "Change a document", summary: "Change the fields named in patch, using the stored version.", keywords: KEYWORDS, capability: MANAGE, input: update_schema, output: review_output, handler: Handler::SafeWrite(&UPDATE), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.add_revision", title: "Add a revision", summary: "A new file (or link) for a document, with a change log.", keywords: KEYWORDS, capability: MANAGE, input: revision_schema, output: review_output, handler: Handler::SafeWrite(&ADD_REVISION), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.link", title: "Relate a document to a record", summary: "Link a document to a record in any area, such as a company or a contact.", keywords: KEYWORDS, capability: MANAGE, input: link_schema, output: review_output, handler: Handler::SafeWrite(&LINK), channels: Channels::Every, step_up: &[] },

@@ -170,7 +170,7 @@ pub(crate) fn absorbed(status: StatusCode) -> bool {
 fn group(endpoint: &str) -> &'static str {
     if endpoint == "/api/v1" || endpoint.starts_with("/api/v1/") {
         "/api/v1"
-    } else if endpoint == "/mcp" {
+    } else if endpoint == "/mcp" || endpoint == "/mcp/uploads" {
         "/mcp"
     } else if endpoint.starts_with("/oauth/") {
         "/oauth"

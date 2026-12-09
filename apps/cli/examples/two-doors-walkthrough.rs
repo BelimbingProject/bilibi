@@ -22,13 +22,37 @@
 use bilibi_agent::{AgentAccess, Decision, CLIENT_ID};
 use bilibi_axi::{run, Invocation};
 use bilibi_database::Db;
+use bilibi_media::{Media, ScanFacts, ScanFuture, Scanner, Verdict};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::{
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
 };
+
+/// Fixture scanner, not a production adapter: every file is clean, so the
+/// walkthrough proves the upload path, not a malware verdict.
+struct Clean;
+impl Scanner for Clean {
+    fn name(&self) -> &str {
+        "two-doors"
+    }
+    fn version(&self) -> String {
+        "1.0 (walkthrough)".into()
+    }
+    fn scan<'a>(
+        &'a self,
+        _file: &'a mut (dyn tokio::io::AsyncRead + Send + Unpin),
+        _facts: ScanFacts<'a>,
+    ) -> ScanFuture<'a> {
+        Box::pin(async { Verdict::Clean })
+    }
+}
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -121,6 +145,29 @@ async fn mcp(addr: &str, token: &str, tool: &str, arguments: Value) -> Outcome<(
     ))
 }
 
+/// One raw HTTP POST of bytes with a bearer token: the AI Connect upload
+/// door. Returns the status and the JSON answer.
+async fn post_bytes(addr: &str, token: &str, path: &str, bytes: &[u8]) -> Outcome<(u16, Value)> {
+    let mut stream = TcpStream::connect(addr).await?;
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: application/octet-stream\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n",
+        bytes.len()
+    );
+    stream.write_all(request.as_bytes()).await?;
+    stream.write_all(bytes).await?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await?;
+    let text = String::from_utf8_lossy(&raw);
+    let (head, payload) = text.split_once("\r\n\r\n").ok_or("upload sent no body")?;
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(0);
+    Ok((status, serde_json::from_str(payload).unwrap_or(Value::Null)))
+}
+
 /// Signs a command-line folder in as `account`: the command line starts the
 /// device grant, the account approves its code, the command line collects.
 async fn sign_in(
@@ -179,12 +226,49 @@ async fn main() -> Outcome {
         .ok_or("APP_ORIGIN must be http://127.0.0.1:<port> here")?
         .to_owned();
     let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let scratch = std::env::temp_dir().join(format!("bilibi-two-doors-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
     let mut unit = pool.open();
     let db = &mut unit;
     bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
+    // The reference pick-lists a document is filed under, as an installed site
+    // has them; the fixture alone leaves them out.
+    db.release();
+    bilibi_database::seeds::run(
+        db,
+        &bilibi_web::modules()?,
+        app.services.catalog()?,
+        &app.services,
+    )
+    .await?;
     // A Dev copy may issue tokens over loopback HTTP, and asks no 2FA.
     bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
-    let app = bilibi_web::App::new(&pool, &origin)?;
+    // Private storage for the AI Connect file upload, and a scanner that
+    // calls everything clean (this executable only).
+    for (key, folder) in [
+        ("artifacts.storage_root", "artifacts"),
+        ("media.disks", "media"),
+    ] {
+        let path = scratch.join("storage").join(folder);
+        std::fs::DirBuilder::new().recursive(true).create(&path)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+        let value = if key == "media.disks" {
+            json!({"local": path})
+        } else {
+            json!(path)
+        };
+        db.get()
+            .await?
+            .execute(
+                "INSERT INTO base_settings(key,tenant_id,scope_type,scope_id,value,is_encrypted) VALUES($1,0,'global',0,$2,false) ON CONFLICT (key,tenant_id,scope_type,scope_id) DO UPDATE SET value = excluded.value",
+                &[&key, &value],
+            )
+            .await?;
+    }
+    app.services
+        .get::<Media>(bilibi_media::SERVICE)?
+        .bind_scanner(Arc::new(Clean))?;
     app.services
         .get::<bilibi_base::authz::grants::Grants>("base/authz.grants")?
         .reconcile(db)
@@ -221,8 +305,6 @@ async fn main() -> Outcome {
         )
         .await;
     });
-    let scratch = std::env::temp_dir().join(format!("bilibi-two-doors-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&scratch);
     let mut checks = Checks { failures: 0 };
 
     println!("== sign in: the command line through the device grant, MCP beside it");
@@ -366,20 +448,21 @@ async fn main() -> Outcome {
     );
 
     println!("== the command line commits only what was reviewed");
-    let (stale, exit) = cli
+    let (stale, exit) = cli.json(&["commit", &"0".repeat(64)]).await?;
+    checks.expect(
+        "an unknown ref is a stale ref, and nothing is written",
+        exit == 1 && stale["code"] == "STALE_REF",
+        &stale,
+    );
+    let (_, exit) = cli
         .json(&[
             "commit",
             &reference,
             write_key,
             "name=Two Doors Trading Two",
-            "status=active",
         ])
         .await?;
-    checks.expect(
-        "a changed operation is a stale ref, and nothing is written",
-        exit == 1 && stale["code"] == "STALE_REF",
-        &stale,
-    );
+    checks.expect("commit takes no operations beside the ref", exit == 2, exit);
     // The ref names the sign-in it was reviewed under: the same account,
     // signed in again elsewhere, cannot commit under it.
     let mut again = sign_in(
@@ -391,39 +474,11 @@ async fn main() -> Outcome {
         "two doors: second sign-in",
     )
     .await?;
-    let (crossed, exit) = again
-        .json(&[
-            "commit",
-            &reference,
-            write_key,
-            "name=Two Doors Trading",
-            "status=active",
-        ])
-        .await?;
+    let (crossed, exit) = again.json(&["commit", &reference]).await?;
     checks.expect(
         "a ref does not cross to another sign-in",
         exit == 1 && crossed["code"] == "STALE_REF",
         &crossed,
-    );
-    // Only the whole reviewed set passes: one step of a two-step review is another plan.
-    let step = |name: &str| json!({"key": write_key, "input": {"name": name, "status": "active"}});
-    let (both, one) = (scratch.join("both.json"), scratch.join("one.json"));
-    std::fs::write(
-        &both,
-        json!([step("Two Doors North"), step("Two Doors South")]).to_string(),
-    )?;
-    std::fs::write(&one, json!([step("Two Doors North")]).to_string())?;
-    let (pair, _) = cli
-        .json(&["plan", "--file", &both.to_string_lossy()])
-        .await?;
-    let pair_ref = pair["ref"].as_str().unwrap_or_default().to_owned();
-    let (partial, exit) = cli
-        .json(&["commit", &pair_ref, "--file", &one.to_string_lossy()])
-        .await?;
-    checks.expect(
-        "part of a reviewed set is a stale ref",
-        pair_ref.len() == 64 && exit == 1 && partial["code"] == "STALE_REF",
-        &partial,
     );
     let written: i64 = {
         let client = db.get().await?;
@@ -439,17 +494,7 @@ async fn main() -> Outcome {
     // The person's 2FA code travels on standard input and is never printed.
     const CODE: &str = "731964-two-doors-code";
     let (committed, exit) = cli
-        .json_with(
-            &[
-                "commit",
-                &reference,
-                write_key,
-                "name=Two Doors Trading",
-                "status=active",
-                "--code-stdin",
-            ],
-            Some(CODE),
-        )
+        .json_with(&["commit", &reference, "--code-stdin"], Some(CODE))
         .await?;
     let id = committed
         .pointer("/results/0/result/result/record/id")
@@ -480,6 +525,275 @@ async fn main() -> Outcome {
         &cli_again["results"],
         &mcp_again["results"],
     );
+
+    println!("== a saved plan ages out");
+    // A plan past its day is removed unread by the next run, whatever that run
+    // is for.
+    let (aged, _) = cli
+        .json(&["plan", write_key, "name=Two Doors Aged", "status=active"])
+        .await?;
+    let aged_ref = aged["ref"].as_str().unwrap_or_default().to_owned();
+    let folder = std::fs::read_dir(&cli.home)?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "plans"))
+        .ok_or("the plan folder is not beside the saved sign-in")?;
+    let saved = folder.join(&aged_ref);
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 60 * 60);
+    std::fs::File::options()
+        .write(true)
+        .open(&saved)?
+        .set_modified(old)?;
+    cli.text(&["--help"]).await;
+    checks.expect(
+        "an abandoned plan is swept by the next run",
+        !saved.exists(),
+        saved.display(),
+    );
+    let (expired, exit) = cli.json(&["commit", &aged_ref]).await?;
+    checks.expect(
+        "an expired saved plan is refused as stale and deleted",
+        exit == 1 && expired["code"] == "STALE_REF" && !saved.exists(),
+        &expired,
+    );
+
+    println!("== AI Connect: log a call, find it, attach a file");
+    // Log a call with only what the person said: no times, no status.
+    let call = json!([{"key":"core.activity.log_call","input":{"title":"Called Mdm Tan","direction":"outbound"}}]);
+    let (call_plan, _) = mcp(&addr, &token, "plan", json!({"operations": call})).await?;
+    checks.expect(
+        "a call plans from a title and direction alone",
+        call_plan["valid"] == true,
+        &call_plan,
+    );
+    let planned = call_plan["operations"].clone();
+    checks.expect(
+        "the plan binds the call's times for the person to approve",
+        planned[0]["input"]["starts_at"].is_string() && planned[0]["input"]["ends_at"].is_string(),
+        &call_plan,
+    );
+    let (logged, failed) = mcp(&addr, &token, "commit", json!({"operations": planned})).await?;
+    checks.expect("the call logs", !failed, &logged);
+    // Find it the way an AI would: one search, no company id, no kind guess.
+    let (found, _) = mcp(
+        &addr,
+        &token,
+        "read",
+        json!({"key":"base.search.records","input":{"q":"Mdm Tan"}}),
+    )
+    .await?;
+    let hit = found["result"]["hits"]
+        .as_array()
+        .and_then(|hits| hits.iter().find(|hit| hit["kind"] == "activities"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    checks.expect(
+        "search finds the activity, with the record kind a reference uses",
+        hit["kind"] == "activities" && hit["record_kind"] == "core.activity.activity",
+        &found,
+    );
+    let activity_id = hit["id"].as_str().unwrap_or_default().parse::<i64>()?;
+    let (activity, _) = mcp(
+        &addr,
+        &token,
+        "read",
+        json!({"key":"core.activity.get","input":{"id":activity_id}}),
+    )
+    .await?;
+    let activity = &activity["result"];
+    let span = ["starts_at", "ends_at"]
+        .iter()
+        .filter_map(|key| activity[*key].as_str())
+        .filter_map(|at| at.parse::<jiff::Timestamp>().ok())
+        .collect::<Vec<_>>();
+    checks.expect(
+        "the logged call is held and lasts 15 minutes, without the person saying so",
+        activity["status"] == "held"
+            && span.len() == 2
+            && span[1].as_second() - span[0].as_second() == 15 * 60,
+        activity,
+    );
+    // Attach a file: the raw upload door, then the reviewed create.
+    let bytes = b"Quotation for Mdm Tan: two chairs, RM 1,200.\n";
+    let (status, uploaded) =
+        post_bytes(&addr, &token, "/mcp/uploads?file_name=quotation.txt", bytes).await?;
+    let artifact = uploaded["result"]["artifact_id"]
+        .as_str()
+        .unwrap_or_default();
+    checks.expect(
+        "the AI uploads a file and gets the artifact_id create takes",
+        status == 200 && !artifact.is_empty(),
+        &uploaded,
+    );
+    let document = json!([{"key":"core.document.create","input":{
+        "name":"Quotation for Mdm Tan",
+        "source":"internal",
+        "artifact_id":artifact,
+        "related":[{"kind":"company","id":id.unwrap_or_default().to_string()}]
+    }}]);
+    let (document_plan, _) = mcp(&addr, &token, "plan", json!({"operations": document})).await?;
+    checks.expect(
+        "the uploaded file plans as a document about the company",
+        document_plan["valid"] == true,
+        &document_plan,
+    );
+    let (attached, failed) = mcp(&addr, &token, "commit", json!({"operations": document})).await?;
+    checks.expect("the uploaded file becomes a document", !failed, &attached);
+
+    // The command line saves what was reviewed: a slow approval changes nothing.
+    let (planned, _) = cli
+        .json(&[
+            "plan",
+            "core.activity.log_call",
+            "title=Called Mr Lim",
+            "direction=inbound",
+        ])
+        .await?;
+    let reviewed = planned["operations"][0]["input"].clone();
+    let call_ref = planned["ref"].as_str().unwrap_or_default().to_owned();
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let (saved, exit) = cli.json(&["commit", &call_ref]).await?;
+    let times = |record: &Value| {
+        ["starts_at", "ends_at"].map(|key| record[key].as_str()?.parse::<jiff::Timestamp>().ok())
+    };
+    let record = &saved["results"][0]["result"]["result"];
+    checks.expect(
+        "a call committed by ref saves the reviewed times, whole minutes",
+        exit == 0
+            && times(&reviewed) == times(record)
+            && times(record)
+                .iter()
+                .all(|at| at.is_some_and(|at| at.as_second() % 60 == 0)),
+        format!("reviewed {reviewed} / saved {saved}"),
+    );
+    let (unreviewed, failed) = mcp(&addr, &token, "commit", json!({"operations": call})).await?;
+    checks.expect(
+        "a commit never fills a call's times itself",
+        failed,
+        &unreviewed,
+    );
+    let minutes = scratch.join("minutes.json");
+    std::fs::write(
+        &minutes,
+        json!([{"key":"core.document.create","input":{
+            "file_name":"minutes.txt",
+            "content":"TWludXRlcw=="
+        }}])
+        .to_string(),
+    )?;
+    let (planned, _) = cli
+        .json(&["plan", "--file", &minutes.to_string_lossy()])
+        .await?;
+    let file_ref = planned["ref"].as_str().unwrap_or_default().to_owned();
+    let kept = std::fs::read_to_string(folder.join(&file_ref))?;
+    checks.expect(
+        "a saved plan keeps no file content",
+        !kept.contains("TWludXRlcw=="),
+        &kept,
+    );
+    let (unsent, exit) = cli.json(&["commit", &file_ref]).await?;
+    checks.expect(
+        "a commit without the unsaved content names it and keeps the plan",
+        exit == 1
+            && unsent["needed"] == json!(["step 1: content"])
+            && folder.join(&file_ref).exists(),
+        &unsent,
+    );
+    let (saved, exit) = cli
+        .json(&["commit", &file_ref, "--file", &minutes.to_string_lossy()])
+        .await?;
+    checks.expect(
+        "the command line attaches a file sent as content",
+        exit == 0 && saved["results"].is_array(),
+        &saved,
+    );
+    let (planned, _) = cli
+        .json(&["plan", "--file", &minutes.to_string_lossy()])
+        .await?;
+    let refused_ref = planned["ref"].as_str().unwrap_or_default().to_owned();
+    let other = scratch.join("other-minutes.json");
+    std::fs::write(
+        &other,
+        std::fs::read_to_string(&minutes)?.replace("TWludXRlcw==", "T3RoZXI="),
+    )?;
+    let (refused, exit) = cli
+        .json(&["commit", &refused_ref, "--file", &other.to_string_lossy()])
+        .await?;
+    checks.expect(
+        "a refused commit writes nothing and removes its plan",
+        exit == 1 && refused["code"] == "STALE_REF" && !folder.join(&refused_ref).exists(),
+        &refused,
+    );
+    // A hosted app holds no token: the file travels in the tool call itself.
+    let inline = |content: String| {
+        json!([{"key":"core.document.create","input":{
+            "source":"internal",
+            "file_name":"minutes.txt",
+            "content":content
+        }}])
+    };
+    // 8 MiB of text, and one byte more of "a", as base64. The first line
+    // matters: libmagic 5.46 takes a file of one repeated letter for a tape
+    // image.
+    let largest = inline(format!("TWludXRlczoK{}YWE=", "YWFh".repeat(2_796_199)));
+    let (inline_plan, _) = mcp(&addr, &token, "plan", json!({"operations": largest})).await?;
+    checks.expect(
+        "an 8 MiB file plans from tool calls alone, without being echoed",
+        inline_plan["valid"] == true && inline_plan["operations"][0]["input"]["content"].is_null(),
+        &inline_plan["results"],
+    );
+    let (inline_saved, failed) =
+        mcp(&addr, &token, "commit", json!({"operations": largest})).await?;
+    checks.expect("the inline file becomes a document", !failed, &inline_saved);
+    let over = inline("YWFh".repeat(2_796_203));
+    let (over_plan, _) = mcp(&addr, &token, "plan", json!({"operations": over})).await?;
+    checks.expect(
+        "one byte over 8 MiB is refused",
+        over_plan["valid"] == false && over_plan.to_string().contains("at most 8 MiB"),
+        &over_plan["results"],
+    );
+    let (bad_plan, _) = mcp(
+        &addr,
+        &token,
+        "plan",
+        json!({"operations": inline("not base64".into())}),
+    )
+    .await?;
+    checks.expect(
+        "invalid base64 is refused",
+        bad_plan["valid"] == false && bad_plan.to_string().contains("not valid base64"),
+        &bad_plan["results"],
+    );
+    let (status, unnamed) = post_bytes(&addr, &token, "/mcp/uploads", bytes).await?;
+    checks.expect(
+        "an upload without a file name is an invalid request",
+        status == 400 && unnamed["error"] == "invalid_request",
+        &unnamed,
+    );
+
+    println!("== the 406 names the header it wants");
+    {
+        let body = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}).to_string();
+        let mut stream = TcpStream::connect(&addr).await?;
+        stream
+            .write_all(
+                format!(
+                    "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: application/json\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await?;
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).await?;
+        let text = String::from_utf8_lossy(&raw);
+        checks.expect(
+            "a request without Accept is refused with the header to send",
+            text.starts_with("HTTP/1.1 406")
+                && text.contains("Accept: application/json, text/event-stream"),
+            text,
+        );
+    }
 
     println!("== only a door");
     let connections = access.list_connections(db, &admin).await?;

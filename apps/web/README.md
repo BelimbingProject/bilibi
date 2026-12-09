@@ -197,7 +197,7 @@ The host owns the machine endpoints; discovered pages cannot claim them
   `POST operations/{key}/call` (`{"input":{…}}`), `POST plans`
   (`{"operations":[…]}`) and `POST plans/commit` (`{"operations":[…]}` with optional `step_up_code` and `without_review`, refusing `without_review: true` with `403 review_required` and `settings_url` unless the effective AI Connect permission skips review),
   with status codes and `{"error":…}` bodies. `call`, `plans` and `plans/commit` take an optional `tenant_id`: the platform operator's call then runs on that tenant's setup (`Plans::seal_tenant_setup` and `Plans::tenant_setup`, [ADR 36](../../docs/architecture/decisions/36-operator-runs-tenant-setup-not-business-data.md)); a value that is not a positive id is a malformed request. Unknown paths and
-  methods also answer JSON. Bodies are capped at 2 MiB.
+  methods also answer JSON. Bodies are capped at 2 MiB plus one 8 MiB file sent as base64.
 - `POST /api/v1/bulk-data/uploads` accepts a bearer token and a raw CSV or JSONL body. Supply `record_type` in the query. Optional `format` (`csv` or `jsonl`) overrides file-name and content-type detection. The endpoint defaults to a draft. Set `dry_run=true` to start a check or `start=true` to start importing immediately. Starting the import requires an effective AI Connect permission that skips review. Optional query parameters include `file_name`, `duplicates` (`skip`, `update` or `create`), `source_key` (a source column or object key) and `company_id` (for a company-scoped record type, the company its records belong to; see [Bulk Data](../base/bulk_data/README.md#a-run)). For a CSV draft, set `duplicates` and `source_key` when mapping the draft. It returns the run under `result`, including a URL. The import file limit and a transport ceiling of 64 MiB apply.
 
 Every `/api/v1` request proves the actor live: `AgentAccess::authenticate` maps
@@ -235,10 +235,18 @@ store, no server-initiated messages. The host negotiates in this order and
 answers: a foreign `Origin` is `403 invalid_origin`; an unknown
 `MCP-Protocol-Version` is `400 unsupported_protocol_version` (absent is fine);
 anything but POST is `405` with `Allow: POST`; an `Accept` lacking both
-`application/json` and `text/event-stream` is `406`; the per-sender bucket from
+`application/json` and `text/event-stream` is `406` with a JSON body naming
+the header to send; the per-sender bucket from
 `agent_api.mcp_requests_per_minute` answers `429` with `Retry-After: 60`.
 Malformed JSON is a `400` JSON-RPC parse error. Notifications answer `202` with
 no body. Bodies are capped like `/api/v1`.
+
+`POST /mcp/uploads?file_name=<name>` is the AI Connect file door beside the
+messages: a bearer-authenticated raw body (the same MCP-resource token) stored
+through Core Document's `store_file`, so the Documents page's size, type,
+malware-scan and permission checks apply. The body is buffered and capped at 64 MiB (`max_bytes`), even where the tenant's limit is higher. It answers the `artifact_id` that
+`core.document.create` and `core.document.add_revision` take; see
+[Documents](../core/document/README.md#files-and-scanning).
 
 `initialize`, `ping`, `tools/list`, `resources/list`, `resources/read` and
 the two notifications are public: the tool list and a card's HTML hold no data
