@@ -294,8 +294,6 @@ pub struct ShellContext<'a> {
     /// with the icon it was stored with. The page-header pin stores none, so
     /// its pin borrows the glyph of the sidebar row for its address, if any.
     pub pin_icons: Vec<String>,
-    /// The shared role-based top-bar reminder (Staging only).
-    pub instance: Html,
     pub instance_title: String,
     /// The shared status-bar role and label, linked for a Core Administrator.
     pub instance_status: Html,

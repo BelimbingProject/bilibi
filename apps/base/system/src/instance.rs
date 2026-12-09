@@ -397,8 +397,7 @@ impl Instance {
             "notice": self.agent_notice(),
         })
     }
-    /// Sign-in uses this badge for Dev and Staging. The workspace top bar
-    /// uses it for Staging so the test environment is visible in both bars.
+    /// Sign-in uses this badge for Dev and Staging.
     pub fn badge(&self) -> askama::Result<Html> {
         let title = self.notice();
         Html::render(&InstanceBadge {

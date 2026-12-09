@@ -38,8 +38,8 @@
 </div>
 {% endmacro %}
 
-{#- Which installation this is (src/instance.rs): a small badge for the top
-    bar and sign-in. Production is the default state and renders nothing.
+{#- Which installation this is (src/instance.rs): a small badge for
+    sign-in. Production is the default state and renders nothing.
     The label is always in words; the colour only repeats it. -#}
 {% macro instance_badge(badge) %}
 {% if badge.role != "production" %}
