@@ -275,6 +275,14 @@ async fn main() -> Result<(), Failure> {
         .iter()
         .filter_map(|item| item["key"].as_str())
         .collect();
+    let mut labels: Vec<&str> = list
+        .iter()
+        .filter_map(|item| item["label"].as_str())
+        .collect();
+    labels.sort_unstable();
+    if let Some(pair) = labels.windows(2).find(|pair| pair[0] == pair[1]) {
+        return Err(format!("the picker shows {} twice", pair[0]).into());
+    }
     println!("  discovered {} import targets: {keys:?}", keys.len());
     if !keys.contains(&"core/person.contacts")
         || !keys.contains(&"core.company.create")
@@ -284,6 +292,24 @@ async fn main() -> Result<(), Failure> {
     }
     if keys.contains(&"core.person.create") {
         return Err("explicit core/person.contacts should supersede core.person.create".into());
+    }
+    // The picker names each record in the glossary's words, not its operation title.
+    for (key, label) in [
+        ("core.address.create", "Address"),
+        ("core.company.create", "Company"),
+        ("core.address.company.create_and_attach", "Company address"),
+        ("core.affiliation.contact.create", "Contact"),
+        ("core.address.person.create_and_attach", "Contact address"),
+        ("core.product.create", "Product"),
+        ("core.company.relationship_role.create", "Relationship role"),
+    ] {
+        let shown = list
+            .iter()
+            .find(|item| item["key"] == json!(key))
+            .and_then(|item| item["label"].as_str());
+        if shown != Some(label) {
+            return Err(format!("{key} should be named {label}, not {shown:?}").into());
+        }
     }
 
     println!("\n== 2. Live schema + CSV template (base.bulk_data.schema)");
@@ -928,7 +954,7 @@ async fn main() -> Result<(), Failure> {
         ),
         (
             "core.company.create",
-            "Company Name,Phone\nAUTO MAPPED COMPANY SDN BHD,+60 3-9999 0000\n",
+            "Company Name,Status,Phone\nAUTO MAPPED COMPANY SDN BHD,active,+60 3-9999 0000\n",
         ),
     ] {
         let update = admin
@@ -938,15 +964,36 @@ async fn main() -> Result<(), Failure> {
                 json!({"record_type": record_type, "csv": csv, "duplicates": "update"}),
             )
             .await?;
-        let run = admin
-            .settle(db, update["id"].as_i64().ok_or("missing update run")?)
-            .await;
+        let id = update["id"].as_i64().ok_or("missing update run")?;
+        let run = admin.settle(db, id).await;
         println!(
             "  {record_type}: update={} error={}",
             run.run.update, run.run.error
         );
         if run.run.update != 1 {
             return Err(format!("{record_type} must update its match").into());
+        }
+        if record_type == "core.company.create" {
+            let row = sql
+                .query_one(
+                    "SELECT record_id,message FROM base_bulk_data_rows WHERE tenant_id=1 AND run_id=$1 AND pass='run'",
+                    &[&id],
+                )
+                .await?;
+            let record: Option<String> = row.get(0);
+            let message: Option<String> = row.get(1);
+            if record.is_none() {
+                return Err("a company update row must keep its record id".into());
+            }
+            if !message
+                .as_ref()
+                .is_some_and(|message| message.contains("Not applied by this update: Status"))
+            {
+                return Err(format!(
+                    "a company update must name the columns it did not apply, got {message:?}"
+                )
+                .into());
+            }
         }
     }
     let kind: String = sql

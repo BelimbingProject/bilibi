@@ -105,18 +105,14 @@ pub(super) fn register(
             .iter()
             .all(|key| fields.iter().any(|field| field.name == *key));
         fields.sort_by(|a, b| b.required.cmp(&a.required).then(a.name.cmp(&b.name)));
-        let primary_create = contract.key.ends_with(".create")
-            && table.is_some_and(|table| table.owner == operation.provenance.module);
         types.insert(
             contract.key,
             Registered {
                 key: contract.key,
                 owner_module: operation.provenance.module,
-                label: match (handler.record_name(), table) {
-                    (Some(name), _) => name.to_owned(),
-                    (None, Some(table)) if primary_create => table.label().to_owned(),
-                    _ => record_name(contract.title),
-                },
+                label: handler
+                    .record_name()
+                    .map_or_else(|| record_name(contract.title), str::to_owned),
                 table: table.map(|table| table.id()),
                 record_kind: created
                     .map(|created| created.kind)

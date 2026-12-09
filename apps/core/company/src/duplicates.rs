@@ -214,7 +214,7 @@ pub async fn exact(
     let registration = visible("registration_number", registration_key(registration_number));
     let rows = client
         .query(
-            "SELECT id,name,status,version FROM companies WHERE tenant_id=$1 AND deleted_at IS NULL AND (($2<>'' AND registration_key=$2) OR ($3<>'' AND replace(replace(regexp_replace(upper(name),'[^[:alnum:]]','','g'),'SENDIRIAN','SDN'),'BERHAD','BHD')=$3)) ORDER BY id LIMIT 2",
+            "SELECT id,name,status,version FROM companies WHERE tenant_id=$1 AND deleted_at IS NULL AND (($2<>'' AND registration_key=$2) OR ($3<>'' AND name_key=$3)) ORDER BY id LIMIT 2",
             &[&scope.tenant(), &registration, &name],
         )
         .await?;

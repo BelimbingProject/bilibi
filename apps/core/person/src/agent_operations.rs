@@ -292,6 +292,9 @@ impl WriteHandler for Write {
             Ok(())
         })
     }
+    fn record_name(&self) -> Option<&'static str> {
+        matches!(self, Self::Create).then_some("Contact")
+    }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
         matches!(self, Self::Create).then_some(bilibi_agent_api::CreatedRecord {
             kind: "person",

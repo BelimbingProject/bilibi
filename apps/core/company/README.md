@@ -645,6 +645,8 @@ Companies and contacts have linked postal addresses, owned by [Core Address](../
 
 Migration `core-company-008-match-keys` adds stored generated `name_tokens`, `website_host`, `email_domain`, `phone_digits` and `registration_key`. Names use lower-case alphanumeric words and a GIN index; the other indexes lead with tenant ID and omit empty keys. Website hosts drop the scheme, `www.`, port and path. Registration keys keep only letters and digits, upper case. No PostgreSQL extension is required.
 
+Migration `core-company-016-name-match-key` adds the stored generated `name_key` and its tenant index, so the exact name lookup reads an index instead of folding every company's name on each import row. It is the same fold in SQL and in Rust: letters and digits only, upper case, with Sdn Bhd in its short spelling.
+
 A candidate's score is its best matching fact:
 
 | Fact | Score |

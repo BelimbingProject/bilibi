@@ -399,6 +399,9 @@ impl Write {
     }
 }
 impl WriteHandler for Write {
+    fn record_name(&self) -> Option<&'static str> {
+        matches!(self, Self::CreateRole).then_some("Relationship role")
+    }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
         // A catalog role has no Records page. The result id is the role.
         matches!(self, Self::CreateRole).then_some(bilibi_agent_api::CreatedRecord {
