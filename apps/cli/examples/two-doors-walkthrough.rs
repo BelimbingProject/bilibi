@@ -611,13 +611,10 @@ async fn main() -> Outcome {
         "search kind accepts the reference spelling and the table id",
         !kind_err
             && !table_err
-            && by_kind["result"]["hits"]
-                .as_array()
-                .is_some_and(|hits| {
-                    hits.iter().any(|hit| {
-                        hit["kind"] == "companies" && hit["record_kind"] == "company"
-                    })
-                })
+            && by_kind["result"]["hits"].as_array().is_some_and(|hits| {
+                hits.iter()
+                    .any(|hit| hit["kind"] == "companies" && hit["record_kind"] == "company")
+            })
             && by_kind["result"]["hits"] == by_table["result"]["hits"],
         format!("{by_kind} / {by_table}"),
     );
