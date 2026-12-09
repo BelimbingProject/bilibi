@@ -333,7 +333,7 @@ impl PersonAccounts {
                 working: "Unlinking…",
                 confirm_event: if user.account.id == scope.user() { UNLINK_SELF } else { "unlink" },
                 cancel_event: "cancel_unlink",
-            }.destructive()))?,
+            }))?,
             None => Html::EMPTY,
         };
         let rows = arranged.len();

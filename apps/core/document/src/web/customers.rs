@@ -272,7 +272,7 @@ impl Sharing {
                 working: "Stopping…",
                 confirm_event: "customer_unshare",
                 cancel_event: "cancel_customer_unshare",
-            }.destructive())?);
+            })?);
         }
         Ok(Some(card))
     }

@@ -691,7 +691,7 @@ impl Index {
                 working: "Archiving…",
                 confirm_event: "archive",
                 cancel_event: "cancel_confirm",
-            }.destructive())?,
+            })?,
             (Some((Confirm::Restore, definition)), _) => render(ConfirmDialog{ id: "custom-field-restore-confirm",
                 consequence: &format!("Restore “{}”?", definition.label),
                 detail: "It comes back with the values records kept.",

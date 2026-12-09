@@ -561,7 +561,7 @@ impl State {
                     ..Default::default()
                 })?);
                 if self.unlink.is_some() {
-                    parts.push(render(&(bilibi_ui::ConfirmDialog{id:"sso-unlink-confirm",consequence:"Unlink this account and sign it out?",detail:"This removes the provider's role grants. Roles assigned by an administrator remain.",confirm:"Unlink account",working:"Unlinking…",confirm_event:"unlink",cancel_event:"cancel-unlink"}.destructive()))?);
+                    parts.push(render(&bilibi_ui::ConfirmDialog{id:"sso-unlink-confirm",consequence:"Unlink this account and sign it out?",detail:"This removes the provider's role grants. Roles assigned by an administrator remain.",confirm:"Unlink account",working:"Unlinking…",confirm_event:"unlink",cancel_event:"cancel-unlink"})?);
                 }
             }
         } else {

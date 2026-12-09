@@ -798,18 +798,15 @@ impl Board {
         let dialog = match &self.pending {
             Some((command, task)) => {
                 let (consequence, detail) = (command.consequence(task), command.detail(task));
-                render(
-                    ConfirmDialog {
-                        id: "schedule-command-confirm",
-                        consequence: &consequence,
-                        detail: &detail,
-                        confirm: command.verb(),
-                        working: command.working(),
-                        confirm_event: command.event(),
-                        cancel_event: "cancel_command",
-                    }
-                    .destructive(),
-                )?
+                render(ConfirmDialog {
+                    id: "schedule-command-confirm",
+                    consequence: &consequence,
+                    detail: &detail,
+                    confirm: command.verb(),
+                    working: command.working(),
+                    confirm_event: command.event(),
+                    cancel_event: "cancel_command",
+                })?
             }
             None => Html::default(),
         };

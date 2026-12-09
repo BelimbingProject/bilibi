@@ -1946,18 +1946,21 @@ impl Detail {
                     "unshare",
                 ),
             };
-            body.push(&render(
-                ConfirmDialog {
-                    id: "document-confirm",
-                    consequence: &consequence,
-                    detail,
-                    confirm: verb,
-                    working,
-                    confirm_event: event,
-                    cancel_event: "cancel_confirm",
+            let dialog = ConfirmDialog {
+                id: "document-confirm",
+                consequence: &consequence,
+                detail,
+                confirm: verb,
+                working,
+                confirm_event: event,
+                cancel_event: "cancel_confirm",
+            };
+            body.push(&match confirm {
+                Confirm::Unlink(_) => render(dialog)?,
+                Confirm::Delete | Confirm::Merge(_) | Confirm::Unshare(_) => {
+                    render(dialog.destructive())?
                 }
-                .destructive(),
-            )?);
+            });
         }
         if let Some(dialog) = &self.dialog {
             body.push(&dialog.render(

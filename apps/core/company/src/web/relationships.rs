@@ -1478,7 +1478,7 @@ impl LinksPage {
                 working: "Unlinking…",
                 confirm_event: "unlink",
                 cancel_event: "cancel_unlink",
-            }.destructive()))?);
+            }))?);
         }
         Ok(LiveBody {
             html: page("company-relationships-page", PageVariant::Detail, html)?,

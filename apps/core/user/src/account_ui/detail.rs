@@ -955,17 +955,23 @@ impl Detail {
                 working: "Unlinking…",
                 confirm_event: if scope.user() == self.id { UNLINK_SELF } else { "unlink" },
                 cancel_event: "cancel_unlink",
-            }.destructive()))?,
+            }))?,
             Some(Pending::Authz(rule)) => {
                 let (confirm, working, event) = rule.verb();
-                render(&(ConfirmDialog{ id: "user-authz-confirm",
+                let dialog = ConfirmDialog{ id: "user-authz-confirm",
                     consequence: &rule.consequence(),
                     detail: "This changes your own access, and it takes effect at once.",
                     confirm,
                     working,
                     confirm_event: event,
                     cancel_event: "cancel_authz",
-                }.destructive()))?
+                };
+                match rule {
+                    AuthzRule::RemoveRole { .. }
+                    | AuthzRule::RemoveGrant(_)
+                    | AuthzRule::RemoveDenial(_) => render(&dialog.destructive())?,
+                    AuthzRule::SetRoles { .. } | AuthzRule::Deny(_) => render(&dialog)?,
+                }
             }
         })
     }

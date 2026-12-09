@@ -191,7 +191,8 @@ pub struct FlashGroup<'a> {
 }
 
 /// The flash outlet that arrives after the app shell, outside any page body:
-/// pinned to the top right so a message that came with a redirect stays in view.
+/// pinned in the toast rail at the bottom right, above the status bar, so a
+/// message that came with a redirect stays in view and does not cover the header.
 /// Its messages belong to no page, so closing one only hides it: no
 /// `clear-flash` event reaches the page it landed on (Bilimbi: LiveView clears
 /// a landing flash itself, `lv:clear-flash`).

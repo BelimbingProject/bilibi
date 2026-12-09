@@ -785,18 +785,15 @@ impl View {
                 } else {
                     "It is removed from the queue. Nothing has changed.".to_owned()
                 };
-                render(
-                    ConfirmDialog {
-                        id: "software-cancel-confirm",
-                        consequence: &consequence,
-                        detail: &detail,
-                        confirm: if *running { "Stop" } else { "Cancel the job" },
-                        working: "Stopping…",
-                        confirm_event: "cancel_job",
-                        cancel_event: "cancel_dialog",
-                    }
-                    .destructive(),
-                )?
+                render(ConfirmDialog {
+                    id: "software-cancel-confirm",
+                    consequence: &consequence,
+                    detail: &detail,
+                    confirm: if *running { "Stop" } else { "Cancel the job" },
+                    working: "Stopping…",
+                    confirm_event: "cancel_job",
+                    cancel_event: "cancel_dialog",
+                })?
             }
             Some(Dialog::Commands { kind, id }) => match &self.catalogue {
                 Some((_, catalogue)) => modules::commands_dialog(catalogue, kind, id)?,

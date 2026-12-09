@@ -924,7 +924,7 @@ impl Panel {
                 working: "Unlinking…",
                 confirm_event: "unlink",
                 cancel_event: "cancel_unlink",
-            }.destructive())?
+            })?
         } else if let Some(pending) = &self.pending_end {
             let mut date = Field::in_form("end", "effective_to")
                 .grid_field("person_affiliations.effective_to")
