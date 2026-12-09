@@ -2,7 +2,7 @@
 
 **Document Type:** Architecture Decision Record
 **Status:** Accepted (owner decision, 2026-12-08)
-**Agents:** grok-build/grok-4.7-low (author)
+**Agents:** grok-build/grok-4.7-low (author), grok-build/composer (review)
 **Scope:** Where the thinking for in-app AI chat runs, and what Bilibi owns on that path
 **Last Updated:** 2026-12-08
 
