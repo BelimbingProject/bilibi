@@ -255,7 +255,7 @@ async fn upload(State(app): State<App>, request: Request) -> Response {
                 let scope = agent.scope.over_mcp();
                 let (response, refusal) = match store_upload(db, &app, &scope, request).await {
                     Ok(body) => (api::reply(StatusCode::OK, body), None),
-                    Err(response) => response,
+                    Err((response, refusal)) => (*response, refusal),
                 };
                 (Some(scope), agent.trace.reported, response, refusal)
             }
@@ -281,7 +281,7 @@ async fn upload(State(app): State<App>, request: Request) -> Response {
 const UPLOAD_LIMIT: u64 = bilibi_ui::upload::MAX_FILE_SIZE;
 
 /// A refused upload's answer and the policy refusal to note on the connection.
-type Refused = (Response, Option<String>);
+type Refused = (Box<Response>, Option<String>);
 
 async fn store_upload(
     db: &mut Db,
@@ -295,10 +295,10 @@ async fn store_upload(
         .filter(|name| !name.is_empty())
         .ok_or_else(|| {
             (
-                api::reply(
+                Box::new(api::reply(
                     StatusCode::BAD_REQUEST,
                     json!({"error": "invalid_request", "message": "Name the file: ?file_name=<name with extension>."}),
-                ),
+                )),
                 None,
             )
         })?;
@@ -310,10 +310,10 @@ async fn store_upload(
     .await
     .map_err(|_| {
         (
-            api::reply(
+            Box::new(api::reply(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 json!({"error": "payload_too_large", "max_bytes": UPLOAD_LIMIT}),
-            ),
+            )),
             None,
         )
     })?;
@@ -365,21 +365,21 @@ fn document_error(failure: bilibi_core::document::WriteError) -> Refused {
         E::NotFound | E::Access(Error::NotFound) => {
             (StatusCode::NOT_FOUND, json!({"error": "not_found"}))
         }
-        E::Access(Error::Unauthorized) => return (api::refused().into_response(), None),
+        E::Access(Error::Unauthorized) => return (Box::new(api::refused().into_response()), None),
         E::Access(Error::Refused(why)) if why == "ai_tenant_off" => {
             return (
-                api::tenant_off_refusal().into_response(),
+                Box::new(api::tenant_off_refusal().into_response()),
                 Some("ai_tenant_off".into()),
             )
         }
-        E::Access(error) => return (api::unavailable(&error).into_response(), None),
+        E::Access(error) => return (Box::new(api::unavailable(&error).into_response()), None),
         other => (
             StatusCode::UNPROCESSABLE_ENTITY,
             json!({"error": "invalid_input", "message": other.to_string()}),
         ),
     };
     let refusal = api::policy_refusal_code(&body);
-    (api::reply(status, body), refusal)
+    (Box::new(api::reply(status, body)), refusal)
 }
 
 async fn step_up_confirm_link(
