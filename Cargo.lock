@@ -802,6 +802,7 @@ name = "bilibi-company"
 version = "0.2.1"
 dependencies = [
  "askama",
+ "axum",
  "bilibi-activity",
  "bilibi-address",
  "bilibi-agent-api",
@@ -2328,6 +2329,7 @@ dependencies = [
  "bilibi-labels",
  "bilibi-menu",
  "bilibi-module-registry",
+ "bilibi-party-ids",
  "bilibi-settings",
  "bilibi-tenancy",
  "bilibi-ui",
