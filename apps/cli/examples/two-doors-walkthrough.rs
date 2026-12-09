@@ -527,8 +527,8 @@ async fn main() -> Outcome {
     );
 
     println!("== a saved plan ages out");
-    // A saved plan can hold document contents: one past its day is removed
-    // unread, and the commit refuses as stale.
+    // A plan past its day is removed unread by the next run, whatever that run
+    // is for.
     let (aged, _) = cli
         .json(&["plan", write_key, "name=Two Doors Aged", "status=active"])
         .await?;
@@ -544,6 +544,12 @@ async fn main() -> Outcome {
         .write(true)
         .open(&saved)?
         .set_modified(old)?;
+    cli.text(&["--help"]).await;
+    checks.expect(
+        "an abandoned plan is swept by the next run",
+        !saved.exists(),
+        saved.display(),
+    );
     let (expired, exit) = cli.json(&["commit", &aged_ref]).await?;
     checks.expect(
         "an expired saved plan is refused as stale and deleted",
@@ -679,11 +685,44 @@ async fn main() -> Outcome {
         .json(&["plan", "--file", &minutes.to_string_lossy()])
         .await?;
     let file_ref = planned["ref"].as_str().unwrap_or_default().to_owned();
-    let (saved, exit) = cli.json(&["commit", &file_ref]).await?;
+    let kept = std::fs::read_to_string(folder.join(&file_ref))?;
+    checks.expect(
+        "a saved plan keeps no file content",
+        !kept.contains("TWludXRlcw=="),
+        &kept,
+    );
+    let (unsent, exit) = cli.json(&["commit", &file_ref]).await?;
+    checks.expect(
+        "a commit without the unsaved content names it and keeps the plan",
+        exit == 1
+            && unsent["needed"] == json!(["step 1: content"])
+            && folder.join(&file_ref).exists(),
+        &unsent,
+    );
+    let (saved, exit) = cli
+        .json(&["commit", &file_ref, "--file", &minutes.to_string_lossy()])
+        .await?;
     checks.expect(
         "the command line attaches a file sent as content",
         exit == 0 && saved["results"].is_array(),
         &saved,
+    );
+    let (planned, _) = cli
+        .json(&["plan", "--file", &minutes.to_string_lossy()])
+        .await?;
+    let refused_ref = planned["ref"].as_str().unwrap_or_default().to_owned();
+    let other = scratch.join("other-minutes.json");
+    std::fs::write(
+        &other,
+        std::fs::read_to_string(&minutes)?.replace("TWludXRlcw==", "T3RoZXI="),
+    )?;
+    let (refused, exit) = cli
+        .json(&["commit", &refused_ref, "--file", &other.to_string_lossy()])
+        .await?;
+    checks.expect(
+        "a refused commit writes nothing and removes its plan",
+        exit == 1 && refused["code"] == "STALE_REF" && !folder.join(&refused_ref).exists(),
+        &refused,
     );
     // A hosted app holds no token: the file travels in the tool call itself.
     let inline = |content: String| {

@@ -45,7 +45,8 @@ commands[11]:
   guide <key>                     a guide's text
   read <key> [field=value ...] [--input <json|@file|->]
   plan <key> [field=value ...] | plan --file <path|->     check writes; prints a ref
-  commit <ref> [--code-stdin]     write the operations saved under that ref
+  commit <ref> [--code-stdin]     write the operations saved under that ref; after it, repeat
+                                  plan's arguments when plan says values were not saved
 flags[3]:
   --json           print the server's JSON instead of TOON
   --server <name>  use this saved sign-in instead of the last one
@@ -137,6 +138,7 @@ type Done = Result<Reply, Problem>;
 pub async fn run(invocation: Invocation) -> Outcome {
     let mut args = invocation.args;
     let json = flag(&mut args, "--json");
+    Store::new(invocation.home.clone()).sweep_plans();
     if flag(&mut args, "--help") || args.first().is_some_and(|first| first == "help") {
         return Outcome {
             stdout: USAGE.to_owned(),

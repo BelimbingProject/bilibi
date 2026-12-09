@@ -378,12 +378,23 @@ impl Cli {
             bind(&mut operations, &preview);
             let reference = plan_ref(&address, &sign_in, &operations, &preview);
             let name = self.name().ok_or_else(Self::not_signed_in)?;
-            self.store.save_plan(&name, &reference, &operations)?;
+            let mut unsaved = Vec::new();
+            withheld(&operations, &preview["operations"], "", &mut unsaved);
+            let commit = if unsaved.is_empty() {
+                "`bilibi-axi commit <ref>`"
+            } else {
+                "`bilibi-axi commit <ref>` followed by the same operation arguments you gave `plan`, because secret values and file contents are not saved"
+            };
+            self.store.save_plan(
+                &name,
+                &reference,
+                &json!({"operations": preview["operations"], "withheld": unsaved}),
+            )?;
             raw["ref"] = json!(reference);
             doc = doc.put("ref", reference);
             vec![
                 "Show the person this whole review, naming the instance, and wait for their explicit approval".to_owned(),
-                "Then run `bilibi-axi commit <ref>`: it writes the operations saved under the ref. It is refused as a stale ref if the sign-in or what Bilibi would write has changed since".to_owned(),
+                format!("Then run {commit}. It is refused as a stale ref if the sign-in or what Bilibi would write has changed since"),
             ]
         } else {
             vec![
@@ -418,11 +429,6 @@ impl Cli {
         } else {
             None
         };
-        if !args.is_empty() {
-            return Err(Problem::usage(
-                "commit takes only the ref: the operations are the ones `plan` saved under it",
-            ));
-        }
         let stale = || {
             Problem::new(
                 "STALE_REF",
@@ -431,13 +437,40 @@ impl Cli {
             .help("Run `bilibi-axi plan`, show the person the new review, and commit with the ref it prints")
         };
         let name = self.name().ok_or_else(Self::not_signed_in)?;
-        let operations = self.store.load_plan(&name, &reference)?.ok_or_else(stale)?;
+        let mut plan = self.store.load_plan(&name, &reference)?.ok_or_else(stale)?;
+        let saved = plan["operations"].take();
+        let unsaved: Vec<&str> = plan["withheld"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let operations = if unsaved.is_empty() {
+            if !args.is_empty() {
+                return Err(Problem::usage(
+                    "commit takes only the ref: the operations are the ones `plan` saved under it",
+                ));
+            }
+            saved
+        } else {
+            let mut given = if args.is_empty() {
+                json!([])
+            } else {
+                self.operations(args)?
+            };
+            if unsaved.iter().any(|at| given.pointer(at).is_none()) {
+                return Err(missing(&reference, &saved, &unsaved));
+            }
+            bind(&mut given, &json!({"operations": saved}));
+            given
+        };
         // Ask for the review again and commit only if it is the one the
         // person saw: same sign-in, same answer.
         let review = self
             .api("/plans", Some(&json!({"operations": operations})))
             .await?;
         if review.get("valid").and_then(Value::as_bool) != Some(true) {
+            self.store.forget_plan(&name, &reference);
             return Err(Problem::new(
                 "PLAN_REJECTED",
                 "Bilibi no longer accepts this plan; nothing was written",
@@ -450,6 +483,7 @@ impl Cli {
         }
         let (address, sign_in) = self.bound_to()?;
         if plan_ref(&address, &sign_in, &operations, &review) != reference {
+            self.store.forget_plan(&name, &reference);
             return Err(stale());
         }
         let mut body = json!({"operations": operations});
@@ -459,7 +493,15 @@ impl Cli {
         if without_review {
             body["without_review"] = json!(true);
         }
-        let committed = self.api("/plans/commit", Some(&body)).await?;
+        let committed = match self.api("/plans/commit", Some(&body)).await {
+            Ok(committed) => committed,
+            Err(problem) => {
+                if problem.code == "PLAN_REJECTED" {
+                    self.store.forget_plan(&name, &reference);
+                }
+                return Err(problem);
+            }
+        };
         self.store.forget_plan(&name, &reference);
         let doc = Doc::default()
             .put("committed", true)
@@ -473,7 +515,63 @@ impl Cli {
     }
 }
 
-/// Adds to each step the values the server's review filled in, so the saved
+/// JSON pointers to what was sent and the server's review did not echo:
+/// write-only values, which include secrets and file contents.
+fn withheld(sent: &Value, shown: &Value, at: &str, found: &mut Vec<String>) {
+    let children: Vec<(String, &Value)> = match sent {
+        Value::Object(map) => map
+            .iter()
+            .map(|(name, value)| (name.replace('~', "~0").replace('/', "~1"), value))
+            .collect(),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(index, value)| (index.to_string(), value))
+            .collect(),
+        _ => return,
+    };
+    for (name, value) in children {
+        let at = format!("{at}/{name}");
+        match shown.pointer(&format!("/{name}")) {
+            Some(shown) => withheld(value, shown, &at, found),
+            None => found.push(at),
+        }
+    }
+}
+
+/// The refusal of a commit that did not bring back every unsaved value.
+fn missing(reference: &str, saved: &Value, unsaved: &[&str]) -> Problem {
+    let needed: Vec<String> = unsaved
+        .iter()
+        .map(|at| {
+            let mut parts = at.split('/').skip(1);
+            let step = parts.next().and_then(|index| index.parse::<usize>().ok());
+            let field: Vec<&str> = parts.skip(1).collect();
+            format!(
+                "step {}: {}",
+                step.map_or(0, |index| index + 1),
+                field.join(".")
+            )
+        })
+        .collect();
+    let run = match saved.as_array().map(Vec::as_slice) {
+        Some([step]) => format!(
+            "bilibi-axi commit {reference} {} field=value ...",
+            step["key"].as_str().unwrap_or("<key>")
+        ),
+        _ => format!("bilibi-axi commit {reference} --file <path>"),
+    };
+    Problem::new(
+        "MISSING_INPUT",
+        "Secret values and file contents are not saved with a plan; give them again. Nothing was sent",
+    )
+    .with("needed", json!(needed))
+    .help(format!(
+        "Run `{run}` with the same operation arguments you gave `plan`"
+    ))
+}
+
+/// Adds to each step the values the server's review filled in, so the
 /// operations are the ones reviewed. What was given stays as given: the
 /// review omits write-only fields.
 fn bind(operations: &mut Value, review: &Value) {

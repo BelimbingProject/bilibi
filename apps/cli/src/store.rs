@@ -172,7 +172,7 @@ impl Store {
         self.replace(&path, saved.to_json().to_string().as_bytes())?;
         self.replace(&self.dir.join("current"), saved.server_name.as_bytes())
     }
-    /// How long a saved plan is kept, in `save_plan`'s cleanup and on load.
+    /// How long a saved plan is kept.
     const PLAN_LIFETIME: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
     /// Whether a saved plan is past its lifetime.
     fn expired(metadata: &fs::Metadata) -> bool {
@@ -191,13 +191,23 @@ impl Store {
         let folder = self.plans(server)?;
         Ok(safe.then(|| folder.join(reference)))
     }
-    /// Keeps what `commit <ref>` will send, for a day at most.
-    pub fn save_plan(
-        &self,
-        server: &str,
-        reference: &str,
-        operations: &Value,
-    ) -> Result<(), Refusal> {
+    /// Removes every sign-in's expired plans, unread.
+    pub fn sweep_plans(&self) {
+        let entries = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
+        for folder in entries(&self.dir) {
+            if folder.path().extension().is_none_or(|ext| ext != "plans") {
+                continue;
+            }
+            for entry in entries(&folder.path()) {
+                if entry.metadata().is_ok_and(|found| Self::expired(&found)) {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+    /// Keeps what `commit <ref>` needs, for a day at most. Never a write-only
+    /// value: the caller passes only what the server's review echoed.
+    pub fn save_plan(&self, server: &str, reference: &str, plan: &Value) -> Result<(), Refusal> {
         self.prepare()?;
         let folder = self.plans(server)?;
         let failed = |_| format!("could not prepare {}", folder.display());
@@ -207,14 +217,8 @@ impl Store {
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(&folder).map_err(failed)?;
         private(&folder, 0o700)?;
-        for entry in fs::read_dir(&folder).map_err(failed)?.flatten() {
-            let old = entry.metadata().is_ok_and(|found| Self::expired(&found));
-            if old {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
         match self.plan(server, reference)? {
-            Some(path) => self.replace(&path, operations.to_string().as_bytes()),
+            Some(path) => self.replace(&path, plan.to_string().as_bytes()),
             None => Err(format!("`{reference}` is not a plan ref")),
         }
     }
@@ -223,7 +227,7 @@ impl Store {
         let Some(path) = self.plan(server, reference)? else {
             return Ok(None);
         };
-        // A plan can hold document contents, so it is read only by its owner
+        // A plan holds business data, so it is read only by its owner
         // and only within its lifetime; an expired one is removed, not read.
         let metadata = match fs::metadata(&path) {
             Ok(metadata) => metadata,
@@ -242,8 +246,8 @@ impl Store {
         };
         Ok(serde_json::from_str(&text).ok())
     }
-    /// Drops a committed plan. The write has happened, so a file that cannot
-    /// be deleted is left to age out.
+    /// Drops a committed or refused plan. A file that cannot be deleted is
+    /// left to age out.
     pub fn forget_plan(&self, server: &str, reference: &str) {
         if let Ok(Some(path)) = self.plan(server, reference) {
             let _ = fs::remove_file(path);
