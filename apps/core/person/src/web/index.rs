@@ -6,8 +6,9 @@ use bilibi_ui::{
     choices,
     list_state::{InvalidPageSize, ParamNames},
     lists::RecordLink,
-    BuiltinColumn, Button, ButtonVariant, Card, CreateButton, Field, Filter, FilterToolbar, Header,
-    InputKind, ListSpec, ListState, Pagination, Selection, SortDir, TableEmpty, ToolbarControl,
+    BuiltinColumn, Button, ButtonVariant, Card, CreateButton, EmptyState, Field, Filter,
+    FilterToolbar, Header, InputKind, ListSpec, ListState, Pagination, Selection, SortDir,
+    TableEmpty, ToolbarControl,
 };
 use serde_json::json;
 use std::{collections::BTreeMap, sync::LazyLock};
@@ -238,7 +239,8 @@ impl Index {
                 ..Button::default()
             })?);
         }
-        if self.pages.allowed(db, scope, CREATE).await? {
+        let can_create = self.pages.allowed(db, scope, CREATE).await?;
+        if can_create {
             actions.push(&render(CreateButton {
                 noun: "Contact",
                 id: "person-new",
@@ -457,7 +459,35 @@ impl Index {
         table.caption = "Contacts";
         table.framed = false;
         if page.entries.is_empty() {
-            table.empty = Some(TableEmpty::Content(Html::text("No contacts found.")));
+            table.empty = Some(TableEmpty::State(if self.list.has_filters() {
+                EmptyState::missing(
+                    "No contacts match",
+                    "Change the search or the filters, or clear them to see every current contact.",
+                )
+                .action(render(Button {
+                    id: "persons-clear",
+                    button_type: "button",
+                    event: "clear",
+                    body: Html::text("Clear search and filters"),
+                    ..Button::default()
+                })?)
+            } else {
+                let empty = EmptyState::missing(
+                    "No contacts yet",
+                    "Add a contact to keep their details and link them to a company.",
+                );
+                if can_create {
+                    empty.action(render(CreateButton {
+                        noun: "Contact",
+                        id: "person-new-empty",
+                        event: "new",
+                        button_type: "button",
+                        ..CreateButton::default()
+                    })?)
+                } else {
+                    empty
+                }
+            }));
         }
         let mut card = render(table)?;
         card.push(&render(Pagination::new(
@@ -852,6 +882,17 @@ impl LiveState<Scope, Error> for Index {
                         )
                         .map_err(bilibi_database::Error::refused)?;
                         self.list.apply_filters(&filters);
+                    }
+                    "clear" => {
+                        let mut cleared: HashMap<String, String> = self
+                            .list
+                            .spec()
+                            .filters
+                            .iter()
+                            .map(|(key, filter)| (key.clone(), filter.default_value().to_owned()))
+                            .collect();
+                        cleared.insert("search".into(), String::new());
+                        self.list.apply_filters(&cleared);
                     }
                     "page" => {
                         self.list

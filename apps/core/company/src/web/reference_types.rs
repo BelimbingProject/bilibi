@@ -23,8 +23,9 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice,
-    ConfirmDialog, CreateButton, Field, FlashMap, FlexRow, FlexTable, Header, Html, IconButton,
-    IconKind, InputKind, ListColumns, Modal, Restricted, RestrictedField, StatusKind, TableEmpty,
+    ConfirmDialog, CreateButton, EmptyState, Field, FlashMap, FlexRow, FlexTable, Header, Html,
+    IconButton, IconKind, InputKind, ListColumns, Modal, Restricted, RestrictedField, StatusKind,
+    TableEmpty,
 };
 use serde_json::Value;
 use std::{
@@ -48,7 +49,8 @@ pub(super) struct Spec {
     pub(super) subtitle: &'static str,
     add_label: &'static str,
     caption: &'static str,
-    empty: &'static str,
+    empty_title: &'static str,
+    empty_reason: &'static str,
     new_title: &'static str,
     edit_title: &'static str,
     code_placeholder: &'static str,
@@ -63,6 +65,7 @@ pub(super) struct Spec {
     dom_page: &'static str,
     dom_back: &'static str,
     dom_new: &'static str,
+    dom_new_empty: &'static str,
     dom_card: &'static str,
     dom_table: &'static str,
     dom_toggle: &'static str,
@@ -85,7 +88,8 @@ pub(super) static DEPARTMENT_TYPES: Spec = Spec {
     subtitle: "Set the department types a company can choose from.",
     add_label: "Department Type",
     caption: "Department Types",
-    empty: "No department types found.",
+    empty_title: "No department types yet",
+    empty_reason: "Add a department type so a company can choose it for a department.",
     new_title: "New Department Type",
     edit_title: "Edit Department Type",
     code_placeholder: "e.g. ENG, HR, FIN",
@@ -100,6 +104,7 @@ pub(super) static DEPARTMENT_TYPES: Spec = Spec {
     dom_page: "department-types-index",
     dom_back: "department-types-back",
     dom_new: "new-department-type-btn",
+    dom_new_empty: "new-department-type-empty-btn",
     dom_card: "department-types-card",
     dom_table: "department-types",
     dom_toggle: "toggle-dept-type",
@@ -117,7 +122,8 @@ pub(super) static LEGAL_ENTITY_TYPES: Spec = Spec {
     subtitle: "Set the legal entity types a company can choose from.",
     add_label: "Legal Entity Type",
     caption: "Legal Entity Types",
-    empty: "No legal entity types defined yet.",
+    empty_title: "No legal entity types yet",
+    empty_reason: "Add a legal entity type so a company can choose it.",
     new_title: "New Legal Entity Type",
     edit_title: "Edit Legal Entity Type",
     code_placeholder: "e.g. LLC, CORP, PT",
@@ -132,6 +138,7 @@ pub(super) static LEGAL_ENTITY_TYPES: Spec = Spec {
     dom_page: "legal-entity-types-index",
     dom_back: "legal-entity-types-back",
     dom_new: "new-legal-entity-type-btn",
+    dom_new_empty: "new-legal-entity-type-empty-btn",
     dom_card: "legal-entity-types-card",
     dom_table: "legal-entity-types",
     dom_toggle: "toggle-type",
@@ -753,7 +760,8 @@ impl ReferenceTypes {
             ..BackLink::default()
         })?;
         // A new type always sets its code, which a restricted reader may not.
-        if can_create && !self.restricted.contains("code") {
+        let can_add = can_create && !self.restricted.contains("code");
+        if can_add {
             actions.push(&render(&CreateButton {
                 noun: spec.add_label,
                 id: spec.dom_new,
@@ -892,7 +900,34 @@ impl ReferenceTypes {
         table.framed = false;
         table.actions = true;
         if self.rows.is_empty() {
-            table.empty = Some(TableEmpty::Content(Html::text(spec.empty)));
+            table.empty = Some(TableEmpty::State(if self.category != "all" {
+                EmptyState::missing(
+                    "No department types in this category",
+                    "Show every category, or pick another one.",
+                )
+                .action(render(&Button {
+                    id: "department-types-show-all",
+                    button_type: "button",
+                    event: "filter_category",
+                    name: "category",
+                    value: "all",
+                    body: Html::text("Show all categories"),
+                    ..Button::default()
+                })?)
+            } else {
+                let empty = EmptyState::missing(spec.empty_title, spec.empty_reason);
+                if can_add {
+                    empty.action(render(&CreateButton {
+                        noun: spec.add_label,
+                        id: spec.dom_new_empty,
+                        event: "new",
+                        button_type: "button",
+                        ..CreateButton::default()
+                    })?)
+                } else {
+                    empty
+                }
+            }));
         }
         let card = render(&Card {
             id: spec.dom_card,

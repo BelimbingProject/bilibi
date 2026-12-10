@@ -9,9 +9,9 @@ use crate::{
 use bilibi_ui::{
     list_state::{InvalidPageSize, ParamNames, FILTERS_FORM},
     lists::RecordLink,
-    Badge, BadgeKind, BuiltinColumn, Card, ColumnsOutcome, ConfirmDialog, CreateButton,
-    FilterToolbar, FlexRow, FlexTable, Header, IconButton, IconKind, ListColumns, ListSpec,
-    ListState, PageCounts, Pagination, SortDir, TableEmpty, ToolbarControl,
+    Badge, BadgeKind, BuiltinColumn, Button, Card, ColumnsOutcome, ConfirmDialog, CreateButton,
+    EmptyState, FilterToolbar, FlexRow, FlexTable, Header, IconButton, IconKind, ListColumns,
+    ListSpec, ListState, PageCounts, Pagination, SortDir, TableEmpty, ToolbarControl,
 };
 use std::sync::LazyLock;
 
@@ -269,8 +269,9 @@ impl Index {
     ) -> Result<String> {
         let can_view = self.pages.allowed_on(client, scope, VIEW).await?;
         let can_delete = self.pages.allowed_on(client, scope, DELETE).await?;
+        let can_create = self.pages.allowed_on(client, scope, CREATE).await?;
         let mut actions = Html::EMPTY;
-        if self.pages.allowed_on(client, scope, CREATE).await? {
+        if can_create {
             actions = render(CreateButton {
                 noun: "Address",
                 href: "/addresses/create",
@@ -405,7 +406,34 @@ impl Index {
         table.caption = "Addresses";
         table.actions = can_delete;
         if self.entries.is_empty() {
-            table.empty = Some(TableEmpty::Content(Html::text("No addresses found.")));
+            table.empty = Some(TableEmpty::State(if self.list.has_filters() {
+                EmptyState::missing(
+                    "No addresses match",
+                    "Change the search, or clear it to see every address.",
+                )
+                .action(render(Button {
+                    id: "addresses-clear",
+                    button_type: "button",
+                    event: "clear",
+                    body: Html::text("Clear search"),
+                    ..Button::default()
+                })?)
+            } else {
+                let empty = EmptyState::missing(
+                    "No addresses yet",
+                    "Add an address to use it on a company or a person.",
+                );
+                if can_create {
+                    empty.action(render(CreateButton {
+                        noun: "Address",
+                        href: "/addresses/create",
+                        id: "address-create-empty",
+                        ..CreateButton::default()
+                    })?)
+                } else {
+                    empty
+                }
+            }));
         }
         let mut body = render(table)?;
         body.push(&render(Pagination::new(
@@ -473,6 +501,9 @@ impl LiveState<Scope, Error> for Index {
                         )
                         .map_err(bilibi_database::Error::refused)?,
                     ),
+                    "clear" => self
+                        .list
+                        .apply_filters(&HashMap::from([("search".to_owned(), String::new())])),
                     "sort" => {
                         if !self.list.next_sort(value["sort"].as_str().unwrap_or("")) {
                             return Err(Error::Invalid);
