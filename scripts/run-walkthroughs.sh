@@ -104,9 +104,11 @@ WALKTHROUGHS=(
   'base|artifacts-queued-pdf|apps/base/artifacts|queued-pdf-walkthrough|migrate|BILIBI_DISPOSABLE_ARTIFACTS_DEMO=yes BILIBI_ARTIFACTS_DEMO_ROOT=@/artifacts BILIBI_PDF_DEMO_OUT=@/out BILIBI_PDF_CHROMIUM=@chromium BILIBI_PDF_QPDF=@qpdf BILIBI_PDF_DEMO_PORT=@port|-'
   'base|artifacts-retention|apps/base/artifacts|retention-walkthrough|migrate|BILIBI_DISPOSABLE_ARTIFACTS_DEMO=yes BILIBI_ARTIFACTS_DEMO_ROOT=@/artifacts|-;report'
   'base|authz-administration-parity|apps/base/authz_agent|administration-parity|migrate|BILIBI_DISPOSABLE_AUTHZ_PARITY=yes|-'
+  'base|audit-actions|apps/base/audit_views|actions-fixture|migrate|BILIBI_DISPOSABLE_AUDIT_FIXTURE=yes|-'
   'base|audit-agent-parity|apps/base/audit_views|agent-parity|migrate|BILIBI_DISPOSABLE_AUDIT_FIXTURE=yes|-'
   'base|audit-partition-retention|apps/base/audit_views|partition-retention|migrate|BILIBI_DISPOSABLE_AUDIT_FIXTURE=yes|-'
   'base|audit-bounded-evidence|apps/base/audit_views|bounded-evidence|migrate|BILIBI_DISPOSABLE_AUDIT_FIXTURE=yes|-'
+  'base|audit-mutations|apps/base/audit_views|mutations-fixture|migrate|BILIBI_DISPOSABLE_AUDIT_FIXTURE=yes|-'
   'base|audit-exact-filters|apps/base/audit_views|exact-filters|migrate|BILIBI_DISPOSABLE_AUDIT_FIXTURE=yes|-'
   'base|audit-history-kinds|apps/base/audit_views|history-kinds|migrate|BILIBI_DISPOSABLE_AUDIT_FIXTURE=yes|-|serve'
   'base|bulk-custom-import|apps/base/bulk_data|custom-import-walkthrough|none|BILIBI_BULK_DATA_DEMO=disposable|-'
@@ -346,9 +348,6 @@ NIGHTLY=(
 
 # Examples no line above runs, each with the reason. `module folder|example|reason`.
 NOT_RUN=(
-  # Reference fixtures for the Audit pages, opened in a browser after running them by hand.
-  'apps/base/audit_views|actions-fixture|inserts a fixed ledger for the /audit/actions page; run it by hand, then open the page'
-  'apps/base/audit_views|mutations-fixture|inserts a fixed ledger for the /audit/mutations page; run it by hand, then open the page'
   'apps/base/integration|scorer-walkthrough|needs public HTTPS ingress to its local fixture and BILIBI_SETTINGS_KEY; run manually on a fresh database'
   'apps/web|watchers-domains-walkthrough|needs official Domain mounts; run each Domain source walkthrough first'
   # They only serve the app, with a reference page, for a person to use in a browser.
