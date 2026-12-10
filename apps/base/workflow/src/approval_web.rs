@@ -534,12 +534,21 @@ impl State {
             }
         };
         if let Err(error) = result {
-            if matches!(error, Error::Unauthorized) {
+            if matches!(&error, Error::Unauthorized) {
                 return Err(error);
             }
-            self.error =
-                "These approvals are not available. Refresh the page or check your permissions."
-                    .into();
+            self.error = match error {
+                Error::NotFound if self.mode == "detail" => {
+                    "This approval request does not exist. It may have been removed, or the link is old."
+                }
+                Error::NotFound => {
+                    "Nothing is available here yet. Check your permissions, or ask a tenant owner for access."
+                }
+                _ => {
+                    "These approvals are not available. Refresh the page or check your permissions."
+                }
+            }
+            .into();
         }
         self.columns.load(&self.items, |i| i.request.id.to_string());
         Ok(())
@@ -582,6 +591,9 @@ impl State {
                 body: Html::text(&self.error),
                 ..Alert::default()
             })?);
+            if self.mode == "detail" {
+                parts.push(link("Open Waiting for my approval", "/workflow/approvals")?);
+            }
         }
         match self.mode {
             "rules" => parts.extend(self.policy_parts()?),
@@ -601,47 +613,48 @@ impl State {
                 if self.cover_zone.is_none() {
                     self.cover_zone = self.cover_timezone(&display);
                 }
-                if self.cases.is_empty() {
-                    parts.push(Html::text("No approval types are available to cover."));
-                } else if let Some(zone) = &self.cover_zone {
-                    parts.push(form(
-                        "cover-form",
-                        "cover_review",
-                        vec![
-                            self.case_field(),
-                            select(
-                                "delegate",
-                                "Cover account",
-                                "",
-                                std::iter::once(Choice::from(("Choose a person", "")))
-                                    .chain(
-                                        self.routes
-                                            .iter()
-                                            .filter(|c| {
-                                                c.value.starts_with("person:")
-                                                    && c.value != format!("person:{}", scope.user())
-                                            })
-                                            .map(|c| {
-                                                Choice::from((
-                                                    c.label.clone(),
-                                                    c.value
-                                                        .trim_start_matches("person:")
-                                                        .to_owned(),
-                                                ))
-                                            }),
-                                    )
-                                    .collect(),
-                            ),
-                            field("starts", &format!("From ({zone})"), "")
-                                .kind(InputKind::DatetimeLocal),
-                            field("ends", &format!("Until ({zone})"), "")
-                                .kind(InputKind::DatetimeLocal),
-                        ],
-                        button("Review cover", "", "", "")?,
-                        false,
-                    )?);
-                } else {
-                    parts.push(Html::text("Waiting for browser time zone."));
+                if !self.cases.is_empty() {
+                    if let Some(zone) = &self.cover_zone {
+                        parts.push(form(
+                            "cover-form",
+                            "cover_review",
+                            vec![
+                                self.case_field(),
+                                select(
+                                    "delegate",
+                                    "Cover account",
+                                    "",
+                                    std::iter::once(Choice::from(("Choose a person", "")))
+                                        .chain(
+                                            self.routes
+                                                .iter()
+                                                .filter(|c| {
+                                                    c.value.starts_with("person:")
+                                                        && c.value
+                                                            != format!("person:{}", scope.user())
+                                                })
+                                                .map(|c| {
+                                                    Choice::from((
+                                                        c.label.clone(),
+                                                        c.value
+                                                            .trim_start_matches("person:")
+                                                            .to_owned(),
+                                                    ))
+                                                }),
+                                        )
+                                        .collect(),
+                                ),
+                                field("starts", &format!("From ({zone})"), "")
+                                    .kind(InputKind::DatetimeLocal),
+                                field("ends", &format!("Until ({zone})"), "")
+                                    .kind(InputKind::DatetimeLocal),
+                            ],
+                            button("Review cover", "", "", "")?,
+                            false,
+                        )?);
+                    } else {
+                        parts.push(Html::text("Waiting for browser time zone."));
+                    }
                 }
                 let principals = self
                     .cover
@@ -1325,6 +1338,10 @@ impl State {
                 "No history yet",
                 "History appears after a request is submitted.",
             ),
+            "cover" if self.cases.is_empty() => (
+                "No cover arrangements",
+                "Cover arrangements appear here after an approval type allows them.",
+            ),
             "cover" => (
                 "No cover arrangements",
                 "Arrange temporary approval cover for this company.",
@@ -1338,7 +1355,16 @@ impl State {
                 "Requests appear when your permissions and the approval rules allow you to decide.",
             ),
         };
-        table.empty = Some(TableEmpty::State(EmptyState::missing(title, detail)));
+        table.empty = Some(TableEmpty::State({
+            let mut empty = EmptyState::missing(title, detail);
+            if self.mode == "cover" && self.cases.is_empty() {
+                empty = empty.action(link(
+                    "Allow cover on Approval rules",
+                    "/workflow/approval-rules",
+                )?);
+            }
+            empty
+        }));
         render(table)
     }
     fn company_label(&self, id: i64) -> String {
@@ -1467,7 +1493,7 @@ impl State {
             "policy-fields",
             "policy_draft",
             controls,
-            button("Update explanation", "", "", "")?,
+            Html::EMPTY,
             true,
         )?);
         for (i, stage) in policy.stages.iter().enumerate() {
