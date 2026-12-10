@@ -19,6 +19,8 @@ use std::{
 pub const PUBLIC_ALLOWANCES: &str = "base/public.allowances";
 /// Origins one list may name: a page's allowance or a challenge directive.
 pub(crate) const ORIGINS_MAX: usize = 8;
+/// The longest origin accepted: the longest hostname, a scheme and a port.
+const ORIGIN_MAX: usize = 300;
 
 /// A public page that may be framed by origins it names, or whose accepted
 /// submission may navigate to an https address it names. `path` is that
@@ -30,27 +32,38 @@ pub struct PublicAllowance {
 }
 
 /// An https origin: `https://host` or `https://host:port`, a host of
-/// letters, digits, `-` and `.`. No user, path, query, fragment or wildcard.
+/// letters, digits, `-` and `.`. No user, path, query, fragment, wildcard,
+/// trailing slash or surrounding whitespace, and no port 0.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Origin(String);
 impl Origin {
-    /// `None` unless `raw` is exactly one https origin.
+    /// `None` unless `raw` is exactly one https origin. This is the one rule
+    /// for a bare origin, shared by a page's allowance and a challenge
+    /// provider's directives.
     pub fn parse(raw: &str) -> Option<Self> {
-        let raw = raw.trim();
-        if raw.len() > 200
-            || raw.contains('\\')
-            || raw.chars().any(|c| c.is_control() || c.is_whitespace())
-        {
+        if raw.len() > ORIGIN_MAX || !raw.is_ascii() {
             return None;
         }
-        let url = url::Url::parse(raw).ok()?;
-        if url.path() != "/" && !url.path().is_empty() {
+        let rest = raw.strip_prefix("https://")?;
+        if rest.is_empty() || rest.contains(['/', '?', '#', '\\', '@', '*', ' ', '\t']) {
             return None;
         }
-        if url.query().is_some() || url.fragment().is_some() {
+        let (host, port) = match rest.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (rest, None),
+        };
+        let port = match port {
+            Some(port) => Some(port.parse::<u16>().ok().filter(|port| *port > 0)?),
+            None => None,
+        };
+        let host = host.to_ascii_lowercase();
+        if !host_ok(&host) {
             return None;
         }
-        from_url(&url)
+        Some(Self(match port {
+            Some(port) if port != 443 => format!("https://{host}:{port}"),
+            _ => format!("https://{host}"),
+        }))
     }
     /// The origin of a redirect the owner already parsed, or `None` when it
     /// is not https.
@@ -64,6 +77,9 @@ impl Origin {
 
 fn from_url(url: &url::Url) -> Option<Origin> {
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    if url.port() == Some(0) {
         return None;
     }
     let host = url.host_str().filter(|host| host_ok(host))?;

@@ -6,7 +6,8 @@
 //! time, audited the same way as that write. Like every contributed schedule
 //! it runs nothing until an operator reviews and enables it.
 use crate::{
-    actions::{ABUSE_KIND, COUNT_DAYS, PRINCIPAL, PRUNE_BATCH},
+    abuse::{ABUSE_KIND, COUNT_DAYS},
+    actions::{PRINCIPAL, PRUNE_BATCH},
     Public,
 };
 use bilibi_database::{Change, Context, Db, Error, Result};
