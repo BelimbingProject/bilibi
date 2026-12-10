@@ -18,8 +18,8 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     lists::EmptyState,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    Button, Choice, Field, FlashMap, FlexRow, FlexTable, Html, ListColumns, MultiSelect, RadioGroup,
-    StatusKind, TableEmpty, NO_FLASH,
+    Button, Choice, Field, FlashMap, FlexRow, FlexTable, Html, ListColumns, MultiSelect,
+    RadioGroup, StatusKind, TableEmpty, NO_FLASH,
 };
 use serde::Deserialize;
 use serde_json::json;
