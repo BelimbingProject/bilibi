@@ -647,6 +647,46 @@ async fn main() -> Result<(), Failure> {
         return Err("the child row must find exactly one parent row".into());
     }
 
+    println!("\n== a re-import skipped for existing contacts keeps its source key");
+    let reimport = admin
+        .upload(
+            db,
+            "core/person.contacts",
+            "reimport.csv",
+            &csv(header, ["K1,Keyed Person,human,keyed@import.test,".into()]),
+        )
+        .await?;
+    counts(
+        "re-imported contacts",
+        &admin
+            .pass(db, "base.bulk_data.import.start", reimport, &mapping)
+            .await?,
+    );
+    let reimport_child = admin
+        .upload(
+            db,
+            "core/affiliation.affiliations",
+            "reimport-child.csv",
+            &csv("Person ref,Role", ["K1,Advisor".into()]),
+        )
+        .await?;
+    let finished = admin
+        .pass(
+            db,
+            "base.bulk_data.import.start",
+            reimport_child,
+            &json!({"fields": [
+                {"field": "person_id", "column": "Person ref", "parent_run": reimport},
+                {"field": "organisation_id", "value": company.to_string()},
+                {"field": "title", "column": "Role"}
+            ]}),
+        )
+        .await?;
+    counts("a child of the re-import", &finished);
+    if finished.run.create != 1 {
+        return Err("a child of a skipped re-import must find its parent row".into());
+    }
+
     let by_email = admin
         .upload(
             db,

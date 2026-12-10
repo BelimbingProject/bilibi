@@ -727,10 +727,9 @@ async fn record(
     tx.mutate(move |sql| {
         Box::pin(async move {
             let values: Vec<Value> = results.iter().map(|result| {
-                // A skipped row imported nothing: its source key belongs to the
-                // row that matched the record, and keeping it here would make a
-                // child import find two rows for one key.
-                let source_key = if result.outcome == Outcome::Skip {
+                // A row skipped for matching an earlier row of this file has no
+                // record, and its key belongs to that earlier row.
+                let source_key = if result.outcome == Outcome::Skip && result.record.is_none() {
                     None
                 } else {
                     result.key.as_deref()
