@@ -5,8 +5,9 @@ Modules contribute to each other at runtime, so a change to shared code can
 break any walkthrough. A pull request runs the walkthroughs of the examples and
 runner lines it changes, plus the fixed SMOKE set (sign-in, a record,
 permissions), which is capped well under ten minutes. Shared code that cannot be
-mapped to the walkthroughs it can break runs the smoke set only, and main covers
-the rest after merge. Any change that touches permissions, tenant isolation, privacy,
+mapped to the walkthroughs it can break runs the smoke set only when it is cosmetic (COSMETIC: CSS, static assets,
+README.md), and main covers the rest after merge. Any other path the selector
+cannot map, and any change that touches permissions, tenant isolation, privacy,
 audit, data, migrations or AI Connect (SENSITIVE), keeps the full set. Files that
 cannot affect a build (compatibility.py) and CI and gate scripts no walkthrough
 runs select nothing; the signed-in shell's browser-only files run its browser
@@ -71,6 +72,16 @@ SENSITIVE = (
     'apps/base/agent_api', 'apps/base/ai', 'apps/base/schedule_agent',
     'apps/base/session_agent', 'apps/base/system_agent', 'apps/base/dashboard_agent',
 )
+
+# The only unmapped paths that may run the smoke set alone: they change how a
+# page looks, not what it does. Any other unmapped path keeps the full set.
+COSMETIC_SUFFIXES = ('.css', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.ico',
+                     '.woff', '.woff2', '.ttf', '.otf')
+
+
+def cosmetic(path):
+    return path.endswith(COSMETIC_SUFFIXES) or path.rsplit('/', 1)[-1] == 'README.md'
+
 
 # Scripts no walkthrough runs: the other CI gates and release tooling. Any
 # other script selects everything, so a new helper is safe until listed here.
@@ -245,8 +256,11 @@ def select(paths, entries, base=None):
                 names, reason = None, (f'{path} can affect any walkthrough, and it touches permissions, '
                                        'tenant isolation, privacy, audit, data, migrations or AI Connect')
                 break
-            else:
+            elif cosmetic(path):
                 shared = path
+            else:
+                names, reason = None, f'{path} cannot be mapped to the walkthroughs it can break'
+                break
     # The NIGHTLY walkthroughs are slow and high-risk: a pull request runs one
     # only when it changes the walkthrough's module folder. Main and the nightly
     # run run them all.
@@ -266,7 +280,7 @@ def select(paths, entries, base=None):
         return without_nightly(paths, entries, reason)
     if shared:
         names |= SMOKE
-        reason = f'{shared} is shared code, so the smoke set runs and main covers the rest after merge'
+        reason = f'{shared} is cosmetic, so the smoke set runs and main covers the rest after merge'
     elif names:
         names |= SMOKE
         reason = reason or 'only examples or runner lines changed, plus the smoke set'
