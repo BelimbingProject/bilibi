@@ -14,6 +14,7 @@ mod documents;
 mod due;
 mod holds;
 mod masking;
+mod names;
 mod portal;
 mod registry;
 mod requests;
@@ -440,7 +441,7 @@ inventory::submit! {
     Module {
         id: "base/privacy", layer: Layer::Base,
         dependencies: &["base/module_registry", "base/database", "base/tenancy", "base/authz", "base/grid", "base/party_ids", "base/personal_data",
-            "base/audit", "base/workflow", "base/queue", "base/step_up", "base/settings", "base/artifacts", "base/agent_api", "base/ui", "base/menu", "base/datetime", "base/locale", "base/notifications", "base/schedule", "base/session"],
+            "base/audit", "base/workflow", "base/queue", "base/step_up", "base/settings", "base/artifacts", "base/agent_api", "base/ui", "base/menu", "base/datetime", "base/locale", "base/notifications", "base/schedule", "base/session", "base/principal_directory"],
         migrations: &[
             ("base-privacy-001-holds", include_str!("../migrations/001-holds.sql")),
             ("base-privacy-002-requests", include_str!("../migrations/002-requests.sql")),
@@ -472,6 +473,7 @@ inventory::submit! {
                     parties: services.get("base/tenancy.parties")?,
                     display: services.get("base/datetime.display")?,
                     locales: services.get("base/locale.locales")?,
+                    directory: services.get("base/principal_directory.directory")?,
                 }))))
             } },
             Service { id: web::DOWNLOADS, factory: |services| {
