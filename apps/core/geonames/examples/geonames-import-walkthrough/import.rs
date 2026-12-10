@@ -1,9 +1,9 @@
 //! Importer walkthrough against a disposable, migrated database.
 //! See the running proof section of `README.md` for setup and coverage.
 use bilibi_database::Db;
-#[path = "support/fixture.rs"]
-mod fixture;
 
+use crate::fixture;
+use crate::fixture::{describe_cache, sample, sample_files, zip, Pause, Shared};
 use bilibi_database::{Error, Result};
 use bilibi_database_pool::{pool_with, Pool, PoolLimits};
 use bilibi_geonames::{
@@ -12,7 +12,6 @@ use bilibi_geonames::{
 };
 use bilibi_module_registry::Services;
 use bilibi_tenancy::{Authentication, Scope};
-use fixture::{describe_cache, sample, sample_files, zip, Pause, Shared};
 use std::{sync::Arc, time::Duration};
 
 async fn run(
@@ -48,7 +47,7 @@ async fn counts(db: &bilibi_database::Db) -> Result<()> {
     Ok(())
 }
 
-fn main() -> Result<()> {
+pub(crate) fn main() -> Result<()> {
     fixture::walkthrough_runtime()
         .map_err(|_| Error::Internal)?
         .block_on(walkthrough())
