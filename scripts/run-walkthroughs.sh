@@ -26,6 +26,14 @@
 # 3), each with its own database, port and log, and each one's output is printed
 # in one block when it ends. The mounted group always runs one at a time, after
 # the others, because it changes the checkout.
+#
+# A walkthrough whose prepare is migrate, seed, fixture-seed or operator does not
+# prepare its own database: the run prepares one template per style it uses
+# (the same commands, once) and each walkthrough clones it with
+# `CREATE DATABASE … TEMPLATE`. Every walkthrough still gets its own database,
+# port, process and scratch folder. NO_TEMPLATE names the walkthroughs that must
+# prepare their own database because they prove migrations, upgrades or
+# restores, which a clone of a prepared database would skip.
 # WALKTHROUGH_EXTRA holds extra WALKTHROUGHS lines, one per line, for a branch
 # whose new walkthrough is not listed yet. WALKTHROUGH_ALLOW_MISSING=1 skips a
 # listed example an older checkout does not have. The workflow sets both when
@@ -79,7 +87,10 @@ cd "$root"
 #   @mount:NAME      copy fixtures/containers/NAME to apps/domains, check the copy
 #                    is identical to its source, run discover-modules.py, check
 #                    the composition names it, and rebuild the example (no
-#                    --locked: the mounted crates join Cargo.lock)
+#                    --locked: the mounted crates join Cargo.lock). When the
+#                    previous walkthrough left NAME mounted and this one starts
+#                    by mounting it, the copy and discovery are skipped and only
+#                    the example is rebuilt.
 #   @unmount:NAME    remove that copy, discover again, check the composition no
 #                    longer names it, and rebuild the example
 #   @expect:TEXT     the previous step printed TEXT (the example names what it
@@ -375,6 +386,18 @@ NOT_RUN=(
 KNOWN_FAILURES=(
 )
 
+# Walkthroughs that must prepare their own database: they prove migrations,
+# upgrades or restores from a known older state, which cloning a prepared
+# database would skip. Each is still prepared exactly as its WALKTHROUGHS line
+# says; the other prepare-driven walkthroughs clone a template (see the header).
+NO_TEMPLATE=(
+  'bulk-mapping-upgrade'
+  'legacy-recovery'
+  'restore-policy'
+  'restore-failure'
+  'audit-partition-retention'
+)
+
 if [[ -n ${WALKTHROUGH_EXTRA:-} ]]; then
   while IFS= read -r line; do
     [[ -n ${line// /} ]] && WALKTHROUGHS+=("$line")
@@ -524,6 +547,13 @@ admin_url="$base_url/postgres"
 work=$(mktemp -d)
 logs=${WALKTHROUGH_LOGS:-$work/logs}
 mkdir -p "$logs"
+# The template databases this run made, dropped when it ends. The key set they
+# were built with is shared by every clone (a clone reads the rows the template
+# wrote), and is as disposable as the databases: it guards nothing.
+prepared_templates=()
+template_settings_key=
+template_user_signing_key=
+template_media_signing_key=
 app="$target/debug/bilibi-web"
 fixture="$target/debug/bilibi-walkthrough-fixture"
 chromium=${WALKTHROUGH_CHROMIUM:-$(command -v chromium || command -v chromium-browser || command -v google-chrome || true)}
@@ -677,10 +707,17 @@ fi
 # through a mount is still cleaned up.
 mounts="$work/mounts"
 : >"$mounts"
+# A mounted walkthrough may start by mounting what the previous one left
+# mounted: reusing_mount names it, so it is not copied and discovered again.
+# next_mount is what the following walkthrough starts by mounting, so the one
+# that just ended can keep it mounted instead of being restored.
+reusing_mount=''
+next_mount=''
 
 # Puts the checkout back as it was: unmounts what this run mounted and proves
 # nothing mounted and no tracked file changed remain. It runs after every
-# mounted walkthrough and when the script ends, however it ends.
+# mounted walkthrough whose mount the next one does not reuse, and when the
+# script ends, however it ends.
 restore_checkout() {
   [[ $mounted_run == 1 && $build_only == 0 ]] || return 0
   local names=() failed=0
@@ -700,12 +737,15 @@ restore_checkout() {
 # The walkthroughs running now: worker process ID -> its WALKTHROUGHS line.
 declare -A running=()
 finish() {
-  local status=$?
+  local status=$? template
   trap - EXIT INT TERM
   if [[ ${#running[@]} -gt 0 ]]; then
     kill "${!running[@]}" 2>/dev/null || true
     wait
   fi
+  for template in "${prepared_templates[@]}"; do
+    psql "$admin_url" -qc "DROP DATABASE IF EXISTS $template WITH (FORCE)" >/dev/null 2>&1 || true
+  done
   restore_checkout || status=1
   exit "$status"
 }
@@ -734,8 +774,20 @@ mount_container() {
       exit 1
     fi
     if [[ -e $mount_root/$name ]]; then
-      echo "$mount_root/$name already exists: not mounting over it" >&2
-      exit 1
+      # Kept mounted from the previous walkthrough (see next_mount): only the
+      # example changes, so the shared crates are not compiled again.
+      if [[ $reusing_mount != "$name" ]] || ! grep -qxF "$name" "$mounts"; then
+        echo "$mount_root/$name already exists: not mounting over it" >&2
+        exit 1
+      fi
+      echo "-- mount: $name (kept)"
+      grep -qF "(\"$name/" apps/domains/src/lib.rs || {
+        echo "The composition does not name $name" >&2
+        exit 1
+      }
+      prepare_stylesheet
+      rebuild_example "$example"
+      exit
     fi
     echo "-- mount: $name"
     echo "$name" >>"$mounts"
@@ -847,22 +899,38 @@ run_one() {
   local name=$1 example=$2 prepare=$3 environment=$4 steps=$5 kind=$6 program=$7
   local database="walkthrough_${name//[^a-z0-9]/_}_$$"
   local dir="$work/$name" log="$logs/$name.log"
-  local port pair key value argv pid deadline
+  local port pair key value argv pid deadline template
   helper=''
   verdict=''
+  # The prepared template this walkthrough clones, or nothing when it prepares
+  # its own database (see template_style).
+  template=$(template_style "$name" "$prepare")
+  [[ -n $template ]] && template=$(template_name "$template")
   mkdir -m 700 "$dir"
   port=$(free_port)
-  psql "$admin_url" -v ON_ERROR_STOP=1 -qc "CREATE DATABASE $database"
+  if [[ -n $template ]]; then
+    psql "$admin_url" -v ON_ERROR_STOP=1 -qc "CREATE DATABASE $database TEMPLATE $template"
+  else
+    psql "$admin_url" -v ON_ERROR_STOP=1 -qc "CREATE DATABASE $database"
+  fi
   (
-    # Everything a step sees. The keys are random per walkthrough and guard
-    # nothing: the database and folders are dropped when it ends.
+    # Everything a step sees. A cloned database was built with the template's
+    # keys, so it reads it with the same ones; otherwise the keys are random per
+    # walkthrough. Either way they guard nothing: the database and folders are
+    # dropped when it ends.
     export DATABASE_URL="$base_url/$database"
     export APP_ORIGIN="http://127.0.0.1:$port"
     export BILIBI_ENV=development
     export BILIBI_MAIL_DIR="$dir/mail"
-    BILIBI_SETTINGS_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
-    BILIBI_USER_SIGNING_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
-    BILIBI_MEDIA_SIGNING_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+    if [[ -n $template ]]; then
+      BILIBI_SETTINGS_KEY=$template_settings_key
+      BILIBI_USER_SIGNING_KEY=$template_user_signing_key
+      BILIBI_MEDIA_SIGNING_KEY=$template_media_signing_key
+    else
+      BILIBI_SETTINGS_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+      BILIBI_USER_SIGNING_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+      BILIBI_MEDIA_SIGNING_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+    fi
     export BILIBI_SETTINGS_KEY BILIBI_USER_SIGNING_KEY BILIBI_MEDIA_SIGNING_KEY
     mkdir -m 700 "$dir/mail" "$dir/cwd"
     [[ $kind == serve ]] && export BIND_ADDR="127.0.0.1:$port"
@@ -884,26 +952,28 @@ run_one() {
     # A walkthrough that keeps files beside itself gets a folder of its own.
     cd "$dir/cwd"
 
-    echo "-- prepare: $prepare"
-    case "$prepare" in
-      none) ;;
-      migrate) "$app" migrate ;;
-      seed | seed-app) "$app" migrate && "$app" seed-production ;;
-      fixture-seed) "$app" migrate && "$fixture" && "$app" seed-production ;;
-      operator)
-        "$app" migrate && "$fixture" &&
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -qc \
-            'INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,1) ON CONFLICT DO NOTHING'
-        ;;
-      geonames)
-        geonames_port=$(free_port)
-        "$app" migrate &&
-          (cd "$root" && geonames_server "$dir/geonames" "$geonames_port" && echo "$helper" >"$dir/helper.pid") &&
-          "$app" geonames-import --base-url "http://127.0.0.1:$geonames_port/dump" \
-            --postcodes-url "http://127.0.0.1:$geonames_port/zip" --postcodes MY --cache-dir "$dir/geonames-cache"
-        ;;
-      *) echo "Unknown prepare '$prepare'" >&2 && exit 2 ;;
-    esac || exit 97
+    echo "-- prepare: $prepare on $database${template:+ (cloned from $template)}"
+    if [[ -z $template ]]; then
+      case "$prepare" in
+        none) ;;
+        migrate) "$app" migrate ;;
+        seed | seed-app) "$app" migrate && "$app" seed-production ;;
+        fixture-seed) "$app" migrate && "$fixture" && "$app" seed-production ;;
+        operator)
+          "$app" migrate && "$fixture" &&
+            psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -qc \
+              'INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,1) ON CONFLICT DO NOTHING'
+          ;;
+        geonames)
+          geonames_port=$(free_port)
+          "$app" migrate &&
+            (cd "$root" && geonames_server "$dir/geonames" "$geonames_port" && echo "$helper" >"$dir/helper.pid") &&
+            "$app" geonames-import --base-url "http://127.0.0.1:$geonames_port/dump" \
+              --postcodes-url "http://127.0.0.1:$geonames_port/zip" --postcodes MY --cache-dir "$dir/geonames-cache"
+          ;;
+        *) echo "Unknown prepare '$prepare'" >&2 && exit 2 ;;
+      esac || exit 97
+    fi
     if [[ $prepare == seed-app ]]; then
       BIND_ADDR="127.0.0.1:$port" "$app" run &
       echo $! >"$dir/helper.pid"
@@ -983,6 +1053,69 @@ run_one() {
   stop_walkthrough
 }
 
+# The prepare style whose prepared database a walkthrough clones, or nothing
+# when it prepares its own (a style only it uses, or an opt-out).
+template_style() {
+  local name=$1 prepare=$2
+  [[ " ${NO_TEMPLATE[*]} " == *" $name " ]] && return 0
+  case $prepare in
+    migrate | seed | fixture-seed | operator) echo "$prepare" ;;
+    seed-app) echo seed ;;
+  esac
+}
+
+# The database name of a template: unique to this run, so two runs never share one.
+template_name() {
+  echo "walkthrough_template_${1//[^a-z0-9]/_}_$$"
+}
+
+# Prepares one template database per prepare style this run uses, with exactly
+# the commands a walkthrough ran before. run_one then clones it into each
+# walkthrough's own database, which keeps every walkthrough isolated.
+prepare_templates() {
+  local entry name prepare style template dir port seen=' '
+  read -r template_settings_key template_user_signing_key template_media_signing_key < <(
+    python3 -c 'import secrets; print(*(secrets.token_hex(32) for _ in range(3)))'
+  )
+  for entry in "${entries[@]}"; do
+    IFS='|' read -r _ name _ _ prepare _ <<<"$entry"
+    style=$(template_style "$name" "$prepare")
+    [[ -n $style && $seen != *" $style "* ]] || continue
+    seen+="$style "
+    template=$(template_name "$style")
+    dir="$work/template-$style"
+    port=$(free_port)
+    mkdir -m 700 "$dir" "$dir/mail" "$dir/cwd"
+    step "Prepare the $style template ($template)"
+    psql "$admin_url" -v ON_ERROR_STOP=1 -qc "CREATE DATABASE $template"
+    prepared_templates+=("$template")
+    (
+      export DATABASE_URL="$base_url/$template"
+      export APP_ORIGIN="http://127.0.0.1:$port"
+      export BILIBI_ENV=development
+      export BILIBI_MAIL_DIR="$dir/mail"
+      export BILIBI_SETTINGS_KEY="$template_settings_key"
+      export BILIBI_USER_SIGNING_KEY="$template_user_signing_key"
+      export BILIBI_MEDIA_SIGNING_KEY="$template_media_signing_key"
+      cd "$dir/cwd"
+      case "$style" in
+        migrate) "$app" migrate ;;
+        seed) "$app" migrate && "$app" seed-production ;;
+        fixture-seed) "$app" migrate && "$fixture" && "$app" seed-production ;;
+        operator)
+          "$app" migrate && "$fixture" &&
+            psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -qc \
+              'INSERT INTO platform_operator(singleton,tenant_id) VALUES(true,1) ON CONFLICT DO NOTHING'
+          ;;
+      esac
+    ) >"$logs/template-$style.log" 2>&1 || {
+      echo "Preparing the $style template failed:" >&2
+      tail -n 40 "$logs/template-$style.log" >&2
+      exit 1
+    }
+  done
+}
+
 failed=()
 known=()
 fixed=()
@@ -1010,6 +1143,7 @@ if [[ ${#unmounted[@]} -gt 0 ]]; then
   build_examples "${pairs[@]}"
   build_share=$(((SECONDS - started + ${#unmounted[@]} - 1) / ${#unmounted[@]}))
 fi
+prepare_templates
 
 # Starts a walkthrough beside this script. Its output and its result wait in
 # $work until report prints them.
@@ -1068,9 +1202,17 @@ report() {
   [[ $group == mounted ]] || recorded=$((elapsed + build_share))
   printf '%s\t%s\n' "$name" "$recorded" >>"$logs/seconds.tsv"
   if [[ $group == mounted ]]; then
-    # Whatever the verdict, the next walkthrough starts unmounted. A checkout
-    # that cannot be restored ends the run: nothing after it can be trusted.
-    restore_checkout || exit 1
+    # A mount the next walkthrough starts with is kept, so the shared crates
+    # are not compiled again; otherwise the next one starts unmounted.
+    local keep=0
+    if [[ $verdict == pass && -n $next_mount && $(wc -l <"$mounts") == 1 ]] &&
+      grep -qxF "$next_mount" "$mounts"; then
+      keep=1
+    fi
+    # Whatever the verdict, the next walkthrough that does not reuse the mount
+    # starts unmounted. A checkout that cannot be restored ends the run:
+    # nothing after it can be trusted.
+    [[ $keep == 1 ]] || restore_checkout || exit 1
     [[ -n ${WALKTHROUGH_KEEP:-} ]] || remove_program "$target/debug/examples/$example" "$example"
   fi
   issue=$(known_issue "$name")
@@ -1108,9 +1250,26 @@ for entry in "${unmounted[@]}"; do
   launch "$entry"
 done
 while ((${#running[@]} > 0)); do report; done
-for entry in "${mounted[@]}"; do
+index=0
+while ((index < ${#mounted[@]})); do
+  entry=${mounted[$index]}
+  IFS='|' read -r _ _ _ _ _ _ steps _ <<<"$entry"
+  next_mount=''
+  if ((index + 1 < ${#mounted[@]})); then
+    IFS='|' read -r _ _ _ _ _ _ next_steps _ <<<"${mounted[$((index + 1))]}"
+    if [[ ${next_steps%%;*} == @mount:* ]]; then
+      next_mount=${next_steps%%;*}
+      next_mount=${next_mount#@mount:}
+    fi
+  fi
+  reusing_mount=''
+  first=${steps%%;*}
+  if [[ $first == @mount:* ]] && grep -qxF "${first#@mount:}" "$mounts" 2>/dev/null; then
+    reusing_mount=${first#@mount:}
+  fi
   launch "$entry"
   while ((${#running[@]} > 0)); do report; done
+  index=$((index + 1))
 done
 if [[ -z ${WALKTHROUGH_KEEP:-} ]]; then
   for pair in "${pairs[@]}"; do
