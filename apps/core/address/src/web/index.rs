@@ -239,8 +239,13 @@ impl Index {
             return Ok(Html::EMPTY);
         };
         let mut body = Html::text(&format!(
-            "{} was not deleted: it is attached to ",
-            blocked.name
+            "{} was not deleted: it is {}attached to ",
+            blocked.name,
+            if blocked.owners.is_empty() && blocked.hidden == 0 {
+                "still "
+            } else {
+                ""
+            }
         ));
         let mut parts = Vec::new();
         for (owner, name) in &blocked.owners {
@@ -279,6 +284,9 @@ impl Index {
                 }));
             }
             body.push(part);
+        }
+        if parts.is_empty() {
+            body.push(&Html::text("a company or person"));
         }
         body.push(&Html::text(". Unlink it there first."));
         render(PanelNotice {
