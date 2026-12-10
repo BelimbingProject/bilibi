@@ -89,7 +89,8 @@ pub(super) struct Create {
     location: LocationDraft,
     errors: Vec<FieldError>,
     flash: Flash,
-    created: bool,
+    /// The saved address; the page then lands on its detail.
+    created: Option<AddressId>,
     /// Street lines the person asked to see; a line holding a value always shows.
     lines: usize,
     /// Create was pressed, so the problems are listed above the form.
@@ -109,7 +110,7 @@ impl Create {
             location,
             errors: Vec::new(),
             flash: Flash::default(),
-            created: false,
+            created: None,
             lines: 1,
             attempted: false,
         })
@@ -167,7 +168,13 @@ impl Create {
             )
             .await?
         {
-            Ok(_) => self.created = true,
+            Ok(saved) => match saved["result"]["id"]
+                .as_i64()
+                .and_then(|id| AddressId::new(id).ok())
+            {
+                Some(id) => self.created = Some(id),
+                None => return Err(Error::Internal),
+            },
             Err(error) if fatal(&error) => return Err(Error::Unauthorized),
             Err(WriteError::Invalid(errors)) => self.errors = errors,
             Err(WriteError::Access(Error::Forbidden)) => self.flash.put(
@@ -181,9 +188,9 @@ impl Create {
         Ok(())
     }
     async fn view(&self, db: &Db, scope: &Scope) -> Result<LiveBody> {
-        if self.created {
+        if let Some(id) = self.created {
             return Ok(LiveBody {
-                redirect: Some("/addresses".into()),
+                redirect: Some(format!("/addresses/{}", id.get())),
                 flash: Some((StatusKind::Success, "Address created.".into())),
                 ..LiveBody::default()
             });
@@ -339,7 +346,7 @@ impl LiveState<Scope, Error> for Create {
             if let LiveInput::Event(value) = request.input {
                 match event(value)? {
                     "validate" => self.take(request.db, value).await?,
-                    "create" if !self.created => {
+                    "create" if self.created.is_none() => {
                         self.flash.clear();
                         self.attempted = true;
                         self.take(request.db, value).await?;
