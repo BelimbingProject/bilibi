@@ -64,6 +64,13 @@ pub(crate) struct Dialog {
     /// The Starts and Ends the dialog filled in itself, which a change of
     /// kind or status fills in again.
     defaulted: Option<(String, String)>,
+    /// The Start and Due the dialog put there itself (a calendar slot, a
+    /// draft), which a change of kind does not carry.
+    placed: Option<(String, String)>,
+    /// The Starts and Ends the dialog put there itself (a calendar slot, a
+    /// draft, a task's times carried over), which a change of kind does not
+    /// carry.
+    placed_span: Option<(String, String)>,
     /// How far after Starts a pre-filled Ends stays; `None` once the person
     /// edits Ends.
     follows: Option<jiff::SignedDuration>,
@@ -138,6 +145,8 @@ impl Dialog {
             created: 0,
             editing: false,
             defaulted: None,
+            placed: None,
+            placed_span: None,
             follows: None,
         };
         dialog.default_times();
@@ -175,6 +184,61 @@ impl Dialog {
         self.defaulted = Some((starts, ends));
         self.follows = Some(end.duration_since(start));
     }
+    /// Carries the times typed for the kind left behind into the new kind's
+    /// own fields: a call or meeting's Starts and Ends become a task's Start
+    /// and Due, and back. A note shows no time, so both pairs stay as they
+    /// were and a later kind finds them. Times the dialog filled in itself
+    /// are not carried.
+    fn carry_times(&mut self, from: Kind) {
+        let pair = |dialog: &Self, start: &str, end: &str| {
+            (dialog.value(start).to_owned(), dialog.value(end).to_owned())
+        };
+        match from {
+            Kind::Call | Kind::Meeting => {
+                let (starts, ends) = pair(self, "starts_at", "ends_at");
+                let filled = [&self.defaulted, &self.placed_span]
+                    .into_iter()
+                    .any(|pair| {
+                        pair.as_ref()
+                            .is_some_and(|(from, to)| *from == starts && *to == ends)
+                    });
+                if filled || (starts.is_empty() && ends.is_empty()) {
+                    return;
+                }
+                self.values.insert("start_at".into(), starts);
+                self.values.insert("due_at".into(), ends);
+            }
+            Kind::Task => {
+                let (start, due) = pair(self, "start_at", "due_at");
+                if self
+                    .placed
+                    .as_ref()
+                    .is_some_and(|(from, to)| *from == start && *to == due)
+                {
+                    return;
+                }
+                let (starts, ends) = if start.is_empty() || due.is_empty() {
+                    // Only one typed: it starts then, and an Ends filled in
+                    // here follows Starts an hour later.
+                    let at = if start.is_empty() { due } else { start };
+                    let Ok(Some(time)) = self.clock.parse(&at) else {
+                        return;
+                    };
+                    let hour = jiff::SignedDuration::from_hours(1);
+                    self.follows = Some(hour);
+                    (at, self.clock.local(Some(time + hour)))
+                } else {
+                    self.follows = None;
+                    (start, due)
+                };
+                self.values.insert("starts_at".into(), starts.clone());
+                self.values.insert("ends_at".into(), ends.clone());
+                self.defaulted = None;
+                self.placed_span = Some((starts, ends));
+            }
+            Kind::Note => {}
+        }
+    }
     /// The dialog for a slot chosen on the calendar: a call or meeting
     /// starts and ends there (a call in the future is planned, not held), a
     /// task falls due at its start. The slot stays if the kind changes. Ends
@@ -189,6 +253,14 @@ impl Dialog {
             self.values.insert(key.into(), self.clock.local(Some(time)));
         }
         self.defaulted = None;
+        self.placed = Some((
+            self.value("start_at").to_owned(),
+            self.value("due_at").to_owned(),
+        ));
+        self.placed_span = Some((
+            self.value("starts_at").to_owned(),
+            self.value("ends_at").to_owned(),
+        ));
         self.follows = follows;
         if start > jiff::Timestamp::now() {
             self.values.insert("status".into(), "planned".into());
@@ -292,6 +364,14 @@ impl Dialog {
         // A follow-up call is planned.
         put("status", "planned".into());
         dialog.defaulted = None;
+        dialog.placed = Some((
+            dialog.value("start_at").to_owned(),
+            dialog.value("due_at").to_owned(),
+        ));
+        dialog.placed_span = Some((
+            dialog.value("starts_at").to_owned(),
+            dialog.value("ends_at").to_owned(),
+        ));
         dialog.follows = draft
             .starts_at
             .zip(draft.ends_at)
@@ -553,6 +633,9 @@ impl Dialog {
             self.follows = None;
         }
         // After the posted values, which still carry the old times.
+        if before.0 != self.kind {
+            self.carry_times(before.0);
+        }
         if before != (self.kind, self.value("status") == "held") {
             self.default_times();
         }
@@ -956,9 +1039,10 @@ impl Dialog {
                     ("A note", "note"),
                 ])),
         );
-        // When it is: a call or meeting starts and ends, a task falls due,
-        // a note has no time. A time field the kind cannot save is not
-        // shown, so nothing typed is dropped.
+        // When it is: a call or meeting starts and ends, a task falls due
+        // and may have a start, a note has no time. A time field the kind
+        // cannot save is not shown, so nothing typed is dropped; a change of
+        // kind carries the typed times into the new kind's fields.
         match self.kind {
             Kind::Call | Kind::Meeting => {
                 fields.push(
@@ -979,19 +1063,21 @@ impl Dialog {
                 }
                 fields.push(ends);
             }
-            Kind::Task => fields.push(
-                self.field(words, prefix, "due_at", "Due")
-                    .kind(InputKind::DatetimeLocal)
-                    .hint(&zone),
-            ),
+            Kind::Task => {
+                fields.push(
+                    self.field(words, prefix, "due_at", "Due")
+                        .kind(InputKind::DatetimeLocal)
+                        .hint(&zone),
+                );
+                fields.push(
+                    self.field(words, prefix, "start_at", "Start")
+                        .kind(InputKind::DatetimeLocal),
+                );
+            }
             Kind::Note => {}
         }
         let mut details = Vec::new();
         if self.kind == Kind::Task {
-            details.push(
-                self.field(words, prefix, "start_at", "Start")
-                    .kind(InputKind::DatetimeLocal),
-            );
             details.push(
                 self.field(words, prefix, "priority", "Priority")
                     .kind(InputKind::Select)
