@@ -646,28 +646,34 @@ impl ComponentsSpecimen {
             "2",
             crate::RecordState::Unavailable,
         ))?);
-        related.push(&Html::render(&crate::RecordPicker::new(
-            "specimen-picker-hits",
-            "specimen",
-            "record",
-            "About",
-            "acme",
-            &hits,
-            None,
-            ("pick_record", "clear_record"),
-            Vec::new(),
-        ))?);
-        related.push(&Html::render(&crate::RecordPicker::new(
-            "specimen-picker-chosen",
-            "specimen",
-            "chosen",
-            "About",
-            "",
-            &[],
-            Some(("company:1", named("specimen-picker-chosen-pill"))),
-            ("pick_record", "clear_record"),
-            Vec::new(),
-        ))?);
+        related.push(&Html::render(
+            &crate::RecordPicker::new(
+                "specimen-picker-hits",
+                "specimen",
+                "record",
+                "About",
+                "acme",
+                &hits,
+                None,
+                ("pick_record", "clear_record"),
+                Vec::new(),
+            )
+            .required(),
+        )?);
+        related.push(&Html::render(
+            &crate::RecordPicker::new(
+                "specimen-picker-chosen",
+                "specimen",
+                "chosen",
+                "About",
+                "",
+                &[],
+                Some(("company:1", named("specimen-picker-chosen-pill"))),
+                ("pick_record", "clear_record"),
+                Vec::new(),
+            )
+            .required(),
+        )?);
         let markdown_source = "# Reading notes\n\nA **strong** point with *emphasis* and `literal <code>`.\n\n## Steps\n\n1. Open the record\n2. Read the [linked page](/assets/ui-components.html#specimen-markdown)\n\n- First item\n  - Nested item\n- Second item\n\n> Keep the original source.\n\n```text\n<script>alert(1)</script> & literal code\n```\n";
         let live_panels = Html::render(&crate::LivePanelStack {
             parts: &[
