@@ -394,7 +394,11 @@ impl Write {
 }
 impl WriteHandler for Write {
     fn record_name(&self) -> Option<&'static str> {
-        matches!(self, Self::Contact).then_some("Contact")
+        match self {
+            Self::Create => Some("Affiliation"),
+            Self::Contact => Some("Contact"),
+            _ => None,
+        }
     }
     /// People's Contacts import is the one contact import a person picks.
     fn in_import_picker(&self) -> bool {

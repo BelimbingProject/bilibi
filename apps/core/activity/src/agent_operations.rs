@@ -787,7 +787,7 @@ impl WriteHandler for Create {
             Kind::Meeting => Some("Meeting"),
             Kind::Note => Some("Note"),
             Kind::Call => Some("Call"),
-            Kind::Task => None,
+            Kind::Task => Some("Task"),
         }
     }
     fn bind_defaults(&self, input: &mut Value) {

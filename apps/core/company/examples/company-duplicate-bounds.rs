@@ -315,6 +315,58 @@ async fn main() -> Result<(), Failure> {
         "the reviewed create succeeds, reading a bounded number of company rows inside the lock",
         matches!(outcome, CreateOutcome::Created(_)) && after - before < 5_000,
     )?;
+    // A populated database keeps its companies when the name-key migration
+    // applies (issue #1276). Build the shape before it, then apply it over the
+    // rows already there.
+    let snapshot = |rows: Vec<tokio_postgres::Row>| {
+        rows.into_iter()
+            .map(|row| {
+                (
+                    row.get::<_, i64>(0),
+                    row.get::<_, String>(1),
+                    row.get::<_, Option<String>>(2),
+                    row.get::<_, String>(3),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let reads = "SELECT id,name,registration_number,status FROM companies ORDER BY id";
+    let before_rows = snapshot(client.query(reads, &[]).await?);
+    client
+        .batch_execute("DROP INDEX companies_name_key; ALTER TABLE companies DROP COLUMN name_key;")
+        .await?;
+    client
+        .batch_execute(include_str!("../migrations/016-name-match-key.sql"))
+        .await?;
+    let after_rows = snapshot(client.query(reads, &[]).await?);
+    prove(
+        "every company row survives the name-key migration on a populated table",
+        before_rows == after_rows && !before_rows.is_empty(),
+    )?;
+    let wrong: i64 = client
+        .query_one(
+            "SELECT count(*) FROM companies WHERE name_key <> replace(replace(upper(regexp_replace(COALESCE(name,''),'[^[:alnum:]]','','g')),'SENDIRIAN','SDN'),'BERHAD','BHD')",
+            &[],
+        )
+        .await?
+        .get(0);
+    prove(
+        "the new name key matches the old fold on every company",
+        wrong == 0,
+    )?;
+    let plan: Vec<String> = client
+        .query(
+            "EXPLAIN (COSTS OFF) SELECT id FROM companies WHERE tenant_id=$1 AND deleted_at IS NULL AND name_key='ACMETRADINGSDNBHD'",
+            &[&manager.tenant()],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    prove(
+        "the exact name lookup reads its new index",
+        plan.join("\n").contains("companies_name_key"),
+    )?;
     println!("company-duplicate-bounds: all checks passed");
     Ok(())
 }

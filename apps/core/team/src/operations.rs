@@ -188,6 +188,9 @@ fn preview_company(client: &dyn OperationClient, id: Option<i64>) -> bilibi_agen
 }
 
 impl WriteHandler for Write {
+    fn record_name(&self) -> Option<&'static str> {
+        matches!(self, Self::Create).then_some("Team")
+    }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
         matches!(self, Self::Create).then_some(bilibi_agent_api::CreatedRecord {
             kind: "team",

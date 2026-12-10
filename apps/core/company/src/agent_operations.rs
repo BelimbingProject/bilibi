@@ -395,7 +395,7 @@ impl ReadHandler for Exact {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let client = client.sql_client().await?;
-            let given = |field: &str| input[field].as_str().or_else(|| input["text"].as_str());
+            let given = |field: &str| input[field].as_str();
             let found = crate::duplicates::exact(
                 client,
                 scope,
@@ -418,7 +418,6 @@ fn duplicates_schema() -> Value {
 }
 fn exact_schema() -> Value {
     json!({"type":"object","properties":{
-        "text":{"type":"string","maxLength":255,"description":"A company name or registration number, as typed or exported."},
         "name":crate::web::fields::NAME.input(json!({"maxLength":160})),
         "registration_number":crate::web::fields::REGISTRATION_NUMBER.input(json!({"maxLength":255}))
     }})
@@ -457,6 +456,9 @@ impl WriteHandler for Create {
             .map_err(invalid)?;
             Ok(())
         })
+    }
+    fn record_name(&self) -> Option<&'static str> {
+        Some("Company")
     }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
         Some(bilibi_agent_api::CreatedRecord {

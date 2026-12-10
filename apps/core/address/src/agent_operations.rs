@@ -482,6 +482,14 @@ impl WriteHandler for Action {
             Ok(())
         })
     }
+    fn record_name(&self) -> Option<&'static str> {
+        match self {
+            Self::Create => Some("Address"),
+            Self::CreateAttached(OwnerKind::Company) => Some("Company address"),
+            Self::CreateAttached(OwnerKind::Person) => Some("Contact address"),
+            _ => None,
+        }
+    }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
         match self {
             Self::Create => Some(bilibi_agent_api::CreatedRecord {

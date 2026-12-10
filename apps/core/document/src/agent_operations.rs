@@ -767,6 +767,9 @@ impl WriteHandler for Unshare {
 
 struct Create;
 impl WriteHandler for Create {
+    fn record_name(&self) -> Option<&'static str> {
+        Some("Document")
+    }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
         // Several document kinds are mounted, so the create verb does not select this one.
         Some(bilibi_agent_api::CreatedRecord {

@@ -87,6 +87,10 @@ enum Planned {
         contract: &'static str,
         input: Value,
         outcome: Outcome,
+        /// The record the write is known to touch, for an update.
+        record: Option<String>,
+        /// A note beside the owner's result, such as columns it did not take.
+        notice: Option<String>,
     },
     Skip {
         id: String,
@@ -405,6 +409,8 @@ impl Work<'_> {
             contract: import.create,
             input: create_input(input),
             outcome: Outcome::Create,
+            record: None,
+            notice: None,
         };
         if structured && import.duplicates.is_some() && self.mapping.duplicates != Policy::Create {
             if let Err(error) = self
@@ -529,10 +535,30 @@ impl Work<'_> {
                         }
                     }
                 }
+                let mut unapplied: Vec<&str> = Vec::new();
+                for field in &self.offered {
+                    if self.registered.update_fields.contains(&field.name)
+                        || self.registered.update_beside.contains(&field.name)
+                        || self.registered.custom.is_some_and(|binding| {
+                            binding.update_field.rsplit('.').next() == Some(field.name.as_str())
+                        })
+                    {
+                        continue;
+                    }
+                    if input.get(&field.name).is_some_and(|value| {
+                        !value.is_null() && value.as_str() != Some("")
+                    }) {
+                        unapplied.push(&field.label);
+                    }
+                }
+                let notice = (!unapplied.is_empty())
+                    .then(|| format!("Not applied by this update: {}.", unapplied.join(", ")));
                 Ok(Planned::Write {
                     contract: duplicates.update,
                     input: Value::Object(update),
                     outcome: Outcome::Update,
+                    record: Some(id),
+                    notice,
                 })
             }
             _ => Ok(Planned::Refused(
@@ -1046,6 +1072,7 @@ impl Work<'_> {
         &self,
         contract: &str,
         outcome: Outcome,
+        known: Option<&str>,
         answer: &Value,
         preview: bool,
     ) -> Result<Answer> {
@@ -1089,6 +1116,8 @@ impl Work<'_> {
             outcome,
             if preview {
                 None
+            } else if outcome == Outcome::Update {
+                known.map(str::to_owned)
             } else {
                 answer["result"]
                     .pointer(&self.registered.id_pointer)
@@ -1104,13 +1133,14 @@ impl Work<'_> {
         &self,
         contract: &str,
         outcome: Outcome,
+        known: Option<&str>,
         answer: &Value,
         preview: bool,
     ) -> std::result::Result<Answer, ContractError> {
         if !structured::postgres_safe(answer) {
             return Err(bilibi_agent_api::invalid("row", UNSUPPORTED_TEXT));
         }
-        let result = self.answer(contract, outcome, answer, preview)?;
+        let result = self.answer(contract, outcome, known, answer, preview)?;
         if !structured::postgres_safe(&json!([result.1, result.3, result.4])) {
             return Err(bilibi_agent_api::invalid("row", UNSUPPORTED_TEXT));
         }
@@ -1207,6 +1237,8 @@ impl Work<'_> {
                 contract,
                 input,
                 outcome,
+                record: known,
+                notice,
             } => {
                 let keys = self.row_keys(outcome, &input);
                 if keys.iter().any(|key| prior.contains(key)) {
@@ -1261,14 +1293,27 @@ impl Work<'_> {
                             return Err(bilibi_agent_api::invalid("row", UNSUPPORTED_TEXT));
                         }
                         Ok((
-                            self.checked_answer(contract, outcome, &answer, true)?,
+                            self.checked_answer(
+                                contract,
+                                outcome,
+                                known.as_deref(),
+                                &answer,
+                                true,
+                            )?,
                             added,
                         ))
                     }) {
                     Ok((answer, added)) => {
                         reservations = added;
                         reservations.extend(keys);
-                        answer
+                        let (outcome, record, version, mut message, links) = answer;
+                        if let Some(note) = notice {
+                            message = Some(match message {
+                                Some(message) => format!("{message} {note}"),
+                                None => note,
+                            });
+                        }
+                        (outcome, record, version, message, links)
                     }
                     Err(error) => match refusal(&error, &self.offered) {
                         Some(message) => (Outcome::Error, None, None, Some(message), Vec::new()),
@@ -1376,25 +1421,36 @@ impl Work<'_> {
                     contract,
                     input,
                     outcome,
+                    record: known,
+                    notice,
                 } => {
                     match self
                         .bulk
                         .jobs
                         .commit(&mut tx, self.execution, contract, &input)
                         .await
-                        .and_then(|answer| self.checked_answer(contract, outcome, &answer, false))
-                    {
-                        Ok((outcome, record, version, message, links)) => Recorded {
-                            row,
-                            outcome,
-                            record,
-                            version,
-                            key,
-                            message,
-                            links,
-                            data,
-                            reservations: ReservedValues::new(),
-                        },
+                        .and_then(|answer| {
+                            self.checked_answer(contract, outcome, known.as_deref(), &answer, false)
+                        }) {
+                        Ok((outcome, record, version, mut message, links)) => {
+                            if let Some(note) = notice {
+                                message = Some(match message {
+                                    Some(message) => format!("{message} {note}"),
+                                    None => note,
+                                });
+                            }
+                            Recorded {
+                                row,
+                                outcome,
+                                record,
+                                version,
+                                key,
+                                message,
+                                links,
+                                data,
+                                reservations: ReservedValues::new(),
+                            }
+                        }
                         Err(error) => {
                             let Some(message) = refusal(&error, &self.offered) else {
                                 return Err(error_of(error));
