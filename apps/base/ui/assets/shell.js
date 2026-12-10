@@ -834,6 +834,8 @@
       this.dragging = false;
       this.draggedPinnedKey = null;
       this.dropPinnedKey = null;
+      this.pinOrderTurn = 0;
+      this.pinOrderSaves = Promise.resolve();
 
       this.onToggle = () => this.toggleSidebar();
       this.onBackdrop = () => this.closeDrawer();
@@ -1117,6 +1119,12 @@
         this.removePinnedItem(unpin.dataset.navUnpin);
         return;
       }
+      const move = event.target.closest('[data-nav-move]');
+      if (move && this.root.contains(move)) {
+        event.preventDefault();
+        this.movePinnedItem(move.dataset.navMove, Number(move.dataset.navMoveBy));
+        return;
+      }
       const pin = event.target.closest('[data-nav-pin]');
       if (pin && this.root.contains(pin)) {
         event.preventDefault();
@@ -1224,35 +1232,96 @@
         const response = await this.pinRequest('/api/pins');
         if (!response.ok) throw new Error(`Pin read failed with status ${response.status}`);
         this.pinnedEntries = this.acceptServerPins((await response.json()).pins);
-        this.renderPinnedItems();
+        this.redrawPinnedItems();
       } catch {
         this.setPinAnnouncement('Unable to update pinned pages.');
       }
     },
 
-    async reorderServerPins(pins) {
-      const focusedKey = this.pinnedRow(document.activeElement)?.dataset.pinnedItem;
+    // Saves the order of the pins and resolves to whether it was saved. Saves
+    // run one after another, so the server ends on the newest order, and only
+    // the newest reply is drawn, so a quick second move is not undone by the
+    // first one's reply.
+    reorderServerPins(pins) {
+      const turn = ++this.pinOrderTurn;
+      const body = JSON.stringify({pins: pins.map((pin) => ({id: pin.pinId}))});
+      this.pinOrderSaves = this.pinOrderSaves.then(() => this.savePinOrder(body, turn));
+      return this.pinOrderSaves;
+    },
+
+    async savePinOrder(body, turn) {
       try {
-        const response = await this.pinRequest('/api/pins/reorder', {
-          method: 'POST',
-          body: JSON.stringify({pins: pins.map((pin) => ({id: pin.pinId}))}),
-        });
+        const response = await this.pinRequest('/api/pins/reorder', {method: 'POST', body});
         if (!response.ok) throw new Error(`Pin reorder failed with status ${response.status}`);
-        this.pinnedEntries = this.acceptServerPins((await response.json()).pins);
-        this.renderPinnedItems();
-        if (focusedKey) this.focusPinnedKey(focusedKey);
+        const pins = (await response.json()).pins;
+        if (turn === this.pinOrderTurn) {
+          this.pinnedEntries = this.acceptServerPins(pins);
+          this.redrawPinnedItems();
+        }
+        return true;
       } catch {
-        await this.refreshPins();
+        if (turn === this.pinOrderTurn) await this.refreshPins();
+        return false;
       }
     },
 
-    focusPinnedKey(key) {
-      for (const row of this.pinnedItems?.querySelectorAll('[data-pinned-item]') ?? []) {
-        if (row.dataset.pinnedItem === key) {
-          row.querySelector('.app-pinned-link')?.focus();
-          break;
-        }
+    // The keys of the pins drawn, in order: pins to pages this deployment no
+    // longer serves are kept but not drawn.
+    drawnPinnedKeys() {
+      return this.pinnedEntries.filter((pin) => this.isServedUrl(pin.url)).map((pin) => this.pinnedItemKey(pin));
+    },
+
+    // Moves a pin one place earlier (-1) or later (1) among the drawn pins:
+    // what dragging does, from the keyboard or with a single click. Focus
+    // stays on the pin and the live region says where it went.
+    async movePinnedItem(key, step) {
+      if (this.impersonating || (step !== -1 && step !== 1)) return;
+      const drawn = this.drawnPinnedKeys();
+      const from = drawn.indexOf(key);
+      const neighbour = drawn[from + step];
+      const moved = this.pinnedEntries.find((item) => this.pinnedItemKey(item) === key);
+      if (from < 0 || neighbour === undefined || !moved) return;
+      const reordered = this.pinnedEntries.filter((item) => item !== moved);
+      const at = reordered.findIndex((item) => this.pinnedItemKey(item) === neighbour);
+      reordered.splice(step < 0 ? at : at + 1, 0, moved);
+      this.pinnedEntries = reordered;
+      this.redrawPinnedItems();
+      const saving = this.reorderServerPins(reordered);
+      const turn = this.pinOrderTurn;
+      const saved = await saving;
+      // A later move speaks for itself.
+      if (turn !== this.pinOrderTurn) return;
+      const keys = this.drawnPinnedKeys();
+      const position = keys.indexOf(key) + 1;
+      if (saved && position > 0) {
+        this.setPinAnnouncement(`Moved ${moved.label} to position ${position} of ${keys.length}.`);
+      } else if (!saved) {
+        this.setPinAnnouncement('Unable to update pinned pages.');
       }
+    },
+
+    // Redraws the pins. When that took away the pin control that had focus,
+    // focus goes back to the same control of the same pin.
+    redrawPinnedItems() {
+      const focused = document.activeElement;
+      const key = this.pinnedRow(focused)?.dataset.pinnedItem;
+      const control = ['app-pinned-link', 'app-pinned-tile', 'app-pinned-earlier', 'app-pinned-later', 'app-pinned-unpin']
+        .find((name) => focused?.classList?.contains(name));
+      this.renderPinnedItems();
+      if (key && !focused.isConnected) this.focusPinnedKey(key, control);
+    },
+
+    // A move control the pin no longer has (it is now first or last) hands
+    // focus to the pin's other move control.
+    focusPinnedKey(key, control = 'app-pinned-link') {
+      const row = Array.from(this.pinnedItems?.querySelectorAll('[data-pinned-item]') ?? [])
+        .find((item) => item.dataset.pinnedItem === key);
+      const link = row?.querySelector('.app-pinned-link');
+      if (!link) return;
+      // From `lg` a row shows its buttons only while it holds focus.
+      link.focus();
+      if (control === 'app-pinned-link') return;
+      (row.querySelector(`.${control}:not(:disabled)`) ?? row.querySelector('.app-pinned-move:not(:disabled)'))?.focus();
     },
 
     navItem(id) {
@@ -1343,7 +1412,7 @@
         }
       }
       this.endPinnedDrag();
-      this.renderPinnedItems();
+      this.redrawPinnedItems();
     },
 
     endPinnedDrag() {
@@ -1393,7 +1462,7 @@
 
     rebuildPinnedItems(items) {
       this.pinnedItems.replaceChildren();
-      for (const {key, icon, label: pinLabel, url} of items) {
+      for (const [index, {key, icon, label: pinLabel, url}] of items.entries()) {
         const row = document.createElement('div');
         row.className = 'app-pinned-row group flex min-w-0 items-center rounded-sm lg:shrink-0';
         row.dataset.pinnedItem = key;
@@ -1430,7 +1499,29 @@
         const tileIcon = document.getElementById('app-pinned-tile-icon')?.content.firstElementChild;
         if (tileIcon) tile.append(tileIcon.cloneNode(true));
 
-        row.append(link, tile, unpin);
+        // Move earlier and later: the way to reorder without dragging. The
+        // first pin has no earlier, the last no later; in the dropdown a gap
+        // stands in for it, so the rows' buttons line up.
+        const moves = [[-1, 'earlier'], [1, 'later']].map(([step, word]) => {
+          if (!items[index + step]) {
+            const gap = document.createElement('span');
+            gap.className = 'size-4 shrink-0 lg:hidden';
+            return gap;
+          }
+          const move = document.createElement('button');
+          move.type = 'button';
+          move.dataset.navMove = key;
+          move.dataset.navMoveBy = String(step);
+          move.disabled = this.impersonating;
+          move.title = `Move ${pinLabel} ${word}`;
+          move.setAttribute('aria-label', `Move ${pinLabel} ${word}`);
+          move.className = unpin.className.replace('app-pinned-unpin', `app-pinned-move app-pinned-${word}`);
+          const moveIcon = document.getElementById(`app-pinned-${word}-icon`)?.content.firstElementChild;
+          if (moveIcon) move.append(moveIcon.cloneNode(true));
+          return move;
+        });
+
+        row.append(link, tile, ...moves, unpin);
         this.pinnedItems.append(row);
       }
     },
