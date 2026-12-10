@@ -155,6 +155,8 @@ pub(crate) struct LiftDraft {
     /// The channel as a sentence says it: `email`, `SMS`.
     pub channel: &'static str,
     pub reason: Reason,
+    /// The suppression is about a person, not only an address.
+    pub person: bool,
     pub text: String,
     pub error: Option<String>,
 }
@@ -169,6 +171,7 @@ impl LiftDraft {
                 other => other.code(),
             },
             reason: suppression.reason,
+            person: suppression.contact.address.is_none() && suppression.contact.person.is_some(),
             text: String::new(),
             error: None,
         }
@@ -226,6 +229,9 @@ impl LiftDraft {
             detail: match self.reason {
                 Reason::Unsubscribe => {
                     "The unsubscribe stops applying; consent decisions still do."
+                }
+                Reason::HardBounce | Reason::Complaint if self.person => {
+                    "Elective messages may go to them again when a current decision allows them."
                 }
                 Reason::HardBounce | Reason::Complaint => {
                     "Elective messages may go to it again when a current decision allows them."
