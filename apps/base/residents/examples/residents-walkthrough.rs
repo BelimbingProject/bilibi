@@ -537,13 +537,30 @@ async fn main() -> Result<()> {
     until(db, 20, "the unowned lease ran out and steady-3 was started again", &format!("SELECT count(*)=1 FROM base_resident_readings WHERE key='steady-3' AND state='running' AND starts>{starts_before} AND last_error='owner_lost' AND lease_expires_at>clock_timestamp()")).await?;
 
     println!("== Takeover: the owner is killed");
+    // Both readings must really be A's when it dies, or the wait below would
+    // be measuring a retry instead of a takeover: a reading that lost its
+    // lease or failed earlier keeps its old last_error through the next claim.
+    until(db, 20, "worker A owns steady-1 and steady-2 with live leases", "SELECT count(*)=2 FROM base_resident_readings WHERE state='running' AND owner='A' AND key IN ('steady-1','steady-2') AND lease_expires_at>clock_timestamp()").await?;
+    let starts: Vec<(String, i64)> = db
+        .get()
+        .await?
+        .query(
+            "SELECT key,starts FROM base_resident_readings WHERE key IN ('steady-1','steady-2') ORDER BY key",
+            &[],
+        )
+        .await?
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
     let mut a = a;
     a.kill().await.map_err(|_| Error::Internal)?;
     println!("killed worker A");
-    let took = until(db, 30, "worker B took over steady-1 and steady-2", "SELECT count(*)=2 FROM base_resident_readings WHERE state='running' AND owner='B' AND key IN ('steady-1','steady-2') AND last_error='owner_lost' AND lease_expires_at>clock_timestamp()").await?;
+    // The next claim is what proves the takeover (a new start under B), not
+    // the error text it leaves behind.
+    let took = until(db, 30, "worker B took over steady-1 and steady-2", &format!("SELECT count(*)=2 FROM base_resident_readings r JOIN (VALUES ('{}',{}::bigint),('{}',{}::bigint)) v(key,starts) ON r.key=v.key WHERE r.state='running' AND r.owner='B' AND r.starts>v.starts AND r.lease_expires_at>clock_timestamp()", starts[0].0, starts[0].1, starts[1].0, starts[1].1)).await?;
     check(
         took <= Duration::from_secs(LEASE + 3),
-        "within the lease and a poll",
+        "within the lease and a few polls",
     )?;
     until(db, 20, "worker B writes for the keys it took over", "SELECT count(DISTINCT key)=2 FROM resident_walkthrough_beats WHERE owner='B' AND key IN ('steady-1','steady-2')").await?;
     check(
