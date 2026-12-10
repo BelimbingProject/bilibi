@@ -301,7 +301,11 @@ impl State {
             .and_then(|value| value.parse().ok())
             .or_else(|| scope.current_company().map(|company| company.get()))
             .filter(|id| allowed.contains(id));
-        self.work_company = picked.or_else(|| (allowed.len() == 1).then_some(allowed[0]));
+        let sole = match allowed.as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        };
+        self.work_company = picked.or(sole);
         let company = if matches!(self.mode, "rules" | "cover") {
             self.work_company
         } else {
@@ -1405,17 +1409,38 @@ impl State {
             .unwrap_or_else(|| format!("Company {id}"))
     }
     fn company_field(&self) -> Field {
-        let choices = self
+        let choices: Vec<Choice> = self
             .companies
             .iter()
             .filter(|choice| !choice.value.is_empty())
             .cloned()
             .collect();
+        let several = choices.len() > 1;
         let value = self
             .work_company
             .map(|id| id.to_string())
             .unwrap_or_default();
-        select("company", "Company", &value, choices)
+        let field = select("company", "Company", &value, choices);
+        if several {
+            field.required()
+        } else {
+            field
+        }
+    }
+    /// The company a rules or cover form writes: the submitted one only when it
+    /// is reachable, otherwise the one reachable company. Never another one.
+    fn chosen_work_company(&mut self, input: &HashMap<String, String>) -> Option<i64> {
+        if let Some(company) = input
+            .get("company")
+            .and_then(|value| value.parse::<i64>().ok())
+        {
+            self.work_company = Some(company);
+        }
+        self.work_company.filter(|id| {
+            self.companies
+                .iter()
+                .any(|choice| !choice.value.is_empty() && choice.value == id.to_string())
+        })
     }
     fn case_field(&self) -> Field {
         select(
@@ -1922,10 +1947,10 @@ impl State {
             "policy_review" => {
                 self.check_policy_access(request.db, request.scope).await?;
                 let case = self.selected_case()?;
-                if let Some(company) = input.get("company").and_then(|value| value.parse().ok()) {
-                    self.work_company = Some(company);
-                }
-                let company = self.work_company.ok_or(Error::Invalid)?;
+                let Some(company) = self.chosen_work_company(&input) else {
+                    self.error = "Choose a company.".into();
+                    return Ok(());
+                };
                 let policy = self.policy.as_ref().ok_or(Error::Invalid)?;
                 match policy.validate(&case){
                     Ok(())=>{let input=json!({"company":company,"expected":self.policy_id,"policy":serde_json::to_string(policy).map_err(|_|Error::Invalid)?});let explanation=self.policy_explanation(policy);self.open_dialog(case,case.policy_contract,input,"Approval rules change",&explanation,"Publish");},
@@ -2006,10 +2031,10 @@ impl State {
             "cover_review" => {
                 self.selected = input.get("case").cloned().unwrap_or_default();
                 let case = self.selected_case()?;
-                if let Some(company) = input.get("company").and_then(|value| value.parse().ok()) {
-                    self.work_company = Some(company);
-                }
-                let company = self.work_company.ok_or(Error::Invalid)?;
+                let Some(company) = self.chosen_work_company(&input) else {
+                    self.error = "Choose a company.".into();
+                    return Ok(());
+                };
                 let delegate = input
                     .get("delegate")
                     .and_then(|v| v.parse::<i64>().ok())

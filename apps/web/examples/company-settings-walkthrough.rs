@@ -2035,6 +2035,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .is_err(),
         "capability revocation must immediately block company.set commit",
     )?;
+    // An approval page with no reachable operating company must render, not panic.
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "UPDATE companies SET deleted_at=now() WHERE tenant_id=1",
+                &[],
+            )
+            .await?;
+    }
+    let (no_company_status, no_company_body) =
+        http_get(&addr, "/workflow/approval-rules", &operator_login.token).await?;
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "UPDATE companies SET deleted_at=NULL WHERE tenant_id=1",
+                &[],
+            )
+            .await?;
+    }
+    ensure(
+        no_company_status == 200 && no_company_body.contains("Approval rules"),
+        &format!(
+            "approval rules with zero reachable operating companies must render the page, got HTTP {no_company_status}: {no_company_body}"
+        ),
+    )?;
+    println!("ok  approval rules with zero reachable operating companies renders without a panic");
     println!(
         "ok  a missing desk leaves company settings open, and capability revocation blocks them"
     );
