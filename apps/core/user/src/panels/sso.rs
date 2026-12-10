@@ -43,7 +43,7 @@ impl CompanySso {
             .sso_company(&**client, scope, self.company)
             .await
         {
-            Ok(()) => {}
+            Ok(_) => {}
             Err(Error::Forbidden | Error::NotFound) => {
                 return Ok(LiveBody {
                     html: render(&View {

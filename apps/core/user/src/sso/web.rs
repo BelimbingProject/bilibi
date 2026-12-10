@@ -7,7 +7,7 @@ use bilibi_module_registry::{
     Contribution, Provenance,
 };
 use bilibi_ui::{
-    page::*, Button, ButtonVariant, Choice, Field, Header, Html, InputKind, SecretInput,
+    page::*, BackLink, Button, ButtonVariant, Choice, Field, Header, Html, InputKind, SecretInput,
 };
 const SERVICE: &str = "core/user.sso-pages";
 const PRESETS: &str = include_str!("../../presets/oidc.json");
@@ -167,6 +167,14 @@ impl State {
 
     async fn view(&self, db: &Db, scope: &Scope) -> Result<String> {
         let mut parts = Vec::new();
+        let mut header = Header {
+            title: Html::text(if self.confirm {
+                "Security check"
+            } else {
+                "Company sign-in"
+            }),
+            ..Default::default()
+        };
         if !self.errors.is_empty() {
             let mut summary = bilibi_ui::ErrorSummary::new("sso-errors");
             for (target, message) in &self.errors {
@@ -176,7 +184,15 @@ impl State {
         }
         if let Some(company) = self.company {
             let client = db.get().await?;
-            self.users.sso_company(&**client, scope, company).await?;
+            let named = self.users.sso_company(&**client, scope, company).await?;
+            let back_title = format!("Back to {}", named.name);
+            header.title = Html::text(&format!("{} — Company sign-in", named.name));
+            header.actions = render(&BackLink {
+                id: "sso-back",
+                href: &format!("/companies/{company}"),
+                title: &back_title,
+                ..BackLink::default()
+            })?;
             let rows=client.query("SELECT id FROM user_identity_providers WHERE tenant_id=$1 AND company_id=$2 ORDER BY id LIMIT 100",&[&scope.tenant(),&company]).await?;
             let mut choices = vec![Choice::new("New connection", "")];
             for row in rows {
@@ -610,14 +626,7 @@ impl State {
             }
         }
         View {
-            header: render(&Header {
-                title: Html::text(if self.confirm {
-                    "Security check"
-                } else {
-                    "Company sign-in"
-                }),
-                ..Default::default()
-            })?,
+            header: render(&header)?,
             notice: self.notice.clone(),
             kind: if self.error {
                 bilibi_ui::StatusKind::Error
