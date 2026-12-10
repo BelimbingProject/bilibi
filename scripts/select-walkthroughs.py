@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """Select the walkthroughs a pull request runs (docs/runtime-parity.md, "Walkthroughs in CI").
 
-Modules contribute to each other at runtime, so a change to one can break any
-walkthrough: it runs them all. A pull request runs fewer only when it changes
-nothing but: files that cannot affect a build (compatibility.py) and CI and
-gate scripts no walkthrough runs, which run nothing; example programs, which run
-their own walkthroughs; lines of the runner's lists, which run those lines'
-walkthroughs; the signed-in shell's browser-only files, which run its browser
-smoke; and the shell's template, which runs that smoke and the walkthroughs
-that read the shell's markup. The walkthroughs in the runner's NIGHTLY list are
-left out of that all-selection unless the change is under their module folder;
-they still run on every push to main and in the nightly run. Pushes, hand runs
-and tags run them all.
+Modules contribute to each other at runtime, so a change to shared code can
+break any walkthrough. A pull request runs the walkthroughs of the examples and
+runner lines it changes, plus the fixed SMOKE set (sign-in, a record,
+permissions), which is capped well under ten minutes. Shared code that cannot be
+mapped to the walkthroughs it can break runs the smoke set only, and main covers
+the rest after merge; a change that touches permissions, tenant isolation, data,
+migrations or AI Connect (SENSITIVE) keeps the full set instead. Files that
+cannot affect a build (compatibility.py) and CI and gate scripts no walkthrough
+runs select nothing; the signed-in shell's browser-only files run its browser
+smoke, and the shell's template runs that smoke and the walkthroughs that read
+the shell's markup. The walkthroughs in the runner's NIGHTLY list are left out
+of the full set unless the change is under their module folder. Every push to
+main, every scheduled run and a hand run runs them all; the nightly scheduled
+run also prepares every database from scratch instead of cloning a template.
 
   select-walkthroughs.py --files PATH...          print the selection for these changed files
   select-walkthroughs.py --github                 write the selection for this GitHub event
@@ -28,7 +31,45 @@ from compatibility import SHELL_BROWSER_ONLY, SHELL_MARKUP, harmless
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNNER = 'scripts/run-walkthroughs.sh'
+SELECTOR = 'scripts/select-walkthroughs.py'
 GROUPS = ('base', 'privacy', 'core', 'web', 'mounted')
+
+# The nightly schedule, as written in .github/workflows/walkthroughs.yml. Its
+# run prepares every database from scratch; the other scheduled run is the
+# full run that keeps a green marker recent.
+NIGHTLY_CRON = '41 19 * * *'
+
+# The fixed smoke set every pull request runs beside its affected
+# walkthroughs: sign-in, a record, and permissions. It is the guaranteed
+# baseline when shared code cannot be mapped to the walkthroughs it can break;
+# main covers the rest after merge. It must stay under SMOKE_SECONDS_CAP, which
+# is measured against the last main run's recorded seconds.
+SMOKE = frozenset({'invitation-sign-in', 'person', 'authz', 'records'})
+SMOKE_SECONDS_CAP = 600
+
+# A changed path here keeps the pull request's full affected set instead of
+# dropping to the smoke set: the always-keep families of the walkthrough audit
+# (docs/runtime-parity.md). Each is a module folder or file, and a
+# `/migrations/` path is always sensitive. Any other shared path runs the smoke
+# set, because the selector cannot say which walkthroughs it can break.
+SENSITIVE = (
+    # Permissions and sessions.
+    'apps/base/authz', 'apps/base/authz_agent', 'apps/base/security',
+    'apps/base/session', 'apps/base/step_up', 'apps/base/principal_directory',
+    'apps/core/team', 'apps/core/user',
+    'apps/web/src/auth.rs', 'apps/web/src/api_gate.rs',
+    'apps/web/src/portal_auth.rs', 'apps/web/src/identity_lifecycle.rs',
+    'apps/web/src/impersonation.rs', 'apps/web/src/two_factor_reset.rs',
+    'apps/web/src/scim.rs',
+    # Tenant isolation, privacy and audit.
+    'apps/base/tenancy', 'apps/base/database', 'apps/base/privacy',
+    'apps/base/personal_data', 'apps/base/audit', 'apps/base/audit_views',
+    # Data.
+    'apps/base/bulk_data', 'apps/base/records', 'apps/core/document',
+    # AI Connect.
+    'apps/base/agent_api', 'apps/base/ai', 'apps/base/schedule_agent',
+    'apps/base/session_agent', 'apps/base/system_agent', 'apps/base/dashboard_agent',
+)
 
 # Scripts no walkthrough runs: the other CI gates and release tooling. Any
 # other script selects everything, so a new helper is safe until listed here.
@@ -73,6 +114,12 @@ def walkthroughs():
     duplicates = sorted({name for name in names if names.count(name) > 1})
     if duplicates:
         raise Refused(f'scripts/run-walkthroughs.sh lists {", ".join(duplicates)} more than once')
+    unknown = sorted(SMOKE - set(names))
+    if unknown:
+        raise Refused(f'SMOKE names {", ".join(unknown)}, which scripts/run-walkthroughs.sh does not list')
+    for prefix in SENSITIVE:
+        if not (ROOT / prefix).exists():
+            raise Refused(f'SENSITIVE names {prefix}, which does not exist')
     return entries
 
 
@@ -154,6 +201,13 @@ def without_nightly(paths, entries, reason):
             f"{reason}; {len(skipped)} nightly walkthroughs are left out: {', '.join(sorted(skipped))}")
 
 
+def sensitive(path):
+    """Whether a changed path is in an always-keep area (see SENSITIVE)."""
+    if '/migrations/' in f'/{path}':
+        return True
+    return any(path == prefix or path.startswith(f'{prefix}/') for prefix in SENSITIVE)
+
+
 def select(paths, entries, base=None):
     """Return (names, reason) for a pull request's changed paths; names None means all.
 
@@ -161,6 +215,7 @@ def select(paths, entries, base=None):
     runner's lists; without it a change to the runner selects all.
     """
     names = set()
+    shared = None
     reason = None
     for path in (path for path in paths if path not in SHELL):
         if path == RUNNER:
@@ -173,6 +228,9 @@ def select(paths, entries, base=None):
             if path == '.github/workflows/walkthroughs.yml' or path.startswith('.github/actions/'):
                 names, reason = None, f'{path} is how the walkthroughs run'
                 break
+        elif path == SELECTOR:
+            names, reason = None, f'{path} is how the walkthroughs are selected'
+            break
         elif path not in GATE_SCRIPTS and not harmless(path):
             # An example is its own program: `examples/<name>.rs` or its folder.
             using = set()
@@ -180,26 +238,38 @@ def select(paths, entries, base=None):
                 program = f"{entry['folder']}/examples/{entry['example']}"
                 if path == f'{program}.rs' or path.startswith(f'{program}/'):
                     using.add(entry['name'])
-            if not using:
-                names, reason = None, f'{path} can affect any walkthrough'
+            if using:
+                names |= using
+            elif sensitive(path):
+                names, reason = None, (f'{path} can affect any walkthrough, and it touches permissions, '
+                                       'tenant isolation, data, migrations or AI Connect')
                 break
-            names |= using
+            else:
+                shared = path
     # The NIGHTLY walkthroughs are slow and high-risk: a pull request runs one
     # only when it changes the walkthrough's module folder. Main and the nightly
     # run run them all.
+    if names is not None and SHELL.intersection(paths):
+        if names or not SHELL_ALWAYS <= {entry['name'] for entry in entries}:
+            names, reason = without_nightly(paths, entries, 'the signed-in shell changed beside examples or runner lines')
+        elif SHELL_MARKUP not in paths:
+            names, reason = {SHELL_SMOKE}, "only the signed-in shell's browser code changed, so its browser smoke runs"
+        else:
+            readers = shell_markup_readers(entries)
+            if readers is None:
+                names, reason = without_nightly(paths, entries, f'{SHELL_MARKUP} names no ids, so its readers are unknown')
+            else:
+                names, reason = SHELL_ALWAYS | readers, (f'{SHELL_MARKUP} changed, so the shell smoke, no-desk and the '
+                                                        'walkthroughs that read its markup run')
     if names is None:
         return without_nightly(paths, entries, reason)
-    if SHELL.intersection(paths):
-        if names or not SHELL_ALWAYS <= {entry['name'] for entry in entries}:
-            return without_nightly(paths, entries, 'the signed-in shell changed beside examples or runner lines')
-        if SHELL_MARKUP not in paths:
-            return {SHELL_SMOKE}, "only the signed-in shell's browser code changed, so its browser smoke runs"
-        readers = shell_markup_readers(entries)
-        if readers is None:
-            return without_nightly(paths, entries, f'{SHELL_MARKUP} names no ids, so its readers are unknown')
-        return SHELL_ALWAYS | readers, (f'{SHELL_MARKUP} changed, so the shell smoke, no-desk and the '
-                                        'walkthroughs that read its markup run')
-    return names, 'only examples or runner lines changed' if names else 'no file can affect a walkthrough'
+    if shared:
+        names |= SMOKE
+        reason = f'{shared} is shared code, so the smoke set runs and main covers the rest after merge'
+    elif names:
+        names |= SMOKE
+        reason = reason or 'only examples or runner lines changed, plus the smoke set'
+    return names, reason or 'no file can affect a walkthrough'
 
 
 def changed_files(base):
@@ -272,7 +342,7 @@ def jobs(chosen, seconds, parallel):
     } for label, names, at_once in planned]
 
 
-def report(entries, names, reason, seconds, output=None):
+def report(entries, names, reason, seconds, output=None, clean_database=False):
     chosen = [entry for entry in entries if names is None or entry['name'] in names]
     mode = 'all' if names is None else ('none' if not chosen else 'some')
     parallel = os.environ.get('WALKTHROUGH_PARALLEL') or '1'
@@ -281,11 +351,18 @@ def report(entries, names, reason, seconds, output=None):
     planned = jobs(chosen, seconds, int(parallel))
     line = f'Walkthroughs selected: {mode} ({len(chosen)} of {len(entries)}): {reason}'
     print(line)
+    chosen_names = {entry['name'] for entry in chosen}
+    if SMOKE <= chosen_names and seconds:
+        smoke_seconds = sum(seconds.get(name, 0) for name in SMOKE)
+        print(f"  smoke set: {smoke_seconds}s of its {SMOKE_SECONDS_CAP}s cap ({', '.join(sorted(SMOKE))})")
+        if smoke_seconds > SMOKE_SECONDS_CAP:
+            raise Refused(f'the smoke set takes {smoke_seconds}s, over its {SMOKE_SECONDS_CAP}s cap: move a walkthrough out of SMOKE')
     for job in planned:
         print(f"  job {job['id']} (about {job['seconds'] // 60} min): {job['walkthroughs']}")
     if output:
         with Path(output).open('a') as handle:
             handle.write(f'affected={str(bool(chosen)).lower()}\n')
+            handle.write(f'clean_database={str(clean_database).lower()}\n')
             handle.write(f"walkthroughs={' '.join(entry['name'] for entry in chosen)}\n")
             handle.write(f'jobs={json.dumps(planned, separators=(",", ":"))}\n')
     summary = os.environ.get('GITHUB_STEP_SUMMARY')
@@ -297,6 +374,7 @@ def report(entries, names, reason, seconds, output=None):
 
 
 def github(entries):
+    """Return (names, reason, clean_database) for this GitHub event."""
     event_name = os.environ['GITHUB_EVENT_NAME']
     event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
     inputs = event.get('inputs') or {}
@@ -310,18 +388,18 @@ def github(entries):
         unknown = sorted(only - {entry['name'] for entry in entries})
         if unknown:
             raise Refused(f'no walkthrough is named {", ".join(unknown)}')
-        return only, 'named in the hand run'
+        return only, 'named in the hand run', False
     if event_name == 'schedule':
-        names = nightly(entries)
-        if names:
-            return names, 'the nightly schedule runs the walkthroughs a pull request skips'
-        return None, 'a schedule event runs every walkthrough'
+        if event.get('schedule') == NIGHTLY_CRON:
+            return None, 'the nightly run runs every walkthrough, each database prepared from scratch', True
+        return None, 'the scheduled full run runs every walkthrough', False
     if event_name != 'pull_request':
-        return None, f'a {event_name} event runs every walkthrough'
+        return None, f'a {event_name} event runs every walkthrough', False
     paths = changed_files(event['pull_request']['base']['sha'])
     if not paths:
-        return None, 'the pull request diff is empty'
-    return select(paths, entries, event['pull_request']['base']['sha'])
+        return None, 'the pull request diff is empty', False
+    names, reason = select(paths, entries, event['pull_request']['base']['sha'])
+    return names, reason, False
 
 
 def main(argv):
@@ -337,8 +415,8 @@ def main(argv):
             names, reason = select(args.files, entries)
             report(entries, names, reason, recorded_seconds(args.seconds))
             return 0
-        names, reason = github(entries)
-        report(entries, names, reason, recorded_seconds(args.seconds), os.environ['GITHUB_OUTPUT'])
+        names, reason, clean_database = github(entries)
+        report(entries, names, reason, recorded_seconds(args.seconds), os.environ['GITHUB_OUTPUT'], clean_database)
         return 0
     except Refused as refusal:
         print(f'select-walkthroughs: {refusal}', file=sys.stderr)

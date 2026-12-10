@@ -34,6 +34,9 @@
 # port, process and scratch folder. NO_TEMPLATE names the walkthroughs that must
 # prepare their own database because they prove migrations, upgrades or
 # restores, which a clone of a prepared database would skip.
+# WALKTHROUGH_NO_TEMPLATES=1 turns the templates off for the whole run, so every
+# walkthrough prepares its own database and the migrations run from scratch:
+# the nightly run sets it (docs/runtime-parity.md, "Walkthroughs in CI").
 # WALKTHROUGH_EXTRA holds extra WALKTHROUGHS lines, one per line, for a branch
 # whose new walkthrough is not listed yet. WALKTHROUGH_ALLOW_MISSING=1 skips a
 # listed example an older checkout does not have. The workflow sets both when
@@ -345,9 +348,9 @@ WALKTHROUGHS=(
 )
 
 # Walkthroughs a pull request runs only when it changes their module: they run
-# on every push to main, in the nightly run, in a hand run, and in a pull request
-# that changes files under the walkthrough's module folder. Each must name a
-# WALKTHROUGHS line. scripts/select-walkthroughs.py reads this list.
+# on every push to main, in every scheduled run, in a hand run, and in a pull
+# request that changes files under the walkthrough's module folder. Each must
+# name a WALKTHROUGHS line. scripts/select-walkthroughs.py reads this list.
 NIGHTLY=(
   'bulk-update'
   'bulk-import'
@@ -1083,6 +1086,7 @@ run_one() {
 # when it prepares its own (a style only it uses, or an opt-out).
 template_style() {
   local name=$1 prepare=$2
+  [[ -n ${WALKTHROUGH_NO_TEMPLATES:-} ]] && return 0
   [[ " ${NO_TEMPLATE[*]} " == *" $name " ]] && return 0
   case $prepare in
     migrate | seed | fixture-seed | operator) echo "$prepare" ;;
