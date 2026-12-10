@@ -164,7 +164,7 @@ Serves the files in [`sample/`](sample/README.md) with a local ETag fixture. It 
 
 ```bash
 DATABASE_URL=<disposable migrated db> BILIBI_DISPOSABLE_GEONAMES_DEMO=yes \
-  cargo run -p bilibi-geonames --example geonames-postcodes-walkthrough
+  cargo run -p bilibi-geonames --example geonames-import-walkthrough -- postcodes
 ```
 
 Imports countries, Admin1 and the opted-in `MY` postcodes from the same fixture. It checks permissions, new rows, field errors, inline corrections, stale revisions, a refresh that reapplies corrections, upstream changes beside corrected records, a file with no valid rows that leaves the cache intact, a missing country, a malformed `--postcodes` and the audit trail for corrections. It pauses downloads to check a concurrent correction, a country deleted before replacement and permission revoked before replacement. It also compares committed rows, corrections and cache before and after a late read failure.

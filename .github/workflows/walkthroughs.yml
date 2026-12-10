@@ -10,7 +10,8 @@
 #
 # - Select: scripts/select-walkthroughs.py. What a pull request runs is in
 #   docs/runtime-parity.md, "What a pull request runs"; pushes to main run
-#   every walkthrough. It spreads them over at most six jobs by the build and
+#   every walkthrough, and the nightly schedule runs the slow ones a pull
+#   request leaves out. It spreads them over at most six jobs by the build and
 #   run times the last main run recorded, plus one job for the reports timing
 #   proof and one job for the `mounted` group. The reports job is alone so its
 #   2.1s overlap bound is not queued behind a long neighbour (docs/runtime-parity.md).
@@ -45,6 +46,9 @@ on:
   push:
     branches:
       - main
+  # The slow walkthroughs a pull request leaves out (the runner's NIGHTLY list).
+  schedule:
+    - cron: '41 19 * * *'
   workflow_dispatch:
     inputs:
       ref:

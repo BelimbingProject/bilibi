@@ -103,8 +103,8 @@ WALKTHROUGHS=(
   'base|artifacts-pdf|apps/base/artifacts|pdf-walkthrough|migrate|BILIBI_DISPOSABLE_ARTIFACTS_DEMO=yes BILIBI_ARTIFACTS_DEMO_ROOT=@/artifacts BILIBI_PDF_DEMO_OUT=@/out|fixtures;-'
   'base|artifacts-queued-pdf|apps/base/artifacts|queued-pdf-walkthrough|migrate|BILIBI_DISPOSABLE_ARTIFACTS_DEMO=yes BILIBI_ARTIFACTS_DEMO_ROOT=@/artifacts BILIBI_PDF_DEMO_OUT=@/out BILIBI_PDF_CHROMIUM=@chromium BILIBI_PDF_QPDF=@qpdf BILIBI_PDF_DEMO_PORT=@port|-'
   'base|artifacts-retention|apps/base/artifacts|retention-walkthrough|migrate|BILIBI_DISPOSABLE_ARTIFACTS_DEMO=yes BILIBI_ARTIFACTS_DEMO_ROOT=@/artifacts|-;report'
-  'base|audit-actions|apps/base/audit_views|actions-fixture|migrate|BILIBI_DISPOSABLE_AUDIT_FIXTURE=yes|-'
   'base|authz-administration-parity|apps/base/authz_agent|administration-parity|migrate|BILIBI_DISPOSABLE_AUTHZ_PARITY=yes|-'
+  'base|audit-actions|apps/base/audit_views|actions-fixture|migrate|BILIBI_DISPOSABLE_AUDIT_FIXTURE=yes|-'
   'base|audit-agent-parity|apps/base/audit_views|agent-parity|migrate|BILIBI_DISPOSABLE_AUDIT_FIXTURE=yes|-'
   'base|audit-partition-retention|apps/base/audit_views|partition-retention|migrate|BILIBI_DISPOSABLE_AUDIT_FIXTURE=yes|-'
   'base|audit-bounded-evidence|apps/base/audit_views|bounded-evidence|migrate|BILIBI_DISPOSABLE_AUDIT_FIXTURE=yes|-'
@@ -131,8 +131,8 @@ WALKTHROUGHS=(
   'base|media|apps/base/media|media-walkthrough|migrate|BILIBI_DISPOSABLE_MEDIA_DEMO=yes BILIBI_MEDIA_DEMO_ROOT=@/media|-'
   'base|media-attachments|apps/base/media|attachments-walkthrough|migrate|BILIBI_DISPOSABLE_MEDIA_DEMO=yes BILIBI_MEDIA_DEMO_ROOT=@/media|-'
   'base|media-playback|apps/base/media|playback-walkthrough|migrate|BILIBI_DISPOSABLE_MEDIA_DEMO=yes BILIBI_MEDIA_DEMO_ROOT=@/media|-'
-  'base|media-scan|apps/base/media|scan-walkthrough|migrate|BILIBI_DISPOSABLE_MEDIA_DEMO=yes BILIBI_MEDIA_DEMO_ROOT=@/media|-'
-  'base|media-scan-no-scanner|apps/base/media|scan-walkthrough|migrate|BILIBI_DISPOSABLE_MEDIA_DEMO=yes BILIBI_MEDIA_DEMO_ROOT=@/media|no-scanner'
+  # No-scanner first: its exact quarantine counts assume no earlier assets on the database.
+  'base|media-scan|apps/base/media|scan-walkthrough|migrate|BILIBI_DISPOSABLE_MEDIA_DEMO=yes BILIBI_MEDIA_DEMO_ROOT=@/media|no-scanner;-'
   'base|media-reconcile|apps/base/media|reconcile-walkthrough|migrate|BILIBI_DISPOSABLE_MEDIA_DEMO=yes BILIBI_MEDIA_DEMO_ROOT=@/media|-'
   'base|perf|apps/base/perf|perf-walkthrough|migrate|BILIBI_DISPOSABLE_PERF_DEMO=yes|-;inspect'
   'base|queue|apps/base/queue|queue-walkthrough|migrate|BILIBI_DISPOSABLE_QUEUE_DEMO=yes|-;inspect'
@@ -215,11 +215,10 @@ WALKTHROUGHS=(
   'core|document-retention-due|apps/core/document|retention-due-proof|fixture-seed|BILIBI_DOCUMENT_RETENTION_PROOF=disposable BILIBI_DOCUMENT_RETENTION_ROOT=@/documents|-'
   'core|document-expiry-retention|apps/core/document|expiry-retention-walkthrough|fixture-seed|BILIBI_DOCUMENT_EXPIRY_RETENTION=disposable BILIBI_DOCUMENT_EXPIRY_RETENTION_ROOT=@/documents|-'
   'core|geonames|apps/core/geonames|geonames-walkthrough|none|BILIBI_DISPOSABLE_GEONAMES_DEMO=yes|-'
-  'core|geonames-import|apps/core/geonames|geonames-import-walkthrough|migrate|BILIBI_DISPOSABLE_GEONAMES_DEMO=yes|-'
+  # The postcode walkthrough runs after the importer, as its own process on the same database.
+  'core|geonames-import|apps/core/geonames|geonames-import-walkthrough|migrate|BILIBI_DISPOSABLE_GEONAMES_DEMO=yes|-;postcodes'
   'core|geonames-parity|apps/core/geonames|geonames-parity-walkthrough|migrate|BILIBI_DISPOSABLE_GEONAMES_DEMO=yes GEONAMES_CACHE_DIR=@/geonames-cache|-'
-  'core|geonames-postcodes|apps/core/geonames|geonames-postcodes-walkthrough|migrate|BILIBI_DISPOSABLE_GEONAMES_DEMO=yes|-'
   'core|party-contact|apps/core/party|contact-contract|none||-'
-  'core|party-default-code|apps/core/party|default-code-contract|none||-'
   'core|person|apps/core/person|person-walkthrough|migrate|BILIBI_PERSON_DEMO=disposable|-'
   'core|person-party-identities|apps/core/person|party-identities|none|BILIBI_PARTY_PROOF=disposable|-'
   'core|person-duplicates|apps/core/person|person-duplicates|none|BILIBI_PERSON_PROOF=disposable|-'
@@ -271,15 +270,9 @@ WALKTHROUGHS=(
   'web|public-allowance-refusals|apps/web|public-allowance-walkthrough|none||--refusals'
   'web|public-allowance|apps/web|public-allowance-walkthrough|migrate||-'
   'web|scheduled-owner-catalog|apps/web|scheduled-owner-reference|none||catalog'
-  'web|optional-capabilities-catalogs|apps/web|optional-capabilities|none||--catalogs'
   'web|staff-role|apps/web|staff-role|none||-'
-  'web|optional-capabilities|apps/web|optional-capabilities|seed|BILIBI_OPTIONAL_PROOF=disposable|-'
-  # Only the composition with nothing mounted; the `mounted` group runs the others.
-  'web|events-unmounted|apps/web|events-reference|seed||-'
+  'web|optional-capabilities|apps/web|optional-capabilities|seed|BILIBI_OPTIONAL_PROOF=disposable|--catalogs;-'
   'web|events-retention|apps/web|events-retention|seed|BILIBI_DISPOSABLE_EVENTS_DEMO=yes|-'
-  # Only the composition with nothing mounted; the `mounted` group runs the other.
-  'web|watchers-unmounted|apps/web|watchers-walkthrough|seed||-'
-  'web|ports-unmounted|apps/web|ports-reference|none||-'
   'web|grid-catalog|apps/web|g1-grid|seed|BILIBI_GRID_DEMO=disposable|-'
   'web|grid-company-bulk|apps/web|import-results-walkthrough|none|BILIBI_BULK_DATA_DEMO=disposable|--company-scope'
   'web|grid-projection|apps/web|g2-grid|seed|BILIBI_GRID_DEMO=disposable|-'
@@ -323,19 +316,35 @@ WALKTHROUGHS=(
   'web|invitation-sign-in|apps/web|invitation-sign-in-walkthrough|none|BILIBI_INVITATION_SIGN_IN_DEMO=disposable BILIBI_MAIL_DIR=@/mailbox -MAIL_HOST|-'
 
   # Each mounts a container from fixtures/containers, rebuilds, runs and unmounts.
-  # events-reference: the publisher alone, then both, then the subscriber alone,
-  # in this order on one database (its unmounted run is events-unmounted above).
+  # A line may run the example with nothing mounted first, before its first @mount.
+  # events-reference: nothing mounted, then the publisher alone, then both, then
+  # the subscriber alone, in this order on one database.
   # The checks name the module in the printed list of mounted modules, `("ID"`: a
   # later run also prints the event rows an earlier run left, which name the other.
-  'mounted|events-mounted|apps/web|events-reference|seed||@mount:event_publisher;-;@expect:("event_publisher/receiving";@absent:("event_subscriber/payables";@mount:event_subscriber;-;@expect:("event_publisher/receiving";@expect:("event_subscriber/payables";@unmount:event_publisher;-;@expect:("event_subscriber/payables";@absent:("event_publisher/receiving"'
-  'mounted|ports-mounted|apps/web|ports-reference|none||@mount:port_reference;-;@expect:port_reference/orders'
+  'mounted|events-mounted|apps/web|events-reference|seed||-;@mount:event_publisher;-;@expect:("event_publisher/receiving";@absent:("event_subscriber/payables";@mount:event_subscriber;-;@expect:("event_publisher/receiving";@expect:("event_subscriber/payables";@unmount:event_publisher;-;@expect:("event_subscriber/payables";@absent:("event_publisher/receiving"'
+  'mounted|ports-mounted|apps/web|ports-reference|none||-;@mount:port_reference;-;@expect:port_reference/orders'
   # The reference owner (watcher_cases) mounted; the heading is printed only then.
+  # Not merged with the base run above: a second run on one database collides on the role and view it creates.
   'mounted|setup-packs-watchers|apps/base/setup_packs|setup-packs-walkthrough|none|BILIBI_SETUP_PACKS_DEMO=disposable|@mount:watcher_cases;-;@expect:ok  A repeat draft import is empty'
-  'mounted|watcher-scripts|apps/web|watchers-walkthrough|seed||@mount:watcher_cases;--scripts;@expect:the script checks passed'
-  'mounted|watcher-observations|apps/web|watchers-walkthrough|seed||@mount:watcher_cases;--observations;@expect:the observation checks passed'
-  'mounted|watchers-mounted|apps/web|watchers-walkthrough|seed||@mount:watcher_cases;-;@expect:== Same facts, two tenants, two destinations'
+  # Observations first: the scripts phase leaves runs the observations count.
+  'mounted|watcher-scripts|apps/web|watchers-walkthrough|seed||@mount:watcher_cases;--observations;@expect:the observation checks passed;--scripts;@expect:the script checks passed'
+  'mounted|watchers-mounted|apps/web|watchers-walkthrough|seed||-;@mount:watcher_cases;-;@expect:== Same facts, two tenants, two destinations'
   # `end`, then `deliver` in a new process: the notices outlive the first one.
   'mounted|session-ended|apps/web|session-ended-walkthrough|none||@mount:session_listener;end;@expect:session_listener/presence.sessions;deliver;@expect:session_listener/presence.sessions'
+)
+
+# Walkthroughs a pull request runs only when it changes their module: they run
+# on every push to main, in the nightly run, in a hand run, and in a pull request
+# that changes files under the walkthrough's module folder. Each must name a
+# WALKTHROUGHS line. scripts/select-walkthroughs.py reads this list.
+NIGHTLY=(
+  'bulk-update'
+  'bulk-import'
+  'privacy-failures'
+  'two-doors'
+  'legacy-recovery'
+  'document-expiry-retention'
+  'document-latency'
 )
 
 # Examples no line above runs, each with the reason. `module folder|example|reason`.
@@ -444,6 +453,14 @@ check_lists() {
       [[ $run_name == "$name" ]] && continue 2
     done
     echo "::error::KNOWN_FAILURES of scripts/run-walkthroughs.sh names $name, which is not a walkthrough" >&2
+    status=1
+  done
+  for name in "${NIGHTLY[@]}"; do
+    for run in "${WALKTHROUGHS[@]}"; do
+      IFS='|' read -r _ run_name _ <<<"$run"
+      [[ $run_name == "$name" ]] && continue 2
+    done
+    echo "::error::NIGHTLY of scripts/run-walkthroughs.sh names $name, which is not a walkthrough" >&2
     status=1
   done
   return $status
@@ -1028,6 +1045,11 @@ launch() {
     # Mounting rebuilds the example in place, from its own package.
     package=$(package_of "$folder")
     program="$target/debug/examples/$example"
+    # A step before the first @mount runs the composition with nothing mounted.
+    # Nothing built it yet, because a mounted composition is rebuilt when it is mounted.
+    if [[ ${steps%%;*} != @mount:* ]]; then
+      "${cargo_build[@]}" --locked -p "$package" --example "$example"
+    fi
   else
     program=$(program_of "$folder" "$example")
   fi

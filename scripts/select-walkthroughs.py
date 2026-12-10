@@ -8,7 +8,10 @@ gate scripts no walkthrough runs, which run nothing; example programs, which run
 their own walkthroughs; lines of the runner's lists, which run those lines'
 walkthroughs; the signed-in shell's browser-only files, which run its browser
 smoke; and the shell's template, which runs that smoke and the walkthroughs
-that read the shell's markup. Pushes, hand runs and tags run them all.
+that read the shell's markup. The walkthroughs in the runner's NIGHTLY list are
+left out of that all-selection unless the change is under their module folder;
+they still run on every push to main and in the nightly run. Pushes, hand runs
+and tags run them all.
 
   select-walkthroughs.py --files PATH...          print the selection for these changed files
   select-walkthroughs.py --github                 write the selection for this GitHub event
@@ -73,6 +76,19 @@ def walkthroughs():
     return entries
 
 
+def nightly(entries):
+    """The names in the runner's NIGHTLY list, kept to listed walkthroughs."""
+    text = (ROOT / RUNNER).read_text()
+    block = re.search(r'^NIGHTLY=\(\n(.*?)\n\)', text, re.S | re.M)
+    names = set()
+    if block:
+        for line in block.group(1).splitlines():
+            line = line.strip()
+            if line.startswith("'") and line.endswith("'"):
+                names.add(line.strip("'"))
+    return names & {entry['name'] for entry in entries}
+
+
 def at_base(base, path):
     """The text of `path` at the pull request's base commit, or None."""
     result = subprocess.run(['git', 'show', f'{base}:{path}'], cwd=ROOT,
@@ -126,6 +142,18 @@ def shell_markup_readers(entries):
     return {entry['name'] for entry in entries if pattern.search(program_source(entry))}
 
 
+def without_nightly(paths, entries, reason):
+    """All walkthroughs except the NIGHTLY ones the change does not touch."""
+    slow = nightly(entries)
+    skipped = {entry['name'] for entry in entries if entry['name'] in slow
+               and not any(path == entry['folder'] or path.startswith(f"{entry['folder']}/")
+                           for path in paths)}
+    if not skipped:
+        return None, reason
+    return ({entry['name'] for entry in entries} - skipped,
+            f"{reason}; {len(skipped)} nightly walkthroughs are left out: {', '.join(sorted(skipped))}")
+
+
 def select(paths, entries, base=None):
     """Return (names, reason) for a pull request's changed paths; names None means all.
 
@@ -133,15 +161,18 @@ def select(paths, entries, base=None):
     runner's lists; without it a change to the runner selects all.
     """
     names = set()
+    reason = None
     for path in (path for path in paths if path not in SHELL):
         if path == RUNNER:
             listed = runner_changes(base, entries)
             if listed is None:
-                return None, f'{path} changed outside its lists'
+                names, reason = None, f'{path} changed outside its lists'
+                break
             names |= listed
         elif path.startswith('.github/'):
             if path == '.github/workflows/walkthroughs.yml' or path.startswith('.github/actions/'):
-                return None, f'{path} is how the walkthroughs run'
+                names, reason = None, f'{path} is how the walkthroughs run'
+                break
         elif path not in GATE_SCRIPTS and not harmless(path):
             # An example is its own program: `examples/<name>.rs` or its folder.
             using = set()
@@ -150,16 +181,22 @@ def select(paths, entries, base=None):
                 if path == f'{program}.rs' or path.startswith(f'{program}/'):
                     using.add(entry['name'])
             if not using:
-                return None, f'{path} can affect any walkthrough'
+                names, reason = None, f'{path} can affect any walkthrough'
+                break
             names |= using
+    # The NIGHTLY walkthroughs are slow and high-risk: a pull request runs one
+    # only when it changes the walkthrough's module folder. Main and the nightly
+    # run run them all.
+    if names is None:
+        return without_nightly(paths, entries, reason)
     if SHELL.intersection(paths):
         if names or not SHELL_ALWAYS <= {entry['name'] for entry in entries}:
-            return None, 'the signed-in shell changed beside examples or runner lines'
+            return without_nightly(paths, entries, 'the signed-in shell changed beside examples or runner lines')
         if SHELL_MARKUP not in paths:
             return {SHELL_SMOKE}, "only the signed-in shell's browser code changed, so its browser smoke runs"
         readers = shell_markup_readers(entries)
         if readers is None:
-            return None, f'{SHELL_MARKUP} names no ids, so its readers are unknown'
+            return without_nightly(paths, entries, f'{SHELL_MARKUP} names no ids, so its readers are unknown')
         return SHELL_ALWAYS | readers, (f'{SHELL_MARKUP} changed, so the shell smoke, no-desk and the '
                                         'walkthroughs that read its markup run')
     return names, 'only examples or runner lines changed' if names else 'no file can affect a walkthrough'
@@ -274,6 +311,11 @@ def github(entries):
         if unknown:
             raise Refused(f'no walkthrough is named {", ".join(unknown)}')
         return only, 'named in the hand run'
+    if event_name == 'schedule':
+        names = nightly(entries)
+        if names:
+            return names, 'the nightly schedule runs the walkthroughs a pull request skips'
+        return None, 'a schedule event runs every walkthrough'
     if event_name != 'pull_request':
         return None, f'a {event_name} event runs every walkthrough'
     paths = changed_files(event['pull_request']['base']['sha'])
