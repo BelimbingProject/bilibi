@@ -407,6 +407,7 @@ SELECT DISTINCT p.company_id, rc.capability \
 FROM effective_principal_roles p \
 JOIN role_capabilities rc ON rc.tenant_id=p.tenant_id AND rc.role_id=p.role_id \
 WHERE p.tenant_id=$1 AND p.user_id=$2 \
+  AND EXISTS (SELECT 1 FROM tenants t WHERE t.id=$1 AND t.status='active' AND t.deleted_at IS NULL) \
   AND p.company_id = ANY($3::bigint[]) \
   AND rc.capability = ANY($4::text[]) \
   AND NOT EXISTS ( \
