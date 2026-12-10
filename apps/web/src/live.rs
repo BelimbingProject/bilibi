@@ -24,6 +24,7 @@ use futures_util::future::Either;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
+    any::Any,
     collections::{HashMap, VecDeque},
     sync::Arc,
     time::{Duration, Instant},
@@ -55,6 +56,181 @@ pub struct Limits {
     /// memory, staff and portal together, bounded by
     /// `session.live.upload_buffer_bytes`.
     uploads: bilibi_ui::UploadBudget,
+    /// The page state a dropped socket left for a reconnect to pick up.
+    resumes: Resumes,
+}
+
+/// State a dropped socket leaves behind for its page to pick up again.
+///
+/// A reconnect remounts the address, and a fresh mount forgets what the page
+/// held: an open dialog with its typed values, a list's columns. The browser
+/// names its page instance on each mount, so the state that instance last
+/// mounted is kept here for a short while and resumed instead of mounted
+/// again. Keeping it on the server is what lets the page, not the browser,
+/// still decide whether a dialog is open.
+const RESUME_TTL: Duration = Duration::from_secs(120);
+/// Most kept pages on one server. A kept page can hold a large upload, so this
+/// stays small; the oldest entry makes room for a new one.
+const RESUMES_MAX: usize = 32;
+#[derive(Default)]
+struct Resumes {
+    entries: std::sync::Mutex<HashMap<(String, String), ResumeEntry>>,
+    /// The socket serving each page instance now, so a newer socket can ask
+    /// it to hand over instead of racing its final save.
+    active: std::sync::Mutex<HashMap<(String, String), Active>>,
+}
+struct ResumeEntry {
+    at: Instant,
+    seq: u64,
+    path: String,
+    query: HashMap<String, String>,
+    identity: Identity,
+    framed: bool,
+    state: Box<dyn Any + Send>,
+}
+/// The socket now serving one page instance. `stop` carries the newest
+/// requested sequence; `saved` is raised once that socket has kept its state.
+struct Active {
+    seq: u64,
+    /// A newer socket is waiting for this one's state, so its late save is
+    /// the handover rather than a stale snapshot.
+    handover: bool,
+    /// Wakes the socket serving this page so it hands over and exits.
+    stop: mpsc::Sender<Wake>,
+    saved: Arc<tokio::sync::Notify>,
+}
+/// What a kept page must match to be resumed: the page instance, its address,
+/// the identity that mounted it and how it was framed.
+struct ResumeKey<'a> {
+    session: &'a str,
+    id: &'a str,
+    seq: u64,
+    path: &'a str,
+    query: &'a HashMap<String, String>,
+    identity: &'a Identity,
+    framed: bool,
+}
+impl Resumes {
+    /// Drops entries past their life. Called under the lock.
+    fn prune(entries: &mut HashMap<(String, String), ResumeEntry>) {
+        entries.retain(|_, entry| entry.at.elapsed() < RESUME_TTL);
+    }
+    /// The state kept for this page instance when it is still the same page,
+    /// address, identity and framing; taken so only one socket resumes it.
+    fn take(&self, wanted: ResumeKey<'_>) -> Option<Box<dyn Any + Send>> {
+        let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        Self::prune(&mut entries);
+        let key = (wanted.session.to_owned(), wanted.id.to_owned());
+        let entry = entries.get(&key)?;
+        if entry.seq >= wanted.seq
+            || entry.path != wanted.path
+            || entry.query != *wanted.query
+            || entry.identity != *wanted.identity
+            || entry.framed != wanted.framed
+        {
+            return None;
+        }
+        entries.remove(&key).map(|entry| entry.state)
+    }
+    /// Keeps a page's state, replacing an older one for the same instance and
+    /// evicting the oldest when full.
+    fn put(&self, wanted: ResumeKey<'_>, state: Box<dyn Any + Send>) {
+        // A newer socket has taken this page instance over: this late state
+        // must not replace what it mounted.
+        if self
+            .active
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&(wanted.session.to_owned(), wanted.id.to_owned()))
+            .is_some_and(|active| active.seq > wanted.seq && !active.handover)
+        {
+            return;
+        }
+        let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        Self::prune(&mut entries);
+        if entries
+            .get(&(wanted.session.to_owned(), wanted.id.to_owned()))
+            .is_some_and(|entry| entry.seq >= wanted.seq)
+        {
+            return;
+        }
+        if entries.len() >= RESUMES_MAX {
+            if let Some(oldest) = entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.at)
+                .map(|(key, _)| key.clone())
+            {
+                entries.remove(&oldest);
+            }
+        }
+        entries.insert(
+            (wanted.session.to_owned(), wanted.id.to_owned()),
+            ResumeEntry {
+                at: Instant::now(),
+                seq: wanted.seq,
+                path: wanted.path.to_owned(),
+                query: wanted.query.clone(),
+                identity: wanted.identity.clone(),
+                framed: wanted.framed,
+                state,
+            },
+        );
+    }
+    /// Forgets what a session left behind: it ended, so nothing of it resumes.
+    fn forget(&self, session: &str) {
+        let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        entries.retain(|(key, _), _| key != session);
+        let mut active = self.active.lock().unwrap_or_else(|p| p.into_inner());
+        active.retain(|(key, _), _| key != session);
+    }
+    /// Takes this page instance for sequence `seq`, asking an older socket to
+    /// hand its state over and waiting briefly for it. The returned receiver
+    /// stops this socket when a newer one takes over.
+    async fn claim(&self, session: &str, id: &str, seq: u64, stop: &mpsc::Sender<Wake>) {
+        let key = (session.to_owned(), id.to_owned());
+        let waiting = {
+            let mut active = self.active.lock().unwrap_or_else(|p| p.into_inner());
+            match active.get_mut(&key) {
+                Some(old) if old.seq < seq => {
+                    old.seq = seq;
+                    old.handover = true;
+                    Some((old.stop.clone(), old.saved.clone()))
+                }
+                _ => None,
+            }
+        };
+        if let Some((stop, saved)) = waiting {
+            if stop.send(Wake::takeover()).await.is_ok() {
+                let _ = tokio::time::timeout(Duration::from_secs(2), saved.notified()).await;
+            }
+        }
+        let mut active = self.active.lock().unwrap_or_else(|p| p.into_inner());
+        if active.get(&key).is_none_or(|current| current.seq <= seq) {
+            active.insert(
+                key,
+                Active {
+                    seq,
+                    handover: false,
+                    stop: stop.clone(),
+                    saved: Arc::new(tokio::sync::Notify::new()),
+                },
+            );
+        }
+    }
+    /// Says this socket is leaving sequence `seq`: a newer socket waiting on
+    /// it is woken, and it is forgotten when it is still the newest.
+    fn release(&self, session: &str, id: &str, seq: u64) {
+        let key = (session.to_owned(), id.to_owned());
+        let mut active = self.active.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(current) = active.get(&key) else {
+            return;
+        };
+        if current.seq > seq {
+            current.saved.notify_one();
+        } else if current.seq == seq {
+            active.remove(&key);
+        }
+    }
 }
 #[derive(Default)]
 struct Sockets {
@@ -377,6 +553,13 @@ impl Side for Staff {
 fn page_target() -> String {
     "page".into()
 }
+/// A browser page instance asking to resume, and which of its mounts this is:
+/// a newer sequence takes over an older socket of the same instance.
+#[derive(Deserialize)]
+struct Resume {
+    id: String,
+    seq: u64,
+}
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Event {
@@ -392,6 +575,10 @@ enum Event {
         /// initial mount, allowing the server to skip re-rendering the shell.
         #[serde(default)]
         body_digest: Option<String>,
+        /// The browser page instance, unchanged across its reconnects, so a
+        /// remount can resume the state the last socket left.
+        #[serde(default)]
+        resume: Option<Resume>,
     },
     Navigate {
         path: String,
@@ -514,6 +701,18 @@ struct Wake {
     generation: u64,
     target: String,
     change: Option<Change>,
+    /// A newer socket of this page instance asks this one to hand over.
+    takeover: bool,
+}
+impl Wake {
+    fn takeover() -> Self {
+        Self {
+            generation: u64::MAX,
+            target: String::new(),
+            change: None,
+            takeover: true,
+        }
+    }
 }
 /// Whom a socket's subscriptions are for. A change for another tenant, or for
 /// another person of this one, is dropped where it is heard, before it becomes
@@ -731,6 +930,7 @@ impl<C: 'static> Mounted<C> {
                             generation,
                             target: target.clone(),
                             change,
+                            takeover: false,
                         })
                         .await
                         .is_err()
@@ -749,10 +949,58 @@ impl<C: 'static> Mounted<C> {
         }
     }
 }
-impl<C: 'static> Drop for Mounted<C> {
-    fn drop(&mut self) {
+/// One mounted target without its socket: what a reconnect resumes.
+struct SavedMounted<C: 'static> {
+    state: State<C>,
+    access: Access,
+    service: &'static str,
+    generation: u64,
+}
+impl<C: 'static> Mounted<C> {
+    /// Stops this target's subscriptions and hands its state over.
+    fn save(mut self) -> SavedMounted<C> {
         self.jobs.abort_all();
+        SavedMounted {
+            state: self.state,
+            access: self.access,
+            service: self.service,
+            generation: self.generation,
+        }
     }
+    /// Subscribes a saved state again on the socket now serving it.
+    fn resume(
+        saved: SavedMounted<C>,
+        target: &str,
+        sender: &mpsc::Sender<Wake>,
+        audience: Audience,
+    ) -> Self {
+        Mounted::new(
+            saved.state,
+            saved.access,
+            saved.service,
+            saved.generation,
+            target,
+            sender,
+            audience,
+        )
+    }
+}
+/// The page a dropped socket left behind, keyed to the browser instance and
+/// the exact address, identity and framing that mounted it.
+struct Saved<C: 'static> {
+    session: String,
+    id: String,
+    path: String,
+    route: String,
+    page_route: Option<&'static Route>,
+    query: HashMap<String, String>,
+    canonical: String,
+    address: Option<HashMap<String, String>>,
+    generation: u64,
+    uploads: u64,
+    staged: HashMap<u64, StagedUpload>,
+    page: Option<SavedMounted<C>>,
+    panels: Vec<(PanelSpec, SavedMounted<C>)>,
 }
 struct Panel<C: 'static> {
     spec: PanelSpec,
@@ -765,6 +1013,14 @@ struct StepUpView {
     title: String,
 }
 struct Session<S: Side> {
+    /// The stored session id (the cookie's digest), naming this session's
+    /// kept page state without holding its token.
+    session_key: String,
+    /// The browser page instance's name, kept across its reconnects so the
+    /// state it last mounted can be resumed; set by a mount intent.
+    resume_id: Option<String>,
+    /// Which mount of that instance this socket serves.
+    resume_seq: u64,
     identity: Identity,
     /// Set when the session no longer holds `identity`: the socket then
     /// reloads its page under the session's current identity instead of
@@ -812,6 +1068,92 @@ struct Session<S: Side> {
     /// and for each panel, by target. A sent page forgets the panels', since
     /// the shell around it carries the shell panels' markup again.
     sent: HashMap<String, u64>,
+}
+impl<S: Side> Session<S> {
+    /// Hands this socket's page state to the resume cache, if it is one a
+    /// reconnect should pick up: a mounted page of a named browser instance,
+    /// not a step-up prompt or an ended session.
+    fn keep(self, resumes: &Resumes) {
+        let Some(id) = self.resume_id.clone() else {
+            return;
+        };
+        if self.page.is_none() || self.step_up.is_some() {
+            return;
+        }
+        let session = self.session_key.clone();
+        let path = self.path.clone();
+        let query = self.query.clone();
+        // What the browser holds: its own query until the page answers, the
+        // page's canonical one after.
+        let browser = self.address.clone().unwrap_or_else(|| query.clone());
+        let identity = self.identity.clone();
+        let framed = self.framed;
+        let saved = Saved {
+            session,
+            id: id.clone(),
+            path: path.clone(),
+            route: self.route,
+            page_route: self.page_route,
+            query: query.clone(),
+            canonical: self.canonical,
+            address: Some(browser.clone()),
+            generation: self.generation,
+            uploads: self.uploads,
+            staged: self.staged,
+            page: self.page.map(Mounted::save),
+            panels: self
+                .panels
+                .into_values()
+                .map(|panel| (panel.spec, panel.mounted.save()))
+                .collect(),
+        };
+        let (session, saved_id) = (saved.session.clone(), saved.id.clone());
+        resumes.put(
+            ResumeKey {
+                session: &session,
+                id: &saved_id,
+                seq: self.resume_seq,
+                path: &path,
+                query: &browser,
+                identity: &identity,
+                framed,
+            },
+            Box::new(saved),
+        );
+    }
+    /// Replaces this fresh socket's page with the state a previous one kept.
+    fn resume(
+        &mut self,
+        saved: Saved<S::Context>,
+        sender: &mpsc::Sender<Wake>,
+        scope: &S::Context,
+    ) {
+        let audience = Audience::of(S::scope(scope));
+        self.page = saved
+            .page
+            .map(|page| Mounted::resume(page, "page", sender, audience));
+        self.panels = saved
+            .panels
+            .into_iter()
+            .map(|(spec, panel)| {
+                let mounted = Mounted::resume(panel, &spec.id, sender, audience);
+                (spec.id.clone(), Panel { spec, mounted })
+            })
+            .collect();
+        self.path = saved.path;
+        self.route = saved.route;
+        self.page_route = saved.page_route;
+        self.query = saved.query;
+        self.canonical = saved.canonical;
+        self.address = saved.address;
+        self.generation = saved.generation;
+        self.uploads = saved.uploads;
+        self.staged = saved.staged;
+        self.resume_id = Some(saved.id);
+        self.step_up = None;
+        self.sent.clear();
+        self.background = false;
+    }
 }
 /// A digest of rendered parts, to tell an unchanged render from a new one.
 fn digest(parts: &[&str]) -> u64 {
@@ -963,6 +1305,7 @@ impl<S: Side> Session<S> {
         query: HashMap<String, String>,
         step_up_return: Option<String>,
         body_digest: Option<String>,
+        resume: Option<Resume>,
     ) -> Result<(Vec<Value>, S::Context)> {
         let bound = S::resolve(app, &path)?;
         let params = &bound.params;
@@ -1020,6 +1363,55 @@ impl<S: Side> Session<S> {
         } else {
             None
         };
+        if let Some(resume) = &resume {
+            self.resume_id = Some(resume.id.clone());
+            self.resume_seq = resume.seq;
+        }
+        // A reconnect to the same page, address, identity and framing picks up
+        // the state its last socket kept, instead of mounting the page anew.
+        // Taking the instance over first makes a socket that has not noticed
+        // its drop yet hand its state over, rather than save it late.
+        if step_up.is_none() {
+            if let Some(resume) = &resume {
+                app.live
+                    .resumes
+                    .claim(&self.session_key, &resume.id, resume.seq, &self.sender)
+                    .await;
+                if let Some(state) = app.live.resumes.take(ResumeKey {
+                    session: &self.session_key,
+                    id: &resume.id,
+                    seq: resume.seq,
+                    path: &path,
+                    query: &query,
+                    identity: &self.identity,
+                    framed: self.framed,
+                }) {
+                    if let Ok(saved) = state.downcast::<Saved<S::Context>>() {
+                        let sender = self.sender.clone();
+                        self.resume(*saved, &sender, &scope);
+                        self.path = path;
+                        if S::records_opens() {
+                            crate::recents::remember(app, db, S::scope(&scope), &self.path).await;
+                        }
+                        self.route = bound.route.path.to_owned();
+                        self.page_route = Some(bound.route);
+                        self.sync_shell(db, app, &scope).await?;
+                        return self
+                            .update_with_scope(
+                                db,
+                                app,
+                                token,
+                                &scope,
+                                "page",
+                                LiveInput::Refresh,
+                                PageReply::Full,
+                            )
+                            .await
+                            .map(|messages| (messages, scope));
+                    }
+                }
+            }
+        }
         let messages = crate::render_fields(db, Some(S::scope(&scope)), async |db| {
             let state = bound
                 .page
@@ -2017,9 +2409,31 @@ impl<S: Side> Session<S> {
                 params,
                 step_up_return,
                 body_digest,
+                resume,
             } => {
-                self.mount(db, app, token, path, params, step_up_return, body_digest)
-                    .await?
+                if let Some(resume) = &resume {
+                    if resume.id.is_empty()
+                        || resume.id.len() > 64
+                        || resume.seq == 0
+                        || !resume
+                            .id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    {
+                        return Err(Error::Invalid);
+                    }
+                }
+                self.mount(
+                    db,
+                    app,
+                    token,
+                    path,
+                    params,
+                    step_up_return,
+                    body_digest,
+                    resume,
+                )
+                .await?
             }
             Event::Navigate {
                 path,
@@ -2027,7 +2441,7 @@ impl<S: Side> Session<S> {
                 step_up_complete,
             } => {
                 let (mut messages, scope) = self
-                    .mount(db, app, token, path.clone(), params, None, None)
+                    .mount(db, app, token, path.clone(), params, None, None, None)
                     .await?;
                 if step_up_complete {
                     if let Some(page) = messages
@@ -2058,7 +2472,8 @@ impl<S: Side> Session<S> {
                     {
                         // A child query belongs to this record, not another
                         // record served by the same page service/operation.
-                        self.mount(db, app, token, path, params, None, None).await?
+                        self.mount(db, app, token, path, params, None, None, None)
+                            .await?
                     }
                     Some(path) => {
                         let same_path = path == self.path;
@@ -2084,7 +2499,10 @@ impl<S: Side> Session<S> {
                                     .await?;
                                 (messages, scope)
                             }
-                            None => self.mount(db, app, token, path, params, None, None).await?,
+                            None => {
+                                self.mount(db, app, token, path, params, None, None, None)
+                                    .await?
+                            }
                         }
                     }
                     None => {
@@ -2144,8 +2562,17 @@ impl<S: Side> Session<S> {
                     .ok_or_else(|| Error::Refused("No 2FA method is available.".into()))?;
                 let (path, query) = routes::local_address(&destination)?;
                 let gate_return = (!back.is_empty()).then_some(back);
-                self.mount(db, app, token, path.to_owned(), query, gate_return, None)
-                    .await?
+                self.mount(
+                    db,
+                    app,
+                    token,
+                    path.to_owned(),
+                    query,
+                    gate_return,
+                    None,
+                    None,
+                )
+                .await?
             }
             // Answered by the socket loop; it never reaches a page.
             Event::Visibility { .. } => return Err(Error::Invalid),
@@ -2226,7 +2653,13 @@ pub async fn run<S: Side>(
     let mut refused = 0u32;
     let (sender, mut wakes) = mpsc::channel(64);
     let mut waiting = VecDeque::new();
+    // Endings name the stored id, the cookie's digest: hashed once here, and
+    // it also names this session's kept page state.
+    let stored = bilibi_base::session::session_id(&token);
     let mut session = Session::<S> {
+        session_key: stored.clone(),
+        resume_id: None,
+        resume_seq: 0,
         identity,
         stale: false,
         framed,
@@ -2258,8 +2691,6 @@ pub async fn run<S: Side>(
     // next. A lagged receiver is covered by the next guarded action or
     // refresh, which refuses an ended session anyway.
     let mut terminations = app.security.sessions.subscribe_terminations();
-    // Endings name the stored id, the cookie's digest: hashed once here.
-    let stored = bilibi_base::session::session_id(&token);
     let mut refresh = tokio::time::interval(Duration::from_secs(15));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     refresh.tick().await;
@@ -2269,6 +2700,9 @@ pub async fn run<S: Side>(
     keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     keepalive.tick().await;
     let mut last_heard = Instant::now();
+    // Whether this socket's page state may wait for a reconnect. An ended
+    // session, a tenant switch or a cleared page keeps nothing.
+    let mut keep = true;
     loop {
         // Each event, wake or refresh is one unit of work (ADR 38), opened
         // here and ended before the answer goes out to the browser.
@@ -2342,6 +2776,7 @@ pub async fn run<S: Side>(
                             } else {
                                 crate::shell::DASHBOARD_PATH.to_owned()
                             };
+                            keep = false;
                             reload(&mut socket, &destination).await;
                             break;
                         },
@@ -2380,6 +2815,7 @@ pub async fn run<S: Side>(
             },
             wake = next_wake(&mut waiting, &mut wakes) => {
                 let Some(wake) = wake else {break;};
+                if wake.takeover { break; }
                 let mounted = if wake.target == "page" { session.page.as_ref() } else { session.shell.get(&wake.target).or_else(|| session.panels.get(&wake.target)).map(|p| &p.mounted) };
                 if !mounted.is_some_and(|m| m.generation == wake.generation) {continue;}
                 target = wake.target;
@@ -2412,6 +2848,8 @@ pub async fn run<S: Side>(
             terminated = terminations.recv() => {
                 match terminated {
                     Ok(event) if event.id == stored => {
+                        keep = false;
+                        app.live.resumes.forget(&stored);
                         if event.tenant_switch {
                             reconnect_tenant_switch(&mut socket).await;
                         } else {
@@ -2450,6 +2888,7 @@ pub async fn run<S: Side>(
                                 query,
                                 Some(return_to),
                                 None,
+                                None,
                             )
                             .await
                             .map(|(messages, _)| messages);
@@ -2458,6 +2897,7 @@ pub async fn run<S: Side>(
             }
         }
         if session.stale || matches!(&result, Err(Error::Unauthorized)) {
+            keep = false;
             drop(unit);
             reload(&mut socket, &session.path).await;
             break;
@@ -2477,6 +2917,7 @@ pub async fn run<S: Side>(
                 let parent_denied =
                     session.page.is_some() && session.scope(db, &app, &token).await.is_err();
                 if session.stale {
+                    keep = false;
                     drop(unit);
                     reload(&mut socket, &session.path).await;
                     break;
@@ -2512,12 +2953,25 @@ pub async fn run<S: Side>(
                 .await
                 .is_err()
             {
-                return;
+                break;
             }
         }
         if close {
+            keep = false;
             break;
         }
     }
-    // Dropping Session aborts all module subscription tasks and drops state/receivers.
+    // A page that is still usable waits briefly for its browser to reconnect;
+    // otherwise dropping Session aborts the subscriptions and drops the state.
+    let (session_key, resume, seq) = (
+        session.session_key.clone(),
+        session.resume_id.clone(),
+        session.resume_seq,
+    );
+    if keep {
+        session.keep(&app.live.resumes);
+    }
+    if let Some(id) = resume {
+        app.live.resumes.release(&session_key, &id, seq);
+    }
 }

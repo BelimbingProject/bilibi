@@ -120,6 +120,7 @@ Every record has these parts, in this order: Context, Decision, Rejected alterna
 | Record | Status |
 | --- | --- |
 | [34 Staff and public pages are separate sites, and the listener is the boundary](./34-two-sites-listener-boundary.md) | Accepted |
+| [41 A reconnect resumes the live state its page mounted](./41-live-state-resumes-after-reconnect.md) | Accepted; implemented |
 
 ### Personal data
 

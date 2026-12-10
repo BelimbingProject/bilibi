@@ -85,6 +85,16 @@
   const params = () => Object.fromEntries(new URLSearchParams(location.search));
   const address = () => location.pathname + location.search;
   let shown = address(); // The path and query the page on screen was mounted for.
+  // Names this page instance across a dropped socket. The server keeps what it
+  // last mounted under this name for a short while, so a reconnect resumes the
+  // page (an open dialog and its typed values) instead of mounting it anew.
+  // It lives only in this page's memory, so a reload starts fresh.
+  const resumeId = crypto.randomUUID
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  // Each reconnect is a newer mount of the same instance, so a socket that has
+  // not noticed its drop yet hands its state over instead of saving it late.
+  let resumeSeq = 0;
   const addressIntent = () => ({type: 'mount', path: location.pathname, params: params()});
   const gateSelector = '[data-hook="StepUpGate"]';
   const draftSelector = 'form[data-preserve-newer-draft]';
@@ -100,9 +110,13 @@
     if (!gate?.dataset.stepUpPrompt || shown !== address()) {
       const intent = addressIntent();
       if (initial) {
+        resumeSeq = 1;
         const digest = document.getElementById('app')?.dataset.bodyDigest;
         if (digest) intent.body_digest = digest;
+      } else {
+        resumeSeq += 1;
       }
+      intent.resume = {id: resumeId, seq: resumeSeq};
       return intent;
     }
     return promptIntent(new URL(gate.dataset.stepUpPrompt, location.href), gate.dataset.stepUpReturn);
@@ -426,6 +440,7 @@
     if (message.type === 'page') {
       // Consent replies can hand the browser back to an OAuth client.
       if (message.redirect) { location.assign(message.redirect); return; }
+      if (entry?.intent.type === 'mount') holdDialogs();
       const saved = document.getElementById('app-shell')?.bilibiSavedPreferences;
       let released = false;
       if (entry && saved) for (const [name, beforeSave] of saved) {
@@ -455,6 +470,7 @@
         });
         lastHTML = message.html;
       }
+      if (entry?.intent.type === 'mount') replayDialogs('page');
       panelPath = message.panel_params ? new URL(message.url || location.href, location.href).pathname : null;
       if (message.notice) feedback.textContent = message.notice;
     } else if (message.type === 'fragment') {
@@ -462,6 +478,7 @@
       if (message.redirect) { location.assign(message.redirect); return; }
       const target = document.getElementById(message.target);
       if (target) patch(target, message.html, options);
+      replayDialogs(message.target);
       if (message.notice) feedback.textContent = message.notice;
     } else if (message.type === 'chunk') {
       // The upload hook that streams this entry reads its progress or error.
@@ -897,6 +914,36 @@
   }
   function protectDraft(form) {
     return newerDrafts.has(form) || (form.matches(draftSelector) && preservedForms.has(form));
+  }
+
+  // After a mount the server state is the page again. A dialog it still
+  // renders may hold values typed just before the socket dropped, including
+  // one change that was in flight and never confirmed. Hold them by target
+  // before the patch, then send them once that target's reply is patched and
+  // only into a dialog the server kept open: a closed dialog is gone, so
+  // nothing a page closed on purpose is sent again.
+  const heldDialogs = new Map();
+  function holdDialogs() {
+    heldDialogs.clear();
+    if (document.querySelector(gateSelector)) return;
+    for (const dialog of document.querySelectorAll('dialog[open]')) {
+      for (const form of dialog.querySelectorAll('form[data-event][data-change]')) {
+        if (!form.id || ![...form.elements].some(dirty)) continue;
+        const target = form.closest('[data-target]')?.dataset.target || 'page';
+        const held = heldDialogs.get(target) || [];
+        held.push({form: form.id, type: form.dataset.event, values: formValues(form)});
+        heldDialogs.set(target, held);
+      }
+    }
+  }
+  function replayDialogs(target) {
+    const held = heldDialogs.get(target);
+    if (!held) return;
+    heldDialogs.delete(target);
+    for (const draft of held) {
+      if (!document.getElementById(draft.form)) continue;
+      enqueue({type: 'event', target, payload: {type: draft.type, ...draft.values}});
+    }
   }
 
   function sendChange(form) {
