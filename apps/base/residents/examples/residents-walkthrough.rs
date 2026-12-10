@@ -559,7 +559,7 @@ async fn main() -> Result<()> {
     // the error text it leaves behind.
     let took = until(db, 30, "worker B took over steady-1 and steady-2", &format!("SELECT count(*)=2 FROM base_resident_readings r JOIN (VALUES ('{}',{}::bigint),('{}',{}::bigint)) v(key,starts) ON r.key=v.key WHERE r.state='running' AND r.owner='B' AND r.starts>v.starts AND r.lease_expires_at>clock_timestamp()", starts[0].0, starts[0].1, starts[1].0, starts[1].1)).await?;
     check(
-        took <= Duration::from_secs(LEASE + 10),
+        took <= Duration::from_secs(LEASE + 3),
         "within the lease and a few polls",
     )?;
     until(db, 20, "worker B writes for the keys it took over", "SELECT count(DISTINCT key)=2 FROM resident_walkthrough_beats WHERE owner='B' AND key IN ('steady-1','steady-2')").await?;
