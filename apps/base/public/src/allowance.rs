@@ -61,8 +61,8 @@ impl Origin {
             return None;
         }
         Some(Self(match port {
-            Some(port) => format!("https://{host}:{port}"),
-            None => format!("https://{host}"),
+            Some(port) if port != 443 => format!("https://{host}:{port}"),
+            _ => format!("https://{host}"),
         }))
     }
     /// The origin of a redirect the owner already parsed, or `None` when it

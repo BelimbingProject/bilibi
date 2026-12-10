@@ -646,6 +646,11 @@ async fn main() -> Result<std::process::ExitCode> {
         .iter()
         .all(|raw| Origin::parse(raw).is_none()),
     )?;
+    check(
+        "an explicit default port parses to the same origin as none",
+        Origin::parse("https://a.example:443") == Origin::parse("https://a.example")
+            && Origin::parse("https://a.example:8443") != Origin::parse("https://a.example"),
+    )?;
 
     let bad = request(&address, ONE, "GET", BAD_PATH, None, true, "").await?;
     check(
