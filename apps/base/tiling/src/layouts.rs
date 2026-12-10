@@ -216,7 +216,10 @@ impl Layouts {
     ) -> Result<Vec<Entry>> {
         let held = bilibi_authz::effective_capabilities(client, scope).await?;
         let keys: Vec<&str> = held.iter().copied().collect();
-        let named = self.parties.work_organisations(client, scope, &keys).await?;
+        let named = self
+            .parties
+            .work_organisations(client, scope, &keys)
+            .await?;
         let listed = self.stored(client, scope, &named).await?;
         if listed.is_empty() {
             return Ok(listed);

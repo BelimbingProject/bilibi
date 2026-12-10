@@ -126,9 +126,11 @@ pub async fn reaches_any_in_companies(
     companies: &[i64],
     keys: &[&str],
 ) -> Result<bool> {
-    Ok(!holding_pairs(client, scope, companies, keys, Some(1), true)
-        .await?
-        .is_empty())
+    Ok(
+        !holding_pairs(client, scope, companies, keys, Some(1), true)
+            .await?
+            .is_empty(),
+    )
 }
 
 /// Short-circuiting existence check for [`companies_holding_any`].
@@ -138,9 +140,11 @@ pub async fn holds_any_in_companies(
     companies: &[i64],
     keys: &[&str],
 ) -> Result<bool> {
-    Ok(!holding_pairs(client, scope, companies, keys, Some(1), false)
-        .await?
-        .is_empty())
+    Ok(
+        !holding_pairs(client, scope, companies, keys, Some(1), false)
+            .await?
+            .is_empty(),
+    )
 }
 
 const COMPANIES_HOLDING_ANY_SQL: &str = "\
