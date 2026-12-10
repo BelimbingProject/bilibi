@@ -377,6 +377,12 @@ impl BulkData {
             .values()
             .any(|registered| registered.results.is_some())
     }
+    /// Whether any mounted record type belongs to one company.
+    pub(crate) fn any_company_scoped(&self) -> bool {
+        self.types
+            .values()
+            .any(|registered| registered.company_scoped)
+    }
     /// What a record type's records are called; its key when unmounted.
     pub fn label<'a>(&'a self, key: &'a str) -> &'a str {
         self.types

@@ -65,9 +65,9 @@ impl History {
         }
     }
 
-    fn columns(self, reports_actions: bool) -> Vec<BuiltinColumn> {
+    fn columns(self, reports_actions: bool, company_scoped: bool) -> Vec<BuiltinColumn> {
         match self {
-            Self::Imports => builtins(reports_actions),
+            Self::Imports => builtins(reports_actions, company_scoped),
             Self::Exports => export_builtins(),
             Self::Updates => update_builtins(),
         }
@@ -86,7 +86,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     .expect("import list spec")
 });
 
-fn builtins(actions: bool) -> Vec<BuiltinColumn> {
+fn builtins(actions: bool, company_scoped: bool) -> Vec<BuiltinColumn> {
     let number = |key: &str, label: &str| {
         let mut column = BuiltinColumn::new(key, label);
         column.kind = ColumnType::Integer;
@@ -97,12 +97,18 @@ fn builtins(actions: bool) -> Vec<BuiltinColumn> {
     let mut columns = vec![
         BuiltinColumn::new("file", "File"),
         BuiltinColumn::new("type", "Records"),
-        BuiltinColumn::new("company", "Company"),
+    ];
+    // No mounted type belongs to one company, so every run's company is
+    // empty: the column would only add an empty line to each touch card.
+    if company_scoped {
+        columns.push(BuiltinColumn::new("company", "Company"));
+    }
+    columns.extend([
         BuiltinColumn::new("state", "Status"),
         number("rows", "Rows"),
         number("created", "Created"),
         number("updated", "Updated"),
-    ];
+    ]);
     if actions {
         columns.push(number("actions", "Actions completed"));
     }
@@ -172,10 +178,11 @@ impl Index {
         framed: bool,
     ) -> Result<Self> {
         let actions = pages.bulk.any_reports_actions();
+        let company_scoped = pages.bulk.any_company_scoped();
         Ok(Self {
             pages,
             state: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
-            columns: ListColumns::mount(history.id(), history.columns(actions))
+            columns: ListColumns::mount(history.id(), history.columns(actions, company_scoped))
                 .map_err(|_| Error::Internal)?,
             history,
             framed,
