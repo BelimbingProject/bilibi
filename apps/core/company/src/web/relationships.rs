@@ -719,7 +719,7 @@ impl RolesPage {
         })?;
         if can_create {
             actions.push(&render(&CreateButton {
-                noun: "Relationship Type",
+                noun: "Relationship Role",
                 id: "new-relationship-role-btn",
                 event: "new",
                 button_type: "button",
@@ -851,11 +851,11 @@ impl RolesPage {
         })?;
         let (title, description) = match &modal.editing {
             Some(_) => (
-                "Edit Relationship Type",
+                "Edit Relationship Role",
                 "Renaming keeps the code and existing relationships.",
             ),
             None => (
-                "New Relationship Type",
+                "New Relationship Role",
                 "Add a way a company can relate to another company or a person.",
             ),
         };
