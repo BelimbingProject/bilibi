@@ -899,7 +899,7 @@ run_one() {
   local name=$1 example=$2 prepare=$3 environment=$4 steps=$5 kind=$6 program=$7
   local database="walkthrough_${name//[^a-z0-9]/_}_$$"
   local dir="$work/$name" log="$logs/$name.log"
-  local port pair key value argv pid deadline template
+  local port pair key value argv pid deadline template instance
   helper=''
   verdict=''
   # The prepared template this walkthrough clones, or nothing when it prepares
@@ -953,6 +953,15 @@ run_one() {
     cd "$dir/cwd"
 
     echo "-- prepare: $prepare on $database${template:+ (cloned from $template)}"
+    if [[ -n $template ]]; then
+      # Seeding saved the template's own folders as the media and artifacts
+      # roots; this walkthrough keeps its files under its own instance folder.
+      instance=${BILIBI_INSTANCE_DIR:-$PWD}
+      psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -qc \
+        "UPDATE base_settings SET value = jsonb_build_object('local', '$instance/data/media') WHERE key = 'media.disks' AND tenant_id = 0 AND scope_type = 'global';
+         UPDATE base_settings SET value = to_jsonb('$instance/data/artifacts'::text) WHERE key = 'artifacts.storage_root' AND tenant_id = 0 AND scope_type = 'global'" ||
+        exit 97
+    fi
     if [[ -z $template ]]; then
       case "$prepare" in
         none) ;;
