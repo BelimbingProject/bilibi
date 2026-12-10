@@ -726,10 +726,29 @@ async fn record(
 ) -> Result<()> {
     tx.mutate(move |sql| {
         Box::pin(async move {
+            // Records this run created, which a later row of the same file may match.
+            let mut created: std::collections::HashSet<String> = sql
+                .query(
+                    "SELECT record_id FROM base_bulk_data_rows WHERE tenant_id=$1 AND run_id=$2 AND outcome='create' AND record_id IS NOT NULL",
+                    &[&tenant, &run],
+                )
+                .await?
+                .into_iter()
+                .map(|row| row.get::<_, String>(0))
+                .collect();
+            created.extend(
+                results
+                    .iter()
+                    .filter(|result| result.outcome == Outcome::Create)
+                    .filter_map(|result| result.record.clone()),
+            );
             let values: Vec<Value> = results.iter().map(|result| {
-                // A row skipped for matching an earlier row of this file has no
-                // record, and its key belongs to that earlier row.
-                let source_key = if result.outcome == Outcome::Skip && result.record.is_none() {
+                // A row skipped for matching an earlier row of this file keeps no
+                // key, because the key belongs to that earlier row. A row that
+                // matched a record from before the run keeps its key.
+                let in_file_duplicate = result.outcome == Outcome::Skip
+                    && result.record.as_ref().is_none_or(|id| created.contains(id));
+                let source_key = if in_file_duplicate {
                     None
                 } else {
                     result.key.as_deref()
