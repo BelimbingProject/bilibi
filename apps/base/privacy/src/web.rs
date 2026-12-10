@@ -9,6 +9,7 @@
 //! acts on that held request, never on a client value. A refusal is a flash;
 //! a Step-up refusal goes to the host, which asks for the code and comes back.
 use crate::{
+    names::{Names, Who},
     ClassView, ConfirmedRecord, Hold, HoldTarget, Privacy, RequestKind, RequestView,
     RetentionAction, HOLD_MANAGE, REQUEST_APPROVE, REQUEST_RECEIVE, RETENTION_MANAGE,
 };
@@ -23,6 +24,7 @@ use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
 use bilibi_locale::Locales;
 use bilibi_party_ids::OrganisationId;
 use bilibi_personal_data::{Identifier, Located};
+use bilibi_principal_directory::PrincipalDirectory;
 use bilibi_tenancy::{OrganisationSearch, PartyProofs, Scope};
 use bilibi_ui::{
     download::{Download, DownloadFuture, DownloadRequest, FileBody},
@@ -91,6 +93,7 @@ pub(crate) struct Pages {
     pub parties: Arc<PartyProofs>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
+    pub directory: Arc<PrincipalDirectory>,
 }
 
 fn render(fragment: impl Template) -> Result<Html> {
@@ -193,10 +196,13 @@ fn refusal(error: ContractError, denied: &str, failed: &str) -> Result<(StatusKi
             "The record changed while you were looking at it. It now shows its latest state."
                 .into(),
         )),
-        ContractError::InvalidInput(_)
-        | ContractError::Backend(Error::Invalid | Error::NotFound) => Ok((
+        ContractError::InvalidInput(_) => Ok((
             StatusKind::Error,
             "Check the highlighted fields and try again.".into(),
+        )),
+        ContractError::Backend(Error::Invalid | Error::NotFound) => Ok((
+            StatusKind::Error,
+            "The record could not be saved as entered. Check the values and try again.".into(),
         )),
         _ => Ok((StatusKind::Error, failed.into())),
     }
@@ -368,6 +374,13 @@ impl Requests {
                     "emails": list("emails"), "phones": list("phones"),
                 });
                 dialog.values = values;
+                if dialog.company.is_none() {
+                    dialog.errors.insert(
+                        "company_id".into(),
+                        vec!["Choose the company that keeps the export or certificate.".into()],
+                    );
+                    return Ok(());
+                }
                 match self
                     .pages
                     .contracts
@@ -438,6 +451,19 @@ impl Requests {
         }
         let counts = PageCounts::new(self.state.page, self.state.page_size, total as u64);
         self.rows = rows;
+        let names = Names::read(
+            &pages.directory,
+            &**client,
+            scope,
+            self.rows.iter().flat_map(|request| {
+                let mut ids = vec![(Who::Person, request.person.get())];
+                ids.push((Who::User, request.received_by));
+                ids.extend(request.verified_by.map(|id| (Who::User, id)));
+                ids.extend(request.approved_by.map(|id| (Who::User, id)));
+                ids
+            }),
+        )
+        .await;
         if self.rows_changed {
             self.columns.load(&self.rows, |row| row.id.to_string());
         }
@@ -484,12 +510,7 @@ impl Requests {
             let mut row = FlexRow::new(key.clone())
                 .slot("id", link)
                 .slot("kind", Html::text(request.kind.label()))
-                .slot(
-                    "person",
-                    render(Mono {
-                        text: &request.person.get().to_string(),
-                    })?,
-                )
+                .slot("person", Html::text(&names.person(request.person.get())))
                 .slot("status", status_badge(request)?)
                 .slot(
                     "received",
@@ -764,7 +785,7 @@ struct RequestPage {
 }
 fn summary(result: &Option<Value>) -> String {
     let Some(result) = result else {
-        return "—".into();
+        return "Nothing held".into();
     };
     let mut parts = Vec::new();
     if let Some(actions) = result.get("actions").and_then(Value::as_array) {
@@ -814,6 +835,27 @@ fn summary(result: &Option<Value>) -> String {
     } else {
         parts.join(" · ")
     }
+}
+/// What an access store's answer holds: its records are in the export, with
+/// the files it listed and the email or phone matches it left unconfirmed.
+fn access_summary(result: &Option<Value>) -> String {
+    let mut parts = vec!["Exported".to_owned()];
+    let count = |key: &str| {
+        result
+            .as_ref()
+            .and_then(|result| result.get(key))
+            .and_then(Value::as_i64)
+            .filter(|n| *n > 0)
+    };
+    if let Some(files) = count("files") {
+        parts.push(format!("{files} files listed"));
+    }
+    if let Some(left) = count("unconfirmed") {
+        parts.push(format!(
+            "{left} found only by email or phone left unconfirmed"
+        ));
+    }
+    parts.join(" · ")
 }
 impl RequestPage {
     fn new(pages: Pages, id: i64) -> Result<Self> {
@@ -1087,6 +1129,17 @@ impl RequestPage {
         let request = pages.privacy.request(&**client, scope, self.id).await?;
         // The version every write from this page sends: the one shown.
         self.request = Some(request.clone());
+        let names = Names::read(
+            &pages.directory,
+            &**client,
+            scope,
+            [(Who::Person, request.person.get())]
+                .into_iter()
+                .chain([(Who::User, request.received_by)])
+                .chain(request.verified_by.map(|id| (Who::User, id)))
+                .chain(request.approved_by.map(|id| (Who::User, id))),
+        )
+        .await;
         let restrictions = bilibi_authz::fields::restricted(&**client, scope).await?;
         let restricted = !restrictions.values().all(|fields| fields.is_empty());
         // The emails and phones given are a person's contacts: shown as the
@@ -1181,9 +1234,14 @@ impl RequestPage {
                 "unmounted" => "Not asked: no longer installed".into(),
                 other => other.into(),
             };
-            row.result = match summary(&progress.result) {
-                text if progress.state == "unmounted" && text == "Nothing held" => "—".into(),
-                text => text,
+            row.result = if progress.state == "unmounted" {
+                "—".into()
+            } else if matches!(request.kind, RequestKind::Access | RequestKind::Portability)
+                && progress.state == "answered"
+            {
+                access_summary(&progress.result)
+            } else {
+                summary(&progress.result)
             };
             row.attempts = progress.attempts;
         }
@@ -1295,7 +1353,7 @@ impl RequestPage {
                 Fact {
                     title: "Person",
                     id: "privacy-request-person",
-                    value: Html::text(&request.person.get().to_string()),
+                    value: Html::text(&names.person(request.person.get())),
                 },
                 Fact {
                     title: "Emails and phones given",
@@ -1311,7 +1369,10 @@ impl RequestPage {
                             "privacy-request-received-at",
                             Some(&request.received_at),
                         )?;
-                        v.push(&Html::text(&format!(" by user {}", request.received_by)));
+                        v.push(&Html::text(&format!(
+                            " by {}",
+                            names.user(request.received_by)
+                        )));
                         v
                     },
                 },
@@ -1353,7 +1414,7 @@ impl RequestPage {
                             "privacy-request-approved-at",
                             request.approved_at.as_deref(),
                         )?;
-                        v.push(&Html::text(&format!(" by user {by}")));
+                        v.push(&Html::text(&format!(" by {}", names.user(by))));
                         v
                     } else {
                         Html::text(if request.approval_awaiting {
@@ -1701,9 +1762,9 @@ struct Holds {
     dialog: Option<HoldDialog>,
     flash: Option<(StatusKind, String)>,
 }
-fn target_text(target: &HoldTarget) -> String {
+fn target_text(target: &HoldTarget, names: &Names) -> String {
     match target {
-        HoldTarget::Person { person } => format!("Person {person} (everything)"),
+        HoldTarget::Person { person } => format!("{} (everything)", names.person(person.get())),
         HoldTarget::Record { kind, id } => format!("{kind} {id}"),
     }
 }
@@ -1775,6 +1836,13 @@ impl Holds {
                 }
             }
             "close_modal" => self.dialog = None,
+            "hold_change" => {
+                let Some(HoldDialog::Place { values, .. }) = self.dialog.as_mut() else {
+                    return Ok(());
+                };
+                *values = params::form_values_checked(value, HOLD_FORM, params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+            }
             "place" => {
                 let values = params::form_values_checked(value, HOLD_FORM, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
@@ -1887,6 +1955,19 @@ impl Holds {
         }
         let counts = PageCounts::new(self.state.page, self.state.page_size, page.total as u64);
         self.rows = page.holds;
+        let names = Names::read(
+            &pages.directory,
+            &**client,
+            scope,
+            self.rows.iter().flat_map(|hold| {
+                let mut ids = vec![(Who::User, hold.placed_by)];
+                if let HoldTarget::Person { person } = &hold.target {
+                    ids.push((Who::Person, person.get()));
+                }
+                ids
+            }),
+        )
+        .await;
         if self.rows_changed {
             self.columns.load(&self.rows, |row| row.id.to_string());
         }
@@ -1945,7 +2026,7 @@ impl Holds {
                         text: &format!("#{key}"),
                     })?,
                 )
-                .slot("target", Html::text(&target_text(&hold.target)))
+                .slot("target", Html::text(&target_text(&hold.target, &names)))
                 .slot("reason", Html::text(&hold.reason))
                 .slot("placed", {
                     let mut v = when(
@@ -1953,7 +2034,7 @@ impl Holds {
                         &format!("privacy-hold-{key}-placed"),
                         Some(&hold.placed_at),
                     )?;
-                    v.push(&Html::text(&format!(" by user {}", hold.placed_by)));
+                    v.push(&Html::text(&format!(" by {}", names.user(hold.placed_by))));
                     v
                 })
                 .slot("status", status);
@@ -2023,15 +2104,23 @@ impl Holds {
                         ])
                         .required(),
                 )?;
-                fields.push(&render(
-                    field("person_id", "Person ID")
-                        .kind(InputKind::Number)
-                        .hint("For a person hold."),
-                )?);
-                fields.push(&render(field("record_kind", "Record kind").hint("For a record hold: the record's audit kind, such as person, user or affiliation."))?);
-                fields.push(&render(
-                    field("record_id", "Record ID").kind(InputKind::Number),
-                )?);
+                if values.get("target").map(String::as_str) == Some("record") {
+                    fields.push(&render(field("record_kind", "Record kind").hint(
+                        "The record's audit kind, such as person, user or affiliation.",
+                    ))?);
+                    fields.push(&render(
+                        field("record_id", "Record ID")
+                            .kind(InputKind::Number)
+                            .required(),
+                    )?);
+                } else {
+                    fields.push(&render(
+                        field("person_id", "Person ID")
+                            .kind(InputKind::Number)
+                            .hint("The person's ID from Contacts.")
+                            .required(),
+                    )?);
+                }
                 fields.push(&render(
                     field("reason", "Reason")
                         .hint("A case reference, never personal data.")
@@ -2044,6 +2133,16 @@ impl Holds {
                     body: Html::text("Place hold"),
                     ..Button::default()
                 })?);
+                let form = Form {
+                    id: "privacy-hold-form",
+                    event: "hold_change",
+                    change: true,
+                    body: fields,
+                    actions,
+                    ..Form::default()
+                }
+                .submit_event("place")
+                .map_err(|_| Error::Internal)?;
                 render(Modal {
                     id: "privacy-hold-modal",
                     title: "Place a legal hold",
@@ -2051,13 +2150,7 @@ impl Holds {
                     description:
                         "Erasure and retention sweeps keep what a hold names until it is released.",
                     flash: Some(flash_map(&self.flash)),
-                    body: render(Form {
-                        id: "privacy-hold-form",
-                        event: "place",
-                        body: fields,
-                        actions,
-                        ..Form::default()
-                    })?,
+                    body: form,
                     ..Modal::default()
                 })?
             }
