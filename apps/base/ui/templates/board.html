@@ -44,7 +44,7 @@
 {%- if columns.is_empty() -%}
 <div id="{{ id }}-empty" class="rounded-md border border-line bg-surface px-3 py-6 text-center text-sm text-ink-muted">This board has no columns.</div>
 {%- else -%}
-<div class="flex items-start gap-2 md:overflow-x-auto md:pb-2">
+<div data-board-scroller class="flex items-start gap-2 md:overflow-x-auto md:pb-2">
 {%- for col in columns -%}
 <section id="{{ col.dom_id }}" data-board-column data-key="{{ col.key }}"{% if col.accepts %} data-accepts{% endif %} aria-label="{{ col.name }}" class="min-w-0 flex-1 rounded-lg border border-line bg-surface-sunken p-1.5 md:min-w-56 {% if !col.current %}max-md:hidden{% endif %}">
 <h3 class="flex items-baseline justify-between gap-2 px-1 pb-1.5 text-sm font-semibold text-ink-strong"><span class="truncate">{{ col.label }}</span><span class="text-xs font-medium tabular-nums text-ink-muted" title="{{ col.total }} in all">{{ col.total }}</span></h3>

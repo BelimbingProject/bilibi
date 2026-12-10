@@ -947,10 +947,15 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   }
 }
 
-/* Keep the horizontal scroll affordance visible against the table surface. */
-.flex-table [data-viewport]::-webkit-scrollbar:horizontal { height: 12px; }
-.flex-table [data-viewport]::-webkit-scrollbar-track:horizontal { background: var(--color-surface-sunken); }
-.flex-table [data-viewport]::-webkit-scrollbar-thumb:horizontal { background: var(--color-ink-subtle); border: 3px solid var(--color-surface-sunken); border-radius: 6px; }
+/* Keep the horizontal scroll affordance visible against the surface it
+ * scrolls: the table's viewport and the board's column strip share one themed
+ * horizontal scrollbar, never the browser's light one in the dark theme. */
+.flex-table [data-viewport]::-webkit-scrollbar:horizontal,
+[data-board-scroller]::-webkit-scrollbar:horizontal { height: 12px; }
+.flex-table [data-viewport]::-webkit-scrollbar-track:horizontal,
+[data-board-scroller]::-webkit-scrollbar-track:horizontal { background: var(--color-surface-sunken); }
+.flex-table [data-viewport]::-webkit-scrollbar-thumb:horizontal,
+[data-board-scroller]::-webkit-scrollbar-thumb:horizontal { background: var(--color-ink-subtle); border: 3px solid var(--color-surface-sunken); border-radius: 6px; }
 
 /* The notch of an unframed table sits its own height (`h-3.5`, 14 px) above
  * the table, out of flow. The frame reserves 16 px for it, inside the card,
