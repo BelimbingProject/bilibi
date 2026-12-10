@@ -214,7 +214,9 @@ impl Layouts {
         client: &(impl GenericClient + Sync),
         scope: &Scope,
     ) -> Result<Vec<Entry>> {
-        let named = self.parties.reachable_organisations(client, scope).await?;
+        let held = bilibi_authz::effective_capabilities(client, scope).await?;
+        let keys: Vec<&str> = held.iter().copied().collect();
+        let named = self.parties.work_organisations(client, scope, &keys).await?;
         let listed = self.stored(client, scope, &named).await?;
         if listed.is_empty() {
             return Ok(listed);
