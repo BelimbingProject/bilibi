@@ -8,7 +8,7 @@
               <p class="text-sm text-ink-muted">Messages, commit status, and empty, blocked and interrupted states. Validation and in-flight states are shown with their controls.</p>
             </div>
             <div id="component-flash" class="space-y-2">
-              <p class="text-xs text-ink-muted">Flash messages stack at the top right, most severe first. Success clears after eight seconds; the others stay until dismissed.</p>
+              <p class="text-xs text-ink-muted">Flash messages stack in one fixed rail at the bottom right, above the status bar, most severe first. Success clears after eight seconds; the others stay until dismissed.</p>
               <div class="flex w-[min(24rem,calc(100vw-2rem))] flex-col gap-2">
                 {% call fb::flash(id="design-library-flash-error", kind=bilibi_ui::StatusKind::Error, message="The changes could not be saved.", title="Save failed") %}{% endcall %}
                 {% call fb::flash(id="design-library-flash-warning", kind=bilibi_ui::StatusKind::Warning, message="Two employees still report to the archived department.", title="Review before continuing") %}{% endcall %}

@@ -447,9 +447,29 @@
       const instance = instances.get(el);
       if (instance && instance.updated && el.isConnected) instance.updated();
     }
+    scheduleToastAlignment();
   }
 
   const observer = new MutationObserver((records) => process(records));
+
+  // The page flash and the browser-owned outlet are separate fixed rails in
+  // the same corner (templates/feedback.html). Lift the local rail by the page
+  // rail's height so two messages never paint over each other.
+  let toastFrame = 0;
+  function alignToastRails() {
+    const local = document.getElementById('live-feedback');
+    if (!local) return;
+    const page = document.getElementById('flash-group');
+    const height = page ? Math.ceil(page.getBoundingClientRect().height) : 0;
+    local.style.bottom = height ? `calc(2rem + ${height}px + 0.5rem)` : '';
+  }
+  function scheduleToastAlignment() {
+    if (toastFrame) return;
+    toastFrame = requestAnimationFrame(() => {
+      toastFrame = 0;
+      alignToastRails();
+    });
+  }
 
   function adoptToasts() {
     const outlet = document.getElementById('live-feedback')?.querySelector('[data-local-flash-outlet]');
@@ -463,6 +483,8 @@
 
   function start() {
     adoptToasts();
+    alignToastRails();
+    window.addEventListener('resize', scheduleToastAlignment);
     scan(document.documentElement);
     observer.observe(document.documentElement, {
       childList: true,
