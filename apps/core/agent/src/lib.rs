@@ -63,7 +63,7 @@ use bilibi_tenancy::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
-use tokio_postgres::{Row, Transaction};
+use tokio_postgres::{GenericClient, Row, Transaction};
 
 /// The built-in public client: no secret and no installation registration.
 pub const CLIENT_ID: &str = "bilibi-native";
@@ -2301,6 +2301,71 @@ impl AgentAccess {
             });
         });
     }
+    /// Whether a capability link issued by AI connection `connection` may
+    /// still be redeemed. The connection must still belong to the same tenant
+    /// and person, be unrevoked and unexpired, keep the browser session that
+    /// enabled it, still work in the same tenant and company, keep at least the
+    /// effective permission it held when it issued the link, and find AI
+    /// Connect still on in the tenant. A refusal is `Unauthorized` and names
+    /// nothing; the caller decides how to answer it.
+    pub async fn upload_link_standing<C: GenericClient + Sync>(
+        &self,
+        client: &C,
+        scope: &Scope,
+        connection: i64,
+        company: Option<i64>,
+        issued: bilibi_tenancy::AgentPermission,
+    ) -> Result<()> {
+        let row = client
+            .query_opt(
+                "SELECT identity_id,enabled_session_id,revoked_at,expires_at>now() AS unexpired,permission_level,COALESCE(acting_tenant_id,tenant_id) AS working_tenant,COALESCE(acting_company_id,organisation_id) AS working_company FROM core_agent_connections WHERE id=$1 AND tenant_id=$2 AND user_id=$3 FOR SHARE",
+                &[&connection, &scope.tenant(), &scope.user()],
+            )
+            .await?
+            .ok_or(Error::Unauthorized)?;
+        if row
+            .get::<_, Option<std::time::SystemTime>>("revoked_at")
+            .is_some()
+            || !row.get::<_, bool>("unexpired")
+        {
+            return Err(Error::Unauthorized);
+        }
+        let session: Option<String> = row.get("enabled_session_id");
+        let session = session.ok_or(Error::Unauthorized)?;
+        if !self
+            .holder_live(
+                client,
+                scope.tenant(),
+                scope.user(),
+                row.get("identity_id"),
+                &session,
+            )
+            .await?
+        {
+            return Err(Error::Unauthorized);
+        }
+        if row.get::<_, i64>("working_tenant") != scope.tenant() {
+            return Err(Error::Unauthorized);
+        }
+        if let (Some(wanted), Some(working)) =
+            (company, row.get::<_, Option<i64>>("working_company"))
+        {
+            if wanted != working {
+                return Err(Error::Unauthorized);
+            }
+        }
+        let stored: String = row.get("permission_level");
+        let stored = permission_from_code(&stored).map_err(|_| Error::Unauthorized)?;
+        let cap = role_caps::effective_cap(client, &self.settings, scope).await?;
+        if stored.min(cap) < issued {
+            return Err(Error::Unauthorized);
+        }
+        if !tenant_switch::is_enabled_for_request(client, &self.settings, scope.tenant()).await? {
+            return Err(Error::Unauthorized);
+        }
+        Ok(())
+    }
+
     /// Whether AI Connect is currently turned on for `tenant` (defaults to `true`).
     pub async fn tenant_ai_enabled(&self, db: &Db, tenant: i64) -> Result<bool> {
         let client = db.get().await?;

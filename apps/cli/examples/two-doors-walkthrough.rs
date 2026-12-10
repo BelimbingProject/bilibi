@@ -145,6 +145,36 @@ async fn mcp(addr: &str, token: &str, tool: &str, arguments: Value) -> Outcome<(
     ))
 }
 
+/// One fixture change to the AI connection a link test binds to.
+async fn set_connection(db: &mut Db, connection: i64, sql: &str) -> Outcome {
+    db.get().await?.execute(sql, &[&connection]).await?;
+    Ok(())
+}
+
+/// Plans and commits `core.document.upload_link`, returning its one-time URL.
+async fn upload_link(addr: &str, token: &str) -> Outcome<String> {
+    let operations =
+        json!([{"key":"core.document.upload_link","input":{"file_name":"ticket.txt"}}]);
+    let (plan, _) = mcp(addr, token, "plan", json!({"operations": operations})).await?;
+    if plan["valid"] != true {
+        return Err(format!("the upload link did not plan: {plan}").into());
+    }
+    let (made, failed) = mcp(
+        addr,
+        token,
+        "commit",
+        json!({"operations": plan["operations"]}),
+    )
+    .await?;
+    if failed {
+        return Err(format!("the upload link commit failed: {made}").into());
+    }
+    made["results"][0]["result"]["result"]["url"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "the upload link commit returned no URL".into())
+}
+
 /// One raw HTTP POST of bytes with a bearer token: the AI Connect upload
 /// door. Returns the status and the JSON answer.
 async fn post_bytes(
@@ -729,6 +759,89 @@ async fn main() -> Outcome {
         "the upload link is spent after one use",
         spent == 404,
         spent,
+    );
+
+    // A link lives only while the AI grant that issued it still stands.
+    let grant_token =
+        mcp_token(db, &access, &admin, &origin, "two doors: upload link grant").await?;
+    let grant: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT id FROM core_agent_connections WHERE tenant_id=$1 AND user_id=$2 AND resource=$3 AND revoked_at IS NULL ORDER BY id DESC LIMIT 1",
+            &[&admin.tenant(), &admin.user(), &format!("{origin}/mcp")],
+        )
+        .await?
+        .get(0);
+    set_connection(
+        db,
+        grant,
+        "UPDATE core_agent_connections SET permission_level='full' WHERE id=$1",
+    )
+    .await?;
+    let lowered = upload_link(&addr, &grant_token).await?;
+    set_connection(
+        db,
+        grant,
+        "UPDATE core_agent_connections SET permission_level='review' WHERE id=$1",
+    )
+    .await?;
+    let (status, _) = post_bytes(
+        &addr,
+        None,
+        lowered.strip_prefix(&origin).unwrap_or(&lowered),
+        b"Lowered permission.\n",
+    )
+    .await?;
+    checks.expect(
+        "an upload link dies when the AI grant's permission is lost",
+        status == 404,
+        status,
+    );
+    set_connection(
+        db,
+        grant,
+        "UPDATE core_agent_connections SET permission_level='full' WHERE id=$1",
+    )
+    .await?;
+    let expired = upload_link(&addr, &grant_token).await?;
+    set_connection(
+        db,
+        grant,
+        "UPDATE core_agent_connections SET expires_at=now()-interval '1 second' WHERE id=$1",
+    )
+    .await?;
+    let (status, _) = post_bytes(
+        &addr,
+        None,
+        expired.strip_prefix(&origin).unwrap_or(&expired),
+        b"Expired grant.\n",
+    )
+    .await?;
+    checks.expect(
+        "an upload link dies when its AI grant expires",
+        status == 404,
+        status,
+    );
+    set_connection(
+        db,
+        grant,
+        "UPDATE core_agent_connections SET expires_at=now()+interval '1 hour' WHERE id=$1",
+    )
+    .await?;
+    let revoked = upload_link(&addr, &grant_token).await?;
+    access.revoke(db, &admin, grant).await?;
+    let (status, _) = post_bytes(
+        &addr,
+        None,
+        revoked.strip_prefix(&origin).unwrap_or(&revoked),
+        b"Revoked grant.\n",
+    )
+    .await?;
+    checks.expect(
+        "an upload link dies when its AI grant is revoked",
+        status == 404,
+        status,
     );
 
     // The command line saves what was reviewed: a slow approval changes nothing.

@@ -23,6 +23,7 @@ mod scan;
 mod store;
 mod web;
 
+use bilibi_agent::AgentAccess;
 use bilibi_artifacts::Artifacts;
 use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_datetime::DisplayPolicy;
@@ -482,6 +483,7 @@ impl WriteError {
 /// capability; no call takes a tenant, company or actor from input.
 pub struct Documents {
     authentication: Arc<Authentication>,
+    agent: Arc<AgentAccess>,
     boundary: Arc<MutationBoundary>,
     artifacts: Arc<Artifacts>,
     media: Arc<Media>,
@@ -622,6 +624,7 @@ impl Documents {
         files::store_link_upload(
             db,
             &self.authentication,
+            &self.agent,
             &self.boundary,
             &self.artifacts,
             &self.media,
@@ -1505,7 +1508,7 @@ impl Documents {
 
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Core,
-    dependencies: &["base/agent_api", "base/artifacts", "base/audit", "base/authz", "base/bulk_data", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/grid", "base/locale", "base/mail", "base/templates", "base/media", "base/menu", "base/notifications", "base/party_ids", "base/personal_data", "base/picklists", "base/principal_directory", "base/queue", "base/records", "base/schedule", "base/search", "base/settings", "base/step_up", "base/tenancy", "base/ui", "core/activity", "core/company", "core/portal", "core/user"],
+    dependencies: &["base/agent_api", "base/artifacts", "base/audit", "base/authz", "base/bulk_data", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/grid", "base/locale", "base/mail", "base/templates", "base/media", "base/menu", "base/notifications", "base/party_ids", "base/personal_data", "base/picklists", "base/principal_directory", "base/queue", "base/records", "base/schedule", "base/search", "base/settings", "base/step_up", "base/tenancy", "base/ui", "core/activity", "core/agent", "core/company", "core/portal", "core/user"],
     migrations: &[
         ("core-document-001-documents", include_str!("../migrations/001-documents.sql")),
         ("core-document-002-marks", include_str!("../migrations/002-marks.sql")),
@@ -1536,6 +1539,7 @@ inventory::submit! { Module {
         )?;
         let documents = Arc::new(Documents {
             authentication: s.get("base/tenancy.authentication")?,
+            agent: s.get("core/agent.grants")?,
             boundary: s.get("base/database.mutations")?,
             artifacts: s.get("base/artifacts.store")?,
             media: s.get(bilibi_media::SERVICE)?,

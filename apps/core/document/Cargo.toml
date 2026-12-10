@@ -10,6 +10,7 @@ base64.workspace = true
 askama.workspace = true
 bilibi-activity.workspace = true
 bilibi-agent-api.workspace = true
+bilibi-agent.workspace = true
 bilibi-artifacts.workspace = true
 bilibi-audit.workspace = true
 bilibi-authz.workspace = true

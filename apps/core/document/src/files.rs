@@ -1142,6 +1142,8 @@ pub(crate) async fn create_upload_link(
     let terms = upload_link_terms(tx.sql(), scope, settings, file_name).await?;
     let UploadLinkTerms {
         company,
+        connection,
+        permission,
         file_name,
         minutes,
         max_bytes,
@@ -1154,8 +1156,8 @@ pub(crate) async fn create_upload_link(
             Box::pin(async move {
                 let row = sql
                     .query_one(
-                        r#"INSERT INTO core_document_upload_links(tenant_id,company_id,user_id,file_name,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,now()+make_interval(mins=>$6::int)) RETURNING id, to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')"#,
-                        &[&tenant, &company.get(), &user, &name, &hash, &(minutes as i32)],
+                        r#"INSERT INTO core_document_upload_links(tenant_id,company_id,user_id,connection_id,permission_level,file_name,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,now()+make_interval(mins=>$8::int)) RETURNING id, to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')"#,
+                        &[&tenant, &company.get(), &user, &connection, &permission, &name, &hash, &(minutes as i32)],
                     )
                     .await?;
                 let id: i64 = row.get(0);
@@ -1190,6 +1192,8 @@ pub(crate) async fn preview_upload_link(
 /// What an upload link may hold, checked before it is made or previewed.
 pub(crate) struct UploadLinkTerms {
     pub company: OrganisationId,
+    pub connection: i64,
+    pub permission: String,
     pub file_name: String,
     pub minutes: i64,
     pub max_bytes: u64,
@@ -1201,6 +1205,12 @@ async fn upload_link_terms<C: tokio_postgres::GenericClient + Sync>(
     file_name: &str,
 ) -> WriteResult<UploadLinkTerms> {
     authorize_proof(client, scope, MANAGE).await?;
+    let agent = scope.agent().ok_or_else(|| {
+        WriteError::field(
+            "file",
+            "an upload link can only be made by an AI connection",
+        )
+    })?;
     let company = scope.current_company().ok_or(WriteError::field(
         "file",
         "can only be uploaded by someone signed in to a company",
@@ -1235,6 +1245,8 @@ async fn upload_link_terms<C: tokio_postgres::GenericClient + Sync>(
     let max_bytes = upload_limit(client, scope, settings).await?.min(stream_max);
     Ok(UploadLinkTerms {
         company,
+        connection: agent.connection(),
+        permission: agent.permission().code().to_owned(),
         file_name,
         minutes,
         max_bytes,
@@ -1247,6 +1259,7 @@ async fn upload_link_terms<C: tokio_postgres::GenericClient + Sync>(
 pub(crate) async fn store_link_upload<R: AsyncRead + Unpin + Send>(
     db: &mut bilibi_database::Db,
     authentication: &bilibi_tenancy::Authentication,
+    agent: &bilibi_agent::AgentAccess,
     boundary: &MutationBoundary,
     artifacts: &Artifacts,
     media: &Media,
@@ -1261,7 +1274,7 @@ pub(crate) async fn store_link_upload<R: AsyncRead + Unpin + Send>(
         let client = db.get().await.map_err(Error::from)?;
         client
             .query_opt(
-                "SELECT user_id,company_id,file_name FROM core_document_upload_links WHERE tenant_id=$1 AND token_hash=$2 AND consumed_at IS NULL AND expires_at>now()",
+                "SELECT user_id,company_id,connection_id,permission_level,file_name FROM core_document_upload_links WHERE tenant_id=$1 AND token_hash=$2 AND consumed_at IS NULL AND expires_at>now()",
                 &[&tenant, &hash],
             )
             .await
@@ -1270,11 +1283,13 @@ pub(crate) async fn store_link_upload<R: AsyncRead + Unpin + Send>(
                 (
                     row.get::<_, i64>(0),
                     row.get::<_, i64>(1),
-                    row.get::<_, String>(2),
+                    row.get::<_, i64>(2),
+                    row.get::<_, String>(3),
+                    row.get::<_, String>(4),
                 )
             })
     };
-    let (user, company, file_name) = found.ok_or(WriteError::NotFound)?;
+    let (user, company, connection, permission, file_name) = found.ok_or(WriteError::NotFound)?;
     let scope = {
         let client = db.get().await.map_err(Error::from)?;
         authentication
@@ -1286,6 +1301,23 @@ pub(crate) async fn store_link_upload<R: AsyncRead + Unpin + Send>(
         let mut tx = boundary
             .begin(client, scope.mutation_context("core.document.upload_link"))
             .await?;
+        let issued = match permission.as_str() {
+            "review" => bilibi_tenancy::AgentPermission::Review,
+            "skip_review" => bilibi_tenancy::AgentPermission::SkipReview,
+            "full" => bilibi_tenancy::AgentPermission::Full,
+            _ => return Err(WriteError::NotFound),
+        };
+        if let Err(error) = agent
+            .upload_link_standing(tx.sql(), &scope, connection, Some(company), issued)
+            .await
+        {
+            return match error {
+                Error::Unauthorized | Error::Forbidden | Error::NotFound => {
+                    Err(WriteError::NotFound)
+                }
+                error => Err(error.into()),
+            };
+        }
         let claimed = file_name.clone();
         tx.mutate(move |sql| {
             Box::pin(async move {
