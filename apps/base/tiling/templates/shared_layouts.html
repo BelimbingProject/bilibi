@@ -18,6 +18,9 @@
 <form id="shared-workspace-form" data-event="publish_layout" class="ui-before space-y-2">
 {% call form::input(field=label) %}{% endcall %}
 <input type="hidden" name="layout[tree]" value="{{ tree }}" />
+{%- if let Some(group) = company %}
+{% call form::radio_group(group=group) %}{% endcall %}
+{%- endif %}
 {% call form::multi_select(control=roles) %}{% endcall %}
 {% call ui::button(variant=bilibi_ui::ButtonVariant::Primary, id="shared-workspace-publish", button_type="submit") %}Publish{% endcall %}
 </form>
