@@ -101,25 +101,7 @@ pub(crate) fn host_ok(host: &str) -> bool {
 }
 /// A bare `https://host` or `https://host:port`. No wildcard, path or other scheme.
 fn origin_ok(value: &str) -> bool {
-    if value.len() > 300 || !value.is_ascii() {
-        return false;
-    }
-    let Some(rest) = value.strip_prefix("https://") else {
-        return false;
-    };
-    if rest.is_empty() || rest.contains(['/', '?', '#', '\\', '@', '*', ' ', '\t']) {
-        return false;
-    }
-    let (host, port) = match rest.rsplit_once(':') {
-        Some((host, port)) => (host, Some(port)),
-        None => (rest, None),
-    };
-    if let Some(port) = port {
-        if port.parse::<u16>().ok().filter(|port| *port > 0).is_none() {
-            return false;
-        }
-    }
-    host_ok(host)
+    crate::allowance::Origin::parse(value).is_some()
 }
 fn origins(entry: &Entry, values: &[&str]) -> RegistryResult<()> {
     if values.len() > ORIGINS_MAX || values.iter().any(|origin| !origin_ok(origin)) {

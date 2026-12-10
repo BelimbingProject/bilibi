@@ -16,6 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod abuse;
 mod actions;
 mod allowance;
 mod budget;
@@ -28,8 +29,9 @@ mod sites;
 mod sweep;
 mod web;
 
+pub use abuse::Tally;
 pub use actions::{
-    Acted, Action, ActionFuture, ActionRequest, ActionService, Receipt, Submission, Tally, Ticket,
+    Acted, Action, ActionFuture, ActionRequest, ActionService, Receipt, Submission, Ticket,
     SUBJECT_MAX, TICKET_SECONDS,
 };
 pub use allowance::{
@@ -109,8 +111,8 @@ pub struct Public {
     challenge: std::sync::RwLock<Option<challenge::Bound>>,
     /// Allowances by public page path (`allowance.rs`).
     allowances: std::sync::RwLock<HashMap<String, Arc<allowance::AllowanceService>>>,
-    /// Abuse counts waiting to be written (`actions.rs`).
-    tallies: Mutex<actions::Tallies>,
+    /// Abuse counts waiting to be written (`abuse.rs`).
+    tallies: Mutex<abuse::Tallies>,
     /// One lock per challenge ticket being submitted (`actions.rs`). It is
     /// this process's memory, so it assumes a single server process: copies
     /// of one ticket that reach two processes do not wait for each other.

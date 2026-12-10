@@ -17,7 +17,8 @@
 //!   taken, goes where the first went;
 //! - an allowance that fails after a submission leaves the visitor on a
 //!   receipt that opens;
-//! - a host holding a policy delimiter is not an origin;
+//! - a host holding a policy delimiter, a trailing slash, surrounding
+//!   whitespace or port 0 is not an origin;
 //! - a page whose thank-you address is not one of its named origins stays on
 //!   the form;
 //! - `Public::prune_abuse` deletes an abuse-count hour older than 30 days,
@@ -632,11 +633,15 @@ async fn main() -> Result<std::process::ExitCode> {
             && receipt.csp.contains("frame-ancestors 'none'"),
     )?;
     check(
-        "an origin with a policy delimiter in its host is not an origin",
+        "an origin with a policy delimiter, a trailing slash, surrounding whitespace or port 0 is not an origin",
         [
             "https://a.example,",
             "https://a.example;script-src-elem",
             "https://a.example'",
+            "https://a.example/",
+            " https://a.example",
+            "https://a.example ",
+            "https://a.example:0",
         ]
         .iter()
         .all(|raw| Origin::parse(raw).is_none()),
