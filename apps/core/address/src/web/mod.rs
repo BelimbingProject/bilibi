@@ -53,14 +53,13 @@ impl Pages {
         event: &str,
         contract: &'static str,
         mut input: Value,
-    ) -> Result<crate::WriteResult<()>> {
+    ) -> Result<crate::WriteResult<Value>> {
         omit_nulls(&mut input);
         outcome(
             self.contracts
                 .submit(db, &self.call(scope, credential, event, contract), input)
                 .await,
         )
-        .map(|result| result.map(|_| ()))
     }
     async fn preview(
         &self,
