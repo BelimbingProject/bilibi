@@ -575,15 +575,18 @@ pub(super) fn restore_dialog(
     );
     let detail = "Each setting returns to its inherited value or default. This cannot be undone.";
     if step_up.is_empty() {
-        return render(ConfirmDialog {
-            id: "restore-defaults-confirm",
-            consequence: &consequence,
-            detail,
-            confirm: "Restore",
-            working: "Restoring…",
-            confirm_event: "restore_defaults",
-            cancel_event: "cancel_restore",
-        });
+        return render(
+            ConfirmDialog {
+                id: "restore-defaults-confirm",
+                consequence: &consequence,
+                detail,
+                confirm: "Restore",
+                working: "Restoring…",
+                confirm_event: "restore_defaults",
+                cancel_event: "cancel_restore",
+            }
+            .destructive(),
+        );
     }
     let cancel = render(Button {
         id: "restore-defaults-confirm-cancel",

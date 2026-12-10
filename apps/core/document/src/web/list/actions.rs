@@ -382,15 +382,14 @@ impl Index {
                     )
                 }
             };
-            body.push(&render(ConfirmDialog {
-                    id: "documents-confirm",
+            body.push(&render(ConfirmDialog{ id: "documents-confirm",
                     consequence: &consequence,
                     detail: "Every revision's file is deleted too, and each document leaves every record it relates to. A document with a retained revision, or one under legal hold, is kept, and the result says why.",
                     confirm: "Delete",
                     working: "Deleting…",
                     confirm_event: "delete",
                     cancel_event: "cancel_delete",
-                })?);
+                }.destructive())?);
         }
         if let Some(outcome) = &self.outcome {
             body.push(&Self::outcome_dialog(outcome)?);

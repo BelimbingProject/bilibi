@@ -684,8 +684,7 @@ impl Index {
             ..Card::default()
         })?;
         let dialog = match (&self.confirm, &self.draft) {
-            (Some((Confirm::Archive, definition)), _) => render(ConfirmDialog {
-                id: "custom-field-archive-confirm",
+            (Some((Confirm::Archive, definition)), _) => render(ConfirmDialog{ id: "custom-field-archive-confirm",
                 consequence: &format!("Archive “{}”?", definition.label),
                 detail: "People stop seeing it in forms, lists and agent tools. Records keep the values already saved, and you can restore the field later.",
                 confirm: "Archive",
@@ -693,8 +692,7 @@ impl Index {
                 confirm_event: "archive",
                 cancel_event: "cancel_confirm",
             })?,
-            (Some((Confirm::Restore, definition)), _) => render(ConfirmDialog {
-                id: "custom-field-restore-confirm",
+            (Some((Confirm::Restore, definition)), _) => render(ConfirmDialog{ id: "custom-field-restore-confirm",
                 consequence: &format!("Restore “{}”?", definition.label),
                 detail: "It comes back with the values records kept.",
                 confirm: "Restore",

@@ -708,8 +708,7 @@ impl Screen {
             Dialog::Edit(restriction) => self.edit_dialog(flash, restriction)?,
         };
         let confirm = match &self.pending_removal {
-            Some(restriction) => render(ConfirmDialog {
-                id: "field-restrictions-remove-confirm",
+            Some(restriction) => render(ConfirmDialog{ id: "field-restrictions-remove-confirm",
                 consequence: &format!(
                     "{} will be visible to every role again.",
                     subject(restriction)
@@ -719,7 +718,7 @@ impl Screen {
                 working: "Removing…",
                 confirm_event: "remove",
                 cancel_event: "cancel_remove",
-            })?,
+            }.destructive())?,
             None => Html::EMPTY,
         };
         let view = View {

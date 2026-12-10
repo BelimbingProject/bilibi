@@ -1946,7 +1946,7 @@ impl Detail {
                     "send_invites",
                 ),
             };
-            body.push(&render(ConfirmDialog {
+            let dialog = ConfirmDialog {
                 id: "activity-confirm",
                 consequence: &consequence,
                 detail,
@@ -1954,7 +1954,12 @@ impl Detail {
                 working,
                 confirm_event: event,
                 cancel_event: "cancel_confirm",
-            })?);
+            };
+            body.push(&if matches!(confirm, Confirm::Delete) {
+                render(dialog.destructive())?
+            } else {
+                render(dialog)?
+            });
         }
         if let Some(dialog) = &self.dialog {
             body.push(&dialog.render(

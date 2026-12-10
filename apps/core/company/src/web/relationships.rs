@@ -775,15 +775,14 @@ impl RolesPage {
         if let Some(modal) = &self.modal {
             html.push(&self.role_modal(modal)?);
         } else if let Some(role) = &self.pending_retire {
-            html.push(&render(&ConfirmDialog {
-                id: "retire-relationship-role-confirm",
+            html.push(&render(&(ConfirmDialog{ id: "retire-relationship-role-confirm",
                 consequence: &format!("Relationship role “{}” will be retired.", role.name),
                 detail: "New relationships cannot use this role. Existing relationships keep it in their history.",
                 confirm: "Retire",
                 working: "Retiring…",
                 confirm_event: "retire",
                 cancel_event: "cancel_retire",
-            })?);
+            }.destructive()))?);
         }
         Ok(LiveBody {
             html: page("relationship-types-index", PageVariant::List, html)?,
@@ -1469,8 +1468,7 @@ impl LinksPage {
         if let Some(modal) = &self.modal {
             html.push(&self.link_modal(&company.display_name, modal)?);
         } else if let Some(entry) = &self.pending_unlink {
-            html.push(&render(&ConfirmDialog {
-                id: "unlink-rel-confirm",
+            html.push(&render(&(ConfirmDialog{ id: "unlink-rel-confirm",
                 consequence: &format!(
                     "The {} relationship with {} will be unlinked.",
                     entry.label, entry.other_name
@@ -1480,7 +1478,7 @@ impl LinksPage {
                 working: "Unlinking…",
                 confirm_event: "unlink",
                 cancel_event: "cancel_unlink",
-            })?);
+            }))?);
         }
         Ok(LiveBody {
             html: page("company-relationships-page", PageVariant::Detail, html)?,

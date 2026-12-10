@@ -366,7 +366,7 @@
     const text = flash.querySelector('[data-flash-message]');
     text.textContent = message;
     if (link) text.append(' ', link);
-    outlet.replaceChildren(flash);
+    outlet.append(flash);
     return true;
   }
 

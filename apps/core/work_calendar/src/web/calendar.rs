@@ -1147,17 +1147,15 @@ impl Record {
             Dialog::Rule(draft) => self.rule_dialog(draft),
             Dialog::Exception(draft) => self.exception_dialog(draft),
             Dialog::Include(draft) => self.include_dialog(draft),
-            Dialog::Retire { .. } => render(bilibi_ui::ConfirmDialog {
-                id: "work-calendar-retire-confirm",
+            Dialog::Retire { .. } => render(bilibi_ui::ConfirmDialog{ id: "work-calendar-retire-confirm",
                 consequence: &format!("Retire {}?", calendar.name),
                 detail: "It can no longer be chosen for new records. Records that use it keep computing with it, and you can reactivate it later.",
                 confirm: "Retire",
                 working: "Retiring…",
                 confirm_event: "retire",
                 cancel_event: "cancel_confirm",
-            }),
-            Dialog::Remove { exception, .. } => render(bilibi_ui::ConfirmDialog {
-                id: "work-calendar-exception-remove-confirm",
+            }.destructive()),
+            Dialog::Remove { exception, .. } => render(bilibi_ui::ConfirmDialog{ id: "work-calendar-exception-remove-confirm",
                 consequence: &format!(
                     "Remove the exception “{}” ({})?",
                     exception.name,
@@ -1168,7 +1166,7 @@ impl Record {
                 working: "Removing…",
                 confirm_event: "remove_exception",
                 cancel_event: "cancel_confirm",
-            }),
+            }.destructive()),
         }
     }
 

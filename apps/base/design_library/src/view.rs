@@ -541,15 +541,18 @@ impl View<'_> {
         } else {
             "Limited Liability Company"
         };
-        render(bilibi_ui::ConfirmDialog {
-            id: "design-library-confirm",
-            consequence: &format!("Legal entity type “{name}” will be deleted."),
-            detail: "It can no longer be chosen for a company. This cannot be undone.",
-            confirm: "Delete",
-            working: "Deleting…",
-            confirm_event: "confirm-run",
-            cancel_event: "confirm-cancel",
-        })
+        render(
+            bilibi_ui::ConfirmDialog {
+                id: "design-library-confirm",
+                consequence: &format!("Legal entity type “{name}” will be deleted."),
+                detail: "It can no longer be chosen for a company. This cannot be undone.",
+                confirm: "Delete",
+                working: "Deleting…",
+                confirm_event: "confirm-run",
+                cancel_event: "confirm-cancel",
+            }
+            .destructive(),
+        )
     }
     fn navigation(&self) -> askama::Result<Html> {
         let leaf = |id: &str, label: &str, icon: &str, active| bilibi_ui::NavNode {

@@ -670,15 +670,19 @@ impl Show {
             }
         }
         let dialog = if self.confirming {
-            render(ConfirmDialog {
-                id: "exchange-delete-confirm",
-                consequence: "This exchange and any retained payload will be permanently deleted.",
-                detail: "The record cannot be restored.",
-                confirm: "Delete",
-                working: "Deleting…",
-                confirm_event: "delete",
-                cancel_event: "cancel_delete",
-            })?
+            render(
+                ConfirmDialog {
+                    id: "exchange-delete-confirm",
+                    consequence:
+                        "This exchange and any retained payload will be permanently deleted.",
+                    detail: "The record cannot be restored.",
+                    confirm: "Delete",
+                    working: "Deleting…",
+                    confirm_event: "delete",
+                    cancel_event: "cancel_delete",
+                }
+                .destructive(),
+            )?
         } else {
             Html::EMPTY
         };

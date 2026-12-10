@@ -66,7 +66,7 @@ impl Panel {
                 Self::kinds(&link.kinds)?,
                 render(bilibi_ui::Icon {
                     name: "edit",
-                    class: "size-3.5 shrink-0 text-ink-muted opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100",
+                    class: "size-3.5 shrink-0 text-ink-muted",
                 })?
             )
         } else {
@@ -108,7 +108,7 @@ impl Panel {
         let date = |d: Option<&crate::CalendarDate>| {
             Html::raw(format!(
                 "<span class=\"tabular-nums text-ink-subtle\">{}</span>",
-                d.map_or("—", |d| d.as_str())
+                shown_date(d)
             ))
         };
         let mut row = FlexRow::new(id.to_string())

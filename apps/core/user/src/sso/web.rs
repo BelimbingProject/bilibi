@@ -285,14 +285,12 @@ impl State {
                     parts.push(button("Revoke SCIM token", "scim-ask-revoke")?);
                 }
                 if self.rotate_scim {
-                    parts.push(render(&bilibi_ui::ConfirmDialog {
-                        id: "scim-rotate", consequence: "Replace the SCIM token?", detail: "The old token will stop working immediately. Update your identity provider with the new token.", confirm: "Replace token", confirm_event: "scim-rotate", cancel_event: "scim-cancel-rotate", ..Default::default()
-                    })?);
+                    parts.push(render(&(bilibi_ui::ConfirmDialog{ id: "scim-rotate", consequence: "Replace the SCIM token?", detail: "The old token will stop working immediately. Update your identity provider with the new token.", confirm: "Replace token", confirm_event: "scim-rotate", cancel_event: "scim-cancel-rotate", ..Default::default()
+                    }.destructive()))?);
                 }
                 if self.revoke_scim {
-                    parts.push(render(&bilibi_ui::ConfirmDialog {
-                        id: "scim-revoke", consequence: "Revoke SCIM token?", detail: "Automatic provisioning will stop immediately. Existing people and their access will be kept.", confirm: "Revoke token", confirm_event: "scim-revoke", cancel_event: "scim-cancel-revoke", ..Default::default()
-                    })?);
+                    parts.push(render(&(bilibi_ui::ConfirmDialog{ id: "scim-revoke", consequence: "Revoke SCIM token?", detail: "Automatic provisioning will stop immediately. Existing people and their access will be kept.", confirm: "Revoke token", confirm_event: "scim-revoke", cancel_event: "scim-cancel-revoke", ..Default::default()
+                    }.destructive()))?);
                 }
             } else {
                 let presets: Vec<Value> =

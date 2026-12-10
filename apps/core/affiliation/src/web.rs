@@ -917,8 +917,7 @@ impl Panel {
         let dialog = if self.adding && can_create {
             self.add_form(db, scope, &today, &words).await?
         } else if let Some(pending) = &self.pending_unlink {
-            render(ConfirmDialog {
-                id: &self.dom("unlink-confirm"),
+            render(ConfirmDialog{ id: &self.dom("unlink-confirm"),
                 consequence: &format!("The affiliation with {} will be unlinked.", pending.label),
                 detail: "The record and its history are kept, but it cannot be edited or used as a current link.",
                 confirm: "Unlink",

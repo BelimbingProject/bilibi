@@ -190,15 +190,18 @@ pub(super) fn remove(state: &State) -> Result<Html> {
         n => format!("{n} people"),
     };
     let consequence = format!("Remove {who} from {team}?");
-    render(ConfirmDialog {
-        id: "team-remove-dialog",
-        consequence: &consequence,
-        detail: "They leave the team now. The team's history keeps a record of it.",
-        confirm: "Remove",
-        working: "Removing…",
-        confirm_event: "confirm_remove",
-        cancel_event: "cancel_remove",
-    })
+    render(
+        ConfirmDialog {
+            id: "team-remove-dialog",
+            consequence: &consequence,
+            detail: "They leave the team now. The team's history keeps a record of it.",
+            confirm: "Remove",
+            working: "Removing…",
+            confirm_event: "confirm_remove",
+            cancel_event: "cancel_remove",
+        }
+        .destructive(),
+    )
 }
 /// "Add role": the roles the reader may give, with what giving one means.
 pub(super) fn add_role(record: &Record, d: &RoleDraft) -> Result<Html> {
@@ -265,15 +268,18 @@ pub(super) fn remove_role(record: &Record, role: i64) -> Result<Html> {
         1 => "Its member loses the role's permissions at their next action, unless they hold the role another way.".to_owned(),
         n => format!("Its {n} members lose the role's permissions at their next action, unless they hold the role another way."),
     };
-    render(ConfirmDialog {
-        id: "team-role-remove-dialog",
-        consequence: &consequence,
-        detail: &detail,
-        confirm: "Take away",
-        working: "Taking away…",
-        confirm_event: "confirm_remove_role",
-        cancel_event: "cancel_remove_role",
-    })
+    render(
+        ConfirmDialog {
+            id: "team-role-remove-dialog",
+            consequence: &consequence,
+            detail: &detail,
+            confirm: "Take away",
+            working: "Taking away…",
+            confirm_event: "confirm_remove_role",
+            cancel_event: "cancel_remove_role",
+        }
+        .destructive(),
+    )
 }
 
 impl State {

@@ -920,15 +920,18 @@ impl ReferenceTypes {
             None => Html::EMPTY,
         };
         let confirm = match &self.pending_delete {
-            Some(row) => render(&ConfirmDialog {
-                id: spec.dom_confirm,
-                consequence: &format!("{} “{}” will be deleted.", spec.confirm_noun, row.name),
-                detail: spec.confirm_detail,
-                confirm: "Delete",
-                working: "Deleting…",
-                confirm_event: "delete",
-                cancel_event: "cancel_delete",
-            })?,
+            Some(row) => render(
+                &(ConfirmDialog {
+                    id: spec.dom_confirm,
+                    consequence: &format!("{} “{}” will be deleted.", spec.confirm_noun, row.name),
+                    detail: spec.confirm_detail,
+                    confirm: "Delete",
+                    working: "Deleting…",
+                    confirm_event: "delete",
+                    cancel_event: "cancel_delete",
+                }
+                .destructive()),
+            )?,
             None => Html::EMPTY,
         };
         View {

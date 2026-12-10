@@ -797,6 +797,22 @@ body {
   }
 }
 
+/* Toasts sit above the status bar, in one column, clear of the header controls. */
+.ui-toast-rail {
+  position: fixed;
+  right: 1rem;
+  bottom: 2rem;
+  z-index: 40;
+  display: flex;
+  width: min(24rem, calc(100vw - 2rem));
+  flex-direction: column;
+  gap: 0.5rem;
+  pointer-events: none;
+}
+.ui-toast-rail [data-flash] {
+  pointer-events: auto;
+}
+
 /* An open modal dialog is promoted to the top layer and makes the rest of the
  * page inert, so anything left in the layout's flash group paints under the
  * dimmer and can be neither announced nor dismissed while one is open. Every

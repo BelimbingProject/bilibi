@@ -236,13 +236,7 @@
       }
     }
     feedback(message, kind = 'success') {
-      const region = this.root.querySelector('#app-preference-feedback');
-      const template = region?.querySelector(`[data-local-flash-template="${kind}"]`);
-      const outlet = region?.querySelector('[data-local-flash-outlet]');
-      if (!template || !outlet) return;
-      const flash = template.content.cloneNode(true);
-      flash.querySelector('[data-flash-message]').textContent = message;
-      outlet.replaceChildren(flash);
+      window.BilibiUI?.flash(kind, message);
     }
     finish(restore) {
       clearTimeout(this.timer);

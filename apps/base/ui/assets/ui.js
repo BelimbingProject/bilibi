@@ -451,7 +451,18 @@
 
   const observer = new MutationObserver((records) => process(records));
 
+  function adoptToasts() {
+    const outlet = document.getElementById('live-feedback')?.querySelector('[data-local-flash-outlet]');
+    const redirect = document.getElementById('flash-redirect');
+    if (!outlet || !redirect) return;
+    for (const node of [...redirect.querySelectorAll('[data-flash]')]) {
+      if (!node.closest('template')) outlet.append(node);
+    }
+    redirect.remove();
+  }
+
   function start() {
+    adoptToasts();
     scan(document.documentElement);
     observer.observe(document.documentElement, {
       childList: true,
@@ -477,7 +488,7 @@
       if (!template || !outlet) return;
       const flash = template.content.cloneNode(true);
       flash.querySelector('[data-flash-message]').textContent = message;
-      outlet.replaceChildren(flash);
+      outlet.append(flash);
     },
     registerHook(name, hook) {
       hooks[name] = hook;

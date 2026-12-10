@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: No unit tests, no window.confirm
+      - name: No unit tests, no window.confirm, no rendered TODO(copy)
         run: python3 scripts/forbidden-code.py
       - name: Pages use the shared spacing scale
         run: python3 scripts/page-spacing.py

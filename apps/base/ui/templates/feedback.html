@@ -25,11 +25,12 @@
 {#- The layout's flash outlet: a permanent polite live region stacking the
     messages most severe first. Only a success times out. In flow by default so
     an approval notice cannot cover the next action (for example Post); floating
-    pins it top right for the outlet that sits outside the page body. Local
+    pins it in the toast rail above the status bar, clear of the header, for the
+    outlet that sits outside the page body. Local
     messages only hide when closed and send the page no `clear-flash`: the
     landing outlet's, which belong to no page. -#}
 {% macro flash_group(id="flash-group", messages=bilibi_ui::NO_FLASH, floating=false, local=false) %}
-<div id="{{ id }}" aria-live="polite" class="{% if floating %}fixed right-4 top-4{% else %}relative ml-auto mr-4{% endif %} z-50 flex w-[min(24rem,calc(100vw-2rem))] flex-col gap-2">
+<div id="{{ id }}" aria-live="polite" class="{% if floating %}ui-toast-rail{% else %}relative ml-auto mr-4 z-50 flex w-[min(24rem,calc(100vw-2rem))] flex-col gap-2{% endif %}">
 {% call flash(kind=bilibi_ui::StatusKind::Error, message=messages.error, local=local) %}{% endcall %}
 {% call flash(kind=bilibi_ui::StatusKind::Warning, message=messages.warning, local=local) %}{% endcall %}
 {% call flash(kind=bilibi_ui::StatusKind::Success, message=messages.success, auto_dismiss=true, local=local) %}{% endcall %}
@@ -114,7 +115,7 @@
 {# ShellControls uses the shared flash DOM for browser-owned preference outcomes.
    Like a redirect outlet, this sits outside the page body and floats. #}
 {% macro local_flash_group(id) %}
-<div id="{{ id }}" data-live-ignore aria-live="polite" class="fixed right-4 top-4 z-50 flex w-[min(24rem,calc(100vw-2rem))] flex-col gap-2">
+<div id="{{ id }}" data-live-ignore aria-live="polite" class="ui-toast-rail">
 <div data-local-flash-outlet></div>
 {% for kind in [bilibi_ui::StatusKind::Info, bilibi_ui::StatusKind::Success, bilibi_ui::StatusKind::Error] %}
 <template data-local-flash-template="{{ kind.name() }}">{% call flash(kind=kind, id="{}-message"|format(id), message=" ", auto_dismiss=kind.auto_dismisses(), local=true) %}{% endcall %}</template>

@@ -259,12 +259,13 @@ impl Invite {
             .id("invitation-roles")
             .label("Roles")
             .placeholder("No roles preassigned")
-            .selection_label(":count role selected|:count roles selected")
-            .hint(if staff.is_some() && self.replacing.is_none() {
-                "Staff opens every Domain and no Administration; it is selected to start with. Clear the roles to send without one. Giving a role may ask for your second factor."
-            } else {
-                "Optional. The selected access starts when the invitation is accepted. Giving a role may ask for your second factor."
-            })
+            .selection_label(":count role selected|:count roles selected");
+        if staff.is_some() && self.replacing.is_none() {
+            roles_field = roles_field.hint(
+                "Staff can work in Finance, Commerce and the other business areas, but not in Administration.",
+            );
+        }
+        roles_field = roles_field
             .options(
                 roles
                     .iter()

@@ -420,8 +420,7 @@ impl Index {
             ..Card::default()
         })?;
         let dialog = match &self.pending {
-            Some(pending) => render(ConfirmDialog {
-                id: "delete-address-confirm",
+            Some(pending) => render(ConfirmDialog{ id: "delete-address-confirm",
                 consequence: &format!(
                     "{} will be deleted.",
                     address_name(pending.label.as_deref())
@@ -432,7 +431,7 @@ impl Index {
                 working: "Deleting…",
                 confirm_event: "delete",
                 cancel_event: "cancel_delete",
-            })?,
+            }.destructive())?,
             None => Html::EMPTY,
         };
         View {

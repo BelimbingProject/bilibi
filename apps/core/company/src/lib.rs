@@ -487,6 +487,7 @@ pub(crate) async fn edit_in(
             code
         }
         "name" | "legal_name" | "registration_number" | "website" => edit.value.trim().to_owned(),
+        "email" => edit.value.trim().to_lowercase(),
         _ => edit.value.clone(),
     };
     tx.mutate(move |sql| Box::pin(async move {
