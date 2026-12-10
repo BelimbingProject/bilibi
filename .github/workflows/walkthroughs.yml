@@ -77,7 +77,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: walkthroughs-${{ github.event.pull_request.number || github.ref }}-${{ inputs.ref }}
+  group: walkthroughs-${{ github.event.pull_request.number || github.event.schedule || github.ref }}-${{ inputs.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -100,6 +100,7 @@ jobs:
       walkthroughs: ${{ steps.select.outputs.walkthroughs }}
       jobs: ${{ steps.select.outputs.jobs }}
       clean_database: ${{ steps.select.outputs.clean_database }}
+      full: ${{ steps.select.outputs.full }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -432,7 +433,7 @@ jobs:
               --body-file "$RUNNER_TEMP/alert.md"
           fi
       - name: Close the alert issue after a green run
-        if: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+        if: ${{ needs.decide.outputs.full == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
