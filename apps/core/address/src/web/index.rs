@@ -11,7 +11,8 @@ use bilibi_ui::{
     lists::RecordLink,
     Badge, BadgeKind, BuiltinColumn, Card, ColumnsOutcome, ConfirmDialog, CreateButton,
     FilterToolbar, FlexRow, FlexTable, Header, IconButton, IconKind, ListColumns, ListSpec,
-    ListState, PageCounts, Pagination, SortDir, TableEmpty, ToolbarControl,
+    ListState, NoticeKind, PageCounts, Pagination, PanelNotice, SortDir, TableEmpty,
+    ToolbarControl,
 };
 use std::sync::LazyLock;
 
@@ -69,6 +70,7 @@ struct View<'a> {
     flash: FlashMap<'a>,
     header: Html,
     toolbar: Html,
+    notice: Html,
     card: Html,
     dialog: Html,
 }
@@ -90,6 +92,16 @@ pub(super) struct Index {
     names: HashMap<String, String>,
     total: u64,
     pending: Option<Pending>,
+    /// Why the last delete was refused, with the owners that hold the address.
+    blocked: Option<Blocked>,
+}
+
+/// An address a delete was refused for, and where it is used.
+struct Blocked {
+    name: String,
+    owners: Vec<(PartyId, String)>,
+    /// Owners the viewer may not read: counted, never named.
+    hidden: usize,
 }
 impl Index {
     pub fn new(pages: Pages, query: &HashMap<String, String>, framed: bool) -> Result<Self> {
@@ -105,6 +117,7 @@ impl Index {
             names: HashMap::new(),
             total: 0,
             pending: None,
+            blocked: None,
         })
     }
     fn search(&self) -> Search {
@@ -182,6 +195,100 @@ impl Index {
         }
         Ok(())
     }
+    /// Names, with a link each, the owners that keep an address from being
+    /// deleted, read the way the address page reads them.
+    async fn refuse_in_use(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        id: AddressId,
+        name: String,
+    ) -> Result<()> {
+        let record = match self.pages.addresses.detail(db, scope, id).await {
+            Ok(record) => record,
+            Err(Error::NotFound) => {
+                self.flash
+                    .put(StatusKind::Error, "That address no longer exists.");
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        let mut owners = Vec::new();
+        let mut hidden = 0;
+        for owner in &record.owners {
+            let unreadable = matches!(
+                owner.attachment.owner,
+                PartyId::Person(person) if owner.name == format!("Person #{person}")
+            );
+            if unreadable {
+                hidden += 1;
+            } else {
+                owners.push((owner.attachment.owner, owner.name.clone()));
+            }
+        }
+        self.flash.clear();
+        self.blocked = Some(Blocked {
+            name,
+            owners,
+            hidden,
+        });
+        Ok(())
+    }
+    fn notice(&self) -> Result<Html> {
+        let Some(blocked) = &self.blocked else {
+            return Ok(Html::EMPTY);
+        };
+        let mut body = Html::text(&format!(
+            "{} was not deleted: it is attached to ",
+            blocked.name
+        ));
+        let mut parts = Vec::new();
+        for (owner, name) in &blocked.owners {
+            let (kind, href) = match owner {
+                PartyId::Organisation(id) => ("company", format!("/companies/{id}")),
+                PartyId::Person(id) => ("contact", format!("/contacts/{id}")),
+            };
+            let link = render(RecordLink {
+                workspace: false,
+                kind: "",
+                record_id: "",
+                href: &href,
+                class: "font-medium underline underline-offset-2",
+                body: Html::text(&format!("{name} ({kind})")),
+            })?;
+            // The macro ends its markup with a newline, which would show as a
+            // space before the comma or full stop that follows.
+            parts.push(Html::raw(link.as_str().trim()));
+        }
+        if blocked.hidden > 0 {
+            parts.push(Html::text(&format!(
+                "{} you cannot view",
+                if blocked.hidden == 1 {
+                    "1 more".to_owned()
+                } else {
+                    format!("{} more", blocked.hidden)
+                }
+            )));
+        }
+        for (index, part) in parts.iter().enumerate() {
+            if index > 0 {
+                body.push(&Html::text(if index + 1 == parts.len() {
+                    " and "
+                } else {
+                    ", "
+                }));
+            }
+            body.push(part);
+        }
+        body.push(&Html::text(". Unlink it there first."));
+        render(PanelNotice {
+            id: "address-delete-blocked",
+            kind: NoticeKind::Error,
+            dismiss_event: "clear_notice",
+            class: "mb-3",
+            body,
+        })
+    }
     async fn request_delete(
         &mut self,
         db: &mut Db,
@@ -210,9 +317,14 @@ impl Index {
                     Err(error) => {
                         let name = address_name(address.address.label.as_deref());
                         let message = match error {
-                            WriteError::InUse => format!("{name} was not deleted: it is still attached to a company or person. Unlink it there first."),
+                            WriteError::InUse => {
+                                self.refuse_in_use(db, scope, address.id, name).await?;
+                                return Ok(());
+                            }
                             WriteError::NotFound => "That address no longer exists.".into(),
-                            WriteError::Access(Error::Forbidden) => "You do not have permission to delete addresses.".into(),
+                            WriteError::Access(Error::Forbidden) => {
+                                "You do not have permission to delete addresses.".into()
+                            }
                             _ => format!("{name} was not deleted. Reload the page and try again."),
                         };
                         self.flash.put(StatusKind::Error, message);
@@ -239,15 +351,19 @@ impl Index {
         let name = address_name(pending.label.as_deref());
         match self
             .pages
-            .commit(db, scope,credential,"delete","core.address.delete",serde_json::json!({"address_id":pending.id,"version":pending.version}))
+            .commit(
+                db,
+                scope,
+                credential,
+                "delete",
+                "core.address.delete",
+                serde_json::json!({"address_id":pending.id,"version":pending.version}),
+            )
             .await?
         {
             Ok(()) => self.flash.put(StatusKind::Success, "Address deleted."),
             Err(error) if fatal(&error) => return Err(Error::Unauthorized),
-            Err(WriteError::InUse) => self.flash.put(
-                StatusKind::Error,
-                format!("{name} was not deleted: it is still attached to a company or person. Unlink it there first."),
-            ),
+            Err(WriteError::InUse) => self.refuse_in_use(db, scope, pending.id, name).await?,
             Err(WriteError::NotFound) => self
                 .flash
                 .put(StatusKind::Error, "That address no longer exists."),
@@ -438,6 +554,7 @@ impl Index {
             flash: self.flash.map(),
             header,
             toolbar,
+            notice: self.notice()?,
             card,
             dialog,
         }
@@ -503,6 +620,7 @@ impl LiveState<Scope, Error> for Index {
                     // was confirmed is what runs.
                     "request_delete" => {
                         requery = false;
+                        self.blocked = None;
                         if self.pages.allowed_on(&**client, scope, DELETE).await? {
                             self.request_delete(
                                 request.db,
@@ -521,6 +639,10 @@ impl LiveState<Scope, Error> for Index {
                     "cancel_delete" => {
                         requery = false;
                         self.pending = None;
+                    }
+                    "clear_notice" => {
+                        requery = false;
+                        self.blocked = None;
                     }
                     "delete" => self.delete(request.db, scope, request.credential).await?,
                     "clear-flash" => {
