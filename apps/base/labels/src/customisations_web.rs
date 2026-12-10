@@ -494,7 +494,7 @@ impl Index {
             &PAGE_SIZES,
         ))?);
         // Everyone who can open the page, even with no rows, learns how to make a change.
-        let mut ai_body = Html::text("To make a change, connect your AI app in ");
+        let mut ai_body = Html::text("To make a change, connect your AI bot in ");
         ai_body.push(&render(ActionLink {
             id: "customisations-ai-connections",
             href: "/settings/ai-connections",

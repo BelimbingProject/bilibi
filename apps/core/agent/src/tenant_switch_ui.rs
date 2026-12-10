@@ -27,7 +27,7 @@ pub(crate) fn render_control(enabled: bool) -> Result<Html> {
     })
     .map_err(|_| Error::Internal)?;
     let description = if enabled {
-        "AI apps can read and save according to their permissions. Turning this off stops requests, cancels reviews and holds or cancels queued AI jobs."
+        "AI bots can read and save according to their permissions. Turning this off stops requests, cancels reviews and holds or cancels queued AI jobs."
     } else {
         "AI Connect is off here. Queued AI jobs are held or cancelled, and turning this back on does not resume held jobs."
     };

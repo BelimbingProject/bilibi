@@ -772,11 +772,11 @@ impl ComponentsSpecimen {
                     label: "Example AI".into(),
                 }],
                 empty_choices: Html::EMPTY,
-                menu_label: "Switched-on AI apps".into(),
+                menu_label: "Switched-on AI bots".into(),
                 field: Field::named("specimen_message")
                     .kind(InputKind::Textarea)
                     .label("Message")
-                    .hint("Type @ to pick one of your switched-on AI apps.")
+                    .hint("Type @ to pick one of your switched-on AI bots.")
                     .placeholder("@assistant Summarise open invoices"),
                 actions: Html::render(&Button {
                     id: "specimen-mention-send",

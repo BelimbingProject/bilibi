@@ -1258,7 +1258,7 @@ impl Editor {
             parts.push(Self::section(
                 "AI observation",
                 "watcher-draft-observe",
-                "Asked once per event before the conditions; conditions can use the AI label. Your AI agent drafts a change to it.",
+                "Asked once per event before the conditions; conditions can use the AI label. Your AI bot drafts a change to it.",
                 vec![
                     shown("question", "Question", text(&observe["question"]), "")?,
                     shown("labels", "Answers", words("labels"), "The only answers kept.")?,

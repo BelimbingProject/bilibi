@@ -250,7 +250,7 @@ impl ConfirmPage {
                 ),
                 "expired" => (
                     "Link expired",
-                    "This confirmation link expired before it was used. Nothing changed. Ask your AI app for a new link if you still want to proceed.".to_owned(),
+                    "This confirmation link expired before it was used. Nothing changed. Ask your AI bot for a new link if you still want to proceed.".to_owned(),
                 ),
                 _ => (
                     "Confirmation cancelled",

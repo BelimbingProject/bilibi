@@ -288,7 +288,7 @@ impl BrowserReviewPage {
                 match review.status.as_str() {
                     "open" => (
                         "Review cancelled",
-                        "This review ended when its AI connection or browser session ended. Start a new review from the AI app if the changes are still needed.",
+                        "This review ended when its AI connection or browser session ended. Start a new review from the AI bot if the changes are still needed.",
                     ),
                     "saved" | "edited_and_saved" => (
                         "Review complete",
@@ -299,12 +299,12 @@ impl BrowserReviewPage {
                         if review.cancelled_by_tenant_switch {
                             crate::tenant_switch::TENANT_OFF_REVIEW_REASON
                         } else {
-                            "This review ended when its AI connection or browser session ended. Start a new review from the AI app if the changes are still needed."
+                            "This review ended when its AI connection or browser session ended. Start a new review from the AI bot if the changes are still needed."
                         },
                     ),
                     "replaced" => (
                         "Review replaced",
-                        "A newer review replaced this one, so nothing here can be approved. Open the newer review from the AI app or the bell's To do list.",
+                        "A newer review replaced this one, so nothing here can be approved. Open the newer review from the AI bot or the bell's To do list.",
                     ),
                     "uncertain" => (
                         "Review outcome needs checking",
@@ -1394,6 +1394,8 @@ impl ConnectionsPage {
                                 format!("Working in {tenant}")
                             }
                         } else {
+                            // Whether the app has ever called is the Last used
+                            // column's job; this page cannot know it is live now.
                             String::new()
                         }
                     },
@@ -1556,7 +1558,7 @@ impl ConnectionsPage {
         table.empty = Some(TableEmpty::State(if let Some(error) = error {
             EmptyState::missing("Connections unavailable", error).id("connections-error")
         } else {
-            EmptyState::missing("No AI apps connected", "").id("connections-empty")
+            EmptyState::missing("No AI bots connected", "").id("connections-empty")
         }));
         let render = |rendered: askama::Result<Html>| rendered.map_err(|_| Error::Internal);
         let auto_save_modal = match &self.pending_permission {

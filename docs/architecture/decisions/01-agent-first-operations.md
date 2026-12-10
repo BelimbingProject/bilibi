@@ -2,7 +2,7 @@
 
 **Document Type:** Architecture Decision Record
 **Status:** Accepted. The first Platform slice is built (contracts for every caller, page callers, the page-write check, step-up on the contract); the rest is in "Status of each door today".
-**Agents:** claude-cloud/sonnet-5.5-default (author), amp/gpt-6-luna-default (review), oracle amp/gpt-6-astra
+**Agents:** claude-cloud/sonnet-5.5-default (author), amp/gpt-6-luna-default (review), oracle amp/gpt-6-astra, grok-build/grok-4.7-medium
 **Scope:** How a business action is defined once and reached from the GUI, a CLI, an HTTP API and MCP, with the same rules for a human and for an agent acting for a human
 **Last Updated:** 2026-12-08
 
@@ -101,15 +101,15 @@ Protection against hostile content in documents an agent reads is **deliberately
 
 ## Status of each door today
 
-Verified against the code on 2026-10-19.
+Verified against the code on 2026-12-08.
 
 | Door | State | Evidence |
 | --- | --- | --- |
 | GUI | Built. Pages call shared contracts through `PageContracts`. The browser action inventory lists the shared operations and browser exceptions in the linked composition. | [Browser action inventory](../../../apps/base/agent_api/README.md#browser-action-inventory) |
-| API `/api/v1` | Built. Search, describe, guide, call, plans, commit. OAuth device grant, per-person grants, live proof on every request; tenant search/read and atomic tenant-and-companies creation | `apps/web/src/api.rs`, `apps/web/README.md` |
-| MCP `/mcp` | Built. Stateless Streamable HTTP. Generic tools: `hello`, `search`, `describe`, `guide`, `read`, `plan`, `commit`; the same tenant contracts are discovered without plugin changes | `apps/web/src/mcp.rs`, `apps/base/agent_api/src/mcp.rs` |
+| API `/api/v1` | Built. Search, describe, guide, read, plan, commit, `review_entries`, `review_status`, `chat_next` and `chat_reply`. OAuth device grant, per-person grants, live proof on every request; tenant search/read, atomic tenant-and-companies creation, and `core.agent.tenant.switch` | `apps/web/src/api.rs`, `apps/web/README.md` |
+| MCP `/mcp` | Built. Stateless Streamable HTTP. Generic tools: `hello`, `search`, `describe`, `guide`, `read`, `plan`, `commit`, `review_entries`, `review_status`, `chat_next` and `chat_reply`; the same tenant contracts are discovered without plugin changes. A tenant administrator can turn AI Connect off for the working tenant (`403 ai_tenant_off`) | `apps/web/src/mcp.rs`, `apps/base/agent_api/src/mcp.rs` |
 | CLI | **Built for agents (remote).** `bilibi-axi` signs in with the OAuth device grant and calls `/api/v1`: `hello`, search, describe, guide, read, plan and commit, printed as TOON with next-step hints. It links no Bilibi crate and holds no decision; a guard-rail script and a two-doors walkthrough against MCP keep it so. `bilibi-web` keeps the operator commands (`migrate`, `seed`, …), none of which calls an operation contract | `apps/cli/README.md` |
-| Harness plugins | **Built for ChatGPT.** `core/agent` generates the downloadable package: a thin adapter over `/mcp`, with skills generated from the registry, including the agent self-report instruction. Its AI Connect page (`/settings/ai-connections`) shows one prompt for the person to paste into their AI app; the ChatGPT ZIP stays a download for administrators. Other harnesses are added when needed | `apps/core/agent/README.md` |
+| Harness plugins | **Built for ChatGPT.** `core/agent` generates the downloadable package: a thin adapter over `/mcp`, with skills generated from the registry, including the agent self-report instruction. Its AI Connect page (`/settings/ai-connections`) shows one prompt for the person to paste into their AI bot; the ChatGPT ZIP stays a download for administrators. Other harnesses are added when needed | `apps/core/agent/README.md` |
 
 The registry is `base/agent_api` (`apps/base/agent_api/README.md`):
 
@@ -138,7 +138,7 @@ The registry is `base/agent_api` (`apps/base/agent_api/README.md`):
 | Item | State |
 | --- | --- |
 | Page actions without a contract | Tenant administration is migrated. Other pages write through facades. They are migrated module by module. The platform check turns each gap into a visible failure |
-| CLI client | Not built. Needs a design for login (device grant) and output for agents |
+| CLI client | Built. `bilibi-axi` is the remote door in the table above |
 | Prompt injection | Deferred to the agentic design |
 | Cost per document | Unmeasured. An agent that reads, searches and drafts per document spends model tokens on every call. The harness owner bears this. Bilibi can keep it down with small results, paging and clear guides. Measure it on a real document flow before promising anything |
 | Other harness plugins | Added when needed, one thin adapter each |

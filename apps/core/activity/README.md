@@ -45,7 +45,7 @@ Not here: pulling in outside calendars (Google, Outlook, iCalendar subscriptions
 | `subject` | 1–160 characters (`title` in the operations) |
 | `status` | Calls and meetings: `scheduled`, `held`, `not_held`, `canceled`. Tasks: `not_started`, `in_progress`, `pending_input`, `completed`, `deferred`. Notes: none |
 | `priority`, `direction` | Tasks (`high`, `medium`, `low`); calls (`inbound`, `outbound`) |
-| `starts_at`, `ends_at` | Calls and meetings, required, `starts_at < ends_at`, UTC |
+| `starts_at`, `ends_at` | Calls and meetings, `starts_at < ends_at`, UTC. The page requires both. `log_call` defaults an omitted `ends_at` to now, an omitted `starts_at` to fifteen minutes earlier, an omitted `status` to held and an omitted `direction` to outbound |
 | `location`, `join_url`, `meeting_type` | Meetings only: up to 255 characters; an `https://` or `http://` link up to 2,000; plain text up to 100 |
 | `due_at`, `start_at` | Tasks, optional; `start_at` not after `due_at` |
 | `call_outcome`, `description`, `internal_notes` | Plain text; internal notes are never sent to guests |

@@ -3,7 +3,7 @@
     `id_prefix` keeps the status-bar panel and the chat page from sharing ids. -#}
 {%- import "components.html" as ui -%}
 <div id="{{ id_prefix }}-copy-values" data-hook="ClipboardCopy" class="ui-surface">
-<p class="text-ink-muted">Paste this prompt into your AI app's chat. If it needs approval, open the link it gives you on this device.</p>
+<p class="text-ink-muted">Paste this prompt into your AI bot's chat. If it needs approval, open the link it gives you on this device.</p>
 {% call ui::copy_box(id="{}-prompt"|format(id_prefix), label="Prompt for your AI bot", text=prompt_text, copy_label="Copy prompt") %}{% endcall %}
 <div class="space-y-1">
 <p class="text-ink-muted">Apps that ask for a connector or MCP address take this one:</p>

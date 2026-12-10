@@ -77,7 +77,7 @@ impl AgentAccess {
         {
             return Err(ChatError::Refusal(ChatRefusal::new(
                 403,
-                "ai_switched_off",
+                "ai_session_ended",
                 REASON_SESSION_ENDED,
             )));
         }
@@ -353,6 +353,42 @@ impl AgentAccess {
     }
 }
 
+impl AgentAccess {
+    /// Stamps `chat_heard_at` when this connection calls `chat_next`.
+    /// Throttled to once per 20 seconds. Wakes the chat page only when the
+    /// app enters the listening window ([`crate::chat::CHAT_LISTENING`]).
+    async fn note_chat_heard(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        conn_id: i64,
+    ) -> std::result::Result<(), ChatError> {
+        let entered = {
+            let client = db.get().await.map_err(db_err)?;
+            client
+                .query_opt(
+                    "UPDATE core_agent_connections AS c \
+                        SET chat_heard_at = now() \
+                       FROM (SELECT chat_heard_at AS was FROM core_agent_connections WHERE id = $1) AS prior \
+                      WHERE c.id = $1 \
+                        AND (prior.was IS NULL OR prior.was < now() - interval '20 seconds') \
+                    RETURNING prior.was IS NULL OR prior.was < now() - interval '90 seconds'",
+                    &[&conn_id],
+                )
+                .await
+                .map_err(pg_err)?
+                .map(|row| row.get(0))
+        };
+        if entered == Some(true) {
+            let _ = self.chat_changes.send(bilibi_ui::page::Change {
+                tenant: scope.tenant(),
+                user: Some(scope.user()),
+            });
+        }
+        Ok(())
+    }
+}
+
 impl ChatTransport for AgentAccess {
     fn next<'a>(
         &'a self,
@@ -391,6 +427,10 @@ impl ChatTransport for AgentAccess {
             } else {
                 Vec::new()
             };
+            // A poll is a measurement of whether the bot is listening, not a
+            // business write, so it stays outside MutationBoundary (as the AI
+            // interaction log does) and does not add an audit row per wait.
+            self.note_chat_heard(db, scope, conn_id).await?;
             if !first.is_empty() || input.wait_seconds == 0 {
                 return Ok(json!({
                     "messages": first,

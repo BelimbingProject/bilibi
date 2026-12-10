@@ -2,14 +2,14 @@
 
 I'm Kiat, a solo builder. I started Belimbing in 2025. It is named after Bukit Belimbing, a small industrial area in Malaysia where about a hundred small and medium companies operated. The people there are the experts in their own work. They know what they want. The software built for them often does not work the way they want. It is expensive, inflexible, and the licenses are a burden. That is the digitization bottleneck. With AI, this must change. Belimbing is an application platform. It started in Bukit Belimbing, but it is for businesses everywhere.
 
-Bilibi is a rewrite of Belimbing, built in Rust. Belimbing was the first, in Laravel. Rust was chosen for low memory use and for a better AI agent contract. Talking to small business owners, I realized it is impractical to ask them to provision servers and maintain them. So Bilibi is multi-tenant from the ground up, and an IT service provider can run it as SaaS for their clients.
+Bilibi is a rewrite of Belimbing, built in Rust. Belimbing was the first, in Laravel. Rust was chosen for low memory use and for a better AI bot contract. Talking to small business owners, I realized it is impractical to ask them to provision servers and maintain them. So Bilibi is multi-tenant from the ground up, and an IT service provider can run it as SaaS for their clients.
 
 Bilibi is MIT-licensed, like the earlier iterations. The architecture is the same four roots: Base, Core, Domains, and Extensions. Base and Core contain shared modules for the app that you want to build. The difference between Base and Core is that Base has no business logic, whereas the modules in Core deal with business records, such as companies, people and products. Because every business is unique, Core modules are on demand: you take only the Core modules used by the Domains and Extensions in your app. This is where the [Bilibi app maker](https://github.com/BelimbingProject/bilibi-app-maker) comes in. It packages your Bilibi app into the smallest footprint possible, with no bloat, and serves exactly what you need. Domains are business areas, this is where the domain experts work with AI to build what they want. Extensions are company-specific changes, such as a custom report or a new feature. You own what you build, you can share it, sell it, or keep it to yourself. Bilibi is also the framework for building them: Domains and Extensions plug into its foundation and follow its rules.
 
 **Status:** version 0.2, in active development.
 
 - Security built in from the start: per-tenant isolation in every query, fine-grained permissions, append-only audit, two-factor step-up. Not certified for any compliance standard yet.
-- Agent-operable: people and AI agents act through the same checks.
+- Agent-operable: people and AI bots act through the same checks.
 - Business areas (Finance, Factory, and so on) are separate repositories you mount in. Company-specific changes live in your own extension, never in the core.
 - Multi-tenant: one installation serves many companies, each isolated from the others.
 
@@ -22,10 +22,10 @@ Bilibi is MIT-licensed, like the earlier iterations. The architecture is the sam
 
 ## Why Bilibi
 
-- Your people know the work. They describe it, an AI agent builds it, and they check that it does the job.
+- Your people know the work. They describe it, an AI bot builds it, and they check that it does the job.
 - You own it. When the job changes, you change the system.
 - You need a small team, not a large one. Sign-in, permissions, and audit are already there.
-- The goal: a user asks an AI agent for what they want done, and the agent does the work through Bilibi's MCP.
+- The goal: a user asks an AI bot for what they want done, and the agent does the work through Bilibi's MCP.
 
 ## Do not choose Bilibi if
 
@@ -40,7 +40,7 @@ Bilibi is MIT-licensed, like the earlier iterations. The architecture is the sam
 - **Companies, people and addresses:** lists, details and inline edits, scoped to the tenant.
 - **Audit:** every change records old and new values and who made it, in the same save; append-only.
 - **Notifications and mail:** a live notification bell; mail goes to `.local/mailbox/` until an SMTP relay is set.
-- **Agent access:** agents sign in for a person through OAuth and work through `/api/v1` and `/mcp`. Connection details are on My settings, under AI Connect. The tab holds one prompt the person pastes into their AI app, so the agent connects itself.
+- **Agent access:** agents sign in for a person through OAuth and work through `/api/v1` and `/mcp`. Connection details are on My settings, under AI Connect. The tab holds one prompt the person pastes into their AI bot, so the agent connects itself.
 - **Database tables:** an owner-only, read-only view of every table, with data, schema and relationships.
 
 ## Where to start
@@ -255,8 +255,8 @@ Base keeps one copy of the small helpers every module needs; [`apps/base/HELPERS
 
 - [`AGENTS.md`](AGENTS.md): how agents build and change this repository.
 - [`DESIGN.md`](DESIGN.md): the UI design rules.
-- [AI plans for personal and shared apps](docs/guides/ai-plans.md): which Anthropic, OpenAI and Google plans may run a personal AI app and which may serve several staff.
-- [Onboarding guides](docs/guides/onboard/README.md): set up a company for selling and invoicing.
+- [AI plans for personal and shared apps](docs/guides/ai-plans.md): which Anthropic, OpenAI and Google plans may run a personal AI bot and which may serve several staff.
+- [Onboarding guides](docs/guides/onboard/README.md): connect an AI bot, then set up a company for selling and invoicing.
 - [`docs/architecture/`](docs/architecture/README.md): layers, modules, data, audit, security, and the decision records.
 - [`docs/versions.md`](docs/versions.md): versions and release tags, the software catalogue, and how the running program shows what it is made of.
 

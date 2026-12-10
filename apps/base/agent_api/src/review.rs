@@ -861,6 +861,13 @@ pub(crate) async fn open(
         card["replaces"] = json!(replaces);
     }
     redact_review(&mut card, &mut operations_json);
+    // Same-key entries share `operation`. The per-entry `descriptions` array
+    // repeated that schema once per row. Linked steps keep it: each key differs.
+    if !linked {
+        if let Some(object) = card.as_object_mut() {
+            object.remove("descriptions");
+        }
+    }
     session
         .reviews
         .create(

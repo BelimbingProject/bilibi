@@ -9,6 +9,7 @@
 //!
 //! `web` is the operator's AI Interactions list and record pages
 //! (`/system/ai-interactions`).
+mod agent;
 mod callers;
 mod contributions;
 mod gateway;

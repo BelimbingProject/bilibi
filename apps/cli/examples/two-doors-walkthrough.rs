@@ -377,6 +377,25 @@ async fn main() -> Outcome {
     .await?;
     let token = mcp_token(db, &access, &admin, &origin, "two doors: MCP").await?;
     println!("ok   both doors hold a connection of the same account");
+    {
+        let mut stream = TcpStream::connect(&addr).await?;
+        let body = "{}";
+        let request = format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await?;
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).await?;
+        let text = String::from_utf8_lossy(&raw);
+        checks.expect(
+            "POST /mcp without Accept explains the 406",
+            text.starts_with("HTTP/1.1 406")
+                && text.contains("not_acceptable")
+                && text.contains("application/json, text/event-stream"),
+            text.lines().next().unwrap_or_default(),
+        );
+    }
 
     println!("== the same request through both doors");
     let (cli_hello, _) = cli.json(&["hello", "two", "doors"]).await?;
@@ -573,6 +592,43 @@ async fn main() -> Outcome {
         "MCP reads the company the command line created",
         after.to_string().contains("Two Doors Trading"),
         &after,
+    );
+    let (by_kind, kind_err) = mcp(
+        &addr,
+        &token,
+        "read",
+        json!({"key":"base.search.records","input":{"q":"Two Doors Trading","kind":"company"}}),
+    )
+    .await?;
+    let (by_table, table_err) = mcp(
+        &addr,
+        &token,
+        "read",
+        json!({"key":"base.search.records","input":{"q":"Two Doors Trading","kind":"companies"}}),
+    )
+    .await?;
+    checks.expect(
+        "search kind accepts the reference spelling and the table id",
+        !kind_err
+            && !table_err
+            && by_kind["result"]["hits"].as_array().is_some_and(|hits| {
+                hits.iter()
+                    .any(|hit| hit["kind"] == "companies" && hit["record_kind"] == "company")
+            })
+            && by_kind["result"]["hits"] == by_table["result"]["hits"],
+        format!("{by_kind} / {by_table}"),
+    );
+    let (card, card_err) = mcp(
+        &addr,
+        &token,
+        "review_entries",
+        json!({"key":"core.company.create","entries":[{"name":"Card Co","status":"active"}]}),
+    )
+    .await?;
+    checks.expect(
+        "a same-key review describes the operation once",
+        !card_err && card.get("operation").is_some() && card.get("descriptions").is_none(),
+        &card,
     );
     let (cli_again, _) = cli
         .json(&["plan", write_key, "name=Two Doors Trading", "status=active"])

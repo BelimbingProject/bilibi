@@ -289,7 +289,7 @@ impl AiStatus {
         let all_blocked_by_tenant_off = (!tenant_ai_enabled && !any_working_enabled)
             || (any_working_tenant_off && !any_working_enabled);
         let tag_title = if !own_account {
-            "AI apps are connected from your own account".to_owned()
+            "AI bots are connected from your own account".to_owned()
         } else if any_direct_save {
             "An AI Connect app can save without review. Open to manage permissions.".to_owned()
         } else if connections.iter().any(|connection| {
@@ -303,7 +303,7 @@ impl AiStatus {
         } else if !tenant_ai_enabled {
             "An administrator turned AI Connect off in this tenant.".to_owned()
         } else if any_working_tenant_off {
-            "An administrator turned AI Connect off where your AI app is working.".to_owned()
+            "An administrator turned AI Connect off where your AI bot is working.".to_owned()
         } else {
             "AI is off. Open to switch on a connection.".to_owned()
         };

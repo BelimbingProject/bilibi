@@ -39,8 +39,9 @@ mod tenant_switch_ui;
 mod throttle;
 mod web;
 pub use chat::{
-    AddressableApp, ChatMessage, ConversationDetail, ConversationSummary, CHAT_MAX_CONVERSATIONS,
-    CHAT_MAX_QUEUED, CHAT_REPLIES_PER_MINUTE, CHAT_RETENTION_DAYS,
+    chat_app_listening, AddressableApp, ChatMessage, ConversationDetail, ConversationSummary,
+    CHAT_LISTENING, CHAT_MAX_CONVERSATIONS, CHAT_MAX_QUEUED, CHAT_REPLIES_PER_MINUTE,
+    CHAT_RETENTION_DAYS, REASON_SESSION_ENDED,
 };
 pub use connections_ops::{LIST_CONNECTIONS, REVOKE_CONNECTION, SWITCH_OFF_CONNECTION};
 pub use contributions::MANAGE;
@@ -87,7 +88,7 @@ pub const SLOW_DOWN_SECONDS: i32 = 5;
 pub const DEVICE_LOOKUPS_PER_MINUTE: u32 = 30;
 /// The name shown for a device request that stated none, as for a
 /// registration without `client_name`.
-pub const DEFAULT_APP: &str = "AI app";
+pub const DEFAULT_APP: &str = "AI bot";
 /// Base Step-up operation: approving an AI connection, on either consent
 /// page. Tenants turn it on; the policy decides, never this module.
 pub const STEP_UP_APPROVE: &str = "core.agent.connection.approve";
@@ -314,10 +315,11 @@ pub(crate) fn end_reason_status(reason: Option<&str>) -> String {
 pub(crate) fn refusal_reason(code: &str) -> &'static str {
     match code {
         "ai_switched_off" => "app is switched off",
+        "ai_session_ended" => "the browser session ended",
         "ai_tenant_off" => "AI Connect is turned off for this tenant",
         "tenant_unavailable" => "working tenant is unavailable",
         "forbidden" => "permission denied",
-        "channel_not_allowed" => "this action is not available to this AI app",
+        "channel_not_allowed" => "this action is not available to this AI bot",
         "review_required" => "requires review before saving",
         "step_up_required" => "2FA confirmation required",
         "connection_ended:password_reset" => "connection ended (you reset your password)",
@@ -2721,7 +2723,7 @@ inventory::submit! {
     bilibi_module_registry::Module {
         id: "core/agent", layer: bilibi_module_registry::Layer::Core,
         dependencies: &["base/database", "base/settings", "base/session", "base/tenancy", "base/integration", "base/agent_api", "base/records", "base/audit", "base/authz", "base/party_ids", "base/ui", "base/menu", "base/personal_data", "base/datetime", "base/locale", "base/system", "base/step_up", "base/queue", "base/schedule", "base/tiling", "core/user", "core/company"],
-        migrations: &[MIGRATION, SELF_REPORT_MIGRATION, ("core-agent-access-003-client-identity", include_str!("../migrations/003-client-identity.sql")), ("core-agent-access-004-client-registration", include_str!("../migrations/004-client-registration.sql")), ("core-agent-access-005-provider-access", include_str!("../migrations/005-provider-access.sql")), ("core-agent-access-006-session-switch", include_str!("../migrations/006-session-switch.sql")), ("core-agent-access-007-session-holder-id", include_str!("../migrations/007-session-holder-id.sql")), ("core-agent-access-008-pending-authorization", include_str!("../migrations/008-pending-authorization.sql")), ("core-agent-access-009-connection-end-reason", include_str!("../migrations/009-connection-end-reason.sql")), ("core-agent-access-010-approved-session", include_str!("../migrations/010-approved-session.sql")), ("core-agent-access-011-device-resource", include_str!("../migrations/011-device-resource.sql")), ("core-agent-access-012-device-expiry-index", include_str!("../migrations/012-device-expiry-index.sql")), ("core-agent-access-013-acting-membership", include_str!("../migrations/013-acting-membership.sql")), ("core-agent-access-014-save-without-asking", include_str!("../migrations/014-save-without-asking.sql")), ("core-agent-access-015-confirmations", include_str!("../migrations/015-confirmations.sql")), ("core-agent-access-016-connection-permissions", include_str!("../migrations/016-connection-permissions.sql")), ("core-agent-access-017-portable-identity", include_str!("../migrations/017-portable-identity.sql")), ("core-agent-access-018-confirmation-target", include_str!("../migrations/018-confirmation-target.sql")), ("core-agent-access-019-confirmation-cancelled-by", include_str!("../migrations/019-confirmation-cancelled-by.sql")), ("core-agent-access-020-agent-chat", include_str!("../migrations/020-agent-chat.sql")), ("core-agent-access-021-chat-view-grant", include_str!("../migrations/021-chat-view-grant.sql")), ("core-agent-access-022-refusal-details", include_str!("../migrations/022-refusal-details.sql")), ("core-agent-access-023-chat-title-derived", include_str!("../migrations/023-chat-title-derived.sql")), ("core-agent-access-024-refresh-successor", include_str!("../migrations/024-refresh-successor.sql"))],
+        migrations: &[MIGRATION, SELF_REPORT_MIGRATION, ("core-agent-access-003-client-identity", include_str!("../migrations/003-client-identity.sql")), ("core-agent-access-004-client-registration", include_str!("../migrations/004-client-registration.sql")), ("core-agent-access-005-provider-access", include_str!("../migrations/005-provider-access.sql")), ("core-agent-access-006-session-switch", include_str!("../migrations/006-session-switch.sql")), ("core-agent-access-007-session-holder-id", include_str!("../migrations/007-session-holder-id.sql")), ("core-agent-access-008-pending-authorization", include_str!("../migrations/008-pending-authorization.sql")), ("core-agent-access-009-connection-end-reason", include_str!("../migrations/009-connection-end-reason.sql")), ("core-agent-access-010-approved-session", include_str!("../migrations/010-approved-session.sql")), ("core-agent-access-011-device-resource", include_str!("../migrations/011-device-resource.sql")), ("core-agent-access-012-device-expiry-index", include_str!("../migrations/012-device-expiry-index.sql")), ("core-agent-access-013-acting-membership", include_str!("../migrations/013-acting-membership.sql")), ("core-agent-access-014-save-without-asking", include_str!("../migrations/014-save-without-asking.sql")), ("core-agent-access-015-confirmations", include_str!("../migrations/015-confirmations.sql")), ("core-agent-access-016-connection-permissions", include_str!("../migrations/016-connection-permissions.sql")), ("core-agent-access-017-portable-identity", include_str!("../migrations/017-portable-identity.sql")), ("core-agent-access-018-confirmation-target", include_str!("../migrations/018-confirmation-target.sql")), ("core-agent-access-019-confirmation-cancelled-by", include_str!("../migrations/019-confirmation-cancelled-by.sql")), ("core-agent-access-020-agent-chat", include_str!("../migrations/020-agent-chat.sql")), ("core-agent-access-021-chat-view-grant", include_str!("../migrations/021-chat-view-grant.sql")), ("core-agent-access-022-refusal-details", include_str!("../migrations/022-refusal-details.sql")), ("core-agent-access-023-chat-title-derived", include_str!("../migrations/023-chat-title-derived.sql")), ("core-agent-access-024-refresh-successor", include_str!("../migrations/024-refresh-successor.sql")), ("core-agent-access-025-chat-heard", include_str!("../migrations/025-chat-heard.sql"))],
         services: &[bilibi_module_registry::Service { id: "core/agent.grants", factory: |services| {
             let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
             let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;

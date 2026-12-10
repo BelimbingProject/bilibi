@@ -860,7 +860,8 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "chat_next",
-            "Collect staff chat messages addressed to this AI connection in its current working tenant. Waits up to 25 seconds for a new message without holding a database connection; delivers at least once with stable message_ids until acknowledged in ack (at most 100 IDs per call).",
+            // TODO(copy): the last sentence tells the harness to keep polling.
+            "Collect staff chat messages addressed to this AI connection in its current working tenant. Waits up to 25 seconds for a new message without holding a database connection; delivers at least once with stable message_ids until acknowledged in ack (at most 100 IDs per call). Keep calling this tool while the conversation should receive messages: wait, then call again. Stopping leaves new messages queued.",
             json!({
                 "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 25, "description": "Wait up to 25 seconds for a new message before returning."},
                 "ack": {"type": "array", "maxItems": 100, "items": {"type": "string", "pattern": "^[0-9a-f]{32}$"}, "description": "Optional message_ids previously delivered to this connection to acknowledge as Read (at most 100 per call)."},

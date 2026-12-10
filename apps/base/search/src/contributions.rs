@@ -159,7 +159,7 @@ fn answer(found: &Found, page: Option<(Option<&str>, u64, u64)>) -> Value {
         "too_short": found.short,
         "min_chars": found.min_chars,
         "too_broad": found.broad,
-        "hits": found.hits.iter().map(|hit| json!({
+            "hits": found.hits.iter().map(|hit| json!({
             "kind": hit.kind.id, "kind_label": hit.kind.label, "record_kind": hit.kind.record_kind, "id": hit.id, "title": hit.title,
             "detail": hit.detail, "state": hit.state, "link": hit.href, "updated": hit.updated.and_then(iso),
         })).collect::<Vec<_>>(),
@@ -205,13 +205,19 @@ impl ReadHandler for Records {
                 let found = search.suggest_on(tx, scope, text).await?;
                 return Ok(Output::Data(Data::Json(answer(&found, None))));
             }
-            let kind = input["kind"].as_str().filter(|kind| !kind.is_empty());
-            if kind.is_some_and(|kind| search.kind(kind).is_none()) {
-                return Err(bilibi_agent_api::invalid(
-                    "kind",
-                    "is not a kind of record search knows",
-                ));
-            }
+            let requested = input["kind"].as_str().filter(|kind| !kind.is_empty());
+            let kind = match requested {
+                Some(name) => match search.kind(name) {
+                    Some(kind) => Some(kind.id),
+                    None => {
+                        return Err(bilibi_agent_api::invalid(
+                            "kind",
+                            "is not a kind of record search knows",
+                        ))
+                    }
+                },
+                None => None,
+            };
             let page = input["page"].as_u64().unwrap_or(1).max(1);
             let page_size = input["page_size"].as_u64().unwrap_or(25).clamp(1, 100);
             let found = search
@@ -229,7 +235,7 @@ fn input_schema() -> Value {
     json!({"type":"object","required":["q"],"properties":{
         "q":{"type":"string","maxLength":1000,"description":"What to find: a name, code or other words of the record. Each word matches the start of a word; \"a phrase\" in quotes matches in order, -word leaves records with it out. The first 200 characters and 8 words count."},
         "mode":{"type":"string","enum":["page","suggest"],"description":"page, the default: one page of every hit, with how many records each kind matched. suggest: the best few of each kind, as the search box shows them while typing; kind, page and page_size do not apply."},
-        "kind":{"type":"string","maxLength":64,"description":"Only this kind of record: a kind id from counts, such as persons or companies."},
+        "kind":{"type":"string","maxLength":64,"description":"Only this kind of record. Use the spelling a reference uses, such as company or person. A kind from counts works too, including the list table id such as companies."},
         "page":{"type":"integer","minimum":1,"maximum":MAX_PAGE},
         "page_size":{"type":"integer","minimum":1,"maximum":100}}})
 }
