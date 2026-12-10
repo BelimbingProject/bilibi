@@ -38,7 +38,8 @@ Every example under `apps/**/examples` that checks and exits runs, each on its o
 | Example programs (`examples/<name>.rs` or `examples/<name>/`) | The walkthroughs built from them, plus the smoke set |
 | Lines of the runner's `WALKTHROUGHS`, `NOT_RUN` or `KNOWN_FAILURES` lists | The walkthroughs on those lines, plus the smoke set |
 | Cosmetic files: CSS, static assets (images, fonts, icons), `README.md`, outside the sensitive areas | The smoke set |
-| Any other path the selector cannot map, the sensitive areas (`SENSITIVE`: permissions, tenant isolation, privacy, audit, data, migrations, AI Connect, any `Cargo.toml` or `Cargo.lock`), or `walkthroughs.yml` itself | Every walkthrough, except the `NIGHTLY` ones unless their module changed |
+| Any other shared path the selector cannot map | The smoke set |
+| The sensitive areas (`SENSITIVE`: permissions, tenant isolation, privacy, audit, data, migrations, AI Connect, any `Cargo.toml` or `Cargo.lock`), or `walkthroughs.yml` itself | Every walkthrough, except the `NIGHTLY` ones unless their module changed |
 | The signed-in shell's browser code (`apps/base/ui/assets/shell.js`), beside nothing but files the first two rows name | `shell-browser`, plus the smoke set |
 | The shell's template (`apps/base/ui/templates/shell.html`), with or without its browser code, beside nothing but files the first two rows name | `shell-browser`, `no-desk` and every walkthrough whose example names an id or `data-role` the template draws, plus the smoke set |
 
