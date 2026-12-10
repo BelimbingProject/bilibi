@@ -36,7 +36,7 @@ pub(crate) fn bind(layouts: Arc<Layouts>) -> Result<(), RegistryError> {
         .map_err(|_| RegistryError::Contribution("shared workspace contracts already bound".into()))
 }
 
-fn layouts() -> bilibi_agent_api::Result<&'static Layouts> {
+pub(crate) fn layouts() -> bilibi_agent_api::Result<&'static Layouts> {
     LAYOUTS.get().map(Arc::as_ref).ok_or(Error::Internal.into())
 }
 

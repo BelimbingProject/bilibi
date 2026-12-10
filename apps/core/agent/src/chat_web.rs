@@ -110,6 +110,7 @@ struct ChatListView {
     table: Html,
     pagination: Html,
     composer: Html,
+    aside: Html,
 }
 
 pub(crate) struct ChatListPage {
@@ -174,6 +175,7 @@ impl ChatListPage {
                     table: Html::EMPTY,
                     pagination: Html::EMPTY,
                     composer: Html::EMPTY,
+                    aside: Html::EMPTY,
                 }
                 .render()
                 .map_err(|_| Error::Internal);
@@ -321,6 +323,7 @@ impl ChatListPage {
             table,
             pagination,
             composer,
+            aside: crate::chat_panels::aside(&self.pages, db, scope, Html::EMPTY).await?,
         }
         .render()
         .map_err(|_| Error::Internal)
@@ -333,12 +336,15 @@ impl LiveState<Scope, Error> for ChatListPage {
         vec![
             self.pages.access.subscribe_chat(),
             self.pages.access.subscribe_connections(),
+            self.pages.reviews.watch_pages(),
+            bilibi_tiling::subscribe(),
         ]
     }
 
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let mut redirect = None;
+            let mut events = Vec::new();
             match request.input {
                 LiveInput::Params(params) => {
                     self.state =
@@ -361,6 +367,16 @@ impl LiveState<Scope, Error> for ChatListPage {
                         let values =
                             params::string_values_checked(payload, 32).map_err(Error::refused)?;
                         self.state.put_page(values.get("page").map(String::as_str));
+                    }
+                    "app-frame" => {
+                        events = crate::chat_panels::review_bridge(
+                            &self.pages,
+                            request.db,
+                            request.scope,
+                            payload,
+                        )
+                        .await?
+                        .events;
                     }
                     "grid" => {
                         let values =
@@ -411,6 +427,7 @@ impl LiveState<Scope, Error> for ChatListPage {
                 html,
                 query: self.state.to_params(),
                 redirect,
+                events,
                 ..LiveBody::default()
             })
         })
@@ -429,6 +446,7 @@ struct ChatDetailView {
     can_send: bool,
     thread: Html,
     composer: Html,
+    aside: Html,
 }
 
 pub(crate) struct ChatDetailPage {
@@ -502,6 +520,7 @@ impl ChatDetailPage {
                     can_send: false,
                     thread: Html::EMPTY,
                     composer: Html::EMPTY,
+                    aside: Html::EMPTY,
                 }
                 .render()
                 .map_err(|_| Error::Internal);
@@ -650,6 +669,7 @@ impl ChatDetailPage {
             can_send,
             thread,
             composer,
+            aside: crate::chat_panels::aside(&self.pages, db, scope, Html::EMPTY).await?,
         }
         .render()
         .map_err(|_| Error::Internal)
@@ -661,6 +681,8 @@ impl LiveState<Scope, Error> for ChatDetailPage {
         let mut subs = vec![
             self.pages.access.subscribe_chat(),
             self.pages.access.subscribe_connections(),
+            self.pages.reviews.watch_pages(),
+            bilibi_tiling::subscribe(),
         ];
         if let Some(viewer) = &self.viewer {
             subs.push(self.pages.access.subscribe_liveness(viewer));
@@ -670,6 +692,7 @@ impl LiveState<Scope, Error> for ChatDetailPage {
 
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut events = Vec::new();
             match request.input {
                 LiveInput::Params(params) => {
                     self.before_seq = parse_before_seq(params);
@@ -722,6 +745,16 @@ impl LiveState<Scope, Error> for ChatDetailPage {
                             }
                         }
                     }
+                    "app-frame" => {
+                        events = crate::chat_panels::review_bridge(
+                            &self.pages,
+                            request.db,
+                            request.scope,
+                            payload,
+                        )
+                        .await?
+                        .events;
+                    }
                     _ => {}
                 },
                 _ => {}
@@ -729,6 +762,7 @@ impl LiveState<Scope, Error> for ChatDetailPage {
             let html = self.view(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
+                events,
                 ..LiveBody::default()
             })
         })

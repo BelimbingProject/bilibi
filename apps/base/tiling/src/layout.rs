@@ -315,6 +315,21 @@ impl Layout {
     /// sidebar: the second page takes the right half, the third the bottom of
     /// that half, the fourth the bottom of the left half, and so on.
     pub fn open(&mut self, path: &str, at: At<'_>, viewport: (f64, f64)) -> String {
+        self.open_placed(path, at, viewport, false, 0.5)
+    }
+
+    /// Opens `path` like [`Layout::open`]. `beside` forces a side-by-side
+    /// split, and `first_share` is the existing tile's share of it (the new
+    /// tile takes the rest), clamped to the same range as a resize. The AI
+    /// chat tag uses this so the chat tile is narrower than the page.
+    pub fn open_placed(
+        &mut self,
+        path: &str,
+        at: At<'_>,
+        viewport: (f64, f64),
+        beside: bool,
+        first_share: f64,
+    ) -> String {
         let leaf = self.new_leaf(path);
         let id = leaf.id.clone();
         let Some(root) = &self.root else {
@@ -346,7 +361,7 @@ impl Layout {
             .iter()
             .find(|(leaf, _)| leaf.id == target)
             .map_or(Rect::FULL, |(_, rect)| *rect);
-        let direction = if rect.w * vw >= rect.h * vh {
+        let direction = if beside || rect.w * vw >= rect.h * vh {
             Direction::H
         } else {
             Direction::V
@@ -357,7 +372,7 @@ impl Layout {
             *node = Node::Split(Split {
                 id: split_id,
                 direction,
-                ratio: 0.5,
+                ratio: clamp_ratio(first_share),
                 first: Box::new(existing),
                 second: Box::new(Node::Leaf(leaf)),
             });

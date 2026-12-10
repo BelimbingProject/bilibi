@@ -6,6 +6,7 @@
 {% if unavailable %}
 {% call feedback::alert(kind=bilibi_ui::StatusKind::Info, id="ai-chat-impersonating") %}AI Chat is not available while viewing as someone else.{% endcall %}
 {% else %}
+{{ aside }}
 {% if !tenant_ai_enabled %}
 {% call feedback::alert(kind=bilibi_ui::StatusKind::Info, id="ai-chat-tenant-off") %}An administrator turned AI Connect off in this tenant. You can read past conversations, and sending resumes when AI Connect is turned back on.{% endcall %}
 {% endif %}

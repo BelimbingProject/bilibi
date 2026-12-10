@@ -20,7 +20,8 @@
 #   scripts/run-walkthroughs.sh --unmount     remove any fixture container left mounted
 #
 # WALKTHROUGH_GROUP=base|privacy|core|web|mounted runs one group. CI instead runs the
-# walkthroughs scripts/select-walkthroughs.py picks, spread over jobs by time.
+# walkthroughs scripts/select-walkthroughs.py picks, spread over jobs by time,
+# with `reports` in its own job (docs/runtime-parity.md).
 # WALKTHROUGH_PARALLEL runs that many walkthroughs at once (default 1; CI uses
 # 3), each with its own database, port and log, and each one's output is printed
 # in one block when it ends. The mounted group always runs one at a time, after
@@ -173,6 +174,7 @@ WALKTHROUGHS=(
   'core|affiliation-exact-lookup|apps/core/affiliation|exact-contact-lookup-walkthrough|migrate|BILIBI_AFFILIATION_DEMO=disposable|-'
   'core|agent-access|apps/core/agent|agent-access-walkthrough|migrate|BILIBI_DISPOSABLE_AGENT_ACCESS_DEMO=yes|-'
   'core|agent-chat|apps/core/agent|agent-chat-walkthrough|migrate|BILIBI_DISPOSABLE_AGENT_CHAT_DEMO=yes|-'
+  'core|agent-chat-show|apps/core/agent|agent-chat-show-walkthrough|migrate|BILIBI_DISPOSABLE_AGENT_SHOW_DEMO=yes|-'
   'core|company-search-punctuation|apps/core/company|search-punctuation|seed|BILIBI_SEARCH_PUNCTUATION=disposable|-'
   'core|company-list-bounds|apps/core/company|company-list-bounds|seed|BILIBI_COMPANY_LIST_BOUNDS=disposable|-'
   'core|company-duplicate-bounds|apps/core/company|company-duplicate-bounds|seed|BILIBI_COMPANY_DUPLICATE_BOUNDS=disposable|-'

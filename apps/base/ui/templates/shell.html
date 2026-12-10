@@ -83,6 +83,15 @@
 </span>
 {% endif %}
 </div></footer>
+<dialog id="app-ai-leave" aria-modal="true" aria-labelledby="app-ai-leave-title" role="alertdialog" class="mx-auto mt-16 mb-4 max-h-[calc(100%-5rem)] w-[calc(100%-2rem)] flex-col overflow-hidden open:flex rounded-xl border border-line bg-surface py-2 text-sm text-ink shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-strong/30 backdrop:bg-ink/40 max-w-md">
+<div id="app-ai-leave-body" class="min-h-0 overflow-y-auto px-panel py-2">
+<h2 id="app-ai-leave-title" class="text-base font-semibold tracking-tight text-ink-strong">Discard changes</h2>
+<div class="mt-3 flex flex-wrap justify-end gap-2">
+{% call ui::button(id="app-ai-leave-cancel", button_type="button") %}Cancel{% endcall %}
+{% call ui::button(id="app-ai-leave-confirm", button_type="button", variant=bilibi_ui::ButtonVariant::Danger) %}Discard changes{% endcall %}
+</div>
+</div>
+</dialog>
 {{ context.page_search|safe }}
 </div>
 </div>

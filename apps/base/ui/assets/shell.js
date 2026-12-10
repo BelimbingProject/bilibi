@@ -98,8 +98,11 @@
       this.root = shell.el;
       this.pending = false;
       this.openPanelId = null;
+      this.baselines = new Map();
+      this.baselinePath = '';
       this.onClick = (event) => this.click(event);
       this.onKey = (event) => this.key(event);
+      this.onFocus = (event) => this.noteField(event.target);
       this.onInput = (event) => { if (event.target.matches('[data-company-filter]')) this.filterCompanies(event.target); };
       this.onChange = (event) => {
         if (event.target.matches('#app-tenant-choice')) event.target.form?.requestSubmit();
@@ -113,6 +116,7 @@
       this.root.addEventListener('input', this.onInput);
       this.root.addEventListener('change', this.onChange);
       this.root.addEventListener('submit', this.onSubmit);
+      this.root.addEventListener('focusin', this.onFocus);
       this.apply();
     }
 
@@ -124,6 +128,7 @@
       this.root.removeEventListener('input', this.onInput);
       this.root.removeEventListener('change', this.onChange);
       this.root.removeEventListener('submit', this.onSubmit);
+      this.root.removeEventListener('focusin', this.onFocus);
     }
 
     // The bell's dropdown is Core's `shell.notifications` embed and a status
@@ -179,9 +184,16 @@
       if (back) back.value = `${window.location.pathname}${window.location.search}`;
     }
     click(event) {
+      const leave = event.target.closest?.('#app-ai-leave button');
+      if (leave) {
+        event.preventDefault();
+        this.answerLeave(leave.id === 'app-ai-leave-confirm');
+        return;
+      }
       const button = event.target.closest('button');
       if (button && this.root.contains(button)) {
         if (button.matches('[data-account-toggle], [data-timezone-toggle], [data-company-toggle], [data-notifications-toggle], [data-statusbar-toggle]')) {
+          if (button.id === 'app-ai-tag' && this.openAiChat()) return;
           this.toggle(button);
           return;
         }
@@ -204,6 +216,12 @@
       if (open && !open.contains(event.target)) this.close(open);
     }
     key(event) {
+      const dialog = document.getElementById('app-ai-leave');
+      if (dialog?.open && event.key === 'Escape') {
+        event.preventDefault();
+        this.answerLeave(false);
+        return;
+      }
       const panel = this.openPanel();
       if (!panel) return;
       if (event.key === 'Escape') {
@@ -286,6 +304,106 @@
         panel.hidden = !open;
         this.trigger(panel)?.setAttribute('aria-expanded', String(open));
       }
+    }
+
+    // The AI tag opens the chat page beside the current page. On the chat page
+    // itself, and when the person cannot open AI Chat, the panel still opens.
+    // TODO(copy): the leave dialog's title reuses "Discard changes" and has no sentence.
+    openAiChat() {
+      const chat = document.getElementById('app-ai')?.dataset.aiChat;
+      if (!chat || !this.shell.isServedUrl(WORKSPACE)) return false;
+      const path = chat.split('?')[0];
+      if (!this.shell.isServedUrl(path)) return false;
+      const {pathname} = window.location;
+      const onChat = pathname === '/ai/chat' || pathname.startsWith('/ai/chat/');
+      const workspace = pathname === WORKSPACE || pathname.startsWith(`${WORKSPACE}/`);
+      if (onChat && !workspace) return false;
+      if (!workspace && this.contentDirty()) {
+        this.pendingChat = chat;
+        const dialog = document.getElementById('app-ai-leave');
+        if (dialog && !dialog.open) {
+          dialog.showModal();
+          dialog.querySelector('#app-ai-leave-cancel')?.focus();
+          return true;
+        }
+      }
+      this.openChatWorkspace(chat);
+      return true;
+    }
+    notePage() {
+      if (this.baselinePath !== window.location.pathname) {
+        this.baselinePath = window.location.pathname;
+        this.baselines = new Map();
+      }
+    }
+    // Remember the field as it was when focus entered it. A live re-render can
+    // copy the typed value into the attribute, which would hide the edit.
+    noteField(el) {
+      if (!el || !el.form) return;
+      const content = document.getElementById('app-content');
+      if (!content || !content.contains(el)) return;
+      this.notePage();
+      const key = el.id || el.name;
+      if (!key || this.baselines.has(key)) return;
+      this.baselines.set(key, this.fieldBaseline(el));
+    }
+    fieldBaseline(el) {
+      if (el.type === 'checkbox' || el.type === 'radio') return String(el.defaultChecked);
+      if (el.tagName === 'SELECT') return [...el.options].map((option) => option.defaultSelected).join(',');
+      return el.defaultValue;
+    }
+    contentDirty() {
+      const root = document.getElementById('app-content');
+      if (!root) return false;
+      this.notePage();
+      for (const form of root.querySelectorAll('form')) {
+        for (const el of form.elements) {
+          if (this.fieldDirty(el)) return true;
+        }
+      }
+      return false;
+    }
+    fieldDirty(el) {
+      if (!el || el.disabled || el.type === 'hidden' || el.type === 'submit' || el.type === 'button') return false;
+      const key = el.id || el.name;
+      const remembered = key && this.baselines.has(key) ? this.baselines.get(key) : null;
+      if (el.type === 'checkbox' || el.type === 'radio') {
+        return (remembered ?? String(el.defaultChecked)) !== String(el.checked);
+      }
+      if (el.tagName === 'SELECT') {
+        const now = [...el.options].map((option) => option.selected).join(',');
+        const base = remembered ?? [...el.options].map((option) => option.defaultSelected).join(',');
+        return now !== base;
+      }
+      if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+        return (remembered ?? el.defaultValue) !== el.value;
+      }
+      return false;
+    }
+    answerLeave(discard) {
+      const dialog = document.getElementById('app-ai-leave');
+      const chat = this.pendingChat;
+      this.pendingChat = null;
+      if (dialog?.open) dialog.close();
+      if (discard && chat) this.openChatWorkspace(chat);
+    }
+    openChatWorkspace(chat) {
+      const {pathname, search} = window.location;
+      const workspace = pathname === WORKSPACE || pathname.startsWith(`${WORKSPACE}/`);
+      const params = workspace
+        ? new URLSearchParams(search)
+        : new URLSearchParams({t: leaf(pathname + search), inplace: '1'});
+      params.set('open', chat);
+      params.set('beside', '1');
+      params.set('focus', '/ai/chat');
+      if (workspace) {
+        document.dispatchEvent(new CustomEvent('bilibi:patch', {
+          cancelable: true,
+          detail: {path: pathname, params: Object.fromEntries(params)},
+        }));
+        return;
+      }
+      window.location.assign(`${WORKSPACE}?${params}`);
     }
   }
 

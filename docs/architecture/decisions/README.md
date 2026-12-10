@@ -83,6 +83,7 @@ Every record has these parts, in this order: Context, Decision, Rejected alterna
 | [39 Universal contract-driven imports, AI Connect fast load and live run controls](./39-universal-ai-bulk-imports.md) | Accepted |
 | [40 AI chat is transport, not an operation contract](./40-ai-chat-is-transport-not-operation-contract.md) | Accepted; implemented |
 | [41 In-app AI chat is a thin interface; Bilibi runs no AI harness](./41-in-app-ai-chat-is-a-thin-interface.md) | Accepted |
+| [42 The AI bot chat is a page in the workspace](./42-ai-bot-chat-window.md) | Accepted; implemented |
 
 ### Scheduled work
 

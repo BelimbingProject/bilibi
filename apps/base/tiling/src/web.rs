@@ -3,9 +3,12 @@
 //! The tree is always in the URL: `?t=` carries the layout after every change,
 //! so a reload or a copied address reproduces the screen, and Back and Forward
 //! work at the workspace level. Shared workspaces open at
-//! `/workspace/shared/{shared}`. `?open=` adds a page to the largest tile;
-//! `inplace=1` returns to the last page when a workspace entered from a page
-//! closes down to one tile.
+//! `/workspace/shared/{shared}`. `?open=` adds a page to the largest tile.
+//! `beside=1` opens it side by side and narrower, and `focus` names a path
+//! prefix to focus instead of adding a second tile. `inplace=1` returns to
+//! the last page when a workspace entered from a page closes down to one
+//! tile. A `show_page` event moves the main tile, or opens a new one, and
+//! pushes one history entry so Back returns to the previous page.
 //!
 //! Each tile shows its page in a same-origin frame at the page's own URL; the
 //! tile is judged by that route's access before the frame is drawn, so a tile
@@ -41,7 +44,7 @@ use bilibi_ui::{
     lists::EmptyState,
     page::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
-        PageFuture, PageRequest,
+        PageFuture, PageRequest, Subscription,
     },
     BuiltinColumn, Button, ButtonVariant, Field, FlashMap, Html, ListColumns, StatusKind, Tab,
     NO_FLASH,
@@ -307,6 +310,19 @@ enum Event {
     ClearFlash {
         key: String,
     },
+    /// The chat window asked this workspace to show a page. `place` is
+    /// `main` or `tile`. `from` is the tile the request came from, when a
+    /// Show link in a tile was clicked. `anchor` is the chat path, so the
+    /// main tile is the largest tile that is not the chat.
+    ShowPage {
+        path: String,
+        #[serde(default)]
+        place: String,
+        #[serde(default)]
+        from: String,
+        #[serde(default)]
+        anchor: String,
+    },
 }
 
 /// Which address the workspace is at: an ad-hoc tree or a shared one. The address decides the route path the page answers at.
@@ -425,7 +441,13 @@ impl Workspace {
             }
         }
         if let Some(path) = params.get("open") {
-            workspace.open_page(core, standing, path);
+            workspace.open_requested(
+                core,
+                standing,
+                path,
+                params.get("beside").map(String::as_str) == Some("1"),
+                params.get("focus").map(String::as_str),
+            );
         }
         Ok(workspace)
     }
@@ -450,6 +472,38 @@ impl Workspace {
         self.keep_focus();
     }
 
+    /// Tiles `path`. `beside` opens it to the side, narrower than the page it
+    /// splits, and focuses a tile already under `focus` instead of adding one.
+    fn open_requested(
+        &mut self,
+        core: &Core,
+        standing: &Standing,
+        path: &str,
+        beside: bool,
+        focus: Option<&str>,
+    ) {
+        if beside {
+            if let Some(prefix) = focus.filter(|prefix| {
+                crate::layout::page_path(prefix)
+                    && (path == *prefix || path.starts_with(&format!("{prefix}/")))
+            }) {
+                if let Some(id) = self
+                    .layout
+                    .leaves()
+                    .iter()
+                    .find(|leaf| crate::show::under_anchor(&leaf.path, prefix))
+                    .map(|leaf| leaf.id.clone())
+                {
+                    self.focus(&id);
+                    return;
+                }
+            }
+            self.open_beside(core, standing, path);
+            return;
+        }
+        self.open_page(core, standing, path);
+    }
+
     /// Tiles `path` in place: it takes half of the largest tile. It accepts
     /// what a tile shows, a served page this account may open, except the
     /// workspace itself.
@@ -459,6 +513,31 @@ impl Workspace {
             && core.reach(standing, path) == Reach::Open
         {
             self.tile(path, At::Largest);
+        } else {
+            self.flash = Some((
+                StatusKind::Error,
+                format!("{path} cannot be opened in a tile."),
+            ));
+        }
+    }
+
+    /// The chat tile: side by side, with the page keeping most of the width.
+    fn open_beside(&mut self, core: &Core, standing: &Standing, path: &str) {
+        if crate::layout::page_path(path)
+            && !workspace_page(path)
+            && core.reach(standing, path) == Reach::Open
+        {
+            let id = self.layout.open_placed(
+                path,
+                At::Largest,
+                self.viewport,
+                true,
+                crate::show::BESIDE_SHARE,
+            );
+            self.picker_open = false;
+            self.picker_for = None;
+            self.monocle = false;
+            self.focused = Some(id);
         } else {
             self.flash = Some((
                 StatusKind::Error,
@@ -500,6 +579,69 @@ impl Workspace {
         }
     }
 
+    fn paths(&self) -> Vec<String> {
+        self.layout
+            .leaves()
+            .iter()
+            .map(|leaf| leaf.path.clone())
+            .collect()
+    }
+
+    /// The largest tile that `skip` does not name.
+    fn largest_except(&self, skip: impl Fn(&str, &str) -> bool) -> Option<String> {
+        let (vw, vh) = self.viewport;
+        let rects = self.layout.rects();
+        rects
+            .leaves
+            .iter()
+            .filter(|(leaf, _)| !skip(&leaf.id, &leaf.path))
+            .max_by(|(_, a), (_, b)| {
+                let area = |rect: &Rect| rect.w * vw * rect.h * vh;
+                area(a).total_cmp(&area(b))
+            })
+            .map(|(leaf, _)| leaf.id.clone())
+    }
+
+    /// Moves the main tile to `path`, or opens a new tile. The frame replaces
+    /// its document, so this event is the one history entry Back uses.
+    fn show_page(
+        &mut self,
+        core: &Core,
+        standing: &Standing,
+        path: &str,
+        place: &str,
+        from: &str,
+        anchor: &str,
+    ) {
+        if !crate::show::page_target(path) || core.reach(standing, path) != Reach::Open {
+            self.flash = Some((
+                StatusKind::Error,
+                format!("{path} cannot be opened in a tile."),
+            ));
+            return;
+        }
+        if place == "tile" {
+            self.tile(path, At::Largest);
+            return;
+        }
+        let target = self.largest_except(|id, tile| {
+            (!from.is_empty() && id == from) || crate::show::under_anchor(tile, anchor)
+        });
+        match target {
+            Some(id) => {
+                self.layout.update_path(&id, path);
+                self.titles.remove(&id);
+                self.focused = Some(id.clone());
+                self.monocle = false;
+                self.pushes.push((
+                    "tile_navigate",
+                    serde_json::json!({ "id": id, "path": path }),
+                ));
+            }
+            None => self.tile(path, At::Largest),
+        }
+    }
+
     fn flash(&mut self, kind: StatusKind, message: impl Into<String>) {
         self.flash = Some((kind, message.into()));
     }
@@ -538,6 +680,12 @@ impl Workspace {
                     }
                 }
             }
+            Event::ShowPage {
+                path,
+                place,
+                from,
+                anchor,
+            } => self.show_page(core, standing, &path, &place, &from, &anchor),
             Event::FocusTile { id } => self.focus(&id),
             Event::FocusDirection { side: s } => {
                 if let (Some(s), Some(id)) = (side(&s), self.focused.clone()) {
@@ -1133,6 +1281,7 @@ pub(crate) struct SharedActions<'a> {
 struct Mounted {
     core: Arc<Core>,
     workspace: Workspace,
+    desk: crate::show::Desk,
 }
 
 impl Page<Scope, Error> for Pages {
@@ -1189,14 +1338,14 @@ impl Page<Scope, Error> for Pages {
             let state: Box<dyn LiveState<Scope, Error>> = match request.operation {
                 "index" => {
                     let standing = self.0.standing(request.db, scope).await?;
+                    let workspace =
+                        Workspace::load(&self.0, &standing, &merged(&request), request.framed)?;
+                    let desk =
+                        crate::show::Desk::attach(scope.tenant(), scope.user(), &workspace.paths());
                     Box::new(Mounted {
                         core: self.0.clone(),
-                        workspace: Workspace::load(
-                            &self.0,
-                            &standing,
-                            &merged(&request),
-                            request.framed,
-                        )?,
+                        workspace,
+                        desk,
                     })
                 }
                 "shared_layouts" => Box::new(crate::shared_web::Mounted::new(
@@ -1212,6 +1361,10 @@ impl Page<Scope, Error> for Pages {
 }
 
 impl LiveState<Scope, Error> for Mounted {
+    fn subscriptions(&mut self) -> Vec<Subscription> {
+        vec![crate::show::subscribe()]
+    }
+
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let standing = self.core.standing(request.db, request.scope).await?;
@@ -1228,6 +1381,10 @@ impl LiveState<Scope, Error> for Mounted {
                     // the tiles on screen keep their ids and frames.
                     let mut values = values.clone();
                     let open = values.remove("open");
+                    let beside = values.get("beside").map(String::as_str) == Some("1");
+                    let focus = values.get("focus").cloned();
+                    values.remove("beside");
+                    values.remove("focus");
                     let framed = self.workspace.framed;
                     let previous = std::mem::replace(
                         &mut self.workspace,
@@ -1247,7 +1404,13 @@ impl LiveState<Scope, Error> for Mounted {
                         && self.workspace.focused == previous.focused
                         && self.workspace.layout.count() > 1;
                     if let Some(path) = open.filter(|_| !framed) {
-                        self.workspace.open_page(&self.core, &standing, &path);
+                        self.workspace.open_requested(
+                            &self.core,
+                            &standing,
+                            &path,
+                            beside,
+                            focus.as_deref(),
+                        );
                     }
                     self.workspace.shared_columns = previous.shared_columns;
                 }
@@ -1260,7 +1423,20 @@ impl LiveState<Scope, Error> for Mounted {
                 }
             }
             let redirect = self.workspace.leave.take();
-            let events = std::mem::take(&mut self.workspace.pushes);
+            self.desk.sync(&self.workspace.paths());
+            let mut events = std::mem::take(&mut self.workspace.pushes);
+            if matches!(request.input, LiveInput::Refresh) {
+                if let Some(command) = self.desk.take() {
+                    events.push((
+                        "show_page",
+                        serde_json::json!({
+                            "path": command.path,
+                            "place": command.place,
+                            "anchor": command.anchor,
+                        }),
+                    ));
+                }
+            }
             let notice = match &self.workspace.flash {
                 Some((_, message)) if self.workspace.flash != before => message.clone(),
                 _ => String::new(),

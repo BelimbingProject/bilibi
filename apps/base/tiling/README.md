@@ -42,6 +42,19 @@ open shows the refusal instead of a frame.
 - **Narrow screens** (below `lg`) show the focused tile alone with a tab strip
   above to switch; the tree is kept, so widening restores the tiling. The
   sidebar's tile control opens the page normally there (`assets/shell.js`).
+  The AI tag still opens the workspace: the chat tile is one tab.
+
+## The chat tile and showing a page
+
+The AI tag opens the chat page (`/ai/chat`, or the latest conversation) beside the current page. The address carries `open` (the chat path), `beside=1` and `focus=/ai/chat`. `beside=1` forces a side-by-side split and gives the existing tile about two thirds of the width (`BESIDE_SHARE` in `src/show.rs`), so the chat tile is the narrower one. When a tile is already the chat page, or a page under it, the workspace focuses that tile and does not open a second one. `focus` is accepted only when it is the opened path or a prefix of it, so a forged `focus` cannot steal another tile. `open`, `beside` and `focus` are applied once; the stored address keeps `t` and `inplace`.
+
+On a page that is not the workspace, unsaved fields in `#app-content` ask before the tag leaves the page. The dialog reuses Discard changes and Cancel. From the workspace the tag patches the address, so the tiles on screen keep their frames.
+
+The AI bot shows a page with the read `core.agent.chat.show` ([ADR 42](../../../docs/architecture/decisions/42-ai-bot-chat-window.md)). `place` `main` moves the largest tile that is not the chat and not the tile the Show link was clicked in. `place` `tile` opens a new tile at the ordinary half split. `place` `link` does not move a tile: the chat page renders a Show link, and a click inside a tile tells the workspace through the follow channel (`bilibi:workspace:show` in `assets/tiling.js`). The workspace then moves the main tile. One Back step restores the previous page, because the move pushes one workspace address and the frame uses `location.replace`.
+
+The bot moves the main tile only after the person asked to be shown a page, and the call passes that message's `message_id`. The prompt in `apps/core/agent/src/setup_prompt.rs` states the rule. The path is a same-origin Bilibi page the person can open. The workspace checks access again when it applies the move. When no workspace has the chat tile open, the answer says so and is not an error.
+
+The registry is process-local. One person has one current window, the latest tab that mounted `/workspace`. `Desk` is that window. Dropping it closes the window unless a newer tab replaced it.
 
 ## Pinned and shared layouts
 

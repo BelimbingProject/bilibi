@@ -29,7 +29,7 @@
           return;
         }
         if (message.method === 'ui/notifications/initialized') {
-          this.emit('app-frame', {bridge: JSON.stringify({method:'open'})});
+          this.emit('app-frame', {bridge: JSON.stringify({method:'open'}), frame: this.el.id});
           return;
         }
         if (message.method === 'ui/notifications/size-changed') return;
@@ -57,7 +57,7 @@
           return;
         }
         if (message.method === 'tools/call') {
-          this.emit('app-frame', {bridge: JSON.stringify(message)});
+          this.emit('app-frame', {bridge: JSON.stringify(message), frame: this.el.id});
         }
       };
       this.reply = event => {
