@@ -146,8 +146,10 @@ impl Media {
             (asset, roots)
         };
         release_if_idle(db);
-        let _slot = streams::settlements()
-            .acquire()
+        let _slot = self
+            .settlements
+            .clone()
+            .acquire_owned()
             .await
             .map_err(|_| Error::StorageUnavailable)?;
         let opened = storage::open(&roots, &asset.disk, &asset.key)
