@@ -23,22 +23,27 @@ use crate::{
 };
 use crate::{
     Document, File, StoredFile, WriteError, WriteResult, ALLOWED_TYPES, DOWNLOAD, FILE_RECORD,
-    MANAGE, MAX_UPLOAD_BYTES, VIEW,
+    FILE_TYPES, MANAGE, MAX_UPLOAD_BYTES, VIEW,
 };
 use bilibi_artifacts::{Artifacts, Operation, Owner, Reference};
 use bilibi_audit::{record_action, Attribution};
 use bilibi_authz::{authorize_proof, holds_proof};
 use bilibi_database::{Change, Db, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_media::{
-    AttachmentSubject, Media, Rules as MediaRules, ScanState as MediaScanState, SubjectAction,
-    SubjectOwner, Upload as MediaUpload,
+    Attachment, AttachmentSubject, Media, Rules as MediaRules, ScanState as MediaScanState,
+    StreamUpload as MediaStreamUpload, SubjectAction, SubjectOwner, Upload as MediaUpload,
 };
 use bilibi_party_ids::{OrganisationId, PersonId};
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::{AccountKind, PartyProofs, ProofClient, ProofFuture, ReadClient, Scope};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::sync::{Arc, OnceLock};
+use std::{
+    pin::Pin,
+    sync::{Arc, Mutex, OnceLock},
+    task::{Context, Poll},
+};
+use tokio::io::{AsyncRead, AsyncWriteExt, ReadBuf};
 use tokio_postgres::{Client, Row};
 
 /// The stable Artifacts owner id; Base also binds the adapter type.
@@ -90,8 +95,17 @@ impl SubjectOwner for DocumentFiles {
                     &[&scope.tenant(), &subject],
                 )
                 .await?
-                .map(|row| from_row(&row))
-                .ok_or(Error::NotFound)?;
+                .map(|row| from_row(&row));
+            // A streamed upload reserves its ledger row only once its size and
+            // hash are known; staging under the random subject is the same
+            // manage check, and the row binds later use.
+            let Some(row) = row else {
+                return if action == SubjectAction::Upload {
+                    Ok(())
+                } else {
+                    Err(Error::NotFound)
+                };
+            };
             let own = row.stored_by == scope.user()
                 && scope.current_company().map(|company| company.get()) == Some(row.company_id);
             // A held upload: attached, its bytes still only in Media.
@@ -561,8 +575,8 @@ fn media_error(error: bilibi_media::Error) -> WriteError {
 }
 
 /// The upload limit: the tenant's, never above the operator's.
-pub(crate) async fn upload_limit(
-    client: &Client,
+pub(crate) async fn upload_limit<C: tokio_postgres::GenericClient + Sync>(
+    client: &C,
     scope: &Scope,
     settings: &Settings,
 ) -> Result<u64> {
@@ -593,60 +607,359 @@ pub(crate) async fn store(
     queue: &bilibi_queue::Queue,
     upload: Upload<'_>,
 ) -> WriteResult<StoredFile> {
-    let pooled = db.get_mut().await.map_err(Error::from)?;
-    let client: &mut Client = pooled;
-    authorize_proof(&*client, scope, MANAGE).await?;
-    let company = scope.current_company().ok_or(WriteError::field(
-        "file",
-        "can only be stored by someone signed in to a company",
-    ))?;
-    let mut errors = Vec::new();
-    let file_name = model::file_name(&mut errors, upload.file_name);
-    if upload.bytes.is_empty() {
-        errors.push(model::FieldError::new("file", "is empty"));
-    }
-    if !errors.is_empty() {
-        return Err(WriteError::Invalid(errors));
-    }
-    let max_bytes = upload_limit(client, scope, settings).await?;
-    if upload.bytes.len() as u64 > max_bytes {
-        return Err(WriteError::TooLarge { max_bytes });
-    }
-    let allowed = settings
-        .get(&*client, scope, Target::Tenant, ALLOWED_TYPES)
-        .await?
-        .value;
-    let content_type = model::type_of(&file_name)
-        .filter(|t| {
-            allowed
-                .as_array()
-                .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(t)))
-        })
-        .ok_or_else(|| WriteError::field("file", "is not a type of file documents accept"))?;
-    if !model::content_matches(content_type, upload.bytes) {
+    let (company, file_name, max_bytes, content_type, sha256, byte_size, reserved, subject) = {
+        let client: &mut Client = db.get_mut().await.map_err(Error::from)?;
+        authorize_proof(&*client, scope, MANAGE).await?;
+        let company = scope.current_company().ok_or(WriteError::field(
+            "file",
+            "can only be stored by someone signed in to a company",
+        ))?;
+        let mut errors = Vec::new();
+        let file_name = model::file_name(&mut errors, upload.file_name);
+        if upload.bytes.is_empty() {
+            errors.push(model::FieldError::new("file", "is empty"));
+        }
+        if !errors.is_empty() {
+            return Err(WriteError::Invalid(errors));
+        }
+        let max_bytes = upload_limit(client, scope, settings).await?;
+        if upload.bytes.len() as u64 > max_bytes {
+            return Err(WriteError::TooLarge { max_bytes });
+        }
+        let allowed = settings
+            .get(&*client, scope, Target::Tenant, ALLOWED_TYPES)
+            .await?
+            .value;
+        let content_type = model::type_of(&file_name)
+            .filter(|t| {
+                allowed
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(t)))
+            })
+            .ok_or_else(|| WriteError::field("file", "is not a type of file documents accept"))?;
+        if !model::content_matches(content_type, upload.bytes) {
+            return Err(WriteError::field(
+                "file",
+                "does not contain what its name says it is",
+            ));
+        }
+        let sha256: String = Sha256::digest(upload.bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let byte_size = upload.bytes.len() as i64;
+        let subject = uuid::Uuid::new_v4().to_string();
+        let reserved = reserve(
+            client,
+            boundary,
+            queue,
+            scope,
+            company,
+            &subject,
+            &file_name,
+            content_type,
+            &sha256,
+            byte_size,
+        )
+        .await?;
+        (
+            company,
+            file_name,
+            max_bytes,
+            content_type.to_owned(),
+            sha256,
+            byte_size,
+            reserved,
+            subject,
+        )
+    };
+    let staged = media
+        .upload_attachment(
+            db,
+            scope,
+            AttachmentSubject {
+                kind: MEDIA_SUBJECT,
+                id: &subject,
+            },
+            MediaUpload {
+                filename: file_name.clone(),
+                bytes: upload.bytes.to_vec(),
+            },
+            MediaRules {
+                max_bytes: Some(max_bytes),
+                allowed_mime_types: Some(vec![content_type.clone()]),
+            },
+        )
+        .await
+        .map_err(media_error)?;
+    settle(
+        db,
+        scope,
+        boundary,
+        artifacts,
+        media,
+        company,
+        staged,
+        reserved,
+        file_name,
+        content_type,
+        sha256,
+        byte_size,
+        max_bytes,
+        false,
+    )
+    .await
+}
+
+/// [`store`] for a body read from `reader` as it arrives, so an AI upload is
+/// never held whole in memory. Media checks the declared type against the
+/// bytes, counts them against the same limits and hashes them while it writes
+/// them to disk; the ledger row is reserved once the size and hash are known.
+pub(crate) async fn store_stream<R: AsyncRead + Unpin + Send>(
+    db: &mut bilibi_database::Db,
+    scope: &Scope,
+    boundary: &MutationBoundary,
+    artifacts: &Artifacts,
+    media: &Media,
+    settings: &Settings,
+    queue: &bilibi_queue::Queue,
+    file_name: String,
+    reader: R,
+) -> WriteResult<StoredFile> {
+    let stream_max = media.stream_limit(db).await.map_err(media_error)?;
+    let (company, file_name, max_bytes, content_type, types) = {
+        let client: &mut Client = db.get_mut().await.map_err(Error::from)?;
+        authorize_proof(&*client, scope, MANAGE).await?;
+        let company = scope.current_company().ok_or(WriteError::field(
+            "file",
+            "can only be stored by someone signed in to a company",
+        ))?;
+        let mut errors = Vec::new();
+        let file_name = model::file_name(&mut errors, &file_name);
+        if !errors.is_empty() {
+            return Err(WriteError::Invalid(errors));
+        }
+        let max_bytes = upload_limit(client, scope, settings).await?.min(stream_max);
+        let allowed = settings
+            .get(&*client, scope, Target::Tenant, ALLOWED_TYPES)
+            .await?
+            .value;
+        let content_type = model::type_of(&file_name)
+            .filter(|t| {
+                allowed
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(t)))
+            })
+            .ok_or_else(|| WriteError::field("file", "is not a type of file documents accept"))?
+            .to_owned();
+        let types: Vec<String> = allowed
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        (company, file_name, max_bytes, content_type, types)
+    };
+    let subject = uuid::Uuid::new_v4().to_string();
+    let shared = Arc::new(Mutex::new(CheckState::new(&content_type)));
+    let checked = CheckedReader {
+        inner: reader,
+        state: shared.clone(),
+    };
+    let staged = media
+        .upload_attachment_stream(
+            db,
+            scope,
+            AttachmentSubject {
+                kind: MEDIA_SUBJECT,
+                id: &subject,
+            },
+            MediaStreamUpload {
+                filename: file_name.clone(),
+                reader: checked,
+                sha256: None,
+            },
+            MediaRules {
+                max_bytes: Some(max_bytes),
+                allowed_mime_types: Some(types),
+            },
+        )
+        .await
+        .map_err(media_error)?;
+    let (sha256, matches) = {
+        let mut state = shared.lock().map_err(|_| Error::Internal)?;
+        state.finish()
+    };
+    if !matches {
+        if let Err(error) = media.discard_draft(db, scope, &staged.public_id).await {
+            bilibi_module_registry::server_log!(
+                Warning,
+                "warning: a refused document staging file awaits Media cleanup: {error}"
+            );
+        }
         return Err(WriteError::field(
             "file",
             "does not contain what its name says it is",
         ));
     }
-    let sha256: String = Sha256::digest(upload.bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    let byte_size = upload.bytes.len() as i64;
+    let byte_size = staged
+        .file_size
+        .filter(|size| *size > 0)
+        .ok_or_else(|| WriteError::field("file", "is empty or too large"))?;
+    let reserved = {
+        let client: &mut Client = db.get_mut().await.map_err(Error::from)?;
+        reserve(
+            client,
+            boundary,
+            queue,
+            scope,
+            company,
+            &subject,
+            &file_name,
+            &content_type,
+            &sha256,
+            byte_size,
+        )
+        .await?
+    };
+    settle(
+        db,
+        scope,
+        boundary,
+        artifacts,
+        media,
+        company,
+        staged,
+        reserved,
+        file_name,
+        content_type,
+        sha256,
+        byte_size,
+        max_bytes,
+        true,
+    )
+    .await
+}
 
-    let subject = uuid::Uuid::new_v4().to_string();
+/// What the streaming check has seen: the first bytes for the type's
+/// signature, and (for text types) whether every byte so far is text.
+struct CheckState {
+    expected: &'static str,
+    prefix: Vec<u8>,
+    text_ok: bool,
+    pending: Vec<u8>,
+    hasher: Sha256,
+}
+impl CheckState {
+    const PREFIX: usize = 32;
+    fn new(expected: &str) -> Self {
+        Self {
+            expected: expected_leak(expected),
+            prefix: Vec::new(),
+            text_ok: true,
+            pending: Vec::new(),
+            hasher: Sha256::new(),
+        }
+    }
+    fn feed(&mut self, data: &[u8]) {
+        self.hasher.update(data);
+        if self.prefix.len() < Self::PREFIX {
+            let take = (Self::PREFIX - self.prefix.len()).min(data.len());
+            self.prefix.extend_from_slice(&data[..take]);
+        }
+        if !is_text(self.expected) || !self.text_ok {
+            return;
+        }
+        if data.contains(&0) {
+            self.text_ok = false;
+            return;
+        }
+        let mut combined = std::mem::take(&mut self.pending);
+        combined.extend_from_slice(data);
+        match std::str::from_utf8(&combined) {
+            Ok(_) => {}
+            Err(error) if error.error_len().is_some() => self.text_ok = false,
+            Err(error) => {
+                let valid = error.valid_up_to();
+                self.pending = combined[valid..].to_vec();
+            }
+        }
+    }
+    /// The SHA-256 in hex, and whether the bytes are what the name says.
+    fn finish(&mut self) -> (String, bool) {
+        let matches = if is_text(self.expected) {
+            self.text_ok && self.pending.is_empty()
+        } else {
+            model::content_matches(self.expected, &self.prefix)
+        };
+        let digest = self.hasher.clone().finalize();
+        (
+            digest.iter().map(|byte| format!("{byte:02x}")).collect(),
+            matches,
+        )
+    }
+}
+/// The expected type lives as long as the check; `CheckState` keeps only a
+/// reference to the static table entry.
+fn expected_leak(expected: &str) -> &'static str {
+    FILE_TYPES
+        .iter()
+        .find(|(_, kind)| *kind == expected)
+        .map(|(_, kind)| *kind)
+        .unwrap_or("application/octet-stream")
+}
+fn is_text(content_type: &str) -> bool {
+    matches!(content_type, "text/plain" | "text/csv")
+}
+/// Passes the body through while [`CheckState`] watches it.
+struct CheckedReader<R> {
+    inner: R,
+    state: Arc<Mutex<CheckState>>,
+}
+impl<R: AsyncRead + Unpin> AsyncRead for CheckedReader<R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let poll = Pin::new(&mut self.inner).poll_read(cx, buf);
+        if poll.is_ready() && buf.filled().len() > before {
+            if let Ok(mut state) = self.state.lock() {
+                state.feed(&buf.filled()[before..]);
+            }
+        }
+        poll
+    }
+}
+
+/// Reserves the file's ledger row, queues its discard and commits, before the
+/// bytes are handed to `base/artifacts`.
+async fn reserve(
+    client: &mut Client,
+    boundary: &MutationBoundary,
+    queue: &bilibi_queue::Queue,
+    scope: &Scope,
+    company: OrganisationId,
+    subject: &str,
+    file_name: &str,
+    content_type: &str,
+    sha256: &str,
+    byte_size: i64,
+) -> WriteResult<Ledger> {
     let mut tx = boundary
         .begin(client, scope.mutation_context("core.document.store_file"))
         .await?;
     let (tenant, user, name, kind, hash) = (
         scope.tenant(),
         scope.user(),
-        file_name.clone(),
+        file_name.to_owned(),
         content_type.to_owned(),
-        sha256.clone(),
+        sha256.to_owned(),
     );
-    let reserved_subject = subject.clone();
+    let reserved_subject = subject.to_owned();
     let reserved = tx
         .mutate(move |sql| {
             Box::pin(async move {
@@ -664,30 +977,36 @@ pub(crate) async fn store(
         .await?;
     crate::discard::schedule(queue, &mut tx, tenant, reserved.id).await?;
     tx.commit().await?;
+    Ok(reserved)
+}
 
-    let staged = media
-        .upload_attachment(
-            db,
-            scope,
-            AttachmentSubject {
-                kind: MEDIA_SUBJECT,
-                id: &subject,
-            },
-            MediaUpload {
-                filename: file_name.clone(),
-                bytes: upload.bytes.to_vec(),
-            },
-            MediaRules {
-                max_bytes: Some(max_bytes),
-                allowed_mime_types: Some(vec![content_type.to_owned()]),
-            },
-        )
-        .await
-        .map_err(media_error)?;
+/// Waits for the scan, promotes clean bytes to an Artifact, and marks the
+/// reserved row stored. The wait holds no pooled connection, only one for each
+/// look.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "settlement needs the staged file, its ledger row and every checked fact"
+)]
+async fn settle(
+    db: &mut bilibi_database::Db,
+    scope: &Scope,
+    boundary: &MutationBoundary,
+    artifacts: &Artifacts,
+    media: &Media,
+    company: OrganisationId,
+    staged: Attachment,
+    reserved: Ledger,
+    file_name: String,
+    content_type: String,
+    sha256: String,
+    byte_size: i64,
+    max_bytes: u64,
+    streamed: bool,
+) -> WriteResult<StoredFile> {
+    let subject = reserved.subject.clone();
     let mut verdict = staged.scan_state;
     // A quick verdict keeps the existing clean upload path. Slow scans still
     // produce a document: the later Queue settlement promotes only clean bytes.
-    // The wait holds no pooled connection, only one for each look.
     if verdict == MediaScanState::Pending {
         for _ in 0..120 {
             db.release();
@@ -704,26 +1023,37 @@ pub(crate) async fn store(
         }
     }
     let metadata = if verdict == MediaScanState::Clean {
-        let (clean, _slot) = media
-            .read_attachment(db, scope, &staged.public_id)
-            .await
-            .map_err(media_error)?;
-        let metadata = artifacts
-            .for_owner(scope, company, &FILES)
-            .put(
-                db,
-                Reference {
-                    subject: subject.clone(),
-                    kind: FILE_KIND.into(),
-                },
-                &clean,
-                content_type,
-            )
-            .await
-            .map_err(|error| match error {
-                bilibi_artifacts::Error::Invalid => WriteError::TooLarge { max_bytes },
-                error => artifact_error(error),
-            })?;
+        let owner = artifacts.for_owner(scope, company, &FILES);
+        let reference = Reference {
+            subject: subject.clone(),
+            kind: FILE_KIND.into(),
+        };
+        let metadata = if streamed {
+            // Settle a streamed upload from a file to a file: the bytes are
+            // never held whole after they left the request.
+            let scratch = artifacts.scratch_file(db).await.map_err(artifact_error)?;
+            let mut out = tokio::fs::File::from_std(scratch);
+            let copied = media
+                .copy_attachment_to(db, scope, &staged.public_id, &mut out)
+                .await
+                .map_err(media_error)?;
+            if copied != byte_size as u64 {
+                return Err(WriteError::field("file", "changed while it was stored"));
+            }
+            out.flush().await.map_err(|_| Error::Internal)?;
+            let file = out.into_std().await;
+            owner.put_file(db, reference, file, &content_type).await
+        } else {
+            let (clean, _slot) = media
+                .read_attachment(db, scope, &staged.public_id)
+                .await
+                .map_err(media_error)?;
+            owner.put(db, reference, &clean, &content_type).await
+        }
+        .map_err(|error| match error {
+            bilibi_artifacts::Error::Invalid => WriteError::TooLarge { max_bytes },
+            error => artifact_error(error),
+        })?;
         if let Err(error) = media.discard_draft(db, scope, &staged.public_id).await {
             bilibi_module_registry::server_log!(
                 Warning,
@@ -741,6 +1071,7 @@ pub(crate) async fn store(
         .unwrap_or_else(|| format!("upload:{subject}"));
     let media_public_id = metadata.is_none().then(|| staged.public_id.clone());
 
+    let tenant = scope.tenant();
     let client: &mut Client = db.get_mut().await.map_err(Error::from)?;
     let mut tx = boundary
         .begin(client, scope.mutation_context("core.document.store_file"))
@@ -767,10 +1098,248 @@ pub(crate) async fn store(
         artifact_id: file_token,
         scan_status,
         file_name,
-        content_type: content_type.to_owned(),
+        content_type,
         byte_size,
         sha256,
+        max_bytes,
     })
+}
+
+/// The audit kind of a short-lived upload link.
+pub(crate) const UPLOAD_LINK_RECORD: &str = "core.document.upload_link";
+/// Where a short-lived upload link posts its bytes; the ticket is the
+/// credential in the query, which the exchange recorder never stores.
+pub(crate) const UPLOAD_LINK_PATH: &str = "/mcp/uploads?ticket={token}";
+
+/// A short-lived, single-use upload URL.
+pub struct UploadLink {
+    pub url: String,
+    pub file_name: String,
+    pub expires_at: String,
+    pub max_bytes: u64,
+}
+
+fn upload_token(tenant: i64) -> String {
+    format!("{tenant}.{}", uuid::Uuid::new_v4().simple())
+}
+/// The tenant a ticket names, or `None` for anything malformed. The tenant is
+/// carried in the ticket so every lookup binds it.
+pub(crate) fn upload_token_tenant(token: &str) -> Option<i64> {
+    let (tenant, secret) = token.split_once('.')?;
+    (secret.len() == 32 && secret.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| tenant.parse().ok().filter(|id| *id > 0))
+        .flatten()
+}
+
+/// Makes a single-use upload link for `file_name`, valid for
+/// `core.document.upload_link_minutes`.
+pub(crate) async fn create_upload_link(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    settings: &Settings,
+    file_name: &str,
+) -> WriteResult<UploadLink> {
+    let terms = upload_link_terms(tx.sql(), scope, settings, file_name).await?;
+    let UploadLinkTerms {
+        company,
+        connection,
+        permission,
+        file_name,
+        minutes,
+        max_bytes,
+    } = terms;
+    let token = upload_token(scope.tenant());
+    let hash = Sha256::digest(token.as_bytes()).to_vec();
+    let (tenant, user, name) = (scope.tenant(), scope.user(), file_name.clone());
+    let expires_at = tx
+        .mutate(move |sql| {
+            Box::pin(async move {
+                let row = sql
+                    .query_one(
+                        r#"INSERT INTO core_document_upload_links(tenant_id,company_id,user_id,connection_id,permission_level,file_name,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,now()+make_interval(mins=>$8::int)) RETURNING id, to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')"#,
+                        &[&tenant, &company.get(), &user, &connection, &permission, &name, &hash, &(minutes as i32)],
+                    )
+                    .await?;
+                let id: i64 = row.get(0);
+                let expires_at: String = row.get(1);
+                let change = Change { kind: UPLOAD_LINK_RECORD.into(), id, old: json!({}), new: json!({"file_name": name, "expires_at": expires_at}) };
+                Ok((expires_at.clone(), vec![change]))
+            })
+        })
+        .await?;
+    let origin = std::env::var("APP_ORIGIN")
+        .unwrap_or_else(|_| "http://localhost:3000".into())
+        .trim_end_matches('/')
+        .to_owned();
+    Ok(UploadLink {
+        url: format!("{origin}{}", UPLOAD_LINK_PATH.replace("{token}", &token)),
+        file_name,
+        expires_at,
+        max_bytes,
+    })
+}
+
+/// [`create_upload_link`]'s checks without the write.
+pub(crate) async fn preview_upload_link(
+    client: &Client,
+    scope: &Scope,
+    settings: &Settings,
+    file_name: &str,
+) -> WriteResult<UploadLinkTerms> {
+    upload_link_terms(client, scope, settings, file_name).await
+}
+
+/// What an upload link may hold, checked before it is made or previewed.
+pub(crate) struct UploadLinkTerms {
+    pub company: OrganisationId,
+    pub connection: i64,
+    pub permission: String,
+    pub file_name: String,
+    pub minutes: i64,
+    pub max_bytes: u64,
+}
+async fn upload_link_terms<C: tokio_postgres::GenericClient + Sync>(
+    client: &C,
+    scope: &Scope,
+    settings: &Settings,
+    file_name: &str,
+) -> WriteResult<UploadLinkTerms> {
+    authorize_proof(client, scope, MANAGE).await?;
+    let agent = scope.agent().ok_or_else(|| {
+        WriteError::field(
+            "file",
+            "an upload link can only be made by an AI connection",
+        )
+    })?;
+    let company = scope.current_company().ok_or(WriteError::field(
+        "file",
+        "can only be uploaded by someone signed in to a company",
+    ))?;
+    let mut errors = Vec::new();
+    let file_name = model::file_name(&mut errors, file_name);
+    if !errors.is_empty() {
+        return Err(WriteError::Invalid(errors));
+    }
+    let allowed = settings
+        .get(client, scope, Target::Tenant, ALLOWED_TYPES)
+        .await?
+        .value;
+    model::type_of(&file_name)
+        .filter(|t| {
+            allowed
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(t)))
+        })
+        .ok_or_else(|| WriteError::field("file", "is not a type of file documents accept"))?;
+    let minutes = settings
+        .get(client, scope, Target::Tenant, crate::UPLOAD_LINK_MINUTES)
+        .await?
+        .value
+        .as_i64()
+        .ok_or(Error::Internal)?;
+    let stream_max = settings
+        .get_global(client, "media.stream_max_bytes")
+        .await?
+        .as_u64()
+        .unwrap_or(u64::MAX);
+    let max_bytes = upload_limit(client, scope, settings).await?.min(stream_max);
+    Ok(UploadLinkTerms {
+        company,
+        connection: agent.connection(),
+        permission: agent.permission().code().to_owned(),
+        file_name,
+        minutes,
+        max_bytes,
+    })
+}
+
+/// Consumes `token` once and stores the bytes `reader` sends for it as the
+/// link's owner. The link's tenant, account and workplace are re-proved live,
+/// and `store_stream` checks the same type, size, scan and permission rules.
+pub(crate) async fn store_link_upload<R: AsyncRead + Unpin + Send>(
+    db: &mut bilibi_database::Db,
+    authentication: &bilibi_tenancy::Authentication,
+    agent: &bilibi_agent::AgentAccess,
+    boundary: &MutationBoundary,
+    artifacts: &Artifacts,
+    media: &Media,
+    settings: &Settings,
+    queue: &bilibi_queue::Queue,
+    token: &str,
+    reader: R,
+) -> WriteResult<StoredFile> {
+    let tenant = upload_token_tenant(token).ok_or(WriteError::NotFound)?;
+    let hash = Sha256::digest(token.as_bytes()).to_vec();
+    let found = {
+        let client = db.get().await.map_err(Error::from)?;
+        client
+            .query_opt(
+                "SELECT user_id,company_id,connection_id,permission_level,file_name FROM core_document_upload_links WHERE tenant_id=$1 AND token_hash=$2 AND consumed_at IS NULL AND expires_at>now()",
+                &[&tenant, &hash],
+            )
+            .await
+            .map_err(Error::from)?
+            .map(|row| {
+                (
+                    row.get::<_, i64>(0),
+                    row.get::<_, i64>(1),
+                    row.get::<_, i64>(2),
+                    row.get::<_, String>(3),
+                    row.get::<_, String>(4),
+                )
+            })
+    };
+    let (user, company, connection, permission, file_name) = found.ok_or(WriteError::NotFound)?;
+    let scope = {
+        let client = db.get().await.map_err(Error::from)?;
+        authentication
+            .authenticate_job(&**client, tenant, user, Some(company))
+            .await?
+    };
+    {
+        let client: &mut Client = db.get_mut().await.map_err(Error::from)?;
+        let mut tx = boundary
+            .begin(client, scope.mutation_context("core.document.upload_link"))
+            .await?;
+        let issued = match permission.as_str() {
+            "review" => bilibi_tenancy::AgentPermission::Review,
+            "skip_review" => bilibi_tenancy::AgentPermission::SkipReview,
+            "full" => bilibi_tenancy::AgentPermission::Full,
+            _ => return Err(WriteError::NotFound),
+        };
+        if let Err(error) = agent
+            .upload_link_standing(tx.sql(), &scope, connection, Some(company), issued)
+            .await
+        {
+            return match error {
+                Error::Unauthorized | Error::Forbidden | Error::NotFound => {
+                    Err(WriteError::NotFound)
+                }
+                error => Err(error.into()),
+            };
+        }
+        let claimed = file_name.clone();
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                let row = sql
+                    .query_opt(
+                        "UPDATE core_document_upload_links SET consumed_at=now() WHERE tenant_id=$1 AND token_hash=$2 AND consumed_at IS NULL AND expires_at>now() RETURNING id",
+                        &[&tenant, &hash],
+                    )
+                    .await?
+                    .ok_or(Error::NotFound)?;
+                let id: i64 = row.get(0);
+                let change = Change { kind: UPLOAD_LINK_RECORD.into(), id, old: json!({}), new: json!({"file_name": claimed}) };
+                Ok(((), vec![change]))
+            })
+        })
+        .await?;
+        tx.commit().await?;
+    }
+    store_stream(
+        db, &scope, boundary, artifacts, media, settings, queue, file_name, reader,
+    )
+    .await
 }
 
 /// A file a write is about to attach: stored by this actor under their

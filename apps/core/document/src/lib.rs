@@ -23,6 +23,7 @@ mod scan;
 mod store;
 mod web;
 
+use bilibi_agent::AgentAccess;
 use bilibi_artifacts::Artifacts;
 use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction, Result};
 use bilibi_datetime::DisplayPolicy;
@@ -37,18 +38,22 @@ use bilibi_tenancy::{Authentication, PortalScope, ReadClient, Scope};
 use jiff::{civil::Date, Timestamp};
 use std::{collections::HashMap, sync::Arc, time::SystemTime};
 use store::On;
+use tokio::io::AsyncRead;
 
 pub use bilibi_records::Reference;
 pub use contributions::{
     ACTIVE, ALLOWED_TYPES, DOWNLOAD, EXPIRED, LIST_CATEGORY, LIST_STATUS, LIST_SUB_CATEGORY,
-    LIST_TYPE, MANAGE, MAX_UPLOAD_BYTES, MERGE, RETENTION_DAYS, RETENTION_FROM_EXPIRY, VIEW,
+    LIST_TYPE, MANAGE, MAX_UPLOAD_BYTES, MERGE, RETENTION_DAYS, RETENTION_FROM_EXPIRY,
+    UPLOAD_LINK_MINUTES, VIEW,
 };
+// The facade's upload-link type; its module stays private.
 pub use customer::{
     CustomerShare, CustomerShareInput, PortalFilter, Recipient, SharedDocument, SharedPage,
     CUSTOMER_SHARE_RECORD, PORTAL_INDEX, PORTAL_VIEW,
 };
 pub use email::{ACTOR_PER_HOUR, EMAIL_RECORD, RECIPIENT_PER_DAY, TENANT_PER_HOUR};
 pub use expiry::SCHEDULE as EXPIRY_SCHEDULE;
+pub use files::UploadLink;
 pub use model::{
     Custom, Draft, FieldError, Patch, RevisionInput, ScanStatus, Source, Upload, FILE_TYPES,
     FIRST_CHANGE_LOG,
@@ -210,6 +215,22 @@ pub struct StoredFile {
     pub content_type: String,
     pub byte_size: i64,
     pub sha256: String,
+    /// The effective limit this upload was checked against.
+    pub max_bytes: u64,
+}
+
+/// A file read from `reader` as it arrives, for `store_file_stream`.
+pub struct StreamUpload<R> {
+    pub file_name: String,
+    pub reader: R,
+}
+
+/// What a short-lived upload link would offer, before it is made.
+#[derive(Clone, Debug)]
+pub struct PlannedUploadLink {
+    pub file_name: String,
+    pub expires_in_minutes: i64,
+    pub max_bytes: u64,
 }
 
 /// A revision's file, read for one download. Never cache it for another
@@ -462,6 +483,7 @@ impl WriteError {
 /// capability; no call takes a tenant, company or actor from input.
 pub struct Documents {
     authentication: Arc<Authentication>,
+    agent: Arc<AgentAccess>,
     boundary: Arc<MutationBoundary>,
     artifacts: Arc<Artifacts>,
     media: Arc<Media>,
@@ -534,7 +556,86 @@ impl Documents {
         .await
     }
 
-    /// Files a document with revision 1 from a file `store_file` returned to
+    /// [`store_file`](Self::store_file) for a body read from `upload.reader`
+    /// as it arrives, so a large AI upload is never held whole in memory.
+    /// Media checks and hashes it while writing it to disk; the same type,
+    /// size, scan and permission rules apply.
+    pub async fn store_file_stream<R: AsyncRead + Unpin + Send>(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        upload: StreamUpload<R>,
+    ) -> WriteResult<StoredFile> {
+        let scope = {
+            let client = db.get().await.map_err(Error::from)?;
+            self.fresh(&**client, scope).await?
+        };
+        files::store_stream(
+            db,
+            &scope,
+            &self.boundary,
+            &self.artifacts,
+            &self.media,
+            &self.settings,
+            &self.queue,
+            upload.file_name,
+            upload.reader,
+        )
+        .await
+    }
+
+    /// Makes a short-lived, single-use upload link for `file_name`, for an AI
+    /// app that cannot hold the connection's bearer token. Needs
+    /// `core.document.manage`; the URL is returned once in the commit.
+    pub async fn create_upload_link(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        file_name: &str,
+    ) -> WriteResult<UploadLink> {
+        files::create_upload_link(tx, scope, &self.settings, file_name).await
+    }
+
+    /// [`create_upload_link`](Self::create_upload_link)'s checks without the
+    /// write, for its preview.
+    pub async fn preview_upload_link(
+        &self,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+        file_name: &str,
+    ) -> WriteResult<PlannedUploadLink> {
+        let terms = files::preview_upload_link(client, scope, &self.settings, file_name).await?;
+        Ok(PlannedUploadLink {
+            file_name: terms.file_name,
+            expires_in_minutes: terms.minutes,
+            max_bytes: terms.max_bytes,
+        })
+    }
+
+    /// Consumes an upload link's ticket once and stores the bytes `reader`
+    /// sends for it, as the link's owner. The owner, workplace and their live
+    /// permissions are re-proved; the file rules are those of `store_file`.
+    pub async fn store_link_upload<R: AsyncRead + Unpin + Send>(
+        &self,
+        db: &mut Db,
+        token: &str,
+        reader: R,
+    ) -> WriteResult<StoredFile> {
+        files::store_link_upload(
+            db,
+            &self.authentication,
+            &self.agent,
+            &self.boundary,
+            &self.artifacts,
+            &self.media,
+            &self.settings,
+            &self.queue,
+            token,
+            reader,
+        )
+        .await
+    }
+
     /// this actor, and links it to `related` after `base/records.check` for
     /// the actor. Idempotent on `artifact_id`: once attached, a second call
     /// returns the same document and adds the link. Needs
@@ -797,7 +898,7 @@ impl Documents {
     pub(crate) async fn upload_limit(&self, db: &Db, scope: &Scope) -> Result<u64> {
         let client = db.get().await?;
         let scope = self.fresh(&**client, scope).await?;
-        files::upload_limit(client, &scope, &self.settings).await
+        files::upload_limit(&**client, &scope, &self.settings).await
     }
     /// Records a `core.document.exported` action for a metadata export:
     /// the filter it used and how many of how many matches it wrote.
@@ -1407,7 +1508,7 @@ impl Documents {
 
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Core,
-    dependencies: &["base/agent_api", "base/artifacts", "base/audit", "base/authz", "base/bulk_data", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/grid", "base/locale", "base/mail", "base/templates", "base/media", "base/menu", "base/notifications", "base/party_ids", "base/personal_data", "base/picklists", "base/principal_directory", "base/queue", "base/records", "base/schedule", "base/search", "base/settings", "base/step_up", "base/tenancy", "base/ui", "core/activity", "core/company", "core/portal", "core/user"],
+    dependencies: &["base/agent_api", "base/artifacts", "base/audit", "base/authz", "base/bulk_data", "base/custom_fields", "base/database", "base/datetime", "base/events", "base/grid", "base/locale", "base/mail", "base/templates", "base/media", "base/menu", "base/notifications", "base/party_ids", "base/personal_data", "base/picklists", "base/principal_directory", "base/queue", "base/records", "base/schedule", "base/search", "base/settings", "base/step_up", "base/tenancy", "base/ui", "core/activity", "core/agent", "core/company", "core/portal", "core/user"],
     migrations: &[
         ("core-document-001-documents", include_str!("../migrations/001-documents.sql")),
         ("core-document-002-marks", include_str!("../migrations/002-marks.sql")),
@@ -1427,6 +1528,7 @@ inventory::submit! { Module {
         ("core-document-016-revision-protections", include_str!("../migrations/016-revision-protections.sql")),
         ("core-document-017-related-revision", include_str!("../migrations/017-related-revision.sql")),
         ("core-document-018-search-normalize", include_str!("../migrations/018-search-normalize.sql")),
+        ("core-document-019-upload-links", include_str!("../migrations/019-upload-links.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| {
         files::bind(s.get("base/tenancy.parties")?)?;
@@ -1437,6 +1539,7 @@ inventory::submit! { Module {
         )?;
         let documents = Arc::new(Documents {
             authentication: s.get("base/tenancy.authentication")?,
+            agent: s.get("core/agent.grants")?,
             boundary: s.get("base/database.mutations")?,
             artifacts: s.get("base/artifacts.store")?,
             media: s.get(bilibi_media::SERVICE)?,

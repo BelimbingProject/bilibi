@@ -1093,6 +1093,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "bilibi-activity",
+ "bilibi-agent",
  "bilibi-agent-api",
  "bilibi-artifacts",
  "bilibi-audit",

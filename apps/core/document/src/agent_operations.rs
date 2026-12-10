@@ -1422,8 +1422,67 @@ fn document_output() -> Value {
 fn list_output() -> Value {
     json!({"type":"object","description":"documents (each with latest_scan_status and, when due, retention_due_at), total, page and page_size."})
 }
+fn upload_link_schema() -> Value {
+    json!({"type":"object","properties":{
+        "file_name":{"type":"string","maxLength":255,"description":"The file's name with its extension; Documents checks the type it names."}
+    },"required":["file_name"]})
+}
+fn upload_link_output() -> Value {
+    json!({"type":"object","x-one-time-secret":true,"description":"The commit returns the upload URL once. It accepts one file and expires."})
+}
 fn review_output() -> Value {
     json!({"type":"object","description":"The review shows what will change; the commit returns the result."})
+}
+
+struct CreateUploadLink;
+impl WriteHandler for CreateUploadLink {
+    fn owner(&self) -> &'static str {
+        crate::MODULE
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let file_name = input["file_name"].as_str().unwrap_or_default();
+            let sql = client.sql_client().await?;
+            let planned = owner()?
+                .preview_upload_link(sql, scope, file_name)
+                .await
+                .map_err(|error| invalid(error, "", "file_name"))?;
+            Ok(json!({
+                "creates": "upload link",
+                "file_name": planned.file_name,
+                "expires_in_minutes": planned.expires_in_minutes,
+                "max_bytes": planned.max_bytes,
+            })
+            .into())
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let file_name = input["file_name"].as_str().unwrap_or_default();
+            let link = owner()?
+                .create_upload_link(tx, scope, file_name)
+                .await
+                .map_err(|error| invalid(error, "", "file_name"))?;
+            Ok(json!({
+                "url": link.url,
+                "file_name": link.file_name,
+                "expires_at": link.expires_at,
+                "max_bytes": link.max_bytes,
+                "notice": "This link works once and expires. Anyone who has it can upload one file as you until it is used.",
+            })
+            .into())
+        })
+    }
 }
 
 static LIST: List = List;
@@ -1441,6 +1500,7 @@ static DUPLICATES: Duplicates = Duplicates;
 static MARK: Mark = Mark;
 static COPY: Copy = Copy;
 static MERGE_HANDLER: Merge = Merge;
+static CREATE_UPLOAD_LINK: CreateUploadLink = CreateUploadLink;
 const KEYWORDS: &[&str] = &[
     "document",
     "file",
@@ -1457,6 +1517,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/document.operations", 
         Operation { key: "core.document.share", title: "Share a document", summary: "Give an active account explicit document access.", keywords: KEYWORDS, capability: MANAGE, input: share_schema, output: review_output, handler: Handler::SafeWrite(&SHARE), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.unshare", title: "Remove document access", summary: "Remove one explicit access grant. You cannot remove your own grant.", keywords: KEYWORDS, capability: MANAGE, input: unshare_schema, output: review_output, handler: Handler::SafeWrite(&UNSHARE), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.create", title: "Create a document", summary: "A document from a file you stored or send, or an external https link, optionally related to records.", keywords: KEYWORDS, capability: MANAGE, input: create_schema, output: review_output, handler: Handler::SafeWrite(&CREATE), channels: Channels::Every, step_up: &[] },
+        Operation { key: "core.document.upload_link", title: "Make a short-lived upload link", summary: "A single-use URL that accepts one file without the connection's bearer token, for an AI app whose client cannot send raw HTTP. The file still follows the Documents type, size, scan and permission rules.", keywords: KEYWORDS, capability: MANAGE, input: upload_link_schema, output: upload_link_output, handler: Handler::SafeWrite(&CREATE_UPLOAD_LINK), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.update", title: "Change a document", summary: "Change the fields named in patch, using the stored version.", keywords: KEYWORDS, capability: MANAGE, input: update_schema, output: review_output, handler: Handler::SafeWrite(&UPDATE), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.add_revision", title: "Add a revision", summary: "A new file (or link) for a document, with a change log.", keywords: KEYWORDS, capability: MANAGE, input: revision_schema, output: review_output, handler: Handler::SafeWrite(&ADD_REVISION), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.document.link", title: "Relate a document to a record", summary: "Link a document to a record in any area, such as a company or a contact.", keywords: KEYWORDS, capability: MANAGE, input: link_schema, output: review_output, handler: Handler::SafeWrite(&LINK), channels: Channels::Every, step_up: &[] },

@@ -244,9 +244,18 @@ no body. Bodies are capped like `/api/v1`.
 `POST /mcp/uploads?file_name=<name>` is the AI Connect file door beside the
 messages: a bearer-authenticated raw body (the same MCP-resource token) stored
 through Core Document's `store_file`, so the Documents page's size, type,
-malware-scan and permission checks apply. The body is buffered and capped at 64 MiB (`max_bytes`), even where the tenant's limit is higher. It answers the `artifact_id` that
+malware-scan and permission checks apply. The body is streamed, never held
+whole, up to the smallest of the tenant's document limit, the operator's
+Artifacts limit and Media's streamed-file limit; the answer's `max_bytes` is
+that figure. It answers the `artifact_id` that
 `core.document.create` and `core.document.add_revision` take; see
 [Documents](../core/document/README.md#files-and-scanning).
+
+`POST /mcp/uploads?ticket=<token>` takes no bearer token: it is the
+short-lived, single-use URL `core.document.upload_link` returns once in its
+commit. The ticket names one file and its owner, workplace, expiry and
+single use; the owner and workplace are re-proved live, and the same document
+permission, type, size and scan rules apply. The token is never recorded.
 
 `initialize`, `ping`, `tools/list`, `resources/list`, `resources/read` and
 the two notifications are public: the tool list and a card's HTML hold no data
