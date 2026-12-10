@@ -21,8 +21,8 @@ use crate::{
 use bilibi_ui::{
     BackLink, Badge, BuiltinColumn, Button, ButtonVariant, Card, Choice, ColumnsOutcome,
     CommitOutcome, CommitStates, CommitStatus, Fact, Facts, Field, FlexRow, FlexTable, Header,
-    IconButton, IconContext, InlineChoice, InlineEdit, InlineField, InputKind, ListColumns,
-    Restricted, SectionHeading, SortDir, TableEmpty,
+    IconButton, IconContext, InlineChoice, InlineEdit, InlineField, InlineSection, InputKind,
+    ListColumns, Restricted, SectionHeading, SortDir, TableEmpty,
 };
 
 const FORBIDDEN: &str = "You do not have permission to update addresses.";
@@ -638,6 +638,13 @@ impl Detail {
                 })?);
             }
         }
+        // Escape cancels the editor and returns focus to the pencil, as for the facts.
+        let body = render(InlineSection {
+            id: "address-location-section".into(),
+            editing: self.editing.is_some(),
+            cancel_event: "cancel_edit_location".into(),
+            body,
+        })?;
         render(Card {
             id: "address-location-card",
             role: "region",

@@ -76,7 +76,7 @@
   window.BilibiUI.registerHook("InlineForm", {
     mounted() {
       this.keydown = event => {
-        if (this.el.dataset.editing !== "true") return
+        if (this.el.dataset.editing !== "true" || event.defaultPrevented) return
         if (event.key === "Escape") {
           event.preventDefault()
           event.stopPropagation()

@@ -434,6 +434,25 @@ pub struct InlineForm {
     pub status: CommitStatus,
 }
 
+/// A section whose pencil sits in its heading and whose editor replaces the
+/// facts below it. It gives that editor the `InlineForm` keyboard contract:
+/// Escape raises `cancel_event`, Enter in a field submits, the first field
+/// takes focus on opening, and the first button of the section (the pencil)
+/// takes it back on closing. A key a field already used (an open list closed by
+/// Escape) does not count. The owner holds `editing` and renders the heading's
+/// pencil first.
+#[derive(Template, Debug)]
+#[template(
+    source = r#"{% import "inline.html" as inline %}{% call inline::inline_section(section=self) %}{% endcall %}"#,
+    ext = "html"
+)]
+pub struct InlineSection {
+    pub id: String,
+    pub editing: bool,
+    pub cancel_event: String,
+    pub body: Html,
+}
+
 /// Read-first fact backed by a server-searched combobox: clicking the fact
 /// opens the combobox in the fact's place with no second label and no Change
 /// button. Choosing an option raises `pick_event`, clearing raises

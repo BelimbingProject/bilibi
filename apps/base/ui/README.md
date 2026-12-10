@@ -201,6 +201,8 @@ Use `InlineForm` when a read-first table cell needs a complete form, including s
 - Save and Enter submit the form. Cancel and Escape discard the draft. The shared hook focuses the editor on opening and returns focus to the value on closing.
 - Keep secret plaintext out of the read value, hint and status. Use `SecretInput::stored` in the form.
 
+Use `InlineSection` when a section's pencil sits in its heading and its editor replaces the facts below it (the Address Geographic location). Wrap the whole section, with the pencil as its first button, and supply `editing` and the cancel event. Escape raises the cancel event, Enter in a field submits the form, the first field takes focus on opening and the pencil on closing. An Escape a field already used, such as closing an open list, does not cancel the editor.
+
 Source: [`src/inline.rs`](src/inline.rs), [`templates/inline.html`](templates/inline.html), and the hooks in [`assets/inline.js`](assets/inline.js). `InlineField` supports native text and date inputs; use `.input_type("date")` with `.display_value(...)` to keep the canonical editor value separate from read text. Date facts commit when the date changes. Use `InlinePicker` for a read-first record fact whose choices are searched on the server (such as a company's time zone or parent company): it opens the shared `Combobox` inside the fact box with no second label or Change button, clears via the combobox's clear icon, and cancels on Escape or focus leaving (`InlinePicker` in [`assets/hooks.js`](assets/hooks.js)). The Design Library includes reading and refused-editor states; `/system/settings` exercises the live lifecycle.
 
 ## Inline 2FA code

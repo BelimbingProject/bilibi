@@ -61,6 +61,10 @@
 </div>
 {% endmacro %}
 
+{% macro inline_section(section) %}
+<div id="{{ section.id }}" data-hook="InlineForm" data-editing="{{ section.editing }}" data-key="" data-cancel-event="{{ section.cancel_event }}" class="min-w-0">{{ section.body|safe }}</div>
+{% endmacro %}
+
 {% macro inline_picker(picker) %}
 <div id="{{ picker.id }}" data-hook="InlinePicker" data-editing="{{ picker.editing }}" data-open-event="{{ picker.open_event }}" data-cancel-event="{{ picker.cancel_event }}"{% if !picker.key.is_empty() %} data-key="{{ picker.key }}"{% endif %} class="relative min-w-0 max-w-full">
 {% if picker.editable %}{% if picker.editing %}<div id="{{ picker.id }}-editor" data-role="editor"><form id="{{ picker.form_id }}" data-event="{{ picker.search_event }}" data-change class="m-0">{% let combo = picker.combobox() %}{% call forms::combobox(combo=combo, server_search=true, query=picker.query, pick_event=picker.pick_event, key=picker.key, clear_event=picker.clear_event, clear_label=picker.clear_label, open_on_focus=true) %}{% endcall %}</form></div>{% else %}<button id="{{ picker.id }}-display" data-role="trigger" type="button" data-event="{{ picker.open_event }}"{% if !picker.key.is_empty() %} data-key="{{ picker.key }}"{% endif %} aria-label="Edit {{ picker.label }}"{% if !picker.described_by().is_empty() %} aria-describedby="{{ picker.described_by() }}"{% endif %} class="group -mx-1.5 flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded px-1.5 py-0.5 text-left transition-colors hover:bg-surface-sunken focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-strong">{{ picker.display|safe }}{% call ui::icon(name="edit", class="size-3.5 shrink-0 text-ink-muted ") %}{% endcall %}</button>{% endif %}{% else %}<span>{{ picker.display|safe }}</span>{% endif %}
