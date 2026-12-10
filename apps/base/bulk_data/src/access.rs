@@ -129,7 +129,10 @@ impl BulkData {
                 .await
             {
                 Ok(at) => at,
-                Err(Error::Forbidden) => return Ok(None),
+                // A company the person cannot work in answers Forbidden, or
+                // Unauthorized when their grant there is provider-bound or
+                // above the role cap: both mean no access, not a bad token.
+                Err(Error::Forbidden | Error::Unauthorized) => return Ok(None),
                 Err(error) => return Err(error),
             }
         } else {

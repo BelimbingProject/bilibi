@@ -727,12 +727,20 @@ async fn record(
     tx.mutate(move |sql| {
         Box::pin(async move {
             let values: Vec<Value> = results.iter().map(|result| {
+                // A skipped row imported nothing: its source key belongs to the
+                // row that matched the record, and keeping it here would make a
+                // child import find two rows for one key.
+                let source_key = if result.outcome == Outcome::Skip {
+                    None
+                } else {
+                    result.key.as_deref()
+                };
                 let value = json!({
                 "row_number": result.row,
                 "outcome": result.outcome.as_str(),
                 "record_id": result.record,
                 "record_version": result.version,
-                "source_key": result.key,
+                "source_key": source_key,
                 "message": result.message,
                 "links": result.links,
                 "row_data": result.data,
