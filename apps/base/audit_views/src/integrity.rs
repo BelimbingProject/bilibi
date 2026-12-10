@@ -71,9 +71,15 @@ fn ledger(chain: &str) -> &'static str {
     }
 }
 fn chain_text(report: &ChainReport) -> String {
+    let rows = if report.checked == 1 { "row" } else { "rows" };
+    let chains = if report.tenants == 1 {
+        "chain"
+    } else {
+        "chains"
+    };
     let Some(broken) = &report.break_at else {
         return format!(
-            "Whole: {} rows checked in {} tenant chains.",
+            "Whole: {} {rows} checked in {} tenant {chains}.",
             report.checked, report.tenants
         );
     };
@@ -96,7 +102,7 @@ fn chain_text(report: &ChainReport) -> String {
         place.push_str(&format!(", row {row}"));
     }
     format!(
-        "Broken: {what}{place}. {} rows checked before it.",
+        "Broken: {what}{place}. {} {rows} checked before it.",
         report.checked
     )
 }
