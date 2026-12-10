@@ -179,7 +179,7 @@ impl UserService {
         sql: &(impl tokio_postgres::GenericClient + Sync),
         scope: &Scope,
         company: i64,
-    ) -> Result<()> {
+    ) -> Result<bilibi_tenancy::NamedOrganisation> {
         bilibi_authz::authorize_key(sql, scope, MANAGE).await?;
         // Company ownership/reach follows the same directory used by Settings.
         let company = self
@@ -194,7 +194,7 @@ impl UserService {
         if company.archived {
             return Err(Error::Forbidden);
         }
-        Ok(())
+        Ok(company)
     }
     pub async fn save_identity_configuration(
         &self,
