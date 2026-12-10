@@ -178,8 +178,9 @@ pub struct ConnectionBanners<'a> {
     pub revealed: bool,
 }
 
-/// The layout's flash outlet: a permanent polite live region at the top right
-/// stacking messages most severe first, with the connection banner.
+/// The layout's flash outlet: a permanent polite live region in the fixed
+/// toast rail at the bottom right, above the status bar, stacking messages most
+/// severe first, with the connection banner.
 #[derive(Template, Debug, Default)]
 #[template(
     source = r#"{% import "feedback.html" as ui %}{% call ui::flash_group(id=id, messages=flash) %}{% endcall %}"#,
@@ -198,7 +199,7 @@ pub struct FlashGroup<'a> {
 /// a landing flash itself, `lv:clear-flash`).
 #[derive(Template, Debug, Default)]
 #[template(
-    source = r#"{% import "feedback.html" as ui %}{% call ui::flash_group(id=id, messages=flash, floating=true, local=true) %}{% endcall %}"#,
+    source = r#"{% import "feedback.html" as ui %}{% call ui::flash_group(id=id, messages=flash, local=true) %}{% endcall %}"#,
     ext = "html"
 )]
 pub struct FloatingFlashGroup<'a> {
