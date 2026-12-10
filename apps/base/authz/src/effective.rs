@@ -66,7 +66,7 @@ pub async fn companies_holding_any(
     companies: &[i64],
     keys: &[&str],
 ) -> Result<BTreeSet<i64>> {
-    Ok(holding_pairs(client, scope, companies, keys, None)
+    Ok(holding_pairs(client, scope, companies, keys, None, false)
         .await?
         .into_iter()
         .map(|(company, _)| company)
@@ -80,43 +80,55 @@ pub async fn keys_held_in_companies(
     companies: &[i64],
     keys: &[&str],
 ) -> Result<BTreeSet<String>> {
-    Ok(holding_pairs(client, scope, companies, keys, None)
+    Ok(holding_pairs(client, scope, companies, keys, None, false)
         .await?
         .into_iter()
         .map(|(_, key)| key)
         .collect())
 }
 
-/// Companies among `companies` where a role bound to that company grants any of
-/// `keys`. [`companies_holding_any`] counts a company-bound role only for a
-/// company-scoped key; `authorize_key` counts it for every key in the role
+/// [`companies_holding_any`] plus the companies where a role bound to that
+/// company grants any of `keys`. The base query counts a company-bound role only
+/// for a company-scoped key; `authorize_key` counts it for every key in the role
 /// once that company is the decision target. Direct denies still win, and an
-/// impersonator must hold the same key.
-pub async fn companies_bound_granting(
+/// impersonator must hold the same key. One statement, one live-tenant proof.
+pub async fn companies_reaching(
     client: &dyn bilibi_tenancy::ReadClient,
     scope: &Scope,
     companies: &[i64],
     keys: &[&str],
 ) -> Result<BTreeSet<i64>> {
-    Ok(bound_pairs(client, scope, companies, keys)
+    Ok(holding_pairs(client, scope, companies, keys, None, true)
         .await?
         .into_iter()
         .map(|(company, _)| company)
         .collect())
 }
 
-/// Keys among `keys` granted by a role bound to one of `companies`.
-pub async fn keys_bound_in_companies(
+/// The keys among `keys` that [`companies_reaching`] reaches in at least one company.
+pub async fn keys_reaching(
     client: &dyn bilibi_tenancy::ReadClient,
     scope: &Scope,
     companies: &[i64],
     keys: &[&str],
 ) -> Result<BTreeSet<String>> {
-    Ok(bound_pairs(client, scope, companies, keys)
+    Ok(holding_pairs(client, scope, companies, keys, None, true)
         .await?
         .into_iter()
         .map(|(_, key)| key)
         .collect())
+}
+
+/// Short-circuiting existence check for [`companies_reaching`].
+pub async fn reaches_any_in_companies(
+    client: &dyn bilibi_tenancy::ReadClient,
+    scope: &Scope,
+    companies: &[i64],
+    keys: &[&str],
+) -> Result<bool> {
+    Ok(!holding_pairs(client, scope, companies, keys, Some(1), true)
+        .await?
+        .is_empty())
 }
 
 /// Short-circuiting existence check for [`companies_holding_any`].
@@ -126,7 +138,7 @@ pub async fn holds_any_in_companies(
     companies: &[i64],
     keys: &[&str],
 ) -> Result<bool> {
-    Ok(!holding_pairs(client, scope, companies, keys, Some(1))
+    Ok(!holding_pairs(client, scope, companies, keys, Some(1), false)
         .await?
         .is_empty())
 }
@@ -209,19 +221,65 @@ allowed AS ( \
               END \
           ) \
       ) \
-) \
-SELECT DISTINCT v.company_id, v.cap \
-FROM allowed v \
-WHERE NOT v.is_impersonator \
-  AND ( \
-      $3::bigint IS NULL \
-      OR EXISTS ( \
-          SELECT 1 FROM allowed imp \
-          WHERE imp.is_impersonator \
-            AND imp.company_id = v.company_id \
-            AND imp.cap = v.cap \
+), \
+holding AS ( \
+    SELECT DISTINCT v.company_id, v.cap \
+    FROM allowed v \
+    WHERE NOT v.is_impersonator \
+      AND ( \
+          $3::bigint IS NULL \
+          OR EXISTS ( \
+              SELECT 1 FROM allowed imp \
+              WHERE imp.is_impersonator \
+                AND imp.company_id = v.company_id \
+                AND imp.cap = v.cap \
+          ) \
       ) \
-  ) \
+), \
+bound AS ( \
+    SELECT DISTINCT p.company_id, rc.capability AS cap \
+    FROM live \
+    CROSS JOIN effective_principal_roles p \
+    JOIN role_capabilities rc ON rc.tenant_id=p.tenant_id AND rc.role_id=p.role_id \
+    WHERE $11::bool \
+      AND p.tenant_id=$1 AND p.user_id=$2 \
+      AND p.company_id = ANY($4::bigint[]) \
+      AND rc.capability = ANY($12::text[]) \
+      AND NOT EXISTS ( \
+          SELECT 1 FROM principal_capabilities d \
+          WHERE d.tenant_id=$1 AND d.user_id=$2 AND d.capability=rc.capability AND NOT d.is_allowed \
+      ) \
+      AND ( \
+          $3::bigint IS NULL \
+          OR ( \
+              NOT EXISTS ( \
+                  SELECT 1 FROM principal_capabilities d \
+                  WHERE d.tenant_id=$1 AND d.user_id=$3 AND d.capability=rc.capability AND NOT d.is_allowed \
+              ) \
+              AND ( \
+                  EXISTS ( \
+                      SELECT 1 FROM principal_capabilities a \
+                      WHERE a.tenant_id=$1 AND a.user_id=$3 AND a.capability=rc.capability AND a.is_allowed \
+                  ) \
+                  OR EXISTS ( \
+                      SELECT 1 FROM effective_principal_roles op \
+                      JOIN roles r ON r.tenant_id=op.tenant_id AND r.id=op.role_id \
+                      WHERE op.tenant_id=$1 AND op.user_id=$3 AND op.company_id IS NULL AND r.grant_all \
+                  ) \
+                  OR EXISTS ( \
+                      SELECT 1 FROM effective_principal_roles op \
+                      JOIN role_capabilities orc ON orc.tenant_id=op.tenant_id AND orc.role_id=op.role_id \
+                      WHERE op.tenant_id=$1 AND op.user_id=$3 \
+                        AND (op.company_id IS NULL OR op.company_id=p.company_id) \
+                        AND orc.capability=rc.capability \
+                  ) \
+              ) \
+          ) \
+      ) \
+) \
+SELECT company_id, cap FROM holding \
+UNION \
+SELECT company_id, cap FROM bound \
 LIMIT $10";
 
 fn stamp(companies: &[i64], keys: &[&str], limit: Option<i64>) -> Vec<(i64, String)> {
@@ -243,6 +301,7 @@ async fn holding_pairs(
     companies: &[i64],
     keys: &[&str],
     limit: Option<i64>,
+    with_bound: bool,
 ) -> Result<Vec<(i64, String)>> {
     if companies.is_empty() || keys.is_empty() {
         return Ok(Vec::new());
@@ -320,6 +379,15 @@ async fn holding_pairs(
         }
         candidates.push(owned);
     }
+    let bound_keys: Vec<&str> = if with_bound {
+        candidates
+            .iter()
+            .filter(|owned| owned.definition.audience == crate::Audience::Tenant)
+            .map(|owned| owned.definition.key)
+            .collect()
+    } else {
+        Vec::new()
+    };
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
@@ -379,9 +447,10 @@ async fn holding_pairs(
                 ),
         );
     }
-    if cap_keys.is_empty() {
+    if cap_keys.is_empty() && bound_keys.is_empty() {
         return Ok(Vec::new());
     }
+    let with_bound = !bound_keys.is_empty();
     let rows = client
         .query(
             COMPANIES_HOLDING_ANY_SQL,
@@ -396,88 +465,8 @@ async fn holding_pairs(
                 &ranged,
                 &owner_granted,
                 &limit,
-            ],
-        )
-        .await?;
-    Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
-}
-
-const BOUND_GRANT_SQL: &str = "\
-SELECT DISTINCT p.company_id, rc.capability \
-FROM effective_principal_roles p \
-JOIN role_capabilities rc ON rc.tenant_id=p.tenant_id AND rc.role_id=p.role_id \
-WHERE p.tenant_id=$1 AND p.user_id=$2 \
-  AND EXISTS (SELECT 1 FROM tenants t WHERE t.id=$1 AND t.status='active' AND t.deleted_at IS NULL) \
-  AND p.company_id = ANY($3::bigint[]) \
-  AND rc.capability = ANY($4::text[]) \
-  AND NOT EXISTS ( \
-      SELECT 1 FROM principal_capabilities d \
-      WHERE d.tenant_id=$1 AND d.user_id=$2 AND d.capability=rc.capability AND NOT d.is_allowed \
-  ) \
-  AND ( \
-      $5::bigint IS NULL \
-      OR ( \
-          NOT EXISTS ( \
-              SELECT 1 FROM principal_capabilities d \
-              WHERE d.tenant_id=$1 AND d.user_id=$5 AND d.capability=rc.capability AND NOT d.is_allowed \
-          ) \
-          AND ( \
-              EXISTS ( \
-                  SELECT 1 FROM principal_capabilities a \
-                  WHERE a.tenant_id=$1 AND a.user_id=$5 AND a.capability=rc.capability AND a.is_allowed \
-              ) \
-              OR EXISTS ( \
-                  SELECT 1 FROM effective_principal_roles op \
-                  JOIN roles r ON r.tenant_id=op.tenant_id AND r.id=op.role_id \
-                  WHERE op.tenant_id=$1 AND op.user_id=$5 AND op.company_id IS NULL AND r.grant_all \
-              ) \
-              OR EXISTS ( \
-                  SELECT 1 FROM effective_principal_roles op \
-                  JOIN role_capabilities orc ON orc.tenant_id=op.tenant_id AND orc.role_id=op.role_id \
-                  WHERE op.tenant_id=$1 AND op.user_id=$5 \
-                    AND (op.company_id IS NULL OR op.company_id=p.company_id) \
-                    AND orc.capability=rc.capability \
-              ) \
-          ) \
-      ) \
-  )";
-
-async fn bound_pairs(
-    client: &dyn bilibi_tenancy::ReadClient,
-    scope: &Scope,
-    companies: &[i64],
-    keys: &[&str],
-) -> Result<Vec<(i64, String)>> {
-    if companies.is_empty() || keys.is_empty() || scope.principal().is_some() {
-        return Ok(Vec::new());
-    }
-    if scope.setup_operator().is_some() {
-        return Ok(Vec::new());
-    }
-    let vocabulary = crate::vocabulary()?;
-    let kind = scope.actor().kind();
-    let admitted: Vec<&str> = keys
-        .iter()
-        .copied()
-        .filter(|key| {
-            vocabulary.capabilities.get(key).is_some_and(|cap| {
-                cap.definition.admits(kind) && cap.definition.audience == crate::Audience::Tenant
-            })
-        })
-        .collect();
-    if admitted.is_empty() {
-        return Ok(Vec::new());
-    }
-    let impersonator = scope.impersonator().map(|operator| operator.user());
-    let rows = client
-        .query(
-            BOUND_GRANT_SQL,
-            &[
-                &scope.tenant(),
-                &scope.user(),
-                &companies,
-                &admitted,
-                &impersonator,
+                &with_bound,
+                &bound_keys,
             ],
         )
         .await?;

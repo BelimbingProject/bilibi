@@ -98,7 +98,7 @@ pub async fn authorize_work_target(
 
 /// Operating companies where `scope` holds any of `keys`, named once.
 /// `companies_holding_any` answers the company-scoped and tenant-wide grants.
-/// A role bound to one company answers the rest, in one further query.
+/// The same query adds a role bound to one company.
 pub async fn work_companies(
     client: &dyn bilibi_tenancy::ReadClient,
     scope: &Scope,
@@ -112,8 +112,7 @@ pub async fn work_companies(
         return Ok(Vec::new());
     }
     let ids: Vec<i64> = operating.iter().map(|company| company.id.get()).collect();
-    let mut held = bilibi_authz::companies_holding_any(client, scope, &ids, keys).await?;
-    held.extend(bilibi_authz::companies_bound_granting(client, scope, &ids, keys).await?);
+    let held = bilibi_authz::companies_reaching(client, scope, &ids, keys).await?;
     Ok(operating
         .into_iter()
         .filter(|company| held.contains(&company.id.get()))
@@ -134,14 +133,7 @@ pub async fn reaches_work(
         return Ok(false);
     }
     let ids: Vec<i64> = operating.iter().map(|company| company.id.get()).collect();
-    if bilibi_authz::holds_any_in_companies(client, scope, &ids, keys).await? {
-        return Ok(true);
-    }
-    Ok(
-        !bilibi_authz::companies_bound_granting(client, scope, &ids, keys)
-            .await?
-            .is_empty(),
-    )
+    bilibi_authz::reaches_any_in_companies(client, scope, &ids, keys).await
 }
 
 /// The subset of `keys` held in at least one operating company.
@@ -155,9 +147,7 @@ pub async fn work_keys(
         return Ok(std::collections::BTreeSet::new());
     }
     let ids: Vec<i64> = operating.iter().map(|company| company.id.get()).collect();
-    let mut held = bilibi_authz::keys_held_in_companies(client, scope, &ids, keys).await?;
-    held.extend(bilibi_authz::keys_bound_in_companies(client, scope, &ids, keys).await?);
-    Ok(held)
+    bilibi_authz::keys_reaching(client, scope, &ids, keys).await
 }
 
 async fn enforce_sign_in(client: &dyn ProofClient, scope: &Scope, company: i64) -> Result<()> {
