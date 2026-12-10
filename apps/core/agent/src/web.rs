@@ -1069,9 +1069,6 @@ enum ConnectionsEvent {
     WorkHere {
         id: String,
     },
-    TestConnection {
-        id: String,
-    },
     Permission {
         id: String,
     },
@@ -1160,7 +1157,6 @@ struct ConnectionRefusalCell {
 struct ConnectionStatus<'a> {
     toggle: Html,
     detail: &'a str,
-    test: Html,
     work_here: Html,
 }
 
@@ -1397,14 +1393,9 @@ impl ConnectionsPage {
                             } else {
                                 format!("Working in {tenant}")
                             }
-                        } else if row.enabled {
-                            if last_use.contains_key(&row.id.to_string()) {
-                                // TODO(copy): live confirmation the app has called.
-                                "Connected".to_owned()
-                            } else {
-                                "Not used yet".to_owned()
-                            }
                         } else {
+                            // Whether the app has ever called is the Last used
+                            // column's job; this page cannot know it is live now.
                             String::new()
                         }
                     },
@@ -1479,16 +1470,6 @@ impl ConnectionsPage {
                         })
                         .map_err(|_| Error::Internal)?,
                         detail: &row.status,
-                        test: Html::render(&Button {
-                            id: &format!("connection-test-{}", row.id),
-                            event: "test_connection",
-                            name: "id",
-                            value: &row.id,
-                            // TODO(copy): the control's label.
-                            body: Html::text("Test connection"),
-                            ..Button::default()
-                        })
-                        .map_err(|_| Error::Internal)?,
                         work_here: if row.working_in_other {
                             Html::render(&Button {
                                 id: &format!("connection-work-here-{}", row.id),
@@ -1737,25 +1718,6 @@ impl LiveState<Scope, Error> for ConnectionsPage {
                                 id,
                             )
                             .await?;
-                        }
-                        ConnectionsEvent::TestConnection { id } => {
-                            let id = parse_connection_id(&id)?;
-                            let called = {
-                                let client = request.db.get().await?;
-                                self.pages
-                                    .integration
-                                    .own_agent_last_use(&**client, request.scope)
-                                    .await?
-                                    .contains_key(&id.to_string())
-                            };
-                            self.flash = Some(Flash {
-                                kind: if called {
-                                    StatusKind::Success
-                                } else {
-                                    StatusKind::Info
-                                },
-                                message: if called { "Connected" } else { "Not used yet" },
-                            });
                         }
                         ConnectionsEvent::WorkHere { id } => {
                             let id = parse_connection_id(&id)?;

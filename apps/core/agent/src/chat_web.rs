@@ -20,7 +20,11 @@ use bilibi_ui::{
 };
 use std::{
     collections::HashMap,
-    sync::{Arc, LazyLock},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, LazyLock,
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub(crate) const CHAT_LIST_PATH: &str = "/ai/chat";
@@ -477,6 +481,75 @@ pub(crate) struct ChatDetailPage {
     draft_message: String,
     message_error: Option<String>,
     flash: Option<LocalFlash>,
+    presence: Arc<PresenceExpiry>,
+}
+
+/// The next moment the composer's presence changes by itself: the earliest
+/// listening window closing, as epoch milliseconds (`0` when nothing is
+/// listening). Every render records it and one subscription wakes the page at
+/// that moment, so **Listening** cannot outlive its window on an open page.
+#[derive(Default)]
+struct PresenceExpiry {
+    deadline_ms: AtomicU64,
+    changed: tokio::sync::Notify,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+impl PresenceExpiry {
+    fn record(&self, apps: &[crate::chat::AddressableApp]) {
+        let deadline = apps
+            .iter()
+            .filter(|app| app.listening)
+            .filter_map(|app| app.heard_at)
+            .filter_map(|at| at.checked_add(crate::chat::CHAT_LISTENING))
+            .filter_map(|at| at.duration_since(UNIX_EPOCH).ok())
+            .map(|since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+            .min()
+            .unwrap_or(0);
+        self.deadline_ms.store(deadline, Ordering::Relaxed);
+        self.changed.notify_one();
+    }
+
+    fn subscribe(self: &Arc<Self>, scope: &Scope) -> Subscription {
+        let (sender, receiver) = tokio::sync::broadcast::channel(1);
+        let expiry = self.clone();
+        let (tenant, user) = (scope.tenant(), scope.user());
+        tokio::spawn(async move {
+            loop {
+                let at = expiry.deadline_ms.load(Ordering::Relaxed);
+                if at == 0 {
+                    expiry.changed.notified().await;
+                    continue;
+                }
+                let now = now_ms();
+                if at > now {
+                    let wait = Duration::from_millis(at - now) + Duration::from_millis(200);
+                    tokio::select! {
+                        _ = tokio::time::sleep(wait) => {}
+                        _ = expiry.changed.notified() => {}
+                    }
+                    continue;
+                }
+                let change = bilibi_ui::page::Change {
+                    tenant,
+                    user: Some(user),
+                };
+                if sender.send(change).is_err() {
+                    break;
+                }
+                // The next render records the new deadline; pause so a slow
+                // render cannot turn this into a wake loop.
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        });
+        Subscription { receiver }
+    }
 }
 
 fn parse_before_seq(query: &HashMap<String, String>) -> Option<i64> {
@@ -505,6 +578,7 @@ impl ChatDetailPage {
             draft_message: String::new(),
             message_error: None,
             flash: None,
+            presence: Arc::new(PresenceExpiry::default()),
         })
     }
 
@@ -559,6 +633,7 @@ impl ChatDetailPage {
         } else {
             Vec::new()
         };
+        self.presence.record(&apps);
         let listening: HashMap<i64, bool> = apps
             .iter()
             .map(|app| (app.connection_id, app.listening))
@@ -741,6 +816,7 @@ impl LiveState<Scope, Error> for ChatDetailPage {
         ];
         if let Some(viewer) = &self.viewer {
             subs.push(self.pages.access.subscribe_liveness(viewer));
+            subs.push(self.presence.subscribe(viewer));
         }
         subs
     }

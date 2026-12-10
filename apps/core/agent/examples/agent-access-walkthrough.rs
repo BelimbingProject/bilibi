@@ -373,11 +373,14 @@ async fn check_connections_ui(
         .await?
         .html;
     let status_cell = format!("id=\"agent-connections-cell-{id}-status\"");
-    let status = initial
-        .split_once(&status_cell)
-        .and_then(|(_, rest)| rest.split_once("</td>"))
-        .map(|(cell, _)| cell)
-        .ok_or(Error::Internal)?;
+    let last_used_cell = format!("id=\"agent-connections-cell-{id}-last_used\"");
+    let cell = |html: &str, id: &str| -> Option<String> {
+        html.split_once(id)
+            .and_then(|(_, rest)| rest.split_once("</td>"))
+            .map(|(cell, _)| cell.to_owned())
+    };
+    let status = cell(&initial, &status_cell).ok_or(Error::Internal)?;
+    let last_used = cell(&initial, &last_used_cell).ok_or(Error::Internal)?;
     let setup = initial.find("How to connect your AI bot to Bilibi");
     let trouble = initial.find("Trouble connecting?");
     let role_caps = initial.find("AI permission limits by role");
@@ -393,7 +396,9 @@ async fn check_connections_ui(
         || initial.contains("rename-connection-dialog")
         || !matches!((setup, trouble, role_caps), (Some(a), Some(b), Some(c)) if a < b && b < c)
         || !initial.contains("chat_next")
-        || !initial.contains("Test connection")
+        || initial.contains("Test connection")
+        || status.contains("Connected")
+        || !last_used.contains("Not used yet")
         || !primary
     {
         return Err(Error::Internal);
@@ -432,8 +437,66 @@ async fn check_connections_ui(
             return Err(Error::Internal);
         }
     }
+    // A connection that has been used shows the real Last used time, and no
+    // control claims the bot is live now: Test connection is gone, and a
+    // switched-off connection keeps its history without saying Connected.
+    let used_at = SystemTime::now();
+    db.get().await?.execute(
+        "INSERT INTO base_integration_exchanges(public_id,tenant_id,direction,system,operation,endpoint,path,response_status,outcome,user_id,connection_id,occurred_at) VALUES($1,$2,'incoming','bilibi','hello','/mcp','/mcp',200,'success',$3,$4,$5)",
+        &[
+            &format!("walkthrough-{id}"),
+            &scope.tenant(),
+            &scope.user(),
+            &id.to_string(),
+            &used_at,
+        ],
+    )
+    .await?;
+    let used = page
+        .update(LiveRequest {
+            scope,
+            credential: "walkthrough-1-1",
+            input: LiveInput::Refresh,
+            db,
+        })
+        .await?
+        .html;
+    let used_status = cell(&used, &status_cell).ok_or(Error::Internal)?;
+    let used_last = cell(&used, &last_used_cell).ok_or(Error::Internal)?;
+    if used_last.contains("Not used yet")
+        || used_status.contains("Connected")
+        || used.contains("Test connection")
+    {
+        return Err(Error::Internal);
+    }
+    let switch_off = json!({"type": "switch_off", "id": id.to_string()});
+    let off = page
+        .update(LiveRequest {
+            scope,
+            credential: "walkthrough-1-1",
+            input: LiveInput::Event(&switch_off),
+            db,
+        })
+        .await?
+        .html;
+    let off_status = cell(&off, &status_cell).ok_or(Error::Internal)?;
+    let off_last = cell(&off, &last_used_cell).ok_or(Error::Internal)?;
+    if !off_status.contains("aria-checked=\"false\"")
+        || off_status.contains("Connected")
+        || off_last.contains("Not used yet")
+    {
+        return Err(Error::Internal);
+    }
+    let switch_on = json!({"type": "switch_on", "id": id.to_string()});
+    page.update(LiveRequest {
+        scope,
+        credential: "walkthrough-1-1",
+        input: LiveInput::Event(&switch_on),
+        db,
+    })
+    .await?;
     println!(
-        "AI Connect: inline rename, validation, stale edit, Status switch and admin placement passed"
+        "AI Connect: inline rename, validation, stale edit, honest Last used (also while switched off), no live Connected claim, Status switch and admin placement passed"
     );
     Ok(())
 }
