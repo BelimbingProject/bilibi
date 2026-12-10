@@ -11,6 +11,7 @@ use crate::contributions::{REMINDER_EMAIL, REMINDER_MINUTES};
 use crate::{Kind, Reference, RECORD, VIEW};
 use bilibi_authz::holds_proof;
 use bilibi_database::{Change, Db, Error, MutationBoundary, Result};
+use bilibi_datetime::{DisplayPolicy, Format, Precision};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_notifications::{NotificationBoundary, TodoFuture, TodoItem, TodoList, TodoSource};
 use bilibi_queue::{
@@ -104,6 +105,7 @@ pub(crate) struct Sweep {
     pub settings: Arc<Settings>,
     pub mailer: Arc<bilibi_mail::Mailer>,
     pub locales: Arc<bilibi_locale::Locales>,
+    pub display: Arc<DisplayPolicy>,
     pub templates: Arc<bilibi_templates::Templates>,
     pub mutations: Arc<MutationBoundary>,
     pub queue: Arc<bilibi_queue::Queue>,
@@ -390,15 +392,26 @@ impl Sweep {
         else {
             return;
         };
-        let when = reminder
-            .due
-            .map(|t| t.strftime("%Y-%m-%d %H:%M UTC").to_string())
-            .unwrap_or_default();
         let Ok(locale) = self.locales.resolve(&**client, &assignee, None).await else {
             return;
         };
         let Ok(company) = bilibi_party_ids::OrganisationId::new(reminder.company) else {
             return;
+        };
+        // The mail has no browser to format `Local`: the display context reads
+        // it as the site zone, and Company and UTC stay themselves. A failed
+        // preference read falls back to the stored UTC text rather than
+        // dropping the mail.
+        let when = match reminder.due {
+            Some(at) => match self
+                .display
+                .display(&**client, &assignee, Some(company), locale.locale)
+                .await
+            {
+                Ok(display) => display.render(at, Format::DateTime, Precision::Minute).text,
+                Err(_) => at.strftime("%Y-%m-%d %H:%M UTC").to_string(),
+            },
+            None => String::new(),
         };
         let (timing, unused) = if reminder.kind == Kind::Task {
             ("due_line", "starts_line")

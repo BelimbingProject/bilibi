@@ -567,7 +567,32 @@ impl Settings {
         } else if value.is_null() {
             return Err(Error::Invalid);
         }
-        self.write(tx, actor, target, key, Some(value), encrypted)
+        self.write(tx, actor, target, key, Some(value), encrypted, false)
+            .await?;
+        Ok(())
+    }
+    /// Like [`Settings::put`], but writes only while the target has no override.
+    /// The check runs under the same advisory lock and row lock as every other
+    /// settings write, so a late writer cannot replace an existing choice.
+    /// Returns whether it wrote.
+    pub async fn put_if_absent(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        actor: &Scope,
+        target: Target,
+        key: &str,
+        value: Value,
+    ) -> Result<bool> {
+        let (definition, encrypted, _) = self.plan(key)?;
+        if value.to_string().len() > 1_048_576 {
+            return Err(Error::Invalid);
+        }
+        if let Some(d) = definition {
+            d.validate(&value).map_err(|_| Error::Invalid)?;
+        } else if value.is_null() {
+            return Err(Error::Invalid);
+        }
+        self.write(tx, actor, target, key, Some(value), encrypted, true)
             .await
     }
     /// Delete exactly the selected override; inherited rows remain untouched.
@@ -580,7 +605,9 @@ impl Settings {
         key: &str,
     ) -> Result<()> {
         let (_, encrypted, _) = self.plan(key)?;
-        self.write(tx, actor, target, key, None, encrypted).await
+        self.write(tx, actor, target, key, None, encrypted, false)
+            .await?;
+        Ok(())
     }
     pub async fn lock_tenant_override(
         &self,
@@ -668,7 +695,8 @@ impl Settings {
         key: &str,
         value: Option<Value>,
         encrypted: bool,
-    ) -> Result<()> {
+        only_if_absent: bool,
+    ) -> Result<bool> {
         if tx.context().tenant != actor.tenant()
             || tx.context().actor.kind != "user"
             || tx.context().actor.id != actor.user().to_string()
@@ -713,7 +741,10 @@ impl Settings {
             &[&key,&scope.tenant,&scope.kind.as_str(),&scope.id],
         ).await?;
         if stored.is_none() && previous.is_none() {
-            return Ok(());
+            return Ok(false);
+        }
+        if only_if_absent && previous.is_some() {
+            return Ok(false);
         }
         // A syntactically valid but wrong key must not overwrite an existing
         // secret. Authenticate old ciphertext before replacing it. Delete
@@ -750,7 +781,7 @@ impl Settings {
         tx.after_commit(move || {
             let _ = changes.send(notice);
         });
-        Ok(())
+        Ok(true)
     }
 }
 impl Settings {

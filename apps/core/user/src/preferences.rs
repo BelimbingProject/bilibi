@@ -139,6 +139,32 @@ impl UserService {
         kind: &str,
         value: &str,
     ) -> std::result::Result<(), PreferenceError> {
+        self.save_preference_mode(db, token, csrf, kind, value, false)
+            .await
+    }
+
+    /// Saves the browser's `local` time display only while the account has no
+    /// stored mode. A person's explicit choice, made before or while this
+    /// request runs, always wins. The check and write are atomic.
+    pub async fn capture_local_time_display(
+        &self,
+        db: &mut Db,
+        token: &str,
+        csrf: &str,
+    ) -> std::result::Result<(), PreferenceError> {
+        self.save_preference_mode(db, token, csrf, "timezone", "local", true)
+            .await
+    }
+
+    async fn save_preference_mode(
+        &self,
+        db: &mut Db,
+        token: &str,
+        csrf: &str,
+        kind: &str,
+        value: &str,
+        only_if_unset: bool,
+    ) -> std::result::Result<(), PreferenceError> {
         let client = db.get_mut().await.map_err(Error::from)?;
         let scope = self.sessions.activity(&**client, token).await?;
         if scope.csrf != csrf {
@@ -176,7 +202,14 @@ impl UserService {
                         scope.mutation_context("user.preference.timezone"),
                     )
                     .await?;
-                match self.display.put_mode(&mut tx, &scope, value).await {
+                match if only_if_unset {
+                    self.display.put_mode_if_unset(&mut tx, &scope, value).await
+                } else {
+                    self.display
+                        .put_mode(&mut tx, &scope, value)
+                        .await
+                        .map(|_| true)
+                } {
                     Ok(_) => {}
                     Err(Error::Invalid) => return Err(PreferenceError::Invalid),
                     Err(error) => return Err(error.into()),

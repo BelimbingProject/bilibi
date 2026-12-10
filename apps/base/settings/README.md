@@ -75,7 +75,9 @@ P3 owns capability-filtered forms and password/throttle/audit controls for revea
 
 Write through `put`/`delete` with a shared `MutationTransaction` whose actor and
 tenant match the supplied scope. Delete removes only the selected row and is
-idempotent. The shared mutation capture and action capture must succeed before
+idempotent. `put_if_absent` writes only while the target has no override, under
+the same per-identity lock as `put`, and reports whether it wrote: use it for a
+late automatic default that must never replace an explicit choice. The shared mutation capture and action capture must succeed before
 commit. Secret old/new values are redacted before calling capture. Per-identity
 transaction locks serialize first inserts as well as updates. Multiple owner
 writes compose in one transaction and roll back together.

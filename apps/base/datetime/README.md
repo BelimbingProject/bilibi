@@ -14,6 +14,9 @@ definitions and the request-scoped display context presentation renders with.
   editor and writes through Settings under its own capability; Base never
   queries Core. Editor metadata is attached by P3.
 - `ui.timezone.mode` — the actor's own `company | local | utc`, default `company`.
+  `DisplayPolicy::put_mode_if_unset` stores one only while the person has none,
+  under the settings lock, so the first-sign-in capture cannot replace a choice
+  made while it was in flight.
 - `DisplayPolicy::display(client, actor, company, locale)` returns a
   `DisplayContext { mode, timezone, locale }`. The locale is the one the caller
   already resolved; pass `bilibi_locale::Resolved::locale`. `company` is a
@@ -28,7 +31,10 @@ definitions and the request-scoped display context presentation renders with.
   texts (`company`, `utc`), the mode's own `text` and an RFC 3339 `iso` value.
   The shared timestamp template must emit both (`data-text-company`,
   `data-text-utc`) so the browser follows a mode change by copying a server
-  string; `Local` is the only mode the browser formats. Dates are zone-free
+  string; `Local` is the only mode the browser formats. Outside a browser
+  (mail, exports, a client without scripts) `Local` reads as the site zone,
+  the same fallback `Clock::resolve` uses, so a server-rendered time is never
+  silently UTC. Dates are zone-free
   (`render_date`). Format is `6 Nov 2026` for a date and `6 Nov 2026, 09:13`
   plus a zone abbreviation for a date and time; the `local` mode in the browser
   writes the same shape, and the shared date input (`forms::input` with

@@ -40,6 +40,14 @@
   // time display. A saved display mode leaves the attribute off. Quiet on
   // purpose: a "Time display saved" toast would greet every new account.
   let captureStarted = false
+  let captureAbort = null
+  // An explicit choice ends the first-sign-in capture: a late reply or retry
+  // must not overwrite what the person picked.
+  function stopCapture(root) {
+    captureStarted = true
+    captureAbort?.abort()
+    root?.removeAttribute('data-capture-timezone')
+  }
   function applySavedMode(root, mode) {
     const label = MODE_LABELS[mode]
     if (!root || !label) return
@@ -62,10 +70,11 @@
     try { zone = Intl.DateTimeFormat().resolvedOptions().timeZone || '' } catch { return }
     if (!zone) return
     captureStarted = true
-    accountRequest('/preferences', {method: 'POST', body: JSON.stringify({kind: 'timezone', value: 'local'})})
+    captureAbort = new AbortController()
+    accountRequest('/preferences', {method: 'POST', signal: captureAbort.signal, body: JSON.stringify({kind: 'timezone', value: 'local', capture: true})})
       .then((response) => (response.ok ? response.json() : Promise.reject(response.status)))
-      .then((reply) => applySavedMode(root, reply.mode))
-      .catch(() => { captureStarted = false })
+      .then((reply) => { if (root.hasAttribute('data-capture-timezone')) applySavedMode(root, reply.mode) })
+      .catch(() => { if (root.hasAttribute('data-capture-timezone')) captureStarted = false })
   }
 
   // The signed-in account's write requests: same-origin JSON with its CSRF token.
@@ -224,7 +233,8 @@
       restore?.focus();
     }
     save(kind, value, origin) {
-      if (this.pending) return;
+      if (this.pending) return
+      if (kind === 'timezone') stopCapture(this.root);
       const open = this.openPanel();
       const restore = (open && open.contains(origin) && this.trigger(open)) || origin;
       if (kind === 'theme' && !THEMES.includes(value)) return;
