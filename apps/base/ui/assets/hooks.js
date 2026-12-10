@@ -76,7 +76,7 @@
   window.BilibiUI.registerHook("InlineForm", {
     mounted() {
       this.keydown = event => {
-        if (this.el.dataset.editing !== "true") return
+        if (this.el.dataset.editing !== "true" || event.defaultPrevented) return
         if (event.key === "Escape") {
           event.preventDefault()
           event.stopPropagation()
@@ -94,7 +94,7 @@
       const editing = this.el.dataset.editing === "true"
       if (editing !== this.editing) {
         this.editing = editing
-        const target = editing ? this.el.querySelector("input:not([type=hidden]):not([disabled]), select, textarea") : this.el.querySelector("button")
+        const target = editing ? this.el.querySelector("input:not([type=hidden]):not([hidden]):not([disabled]), select, textarea") : this.el.querySelector("button")
         if (editing || this.wasEditing) target?.focus()
         this.wasEditing = editing
       }
