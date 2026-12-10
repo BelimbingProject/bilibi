@@ -334,7 +334,17 @@ pub(crate) async fn hits(
         return Ok(Vec::new());
     }
     let client = db.get().await?;
-    let capabilities = authz::effective_capabilities(&**client, scope).await?;
+    let mut capabilities = authz::effective_capabilities(&**client, scope).await?;
+    if scope.current_company().is_none() {
+        let menu_keys = app.menu.capability_keys();
+        let keys: Vec<&str> = menu_keys.iter().copied().collect();
+        let held = bilibi_company::work_keys(&**client, scope, &keys).await?;
+        for key in menu_keys {
+            if held.contains(key) {
+                capabilities.insert(key);
+            }
+        }
+    }
     let owner = match tenancy::prove_owner(&**client, scope).await {
         Ok(_) => true,
         Err(Error::Forbidden) => false,

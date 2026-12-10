@@ -25,6 +25,7 @@ mod privacy;
 mod tenant_provisioning;
 mod time_zone;
 pub use tenant_provisioning::TenantCompanyErrors;
+mod operating;
 mod primary;
 mod records;
 mod reference_types;
@@ -34,7 +35,9 @@ mod relationships;
 mod setup;
 mod web;
 mod work_access;
-pub use work_access::{authorize_work_target, bind_work_access, WorkAccess};
+pub use work_access::{
+    authorize_work_target, bind_work_access, reaches_work, work_companies, work_keys, WorkAccess,
+};
 
 pub use contributions::{CAPABILITIES, CREATE, DELETE, LIST, TENANT_WIDE, UPDATE, VIEW};
 pub use duplicates::{

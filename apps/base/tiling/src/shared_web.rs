@@ -19,7 +19,7 @@ use bilibi_ui::{
     lists::EmptyState,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     Button, Choice, Field, FlashMap, FlexRow, FlexTable, Html, ListColumns, MultiSelect,
-    StatusKind, TableEmpty, NO_FLASH,
+    RadioGroup, StatusKind, TableEmpty, NO_FLASH,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -40,6 +40,8 @@ enum Event {
         tree: String,
         #[serde(rename = "layout[roles][]", default)]
         roles: Vec<String>,
+        #[serde(rename = "layout[company]", default)]
+        company: String,
     },
     DeleteLayout {
         slug: String,
@@ -61,7 +63,8 @@ pub(crate) struct SharedPage {
     tree: String,
     label: String,
     roles: Vec<String>,
-    has_company: bool,
+    companies: Vec<bilibi_tenancy::NamedOrganisation>,
+    company: String,
     entries: Vec<Entry>,
     role_options: Vec<RoleOption>,
     columns: ListColumns,
@@ -80,15 +83,20 @@ impl SharedPage {
             .get("t")
             .and_then(|tree| layouts::clean_tree(tree))
             .unwrap_or_default();
-        let has_company = scope.current_company().is_some();
         let client = db.get().await?;
+        let companies = core
+            .layouts
+            .parties
+            .work_organisations(&**client, scope, &[layouts::PUBLISH])
+            .await?;
         let entries = core.layouts.shared(&**client, scope).await?;
         let role_options = layouts::role_options(&**client, scope).await?;
         Ok(Self {
             tree,
             label: String::new(),
             roles: Vec::new(),
-            has_company,
+            companies,
+            company: String::new(),
             entries,
             role_options,
             columns: columns("shared-workspaces", COLUMNS)?,
@@ -99,12 +107,25 @@ impl SharedPage {
 
     async fn reload(&mut self, db: &Db, core: &Core, scope: &Scope) -> Result<()> {
         let client = db.get().await?;
-        self.has_company = scope.current_company().is_some();
+        self.companies = core
+            .layouts
+            .parties
+            .work_organisations(&**client, scope, &[layouts::PUBLISH])
+            .await?;
         self.entries = core.layouts.shared(&**client, scope).await?;
         self.role_options = layouts::role_options(&**client, scope).await?;
         Ok(())
     }
 
+    fn chosen_company(&self) -> Option<bilibi_party_ids::OrganisationId> {
+        match self.companies.as_slice() {
+            [only] => Some(only.id),
+            many => many
+                .iter()
+                .find(|company| company.id.get().to_string() == self.company)
+                .map(|company| company.id),
+        }
+    }
     fn flash(&mut self, kind: StatusKind, message: impl Into<String>) {
         self.flash = Some((kind, message.into()));
     }
@@ -118,10 +139,16 @@ impl SharedPage {
         event: Event,
     ) -> Result<()> {
         match event {
-            Event::PublishLayout { label, tree, roles } => {
+            Event::PublishLayout {
+                label,
+                tree,
+                roles,
+                company,
+            } => {
                 let roles: Vec<String> = roles.into_iter().filter(|r| !r.is_empty()).collect();
                 self.label = label.clone();
                 self.roles = roles.clone();
+                self.company = company;
                 let tree = if tree.is_empty() { &self.tree } else { &tree };
                 let name = layouts::clean_label(&label);
                 let current = self
@@ -133,11 +160,8 @@ impl SharedPage {
                     .as_deref()
                     .map(|name| layouts::publish_slug(name, current, &self.entries))
                     .unwrap_or_default();
-                let Some(company) = scope.current_company() else {
-                    self.flash(
-                        StatusKind::Error,
-                        "You need a desk to share a workspace, and you have none. Ask a tenant owner for one.",
-                    );
+                let Some(company) = self.chosen_company() else {
+                    self.flash(StatusKind::Error, "Choose a company to share with.");
                     return Ok(());
                 };
                 let call = Call {
@@ -171,13 +195,8 @@ impl SharedPage {
             }
             Event::DeleteLayout { slug } => {
                 if let Some(entry) = self.entries.iter().find(|entry| entry.slug == slug) {
-                    let Some(company) = scope.current_company() else {
-                        self.flash(
-                            StatusKind::Error,
-                            "You need a desk to manage shared workspaces, and you have none. Ask a tenant owner for one.",
-                        );
-                        return Ok(());
-                    };
+                    let company = bilibi_party_ids::OrganisationId::new(entry.company_id)
+                        .map_err(|_| Error::Invalid)?;
                     self.pending_delete = Some((company.get(), entry.clone()));
                 }
             }
@@ -270,6 +289,21 @@ impl SharedPage {
                     .collect(),
             )
             .values(self.roles.clone());
+        let company = (self.companies.len() > 1).then(|| {
+            RadioGroup::in_form(
+                "layout",
+                "company",
+                self.companies
+                    .iter()
+                    .map(|company| {
+                        Choice::from((company.name.clone(), company.id.get().to_string()))
+                    })
+                    .collect(),
+            )
+            .label("Company")
+            .value(self.company.clone())
+            .required()
+        });
         let mut rows = Vec::new();
         for entry in &self.entries {
             let slug = &entry.slug;
@@ -302,12 +336,12 @@ impl SharedPage {
         table.actions = true;
         table.framed = false;
         if self.entries.is_empty() {
-            table.empty = Some(TableEmpty::State(if !self.has_company {
+            table.empty = Some(TableEmpty::State(if self.companies.is_empty() {
                 EmptyState::missing(
-                    "No current workplace.",
-                    "Shared workspaces belong to a desk, and you have none. Ask a tenant owner for one.",
+                    "No company to share with",
+                    "Your roles do not let you share workspaces in any company.",
                 )
-                .id("shared-workspaces-no-desk")
+                .id("shared-workspaces-no-company")
             } else {
                 EmptyState::missing(
                     "No shared workspaces",
@@ -317,7 +351,8 @@ impl SharedPage {
         }
         SharedView {
             flash,
-            has_company: self.has_company,
+            has_company: !self.companies.is_empty(),
+            company,
             tree: &self.tree,
             label,
             roles,
@@ -334,6 +369,7 @@ impl SharedPage {
 struct SharedView<'a> {
     flash: FlashMap<'a>,
     has_company: bool,
+    company: Option<RadioGroup>,
     tree: &'a str,
     label: Field,
     roles: MultiSelect,
@@ -390,8 +426,8 @@ pub(crate) fn layouts_dialog(
     if list.is_empty() {
         shared.empty = Some(TableEmpty::State(if entries.is_none() {
             EmptyState::missing(
-                "No current workplace.",
-                "Shared workspaces belong to a desk, and you have none. Ask a tenant owner for one.",
+                "No company to share with",
+                "Your roles do not reach any company's shared workspaces.",
             )
         } else {
             EmptyState::missing("No shared workspaces", "")

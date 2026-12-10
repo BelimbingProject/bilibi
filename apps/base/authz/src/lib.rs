@@ -22,10 +22,11 @@ mod web;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::{Authentication, ProofClient, ProofFuture, Scope};
 pub use effective::{
-    companies_holding_any, effective_capabilities, effective_capabilities_in_company,
-    effective_capabilities_of, effective_grants, effective_grants_in_company, effective_system,
-    has_effective_role, holder_page, holders, holds_any_in_companies, holds_everything_of,
-    role_page, Effective, RoleChoice,
+    companies_holding_any, companies_reaching, effective_capabilities,
+    effective_capabilities_in_company, effective_capabilities_of, effective_grants,
+    effective_grants_in_company, effective_system, has_effective_role, holder_page, holders,
+    holds_any_in_companies, holds_everything_of, keys_held_in_companies, keys_reaching,
+    reaches_any_in_companies, role_page, Effective, RoleChoice,
 };
 pub use reach::{reach_admits, reach_proof, Reach, TEAM_SOURCE};
 pub use setup::{BUSINESS_DATA, OPERATOR_SETUP};
@@ -151,7 +152,7 @@ pub async fn decide_in_company(
     if let Some(principal) = scope.principal() {
         return system_decision(client, scope.tenant(), Some(principal), key).await;
     }
-    let (decision, via) = user_decision_proof(client.client(), scope, key, company).await?;
+    let (decision, via) = user_decision_proof(client.client(), scope, key, company, false).await?;
     log(
         client,
         scope.tenant(),
@@ -190,7 +191,7 @@ pub async fn decide_company_proof(
     if let Some(principal) = scope.principal() {
         return system_decision(&Proof(client), scope.tenant(), Some(principal), key).await;
     }
-    let (decision, via) = user_decision_proof(client, scope, key, company).await?;
+    let (decision, via) = user_decision_proof(client, scope, key, company, false).await?;
     let kind = "user";
     let principal: Option<&str> = None;
     client
@@ -227,6 +228,7 @@ pub async fn holds_proof(client: &dyn ProofClient, scope: &Scope, key: &str) -> 
         scope,
         key,
         scope.current_company().map(|id| id.get()),
+        false,
     )
     .await?
     .0
@@ -237,8 +239,9 @@ async fn user_decision_proof(
     scope: &Scope,
     key: &str,
     company: Option<i64>,
+    include_bound_roles: bool,
 ) -> Result<(Decision, Option<String>)> {
-    let judged = user_judgement(client, scope, key, company).await?;
+    let judged = user_judgement(client, scope, key, company, include_bound_roles).await?;
     Ok((judged.decision, judged.via))
 }
 /// One live user decision and the reach it carries.
@@ -264,6 +267,7 @@ pub(crate) async fn user_judgement(
     scope: &Scope,
     key: &str,
     company: Option<i64>,
+    include_bound_roles: bool,
 ) -> Result<Judged> {
     let denied = |reason| Judged {
         decision: Decision::deny(reason),
@@ -292,7 +296,14 @@ pub(crate) async fn user_judgement(
             } else if !operator {
                 denied("denied_platform_scope")
             } else {
-                let company = company.filter(|_| cap.definition.company_scoped);
+                // A company-bound role grants a tenant key only when the caller
+                // names that company (`authorize_company_proof`). A desk, `decide`
+                // and `decide_in_company` still see it for a company-scoped key.
+                let company = if include_bound_roles {
+                    company
+                } else {
+                    company.filter(|_| cap.definition.company_scoped)
+                };
                 let portal = cap.definition.audience == Audience::Portal;
                 let row = client
                     .query_opt(
@@ -368,9 +379,33 @@ pub async fn authorize_company_proof(
     if company <= 0 {
         return Err(Error::Invalid);
     }
-    decide_company_proof(client, scope, key, Some(company))
-        .await?
-        .require()
+    if key.is_empty() || key.len() > 200 {
+        return Err(Error::Invalid);
+    }
+    if let Some(principal) = scope.principal() {
+        return system_decision(&Proof(client), scope.tenant(), Some(principal), key)
+            .await?
+            .require();
+    }
+    let (decision, via) = user_decision_proof(client, scope, key, Some(company), true).await?;
+    let kind = "user";
+    let principal: Option<&str> = None;
+    client
+        .query_opt(
+            LOG_RETURNING_SQL,
+            &[
+                &scope.tenant(),
+                &scope.user(),
+                &key,
+                &decision.allowed,
+                &decision.reason,
+                &kind,
+                &principal,
+                &via,
+            ],
+        )
+        .await?;
+    decision.require()
 }
 /// `authorize_key` on a sealed proof connection.
 pub async fn authorize_proof(client: &dyn ProofClient, scope: &Scope, key: &str) -> Result<()> {

@@ -70,19 +70,114 @@ pub(crate) async fn reaches(
     }
 }
 /// Authorize company-owned operational data, separately from administration
-/// of company records (`authorize_target`). A choice itself is never a grant.
-/// An archived company passes for the people whose desks it kept, so a read
-/// of its records works; a write must also hold [`crate::require_writable`]
-/// in its transaction, which refuses an archived company
-/// (`WriteError::Archived`).
+/// of company records (`authorize_target`).
+///
+/// The tenant and the role decide the company. A desk is not a grant: the
+/// current desk is only a default for a new record or a filter. The company
+/// must be one the tenant operates. A trading partner (customer, vendor,
+/// prospect) is refused. The decision is the audited
+/// [`bilibi_authz::authorize_company_proof`]. A browser session must also
+/// satisfy that company's sign-in policy (`enforce_sso`). Company 0 is never
+/// read. An archived operating company passes, so a read of its records
+/// works; a write must also hold [`crate::require_writable`].
 pub async fn authorize_work_target(
     client: &dyn ProofClient,
     scope: &Scope,
     company: i64,
     capability: &str,
 ) -> Result<i64> {
+    if company <= 0 {
+        return Err(Error::Invalid);
+    }
     bilibi_authz::authorize_company_proof(client, scope, company, capability).await?;
-    let id = OrganisationId::new(company).map_err(|_| Error::NotFound)?;
+    crate::operating::require_operating(crate::operating::standing(client, scope, company).await?)?;
+    enforce_sign_in(client, scope, company).await?;
+    fence(client, scope, company).await?;
+    Ok(company)
+}
+
+/// Operating companies where `scope` holds any of `keys`, named once.
+/// `companies_holding_any` answers the company-scoped and tenant-wide grants.
+/// The same query adds a role bound to one company.
+pub async fn work_companies(
+    client: &dyn bilibi_tenancy::ReadClient,
+    scope: &Scope,
+    keys: &[&str],
+) -> Result<Vec<bilibi_tenancy::NamedOrganisation>> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let operating = crate::operating::named(client, scope).await?;
+    if operating.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<i64> = operating.iter().map(|company| company.id.get()).collect();
+    let held = bilibi_authz::companies_reaching(client, scope, &ids, keys).await?;
+    Ok(operating
+        .into_iter()
+        .filter(|company| held.contains(&company.id.get()))
+        .collect())
+}
+
+/// Whether `scope` holds any of `keys` in at least one operating company.
+pub async fn reaches_work(
+    client: &dyn bilibi_tenancy::ReadClient,
+    scope: &Scope,
+    keys: &[&str],
+) -> Result<bool> {
+    if keys.is_empty() {
+        return Ok(false);
+    }
+    let operating = crate::operating::named(client, scope).await?;
+    if operating.is_empty() {
+        return Ok(false);
+    }
+    let ids: Vec<i64> = operating.iter().map(|company| company.id.get()).collect();
+    bilibi_authz::reaches_any_in_companies(client, scope, &ids, keys).await
+}
+
+/// The subset of `keys` held in at least one operating company.
+pub async fn work_keys(
+    client: &dyn bilibi_tenancy::ReadClient,
+    scope: &Scope,
+    keys: &[&str],
+) -> Result<std::collections::BTreeSet<String>> {
+    let operating = crate::operating::named(client, scope).await?;
+    if operating.is_empty() || keys.is_empty() {
+        return Ok(std::collections::BTreeSet::new());
+    }
+    let ids: Vec<i64> = operating.iter().map(|company| company.id.get()).collect();
+    bilibi_authz::keys_reaching(client, scope, &ids, keys).await
+}
+
+async fn enforce_sign_in(client: &dyn ProofClient, scope: &Scope, company: i64) -> Result<()> {
+    if scope.principal().is_some()
+        || scope.channel() == bilibi_tenancy::Channel::Job
+        || scope.impersonator().is_some()
+    {
+        return Ok(());
+    }
+    let Some(session) = scope.browser_session_fingerprint() else {
+        return Ok(());
+    };
+    let id = OrganisationId::new(company).map_err(|_| Error::Invalid)?;
+    if !bilibi_tenancy::enforce_sso(client, scope, id, session).await? {
+        return Err(Error::Forbidden);
+    }
+    Ok(())
+}
+
+/// Holds the company row so an archive waits for this proof. The directory
+/// already decided the company; this is the fence, and a read-only snapshot
+/// cannot take it.
+async fn fence(client: &dyn ProofClient, scope: &Scope, company: i64) -> Result<()> {
+    let mode = client
+        .query_opt("SHOW transaction_read_only", &[])
+        .await?
+        .ok_or(Error::Internal)?;
+    if mode.get::<_, &str>(0) == "on" {
+        return Ok(());
+    }
     client
         .query_opt(
             "SELECT id FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR KEY SHARE",
@@ -90,10 +185,5 @@ pub async fn authorize_work_target(
         )
         .await?
         .ok_or(Error::NotFound)?;
-    if scope.principal().is_none()
-        && !bilibi_tenancy::reaches_work_company(client, scope, id).await?
-    {
-        return Err(Error::Forbidden);
-    }
-    Ok(company)
+    Ok(())
 }

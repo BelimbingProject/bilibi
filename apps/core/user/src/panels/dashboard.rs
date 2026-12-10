@@ -1,9 +1,8 @@
 //! The dashboard entries (`dashboard.users`, `dashboard.people`):
-//! the current workplace's account counts as a stat strip, and its first five accounts
-//! on the shared flexible table. Both read `summary` once per refresh period
-//! the dashboard asks for, under `admin.user.list`; without it, or without a
-//! current workplace, the strip shows em dashes and the table nothing (or the
-//! "no desk" hint), and neither reads.
+//! account counts as a stat strip, and the first five accounts that have a
+//! desk in a company the actor can list, on the shared flexible table. Both
+//! read `summary` once per refresh period the dashboard asks for, under
+//! `admin.user.list`. A missing desk is not a refusal.
 use super::{event, render, summary, verified_badge, Listed, Strong, Summary};
 use crate::{contributions::LIST, web::Pages};
 use askama::Template;
@@ -18,10 +17,8 @@ use bilibi_ui::{
 };
 use std::time::Instant;
 
-/// What a panel shows: the workplace's accounts, or why it read nothing.
+/// What a panel shows.
 enum Read {
-    /// The session has no current workplace (no desk): nothing to count.
-    NoDesk,
     /// The actor may not list accounts.
     Hidden,
     Accounts(Summary),
@@ -30,15 +27,14 @@ impl Read {
     fn accounts(&self) -> Option<&Summary> {
         match self {
             Self::Accounts(summary) => Some(summary),
-            Self::NoDesk | Self::Hidden => None,
+            Self::Hidden => None,
         }
     }
 }
 
-/// The last read, for which workplace, and when; `refresh` from the dashboard
-/// says how long it stands.
+/// The last read and when; `refresh` from the dashboard says how long it stands.
 struct Cache {
-    read: Option<(Option<i64>, Read, Instant)>,
+    read: Option<(Read, Instant)>,
 }
 impl Cache {
     async fn summary(
@@ -48,22 +44,22 @@ impl Cache {
         scope: &Scope,
         args: &PanelArgs,
     ) -> Result<&Read> {
-        let company = scope.current_company().map(|company| company.get());
-        let fresh = self.read.as_ref().is_some_and(|(cached, _, at)| {
-            *cached == company && (args.refresh.is_zero() || at.elapsed() < args.refresh)
-        });
+        let fresh = self
+            .read
+            .as_ref()
+            .is_some_and(|(_, at)| args.refresh.is_zero() || at.elapsed() < args.refresh);
         if !fresh {
-            let value = match company {
-                None => Read::NoDesk,
-                Some(company) if pages.allowed(db, scope, LIST).await? => {
-                    let client = db.get().await?;
-                    Read::Accounts(summary(&**client, scope, company).await?)
-                }
-                Some(_) => Read::Hidden,
+            let value = if pages.allowed(db, scope, LIST).await? {
+                let client = db.get().await?;
+                let companies = bilibi_company::work_companies(&**client, scope, &[LIST]).await?;
+                let ids: Vec<i64> = companies.iter().map(|company| company.id.get()).collect();
+                Read::Accounts(summary(&**client, scope, &ids).await?)
+            } else {
+                Read::Hidden
             };
-            self.read = Some((company, value, Instant::now()));
+            self.read = Some((value, Instant::now()));
         }
-        Ok(&self.read.as_ref().ok_or(Error::Internal)?.1)
+        Ok(&self.read.as_ref().ok_or(Error::Internal)?.0)
     }
 }
 
@@ -159,6 +155,7 @@ impl People {
                 "dashboard-users",
                 vec![
                     BuiltinColumn::new("name", "Name").grid_field("users.name"),
+                    BuiltinColumn::new("company", "Company"),
                     BuiltinColumn::new("email", "Email").grid_field("users.email"),
                     BuiltinColumn::new("email_verified", "Email verified")
                         .grid_field("users.email_verified_at"),
@@ -201,6 +198,10 @@ impl LiveState<Scope, Error> for People {
                 rows.push(
                     FlexRow::new(user.key())
                         .slot("name", render(&Strong { text: &user.name })?)
+                        .slot(
+                            "company",
+                            Html::text(user.company_name.as_deref().unwrap_or("—")),
+                        )
                         .slot("email", Html::text(&user.email))
                         .slot("email_verified", verified_badge(user)?),
                 );
@@ -217,9 +218,6 @@ impl LiveState<Scope, Error> for People {
             if users.is_empty() {
                 table.empty = Some(TableEmpty::Content(Html::text(match read {
                     Read::Accounts(_) => "No accounts in this workspace yet.",
-                    Read::NoDesk => {
-                        "You have no desk. Ask a tenant owner for one to see its people here."
-                    }
                     Read::Hidden => "—",
                 })));
             }

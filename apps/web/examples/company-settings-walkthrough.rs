@@ -1905,8 +1905,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "ok  agent contracts list, set, restore and review-card probe passed with all refusals"
     );
 
-    // 7. Immediate revocation proof:
-    //    (a) Remove desks (100 and 102) while capability grant remains -> immediate refusal on page, LiveState, and agent contracts.
+    // 7. A missing desk does not revoke a company the role still reaches.
+    //    (a) Remove desks (100 and 102) while the capability grant remains.
     {
         let client = db.get().await?;
         client
@@ -1916,6 +1916,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
             .await?;
     }
+    let delegated = app.security.guard(db, &delegated_login.token).await?;
+    ensure(
+        delegated.current_company().is_none(),
+        "removing every desk clears the current company",
+    )?;
     let (after_desk_drop, _) = http_get(
         &addr,
         "/system/settings?company=100",
@@ -1923,8 +1928,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     ensure(
-        after_desk_drop == 403,
-        "desk revocation must immediately block /system/settings with HTTP 403",
+        after_desk_drop == 200,
+        "removing every desk leaves /system/settings open while the capability remains",
     )?;
     ensure(
         live.update(LiveRequest {
@@ -1934,8 +1939,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             input: LiveInput::Refresh,
         })
         .await
-        .is_err(),
-        "desk revocation must immediately refuse open LiveState updates",
+        .is_ok(),
+        "removing every desk leaves an open LiveState refresh working",
     )?;
     ensure(
         registry
@@ -1946,15 +1951,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &json!({"company_id": 100}),
             )
             .await
-            .is_err(),
-        "desk revocation must immediately block company.list",
+            .is_ok(),
+        "removing every desk leaves company.list working",
     )?;
     ensure(
         plans
             .commit(db, &delegated, &delegated_browser, &set_ops)
             .await
-            .is_err(),
-        "desk revocation must immediately block company.set commit",
+            .is_ok(),
+        "removing every desk leaves company.set working",
     )?;
 
     //    (b) Restore desk in Company 100, confirm access returns, then revoke ALPHA_MANAGE capability -> immediate refusal.
@@ -2030,8 +2035,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .is_err(),
         "capability revocation must immediately block company.set commit",
     )?;
+    // An approval page with no reachable operating company must render, not panic.
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "UPDATE companies SET deleted_at=now() WHERE tenant_id=1",
+                &[],
+            )
+            .await?;
+    }
+    let (no_company_status, no_company_body) =
+        http_get(&addr, "/workflow/approval-rules", &operator_login.token).await?;
+    {
+        let client = db.get().await?;
+        client
+            .execute(
+                "UPDATE companies SET deleted_at=NULL WHERE tenant_id=1",
+                &[],
+            )
+            .await?;
+    }
+    ensure(
+        no_company_status == 200 && no_company_body.contains("Approval rules"),
+        &format!(
+            "approval rules with zero reachable operating companies must render the page, got HTTP {no_company_status}: {no_company_body}"
+        ),
+    )?;
+    println!("ok  approval rules with zero reachable operating companies renders without a panic");
     println!(
-        "ok  desk revocation and capability revocation immediately block all reads and writes"
+        "ok  a missing desk leaves company settings open, and capability revocation blocks them"
     );
     println!("walkthrough complete; no secret value was printed");
     Ok(())

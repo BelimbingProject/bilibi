@@ -282,18 +282,16 @@ Each row can offer impersonation, invitation revocation or membership removal. I
 
 ## Account and company-access panels (K13; `src/panels/`)
 
-Core User mounts embeds by id on other owners' pages (`user.company-desks`, `user.person-desks`, `user.company-sso`, `user.person-accounts`, `user.dashboard-users` and `user.dashboard-people`); the host page never names this module. Each read is tenant-scoped and proves the embed's capability again. Dashboard summaries filter to the current workplace; record panels keep their explicit company, Person or tenant target.
+Core User mounts embeds by id on other owners' pages (`user.company-desks`, `user.person-desks`, `user.company-sso`, `user.person-accounts`, `user.dashboard-users` and `user.dashboard-people`); the host page never names this module. Each read is tenant-scoped and proves the embed's capability again. Dashboard summaries list the operating companies the role reaches; record panels keep their explicit company, Person or tenant target.
 
 - `user.company-desks` and `user.person-desks` (`company.desks` on `core/company`, `person.desks` on `core/person`, `admin.company.view`): the **Company access** panel (`Staff who can work in this company.` on a company, showing name, sign-in email and verification status; `Companies this person can work in.` on a person, showing company, code and status), with search above the `FlexTable` (`desks_` URL prefix) and an **Add staff** / **Add companies** modal backed by a bounded `SearchMultiSelect` picker.
 - `user.company-sso` (`company.administration.sso` on `core/company`, `admin.user.sso.manage`): the **Sign-in and provisioning** summary card on a company's `Administration` tab, linking to `/companies/{id}/sso` when `sso_company` admits the target.
 - `person.accounts` (record panel, kind `core/person`, `admin.user.view`) lists the linked accounts, their live desks and email verification. On a current Contact, choose an unlinked account to link it or use **Link my account** if your own account is unlinked. Use **Unlink** on a linked row. The panel uses the [account administration rules](#account-administration-k16-srcaccountsrs-srcaccount_ui) and shows the outcome in the panel.
 - `dashboard.users` (entry `base-dashboard-user-stats`): the Users stat
   strip, total/verified/pending. `dashboard.people` (section `recent-users`):
-  the current workplace's first five accounts on the FlexTable with "All users".
+  the first five accounts that have a desk in an operating company the role reaches, with a Company column and "All users".
   Both are offered by `admin.user.list` and read once per refresh period; without the
-  capability they show an em dash and read nothing. Without a current workplace (no desk)
-  they read nothing either and refuse nothing: the strip shows em dashes and the table
-  says the person has no desk and to ask a tenant owner for one.
+  capability they show an em dash and read nothing. A missing desk does not empty them and does not refuse the page.
 
 ## Bootstrap administrator (`src/bootstrap.rs`)
 

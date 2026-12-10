@@ -207,6 +207,18 @@ pub trait ActorVerifier: Send + Sync {
     ) -> ProofFuture<'a, bool> {
         self.reaches_company(client, scope, company)
     }
+    /// Whether this browser session satisfies `company`'s sign-in policy
+    /// (`enforce_sso`). A desk is not required. A verifier with no policy
+    /// keeps this default, which admits.
+    fn enforce_sso<'a>(
+        &'a self,
+        _client: &'a dyn ProofClient,
+        _scope: &'a Scope,
+        _company: OrganisationId,
+        _session_hash: &'a [u8],
+    ) -> ProofFuture<'a, bool> {
+        Box::pin(async { Ok(true) })
+    }
 }
 
 /// Which audience an account belongs to (ADR 16). A customer signs in only to
@@ -1267,6 +1279,24 @@ impl Authentication {
         }
         Ok(fresh)
     }
+}
+
+/// Whether the browser session satisfies `company`'s sign-in policy.
+/// A company that does not enforce SSO admits. A desk is not required.
+pub async fn enforce_sso(
+    client: &dyn ProofClient,
+    scope: &Scope,
+    company: OrganisationId,
+    session_hash: &[u8],
+) -> Result<bool> {
+    let verifier = scope
+        .authentication
+        .verifier
+        .get()
+        .ok_or(Error::Unauthorized)?;
+    verifier
+        .enforce_sso(client, scope, company, session_hash)
+        .await
 }
 
 pub async fn reaches_work_company(

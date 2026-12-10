@@ -5,7 +5,7 @@
 //! Platform operators with `base.settings.global.manage` keep full access across
 //! Global, This tenant and manageable companies (`base.settings.company.manage`).
 //! Staff without `base.settings.global.manage` who hold a module's declared
-//! `manage_capability` and a desk in a company (`PartyProofs::work_target`) see
+//! `manage_capability` in an operating company (`PartyProofs::work_target`) see
 //! and edit only those delegated company-scoped settings for that company,
 //! reproven on every read, scope switch and mutation transaction.
 use crate::{

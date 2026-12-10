@@ -102,6 +102,20 @@ fn current_company(scope: &Scope) -> bilibi_agent_api::Result<i64> {
             )
         })
 }
+/// The company on the input, or the current desk when the input omits it.
+fn company_of(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<i64> {
+    let posted = input
+        .get("company_id")
+        .and_then(Value::as_i64)
+        .filter(|id| *id > 0)
+        .or_else(|| {
+            input
+                .get("company")
+                .and_then(Value::as_i64)
+                .filter(|id| *id > 0)
+        });
+    posted.map(Ok).unwrap_or_else(|| current_company(scope))
+}
 fn question(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<Question> {
     let mut reader = Reader::new(input);
     let contact = reader.contact();
@@ -111,7 +125,7 @@ fn question(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<Question> 
         return Err(bilibi_agent_api::Error::InvalidInput(reader.fields));
     };
     reader.done(Question {
-        company_id: current_company(scope)?,
+        company_id: company_of(scope, input)?,
         contact,
         channel,
         purpose,
@@ -133,7 +147,7 @@ fn decision_input(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<Deci
         return Err(bilibi_agent_api::Error::InvalidInput(reader.fields));
     };
     let decision = DecisionInput {
-        company_id: current_company(scope)?,
+        company_id: company_of(scope, input)?,
         contact,
         purpose: reader.text("purpose").unwrap_or_default(),
         channel,
@@ -157,7 +171,7 @@ fn suppression_input(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<S
         return Err(bilibi_agent_api::Error::InvalidInput(reader.fields));
     };
     let suppression = SuppressionInput {
-        company_id: current_company(scope)?,
+        company_id: company_of(scope, input)?,
         contact,
         channel,
         reason,
@@ -274,7 +288,7 @@ impl ReadHandler for ForPerson {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let person = person_id(input)?;
-            let company = current_company(scope)?;
+            let company = company_of(scope, input)?;
             let standing = owner()?.for_person(db, scope, company, person).await?;
             Ok(json!({
                 "person_id": person.get(),
@@ -313,7 +327,7 @@ impl ReadHandler for History {
                 .history(
                     db,
                     scope,
-                    current_company(scope)?,
+                    company_of(scope, input)?,
                     person,
                     purpose.as_deref(),
                     channel,

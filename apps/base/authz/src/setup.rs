@@ -38,6 +38,7 @@ pub(crate) async fn judgement(
         operator,
         bilibi_tenancy::SETUP,
         None,
+        false,
     ))
     .await?;
     Ok(if gate.decision.allowed {

@@ -6,7 +6,7 @@ Declare whether each page follows the selected desk or covers the tenant.
 
 A page for company-owned records sets `company_scope: CompanyScope::Company` on its `Route` contribution. A shared directory, administration or settings page sets `CompanyScope::Tenant`. Import the enum from `bilibi_module_registry::contributions`.
 
-The declaration tells the shell what the page covers. **The owner still filters company-owned reads and writes by `Scope::current_company()` and proves work access with `bilibi_company::authorize_work_target` plus its action capability.** Explicit company IDs from an agent require the same work-access proof. Company-record administration uses `authorize_target`, which retains the tenant-wide management capability.
+The declaration tells the shell what the page covers. **The owner proves work access with `bilibi_company::authorize_work_target` plus its action capability.** That check is the tenant, the role and an operating company. The current desk is the default company on a create form and a list filter, not a grant, so a missing desk does not refuse the page. A list shows every operating company the actor can reach. Explicit company IDs from an agent require the same work-access proof. Company-record administration uses `authorize_target`, which retains the tenant-wide management capability.
 
 ## Menu
 

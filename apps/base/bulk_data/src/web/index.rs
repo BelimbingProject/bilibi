@@ -507,7 +507,7 @@ impl Index {
                 let (runs, total) = self
                     .pages
                     .bulk
-                    .export_history(client, scope, offset, limit)
+                    .export_history(client, scope, offset, limit, None)
                     .await?;
                 if self.rows_changed {
                     self.columns

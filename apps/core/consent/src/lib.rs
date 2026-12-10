@@ -642,6 +642,40 @@ impl Consent {
         }
         Ok(suppression)
     }
+    /// One suppression the actor may manage, in whatever operating company
+    /// holds it. A desk is not required.
+    pub async fn suppression_held(&self, db: &Db, scope: &Scope, id: i64) -> Result<Suppression> {
+        let client = db.get().await?;
+        let scope = self.fresh(&**client, scope).await?;
+        bilibi_authz::authorize_proof(&**client, &scope, MANAGE).await?;
+        let suppression = store::suppression_by_id(&**client, &scope, id, false).await?;
+        bilibi_company::authorize_work_target(&**client, &scope, suppression.company_id, MANAGE)
+            .await?;
+        Ok(suppression)
+    }
+    /// Suppressions in every operating company the actor may view, or one of
+    /// them when `company` is set. Needs `core.consent.suppressions.view`.
+    /// The company set is one batched check.
+    pub async fn suppressions_reached(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: Option<i64>,
+        filter: &SuppressionFilter,
+    ) -> Result<SuppressionPage> {
+        let client = db.get().await?;
+        let scope = self.fresh(&**client, scope).await?;
+        bilibi_authz::authorize_proof(&**client, &scope, SUPPRESSIONS_VIEW).await?;
+        let operating =
+            bilibi_company::work_companies(&**client, &scope, &[SUPPRESSIONS_VIEW]).await?;
+        let companies: Vec<i64> = operating.iter().map(|company| company.id.get()).collect();
+        if let Some(id) = company {
+            if !companies.contains(&id) {
+                return Err(Error::Forbidden);
+            }
+        }
+        store::suppressions_in(&**client, &scope, &companies, company, filter).await
+    }
     /// A page of suppressions, newest first. Needs
     /// `core.consent.suppressions.view`.
     pub async fn suppressions(

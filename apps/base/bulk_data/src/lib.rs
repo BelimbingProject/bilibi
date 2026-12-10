@@ -694,7 +694,9 @@ impl BulkData {
             .await?;
         Ok(run)
     }
-    /// The tenant's runs, newest first.
+    /// The tenant's runs, newest first. A role that reaches one operating
+    /// company sees them with no desk. Someone who reaches none is checked
+    /// once, so a missing capability is one logged denial.
     pub async fn runs(
         &self,
         client: &(impl GenericClient + Sync),
@@ -702,7 +704,10 @@ impl BulkData {
         offset: i64,
         limit: i64,
     ) -> Result<(Vec<Run>, i64)> {
-        bilibi_authz::authorize_key(client, scope, VIEW).await?;
+        let companies = crate::files::operating(client, scope, &[VIEW]).await?;
+        if companies.is_empty() {
+            bilibi_authz::authorize_key(client, scope, VIEW).await?;
+        }
         let (mut runs, total) = store::list(client, scope, offset, limit.clamp(1, 100)).await?;
         self.keep_live_sources(client, scope, &mut runs).await?;
         self.redact_run_mappings(client, scope, &mut runs).await?;

@@ -3,17 +3,13 @@
 //! `dashboard.company`): the tenant's live company counts beside the viewer's
 //! company name, and that company's facts. The viewer's company is the one
 //! they are working in (`Scope::current_company`: the chosen, remembered or
-//! first valid desk); an account with no live desk has no current company, and the
-//! panels say so instead of guessing one (a first-company fallback
-//! would show a company the person does not work in). Both read
+//! first valid desk). A missing desk is not a refusal: the card has no
+//! current company to show. Both read
 //! `summary` once per refresh period the dashboard asks for; neither needs a
 //! capability to read, and each link is offered only to a reader its page
 //! admits.
 use super::views::{allowed, render};
-use crate::{
-    organisation::{display_name, reaches_tenant},
-    LIST, VIEW,
-};
+use crate::{organisation::display_name, LIST, VIEW};
 use askama::Template;
 use bilibi_dashboard::PanelArgs;
 use bilibi_database::{Db, Error, Result};
@@ -42,8 +38,6 @@ struct Summary {
     total: i64,
     active: i64,
     company: Option<Current>,
-    /// Whether the top bar offers a desk to choose.
-    chooses: bool,
 }
 async fn summary(
     client: &(impl GenericClient + Sync),
@@ -66,8 +60,6 @@ async fn summary(
     Ok(Summary {
         total,
         active: row.get(6),
-        chooses: total > 0
-            && (scope.current_company().is_some() || reaches_tenant(client, scope).await?),
         company: row.get::<_, Option<i64>>(0).map(|id| Current {
             id,
             code: row.get(1),
@@ -209,14 +201,8 @@ impl LiveState<Scope, Error> for CurrentCompany {
                     &EmptyState::missing("No company yet.", "")
                         .id("dashboard-current-company-none"),
                 )?,
-                None if !read.chooses => render(
-                    &EmptyState::missing(
-                        "No company.",
-                        "Ask your administrator for access to a company.",
-                    )
-                    .id("dashboard-current-company-none"),
-                )?,
                 None => render(
+                    // TODO(copy): the company card when there is no current company.
                     &EmptyState::missing(
                         "No current workplace.",
                         "You have no desk. Ask a tenant owner for one to see a company here.",

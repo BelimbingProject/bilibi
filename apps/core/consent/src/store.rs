@@ -652,3 +652,71 @@ pub(crate) async fn suppressions(
         total,
     })
 }
+
+/// Suppressions in `companies`, optionally one of them. One query.
+pub(crate) async fn suppressions_in(
+    client: &dyn ReadClient,
+    scope: &Scope,
+    companies: &[i64],
+    company: Option<i64>,
+    filter: &SuppressionFilter,
+) -> Result<SuppressionPage> {
+    if companies.is_empty() {
+        return Ok(SuppressionPage {
+            entries: Vec::new(),
+            total: 0,
+        });
+    }
+    let search = filter.search.trim().to_lowercase();
+    let pattern = format!(
+        "%{}%",
+        search
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    );
+    let pattern = (!search.is_empty()).then_some(pattern);
+    let channel = filter.channel.map(Channel::code);
+    let reason = filter.reason.map(Reason::code);
+    let state = match filter.state {
+        State::Active => "active",
+        State::Lifted => "lifted",
+        State::All => "all",
+    };
+    let page_size = filter.page_size.clamp(1, 100);
+    let offset = (filter.page.max(1) - 1) * page_size;
+    let person: Option<i64> = search
+        .parse()
+        .ok()
+        .filter(|id: &i64| id.to_string() == search);
+    const WHERE: &str = "tenant_id=$1 AND company_id = ANY($2) AND ($3::bigint IS NULL OR company_id=$3) AND ($4::text IS NULL OR lower(address) LIKE $4 OR person_id=$8) AND ($5::text IS NULL OR channel=$5) AND ($6::text IS NULL OR reason=$6) AND ($7='all' OR ($7='active')=(lifted_at IS NULL))";
+    let params: [&(dyn ToSql + Sync); 10] = [
+        &scope.tenant(),
+        &companies,
+        &company,
+        &pattern,
+        &channel,
+        &reason,
+        &state,
+        &person,
+        &page_size,
+        &offset,
+    ];
+    let total: i64 = client
+        .query_opt(
+            &format!("SELECT count(*) FROM core_consent_suppressions WHERE {WHERE}"),
+            &params[..8],
+        )
+        .await?
+        .map_or(0, |row| row.get(0));
+    let rows = client
+        .query(
+            &format!("SELECT {SUPPRESSION_COLUMNS} FROM core_consent_suppressions WHERE {WHERE} ORDER BY suppressed_at DESC, id DESC LIMIT $9 OFFSET $10"),
+            &params,
+        )
+        .await?;
+    Ok(SuppressionPage {
+        entries: rows.iter().map(suppression).collect::<Result<_>>()?,
+        total,
+    })
+}

@@ -42,7 +42,14 @@ pub(crate) fn layouts() -> bilibi_agent_api::Result<&'static Layouts> {
 
 pub(crate) fn version(entry: Option<&Entry>) -> String {
     entry.map_or_else(String::new, |entry| {
-        Sha256::digest(json!(entry).to_string().as_bytes())
+        // The company name is display, filled in when the list is read. The
+        // stored layout is the slug, label, tree and roles.
+        let mut stored = json!(entry);
+        if let Some(object) = stored.as_object_mut() {
+            object.remove("company_id");
+            object.remove("company_name");
+        }
+        Sha256::digest(stored.to_string().as_bytes())
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect()
@@ -105,13 +112,6 @@ impl ReadHandler for Read {
     }
 }
 
-fn no_desk() -> bilibi_agent_api::Error {
-    invalid(
-        "company_id",
-        "You have no desk. Ask a tenant owner for one to use shared workspaces.",
-    )
-}
-
 enum Write {
     Publish,
     Withdraw,
@@ -124,16 +124,23 @@ impl Write {
         scope: &Scope,
         input: &Value,
     ) -> bilibi_agent_api::Result<(Value, Value)> {
-        bilibi_authz::authorize_key(client, scope, layouts::PUBLISH).await?;
-        let company = scope.current_company().ok_or_else(no_desk)?;
-        if input["company_id"].as_i64() != Some(company.get()) {
-            return Err(invalid(
-                "company_id",
-                "does not match the current workplace",
-            ));
-        }
+        let company_id = input["company_id"]
+            .as_i64()
+            .filter(|id| *id > 0)
+            .or_else(|| scope.current_company().map(|company| company.get()))
+            .ok_or_else(|| invalid("company_id", "is required"))?;
+        let company = bilibi_party_ids::OrganisationId::new(company_id)
+            .map_err(|_| invalid("company_id", "is required"))?;
         let layouts = layouts()?;
-        let mut entries = layouts.shared(client, scope).await?;
+        let reached = layouts
+            .parties
+            .work_organisations(client, scope, &[layouts::PUBLISH])
+            .await?;
+        if !reached.iter().any(|item| item.id == company) {
+            bilibi_authz::authorize_key(client, scope, layouts::PUBLISH).await?;
+            return Err(Error::Forbidden.into());
+        }
+        let mut entries = layouts.shared_for(client, scope, company).await?;
         let (before, after) = match self {
             Self::Publish => {
                 let label = layouts::clean_label(input["label"].as_str().unwrap_or_default())
@@ -180,6 +187,8 @@ impl Write {
                     label,
                     tree,
                     roles,
+                    company_id: 0,
+                    company_name: String::new(),
                 };
                 let after = presented(&next);
                 let before = if let Some(index) = slot {
@@ -244,7 +253,13 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = scope.current_company().ok_or_else(no_desk)?;
+            let company_id = input["company_id"]
+                .as_i64()
+                .filter(|id| *id > 0)
+                .or_else(|| scope.current_company().map(|company| company.get()))
+                .ok_or(Error::Forbidden)?;
+            let company =
+                bilibi_party_ids::OrganisationId::new(company_id).map_err(|_| Error::Forbidden)?;
             // Serialize the read/modify/write of the company's array, including
             // first publication when there is no settings row to lock.
             let lock = format!("base/tiling:{}:{}", scope.tenant(), company.get());
@@ -257,7 +272,7 @@ impl WriteHandler for Write {
                 .map_err(Error::from)?;
             let (stored, review) = self.plan(tx.sql(), scope, input).await?;
             let settings = &layouts()?.settings;
-            let target = layouts::shared_target(scope)?;
+            let target = bilibi_settings::Target::Company(company);
             if stored.as_array().is_some_and(Vec::is_empty) {
                 settings.delete(tx, scope, target, SHARED).await?;
             } else if review["before"] != review["after"] {

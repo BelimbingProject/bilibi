@@ -113,6 +113,7 @@ pub async fn reach_proof(
         scope,
         key,
         scope.current_company().map(|id| id.get()),
+        false,
     )
     .await?;
     Ok(judged.decision.allowed.then_some(judged.reach))

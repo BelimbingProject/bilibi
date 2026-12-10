@@ -538,7 +538,7 @@ async fn check_access(
     }
     let client = db.get().await.map_err(Error::from)?;
     match access {
-        Access::Capability(key) => bilibi_authz::authorize_key(&**client, scope, key).await?,
+        Access::Capability(key) => admit_capability(&**client, scope, &[key]).await?,
         Access::Operator => {
             bilibi_tenancy::prove_operator(&**client, scope).await?;
         }
@@ -554,7 +554,7 @@ async fn check_access(
         Access::OperatorCapability(key) => {
             bilibi_authz::authorize_operator(&**client, scope, key).await?;
         }
-        Access::AnyOf(keys) => bilibi_authz::authorize_any(&**client, scope, keys).await?,
+        Access::AnyOf(keys) => admit_capability(&**client, scope, keys).await?,
         Access::Owner => {
             bilibi_tenancy::prove_owner(&**client, scope).await?;
         }
@@ -565,6 +565,25 @@ async fn check_access(
         Access::Portal(_) => return Err(Error::Forbidden),
     }
     Ok(())
+}
+
+/// A route opens when the actor holds its capability. With no current desk,
+/// a role bound to one operating company is enough: the desk is not a grant.
+pub(crate) async fn admit_capability(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &bilibi_security::Scope,
+    keys: &[&str],
+) -> Result<()> {
+    if scope.current_company().is_none()
+        && bilibi_company::reaches_work(client, scope, keys).await?
+    {
+        return Ok(());
+    }
+    if keys.len() == 1 {
+        bilibi_authz::authorize_key(client, scope, keys[0]).await
+    } else {
+        bilibi_authz::authorize_any(client, scope, keys).await
+    }
 }
 
 /// Sends a browser that owes a step-up to the prompt (or to enrollment),

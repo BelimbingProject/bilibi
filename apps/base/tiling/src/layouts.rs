@@ -3,7 +3,7 @@
 //! Published trees live in company settings and are filtered by role. Every
 //! tile still checks the viewer's own access to its page.
 use crate::layout::Layout;
-use bilibi_database::{Error, Result};
+use bilibi_database::Result;
 use bilibi_module_registry::contributions::{Method, Route};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_settings::{
@@ -42,6 +42,8 @@ pub struct Entry {
     pub tree: String,
     /// Role codes a shared layout is limited to; empty is the whole company.
     pub roles: Vec<String>,
+    pub company_id: i64,
+    pub company_name: String,
 }
 impl Entry {
     fn read(value: &Value) -> Option<Self> {
@@ -67,6 +69,8 @@ impl Entry {
             label: label.to_owned(),
             tree,
             roles,
+            company_id: 0,
+            company_name: String::new(),
         })
     }
 }
@@ -81,12 +85,21 @@ pub struct RoleOption {
 
 pub struct Layouts {
     pub(crate) settings: Arc<Settings>,
+    pub(crate) parties: Arc<bilibi_tenancy::PartyProofs>,
     pub(crate) routes: Vec<(&'static str, &'static Route)>,
 }
 
 impl Layouts {
-    pub fn new(settings: Arc<Settings>, routes: Vec<(&'static str, &'static Route)>) -> Self {
-        Self { settings, routes }
+    pub fn new(
+        settings: Arc<Settings>,
+        parties: Arc<bilibi_tenancy::PartyProofs>,
+        routes: Vec<(&'static str, &'static Route)>,
+    ) -> Self {
+        Self {
+            settings,
+            parties,
+            routes,
+        }
     }
 
     /// The discovered GET page serving `path`, literal segments before
@@ -128,16 +141,62 @@ impl Layouts {
 
     // ---- The company's shared layouts ---------------------------------
 
-    /// Every layout published for the actor's company, or empty when the
-    /// session has no current workplace.
+    /// Every layout published for an operating company the actor may share,
+    /// in one settings read. A desk is not required.
     pub async fn shared(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
     ) -> Result<Vec<Entry>> {
-        let Some(company) = scope.current_company() else {
+        let named = self
+            .parties
+            .work_organisations(client, scope, &[PUBLISH])
+            .await?;
+        self.stored(client, scope, &named).await
+    }
+
+    /// Layouts stored for these companies. The caller has already chosen them.
+    async fn stored(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        named: &[bilibi_tenancy::NamedOrganisation],
+    ) -> Result<Vec<Entry>> {
+        if named.is_empty() {
             return Ok(Vec::new());
-        };
+        }
+        let ids: Vec<i64> = named.iter().map(|company| company.id.get()).collect();
+        let rows = client
+            .query(
+                "SELECT scope_id, value FROM base_settings WHERE key=$1 AND tenant_id=$2 AND scope_type='company' AND scope_id = ANY($3) AND NOT is_encrypted",
+                &[&SHARED, &scope.tenant(), &ids],
+            )
+            .await?;
+        let mut listed = Vec::new();
+        for row in rows {
+            let id: i64 = row.get(0);
+            let value: serde_json::Value = row.get(1);
+            let name = named
+                .iter()
+                .find(|company| company.id.get() == id)
+                .map(|company| company.name.clone())
+                .unwrap_or_default();
+            for mut entry in entries(&value) {
+                entry.company_id = id;
+                entry.company_name = name.clone();
+                listed.push(entry);
+            }
+        }
+        Ok(listed)
+    }
+
+    /// The layouts stored for one company. The caller has already proved it.
+    pub async fn shared_for(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company: bilibi_party_ids::OrganisationId,
+    ) -> Result<Vec<Entry>> {
         let value = self
             .settings
             .get(client, scope, Target::Company(company), SHARED)
@@ -146,54 +205,55 @@ impl Layouts {
         Ok(entries(&value))
     }
 
-    /// The shared layouts the actor may see: those for the whole company and
-    /// those limited to a role the actor holds, or empty without a current
-    /// workplace.
+    /// The shared layouts the actor may see: those for a company they can work
+    /// in, for the whole company or limited to a role they hold there. Seeing
+    /// a layout does not require the publish capability, and a desk is not
+    /// required.
     pub async fn shared_visible(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
     ) -> Result<Vec<Entry>> {
-        if scope.current_company().is_none() {
-            return Ok(Vec::new());
+        let held = bilibi_authz::effective_capabilities(client, scope).await?;
+        let keys: Vec<&str> = held.iter().copied().collect();
+        let named = self
+            .parties
+            .work_organisations(client, scope, &keys)
+            .await?;
+        let listed = self.stored(client, scope, &named).await?;
+        if listed.is_empty() {
+            return Ok(listed);
         }
-        let held = role_codes(client, scope).await?;
-        Ok(self
-            .shared(client, scope)
-            .await?
+        let ids: Vec<i64> = listed.iter().map(|entry| entry.company_id).collect();
+        let rows = client
+            .query(
+                "SELECT p.company_id, COALESCE(r.code, r.name) FROM effective_principal_roles p JOIN roles r ON r.tenant_id=p.tenant_id AND r.id=p.role_id WHERE p.tenant_id=$1 AND p.user_id=$2 AND (p.company_id IS NULL OR p.company_id = ANY($3))",
+                &[&scope.tenant(), &scope.user(), &ids],
+            )
+            .await?;
+        let mut tenant_roles = Vec::new();
+        let mut company_roles: Vec<(i64, String)> = Vec::new();
+        for row in rows {
+            let company: Option<i64> = row.get(0);
+            let code: String = row.get(1);
+            match company {
+                None => tenant_roles.push(code),
+                Some(company) => company_roles.push((company, code)),
+            }
+        }
+        Ok(listed
             .into_iter()
             .filter(|entry| {
-                entry.roles.is_empty() || entry.roles.iter().any(|code| held.contains(code))
+                entry.roles.is_empty()
+                    || entry.roles.iter().any(|code| {
+                        tenant_roles.iter().any(|held| held == code)
+                            || company_roles
+                                .iter()
+                                .any(|(company, held)| *company == entry.company_id && held == code)
+                    })
             })
             .collect())
     }
-}
-
-/// Where the current company's shared layouts live.
-pub(crate) fn shared_target(scope: &Scope) -> Result<Target> {
-    scope
-        .current_company()
-        .map(Target::Company)
-        .ok_or(Error::Forbidden)
-}
-
-/// The role codes the actor holds, which decide the shared layouts they see.
-/// A role without a code (a tenant-defined role) is known by its name when that is a
-/// valid code.
-pub async fn role_codes(
-    client: &(impl GenericClient + Sync),
-    scope: &Scope,
-) -> Result<Vec<String>> {
-    Ok(client
-        .query(
-            "SELECT DISTINCT COALESCE(r.code,r.name) FROM authz_roles_for($1,$2,$3) p JOIN roles r ON r.tenant_id=p.tenant_id AND r.id=p.role_id WHERE p.tenant_id=$1 AND p.user_id=$2",
-            &[&scope.tenant(), &scope.user(), &scope.current_company().map(|id|id.get())],
-        )
-        .await?
-        .iter()
-        .map(|row| row.get::<_, String>(0))
-        .filter(|code| valid_role(code))
-        .collect())
 }
 
 /// The roles a published layout may be limited to, by name.

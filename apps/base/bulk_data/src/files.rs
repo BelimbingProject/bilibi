@@ -16,7 +16,7 @@ use crate::{BulkData, Pass, CREATE, EXPORTED, EXPORT_VIEW, VIEW};
 use bilibi_artifacts::{Operation, Owner, Reference};
 use bilibi_authz::authorize_proof;
 use bilibi_database::Db;
-use bilibi_database::Error;
+use bilibi_database::{Error, Result};
 use bilibi_party_ids::OrganisationId;
 use bilibi_personal_data::Erasure;
 use bilibi_tenancy::{NamedOrganisation, PartyProofs, ProofClient, ProofFuture, Scope};
@@ -32,6 +32,29 @@ pub struct RunFiles;
 /// The one adapter instance Base and the facade share.
 pub static FILES: RunFiles = RunFiles;
 static PARTIES: OnceLock<Arc<PartyProofs>> = OnceLock::new();
+
+pub(crate) async fn operating_named(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    keys: &[&str],
+) -> Result<Vec<bilibi_tenancy::NamedOrganisation>> {
+    let Some(parties) = PARTIES.get() else {
+        return Ok(Vec::new());
+    };
+    parties.work_organisations(client, scope, keys).await
+}
+
+pub(crate) async fn operating(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    keys: &[&str],
+) -> Result<Vec<i64>> {
+    Ok(operating_named(client, scope, keys)
+        .await?
+        .into_iter()
+        .map(|company| company.id.get())
+        .collect())
+}
 
 pub(crate) fn bind(parties: Arc<PartyProofs>) -> bilibi_module_registry::Result<()> {
     PARTIES.set(parties).map_err(|_| {

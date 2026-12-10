@@ -140,6 +140,8 @@ struct State {
     columns: ListColumns,
     routes: Vec<Choice>,
     companies: Vec<Choice>,
+    /// The company a rules or cover form writes, the desk when it is reachable.
+    work_company: Option<i64>,
     cases: Vec<ApprovalCase>,
     selected: String,
     items: Vec<ApprovalItem>,
@@ -225,6 +227,7 @@ impl State {
             .map_err(|_| Error::Internal)?,
             routes: vec![],
             companies: vec![],
+            work_company: None,
             cases: vec![],
             selected: String::new(),
             items: vec![],
@@ -270,18 +273,48 @@ impl State {
         self.history = None;
         let client = db.get().await?;
         bilibi_authz::authorize_key(&**client, scope, VIEW).await?;
-        let company = scope.current_company().map(|c| c.get());
         self.cases.clear();
-        self.companies = std::iter::once(Choice::from(("All companies", "")))
-            .chain(
-                self.pages
-                    .parties
-                    .reachable_organisations(&**client, scope)
-                    .await?
-                    .into_iter()
-                    .map(|c| Choice::from((c.name, c.id.get().to_string()))),
-            )
-            .collect();
+        let mut keys = vec![VIEW];
+        for (_, case) in self.pages.engine.registry.approval_cases.values() {
+            keys.push(case.policy_capability);
+            keys.push(case.review_capability);
+            keys.extend(case.decisions.iter().map(|action| action.capability));
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        let named = self
+            .pages
+            .parties
+            .work_organisations(&**client, scope, &keys)
+            .await?;
+        let allowed: Vec<i64> = named.iter().map(|company| company.id.get()).collect();
+        self.companies =
+            std::iter::once(Choice::from(("All companies", "")))
+                .chain(named.iter().map(|company| {
+                    Choice::from((company.name.as_str(), company.id.get().to_string()))
+                }))
+                .collect();
+        let picked = self
+            .list
+            .filters
+            .get("company")
+            .and_then(|value| value.parse().ok())
+            .or_else(|| scope.current_company().map(|company| company.get()))
+            .filter(|id| allowed.contains(id));
+        let sole = match allowed.as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        };
+        self.work_company = picked.or(sole);
+        let company = if matches!(self.mode, "rules" | "cover") {
+            self.work_company
+        } else {
+            self.list
+                .filters
+                .get("company")
+                .and_then(|value| value.parse().ok())
+                .filter(|id| allowed.contains(id))
+        };
         for (_, case) in self.pages.engine.registry.approval_cases.values() {
             let allowed = if self.mode == "rules" {
                 bilibi_authz::decide(&**client, scope, case.policy_capability)
@@ -425,7 +458,7 @@ impl State {
                         Err(e) => Err(e),
                     }
                 } else {
-                    Err(Error::NotFound)
+                    Ok(())
                 }
             }
             "detail" => {
@@ -619,6 +652,7 @@ impl State {
                             "cover-form",
                             "cover_review",
                             vec![
+                                self.company_field(),
                                 self.case_field(),
                                 select(
                                     "delegate",
@@ -1374,6 +1408,40 @@ impl State {
             .map(|c| c.label.clone())
             .unwrap_or_else(|| format!("Company {id}"))
     }
+    fn company_field(&self) -> Field {
+        let choices: Vec<Choice> = self
+            .companies
+            .iter()
+            .filter(|choice| !choice.value.is_empty())
+            .cloned()
+            .collect();
+        let several = choices.len() > 1;
+        let value = self
+            .work_company
+            .map(|id| id.to_string())
+            .unwrap_or_default();
+        let field = select("company", "Company", &value, choices);
+        if several {
+            field.required()
+        } else {
+            field
+        }
+    }
+    /// The company a rules or cover form writes: the submitted one only when it
+    /// is reachable, otherwise the one reachable company. Never another one.
+    fn chosen_work_company(&mut self, input: &HashMap<String, String>) -> Option<i64> {
+        if let Some(company) = input
+            .get("company")
+            .and_then(|value| value.parse::<i64>().ok())
+        {
+            self.work_company = Some(company);
+        }
+        self.work_company.filter(|id| {
+            self.companies
+                .iter()
+                .any(|choice| !choice.value.is_empty() && choice.value == id.to_string())
+        })
+    }
     fn case_field(&self) -> Field {
         select(
             "case",
@@ -1387,6 +1455,7 @@ impl State {
     }
     fn policy_parts(&self) -> Result<Vec<Html>> {
         let Some(policy) = &self.policy else {
+            // TODO(copy): say that a company is required before rules can be shown.
             return Ok(vec![Html::text(
                 "No approval rules are available. Check your permissions, or ask a tenant owner for a desk.",
             )]);
@@ -1394,7 +1463,7 @@ impl State {
         let mut parts = vec![form(
             "policy-case",
             "choose_case",
-            vec![self.case_field()],
+            vec![self.company_field(), self.case_field()],
             button("Open rules", "", "", "")?,
             false,
         )?];
@@ -1750,6 +1819,9 @@ impl State {
                 self.error.clear();
             }
             "choose_case" => {
+                if let Some(company) = input.get("company") {
+                    self.list.filters.insert("company".into(), company.clone());
+                }
                 self.selected = input.get("case").cloned().unwrap_or_default();
                 self.list
                     .filters
@@ -1875,11 +1947,10 @@ impl State {
             "policy_review" => {
                 self.check_policy_access(request.db, request.scope).await?;
                 let case = self.selected_case()?;
-                let company = request
-                    .scope
-                    .current_company()
-                    .ok_or(Error::Forbidden)?
-                    .get();
+                let Some(company) = self.chosen_work_company(&input) else {
+                    self.error = "Choose a company.".into();
+                    return Ok(());
+                };
                 let policy = self.policy.as_ref().ok_or(Error::Invalid)?;
                 match policy.validate(&case){
                     Ok(())=>{let input=json!({"company":company,"expected":self.policy_id,"policy":serde_json::to_string(policy).map_err(|_|Error::Invalid)?});let explanation=self.policy_explanation(policy);self.open_dialog(case,case.policy_contract,input,"Approval rules change",&explanation,"Publish");},
@@ -1960,11 +2031,10 @@ impl State {
             "cover_review" => {
                 self.selected = input.get("case").cloned().unwrap_or_default();
                 let case = self.selected_case()?;
-                let company = request
-                    .scope
-                    .current_company()
-                    .ok_or(Error::Forbidden)?
-                    .get();
+                let Some(company) = self.chosen_work_company(&input) else {
+                    self.error = "Choose a company.".into();
+                    return Ok(());
+                };
                 let delegate = input
                     .get("delegate")
                     .and_then(|v| v.parse::<i64>().ok())

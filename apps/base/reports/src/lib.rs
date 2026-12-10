@@ -1753,6 +1753,7 @@ inventory::submit! {
                 origin: std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into()).trim_end_matches('/').to_owned(),
                 builtins: builtin::validate(bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?.entries::<Builtin>(BUILTINS)?)?,
             });
+            exports::bind_parties(services.get("base/tenancy.parties")?)?;
             agent_operations::bind(reports.clone())?;
             Ok(reports)
         }}, bilibi_module_registry::Service { id: web::SERVICE, factory: |services| {
