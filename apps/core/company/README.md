@@ -371,7 +371,7 @@ exists, the platform operator. No unit tests belong here.
 
 `migrations/005-relationships.sql` adds the party model's
 `company_relationship_roles` and `company_relationships`
-(`apps/core/party/CONTRACT.md`). Relationship types become a
+(`apps/core/party/CONTRACT.md`). Relationship roles become a
 **tenant-local** catalog, and company-to-company links become **directed** links whose target is an
 organisation of the tenant or a Person, with scoped foreign keys, an
 exactly-one-target check and no cascade. Company therefore depends on
@@ -464,7 +464,7 @@ UI (`core/company.relationship_pages`):
 - `/companies/relationship-types` (`admin.company.list`; menu "Relationship
   Roles", `admin.company.relationship-type` under Companies; the earlier `/companies/relationship-roles` redirects here): the
   tenant's roles in a `FlexTable` with code, name, inverse name and status, retired roles on
-  request. "+ Relationship Type" (`admin.company.create`) and the row's edit
+  request. "+ Relationship Role" (`admin.company.create`) and the row's edit
   (`admin.company.update`) share one modal; a rename keeps the code, which
   the edit form shows disabled. Retire confirms through the shared dialog
   and acts on the role held when the dialog opened, at that version. The
