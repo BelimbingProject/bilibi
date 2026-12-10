@@ -11,6 +11,10 @@
 //! - a pinned page of the menu shows its menu icon, and a pinned page with no
 //!   menu entry shows its label alone;
 //! - the pins and their icons are the same after a reload;
+//! - a pin moves one place earlier from the keyboard in the top bar and one
+//!   place later in the Pinned pages dropdown, focus stays on that pin, the
+//!   live region says its new place, and the order is saved and kept after a
+//!   reload;
 //! - no browser process is left behind.
 //!
 //! Each line says what was checked; a line starting `FAIL` makes the run exit
@@ -40,6 +44,12 @@ const MENU: &str = "/companies";
 /// A record page: no menu entry, so no icon.
 const RECORD: &str = "/companies/1";
 const WAIT: Duration = Duration::from_secs(60);
+/// The live region the shell speaks pin changes in.
+const ANNOUNCEMENT: &str = "document.querySelector('#app-pinned-announcement').textContent";
+/// The pinned pages drawn, in order.
+const DRAWN_ORDER: &str = "Array.from(document.querySelectorAll('#app-pinned-items [data-pinned-item]'), (row) => row.dataset.pinnedItem).join(' ')";
+/// The account's pins as the server keeps them, in order.
+const SAVED_ORDER: &str = "fetch('/api/pins').then((reply) => reply.json()).then((reply) => reply.pins.map((pin) => pin.url).join(' '))";
 
 struct Run {
     failures: u32,
@@ -160,6 +170,44 @@ impl Browser {
                 .ok_or(Error::Internal)?
                 .to_owned(),
         );
+        // A headless page has no window focus; `:focus-within` needs it.
+        self.call(
+            "Emulation.setFocusEmulationEnabled",
+            json!({"enabled":true}),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Presses and releases one key, as a person would.
+    async fn press(&mut self, key: &str) -> Result<()> {
+        let (code, text) = match key {
+            "Tab" => (9, ""),
+            "Enter" => (13, "\r"),
+            _ => return Err(Error::Invalid),
+        };
+        let down =
+            json!({"type":"keyDown","key":key,"code":key,"windowsVirtualKeyCode":code,"text":text});
+        self.call("Input.dispatchKeyEvent", down).await?;
+        let up = json!({"type":"keyUp","key":key,"code":key,"windowsVirtualKeyCode":code});
+        self.call("Input.dispatchKeyEvent", up).await?;
+        Ok(())
+    }
+
+    /// Draws the page at `width` CSS pixels, or at the window's own size.
+    async fn width(&mut self, width: Option<u32>) -> Result<()> {
+        match width {
+            Some(width) => {
+                let metrics =
+                    json!({"width":width,"height":900,"deviceScaleFactor":1,"mobile":false});
+                self.call("Emulation.setDeviceMetricsOverride", metrics)
+                    .await?;
+            }
+            None => {
+                self.call("Emulation.clearDeviceMetricsOverride", json!({}))
+                    .await?;
+            }
+        }
         Ok(())
     }
 
@@ -174,7 +222,7 @@ impl Browser {
         match self
             .call(
                 "Runtime.evaluate",
-                json!({"expression":expression,"returnByValue":true}),
+                json!({"expression":expression,"returnByValue":true,"awaitPromise":true}),
             )
             .await
         {
@@ -315,6 +363,112 @@ async fn check_pins(browser: &mut Browser, run: &mut Run, when: &str) -> Result<
     Ok(())
 }
 
+/// One keyboard move of a pin: Tab `tabs` times from its link to its `word`
+/// (earlier or later) button, then Enter.
+struct Move<'a> {
+    place: &'a str,
+    path: &'a str,
+    tabs: usize,
+    word: &'a str,
+    /// The move button focus is on after the move.
+    lands: &'a str,
+    expected: &'a [&'a str],
+    /// How the live region's sentence ends.
+    said: &'a str,
+}
+
+/// Moves a pin from the keyboard and checks that the order is drawn and saved
+/// as expected, that focus stays on the pin and what the live region says.
+async fn move_pin(browser: &mut Browser, run: &mut Run, step: Move<'_>) -> Result<()> {
+    let Move {
+        place,
+        path,
+        tabs,
+        word,
+        lands,
+        expected,
+        said,
+    } = step;
+    let link = pinned_link(path);
+    browser
+        .until(
+            &format!("{path} {place}"),
+            &format!("!!{link}?.offsetParent"),
+        )
+        .await?;
+    browser.read(&format!("{link}.focus()")).await;
+    for _ in 0..tabs {
+        browser.press("Tab").await?;
+    }
+    let focused = "document.activeElement?.getAttribute('aria-label') ?? ''";
+    let label = browser.read(focused).await;
+    let reached = label
+        .as_str()
+        .is_some_and(|label| label.starts_with("Move ") && label.ends_with(&format!(" {word}")));
+    run.expect(
+        &format!("{place}, Tab from the pin of {path} reaches Move {word}"),
+        reached,
+        &label,
+    );
+    if !reached {
+        return Ok(());
+    }
+    browser.press("Enter").await?;
+    let order = expected.join(" ");
+    browser
+        .until(
+            &format!("the moved pin's announcement {place}"),
+            &format!("{ANNOUNCEMENT}.endsWith({said:?})"),
+        )
+        .await?;
+    let drawn = browser.read(DRAWN_ORDER).await;
+    run.expect(
+        &format!("{place}, the pins are drawn in the new order"),
+        drawn == json!(order),
+        &drawn,
+    );
+    let saved = browser.read(SAVED_ORDER).await;
+    run.expect(
+        &format!("{place}, the new order is saved"),
+        saved == json!(order),
+        &saved,
+    );
+    let row = format!(
+        r#"document.activeElement?.closest('[data-pinned-item]')?.dataset.pinnedItem === '{path}'"#
+    );
+    let landed =
+        format!("document.activeElement?.getAttribute('aria-label')?.endsWith(' {lands}')");
+    let kept = browser.read(&format!("{row} && {landed}")).await == json!(true);
+    let at = browser.read(focused).await;
+    run.expect(
+        &format!("{place}, focus stays on the moved pin's Move {lands}"),
+        kept,
+        &at,
+    );
+    let heard = browser.read(ANNOUNCEMENT).await;
+    let spoken = heard
+        .as_str()
+        .is_some_and(|text| text.starts_with("Moved ") && text.ends_with(said));
+    run.expect(
+        &format!("{place}, the live region says the new place"),
+        spoken,
+        &heard,
+    );
+    Ok(())
+}
+
+async fn reload(browser: &mut Browser) -> Result<()> {
+    browser
+        .read("window.beforeReload = true; location.reload()")
+        .await;
+    browser
+        .until(
+            "the reloaded page",
+            "!window.beforeReload && document.readyState === 'complete'",
+        )
+        .await
+}
+
 /// Sets the stored server role, as Server Instance would.
 async fn set_role(pool: &bilibi_database_pool::Pool, role: &str) -> Result<()> {
     let mut unit = pool.open();
@@ -416,17 +570,76 @@ async fn drive(
     }
     check_pins(browser, run, "once pinned").await?;
 
+    println!("== the manager moves a pin earlier in the top bar from the keyboard");
+    // Link, Open in a tile, then Move earlier.
+    let step = Move {
+        place: "in the top bar",
+        path: RECORD,
+        tabs: 2,
+        word: "earlier",
+        lands: "earlier",
+        expected: &[SAVED, REACHED, RECORD, MENU],
+        said: "to position 3 of 4.",
+    };
+    move_pin(browser, run, step).await?;
+
     println!("== the manager reloads");
-    browser
-        .read("window.beforeReload = true; location.reload()")
-        .await;
+    reload(browser).await?;
+    check_pins(browser, run, "after a reload").await?;
+    let kept = format!("{DRAWN_ORDER} === '{SAVED} {REACHED} {RECORD} {MENU}'");
+    let ordered = browser.read(&kept).await == json!(true);
+    run.expect(
+        "after a reload, the moved pin keeps its place",
+        ordered,
+        browser.read(DRAWN_ORDER).await,
+    );
+
+    println!("== the manager moves the pin back later in the Pinned pages dropdown");
+    browser.width(Some(800)).await?;
+    let menu = "document.querySelector('#app-pinned-button')";
     browser
         .until(
-            "the reloaded page",
-            "!window.beforeReload && document.readyState === 'complete'",
+            "the Pinned pages button",
+            &format!("!!{menu}?.offsetParent"),
         )
         .await?;
-    check_pins(browser, run, "after a reload").await?;
+    browser.read(&format!("{menu}.focus()")).await;
+    browser.press("Enter").await?;
+    // Link, Open in a tile, Move earlier, then Move later. The pin is then
+    // last, so focus moves to its Move earlier.
+    let step = Move {
+        place: "in the dropdown",
+        path: RECORD,
+        tabs: 3,
+        word: "later",
+        lands: "earlier",
+        expected: &[SAVED, REACHED, MENU, RECORD],
+        said: "to position 4 of 4.",
+    };
+    move_pin(browser, run, step).await?;
+    let open = browser
+        .read("document.querySelector('#app-pinned-items').dataset.open === 'true'")
+        .await;
+    run.expect(
+        "in the dropdown, the dropdown stays open after a move",
+        open == json!(true),
+        &open,
+    );
+    reload(browser).await?;
+    let kept = format!("{DRAWN_ORDER} === '{SAVED} {REACHED} {MENU} {RECORD}'");
+    browser
+        .until(
+            "the pins after a reload",
+            &format!("!!{}", pinned_link(RECORD)),
+        )
+        .await?;
+    let ordered = browser.read(&kept).await == json!(true);
+    run.expect(
+        "after a reload, the dropdown's move is kept",
+        ordered,
+        browser.read(DRAWN_ORDER).await,
+    );
+    browser.width(None).await?;
 
     println!("== the role tag lives only in the status bar");
     check_role_tags(browser, run, host, pool).await
