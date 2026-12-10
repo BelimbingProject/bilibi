@@ -524,7 +524,10 @@ impl PresenceExpiry {
             loop {
                 let at = expiry.deadline_ms.load(Ordering::Relaxed);
                 if at == 0 {
-                    expiry.changed.notified().await;
+                    tokio::select! {
+                        _ = expiry.changed.notified() => {}
+                        _ = sender.closed() => break,
+                    }
                     continue;
                 }
                 let now = now_ms();
@@ -533,6 +536,7 @@ impl PresenceExpiry {
                     tokio::select! {
                         _ = tokio::time::sleep(wait) => {}
                         _ = expiry.changed.notified() => {}
+                        _ = sender.closed() => break,
                     }
                     continue;
                 }
