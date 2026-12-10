@@ -130,7 +130,8 @@ proof; the shell does so on the first operator page that finds these facts
   comes first and postcode second, so the state and locality it suggests land
   below it. Street lines 2 and 3 wait behind "+ Add address line", provenance
   is folded under its one-line summary and opens on an error, and after
-  Create the problems are listed above the form.
+  Create the problems are listed above the form. A saved address opens on
+  its `/addresses/{id}` page, where it can be completed or linked.
 - `/addresses/{id}`: read first; text facts and the verification status
   commit in place, the four location facts commit together through Apply
   with the version the edit began from. Linked Entities sorts in the URL
