@@ -156,7 +156,7 @@ fn phone_shaped(phone: &str) -> bool {
 }
 /// `validate`, except a phone equal to the one already stored is not
 /// re-checked for shape, so a contact saved before the rule stays editable.
-pub(crate) fn validate_keeping(
+pub fn validate_keeping(
     input: &PersonInput,
     stored_phone: Option<&str>,
 ) -> std::result::Result<PersonInput, Vec<FieldError>> {

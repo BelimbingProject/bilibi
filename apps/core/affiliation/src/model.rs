@@ -176,7 +176,10 @@ pub struct Page {
     pub page_size: i64,
 }
 
-pub(crate) fn validate(input: &AffiliationInput) -> Result<AffiliationInput> {
+pub(crate) fn validate(
+    input: &AffiliationInput,
+    stored_phone: Option<&str>,
+) -> Result<AffiliationInput> {
     let facts = ContactFacts {
         organisation_id: input.organisation_id,
         title: input.title.clone(),
@@ -184,7 +187,7 @@ pub(crate) fn validate(input: &AffiliationInput) -> Result<AffiliationInput> {
         work_phone: input.work_phone.clone(),
         dates: input.dates.clone(),
     }
-    .validate()?;
+    .validate(stored_phone)?;
     Ok(facts.for_person(input.person_id))
 }
 
@@ -209,9 +212,13 @@ impl ContactFacts {
             dates: self.dates.clone(),
         }
     }
-    pub(crate) fn validate(&self) -> Result<Self> {
-        let (title, work_email, work_phone) =
-            normalize_work(&self.title, &self.work_email, &self.work_phone)?;
+    pub(crate) fn validate(&self, stored_phone: Option<&str>) -> Result<Self> {
+        let (title, work_email, work_phone) = normalize_work(
+            &self.title,
+            &self.work_email,
+            &self.work_phone,
+            stored_phone,
+        )?;
         Ok(Self {
             title,
             work_email,
@@ -227,14 +234,18 @@ pub(crate) fn normalize_work(
     title: &Option<String>,
     email: &Option<String>,
     phone: &Option<String>,
+    stored_phone: Option<&str>,
 ) -> Result<WorkValues> {
     // Reuse the Person owner's contact rules; work contacts remain separate.
-    let contact = bilibi_person::validate_person(&bilibi_person::PersonInput {
-        name: "Affiliation".into(),
-        kind: bilibi_person::PersonKind::Human,
-        email: email.clone(),
-        phone: phone.clone(),
-    })
+    let contact = bilibi_person::validate_person_keeping(
+        &bilibi_person::PersonInput {
+            name: "Affiliation".into(),
+            kind: bilibi_person::PersonKind::Human,
+            email: email.clone(),
+            phone: phone.clone(),
+        },
+        stored_phone,
+    )
     .map_err(|_| Error::Invalid)?;
     let title = title
         .as_deref()
