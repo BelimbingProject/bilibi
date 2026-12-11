@@ -147,12 +147,12 @@ pub fn optional(value: &Option<String>) -> Option<String> {
 pub fn validate(input: &PersonInput) -> std::result::Result<PersonInput, Vec<FieldError>> {
     validate_keeping(input, None)
 }
-/// A phone is digits with `+ - ( )` and spaces, and at least one digit.
+/// A phone is digits with `+ - ( ) .` and spaces, and at least one digit.
 fn phone_shaped(phone: &str) -> bool {
     phone.chars().any(|c| c.is_ascii_digit())
         && phone
             .chars()
-            .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '(' | ')' | ' '))
+            .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '(' | ')' | '.' | ' '))
 }
 /// `validate`, except a phone equal to the one already stored is not
 /// re-checked for shape, so a contact saved before the rule stays editable.
