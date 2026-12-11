@@ -14,7 +14,7 @@ mod reminder_choices;
 mod reminder_defaults;
 mod series_delete;
 
-use crate::{Activities, Activity, Kind, Status};
+use crate::{Activities, Activity, Shape, Status};
 use askama::Template;
 use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_database::{Db, Error, Result};
@@ -222,12 +222,12 @@ pub(crate) fn event(value: &Value) -> Result<&str> {
 }
 
 /// A kind's icon, for rows and buttons.
-pub(crate) fn icon(kind: Kind) -> &'static str {
+pub(crate) fn icon(kind: Shape) -> &'static str {
     match kind {
-        Kind::Call => "phone",
-        Kind::Meeting => "users",
-        Kind::Task => "clipboard-document-check",
-        Kind::Note => "pencil-square",
+        Shape::Call => "phone",
+        Shape::Meeting => "users",
+        Shape::Task => "clipboard-document-check",
+        Shape::Note => "pencil-square",
     }
 }
 

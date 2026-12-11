@@ -19,8 +19,9 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, Alert, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice,
-    ConfirmDialog, Field, FlashMap, FlexRow, FlexTable, Html, IconButton, IconKind, InputKind,
-    ListColumns, Modal, Restricted, RestrictedField, SectionHeading, StatusKind, TableEmpty,
+    ConfirmDialog, EmptyState, Field, FlashMap, FlexRow, FlexTable, Html, IconButton, IconKind,
+    InputKind, ListColumns, Modal, Restricted, RestrictedField, SectionHeading, StatusKind,
+    TableEmpty,
 };
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
@@ -75,7 +76,8 @@ struct FormView {
     /// The initial status select, or the restricted marker for a reader
     /// restricted from it (the department then starts active).
     status: Html,
-    no_types: bool,
+    /// Shown instead of the fields when the tenant has no department type.
+    no_types: Html,
 }
 #[derive(Template)]
 #[template(path = "department_head_form.html")]
@@ -101,6 +103,8 @@ struct Shown {
     code: String,
     archived: bool,
     can_update: bool,
+    /// Whether the reader may open the department types page and add one.
+    can_add_types: bool,
     departments: Vec<Department>,
     heads: HashMap<i64, String>,
     /// Whether the reader is restricted from a department's status.
@@ -154,6 +158,9 @@ impl Departments {
             || crate::organisation::reaches_without_tenant_wide(scope, self.company_id);
         let can_update =
             allowed(&**client, scope, crate::UPDATE).await? && can_target && !company.archived();
+        let can_add_types = bilibi_authz::in_operator_tenant(&**client, scope.tenant()).await?
+            && allowed(&**client, scope, crate::CREATE).await?
+            && allowed(&**client, scope, crate::LIST).await?;
         let departments = departments::list(
             &**client,
             scope,
@@ -173,6 +180,7 @@ impl Departments {
             archived: company.archived(),
             code: company.code,
             can_update,
+            can_add_types,
             departments,
             heads,
             status_restricted,
@@ -594,7 +602,38 @@ impl Departments {
                         .required(),
                 )?
             },
-            no_types: types.is_empty(),
+            no_types: if types.is_empty() {
+                // No type is left to pick: none exists yet, or the company
+                // already has a department of each.
+                let none_yet = self
+                    .shown
+                    .as_ref()
+                    .is_none_or(|shown| shown.departments.is_empty());
+                let can_add_types = self.shown.as_ref().is_some_and(|shown| shown.can_add_types);
+                let empty = if none_yet {
+                    EmptyState::missing(
+                        "No department types yet",
+                        "Add a department type first, then add the department.",
+                    )
+                } else {
+                    EmptyState::missing(
+                        "No department types left",
+                        "Every department type is already in this company. Add a new type to add another department.",
+                    )
+                };
+                render(&if can_add_types {
+                    empty.action(render(&Button {
+                        id: "department-types-link",
+                        href: "/companies/department-types",
+                        body: Html::text("Add a department type"),
+                        ..Button::default()
+                    })?)
+                } else {
+                    empty
+                })?
+            } else {
+                Html::EMPTY
+            },
         })
     }
     fn head_form(&self, department: &Department, options: &[HeadCandidate]) -> Result<Html> {
@@ -826,7 +865,11 @@ impl Departments {
                 errors,
                 types,
             }) => {
-                let description = format!("Choose a department type to add to {}.", shown.name);
+                let description = if types.is_empty() {
+                    format!("Add a department to {}.", shown.name)
+                } else {
+                    format!("Choose a department type to add to {}.", shown.name)
+                };
                 render(&Modal {
                     id: "department-modal",
                     title: "Add Department",

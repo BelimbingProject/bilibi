@@ -7,12 +7,12 @@
 {%- import "components.html" as ui -%}
 {%- import "forms.html" as forms -%}
 
-{#- Summary and, with more than one page, the rows-per-page form and the pager; nothing for an empty list. p is a bilibi_ui::Pagination. -#}
+{#- Summary; the rows-per-page form while the results outnumber the smallest size; the pager with more than one page; nothing for an empty list. p is a bilibi_ui::Pagination. -#}
 {% macro pagination(p) %}
 {% if p.counts.total_pages > 0 %}<nav id="{{ p.id }}" aria-label="Pagination" data-pagination class="flex flex-col gap-2 border-t border-low-contrast-line px-2 py-2 sm:flex-row sm:items-center sm:justify-between"{% if !p.target.is_empty() %} data-target="{{ p.target }}"{% endif %}>
 <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
 <p id="{{ p.id }}-summary" class="text-xs tabular-nums text-ink-muted">{{ p.counts.summary() }}</p>
-{% if p.counts.total_pages > 1 %}<form id="{{ p.id }}-page-size-form" data-event="{{ p.filters_event }}" data-change class="flex items-center gap-1.5"><span class="text-xs text-ink-muted">Rows per page</span>{% let size = p.size_field() %}{% call forms::input(field=size) %}{% endcall %}</form>{% endif %}
+{% if p.shows_size() %}<form id="{{ p.id }}-page-size-form" data-event="{{ p.filters_event }}" data-change class="flex items-center gap-1.5"><span class="text-xs text-ink-muted">Rows per page</span>{% let size = p.size_field() %}{% call forms::input(field=size) %}{% endcall %}</form>{% endif %}
 </div>
 {% if p.counts.total_pages > 1 %}<div class="flex items-center gap-1" role="list" aria-label="Page navigation">
 <button id="{{ p.id }}-previous" type="button" data-event="{{ p.page_event }}" data-page="{{ p.previous() }}"{% if p.counts.page <= 1 %} disabled{% endif %} aria-label="Previous page" title="Previous page" class="grid size-7 place-items-center rounded-md border border-line bg-surface text-ink transition hover:bg-surface-sunken focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand-strong/40 disabled:cursor-not-allowed disabled:opacity-50">{% call ui::icon(name="page-previous", class="size-3.5") %}{% endcall %}</button>
@@ -38,7 +38,7 @@
 <span class="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" aria-hidden="true">{% call ui::icon(name="chevron-down", class="size-4 text-ink-muted") %}{% endcall %}</span>
 </div>
 <div id="{{ multi.id }}-options" tabindex="-1" class="ui-multi-options floating-list z-30 mt-1 max-h-60 min-w-56 overflow-y-auto rounded-xl border border-line bg-surface p-1.5 shadow-lg space-y-0.5 focus:outline-none">
-{% for option in multi.options %}<label for="{{ multi.id }}-option-{{ option.value }}" class="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm text-ink hover:bg-surface-sunken select-none transition"><input type="checkbox" id="{{ multi.id }}-option-{{ option.value }}" name="{{ multi.name }}" value="{{ option.value }}"{% if multi.is_selected(option.value) %} checked{% endif %}{% if multi.disabled() %} disabled{% endif %} class="size-4 shrink-0 rounded border-line text-action accent-action focus:ring-2 focus:ring-brand-strong/30" /><span class="truncate font-normal">{{ option.label }}</span></label>{% endfor %}
+{% for option in multi.options %}<label for="{{ multi.id }}-option-{{ option.value }}" class="ui-menu-item flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-ink hover:bg-surface-sunken select-none transition"><input type="checkbox" id="{{ multi.id }}-option-{{ option.value }}" name="{{ multi.name }}" value="{{ option.value }}"{% if multi.is_selected(option.value) %} checked{% endif %}{% if multi.disabled() %} disabled{% endif %} class="size-4 shrink-0 rounded border-line text-action accent-action focus:ring-2 focus:ring-brand-strong/30" /><span class="truncate font-normal">{{ option.label }}</span></label>{% endfor %}
 {% if multi.options.is_empty() %}<div class="px-2.5 py-2 text-sm text-ink-muted">No options available.</div>{% endif %}
 </div></div></div>
 {% elif let Some(picker) = control.combo() %}<div data-filter-control="{{ control.id }}" data-record-picker-form class="w-full min-w-0 sm:w-auto sm:min-w-56">{% call toolbar_label(id=control.id, label=control.label_text()) %}{% endcall %}<input type="hidden" id="{{ control.id }}-value" name="{{ picker.name }}" value="{{ picker.picked.value }}" data-unset="{{ picker.unset }}" />{% call forms::combobox(combo=picker.search, server_search=true, query=picker.query) %}{% endcall %}</div>

@@ -2153,8 +2153,8 @@
         btn.setAttribute('aria-selected', idx === this.activeIndex ? 'true' : 'false');
         btn.setAttribute('data-mention-pick', item.handle);
         btn.className = idx === this.activeIndex
-          ? 'flex w-full items-center justify-between gap-2 bg-brand-surface px-3 py-1.5 text-left text-xs text-brand-ink'
-          : 'flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs text-ink hover:bg-surface-sunken';
+          ? 'ui-menu-item flex w-full items-center justify-between gap-2 bg-brand-surface px-3 text-left text-brand-ink'
+          : 'ui-menu-item flex w-full items-center justify-between gap-2 px-3 text-left text-ink hover:bg-surface-sunken';
         const left = document.createElement('span');
         left.className = 'font-medium';
         left.textContent = `@${item.handle}`;

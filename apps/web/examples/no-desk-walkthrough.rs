@@ -1,9 +1,10 @@
 //! A grant-all account with no Person and no desk, as an invitation leaves it.
 //!
 //! A missing desk does not stop a page, and the host draws no choose-a-desk
-//! page. The menu still lists company-scoped routes. A signed-in staff error
-//! renders inside the workspace shell; a signed-out visitor and an address
-//! that is not a page keep the standalone card.
+//! page. The menu still lists company-scoped routes. A signed-in staff error,
+//! including an address no route matches, renders inside the workspace shell;
+//! a signed-out visitor and a request that is not a page keep the standalone
+//! card.
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -227,7 +228,7 @@ async fn main() -> Result<()> {
     require(
         status == 404
             && html.contains("id=\"error-not-found\"")
-            && !html.contains("id=\"app-sidebar\""),
+            && html.contains("id=\"app-sidebar\""),
         format!(
             "an unknown address while signed in was {status}: {}",
             excerpt(&html)

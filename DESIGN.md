@@ -120,11 +120,12 @@ Shared UI sizes follow the sidebar's 12 px text and tight row rhythm; pages do n
 | Buttons | 24 px with 8 px side padding, one size everywhere (`ui-button`); a caller's padding, height and text-size classes are discarded (`button_class`) |
 | Header actions | The page header's actions slot is one row: buttons of every variant centred on one line, 8 px apart, wrapping at phone width with the same gap. Callers pass bare buttons, never a wrapper, margin or alignment class |
 | Touch targets | Utility `IconButton`, tabs, pagination and choice labels on coarse pointers: 40 px minimum, with the exceptions under [Lists](#lists) and [Record pages](#record-pages). `Button` keeps 24 px on phones and touch screens |
+| Menu rows | Sidebar: 16 px on a fine pointer (12 / 14 px type, no vertical padding) and 40 px on a coarse pointer. Account, pinned and dropdown rows: 24 px on a fine pointer (4 px above and below a line) and 40 px on a coarse pointer |
 | Card | 12 px body padding; header 8 px vertically and 12 px horizontally; table frames stay at zero |
 | Feedback | 8 px vertically and 12 px horizontally; panel notices use 6 px vertically |
 | Spacing | 4 px steps, owned by the shared layout. See [Spacing](#spacing) |
 
-The scale lives in `apps/base/ui/assets/css/app.css`. Keep named sizes and shared macros; a caller's padding utilities do not change card density. Standard and compact table row zooms remain available.
+The scale lives in `apps/base/ui/assets/css/app.css`. Keep named sizes and shared macros; a caller's padding utilities do not change card density. Standard and compact table row zooms remain available. The `shell-browser` walkthrough measures the sidebar rows and fails above 16 px on a fine pointer or below 40 px on a coarse pointer.
 
 ## Spacing
 
@@ -172,6 +173,7 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 - **Text fields float the label.** Empty, it rests where the value goes. On focus, once filled, or when the browser autofills, it moves up small in muted ink. It never leaves the box.
 - **Selects, textareas, date-like inputs and the combobox pin it small at the top.** They always show something (a prompt, a mask, a selection) that a resting label would cover.
 - **Multi-selects:** one box holds the inset label and `(N selected)` count, with removable selected chips beneath. The default keeps complete chips on one line and shows “…” for overflow; `wrap_chips` expands the box onto multiple lines. The chevron stays beside the label. Empty fields show the label, `(0 selected)` and a selection prompt. For a small fixed set, `MultiSelect` exposes every option. For records, `SearchMultiSelect` sends a debounced query to the owner and shows bounded server results, disabled notes and an optional trailing create action.
+- **A picker searches every name and email a person has.** A staff picker matches the account name, the contact name and each sign-in email, and offers every live staff account of the tenant, not only the ones that already hold access. Its search field is the shared `Combobox`, and the chosen rows show as chips below it, so the owner can find and add themself.
 - **Choice chevrons:** selects and multi-selects use the same 16 px outline chevron, aligned 11 px inside the field's right edge.
 - **Colour choices use `ColourInput`.** Each named choice and the selected value are one chip: that status role's banner surface, border and text colour, with the name inside, including the default choice. Chips follow the light and dark themes. The pinned label, keyboard controls and native select keep it usable with assistive technology and without JavaScript.
 - **Compact.** A single-value inset box is 40 px with a 14 px value (`text-base`); the floated or pinned label is 11 px. A multi-select starts at 48 px to hold its label and chip row, and grows when wrapping is enabled. Inset fields sit 12 px apart.
@@ -210,7 +212,7 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 - **Numbers:** tabular numerals for IDs, counts, dates and amounts.
 - **Dates:** show instants in the time zone selected in the top bar. Calendar dates keep their original day. Use one date format, "6 Nov 2026", and one date and time format, "6 Nov 2026, 09:13" plus the zone, on every page, in every field and in every display mode the top bar offers. Never ISO `2026-11-06`, `06/11/2026` or the browser's own order. A calendar heading or a day tile may name the weekday or spell the month out ("Wed 3 November 2026"); it keeps the day, month, year order. A time alone is "14:30" (24-hour). Show a date through `bilibi_datetime` (`render_date`, `render`, the `instant` markup) and take one with the shared date, date-and-time or time input, which reads "6 Nov 2026", "6/11/2026" (day first), "2026-11-06" or "2:30 pm" and shows what it understood.
 - **Corners:** table frames are square. A card is flat only where it frames the table.
-- **Pagination:** the results count shows whenever there are rows. The rows-per-page selector and pager show only when another page exists; an empty list shows none. They live in the component.
+- **Pagination:** the results count shows whenever there are rows. The rows-per-page selector shows while the results outnumber the smallest page size, so a larger size the person chose can always be changed back; the pager shows only when another page exists; an empty list shows neither. They live in the component.
 - **Settings:** the operator and company settings table opens each Value cell as a form with Save and Cancel (`InlineForm`). Enter saves; Escape cancels. Protected values ask for 2FA in the row.
 - **Empty:** `EmptyState` says why and offers the fix itself: a button straight to the form that clears it. Its words stay true: "Add the first rate" shows only while there is none. Hide an add control when it cannot add anything; do not explain its absence with an empty state.
 - **Counts:** a summary badge equals the sum of the counts on what it opens. Never link to an empty list, and never show an unlabeled "See all".
@@ -316,7 +318,7 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 - Complete names and parts of names appear in Pages or Account, followed there by pages found by their help line. Close spellings appear in Close matches, below the other results.
 - For a person who may search records, the same dialog lists records between Pages and Account once the query is two characters long: a group per kind (Contacts, Companies, a Domain's kinds), each row the record's name with its facts underneath, a record that is no longer current marked with its state, and "All results" for the `/search` page. Records come from the server (`apps/base/search/README.md`); "Nothing found" waits for them.
 - Theme, clock mode and pins belong to the account. They are not `localStorage`.
-- Pinned pages are a row in the top bar from `lg` and the Pinned pages dropdown below it. Drag a pin to reorder, or use its Move earlier and Move later buttons, shown beside it with Open in a tile and Unpin (in the bar, while the pin is hovered or focused). After a move, focus stays on the pin and a screen reader hears its new place ("Moved Contacts to position 1 of 3.").
+- Pinned pages are a row in the top bar from `lg` and the Pinned pages dropdown below it. Drag a pin to reorder, or use its Move earlier and Move later buttons, shown beside it with Open in a tile and Unpin (in the bar, while the pin is hovered or focused). After a move, focus stays on the pin and a screen reader hears its new place ("Moved Contacts to position 1 of 3."). Pinning or unpinning from the sidebar, the page header or the bar is announced the same way ("Pinned Contacts.", "Unpinned Contacts."). A pin, unpin or move that does not save shows the error flash "Unable to update pinned pages." and leaves the saved pins drawn. Other open tabs of the account follow a pin, unpin or move without a reload.
 - "Viewing as … · Stop" appears only while impersonating.
 - A platform-operator row appears in the account menu. Operator-only screens carry their own caution where reach is unfiltered.
 - Navigation groups shared records (Addresses, Companies, Contacts, Documents, Products, Reports, Teams) under Core. Chevrons toggle groups, the active route uses the installation accent, and its ancestors are accented. A page joins the menu when it ships. See [tenant menu order](apps/base/menu_order/README.md) for how the sidebar orders staff items.
@@ -339,10 +341,12 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 
 ### Drag and drop between tiles *built* (`apps/base/records/README.md`, Drop targets)
 
-- **A shortcut, never the only way.** A row of a list, or every ticked row, can be dragged onto a tile that accepts that kind of record. Every drop target is also an item of the "Non-local actions" menu (the arrow-out-of-a-box icon button) on the row and on the selection bar, a plain link that opens the same review, so a phone, the keyboard, a screen reader and an AI assistant reach it without dragging.
+- **A shortcut, never the only way.** A row of a list, or every ticked row, can be dragged onto a tile that accepts that kind of record. Every drop target that is a page is also an item of the "Non-local actions" menu (the arrow-out-of-a-box icon button) on the row and on the selection bar, a plain link that opens the same review, so a phone, the keyboard, a screen reader and an AI assistant reach it without dragging.
 - **Only tiles that accept the records light up** while a drag lasts (a dashed selection-line outline and the action's name); the one under the pointer fills. A tile that does not accept them shows no change and refuses the drop.
 - **A drop opens the target's own review**, the dialog its button opens, with the record chosen. Nothing is written until the person confirms, and the confirm runs the target's existing operation: its permission check, rules and history. A drop carries references only (`kind:id`) and the target re-reads every record under the person's own scope.
 - **Rows are draggable only when a page the person may use accepts their kind;** the menu shows the same targets. A target that takes fewer records than are ticked stays in the menu, greyed, saying how many it takes.
+- **A target inside a panel has no page of its own.** The company Access panel takes staff dropped on it, and its Add staff button is the way there without dragging. It has no "Non-local actions" item, because a source row cannot name the company the panel belongs to. A drop opens the same Add staff review with the person chosen, and the panel says why it refuses (no permission, already has access).
+- **Touch has no drag, and the button is its equivalent.** Browsers do not offer HTML5 drag and drop on a coarse pointer, so on a phone or tablet the person adds staff with the Add staff button and its combobox. Nothing is lost: it runs the same review and the same operation as a drop.
 
 ## Writing and tone
 
@@ -416,13 +420,13 @@ How to build each part with the shared components: `apps/base/ui/AGENTS.md`.
 
 ## Accessibility and resilience
 
-Shared shell and controls meet WCAG 2.2 AA. `scripts/contrast.py` checks the text and focus tokens after `./scripts/build-assets.sh --check` ensures asset dependencies are installed; CI runs it. A page-level scan is not in that job: the unmounted platform has no database, session or mounted domain.
+Shared shell and controls meet WCAG 2.2 AA, except target size (SC 2.5.8, 24px) for sidebar rows on a fine pointer, which the owner waived on 2026-12-11 for the compact sidebar; a coarse pointer keeps 40px. `scripts/contrast.py` checks the text and focus tokens after `./scripts/build-assets.sh --check` ensures asset dependencies are installed; CI runs it. A page-level scan is not in that job: the unmounted platform has no database, session or mounted domain.
 
 - Text, including `ink-faint`, is at least 4.5:1 on `surface`, `canvas`, the sidebar and a sunken row, in light and dark.
 - A section name and the current choice use `brand-ink`. The caret and the inset bar stay the lime marker.
 - Focus is a 2px `focus` outline, 2px outside the control, at least 3:1 on white, the sidebar and a sunken row. A field's focus border stays `brand-strong`.
 - The shell and the portal open with "Skip to content", which moves focus to the main panel.
-- A sidebar row, the account control, a pin or tile button and a status-bar tag are at least 24px. The row's type stays 12px.
+- A sidebar row is 16px on a fine pointer and 40px on a coarse pointer; the account control, a pin or tile button and a status-bar tag are at least 24px on a fine pointer and 40px on a coarse pointer. The row's type stays 12px.
 - Dialogs trap focus and return it when they close.
 - Loading, empty, error, disabled and permission-denied states are part of the design.
 - `prefers-reduced-motion: reduce` collapses CSS motion at the platform level. Components add no motion variants.

@@ -45,7 +45,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/person", Provenance { m
     domains: &["core"], verbs: &["retire"],
     capabilities: &[C::portal(crate::PORTAL), C::tenant(LIST), C::tenant(VIEW), C::tenant(CREATE), C::tenant(UPDATE), C::tenant(RETIRE), C::platform(SYSTEM_MANAGE), C::tenant(IMPORT), C::tenant(EXPORT), C::tenant(BULK_UPDATE)],
     // Imports, exports and bulk updates are under Administration.
-    roles: &[role("tenant_owner", "Tenant Owner", CAPS), RoleDefinition::staff(&[LIST, VIEW, CREATE, UPDATE, RETIRE])],
+    roles: &[role("tenant_owner", "Tenant Owner", CAPS), RoleDefinition::staff(&[LIST, VIEW, CREATE, UPDATE, RETIRE]), RoleDefinition::extension("tenant_admin", &[LIST])],
     system_principals: &[],
 }) }
 

@@ -462,15 +462,18 @@ impl PersonService {
         if update.phone.is_some() && restrictions.contains("phone") {
             return Err(Error::Forbidden.into());
         }
-        let input = validate(&PersonInput {
-            name: update.name.clone().unwrap_or_else(|| old.name.clone()),
-            kind: old.kind,
-            email: old.email.clone(),
-            phone: match &update.phone {
-                Some(phone) => Some(phone.clone()),
-                None => old.phone.clone(),
+        let input = validate_keeping(
+            &PersonInput {
+                name: update.name.clone().unwrap_or_else(|| old.name.clone()),
+                kind: old.kind,
+                email: old.email.clone(),
+                phone: match &update.phone {
+                    Some(phone) => Some(phone.clone()),
+                    None => old.phone.clone(),
+                },
             },
-        })
+            old.phone.as_deref(),
+        )
         .map_err(WriteError::Validation)?;
         let mut refused = Vec::new();
         if input.name != old.name && !may("name") {

@@ -22,6 +22,10 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+/// The drop target of the company Access panel: staff dropped on it open the
+/// same Add staff review as its button.
+pub(crate) const COMPANY_DESKS_TARGET: &str = "user.company_desks";
+
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
         param_prefix: "desks_".into(),
@@ -40,11 +44,12 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div id="{{ id }}" data-target="{{ id }}">{{ notice }}{{ card }}{{ dialog }}</div>"#,
+    source = r#"<div id="{{ id }}" data-target="{{ id }}"{{ drop }}>{{ notice }}{{ card }}{{ dialog }}</div>"#,
     ext = "html"
 )]
 struct View<'a> {
     id: &'a str,
+    drop: Html,
     notice: Html,
     card: Html,
     dialog: Html,
@@ -120,6 +125,107 @@ impl Desks {
             picker_query: String::new(),
             selected: Vec::new(),
         })
+    }
+
+    /// Staff dropped on a company's Access panel: the same Add staff review
+    /// as its button, with them chosen. A drop carries references only, so
+    /// every record is re-read and re-checked here under the person's scope.
+    async fn receive_drop(&mut self, db: &mut Db, scope: &Scope, text: &str) -> Result<()> {
+        if !self.company {
+            return Ok(());
+        }
+        let allowed = {
+            let client = db.get().await?;
+            bilibi_authz::holds_proof(&**client, scope, crate::DESK_MANAGE).await?
+                && bilibi_authz::holds_proof(&**client, scope, bilibi_company::UPDATE).await?
+                && bilibi_company::authorize_target(
+                    &**client,
+                    scope,
+                    self.id,
+                    bilibi_company::UPDATE,
+                )
+                .await
+                .is_ok()
+                && bilibi_company::require_writable(&**client, scope, self.id, false)
+                    .await
+                    .is_ok()
+        };
+        if !allowed {
+            self.notice = Some((
+                NoticeKind::Error,
+                "You do not have permission to change company access.".into(),
+            ));
+            return Ok(());
+        }
+        let dropped = match self
+            .pages
+            .records
+            .receive(db, scope, COMPANY_DESKS_TARGET, text)
+            .await?
+        {
+            Ok(dropped) => dropped,
+            Err(refusal) => {
+                self.notice = Some((NoticeKind::Error, refusal.message()));
+                return Ok(());
+            }
+        };
+        let (picked, refusal) = {
+            let client = db.get().await?;
+            let mut picked = Vec::new();
+            let mut refusal = None;
+            for record in dropped {
+                let Some(user_id) = record.id.parse::<i64>().ok() else {
+                    refusal = Some("That drop did not name a person.".to_owned());
+                    continue;
+                };
+                let Some(row) = client
+                    .query_opt(
+                        "SELECT u.person_id, i.email FROM users u JOIN user_identities i ON i.id = u.identity_id \
+                         WHERE u.tenant_id = $1 AND u.id = $2 AND u.kind = 'staff' AND u.deleted_at IS NULL AND u.person_id IS NOT NULL",
+                        &[&scope.tenant(), &user_id],
+                    )
+                    .await?
+                else {
+                    refusal = Some("That person has no staff account in this workspace.".to_owned());
+                    continue;
+                };
+                let person_id: i64 = row.get(0);
+                let email: String = row.get(1);
+                let name = record.label.unwrap_or_else(|| email.clone());
+                let already = client
+                    .query_opt(
+                        "SELECT 1 FROM user_desks WHERE tenant_id = $1 AND company_id = $2 AND person_id = $3",
+                        &[&scope.tenant(), &self.id, &person_id],
+                    )
+                    .await?
+                    .is_some();
+                if already {
+                    refusal = Some(format!("{name} already has access to this company."));
+                    continue;
+                }
+                picked.push(PickedItem {
+                    id: person_id,
+                    label: name,
+                    detail: email,
+                });
+            }
+            (picked, refusal)
+        };
+        if !picked.is_empty() {
+            self.adding = true;
+            self.picker_query.clear();
+            self.modal_error = None;
+            self.notice = None;
+            for item in picked {
+                if !self.selected.iter().any(|selected| selected.id == item.id) {
+                    self.selected.push(item);
+                }
+            }
+        }
+        if let Some(message) = refusal {
+            self.notice = Some((NoticeKind::Error, message));
+        }
+        Ok(())
     }
 
     async fn view(&mut self, db: &Db, scope: &Scope) -> Result<LiveBody> {
@@ -535,9 +641,17 @@ impl Desks {
         } else {
             Html::EMPTY
         };
+        let drop = self
+            .pages
+            .records
+            .drop_target(COMPANY_DESKS_TARGET)
+            .filter(|_| self.company && can_add)
+            .map(|target| target.zone().attributes())
+            .unwrap_or_default();
         Ok(LiveBody {
             html: render(&View {
                 id: &self.anchor,
+                drop,
                 notice,
                 card,
                 dialog,
@@ -590,6 +704,11 @@ impl LiveState<Scope, Error> for Desks {
                                 .apply_filters(&HashMap::from([("search".into(), "".into())]));
                         }
                         "desk_clear_notice" => self.notice = None,
+                        bilibi_records::DROP_EVENT => {
+                            let records = value["records"].as_str().unwrap_or_default();
+                            self.receive_drop(request.db, request.scope, records)
+                                .await?;
+                        }
                         "desk_clear_modal_error" => self.modal_error = None,
                         "desk_page" => self.list.put_page(value["page"].as_str()),
                         "desk_open_add" => {
@@ -614,8 +733,10 @@ impl LiveState<Scope, Error> for Desks {
                                 .collect();
                         }
                         "desk_picker_pick" => {
-                            let target_id = params::positive_id(value["value"].as_str())
-                                .ok_or(Error::Invalid)?;
+                            let target_id = params::positive_id(
+                                value["record"].as_str().or_else(|| value["value"].as_str()),
+                            )
+                            .ok_or(Error::Invalid)?;
                             if let Some(pos) =
                                 self.selected.iter().position(|item| item.id == target_id)
                             {
@@ -632,8 +753,10 @@ impl LiveState<Scope, Error> for Desks {
                             }
                         }
                         "desk_picker_remove" => {
-                            let target_id = params::positive_id(value["value"].as_str())
-                                .ok_or(Error::Invalid)?;
+                            let target_id = params::positive_id(
+                                value["option"].as_str().or_else(|| value["value"].as_str()),
+                            )
+                            .ok_or(Error::Invalid)?;
                             self.selected.retain(|item| item.id != target_id);
                         }
                         "desk_assign_many" => {

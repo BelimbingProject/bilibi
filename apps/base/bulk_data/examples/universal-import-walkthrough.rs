@@ -745,9 +745,9 @@ async fn main() -> Result<(), Failure> {
     admin
         .write(
             db,
-            "core.activity.create_note",
+            "core.activity.create",
             json!({
-                "title": "Keep the linked company", "related": {"kind":"company","id": linked_company.to_string()}
+                "tags": ["note"], "title": "Keep the linked company", "related": {"kind":"company","id": linked_company.to_string()}
             }),
         )
         .await?;

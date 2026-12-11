@@ -103,9 +103,12 @@ pub fn copy_for(status: u16) -> ErrorCopy {
 }
 
 /// [`copy_for`] on a portal page (ADR 16): the same words, with the way back
-/// into the portal (or its sign-in) instead of the staff application.
-pub fn portal_copy_for(status: u16) -> ErrorCopy {
-    let (action, href) = if status == 401 {
+/// into the portal instead of the staff application. `/portal` itself only
+/// opens with a customer session, so a visitor without one (`signed_in`
+/// false) is sent to the portal's sign-in instead of back to an address that
+/// would fail again.
+pub fn portal_copy_for(status: u16, signed_in: bool) -> ErrorCopy {
+    let (action, href) = if status == 401 || !signed_in {
         ("Go to sign in", "/portal/sign-in")
     } else {
         ("Return to the portal", "/portal")
@@ -114,6 +117,32 @@ pub fn portal_copy_for(status: u16) -> ErrorCopy {
         action,
         href,
         ..copy_for(status)
+    }
+}
+
+/// The words for a portal address opened on the staff site, where the
+/// portal is never served (ADR 34): the address is the customer portal, and
+/// the way back is the workspace (`signed_in`) or the staff sign-in.
+pub fn staff_portal_copy(signed_in: bool) -> ErrorCopy {
+    let (message, action, href) = if signed_in {
+        (
+            "This address is part of the customer portal. You are signed in as staff. The portal needs a customer account.",
+            HOME,
+            "/",
+        )
+    } else {
+        (
+            "This address is part of the customer portal. The portal needs a customer account.",
+            "Go to sign in",
+            "/login",
+        )
+    };
+    ErrorCopy {
+        slug: "customer-portal",
+        heading: "Customer portal",
+        message,
+        action,
+        href,
     }
 }
 
@@ -135,16 +164,13 @@ struct ErrorDocument<'a> {
 /// The error card alone, so a signed-in staff page can draw it inside the
 /// workspace shell. Signed-out visitors and requests that are not pages keep
 /// [`error_document`].
-pub fn error_card(status: u16) -> askama::Result<Html> {
-    Html::render(&ErrorCard {
-        copy: copy_for(status),
-    })
+pub fn error_card(copy: ErrorCopy) -> askama::Result<Html> {
+    Html::render(&ErrorCard { copy })
 }
 
-/// The whole production document for `status`, under the installation's
-/// brand.
-pub fn error_document(status: u16, brand: &Brand) -> askama::Result<String> {
-    let copy = copy_for(status);
+/// The whole production document for `copy` (usually [`copy_for`]), under
+/// the installation's brand.
+pub fn error_document(copy: ErrorCopy, brand: &Brand) -> askama::Result<String> {
     let card = Html::render(&ErrorCard { copy })?;
     let body = Html::render(&AuthLayout {
         body: card,
@@ -160,20 +186,25 @@ pub fn error_document(status: u16, brand: &Brand) -> askama::Result<String> {
     .render()
 }
 
-/// The production document for `status` on a portal page: the portal card,
-/// with no Bilibi branding and the way back into the portal. A failed request
-/// may have no session, so the card names no tenant.
-pub fn portal_error_document(status: u16) -> askama::Result<String> {
-    let copy = portal_copy_for(status);
+/// The production document for `copy` (usually [`portal_copy_for`]) on a
+/// portal page: the portal card, with no Bilibi branding. `site` is the
+/// title of the portal the hostname names, as on its sign-in card, and
+/// `logo` its logo; with no portal open there, the card names no tenant.
+pub fn portal_error_document(
+    copy: ErrorCopy,
+    site: Option<&str>,
+    logo: Option<&str>,
+) -> askama::Result<String> {
+    let site = site.unwrap_or("Customer portal");
     let card = Html::render(&ErrorCard { copy })?;
     let body = Html::render(&crate::PortalCard {
-        title: "Customer portal",
-        logo: None,
+        title: site,
+        logo,
         body: card,
         flash: NO_FLASH,
     })?;
     ErrorDocument {
-        title: copy.heading,
+        title: &format!("{} · {site}", copy.heading),
         brand: None,
         body,
     }

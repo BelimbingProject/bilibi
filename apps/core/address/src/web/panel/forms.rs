@@ -1,7 +1,20 @@
 //! The panel's forms: the in-row kinds editor, the attach dialog and the
 //! create-and-attach dialog. Controls are the shared form models.
 use super::{super::location::Ids, *};
-use bilibi_ui::{Button, ButtonVariant, Field, InputKind, Modal, ModalWidth, RestrictedField};
+use bilibi_ui::{
+    Button, ButtonVariant, Field, InputKind, Modal, ModalWidth, NamedKind, RecordPicker,
+    RestrictedField,
+};
+
+/// The attach dialog's address search: an address it finds raises
+/// `address:<id>`, and its typed text posts as `attach_search[address_id_search]`.
+pub(super) const ADDRESS: NamedKind<'static> = NamedKind {
+    kind: "core/address",
+    prefix: "address",
+    label: "Address",
+    page: Some("/addresses"),
+};
+pub(super) const ATTACH_SEARCH: &str = "attach_search";
 
 const CREATE_IDS: Ids = Ids {
     prefix: "create-address",
@@ -21,7 +34,9 @@ struct KindsEditor {
 #[template(path = "address_attach_form.html")]
 struct AttachForm {
     notice: Html,
-    address: Field,
+    search: Html,
+    /// The chosen address, posted as `address[address_id]`.
+    chosen: Option<Field>,
     kinds: Vec<Field>,
     primary: Field,
     priority: Field,
@@ -110,27 +125,52 @@ impl Panel {
     pub(super) fn attach_modal(&self) -> Result<Html> {
         let draft = self.attach.as_ref().ok_or(Error::Internal)?;
         let prefix = self.profile.prefix;
-        let mut address = Field::in_form("address", "address_id")
-            .id(format!("{prefix}-attach-address"))
-            .kind(InputKind::Select)
-            .label("Address")
-            .prompt("Select an address...")
-            .options(
-                self.available
-                    .iter()
-                    .map(|a| {
-                        let label = a
-                            .address
-                            .label
-                            .clone()
-                            .unwrap_or_else(|| format!("Address {}", a.id));
-                        Choice::new(format!("{label} — {}", summary(a)), a.id.to_string())
-                    })
-                    .collect(),
-            );
-        if !draft.error.is_empty() {
-            address = address.error(&draft.error);
+        let label = |a: &crate::Address| {
+            a.address
+                .label
+                .clone()
+                .unwrap_or_else(|| format!("Address {}", a.id))
+        };
+        // A hit says where the address is; the chosen pill names it, and its
+        // link opens the rest.
+        let hits: Vec<(i64, String)> = draft
+            .hits
+            .iter()
+            .map(|a| (a.id.get(), format!("{} — {}", label(a), summary(a))))
+            .collect();
+        let chosen_text = draft.chosen.as_ref().map(label);
+        let mut search = RecordPicker::named(
+            ADDRESS,
+            &format!("{prefix}-attach-address"),
+            ATTACH_SEARCH,
+            "address_id",
+            "Address",
+            &draft.query,
+            &hits,
+            draft
+                .chosen
+                .as_ref()
+                .zip(chosen_text.as_deref())
+                .map(|(a, name)| (a.id.get(), name)),
+            ("pick_attach_address", "clear_attach_address"),
+            if draft.error.is_empty() {
+                Vec::new()
+            } else {
+                vec![draft.error.clone()]
+            },
+        );
+        // How to search, said only while searching.
+        if draft.chosen.is_none() {
+            search = search.hint("Type part of its label, street, locality or postcode.");
         }
+        // The id names the address: another choice is a new input, never a
+        // patched value that a form with ticked kinds would keep.
+        let chosen = draft.chosen.as_ref().map(|a| {
+            Field::in_form("address", "address_id")
+                .id(format!("{prefix}-attach-address-id-{}", a.id))
+                .kind(InputKind::Hidden)
+                .value(a.id.to_string())
+        });
         let mut priority = Field::in_form("address", "priority")
             .id(format!("{prefix}-attach-priority"))
             .kind(InputKind::Number)
@@ -140,12 +180,14 @@ impl Panel {
         priority.attrs.min = Some("0".into());
         let body = render(AttachForm {
             notice: self.notice_html()?,
-            address,
+            search: render(&search)?,
+            chosen,
             kinds: kind_boxes("address", &format!("{prefix}-attach"), &[]),
             primary: Field::in_form("address", "is_primary")
                 .id(format!("{prefix}-attach-is-primary"))
-                .kind(InputKind::Checkbox)
-                .label("Primary address"),
+                .kind(InputKind::Switch)
+                .label("Primary address")
+                .value("false"),
             priority,
             cancel: small(
                 "attach-address-cancel",
@@ -209,9 +251,6 @@ impl Panel {
             .value(&draft.priority)
             .errors(errors("priority"));
         priority.attrs.min = Some("0".into());
-        let labels = super::super::location::Labels {
-            admin1_prompt: "Select state...",
-        };
         let body = render(CreateForm {
             notice: self.notice_html()?,
             contact,
@@ -224,7 +263,6 @@ impl Panel {
             location: draft.location.render(
                 "address",
                 &CREATE_IDS,
-                &labels,
                 &words,
                 &self.countries,
                 &draft.errors,
@@ -232,9 +270,9 @@ impl Panel {
             kinds: kind_boxes("address", "create-address", &draft.kinds),
             primary: Field::in_form("address", "is_primary")
                 .id("create-address-is-primary")
-                .kind(InputKind::Checkbox)
+                .kind(InputKind::Switch)
                 .label("Primary address")
-                .checked(draft.primary),
+                .value(if draft.primary { "true" } else { "false" }),
             priority,
             cancel: small(
                 "create-address-cancel",

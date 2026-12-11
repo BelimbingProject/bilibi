@@ -12,7 +12,7 @@ use super::{
     icon, label, refusal, reminder_choices, render, sentences, series_delete, status_badge,
     BrowserZone, Clock, Pages, Refusal, Region, DONE_FAILED, DONE_FORBIDDEN, FIELDS,
 };
-use crate::{Activity, Direction, GuestRow, Kind, Priority, Reference, Response, RECORD};
+use crate::{Activity, Direction, GuestRow, Priority, Reference, Response, Shape, RECORD};
 use askama::Template;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
@@ -74,10 +74,10 @@ impl SeriesForm {
         if title != a.title {
             patch["title"] = json!(title);
         }
-        let keys: &[&str] = match a.kind {
-            Kind::Call | Kind::Meeting => &["starts_at", "ends_at"],
-            Kind::Task => &["due_at"],
-            Kind::Note => &[],
+        let keys: &[&str] = match a.shape() {
+            Shape::Call | Shape::Meeting => &["starts_at", "ends_at"],
+            Shape::Task => &["due_at"],
+            Shape::Note => &[],
         };
         for key in keys {
             let stored = match *key {
@@ -100,7 +100,7 @@ impl SeriesForm {
             ("location", a.location.as_deref()),
             ("description", a.description.as_deref()),
         ] {
-            if key == "location" && a.kind != Kind::Meeting {
+            if key == "location" && a.shape() != Shape::Meeting {
                 continue;
             }
             let value = self.value(key).trim();
@@ -731,7 +731,7 @@ impl Detail {
             "request_close" => self.confirm = Some(Confirm::Close),
             "reopen" => {
                 let activity = self.pages.activities.get(db, scope, self.id).await?;
-                let Some(status) = activity.kind.opening() else {
+                let Some(status) = activity.shape().opening() else {
                     return Err(Error::Invalid);
                 };
                 match self
@@ -749,7 +749,7 @@ impl Detail {
                     Ok(_) => {
                         self.flash = Some((
                             StatusKind::Success,
-                            format!("{} reopened.", activity.kind.label()),
+                            format!("{} reopened.", activity.shape().label()),
                         ))
                     }
                     Err(Refusal::Fields(fields)) => {
@@ -981,14 +981,14 @@ impl Detail {
             })?,
         ));
         let mut kind = render(Icon {
-            name: icon(a.kind),
+            name: icon(a.shape()),
             class: "size-4",
         })?;
-        kind.push(&Html::text(&format!(" {}", a.kind.label())));
-        items.push(("Kind", "kind".into(), kind));
+        kind.push(&Html::text(&format!(" {}", a.shape().label())));
+        items.push(("Shape", "kind".into(), kind));
         if let Some(status) = a.status {
             let options: Vec<(&str, &str)> = a
-                .kind
+                .shape()
                 .statuses()
                 .iter()
                 .map(|s| (s.label(), s.code()))
@@ -1049,8 +1049,8 @@ impl Detail {
                 )?,
             ));
         }
-        match a.kind {
-            Kind::Call | Kind::Meeting => {
+        match a.shape() {
+            Shape::Call | Shape::Meeting => {
                 items.push((
                     "Starts",
                     "starts_at".into(),
@@ -1062,7 +1062,7 @@ impl Detail {
                     self.time(words, clock, a, "ends_at", a.ends_at, editable)?,
                 ));
             }
-            Kind::Task => {
+            Shape::Task => {
                 items.push((
                     "Due",
                     "due_at".into(),
@@ -1074,9 +1074,9 @@ impl Detail {
                     self.time(words, clock, a, "start_at", a.start_at, editable)?,
                 ));
             }
-            Kind::Note => {}
+            Shape::Note => {}
         }
-        if a.kind == Kind::Meeting {
+        if a.shape() == Shape::Meeting {
             for (title, key, value) in [
                 ("Location", "location", a.location.clone()),
                 ("Join link", "join_url", a.join_url.clone()),
@@ -1091,7 +1091,7 @@ impl Detail {
                 items.push((title, key.replace('_', "-"), render(InlineEdit { field })?));
             }
         }
-        if a.kind == Kind::Call {
+        if a.shape() == Shape::Call {
             items.push((
                 "Outcome",
                 "outcome".into(),
@@ -1144,7 +1144,7 @@ impl Detail {
                 editable && a.related.is_some(),
             )?,
         ));
-        if a.kind != Kind::Note {
+        if a.shape() != Shape::Note {
             let own = a.reminder_minutes.as_deref();
             let offered = reminder_choices::options(own, "Default");
             let offered: Vec<(&str, &str)> = offered
@@ -1404,7 +1404,7 @@ impl Detail {
             // An account guest answers for themselves; editors for anyone.
             // A plain select in its own change form: an inline choice's
             // trigger would cover the Remove button beside it.
-            let answer = if a.kind.timed() && (editable || own) {
+            let answer = if a.shape().timed() && (editable || own) {
                 let mut fields = render(
                     Field::in_form("answer", "guest")
                         .id(format!("activity-guest-{}-answer-guest", guest.id))
@@ -1436,7 +1436,7 @@ impl Detail {
                     self.statuses.get(&key),
                 ))?);
                 answer
-            } else if a.kind.timed() {
+            } else if a.shape().timed() {
                 render(Badge::status(badge, response.label()))?
             } else {
                 Html::EMPTY
@@ -1456,7 +1456,7 @@ impl Detail {
                     });
                 }
             }
-            if a.kind.timed() && guest.user_id.is_none() && !emails.contains_key(&guest.id) {
+            if a.shape().timed() && guest.user_id.is_none() && !emails.contains_key(&guest.id) {
                 who.push(&Html::text(" "));
                 who.push(&render(Badge::status(
                     BadgeKind::Warning,
@@ -1524,7 +1524,7 @@ impl Detail {
         let mut body = render(SectionHeading {
             id: "activity-guests-heading",
             title: "Guests",
-            description: if a.kind.timed() {
+            description: if a.shape().timed() {
                 "Free or Busy shows whether a colleague has another call or meeting at this time. Send invites tells colleagues in the bell and emails the others."
             } else {
                 ""
@@ -1535,7 +1535,7 @@ impl Detail {
             id: "activity-guest-facts",
             items: facts,
         })?);
-        if editable && a.kind.timed() && !a.is_closed() {
+        if editable && a.shape().timed() && !a.is_closed() {
             let mut fields = render(RecordPicker::new(
                 "activity-guest",
                 "guest",
@@ -1601,7 +1601,7 @@ impl Detail {
         let (Some(starts), Some(ends)) = (a.starts_at, a.ends_at) else {
             return Ok(None);
         };
-        if !a.kind.timed() || a.is_closed() {
+        if !a.shape().timed() || a.is_closed() {
             return Ok(None);
         }
         let users: Vec<i64> = guests.iter().filter_map(|g| g.user_id).collect();
@@ -1636,7 +1636,7 @@ impl Detail {
         let (Some(starts), Some(ends)) = (a.starts_at, a.ends_at) else {
             return Ok(Html::EMPTY);
         };
-        if !a.kind.timed() || a.is_closed() {
+        if !a.shape().timed() || a.is_closed() {
             return Ok(Html::EMPTY);
         }
         let mut users: Vec<i64> = guests
@@ -1704,7 +1704,7 @@ impl Detail {
         let editable = self.pages.activities.may_edit(db, scope, &a).await?;
         let series = self.pages.activities.series(db, scope, &a).await?;
         let mut actions = Html::EMPTY;
-        if editable && !a.is_closed() && a.kind.closing().is_some() {
+        if editable && !a.is_closed() && a.shape().closing().is_some() {
             actions.push(&render(Button {
                 id: "activity-close",
                 button_type: "button",
@@ -1723,7 +1723,7 @@ impl Detail {
                 })?);
             }
         }
-        if editable && a.is_closed() && a.kind.opening().is_some() {
+        if editable && a.is_closed() && a.shape().opening().is_some() {
             actions.push(&render(Button {
                 id: "activity-reopen",
                 button_type: "button",
@@ -1734,7 +1734,7 @@ impl Detail {
             })?);
         }
         let ahead = a.starts_at.is_some_and(|at| at > jiff::Timestamp::now());
-        if editable && a.kind.timed() && !a.is_closed() && ahead {
+        if editable && a.shape().timed() && !a.is_closed() && ahead {
             actions.push(&render(Button {
                 id: "activity-send-invites",
                 button_type: "button",
@@ -1836,7 +1836,7 @@ impl Detail {
                 rows: 4,
             })?,
         )];
-        if a.kind != Kind::Note {
+        if a.shape() != Shape::Note {
             long.push((
                 "Internal notes",
                 "activity-fact-internal-notes",
@@ -1912,7 +1912,7 @@ impl Detail {
         );
         if let Some(confirm) = self.confirm {
             let closing = a
-                .kind
+                .shape()
                 .closing()
                 .map_or("closed", |s| s.label())
                 .to_lowercase();
@@ -2053,8 +2053,8 @@ fn series_dialog(a: &Activity, form: &SeriesForm) -> Result<Html> {
             .required()
             .attr("maxlength", "160"),
     ];
-    match a.kind {
-        Kind::Call | Kind::Meeting => {
+    match a.shape() {
+        Shape::Call | Shape::Meeting => {
             fields.push(
                 field("starts_at", "Starts")
                     .kind(InputKind::DatetimeLocal)
@@ -2062,14 +2062,14 @@ fn series_dialog(a: &Activity, form: &SeriesForm) -> Result<Html> {
             );
             fields.push(field("ends_at", "Ends").kind(InputKind::DatetimeLocal));
         }
-        Kind::Task => fields.push(
+        Shape::Task => fields.push(
             field("due_at", "Due")
                 .kind(InputKind::DatetimeLocal)
                 .hint(form.clock.hint()),
         ),
-        Kind::Note => {}
+        Shape::Note => {}
     }
-    if a.kind == Kind::Meeting {
+    if a.shape() == Shape::Meeting {
         fields.push(field("location", "Location").attr("maxlength", "255"));
     }
     fields.push(

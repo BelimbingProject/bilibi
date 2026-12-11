@@ -2003,7 +2003,21 @@ impl<S: Side> Session<S> {
                         );
                     }
                     self.panels.remove(&id);
-                    messages.push(json!({"type":"error", "target":id, "message":error.to_string(), "clear":true}));
+                    // A refused panel is not the parent's failure: it becomes
+                    // an empty anchor, quietly, beside the parent's own reply.
+                    // A notice here would repeat on every parent event and
+                    // refresh, for a panel the person did not touch.
+                    if matches!(error, Error::Forbidden | Error::NotFound) {
+                        messages.push(fragment(
+                            &id,
+                            LiveBody {
+                                html: format!("<div id=\"{id}\"></div>"),
+                                ..LiveBody::default()
+                            },
+                        ));
+                    } else {
+                        messages.push(json!({"type":"error", "target":id, "message":error.to_string(), "clear":true}));
+                    }
                 }
             }
         }

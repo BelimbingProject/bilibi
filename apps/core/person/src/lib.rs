@@ -29,9 +29,9 @@ pub use identity::{
     read as read_person, search as search_persons, update as update_person, BindingIdentity,
 };
 pub use model::{
-    validate as validate_person, CreatePreview, Custom, CustomFieldError, CustomFilter,
-    DuplicateQuery, FieldError, Page, Person, PersonId, PersonInput, PersonKind, Search, Update,
-    CUSTOM_FILTERS_MAX,
+    validate as validate_person, validate_keeping as validate_person_keeping, CreatePreview,
+    Custom, CustomFieldError, CustomFilter, DuplicateQuery, FieldError, Page, Person, PersonId,
+    PersonInput, PersonKind, Search, Update, CUSTOM_FILTERS_MAX,
 };
 pub use portal::{
     PortalChoice, PortalField, PortalPerson, PortalUpdate, PORTAL, PORTAL_EDITABLE_KEY,

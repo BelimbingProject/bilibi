@@ -15,7 +15,7 @@
 //! to remove it fails the change.
 use crate::store::Store;
 use crate::{Document, WriteError, WriteResult, RECORD};
-use bilibi_activity::{Common, Reference, TaskInput};
+use bilibi_activity::{Common, Draft, EventInput, Reference, Shape};
 use bilibi_database::{Change, Error, MutationTransaction};
 use bilibi_settings::Target;
 use bilibi_tenancy::Scope;
@@ -63,19 +63,24 @@ impl Store<'_> {
                     .in_tz(&zone)
                     .map_err(|_| Error::Internal)?
                     .timestamp();
-                let input = TaskInput {
+                let input = EventInput {
                     common: Common {
                         related: Some(Reference::new(RECORD, document.id.to_string())),
                         title: format!("Document {} expiry", document.id),
                         description: Some(
                             "Open the related document to renew or replace it.".to_owned(),
                         ),
+                        tags: vec![Shape::Task.tag()],
                         ..Common::default()
                     },
                     due_at: Some(due),
-                    ..TaskInput::default()
+                    ..EventInput::default()
                 };
-                match self.activities.create_task(tx, scope, &input).await {
+                match self
+                    .activities
+                    .create(tx, scope, &Draft::event(&input))
+                    .await
+                {
                     Ok(task) => activity = Some(task.id),
                     Err(error) => {
                         bilibi_module_registry::server_log!(

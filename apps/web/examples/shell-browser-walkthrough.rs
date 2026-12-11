@@ -15,6 +15,8 @@
 //!   place later in the Pinned pages dropdown, focus stays on that pin, the
 //!   live region says its new place, and the order is saved and kept after a
 //!   reload;
+//! - every sidebar row is at most 16 px tall with a mouse and at least 40 px
+//!   tall with a coarse pointer (DESIGN.md, Compact scale);
 //! - no browser process is left behind.
 //!
 //! Each line says what was checked; a line starting `FAIL` makes the run exit
@@ -207,6 +209,28 @@ impl Browser {
                 self.call("Emulation.clearDeviceMetricsOverride", json!({}))
                     .await?;
             }
+        }
+        Ok(())
+    }
+
+    /// Draws the page as a touch screen does: a coarse pointer, 1280 px wide.
+    async fn touch(&mut self, on: bool) -> Result<()> {
+        self.call(
+            "Emulation.setTouchEmulationEnabled",
+            if on {
+                json!({"enabled":true,"maxTouchPoints":5})
+            } else {
+                json!({"enabled":false})
+            },
+        )
+        .await?;
+        if on {
+            let metrics = json!({"width":1280,"height":900,"deviceScaleFactor":1,"mobile":true});
+            self.call("Emulation.setDeviceMetricsOverride", metrics)
+                .await?;
+        } else {
+            self.call("Emulation.clearDeviceMetricsOverride", json!({}))
+                .await?;
         }
         Ok(())
     }
@@ -604,7 +628,39 @@ async fn drive(browser: &mut Browser, run: &mut Run, host: &str) -> Result<()> {
         browser.read(DRAWN_ORDER).await,
     );
     browser.width(None).await?;
-    Ok(())
+    println!("== the sidebar keeps its compact pitch");
+    check_menu_pitch(browser, run, host).await
+}
+
+/// The tallest and shortest visible sidebar row, measured as drawn.
+const SIDEBAR_ROWS: &str = "(() => { const rows = Array.from(document.querySelectorAll('#app-nav .app-nav-item, #app-nav .app-nav-parent-link, #app-nav .app-nav-container')).filter((row) => row.offsetParent).map((row) => row.getBoundingClientRect().height); return {count: rows.length, min: Math.min(...rows), max: Math.max(...rows), coarse: matchMedia('(pointer: coarse)').matches}; })()";
+
+async fn check_menu_pitch(browser: &mut Browser, run: &mut Run, host: &str) -> Result<()> {
+    browser.go(&format!("{host}{MENU}")).await?;
+    browser.width(Some(1280)).await?;
+    browser
+        .until(
+            "the sidebar rows",
+            "document.querySelectorAll('#app-nav .app-nav-item').length > 0",
+        )
+        .await?;
+    let fine = browser.read(SIDEBAR_ROWS).await;
+    let max = fine["max"].as_f64().unwrap_or(f64::MAX);
+    run.expect(
+        "with a mouse, no sidebar row is taller than 16 px",
+        fine["count"].as_u64().unwrap_or(0) > 0 && fine["coarse"] == json!(false) && max <= 16.0,
+        &fine,
+    );
+    browser.touch(true).await?;
+    let coarse = browser.read(SIDEBAR_ROWS).await;
+    let min = coarse["min"].as_f64().unwrap_or(0.0);
+    run.expect(
+        "with a coarse pointer, every sidebar row is at least 40 px tall",
+        coarse["count"].as_u64().unwrap_or(0) > 0 && coarse["coarse"] == json!(true) && min >= 40.0,
+        &coarse,
+    );
+    browser.touch(false).await?;
+    browser.width(None).await
 }
 
 #[tokio::main]

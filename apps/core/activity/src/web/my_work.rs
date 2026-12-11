@@ -240,7 +240,7 @@ impl MyWork {
             bilibi_ui::flex_table::Cell::instant(clock.instant(activity.when())),
         );
         if !self.args.editing
-            && activity.kind.closing().is_some()
+            && activity.shape().closing().is_some()
             && self.pages.activities.may_edit(db, scope, activity).await?
         {
             row.actions.push(&render(IconButton {

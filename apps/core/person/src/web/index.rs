@@ -346,6 +346,7 @@ impl Index {
                     person.name.clone(),
                     add_to
                         .iter()
+                        .filter(|target| target.has_page())
                         .map(|target| bilibi_ui::AddToItem {
                             label: target.label.into(),
                             href: target.href(&[Reference::new(PERSON_KIND, row.key.clone())]),
@@ -408,6 +409,7 @@ impl Index {
                     "the selected contacts",
                     add_to
                         .iter()
+                        .filter(|target| target.has_page())
                         .map(|target| {
                             let fits = chosen.len() <= target.max;
                             bilibi_ui::AddToItem {

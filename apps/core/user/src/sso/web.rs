@@ -42,13 +42,12 @@ fn button(label: &str, event: &str) -> Result<Html> {
         ..Button::default()
     })
 }
-fn check(name: &str, label: &str, value: bool) -> Result<Html> {
+fn switch(name: &str, label: &str, value: bool) -> Result<Html> {
     render(
         &Field::named(name)
-            .kind(InputKind::Checkbox)
+            .kind(InputKind::Switch)
             .label(label)
-            .value("true")
-            .checked(value),
+            .value(if value { "true" } else { "false" }),
     )
 }
 struct State {
@@ -372,7 +371,7 @@ impl State {
                             .value(&c.label)
                             .errors(self.errors.get("label").cloned().into_iter().collect()),
                     )?,
-                    check("enabled", "Enable company sign-in", c.enabled)?,
+                    switch("enabled", "Enable company sign-in", c.enabled)?,
                     self.field("method", "Sign-in method", &c.method)?,
                     self.field(
                         "issuer",
@@ -427,7 +426,7 @@ impl State {
                     )?,
                     self.field("name_claim", "Name claim", &c.name_claim)?,
                     self.field("groups_claim", "Groups or roles claim", &c.groups_claim)?,
-                    check(
+                    switch(
                         "just_in_time",
                         "Create accounts on first sign-in",
                         c.just_in_time,
@@ -462,7 +461,7 @@ impl State {
                                 ),
                             ),
                     )?,
-                    check(
+                    switch(
                         "enforce_sso",
                         "Require company sign-in for linked accounts",
                         c.enforce_sso,
@@ -493,7 +492,7 @@ impl State {
                         "Assurance level for confirming access",
                         c.step_up_acr.as_deref().unwrap_or(""),
                     )?,
-                    check(
+                    switch(
                         "provider_logout",
                         "Also sign out of the provider",
                         c.provider_logout,

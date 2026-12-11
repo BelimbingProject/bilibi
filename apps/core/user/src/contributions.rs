@@ -57,6 +57,11 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/user", Provenance { mod
         role("user_viewer", "User Viewer", "Read-only access to user management.", READ),
         role("user_editor", "User Editor", "Read-write access to user management.", ALL),
         role("tenant_owner", "Tenant Owner", "Contributed system role; reconciled explicitly", ALL),
+        // Runs the tenant's people and desks without owning it: read and update
+        // staff accounts, link a Person (the picker is admin.person.list) and
+        // give or take a desk. No account creation, invitation, deletion or
+        // credential key.
+        RoleDefinition::extension("tenant_admin", &[VIEW, UPDATE, DESK_MANAGE]),
     ],
     system_principals: &[],
 }) }
@@ -294,6 +299,23 @@ embed!(
     },
     "person_desks",
     Access::Capability(bilibi_company::VIEW)
+);
+
+// Staff dropped on a company's Access panel open the same Add staff review as
+// its button. The panel lives on the company record page, so the target has no
+// page of its own to link from a source row.
+bilibi_records::drop_target!(
+    "core/user",
+    bilibi_records::DropTarget {
+        id: crate::panels::COMPANY_DESKS_TARGET,
+        service: "core/user.pages",
+        contract: "core.user.desk.set",
+        capability: DESK_MANAGE,
+        path: bilibi_records::DropTarget::NO_PAGE,
+        label: "Add to company access",
+        accepts: &["user"],
+        max: 1,
+    }
 );
 
 macro_rules! settings_section {

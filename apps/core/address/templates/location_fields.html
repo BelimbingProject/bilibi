@@ -1,4 +1,4 @@
-{#- The country, division, postcode and locality fields of an address form
+{#- The country, state or province, postcode and locality fields of an address form
     src/web/location.rs builds the controls; the cascade itself is `AddressService::suggest`. -#}
 {%- import "forms.html" as forms -%}
 <div class="grid gap-x-4 sm:grid-cols-2">
@@ -6,6 +6,6 @@
     fill in, so a suggestion lands below where the person typed. -#}
 {% call forms::combobox(combo=country) %}{% endcall %}
 <div>{% call forms::input(field=postcode) %}{% endcall %}<datalist id="{{ prefix }}-postcode-options">{% for value in postcodes %}<option value="{{ value }}"></option>{% endfor %}</datalist></div>
-{% call forms::input(field=admin1) %}{% endcall %}
+{% call forms::combobox(combo=admin1) %}{% endcall %}
 <div>{% call forms::input(field=locality) %}{% endcall %}<datalist id="{{ prefix }}-locality-options">{% for value in localities %}<option value="{{ value }}"></option>{% endfor %}</datalist></div>
 </div>

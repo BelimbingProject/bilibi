@@ -144,15 +144,21 @@ async fn main() -> Result<(), Failure> {
     // Fixture setup: the fixture tenant gets its pick-lists as a new tenant
     // would.
     bilibi_picklists::provision_deployment(&**client, 1).await?;
-    let (list, _) = *fields
-        .choice_lists()
-        .first()
-        .ok_or("no standalone pick-list to choose from")?;
-    let choices = lists.values(&**client, admin, list, false).await?;
-    let (first, second) = match choices.as_slice() {
-        [first, second, ..] => (first.clone(), second.clone()),
-        _ => return Err(format!("pick-list {list} needs two values").into()),
-    };
+    // A list whose first two values are free: a locked value cannot be retired.
+    let mut picked = None;
+    for (key, _) in fields.choice_lists() {
+        let free: Vec<_> = lists
+            .values(&**client, admin, key, false)
+            .await?
+            .into_iter()
+            .filter(|v| !v.locked)
+            .collect();
+        if let [first, second, ..] = free.as_slice() {
+            picked = Some((key, first.clone(), second.clone()));
+            break;
+        }
+    }
+    let (list, first, second) = picked.ok_or("no standalone pick-list with two free values")?;
     for (key, label, kind, picklist) in [
         ("nickname", "Nickname", "text", None),
         ("credit_limit", "Credit limit", "number", None),

@@ -39,14 +39,26 @@ impl DropZone {
         if self.accepts.is_empty() {
             return body;
         }
+        Html::raw(format!(
+            "<div id=\"{}\"{} class=\"contents\">{}</div>",
+            Html::text(id),
+            self.attributes(),
+            body,
+        ))
+    }
+
+    /// The zone's attributes for an element the page already draws, such as a
+    /// panel inside another page: empty for an inactive zone.
+    pub fn attributes(&self) -> Html {
+        if self.accepts.is_empty() {
+            return Html::EMPTY;
+        }
         let escape = |text: &str| Html::text(text).to_string();
         Html::raw(format!(
-            "<div id=\"{}\" data-drop-zone data-drop-accepts=\"{}\" data-drop-max=\"{}\" data-drop-label=\"{}\" class=\"contents\">{}</div>",
-            escape(id),
+            " data-drop-zone data-drop-accepts=\"{}\" data-drop-max=\"{}\" data-drop-label=\"{}\"",
             escape(&self.accepts.join(" ")),
             self.max,
             escape(&self.label),
-            body,
         ))
     }
 }
@@ -74,7 +86,7 @@ pub struct AddToItem {
 #[template(
     source = r##"{%- import "components.html" as ui -%}
 {%- if !items.is_empty() -%}
-<span id="{{ id }}-wrap" data-hook="DisclosureDismiss" class="floating-scope relative inline-block"><button id="{{ id }}" type="button" aria-expanded="false" aria-controls="{{ id }}-items" aria-label="Non-local actions for {{ subject }}" title="Non-local actions" class="peer floating-anchor {% call ui::icon_button_class(context=bilibi_ui::IconContext::Table, kind=bilibi_ui::IconKind::Neutral, chrome=bilibi_ui::Chrome::Utilities, busy=false, class="") %}{% endcall %} aria-expanded:bg-surface-sunken aria-expanded:text-ink">{% call ui::icon(name="fas-arrow-up-right-from-square", class="size-4") %}{% endcall %}</button><div id="{{ id }}-items" class="floating-list z-40 mt-0.5 hidden min-w-40 rounded-md border border-line bg-surface p-1 text-left shadow-lg peer-aria-expanded:block">{% for item in items %}{% if let Some(reason) = item.disabled %}<span id="{{ id }}-{{ loop.index0 }}" aria-disabled="true" title="{{ reason }}" class="block cursor-not-allowed rounded-sm px-2 py-1 text-xs text-ink-faint">{{ item.label }}</span>{% else %}<a id="{{ id }}-{{ loop.index0 }}" href="{{ item.href }}" class="block rounded-sm px-2 py-1 text-xs text-ink hover:bg-surface-muted focus-visible:bg-surface-muted focus-visible:outline-none">{{ item.label }}</a>{% endif %}{% endfor %}</div></span>
+<span id="{{ id }}-wrap" data-hook="DisclosureDismiss" class="floating-scope relative inline-block"><button id="{{ id }}" type="button" aria-expanded="false" aria-controls="{{ id }}-items" aria-label="Non-local actions for {{ subject }}" title="Non-local actions" class="peer floating-anchor {% call ui::icon_button_class(context=bilibi_ui::IconContext::Table, kind=bilibi_ui::IconKind::Neutral, chrome=bilibi_ui::Chrome::Utilities, busy=false, class="") %}{% endcall %} aria-expanded:bg-surface-sunken aria-expanded:text-ink">{% call ui::icon(name="fas-arrow-up-right-from-square", class="size-4") %}{% endcall %}</button><div id="{{ id }}-items" class="floating-list z-40 mt-0.5 hidden min-w-40 rounded-md border border-line bg-surface p-1 text-left shadow-lg peer-aria-expanded:block">{% for item in items %}{% if let Some(reason) = item.disabled %}<span id="{{ id }}-{{ loop.index0 }}" aria-disabled="true" title="{{ reason }}" class="ui-menu-item block cursor-not-allowed rounded-sm px-2 text-ink-faint">{{ item.label }}</span>{% else %}<a id="{{ id }}-{{ loop.index0 }}" href="{{ item.href }}" class="ui-menu-item block rounded-sm px-2 text-ink hover:bg-surface-muted focus-visible:bg-surface-muted focus-visible:outline-none">{{ item.label }}</a>{% endif %}{% endfor %}</div></span>
 {%- endif -%}"##,
     ext = "html"
 )]

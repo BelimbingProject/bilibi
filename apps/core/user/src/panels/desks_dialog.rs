@@ -7,13 +7,26 @@ use bilibi_party_ids::OrganisationId;
 use bilibi_security::Scope;
 use bilibi_tenancy::{OrganisationDirectory, OrganisationSearch};
 use bilibi_ui::{
-    Button, ButtonVariant, Form, Html, Modal, NoticeKind, PanelNotice, SearchMultiOption,
-    SearchMultiSelect,
+    Attrs, Button, ButtonVariant, Choice, Combobox, Form, Html, Modal, MultiSelect, NoticeKind,
+    PanelNotice,
 };
 use std::collections::HashSet;
 use tokio_postgres::GenericClient;
 
 pub(super) const PICKER_LIMIT: usize = 50;
+
+/// The picker's search line: the shared combobox in server-search mode, so a
+/// typed query posts and the results come from the owner.
+#[derive(askama::Template)]
+#[template(
+    source = r#"{% import "forms.html" as forms %}{% call forms::combobox(combo=combo, server_search=true, query=query, pick_event=pick_event) %}{% endcall %}"#,
+    ext = "html"
+)]
+struct StaffSearch<'a> {
+    combo: &'a Combobox,
+    query: &'a str,
+    pick_event: &'a str,
+}
 
 #[derive(Clone)]
 pub(super) struct PickedItem {
@@ -45,29 +58,52 @@ pub(super) async fn add_dialog(
         modal_error,
     } = dialog;
     let hits = search_candidates(client, scope, company, host_id, picker_query).await?;
-    let picker = SearchMultiSelect::new(
-        format!("{anchor}-picker"),
-        "selected_ids",
-        if company { "Staff" } else { "Companies" },
-        "desk_picker_search",
-        "desk_picker_pick",
-        "desk_picker_remove",
-    )
-    .query(picker_query)
-    .selected(
-        selected
-            .iter()
-            .map(|item| {
-                SearchMultiOption::new(item.id.to_string(), &item.label).detail(&item.detail)
-            })
-            .collect(),
-    )
-    .results(
-        hits.into_iter()
-            .map(|item| SearchMultiOption::new(item.id.to_string(), item.label).detail(item.detail))
-            .collect(),
-    )
-    .wrap_chips();
+    let noun = if company { "Staff" } else { "Companies" };
+    // The search is the shared combobox, in a form of its own so its debounced
+    // query posts as the picker's search event without submitting the add form.
+    let search_combo = Combobox::new(format!("{anchor}-picker"), "query")
+        .label(noun)
+        .placeholder(if company {
+            "Search staff by name or email…"
+        } else {
+            "Search companies by name or code…"
+        })
+        .options(
+            hits.iter()
+                .filter(|item| !selected.iter().any(|picked| picked.id == item.id))
+                .map(|item| Choice::new(&item.label, item.id.to_string()).detail(&item.detail))
+                .collect(),
+        )
+        .attrs(Attrs {
+            autofocus: true,
+            ..Attrs::default()
+        });
+    let search_id = format!("{anchor}-picker-search");
+    let search = Form {
+        id: &search_id,
+        event: "desk_picker_search",
+        change: true,
+        body: render(&StaffSearch {
+            combo: &search_combo,
+            query: picker_query,
+            pick_event: "desk_picker_pick",
+        })?,
+        ..Form::default()
+    };
+    // The selected records are the canonical chip row of the shared
+    // multi-select; the combobox above is the one search field.
+    let chips = MultiSelect::new(format!("{anchor}-chips"), "selected_ids")
+        .aria_label(format!("Selected {noun}"))
+        .options(
+            selected
+                .iter()
+                .map(|item| Choice::new(&item.label, item.id.to_string()).detail(&item.detail))
+                .collect(),
+        )
+        .values(selected.iter().map(|item| item.id.to_string()).collect())
+        .chips("desk_picker_remove")
+        .chips_only()
+        .wrap_chips();
 
     let mut body = Html::EMPTY;
     if let Some(message) = modal_error {
@@ -79,7 +115,8 @@ pub(super) async fn add_dialog(
             body: Html::text(message),
         })?);
     }
-    body.push(&render(&picker)?);
+    body.push(&render(&search)?);
+    body.push(&render(&chips)?);
 
     let submit_label = if company {
         "Add staff"
@@ -102,22 +139,24 @@ pub(super) async fn add_dialog(
         ..Button::default()
     })?);
 
+    body.push(&render(&Form {
+        id: &format!("{anchor}-add-form"),
+        event: "desk_assign_many",
+        actions,
+        ..Form::default()
+    })?);
+
     render(&Modal {
         id: &format!("{anchor}-add-dialog"),
         title: submit_label,
         description: if company {
-            "Grant staff access to work in this company. Their roles and permissions decide what they can do."
+            "Grant staff access to work in this company."
         } else {
             "Grant this person access to work in the selected companies."
         },
         cancel_event: "desk_close_add",
-        body: render(&Form {
-            id: &format!("{anchor}-add-form"),
-            event: "desk_assign_many",
-            body,
-            actions,
-            ..Form::default()
-        })?,
+        close_icon: true,
+        body,
         ..Modal::default()
     })
 }
@@ -146,7 +185,13 @@ async fn search_candidates(
                  ) staff ON true \
                  WHERE p.tenant_id = $1 AND p.retired_at IS NULL \
                    AND NOT EXISTS (SELECT 1 FROM user_desks d WHERE d.tenant_id = p.tenant_id AND d.company_id = $2 AND d.person_id = p.id) \
-                   AND ($3::text IS NULL OR p.name ILIKE $3 OR staff.email ILIKE $3) \
+                   AND ($3::text IS NULL OR p.name ILIKE $3 \
+                     OR EXISTS ( \
+                         SELECT 1 FROM users searcher \
+                         JOIN user_identities identity ON identity.id = searcher.identity_id \
+                         WHERE searcher.tenant_id = p.tenant_id AND searcher.person_id = p.id \
+                           AND searcher.kind = 'staff' AND searcher.deleted_at IS NULL \
+                           AND (searcher.name ILIKE $3 OR identity.email ILIKE $3))) \
                  ORDER BY lower(p.name), p.id \
                  LIMIT $4",
                 &[&scope.tenant(), &host_id, &pattern, &limit],

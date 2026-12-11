@@ -139,6 +139,9 @@ pub struct RecordKind {
     pub table: &'static str,
     /// The record's page, a contributed GET page route with one `{id}`.
     pub path: Option<&'static str>,
+    /// The lower-case singular noun people use for one record of this kind,
+    /// when the Grid table's label does not derive it (`Records::kind_nouns`).
+    pub singular: Option<&'static str>,
     pub owner: &'static dyn RecordOwner,
 }
 impl RecordKind {
@@ -151,6 +154,7 @@ impl RecordKind {
             key,
             table,
             path: None,
+            singular: None,
             owner,
         }
     }
@@ -158,6 +162,16 @@ impl RecordKind {
     pub const fn page(self, path: &'static str) -> Self {
         Self {
             path: Some(path),
+            ..self
+        }
+    }
+    /// The lower-case singular noun for one record, such as
+    /// `"defect or feature request"` for a table labelled "Defects and requests".
+    /// Without it `Records::kind_nouns` strips the plural from the table's label,
+    /// which only suits labels that are a plain plural ("Contacts").
+    pub const fn singular(self, noun: &'static str) -> Self {
+        Self {
+            singular: Some(noun),
             ..self
         }
     }

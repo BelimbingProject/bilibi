@@ -38,7 +38,7 @@ use axum::{
     http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
-    routing::{get, post},
+    routing::{any, get, post},
     Router,
 };
 use bilibi_database::{Db, Error, Result};
@@ -436,6 +436,9 @@ pub fn staff_router(app: App) -> Router {
             post(auth::sso_backchannel),
         )
         .route("/logout", post(logout))
+        // The portal is served on the public site; its addresses here say so.
+        .route("/portal", any(page_outcome::portal_address))
+        .route("/portal/{*rest}", any(page_outcome::portal_address))
         .route(impersonation::LEAVE, post(impersonation::leave))
         .route(impersonation::ENTER, post(impersonation::enter))
         .route("/preferences", post(shell::save))
@@ -453,7 +456,8 @@ pub fn staff_router(app: App) -> Router {
         .route("/assets/ui-components.html", get(components_specimen))
         .route("/assets/ui-feedback.html", get(feedback_specimen))
         .route("/favicon.svg", get(embedded_asset))
-        .route("/favicon.ico", get(embedded_asset));
+        .route("/favicon.ico", get(embedded_asset))
+        .fallback(page_outcome::unrouted);
     finish_router(router, app, perf)
 }
 

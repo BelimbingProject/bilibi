@@ -727,6 +727,10 @@ inventory::submit! { Contribution::new(VOCABULARY,"authz.builtin",Provenance {mo
             ])
         },
         RoleDefinition {
+            description: "Runs the tenant's people and desks: opens the tenant page, manages desks, and reads or updates staff accounts. It does not own the tenant, administer roles, or read another tenant.",
+            ..role("tenant_admin", "Tenant Admin", false, &[bilibi_tenancy::VIEW])
+        },
+        RoleDefinition {
             description: "Read-only access to decision logs, system logs, and sessions for compliance.",
             ..role("auditor", "Auditor", false, &["admin.authz.decision-log.list"])
         },

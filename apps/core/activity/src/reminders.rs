@@ -8,7 +8,7 @@
 //! exist, without waiting for this sweep; a row opens the related record.
 //! README, Reminders.
 use crate::contributions::{REMINDER_EMAIL, REMINDER_MINUTES};
-use crate::{Kind, Reference, RECORD, VIEW};
+use crate::{Reference, Shape, RECORD, VIEW};
 use bilibi_authz::holds_proof;
 use bilibi_database::{Change, Db, Error, MutationBoundary, Result};
 use bilibi_datetime::{DisplayPolicy, Format, Precision};
@@ -39,7 +39,7 @@ pub(crate) const SITE_OFF: &str =
 /// An open task, call or meeting with a time, whose own offsets were not
 /// set to none. The page says [`SITE_OFF`] when the sweep cannot run.
 pub(crate) fn wants_site_reminder(activity: &crate::Activity) -> bool {
-    activity.kind != Kind::Note
+    activity.shape() != Shape::Note
         && !activity.is_closed()
         && activity.starts_at.or(activity.due_at).is_some()
         && !activity
@@ -85,7 +85,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, DEFINITION, provenance!(), &
 struct Reminded {
     id: i64,
     assignee: i64,
-    kind: Kind,
+    kind: Shape,
     title: String,
     due: Option<jiff::Timestamp>,
     /// The filing company, and who created it: where a guest reminder runs
@@ -203,7 +203,7 @@ impl Sweep {
             .sql()
             .query(
                 "SELECT b.id FROM core_activities b
-                 WHERE b.tenant_id=$1 AND b.deleted_at IS NULL AND b.closed_at IS NULL AND b.kind <> 'note'
+                 WHERE b.tenant_id=$1 AND b.deleted_at IS NULL AND b.closed_at IS NULL AND b.status IS NOT NULL
                    AND EXISTS (SELECT 1 FROM unnest(COALESCE(b.reminder_minutes, ARRAY[$3::int])) AS o(m)
                                WHERE (CASE WHEN b.reminder_minutes IS NULL THEN -1 ELSE o.m END) <> ALL(b.reminders_sent)
                                  AND COALESCE(b.starts_at, b.due_at) - o.m * interval '1 minute' <= now())
@@ -232,14 +232,14 @@ impl Sweep {
                                      AND COALESCE(b.starts_at, b.due_at) - o.m * interval '1 minute' <= now()
                                    GROUP BY b.id) f
                              WHERE a.tenant_id=$1 AND a.id=f.id
-                             RETURNING a.id, a.assignee_user_id, a.kind, a.subject, COALESCE(a.starts_at, a.due_at), a.reminded_at, a.company_id, a.created_by, COALESCE(a.reminder_email, $4), f.minutes",
+                             RETURNING a.id, a.assignee_user_id, (SELECT array_agg(t.code ORDER BY t.created_at,t.code) FROM core_activity_tags t WHERE t.tenant_id=a.tenant_id AND t.activity_id=a.id), a.subject, COALESCE(a.starts_at, a.due_at), a.reminded_at, a.company_id, a.created_by, COALESCE(a.reminder_email, $4), f.minutes",
                             &[&tenant, &due, &lead, &email],
                         )
                         .await?;
                     let mut reminded = Vec::with_capacity(rows.len());
                     let mut changes = Vec::with_capacity(rows.len());
                     for row in &rows {
-                        let kind = Kind::parse(row.get::<_, &str>(2)).ok_or(Error::Internal)?;
+                        let kind = Shape::of(&row.get::<_, Option<Vec<String>>>(2).unwrap_or_default());
                         let due = row
                             .get::<_, Option<SystemTime>>(4)
                             .and_then(|t| jiff::Timestamp::try_from(t).ok());
@@ -413,7 +413,7 @@ impl Sweep {
             },
             None => String::new(),
         };
-        let (timing, unused) = if reminder.kind == Kind::Task {
+        let (timing, unused) = if reminder.kind == Shape::Task {
             ("due_line", "starts_line")
         } else {
             ("starts_line", "due_line")
@@ -469,20 +469,20 @@ impl Sweep {
     }
 }
 
-fn what(kind: Kind) -> &'static str {
+fn what(kind: Shape) -> &'static str {
     match kind {
-        Kind::Task => "Task due",
-        Kind::Call => "Call",
-        Kind::Meeting => "Meeting",
-        Kind::Note => "Note",
+        Shape::Task => "Task due",
+        Shape::Call => "Call",
+        Shape::Meeting => "Meeting",
+        Shape::Note => "Note",
     }
 }
 
 /// Open work this reader is part of. A repeating series contributes only its
 /// next open occurrence for them, never every future one.
 pub(crate) const NEXT_OPEN: &str = "(a.series_id IS NULL OR a.id IN (SELECT DISTINCT ON (n.series_id) n.id FROM core_activities n \
-     WHERE n.tenant_id=$1 AND n.series_id IS NOT NULL AND n.deleted_at IS NULL AND n.closed_at IS NULL AND n.kind<>'note' \
-       AND (n.assignee_user_id=$2 OR (n.kind IN ('call','meeting') AND EXISTS (SELECT 1 FROM core_activity_guests g WHERE g.tenant_id=n.tenant_id AND g.activity_id=n.id AND g.guest_user_id=$2 AND g.response<>'declined'))) \
+     WHERE n.tenant_id=$1 AND n.series_id IS NOT NULL AND n.deleted_at IS NULL AND n.closed_at IS NULL AND n.status IS NOT NULL \
+       AND (n.assignee_user_id=$2 OR (n.starts_at IS NOT NULL AND EXISTS (SELECT 1 FROM core_activity_guests g WHERE g.tenant_id=n.tenant_id AND g.activity_id=n.id AND g.guest_user_id=$2 AND g.response<>'declined'))) \
      ORDER BY n.series_id, COALESCE(n.starts_at, n.due_at) NULLS LAST, n.id))";
 
 /// The bell's To do: the reader's open tasks, calls and meetings, soonest
@@ -503,11 +503,11 @@ impl TodoSource for Todos {
                 if !holds_proof(&**client, &scope, VIEW).await? {
                     return Ok(TodoList::default());
                 }
-                const DUE: &str = "a.tenant_id=$1 AND a.deleted_at IS NULL AND a.closed_at IS NULL AND a.kind <> 'note'
-                    AND (a.assignee_user_id=$2 OR (a.kind IN ('call','meeting') AND EXISTS (SELECT 1 FROM core_activity_guests g WHERE g.tenant_id=a.tenant_id AND g.activity_id=a.id AND g.guest_user_id=$2 AND g.response<>'declined')))";
+                const DUE: &str = "a.tenant_id=$1 AND a.deleted_at IS NULL AND a.closed_at IS NULL AND a.status IS NOT NULL
+                    AND (a.assignee_user_id=$2 OR (a.starts_at IS NOT NULL AND EXISTS (SELECT 1 FROM core_activity_guests g WHERE g.tenant_id=a.tenant_id AND g.activity_id=a.id AND g.guest_user_id=$2 AND g.response<>'declined')))";
                 let rows = client
                     .query(
-                        &format!("SELECT a.id, a.kind, a.subject, a.related_kind, a.related_id, COALESCE(COALESCE(a.starts_at, a.due_at) < now(), false) FROM core_activities a WHERE {DUE} AND {NEXT_OPEN} ORDER BY COALESCE(a.starts_at, a.due_at) NULLS LAST, a.id LIMIT $3"),
+                        &format!("SELECT a.id, (SELECT array_agg(t.code ORDER BY t.created_at,t.code) FROM core_activity_tags t WHERE t.tenant_id=a.tenant_id AND t.activity_id=a.id), a.subject, a.related_kind, a.related_id, COALESCE(COALESCE(a.starts_at, a.due_at) < now(), false) FROM core_activities a WHERE {DUE} AND {NEXT_OPEN} ORDER BY COALESCE(a.starts_at, a.due_at) NULLS LAST, a.id LIMIT $3"),
                         &[&scope.tenant(), &scope.user(), &TODO_ROWS],
                     )
                     .await?;
@@ -534,7 +534,7 @@ impl TodoSource for Todos {
             let mut items = Vec::with_capacity(rows.len());
             for row in &rows {
                 let id: i64 = row.get(0);
-                let kind = Kind::parse(row.get::<_, &str>(1)).ok_or(Error::Internal)?;
+                let kind = Shape::of(&row.get::<_, Option<Vec<String>>>(1).unwrap_or_default());
                 let has_related = row.get::<_, Option<String>>(3).is_some();
                 let path = if has_related {
                     named
