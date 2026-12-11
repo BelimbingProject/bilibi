@@ -109,7 +109,7 @@ pub use components::{
 };
 pub use error_page::{
     copy_for, debug_document, error_card, error_document, portal_copy_for, portal_error_document,
-    DebugFrame, DebugReport, ErrorCopy,
+    staff_portal_copy, DebugFrame, DebugReport, ErrorCopy,
 };
 pub use feedback::{
     Alert, ConfirmDialog, ConnectionBanners, CreateDialog, DestructiveConfirm, ErrorSummary, Flash,
