@@ -62,6 +62,7 @@ pub struct SearchMultiSelect {
     pub create_event: String,
     pub create_label: String,
     pub wrap_chips: bool,
+    pub required: bool,
 }
 impl SearchMultiSelect {
     /// `name` is the submitted array name; event names are owner vocabulary.
@@ -91,7 +92,14 @@ impl SearchMultiSelect {
             create_event: String::new(),
             create_label: String::new(),
             wrap_chips: false,
+            required: false,
         }
+    }
+    /// Marks the choice as required, so the label carries the star and the
+    /// combobox reads `aria-required` before the first submit.
+    pub fn required(mut self) -> Self {
+        self.required = true;
+        self
     }
     pub fn query(mut self, query: impl Into<String>) -> Self {
         self.query = query.into();
