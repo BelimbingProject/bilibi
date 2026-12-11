@@ -709,6 +709,14 @@
     }
   }
 
+  // A pin, unpin or reorder that did not save is shown on screen and said to a
+  // screen reader; what is drawn stays the account's saved pins.
+  function pinUpdateFailed(shell) {
+    const message = 'Unable to update pinned pages.';
+    shell?.setPinAnnouncement(message);
+    window.BilibiUI?.flash('error', message);
+  }
+
   // The shared page header names its own address, including inside a tile.
   // Every document re-reads account state after another document changes it.
   class PagePins {
@@ -770,10 +778,12 @@
       try {
         const response = await accountRequest('/api/pins/toggle', {method: 'POST', body: JSON.stringify({label, url: this.address()})});
         if (!response.ok) throw new Error('Pin update failed');
+        const reply = await response.json();
         await this.refresh();
         this.channel.postMessage('changed');
+        this.shell?.setPinAnnouncement(`${reply.pinned ? 'Pinned' : 'Unpinned'} ${label}.`);
       } catch {
-        this.shell?.setPinAnnouncement('Unable to update pinned pages.');
+        pinUpdateFailed(this.shell);
       } finally { this.pending = false; }
     }
     async pinLayout(detail) {
@@ -1216,6 +1226,7 @@
         this.pagePins?.changed();
         this.setPinAnnouncement(`${reply.pinned ? 'Pinned' : 'Unpinned'} ${item.label}.`);
       } catch {
+        pinUpdateFailed(this);
         await this.refreshPins();
       } finally {
         this.pinning = false;
@@ -1233,9 +1244,7 @@
         if (!response.ok) throw new Error(`Pin read failed with status ${response.status}`);
         this.pinnedEntries = this.acceptServerPins((await response.json()).pins);
         this.redrawPinnedItems();
-      } catch {
-        this.setPinAnnouncement('Unable to update pinned pages.');
-      }
+      } catch { /* The failed change was already reported; the next one retries. */ }
     },
 
     // Saves the order of the pins and resolves to whether it was saved. Saves
@@ -1258,9 +1267,14 @@
           this.pinnedEntries = this.acceptServerPins(pins);
           this.redrawPinnedItems();
         }
+        // Other open documents re-read the saved order; this one drew it already.
+        this.pagePins?.channel.postMessage('changed');
         return true;
       } catch {
-        if (turn === this.pinOrderTurn) await this.refreshPins();
+        if (turn === this.pinOrderTurn) {
+          pinUpdateFailed(this);
+          await this.refreshPins();
+        }
         return false;
       }
     },
@@ -1295,8 +1309,6 @@
       const position = keys.indexOf(key) + 1;
       if (saved && position > 0) {
         this.setPinAnnouncement(`Moved ${moved.label} to position ${position} of ${keys.length}.`);
-      } else if (!saved) {
-        this.setPinAnnouncement('Unable to update pinned pages.');
       }
     },
 
