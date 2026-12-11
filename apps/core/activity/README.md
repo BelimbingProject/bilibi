@@ -36,21 +36,21 @@ Not here: pulling in outside calendars (Google, Outlook, iCalendar subscriptions
 
 ## Records
 
-`core_activities`, tenant-scoped, soft-deleted, `version` for stale-save refusal. One event row plus its tag rows: nothing stores a kind. **Shape** is read from the tags - `task` first, then `call`, then `meeting`, else `note` - and decides only defaults and which fields the model and the form expect; the database holds every field as optional and checks only the value shapes (an ordered span, both or neither related id, `shared` needs a related record, `closed_at` exactly with a closing status).
+`core_activities`, tenant-scoped, soft-deleted, `version` for stale-save refusal. One event row plus its tag rows: nothing stores a kind. **Shape** is read from the tags - an event carries exactly one of `task`, `call`, `meeting`, `note` (a write refuses none or several; a create that names none is a note, and a tag change keeps the shape tag) - and decides only defaults and which fields the model and the form expect; the database holds every field as optional and checks only the value shapes (an ordered span, both or neither related id, `shared` needs a related record, `closed_at` exactly with a closing status).
 
 | Field | Notes |
 | --- | --- |
 | `company_id` | Filing company: the creator's company. It grants no access. An account with no company cannot create activities |
-| tags (`core_activity_tags`) | Base Picklists codes (`core.activity.tags`). The four shape codes `call`, `meeting`, `task`, `note` are locked; every other tag is the tenant's own. A note carries no status |
+| tags (`core_activity_tags`) | Base Picklists codes (`core.activity.tags`). The four shape codes `call`, `meeting`, `task`, `note` are locked and name the shape, so the tag picker never offers them; every other tag is the tenant's own. A note carries no status |
 | `subject` | 1–160 characters (`title` in the operations) |
 | `status` | One vocabulary: `scheduled`, `held`, `not_held`, `canceled`, `not_started`, `in_progress`, `pending_input`, `completed`, `deferred`, or none. Which ones a shape offers is the model's rule: calls and meetings `scheduled`/`held`/`not_held`/`canceled`, tasks the five task statuses, notes none |
 | `priority`, `direction` | Tasks (`high`, `medium`, `low`); calls (`inbound`, `outbound`) |
-| `starts_at`, `ends_at` | Calls and meetings, `starts_at < ends_at`, UTC. The page requires both. `log_call` defaults an omitted `ends_at` to now, an omitted `starts_at` to fifteen minutes earlier, an omitted `status` to held and an omitted `direction` to outbound |
+| `starts_at`, `ends_at` | Calls and meetings, `starts_at < ends_at`, UTC. The page requires both. `core.activity.create` of a call defaults an omitted `ends_at` to now, an omitted `starts_at` to fifteen minutes earlier, an omitted `status` to held and an omitted `direction` to outbound |
 | `location`, `join_url`, `meeting_type` | Meetings only: up to 255 characters; an `https://` or `http://` link up to 2,000; plain text up to 100 |
 | `due_at`, `start_at` | Tasks, optional; `start_at` not after `due_at` |
 | `call_outcome`, `description`, `internal_notes` | Plain text; internal notes are never sent to guests |
 | `related_kind`, `related_id` | The `base/records` reference, both or neither |
-| `shared` | Readers of the related record see it too. Default `false`, except that `core.activity.create_note` about a person (a contact) with no `shared` creates a shared note; private is the explicit `false`. The pages always send the creator's choice |
+| `shared` | Readers of the related record see it too. Default `false`, except that `core.activity.create` of a note about a person (a contact) with no `shared` creates a shared note; private is the explicit `false`. The pages always send the creator's choice |
 | `assignee_user_id` | An active account of the tenant; the creator by default |
 | `reminded_at` | When the sweep last reminded; cleared, with the offsets already reminded at, when `starts_at`, `due_at` or the assignee changes |
 | `reminder_minutes`, `reminder_email` | Its own reminders ([Reminders](#reminders)): up to five offsets in minutes before (0–10,080), `[]` for none, `NULL` for the default; whether each reminder is also emailed, `NULL` for the default |
@@ -69,7 +69,7 @@ Every write runs in the caller's `MutationTransaction` with its sealed scope and
 
 | Method | Does |
 | --- | --- |
-| `create_task`, `log_call`, `create_meeting`, `create_note`, `create` | Creates; the creator and assignee become guests, a related person the `related` guest, and `guests` (accounts, people, addresses) are invited |
+| `create` | Creates; the creator and assignee become guests, a related person the `related` guest, and `guests` (accounts, people, addresses) are invited |
 | `create_series` | Creates a repeating call, meeting or task: the rule and one activity per occurrence ([Repeating series](#repeating-series)) |
 | `update_series`, `delete_series` | Change or delete one occurrence and the later ones (`Apply::Following`), or every live one (`Apply::All`) |
 | `series` | The rule of the series an activity belongs to, in words and parts, and how many occurrences are live |
@@ -253,11 +253,11 @@ Any record page shows the generic panel by placing `core/activity.record` with i
 
 ## Agent operations
 
-`core.activity.log_call` takes only a title and direction: with `status` omitted it is `held`, and omitted `starts_at`/`ends_at` become the last 15 minutes (one given time anchors the other; the end defaulted from a past start is never after now). The plan and the review card fill these times, to the minute, and commit never does: send the operations the plan returned (`bilibi-axi commit <ref>` does). A planned call still gives both times. Reads `core.activity.list` (with `from` and `to` a calendar range of up to 500, with `series_id` one series) and `core.activity.get` (with guests and their ids, and the series rule). Reviewed writes `core.activity.create_task`, `.log_call`, `.create_meeting` (each with an optional `repeat`), `.create_note`, `.update`, `.close`, `.add_guest`, `.create_person_guest`, `.remove_guest`, `.respond` (declares `view`: a guest answers for themselves), `.send_invites`, `.delete`, `.update_series` and `.delete_series` (`apply`: `following` or `all`), `.set_reminder_defaults`, `.create_feed_key` and `.revoke_feed_key`; and the reads `core.activity.reminder_defaults` and `core.activity.feed_key`. Guide `core.activity`. References are `{kind, id}`; reads add `label` and `path`. Pages and panels call the same write contracts.
+`core.activity.create` of a call (`tags: ["call"]`) takes only a title and direction: with `status` omitted it is `held`, and omitted `starts_at`/`ends_at` become the last 15 minutes (one given time anchors the other; the end defaulted from a past start is never after now). The plan and the review card fill these times, to the minute, and commit never does: send the operations the plan returned (`bilibi-axi commit <ref>` does). A planned call still gives both times. Reads `core.activity.list` (with `from` and `to` a calendar range of up to 500, with `series_id` one series) and `core.activity.get` (with guests and their ids, and the series rule). Reviewed writes `core.activity.create` (task, call, meeting or note by its tag, with an optional `repeat`), `.update`, `.close`, `.add_guest`, `.create_person_guest`, `.remove_guest`, `.respond` (declares `view`: a guest answers for themselves), `.send_invites`, `.delete`, `.update_series` and `.delete_series` (`apply`: `following` or `all`), `.set_reminder_defaults`, `.create_feed_key` and `.revoke_feed_key`; and the reads `core.activity.reminder_defaults` and `core.activity.feed_key`. Guide `core.activity`. References are `{kind, id}`; reads add `label` and `path`. Pages and panels call the same write contracts.
 
 ## Migrations
 
-`core-activity-001-activities`, `core-activity-002-invitations` (`invite_sent_at` on guests), `core-activity-003-series` (`core_activity_series`, `series_id` and `series_index`), `core-activity-004-reminders` (`reminder_minutes`, `reminder_email` and `reminders_sent` on activities, `core_activity_guest_reminders`), `core-activity-005-calendar-feeds` (`core_activity_feed_keys`, one row per person, removed with the account), `core-activity-006` to `core-activity-012`, `core-activity-013-uniform-events` (each activity's `kind` becomes a tag row, then the column and its per-kind checks go; generic checks and the reminder/To do indexes replace them).
+`core-activity-001-activities`, `core-activity-002-invitations` (`invite_sent_at` on guests), `core-activity-003-series` (`core_activity_series`, `series_id` and `series_index`), `core-activity-004-reminders` (`reminder_minutes`, `reminder_email` and `reminders_sent` on activities, `core_activity_guest_reminders`), `core-activity-005-calendar-feeds` (`core_activity_feed_keys`, one row per person, removed with the account), `core-activity-006` to `core-activity-012`, `core-activity-013-uniform-events` (each activity's `kind` becomes its one shape tag row, then the column and its per-kind checks go; generic checks and the reminder/To do indexes replace them; a free tag already named `call`, `meeting`, `task` or `note` moves to `<code>-tag` with its label, so no row changes what it is; proven by `examples/uniform-events-migration-walkthrough.rs`).
 
 ## How to try it
 

@@ -772,7 +772,7 @@ impl Store<'_> {
                 "is not an active account",
             )]));
         }
-        let mut draft = Draft::task(&input.task);
+        let mut draft = Draft::event(&input.task);
         draft.title = draft.title.trim().to_owned();
         draft.assignee = Some(draft.assignee.unwrap_or(input.originating_user));
         let draft = self

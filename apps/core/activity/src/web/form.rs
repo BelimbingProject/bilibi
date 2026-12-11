@@ -470,7 +470,10 @@ impl Dialog {
                     .collect();
                 if let Some(at) = self.tags.iter().position(|tag| *tag == code) {
                     self.tags.remove(at);
-                } else if name == "tag_pick" && self.tags.len() < crate::model::MAX_TAGS {
+                } else if name == "tag_pick"
+                    && self.tags.len() < crate::model::MAX_TAGS
+                    && crate::Shape::parse(&code).is_none()
+                {
                     self.tags.push(code);
                 }
             }
@@ -514,7 +517,10 @@ impl Dialog {
                     .await
                 {
                     Ok(_) => {
-                        if !self.tags.contains(&code) && self.tags.len() < crate::model::MAX_TAGS {
+                        if !self.tags.contains(&code)
+                            && self.tags.len() < crate::model::MAX_TAGS
+                            && crate::Shape::parse(&code).is_none()
+                        {
                             self.tags.push(code.clone());
                         }
                         let connection = db.get().await?;
@@ -1257,7 +1263,7 @@ impl Dialog {
         let results: Vec<SearchMultiOption> = self
             .tag_hits
             .iter()
-            .filter(|(code, _)| !self.tags.contains(code))
+            .filter(|(code, _)| !self.tags.contains(code) && crate::Shape::parse(code).is_none())
             .map(|(code, label)| SearchMultiOption::new(code.clone(), label.clone()))
             .collect();
         let mut tags = SearchMultiSelect::new(

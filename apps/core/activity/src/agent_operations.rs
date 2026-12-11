@@ -2,7 +2,7 @@
 //! contracts too, so every door shares one rule set. References are
 //! `{kind, id}` in input; reads add `label` and `path`.
 use crate::{
-    Activities, Activity, Apply, CallStatus, Common, Direction, Draft, Filter, Frequency, Guest,
+    Activities, Activity, Apply, Common, Direction, Draft, EventInput, Filter, Frequency, Guest,
     GuestRow, Mine, Patch, Priority, Reference, Repeat, Response, Shape, State, Status, WriteError,
     MANAGE, MAX_OCCURRENCES, MAX_REMINDERS, MAX_REMINDER_MINUTES, MAX_TAGS, VIEW,
 };
@@ -341,9 +341,10 @@ fn bind_held_times(input: &mut Value) {
     }
 }
 
-fn draft(kind: Shape, input: &Value) -> bilibi_agent_api::Result<Draft> {
+fn draft(input: &Value) -> bilibi_agent_api::Result<Draft> {
     let mut reader = Reader::new(input, "");
     let mut common = reader.common();
+    let kind = Shape::of(&common.tags);
     // A note about a contact is for the people who work with that contact:
     // shared with its readers unless the creator chooses private.
     if kind == Shape::Note
@@ -352,95 +353,33 @@ fn draft(kind: Shape, input: &Value) -> bilibi_agent_api::Result<Draft> {
     {
         common.shared = true;
     }
-    let draft = match kind {
-        Shape::Task => {
-            let due_at = reader.time("due_at").flatten();
-            let start_at = reader.time("start_at").flatten();
-            let priority = reader.code("priority", Priority::parse);
-            Draft::task(&crate::TaskInput {
-                common,
-                due_at,
-                start_at,
-                priority,
-            })
-        }
-        Shape::Call => {
-            let starts_at = reader.time("starts_at").flatten();
-            let ends_at = reader.time("ends_at").flatten();
-            let status = match reader.text("status").as_deref() {
-                Some("held") => CallStatus::Held,
-                Some("planned") => CallStatus::Planned,
-                None => CallStatus::Held,
-                Some(code) => match Status::parse(code) {
-                    Some(Status::Held) => CallStatus::Held,
-                    Some(_) => CallStatus::Planned,
-                    None => {
-                        reader.refuse("status", "is not one of the allowed values");
-                        CallStatus::Held
-                    }
-                },
-            };
-            for key in ["starts_at", "ends_at"] {
-                if !reader.present(key) {
-                    reader.refuse(
-                        key,
-                        match status {
-                            CallStatus::Planned => "is needed for a planned call",
-                            CallStatus::Held => "is needed: commit the operations plan returned",
-                        },
-                    );
-                }
+    let status = match reader.text("status").as_deref() {
+        None if kind == Shape::Call => Some(Status::Held),
+        None => None,
+        Some("planned") => Some(Status::Scheduled),
+        Some(code) => {
+            let parsed = Status::parse(code);
+            if parsed.is_none() {
+                reader.refuse("status", "is not one of the allowed values");
             }
-            let direction = reader
-                .code("direction", Direction::parse)
-                .unwrap_or(Direction::Outbound);
-            let outcome = reader.text("outcome");
-            let mut draft = Draft::call(&crate::CallInput {
-                common,
-                starts_at: starts_at.unwrap_or_default(),
-                ends_at: ends_at.unwrap_or_default(),
-                status,
-                outcome,
-                direction,
-            });
-            draft.starts_at = starts_at;
-            draft.ends_at = ends_at;
-            draft
+            parsed
         }
-        Shape::Meeting => {
-            let starts_at = reader.time("starts_at").flatten();
-            let ends_at = reader.time("ends_at").flatten();
-            let mut draft = Draft::meeting(&crate::MeetingInput {
-                common,
-                starts_at: starts_at.unwrap_or_default(),
-                ends_at: ends_at.unwrap_or_default(),
-                location: reader.text("location"),
-                join_url: reader.text("join_url"),
-                meeting_type: reader.text("meeting_type"),
-            });
-            draft.starts_at = starts_at;
-            draft.ends_at = ends_at;
-            draft
-        }
-        Shape::Note => Draft::note(&crate::NoteInput { common }),
     };
-    // The uniform contract stores any status the event may have; the per-kind
-    // schemas above still describe their own (a call's held or planned).
-    let mut draft = draft;
-    if kind != Shape::Note {
-        if let Some(code) = reader.text("status") {
-            let parsed = if code == "planned" {
-                Some(Status::Scheduled)
-            } else {
-                Status::parse(&code)
-            };
-            match parsed {
-                Some(status) => draft.status = Some(status),
-                None => reader.refuse("status", "is not one of the allowed values"),
-            }
-        }
-    }
-    reader.done(draft)
+    let event = EventInput {
+        common,
+        status,
+        priority: reader.code("priority", Priority::parse),
+        direction: reader.code("direction", Direction::parse),
+        starts_at: reader.time("starts_at").flatten(),
+        ends_at: reader.time("ends_at").flatten(),
+        due_at: reader.time("due_at").flatten(),
+        start_at: reader.time("start_at").flatten(),
+        outcome: reader.text("outcome"),
+        location: reader.text("location"),
+        join_url: reader.text("join_url"),
+        meeting_type: reader.text("meeting_type"),
+    };
+    reader.done(Draft::event(&event))
 }
 
 fn patch(input: &Value) -> bilibi_agent_api::Result<Patch> {
@@ -767,11 +706,11 @@ fn activity_path(id: i64) -> Option<String> {
         .kind(crate::RECORD)?
         .path_of(&id.to_string())
 }
-struct Create(Option<Shape>);
+struct Create;
 impl Create {
-    /// The shape this create is, or the one the input's tags make.
-    fn shape(&self, input: &Value) -> Shape {
-        self.0.unwrap_or_else(|| Shape::of(&tags(input)))
+    /// The shape the input's tags make.
+    fn shape(input: &Value) -> Shape {
+        Shape::of(&tags(input))
     }
     /// The owner's review of `draft`, read from `input`, without writing.
     async fn checked(
@@ -807,21 +746,15 @@ impl Create {
 const NEW_RELATED: &[(&str, &str)] = &[("related.id", "person")];
 impl WriteHandler for Create {
     fn record_name(&self) -> Option<&'static str> {
-        match self.0 {
-            Some(Shape::Meeting) => Some("Meeting"),
-            Some(Shape::Note) => Some("Note"),
-            Some(Shape::Call) => Some("Call"),
-            Some(Shape::Task) => Some("Task"),
-            None => Some("Event"),
-        }
+        Some("Event")
     }
     fn bind_defaults(&self, input: &mut Value) {
-        if self.shape(input) == Shape::Call {
+        if Self::shape(input) == Shape::Call {
             bind_held_times(input);
         }
     }
     fn creates(&self) -> Option<bilibi_agent_api::CreatedRecord> {
-        // log_call is not create-shaped. Every activity create returns this kind.
+        // Every activity create returns this kind.
         Some(bilibi_agent_api::CreatedRecord {
             kind: crate::RECORD,
             id_pointer: "/id",
@@ -831,11 +764,7 @@ impl WriteHandler for Create {
         crate::MODULE
     }
     fn accepts_references(&self) -> &'static [(&'static str, &'static str)] {
-        if self.0 == Some(Shape::Note) {
-            NEW_RELATED
-        } else {
-            &[]
-        }
+        NEW_RELATED
     }
     /// A note about a person an earlier step creates: every other fact is
     /// checked now; commit checks the new record as any related record.
@@ -855,7 +784,7 @@ impl WriteHandler for Create {
                     format!("must be {kind}: related.id is the new {kind} an earlier step creates"),
                 ));
             }
-            let mut draft = draft(self.shape(input), input)?;
+            let mut draft = draft(input)?;
             let shared = draft.shared;
             // Sharing needs a related record, which does not exist yet.
             draft.related = None;
@@ -873,7 +802,7 @@ impl WriteHandler for Create {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let draft = draft(self.shape(input), input)?;
+            let draft = draft(input)?;
             Ok(self.checked(client, scope, input, &draft).await?.into())
         })
     }
@@ -884,7 +813,7 @@ impl WriteHandler for Create {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let draft = draft(self.shape(input), input)?;
+            let draft = draft(input)?;
             if let Some(repeat) = repeat(input)? {
                 let created = owner()?
                     .create_series(tx, scope, &draft, &repeat)
@@ -1381,67 +1310,6 @@ fn repeat_schema() -> Value {
         "timezone":{"type":"string","maxLength":64,"description":"The IANA zone the time repeats in, such as Asia/Kuala_Lumpur, so 09:00 stays 09:00."}
     }})
 }
-fn task_schema() -> Value {
-    let mut properties = common_properties();
-    properties.insert(
-        "due_at".into(),
-        time_schema("When it is due: a date and time with an offset."),
-    );
-    properties.insert(
-        "start_at".into(),
-        time_schema("When work starts: a date and time with an offset."),
-    );
-    properties.insert("priority".into(), json!({"type":"string","enum":codes(&["high","medium","low"], false),"description":"Medium when omitted."}));
-    properties.insert("repeat".into(), repeat_schema());
-    json!({"type":"object","required":["title"],"properties":properties})
-}
-fn call_schema() -> Value {
-    let mut properties = common_properties();
-    properties.insert(
-        "starts_at".into(),
-        time_schema("When the call started or starts, with an offset. Omitted for a held call: 15 minutes before ends_at (or now). The plan fills it, to the minute; commit the operations the plan returned."),
-    );
-    properties.insert(
-        "ends_at".into(),
-        time_schema("When it ended or ends; after starts_at. A held call has ended. Omitted for a held call: starts_at plus 15 minutes, but not after now when starts_at is past. The plan fills it; commit the operations the plan returned."),
-    );
-    properties.insert("status".into(), json!({"type":"string","enum":["held","planned"],"description":"held (the default) for a call that took place, planned for one to make."}));
-    properties.insert(
-        "outcome".into(),
-        json!({"type":"string","maxLength":100,"description":"How the call went."}),
-    );
-    properties.insert(
-        "direction".into(),
-        json!({"type":"string","enum":["inbound","outbound"]}),
-    );
-    properties.insert("repeat".into(), repeat_schema());
-    json!({"type":"object","required":["title","direction"],"properties":properties})
-}
-fn meeting_schema() -> Value {
-    let mut properties = common_properties();
-    properties.insert(
-        "starts_at".into(),
-        time_schema("When it starts, with an offset."),
-    );
-    properties.insert(
-        "ends_at".into(),
-        time_schema("When it ends, after starts_at."),
-    );
-    properties.insert(
-        "location".into(),
-        json!({"type":"string","maxLength":255,"description":"Where to meet."}),
-    );
-    properties.insert(
-        "join_url".into(),
-        json!({"type":"string","maxLength":2000,"description":"An https:// or http:// link to join it."}),
-    );
-    properties.insert(
-        "meeting_type".into(),
-        json!({"type":"string","maxLength":100,"description":"What kind of meeting, in plain words."}),
-    );
-    properties.insert("repeat".into(), repeat_schema());
-    json!({"type":"object","required":["title","starts_at","ends_at"],"properties":properties})
-}
 /// The tags an event input carries, which decide its shape.
 fn tags(input: &Value) -> Vec<String> {
     input["tags"]
@@ -1460,7 +1328,8 @@ fn event_schema() -> Value {
     let mut properties = common_properties();
     let mut statuses: Vec<&str> = Status::ALL.iter().map(|s| s.code()).collect();
     statuses.push("planned");
-    properties.insert("status".into(), json!({"type":"string","enum":codes(&statuses, false),"description":"Omitted: the opening status of the event's shape (call and meeting scheduled, task not started, note none). A call may also say planned for scheduled."}));
+    properties.insert("shared".into(), shared_schema(true));
+    properties.insert("status".into(), json!({"type":"string","enum":codes(&statuses, false),"description":"Omitted: a call is held, a meeting scheduled, a task not started, a note has none. A call may say planned for scheduled; a held call has ended, and its omitted times fill to the last 15 minutes in the plan (commit the operations the plan returned)."}));
     properties.insert("priority".into(), json!({"type":"string","enum":codes(&["high","medium","low"], false),"description":"A task's priority; medium when omitted."}));
     properties.insert("direction".into(), json!({"type":"string","enum":codes(&["inbound","outbound"], false),"description":"A call's direction; outbound when omitted."}));
     properties.insert(
@@ -1504,11 +1373,6 @@ fn respond_schema() -> Value {
         "guest_id":{"type":"integer","minimum":1,"description":"The guest's id, from core.activity.get."},
         "response":{"type":"string","enum":["none","accepted","declined","tentative"]}
     }})
-}
-fn note_schema() -> Value {
-    let mut properties = common_properties();
-    properties.insert("shared".into(), shared_schema(true));
-    json!({"type":"object","required":["title"],"properties":properties})
 }
 fn update_schema() -> Value {
     let statuses: Vec<&str> = Status::ALL.iter().map(|s| s.code()).collect();
@@ -1594,11 +1458,7 @@ fn review_output() -> Value {
 
 static LIST: List = List;
 static GET: Get = Get;
-static CREATE_TASK: Create = Create(Some(Shape::Task));
-static LOG_CALL: Create = Create(Some(Shape::Call));
-static CREATE_MEETING: Create = Create(Some(Shape::Meeting));
-static CREATE_NOTE: Create = Create(Some(Shape::Note));
-static CREATE_EVENT: Create = Create(None);
+static CREATE_EVENT: Create = Create;
 static ADD_GUEST: AddGuest = AddGuest;
 static REMOVE_GUEST: RemoveGuest = RemoveGuest;
 static RESPOND: Respond = Respond;
@@ -1628,10 +1488,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/activity.operations", 
         Operation { key: "core.activity.list", title: "List activities", summary: "Calls, meetings, tasks and notes you may see, open or closed, optionally about one record, in a date range (a calendar), one repeating series, or yours only.", keywords: KEYWORDS, capability: VIEW, input: list_schema, output: list_output, handler: Handler::Read(&LIST), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.activity.get", title: "Read an activity", summary: "One activity with its related record and guests.", keywords: KEYWORDS, capability: VIEW, input: get_schema, output: activity_output, handler: Handler::Read(&GET), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.activity.create", title: "Create an event", summary: "One event: a task, call, meeting or note by the tags it carries, with every field it can have, optionally about a record and repeating.", keywords: KEYWORDS, capability: MANAGE, input: event_schema, output: review_output, handler: Handler::SafeWrite(&CREATE_EVENT), channels: Channels::Every, step_up: &[] },
-        Operation { key: "core.activity.create_task", title: "Create a task", summary: "A task with a due date, priority and assignee, optionally about a record and repeating.", keywords: KEYWORDS, capability: MANAGE, input: task_schema, output: review_output, handler: Handler::SafeWrite(&CREATE_TASK), channels: Channels::Every, step_up: &[] },
-        Operation { key: "core.activity.log_call", title: "Log a call", summary: "A call that was held or is planned, with its direction and outcome, optionally about a record.", keywords: KEYWORDS, capability: MANAGE, input: call_schema, output: review_output, handler: Handler::SafeWrite(&LOG_CALL), channels: Channels::Every, step_up: &[] },
-        Operation { key: "core.activity.create_meeting", title: "Schedule a meeting", summary: "A meeting with its time, place, join link and guests, optionally about a record and repeating. Send invites afterwards.", keywords: KEYWORDS, capability: MANAGE, input: meeting_schema, output: review_output, handler: Handler::SafeWrite(&CREATE_MEETING), channels: Channels::Every, step_up: &[] },
-        Operation { key: "core.activity.create_note", title: "Add a note", summary: "A note about a record: a title and its text.", keywords: KEYWORDS, capability: MANAGE, input: note_schema, output: review_output, handler: Handler::SafeWrite(&CREATE_NOTE), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.activity.update", title: "Change an activity", summary: "Change the fields named in patch, using the stored version.", keywords: KEYWORDS, capability: MANAGE, input: update_schema, output: review_output, handler: Handler::SafeWrite(&UPDATE), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.activity.close", title: "Mark an activity done", summary: "A call or meeting becomes held, a task completed. Refused when already done.", keywords: KEYWORDS, capability: MANAGE, input: version_schema, output: review_output, handler: Handler::SafeWrite(&CLOSE), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.activity.add_guest", title: "Invite a guest", summary: "Add a colleague's account, a person or an email address as a guest of an activity you may change.", keywords: KEYWORDS, capability: MANAGE, input: add_guest_schema, output: review_output, handler: Handler::SafeWrite(&ADD_GUEST), channels: Channels::Every, step_up: &[] },

@@ -8,7 +8,7 @@
 //! ```sh
 //! BILIBI_SEARCH_PUNCTUATION=disposable cargo run -p bilibi-company --example search-punctuation --locked
 //! ```
-use bilibi_activity::{Common, Reference, TaskInput};
+use bilibi_activity::{Common, Draft, EventInput, Reference, Shape};
 use bilibi_agent_api::Registry;
 use bilibi_database::Db;
 use bilibi_search::Search;
@@ -147,18 +147,19 @@ async fn everyday_matching(
             )
             .await?;
         activities
-            .create_task(
+            .create(
                 &mut tx,
                 &filer,
-                &TaskInput {
+                &Draft::event(&EventInput {
                     common: Common {
+                        tags: vec![Shape::Task.tag()],
                         title: "Send the cheque".into(),
                         related: Some(Reference::new("company", "3000031")),
                         ..Common::default()
                     },
                     due_at: Some("2026-12-09T12:00:00Z".parse()?),
-                    ..TaskInput::default()
-                },
+                    ..EventInput::default()
+                }),
             )
             .await?;
         tx.commit().await?;

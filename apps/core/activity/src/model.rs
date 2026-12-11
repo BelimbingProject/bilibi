@@ -159,13 +159,6 @@ pub enum Guest {
     },
 }
 
-/// How a logged call ended: held, or planned for later.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CallStatus {
-    Held,
-    Planned,
-}
-
 /// What every create takes.
 #[derive(Clone, Debug, Default)]
 pub struct Common {
@@ -188,48 +181,6 @@ pub struct Common {
     pub reminder_email: Option<bool>,
     /// The tag codes it carries (`core.activity.tags`).
     pub tags: Vec<String>,
-}
-
-/// `create_task`.
-#[derive(Clone, Debug, Default)]
-pub struct TaskInput {
-    pub common: Common,
-    pub due_at: Option<Timestamp>,
-    pub start_at: Option<Timestamp>,
-    /// Medium when `None`.
-    pub priority: Option<Priority>,
-}
-
-/// `log_call`. A held call has ended: `ends_at` is not in the future.
-#[derive(Clone, Debug)]
-pub struct CallInput {
-    pub common: Common,
-    pub starts_at: Timestamp,
-    pub ends_at: Timestamp,
-    pub status: CallStatus,
-    pub outcome: Option<String>,
-    pub direction: Direction,
-}
-
-/// `create_meeting`. A held meeting has ended: `ends_at` is not in the
-/// future.
-#[derive(Clone, Debug)]
-pub struct MeetingInput {
-    pub common: Common,
-    pub starts_at: Timestamp,
-    pub ends_at: Timestamp,
-    /// Where it takes place, up to 255 characters.
-    pub location: Option<String>,
-    /// An `https://` or `http://` link to join it, up to 2,000 characters.
-    pub join_url: Option<String>,
-    /// Plain text up to 100 characters (a pick-list later).
-    pub meeting_type: Option<String>,
-}
-
-/// A note: a title and its text, about a record.
-#[derive(Clone, Debug, Default)]
-pub struct NoteInput {
-    pub common: Common,
 }
 
 /// `create`: one event, its shape read from the tags it carries, with every
@@ -416,40 +367,6 @@ impl Draft {
             ..Self::new(shape)
         }
     }
-    pub fn task(input: &TaskInput) -> Self {
-        Self {
-            due_at: input.due_at,
-            start_at: input.start_at,
-            priority: Some(input.priority.unwrap_or(Priority::Medium)),
-            ..Self::common(Shape::Task, &input.common)
-        }
-    }
-    pub fn call(input: &CallInput) -> Self {
-        Self {
-            starts_at: Some(input.starts_at),
-            ends_at: Some(input.ends_at),
-            status: Some(match input.status {
-                CallStatus::Held => Status::Held,
-                CallStatus::Planned => Status::Scheduled,
-            }),
-            outcome: bilibi_ui::params::blank_to_none(input.outcome.as_deref()),
-            direction: Some(input.direction),
-            ..Self::common(Shape::Call, &input.common)
-        }
-    }
-    pub fn meeting(input: &MeetingInput) -> Self {
-        Self {
-            starts_at: Some(input.starts_at),
-            ends_at: Some(input.ends_at),
-            location: bilibi_ui::params::blank_to_none(input.location.as_deref()),
-            join_url: bilibi_ui::params::blank_to_none(input.join_url.as_deref()),
-            meeting_type: bilibi_ui::params::blank_to_none(input.meeting_type.as_deref()),
-            ..Self::common(Shape::Meeting, &input.common)
-        }
-    }
-    pub fn note(input: &NoteInput) -> Self {
-        Self::common(Shape::Note, &input.common)
-    }
     /// One event from the uniform contract: its shape comes from its tags, and
     /// a field it leaves out keeps the shape's opening default.
     pub fn event(input: &EventInput) -> Self {
@@ -507,6 +424,17 @@ pub(crate) fn check(values: &Draft) -> Vec<FieldError> {
         ));
     }
     let kind = values.shape();
+    if Shape::ALL
+        .iter()
+        .filter(|shape| values.tags.iter().any(|tag| tag == shape.code()))
+        .count()
+        != 1
+    {
+        errors.push(FieldError::new(
+            "tags",
+            "must carry exactly one of call, meeting, task or note",
+        ));
+    }
     match values.status {
         Some(status) if !kind.statuses().contains(&status) => errors.push(FieldError::new(
             "status",
@@ -762,6 +690,10 @@ pub(crate) fn patched(before: &Draft, patch: &Patch) -> Draft {
     }
     if let Some(tags) = &patch.tags {
         after.tags = tags.clone();
+        let shape = before.shape();
+        if !after.tags.iter().any(|tag| tag == shape.code()) {
+            after.tags.insert(0, shape.tag());
+        }
     }
     after
 }

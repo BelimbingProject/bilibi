@@ -2,7 +2,7 @@
 //! planned calls, not a task they only created, and Recently opened keeps a
 //! record page they loaded.
 use bilibi_activity::{
-    Activities, CallInput, CallStatus, Common, Direction, MyWork, Reference, TaskInput,
+    Activities, Common, Direction, Draft, EventInput, MyWork, Reference, Shape, Status,
 };
 use bilibi_records::Records;
 use bilibi_web::App;
@@ -57,27 +57,29 @@ async fn main() -> Result<()> {
             )
             .await?;
         activities
-            .create_task(
+            .create(
                 &mut tx,
                 &scope,
-                &TaskInput {
+                &Draft::event(&EventInput {
                     common: Common {
+                        tags: vec![Shape::Task.tag()],
                         title: "Send the quotation".into(),
                         related: Some(company.clone()),
                         assignee: Some(scope.user()),
                         ..Common::default()
                     },
                     due_at: Some(now),
-                    ..TaskInput::default()
-                },
+                    ..EventInput::default()
+                }),
             )
             .await?;
         activities
-            .create_task(
+            .create(
                 &mut tx,
                 &scope,
-                &TaskInput {
+                &Draft::event(&EventInput {
                     common: Common {
+                        tags: vec![Shape::Task.tag()],
                         title: "Overdue follow-up".into(),
                         related: Some(company.clone()),
                         assignee: Some(scope.user()),
@@ -87,16 +89,17 @@ async fn main() -> Result<()> {
                         now.checked_sub(jiff::SignedDuration::from_hours(48))
                             .map_err(|error| format!("a date: {error}"))?,
                     ),
-                    ..TaskInput::default()
-                },
+                    ..EventInput::default()
+                }),
             )
             .await?;
         activities
-            .create_task(
+            .create(
                 &mut tx,
                 &scope,
-                &TaskInput {
+                &Draft::event(&EventInput {
                     common: Common {
+                        tags: vec![Shape::Task.tag()],
                         title: "Next month".into(),
                         assignee: Some(scope.user()),
                         ..Common::default()
@@ -105,56 +108,59 @@ async fn main() -> Result<()> {
                         now.checked_add(jiff::SignedDuration::from_hours(30 * 24))
                             .map_err(|error| format!("a date: {error}"))?,
                     ),
-                    ..TaskInput::default()
-                },
+                    ..EventInput::default()
+                }),
             )
             .await?;
         activities
-            .create_task(
+            .create(
                 &mut tx,
                 &scope,
-                &TaskInput {
+                &Draft::event(&EventInput {
                     common: Common {
+                        tags: vec![Shape::Task.tag()],
                         title: "No date".into(),
                         assignee: Some(scope.user()),
                         ..Common::default()
                     },
-                    ..TaskInput::default()
-                },
+                    ..EventInput::default()
+                }),
             )
             .await?;
         activities
-            .create_task(
+            .create(
                 &mut tx,
                 &scope,
-                &TaskInput {
+                &Draft::event(&EventInput {
                     common: Common {
+                        tags: vec![Shape::Task.tag()],
                         title: "Someone else's task".into(),
                         assignee: Some(2),
                         ..Common::default()
                     },
                     due_at: Some(now),
-                    ..TaskInput::default()
-                },
+                    ..EventInput::default()
+                }),
             )
             .await?;
         activities
-            .log_call(
+            .create(
                 &mut tx,
                 &scope,
-                &CallInput {
+                &Draft::event(&EventInput {
                     common: Common {
+                        tags: vec![Shape::Call.tag()],
                         title: "Call the buyer".into(),
                         related: Some(company.clone()),
                         assignee: Some(scope.user()),
                         ..Common::default()
                     },
-                    starts_at: now.checked_add(1.hours()).map_err(|_| "a time")?,
-                    ends_at: now.checked_add(2.hours()).map_err(|_| "a time")?,
-                    status: CallStatus::Planned,
-                    outcome: None,
-                    direction: Direction::Outbound,
-                },
+                    starts_at: Some(now.checked_add(1.hours()).map_err(|_| "a time")?),
+                    ends_at: Some(now.checked_add(2.hours()).map_err(|_| "a time")?),
+                    status: Some(Status::Scheduled),
+                    direction: Some(Direction::Outbound),
+                    ..EventInput::default()
+                }),
             )
             .await?;
         tx.commit().await?;

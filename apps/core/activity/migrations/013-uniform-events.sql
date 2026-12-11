@@ -5,6 +5,34 @@
 --
 -- Nothing is lost: each row keeps its kind as a tag membership, and only the
 -- column that held the same fact is dropped.
+--
+-- The old `kind` column is the truth for what a row is, and a row carries
+-- exactly one of the four shape codes afterwards. Free tags were tenant data
+-- and could already be named `call`, `meeting`, `task` or `note` (a meeting
+-- tagged "call" was still a meeting). Such a tag would now read as a second
+-- shape and change the row, so it moves to the code `<code>-tag` with the same
+-- label: the picklist value is copied under the new code (labels, hint and
+-- retirement kept, a missing one made from the code), the membership follows,
+-- and the row keeps what it was tagged with and what it is.
+INSERT INTO base_picklist_values (tenant_id, list, code, label, labels, hint, position, retired_on)
+SELECT t.tenant_id, 'core.activity.tags', t.code || '-tag',
+       COALESCE(v.label, initcap(t.code)), COALESCE(v.labels, '{}'::jsonb), v.hint,
+       COALESCE((SELECT max(m.position) FROM base_picklist_values m
+                 WHERE m.tenant_id = t.tenant_id AND m.list = 'core.activity.tags'), 0) + 1
+         + (row_number() OVER (PARTITION BY t.tenant_id ORDER BY t.code))::integer,
+       v.retired_on
+FROM (SELECT DISTINCT tenant_id, code FROM core_activity_tags
+      WHERE code IN ('call','meeting','task','note')) t
+LEFT JOIN base_picklist_values v
+       ON v.tenant_id = t.tenant_id AND v.list = 'core.activity.tags' AND v.code = t.code
+ON CONFLICT (tenant_id, list, code) DO NOTHING;
+
+INSERT INTO core_activity_tags (tenant_id, activity_id, code, created_at)
+SELECT tenant_id, activity_id, code || '-tag', created_at FROM core_activity_tags
+WHERE code IN ('call','meeting','task','note')
+ON CONFLICT (tenant_id, activity_id, code) DO NOTHING;
+DELETE FROM core_activity_tags WHERE code IN ('call','meeting','task','note');
+
 INSERT INTO core_activity_tags (tenant_id, activity_id, code)
 SELECT tenant_id, id, kind FROM core_activities
 ON CONFLICT (tenant_id, activity_id, code) DO NOTHING;

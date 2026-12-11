@@ -6,7 +6,7 @@
 //!
 //! BILIBI_DISPOSABLE_ACTIVITY_TODO=yes cargo run -p bilibi-web --example activity-todo-walkthrough
 use bilibi_activity::{
-    Activities, Common, Draft, Filter, Frequency, Mine, NoteInput, Patch, Repeat, TaskInput,
+    Activities, Common, Draft, EventInput, Filter, Frequency, Mine, Patch, Repeat, Shape,
 };
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Db, MutationBoundary};
@@ -82,17 +82,18 @@ impl Proof {
             .await?;
         let activity = self
             .activities
-            .create_task(
+            .create(
                 &mut tx,
                 scope,
-                &TaskInput {
+                &Draft::event(&EventInput {
                     common: Common {
+                        tags: vec![Shape::Task.tag()],
                         title: title.into(),
                         ..Common::default()
                     },
                     due_at: Some(due),
-                    ..TaskInput::default()
-                },
+                    ..EventInput::default()
+                }),
             )
             .await
             .map_err(|error| format!("create {title}: {error}"))?;
@@ -118,13 +119,14 @@ impl Proof {
             .create_series(
                 &mut tx,
                 scope,
-                &Draft::task(&TaskInput {
+                &Draft::event(&EventInput {
                     common: Common {
+                        tags: vec![Shape::Task.tag()],
                         title: title.into(),
                         ..Common::default()
                     },
                     due_at: Some(due),
-                    ..TaskInput::default()
+                    ..EventInput::default()
                 }),
                 &Repeat {
                     frequency: Frequency::Daily,
@@ -250,15 +252,17 @@ async fn main() -> Result<(), Failure> {
         .await?;
     proof
         .activities
-        .create_note(
+        .create(
             &mut tx,
             &manager,
-            &NoteInput {
+            &Draft::event(&EventInput {
                 common: Common {
+                    tags: vec![Shape::Note.tag()],
                     title: NOTE.into(),
                     ..Common::default()
                 },
-            },
+                ..EventInput::default()
+            }),
         )
         .await
         .map_err(|error| format!("note: {error}"))?;

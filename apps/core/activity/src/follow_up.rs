@@ -1,6 +1,6 @@
 //! A source owner's reviewed follow-up operation. The owner proves and locks
 //! its record; Activities owns recipient validation, privacy and task creation.
-use crate::{Activities, Common, Reference, SystemTaskInput, TaskInput};
+use crate::{Activities, Common, Draft, EventInput, Reference, Shape, SystemTaskInput};
 use bilibi_agent_api::{OperationClient, OperationFuture, WriteHandler};
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_party_ids::OrganisationId;
@@ -67,7 +67,7 @@ impl FollowUp {
         client: &dyn OperationClient,
         scope: &Scope,
         input: &Value,
-    ) -> bilibi_agent_api::Result<(OrganisationId, i64, TaskInput)> {
+    ) -> bilibi_agent_api::Result<(OrganisationId, i64, EventInput)> {
         let company = (self.check)(client, scope, input).await?;
         if scope.actor().principal().is_none() && scope.current_company() != Some(company) {
             return Err(bilibi_agent_api::invalid(
@@ -95,9 +95,10 @@ impl FollowUp {
         Ok((
             company,
             assignee,
-            TaskInput {
+            EventInput {
                 common: Common {
                     title,
+                    tags: vec![Shape::Task.tag()],
                     related: Some(Reference::new(self.kind, id.to_string())),
                     assignee: Some(assignee),
                     // Private, no invitations or email: source read authority
@@ -105,7 +106,7 @@ impl FollowUp {
                     reminder_email: Some(false),
                     ..Common::default()
                 },
-                ..TaskInput::default()
+                ..EventInput::default()
             },
         ))
     }
@@ -187,7 +188,7 @@ impl WriteHandler for FollowUp {
                     )
                     .await
             } else {
-                activities()?.create_task(tx, scope, &task).await
+                activities()?.create(tx, scope, &Draft::event(&task)).await
             }
             .map_err(|error| crate::agent_operations::invalid(error, ""))?;
             let activity_id = activity.id;

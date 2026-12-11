@@ -673,7 +673,7 @@ async fn main() -> Outcome {
 
     println!("== AI Connect: log a call, find it, attach a file");
     // Log a call with only what the person said: no times, no status.
-    let call = json!([{"key":"core.activity.log_call","input":{"title":"Called Mdm Tan","direction":"outbound"}}]);
+    let call = json!([{"key":"core.activity.create","input":{"tags":["call"],"title":"Called Mdm Tan","direction":"outbound"}}]);
     let (call_plan, _) = mcp(&addr, &token, "plan", json!({"operations": call})).await?;
     checks.expect(
         "a call plans from a title and direction alone",
@@ -904,7 +904,8 @@ async fn main() -> Outcome {
     let (planned, _) = cli
         .json(&[
             "plan",
-            "core.activity.log_call",
+            "core.activity.create",
+            "tags=[\"call\"]",
             "title=Called Mr Lim",
             "direction=inbound",
         ])

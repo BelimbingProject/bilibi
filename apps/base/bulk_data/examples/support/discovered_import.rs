@@ -640,7 +640,7 @@ pub(super) async fn contracts(
     let hidden = [
         "core.company.relationship_role.create",
         "core.product.price.add",
-        "core.activity.log_call",
+        "core.activity.create",
         "core.activity.create_person_guest",
         "core.document.create",
     ];
@@ -740,8 +740,8 @@ pub(super) async fn contracts(
     allow(sql, tenant, manager_id, "core.activity.view").await?;
     allow(sql, tenant, manager_id, "core.activity.manage").await?;
     let types = manager.read(db, TYPES, json!({})).await?;
-    if entry(&types, "core.activity.log_call").is_none() {
-        return Err("core.activity.log_call was not discovered as an activity create.".into());
+    if entry(&types, "core.activity.create").is_none() {
+        return Err("core.activity.create was not discovered as an activity create.".into());
     }
     let guest = entry(&types, "core.activity.create_person_guest")
         .ok_or("The person-guest operation was not discovered")?;
@@ -755,8 +755,9 @@ pub(super) async fn contracts(
     let activity = manager
         .write(
             db,
-            "core.activity.log_call",
+            "core.activity.create",
             json!({
+                "tags":["call"],
                 "title":"Bulk discovery call",
                 "starts_at":"2026-12-01T09:00:00+08:00",
                 "ends_at":"2026-12-01T09:30:00+08:00",
