@@ -296,6 +296,23 @@ embed!(
     Access::Capability(bilibi_company::VIEW)
 );
 
+// Staff dropped on a company's Access panel open the same Add staff review as
+// its button. The panel lives on the company record page, so the target has no
+// page of its own to link from a source row.
+bilibi_records::drop_target!(
+    "core/user",
+    bilibi_records::DropTarget {
+        id: crate::panels::COMPANY_DESKS_TARGET,
+        service: "core/user.pages",
+        contract: "core.user.desk.set",
+        capability: DESK_MANAGE,
+        path: bilibi_records::DropTarget::NO_PAGE,
+        label: "Add to company access",
+        accepts: &["user"],
+        max: 1,
+    }
+);
+
 macro_rules! settings_section {
     ($name:ident, $tab:literal, $anchor:literal, $title:literal $(, $keyword:literal)*) => {
         pub(crate) const $name: PageSection = PageSection {

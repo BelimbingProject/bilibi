@@ -487,7 +487,9 @@ impl Index {
         user: &Entry,
         add_to: &[bilibi_records::AddTo],
     ) -> Result<Html> {
-        let add_to = if add_to.is_empty() || user.membership == Membership::Invited {
+        let add_to = if !add_to.iter().any(|target| target.has_page())
+            || user.membership == Membership::Invited
+        {
             Html::EMPTY
         } else {
             let key = user.id.to_string();
@@ -496,6 +498,7 @@ impl Index {
                 user.name.clone(),
                 add_to
                     .iter()
+                    .filter(|target| target.has_page())
                     .map(|target| bilibi_ui::AddToItem {
                         label: target.label.into(),
                         href: target.href(&[bilibi_records::Reference::new("user", key.clone())]),
@@ -862,7 +865,7 @@ impl Index {
             || grants.impersonate
             || grants.invite
             || grants.reset
-            || !add_to.is_empty();
+            || add_to.iter().any(|target| target.has_page());
         if page.entries.is_empty() {
             table.empty = Some(TableEmpty::Content(Html::text("No users found.")));
         }

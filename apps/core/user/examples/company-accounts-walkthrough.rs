@@ -56,6 +56,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         account.person.get(),
         account.organisation.get()
     );
+    // Staff dropped on the company Access panel open the same review as Add
+    // staff: the target re-reads the record under the person's own scope and
+    // refuses a record of a kind it does not take.
+    let records = app
+        .services
+        .get::<bilibi_records::Records>(bilibi_records::SERVICE)?;
+    let target = "user.company_desks";
+    println!(
+        "Dropped staff accepted: {:?}",
+        records
+            .receive(db, &manager, target, "user:7")
+            .await?
+            .map(|dropped| dropped
+                .iter()
+                .map(|record| record.id.clone())
+                .collect::<Vec<_>>())
+            .map_err(|refusal| refusal.message())
+    );
+    println!(
+        "Dropped company refused: {:?}",
+        records
+            .receive(db, &manager, target, "company:2")
+            .await?
+            .err()
+            .map(|refusal| refusal.message())
+    );
     println!(
         "Other tenant refused: {}",
         users.company_account(db, &manager, 100, 7).await.is_err()

@@ -43,7 +43,10 @@ pub struct DropTarget {
     /// The capability the contract needs, so only people who can finish the
     /// review are offered the target. Display only: the contract decides.
     pub capability: &'static str,
-    /// The target page, a contributed GET page route without parameters.
+    /// The target page, a contributed GET page route without parameters, or
+    /// [`DropTarget::NO_PAGE`] for a target inside another page's panel: a
+    /// panel has no page of its own to link from a source row, so its own
+    /// button is the way without dragging.
     pub path: &'static str,
     /// What the shortcut does, as the "Non-local actions" menu and the highlighted
     /// tile say it: "Invite as customer".
@@ -56,6 +59,9 @@ pub struct DropTarget {
 }
 
 impl DropTarget {
+    /// The path of a target inside another page's panel: no page of its own.
+    pub const NO_PAGE: &'static str = "";
+
     /// The page's drop zone (`DropZone::wrap`), from this declaration, so
     /// the page repeats neither the kinds, the count nor the label.
     pub fn zone(&self) -> bilibi_ui::DropZone {
@@ -81,16 +87,24 @@ macro_rules! drop_target {
 }
 
 /// A target offered to one person for one kind of record: what the
-/// "Non-local actions" menu lists. `path` is the page; `drop_href` adds the records.
+/// "Non-local actions" menu lists. `path` is the page (empty for a target
+/// inside a panel, which the menu leaves out); `drop_href` adds the records.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AddTo {
     pub id: &'static str,
     pub label: &'static str,
+    /// The target page; empty when the target has none.
     pub path: &'static str,
     /// The most records one drop carries.
     pub max: usize,
 }
 impl AddTo {
+    /// Whether the "Non-local actions" menu can offer this target: a target
+    /// inside a panel has no page to link to.
+    pub fn has_page(&self) -> bool {
+        !self.path.is_empty()
+    }
+
     /// The target page with `records` (`kind:id`) for its review to open on.
     pub fn href(&self, records: &[Reference]) -> String {
         format!(
@@ -285,7 +299,9 @@ fn validate(entries: &[Entry]) -> RegistryResult<()> {
         if target.capability.is_empty() || target.contract.is_empty() || target.service.is_empty() {
             return refuse("needs a service, a contract and a capability");
         }
-        if !target.path.starts_with('/') || target.path.contains(['{', '?', '#']) {
+        if !target.path.is_empty()
+            && (!target.path.starts_with('/') || target.path.contains(['{', '?', '#']))
+        {
             return refuse("needs a page path without parameters");
         }
     }
@@ -325,11 +341,13 @@ pub(crate) fn validate_installed(catalog: &Catalog) -> RegistryResult<()> {
         if let Some(kind) = target.accepts.iter().find(|kind| !kinds.contains(**kind)) {
             return refuse(format!("accepts {kind}, which no mounted module declares"));
         }
-        if !routes.iter().any(|route| {
-            route.method == Method::Get
-                && route.path == target.path
-                && route.service == target.service
-        }) {
+        if !target.path.is_empty()
+            && !routes.iter().any(|route| {
+                route.method == Method::Get
+                    && route.path == target.path
+                    && route.service == target.service
+            })
+        {
             return refuse(format!(
                 "names page {}, which is no contributed GET page route of {}",
                 target.path, target.service

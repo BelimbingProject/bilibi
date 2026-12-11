@@ -138,6 +138,7 @@ pub struct Pages {
     pub locales: Arc<bilibi_locale::Locales>,
     pub grants: Arc<bilibi_authz::grants::Grants>,
     pub contracts: Arc<bilibi_agent_api::page::PageContracts>,
+    pub records: Arc<bilibi_records::Records>,
     pub labels: Arc<bilibi_labels::Labels>,
     pub appearance_panels: Vec<appearance::AppearancePanel>,
 }

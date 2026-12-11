@@ -10,7 +10,7 @@ mod person;
 mod sso;
 
 pub(crate) use dashboard::{People, Stats};
-pub(crate) use desks::Desks;
+pub(crate) use desks::{Desks, COMPANY_DESKS_TARGET};
 pub(crate) use person::PersonAccounts;
 pub(crate) use sso::CompanySso;
 
