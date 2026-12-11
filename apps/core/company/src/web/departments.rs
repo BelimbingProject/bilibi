@@ -158,7 +158,8 @@ impl Departments {
             || crate::organisation::reaches_without_tenant_wide(scope, self.company_id);
         let can_update =
             allowed(&**client, scope, crate::UPDATE).await? && can_target && !company.archived();
-        let can_add_types = allowed(&**client, scope, crate::CREATE).await?
+        let can_add_types = bilibi_authz::in_operator_tenant(&**client, scope.tenant()).await?
+            && allowed(&**client, scope, crate::CREATE).await?
             && allowed(&**client, scope, crate::LIST).await?;
         let departments = departments::list(
             &**client,
