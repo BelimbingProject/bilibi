@@ -268,18 +268,19 @@ impl Index {
             subject.kind.key(),
             subject.id.replace('.', "-")
         );
-        let mut inline = InlineField::new(
-            dom,
-            "label",
-            "Custom label",
-            stored.map_or("", |stored| stored.label.as_str()),
-        )
-        .version(stored.map_or_else(
-            || "0:0".to_owned(),
-            |stored| format!("{}:{}", stored.id, stored.version),
-        ))
-        .allow_empty()
-        .status(self.statuses.get(&id));
+        // Each row's editor names the item it renames, then its shown text
+        // (the custom label, or the system label in its place), so a screen
+        // reader tells the rows apart (WCAG 2.5.3 Label in Name).
+        let label = format!("Custom label for {}", subject.default);
+        let value = stored.map_or("", |stored| stored.label.as_str());
+        let mut inline = InlineField::new(dom, "label", label, value)
+            .version(stored.map_or_else(
+                || "0:0".to_owned(),
+                |stored| format!("{}:{}", stored.id, stored.version),
+            ))
+            .allow_empty()
+            .name_with_text()
+            .status(self.statuses.get(&id));
         inline.placeholder = subject.default.clone();
         inline.id_value = id;
         if !edits {
@@ -384,6 +385,8 @@ impl Index {
                     event: "restore",
                     name: "key",
                     value: &format!("{key}@{}:{}", own.id, own.version),
+                    // A phone card has no tooltip: the name shows beside the icon.
+                    class: "ui-named-action",
                     ..IconButton::new("unarchive", "Restore the system label")
                 })?;
             }
@@ -394,7 +397,10 @@ impl Index {
             ));
             rows.push(row);
         }
-        let mut table = FlexTable::new("labels-table", self.columns.flex_columns(), rows);
+        // A phone card shows the system label, the editable custom label and
+        // where the item is found, so a label can be changed on a phone too.
+        let mut table = FlexTable::new("labels-table", self.columns.flex_columns(), rows)
+            .phone_columns(&["default", "label", "item"]);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;

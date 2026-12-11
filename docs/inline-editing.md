@@ -18,6 +18,10 @@ The fact is read-first: a trigger button shows the stored value (an em dash, or
 the owner's `placeholder`, when empty) with a pencil on hover/focus.
 `InlineField::hint` adds one short plain sentence under the fact, like a
 field's hint; the trigger and the editor are described by it.
+The trigger's name is the owner's label. In a list of like editors, where the
+label alone repeats on every row, call `InlineField::name_with_text()` with a
+label that names the row's item: the trigger is then named "label: shown text"
+from the page itself, so it holds its visible text and follows it after a save.
 
 | Fact | Opens on | Commits on | Cancels on |
 | --- | --- | --- | --- |
