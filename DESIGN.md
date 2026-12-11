@@ -346,6 +346,7 @@ Width is a shared decision. Every page uses `PageVariant`. All three share one c
 - **A drop opens the target's own review**, the dialog its button opens, with the record chosen. Nothing is written until the person confirms, and the confirm runs the target's existing operation: its permission check, rules and history. A drop carries references only (`kind:id`) and the target re-reads every record under the person's own scope.
 - **Rows are draggable only when a page the person may use accepts their kind;** the menu shows the same targets. A target that takes fewer records than are ticked stays in the menu, greyed, saying how many it takes.
 - **A target inside a panel has no page of its own.** The company Access panel takes staff dropped on it, and its Add staff button is the way there without dragging. It has no "Non-local actions" item, because a source row cannot name the company the panel belongs to. A drop opens the same Add staff review with the person chosen, and the panel says why it refuses (no permission, already has access).
+- **Touch has no drag, and the button is its equivalent.** Browsers do not offer HTML5 drag and drop on a coarse pointer, so on a phone or tablet the person adds staff with the Add staff button and its combobox. Nothing is lost: it runs the same review and the same operation as a drop.
 
 ## Writing and tone
 
