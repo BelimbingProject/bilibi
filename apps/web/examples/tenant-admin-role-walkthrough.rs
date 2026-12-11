@@ -254,6 +254,59 @@ async fn main() -> Result<()> {
         other => return Err(format!("removing its own role was {other:?}").into()),
     }
 
+    println!("== It cannot change a Tenant Owner's account, but can change a staff account");
+    checking
+        .execute(
+            "INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(1,2,$1) ON CONFLICT DO NOTHING",
+            &[&owner_role],
+        )
+        .await?;
+    let staff: i64 = checking
+        .query_one(
+            "SELECT id FROM users WHERE tenant_id=1 AND id NOT IN (2,3) ORDER BY id LIMIT 1",
+            &[],
+        )
+        .await?
+        .get(0);
+    checking
+        .execute(
+            "DELETE FROM principal_roles WHERE tenant_id=1 AND user_id=$1",
+            &[&staff],
+        )
+        .await?;
+    let owner_account = app.user.account(db, &scope, 2).await?;
+    match app
+        .user
+        .update_account(
+            db,
+            &scope,
+            2,
+            owner_account.version,
+            bilibi_user::AccountField::Name,
+            "Renamed Owner",
+        )
+        .await
+    {
+        Err(bilibi_user::AccountError::Outranked) => println!("  refused: renaming an owner"),
+        other => return Err(format!("renaming a Tenant Owner was {other:?}").into()),
+    }
+    if app.user.unlink(db, &scope, 2).await.is_ok() {
+        return Err("unlinking a Tenant Owner's Person was allowed".into());
+    }
+    println!("  refused: unlinking an owner's Person");
+    let staff_account = app.user.account(db, &scope, staff).await?;
+    app.user
+        .update_account(
+            db,
+            &scope,
+            staff,
+            staff_account.version,
+            bilibi_user::AccountField::Name,
+            "Renamed Staff",
+        )
+        .await?;
+    println!("  renamed staff account {staff}");
+
     println!("== It cannot read another tenant");
     match app.user.account(db, &scope, 5).await {
         Err(Error::Forbidden | Error::NotFound) => println!("  refused: another tenant's account"),

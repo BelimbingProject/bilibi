@@ -217,6 +217,7 @@ impl UserService {
         if version.is_some_and(|version| version != account.version) {
             return Err(AccountError::Conflict);
         }
+        Self::require_covered(tx, scope, user).await?;
         Ok(account)
     }
 
@@ -369,7 +370,6 @@ impl UserService {
         let account = self
             .open_account_write(tx, &scope, user, None, DELETE)
             .await?;
-        Self::require_covered(tx, &scope, user).await?;
         let tenant = scope.tenant();
         let actor = scope.user();
         tx
