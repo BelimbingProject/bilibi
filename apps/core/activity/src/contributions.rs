@@ -99,9 +99,9 @@ pub(crate) const CALENDAR_ADDRESS: &str = "/activities?display=calendar";
 static GRID: GridContribution = GridContribution {
     record_fields: &[],
     tables: &[TableDecl::new("activities", "Activities", VIEW,
-        Source::tenant("SELECT a.id,a.kind,a.subject,a.status,a.priority,a.direction,a.starts_at,a.ends_at,a.due_at,a.start_at,a.call_outcome,a.related_kind,a.related_id,a.shared,a.assignee_user_id,a.created_by,a.company_id,a.created_at,a.updated_at,a.closed_at,COALESCE(a.starts_at,a.due_at,a.updated_at) AS at,a.search_vector FROM core_activities a WHERE a.tenant_id=$1 AND a.deleted_at IS NULL AND (a.created_by=$2 OR a.assignee_user_id=$2 OR EXISTS (SELECT 1 FROM core_activity_guests g WHERE g.tenant_id=a.tenant_id AND g.activity_id=a.id AND g.guest_user_id=$2))"), "id", &[
+        Source::tenant("SELECT a.id,CASE WHEN EXISTS (SELECT 1 FROM core_activity_tags t WHERE t.tenant_id=a.tenant_id AND t.activity_id=a.id AND t.code='task') THEN 'task' WHEN EXISTS (SELECT 1 FROM core_activity_tags t WHERE t.tenant_id=a.tenant_id AND t.activity_id=a.id AND t.code='call') THEN 'call' WHEN EXISTS (SELECT 1 FROM core_activity_tags t WHERE t.tenant_id=a.tenant_id AND t.activity_id=a.id AND t.code='meeting') THEN 'meeting' ELSE 'note' END AS kind,a.subject,a.status,a.priority,a.direction,a.starts_at,a.ends_at,a.due_at,a.start_at,a.call_outcome,a.related_kind,a.related_id,a.shared,a.assignee_user_id,a.created_by,a.company_id,a.created_at,a.updated_at,a.closed_at,COALESCE(a.starts_at,a.due_at,a.updated_at) AS at,a.search_vector FROM core_activities a WHERE a.tenant_id=$1 AND a.deleted_at IS NULL AND (a.created_by=$2 OR a.assignee_user_id=$2 OR EXISTS (SELECT 1 FROM core_activity_guests g WHERE g.tenant_id=a.tenant_id AND g.activity_id=a.id AND g.guest_user_id=$2))"), "id", &[
             Field::new("id", "ID", FieldType::Integer).protected(),
-            Field::choice("kind", "Kind", &["call", "meeting", "task", "note"]).protected(),
+            Field::choice("kind", "Shape", &["call", "meeting", "task", "note"]).protected(),
             Field::new("subject", "Subject", FieldType::String).protected(),
             Field::choice("status", "Status", &["scheduled", "held", "not_held", "canceled", "not_started", "in_progress", "pending_input", "completed", "deferred"]).protected(),
             Field::choice("priority", "Priority", &["high", "medium", "low"]).protected(),
@@ -304,16 +304,10 @@ bilibi_dashboard::contribute!(
 inventory::submit! { Contribution::new(PAGE_WRITES, "core/activity.pages", provenance!(), &PageWrites {
     service: crate::web::SERVICE,
     contracts: &[
-        // One event form saves as whichever kind it holds.
-        ("save_event", "core.activity.create_task"),
-        ("save_event", "core.activity.log_call"),
-        ("save_event", "core.activity.create_meeting"),
-        ("save_event", "core.activity.create_note"),
-        // The calendar's compact draft saves as whichever kind it holds, so it
-        // lists every create contract one entry can begin.
-        ("slot_save", "core.activity.create_meeting"),
-        ("slot_save", "core.activity.log_call"),
-        ("slot_save", "core.activity.create_task"),
+        // One event form saves as whichever shape its tags make.
+        ("save_event", "core.activity.create"),
+        // The calendar's compact draft saves the same event.
+        ("slot_save", "core.activity.create"),
         ("make_link", "core.activity.create_feed_key"),
         ("replace_link", "core.activity.create_feed_key"),
         ("revoke_link", "core.activity.revoke_feed_key"),

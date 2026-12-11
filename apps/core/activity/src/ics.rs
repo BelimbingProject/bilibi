@@ -2,7 +2,7 @@
 //! meeting and dated task, with only what a calendar app needs (subject,
 //! time, location and join link). The internal notes, the description, the
 //! guests and the related record never leave Bilibi through a feed.
-use crate::{Activity, Kind, TASK_MINUTES};
+use crate::{Activity, Shape, TASK_MINUTES};
 use jiff::{tz::TimeZone, SignedDuration, Timestamp};
 
 /// Longest content line, in octets, before it is folded (RFC 5545 3.1).
@@ -65,9 +65,9 @@ pub(crate) fn render(activities: &[Activity], left_out: usize) -> String {
         line(&mut out, &format!("X-WR-CALDESC:{}", text(&note)));
     }
     for a in activities {
-        let (start, end, prefix) = match (a.kind, a.starts_at, a.ends_at, a.due_at) {
-            (Kind::Call | Kind::Meeting, Some(start), Some(end), _) => (start, end, ""),
-            (Kind::Task, _, _, Some(due)) => {
+        let (start, end, prefix) = match (a.shape(), a.starts_at, a.ends_at, a.due_at) {
+            (Shape::Call | Shape::Meeting, Some(start), Some(end), _) => (start, end, ""),
+            (Shape::Task, _, _, Some(due)) => {
                 (due, due + SignedDuration::from_mins(TASK_MINUTES), "Task: ")
             }
             _ => continue,

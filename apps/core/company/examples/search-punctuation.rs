@@ -8,7 +8,7 @@
 //! ```sh
 //! BILIBI_SEARCH_PUNCTUATION=disposable cargo run -p bilibi-company --example search-punctuation --locked
 //! ```
-use bilibi_activity::{Common, Reference, TaskInput};
+use bilibi_activity::{Common, Draft, EventInput, Reference, Shape};
 use bilibi_agent_api::Registry;
 use bilibi_database::Db;
 use bilibi_search::Search;
@@ -65,9 +65,15 @@ async fn everyday_matching(
     .await?;
     client
         .execute(
-            "INSERT INTO core_activities (id,tenant_id,company_id,kind,subject,status,priority,assignee_user_id,created_by) OVERRIDING SYSTEM VALUE VALUES
-         (3000030,1,1,'task','Quotation follow-up for Tansons','not_started','medium',$1,$1)",
+            "INSERT INTO core_activities (id,tenant_id,company_id,subject,status,priority,assignee_user_id,created_by) OVERRIDING SYSTEM VALUE VALUES
+         (3000030,1,1,'Quotation follow-up for Tansons','not_started','medium',$1,$1)",
             &[&manager.user()],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO core_activity_tags(tenant_id,activity_id,code) VALUES (1,3000030,'task')",
+            &[],
         )
         .await?;
     let found = async |db: &mut Db, text: &'static str, kind: &'static str| {
@@ -147,18 +153,19 @@ async fn everyday_matching(
             )
             .await?;
         activities
-            .create_task(
+            .create(
                 &mut tx,
                 &filer,
-                &TaskInput {
+                &Draft::event(&EventInput {
                     common: Common {
+                        tags: vec![Shape::Task.tag()],
                         title: "Send the cheque".into(),
                         related: Some(Reference::new("company", "3000031")),
                         ..Common::default()
                     },
                     due_at: Some("2026-12-09T12:00:00Z".parse()?),
-                    ..TaskInput::default()
-                },
+                    ..EventInput::default()
+                }),
             )
             .await?;
         tx.commit().await?;

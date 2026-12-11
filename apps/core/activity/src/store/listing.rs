@@ -2,7 +2,7 @@
 //! draws. Both bind the same conditions, so a count can never see an
 //! activity the list would hide.
 use super::{from_row, reader, tags, Reader, COLUMNS, MINE};
-use crate::model::Kind;
+use crate::model::Shape;
 use crate::{DayCount, Filter, Mine, Page, Sort, State, TASK_MINUTES};
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::{ReadClient, Scope};
@@ -53,7 +53,7 @@ impl Listing {
             shared: related_readable && filter.related.is_some(),
             search,
             pattern,
-            kind: filter.kind.map(Kind::code),
+            kind: filter.kind.map(Shape::code),
             state: match filter.state {
                 State::Open => "open",
                 State::Closed => "closed",
@@ -88,19 +88,19 @@ impl Listing {
             "a.tenant_id=$1 AND a.deleted_at IS NULL
          AND ({oversees} OR {MINE} OR ($4 AND a.shared AND a.related_kind = $10 AND a.related_id = $11))
          AND ($5 = '' OR a.subject ILIKE $6)
-         AND ($7::text IS NULL OR a.kind = $7)
-         AND ($8 = 'all' OR ($8 = 'open') = (a.closed_at IS NULL AND a.kind <> 'note'))
+         AND ($7::text IS NULL OR EXISTS (SELECT 1 FROM core_activity_tags t WHERE t.tenant_id=a.tenant_id AND t.activity_id=a.id AND t.code=$7))
+         AND ($8 = 'all' OR ($8 = 'open') = (a.closed_at IS NULL AND a.status IS NOT NULL))
          AND ($9 = 'any'
               OR ($9 = 'assignee' AND a.assignee_user_id = $2)
               OR ($9 = 'guest' AND EXISTS (SELECT 1 FROM core_activity_guests g WHERE g.tenant_id=a.tenant_id AND g.activity_id=a.id AND g.guest_user_id=$2 AND g.role IN ('related','invited')))
-              OR ($9 = 'todo' AND a.closed_at IS NULL AND a.kind <> 'note' AND (a.assignee_user_id=$2 OR (a.kind IN ('call','meeting') AND EXISTS (SELECT 1 FROM core_activity_guests g WHERE g.tenant_id=a.tenant_id AND g.activity_id=a.id AND g.guest_user_id=$2 AND g.response<>'declined'))) AND {next_open})
+              OR ($9 = 'todo' AND a.closed_at IS NULL AND a.status IS NOT NULL AND (a.assignee_user_id=$2 OR (a.starts_at IS NOT NULL AND EXISTS (SELECT 1 FROM core_activity_guests g WHERE g.tenant_id=a.tenant_id AND g.activity_id=a.id AND g.guest_user_id=$2 AND g.response<>'declined'))) AND {next_open})
               OR ($9 = 'part' AND (a.created_by=$2 OR a.assignee_user_id=$2 OR EXISTS (SELECT 1 FROM core_activity_guests g WHERE g.tenant_id=a.tenant_id AND g.activity_id=a.id AND g.guest_user_id=$2 AND g.response<>'declined'))))
          AND ($10::text IS NULL
               OR (a.related_kind = $10 AND a.related_id = $11)
               OR ($12::bigint IS NOT NULL AND EXISTS (SELECT 1 FROM core_activity_guests g WHERE g.tenant_id=a.tenant_id AND g.activity_id=a.id AND g.guest_person_id=$12)))
          AND ($13::timestamptz IS NULL
-              OR (a.kind IN ('call','meeting') AND a.starts_at < $14 AND a.ends_at > $13)
-              OR (a.kind = 'task' AND a.due_at >= $13 AND a.due_at < $14))
+              OR (a.starts_at IS NOT NULL AND a.ends_at IS NOT NULL AND a.starts_at < $14 AND a.ends_at > $13)
+              OR (a.due_at IS NOT NULL AND a.due_at >= $13 AND a.due_at < $14))
          AND ($15::bigint IS NULL OR a.series_id = $15)
          AND ($16::text IS NULL OR EXISTS (SELECT 1 FROM core_activity_tags t WHERE t.tenant_id=a.tenant_id AND t.activity_id=a.id AND t.code=$16))",
             oversees = self.reader.oversees(),
@@ -276,8 +276,8 @@ pub(crate) async fn my_work(
         AND COALESCE(a.starts_at, a.due_at) IS NOT NULL
         AND COALESCE(a.starts_at, a.due_at) < $3
         AND (
-            (a.kind = 'task' AND a.assignee_user_id = $2)
-            OR (a.kind IN ('call', 'meeting') AND (
+            (EXISTS (SELECT 1 FROM core_activity_tags t WHERE t.tenant_id=a.tenant_id AND t.activity_id=a.id AND t.code='task') AND a.assignee_user_id = $2)
+            OR (a.starts_at IS NOT NULL AND a.ends_at IS NOT NULL AND (
                 a.assignee_user_id = $2
                 OR EXISTS (
                     SELECT 1 FROM core_activity_guests g

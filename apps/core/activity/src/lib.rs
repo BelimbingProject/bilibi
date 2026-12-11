@@ -43,9 +43,8 @@ pub use imminent::IMMINENT_HOURS;
 pub use invitations::{GateFuture, InvitationGate, Invitee, INVITATION_GATES};
 pub use lists::{DayCount, MyWork};
 pub use model::{
-    CallInput, CallStatus, Common, Direction, Draft, FieldError, Guest, Kind, MeetingInput,
-    NoteInput, Patch, Priority, Response, Status, TaskInput, MAX_GUESTS, MAX_REMINDERS,
-    MAX_REMINDER_MINUTES, MAX_TAGS,
+    Common, Direction, Draft, EventInput, FieldError, Guest, Patch, Priority, Response, Shape,
+    Status, MAX_GUESTS, MAX_REMINDERS, MAX_REMINDER_MINUTES, MAX_TAGS,
 };
 pub use reminder_defaults::{ReminderDefaults, DEFAULT_EMAIL, DEFAULT_MINUTES};
 pub use series::{
@@ -81,7 +80,7 @@ pub const SYSTEM_CREATE: &str = "core.activity.system.create";
 pub struct SystemTaskInput {
     pub company: bilibi_party_ids::OrganisationId,
     pub originating_user: i64,
-    pub task: TaskInput,
+    pub task: EventInput,
 }
 
 /// Base Records, for the shared-activity rule inside `base/records`' own
@@ -97,7 +96,6 @@ pub struct Activity {
     pub id: i64,
     /// The filing company: the creator's company. It grants no access.
     pub company_id: i64,
-    pub kind: Kind,
     pub title: String,
     pub status: Option<Status>,
     pub priority: Option<Priority>,
@@ -137,6 +135,10 @@ pub struct Activity {
     pub version: i64,
 }
 impl Activity {
+    /// What it is, read from its tags.
+    pub fn shape(&self) -> Shape {
+        Shape::of(&self.tags)
+    }
     pub fn is_closed(&self) -> bool {
         self.closed_at.is_some()
     }
@@ -148,7 +150,6 @@ impl Activity {
     /// Its values as a draft, with no guests.
     pub fn draft(&self) -> Draft {
         Draft {
-            kind: self.kind,
             title: self.title.clone(),
             status: self.status,
             priority: self.priority,
@@ -218,7 +219,7 @@ pub enum Sort {
 #[derive(Clone, Debug)]
 pub struct Filter {
     pub search: String,
-    pub kind: Option<Kind>,
+    pub kind: Option<Shape>,
     pub state: State,
     pub mine: Mine,
     /// Related to this record; for a person, also where they are a guest.
@@ -507,15 +508,6 @@ impl Activities {
         let scope = self.fresh(tx.sql(), scope).await?;
         self.store().create(tx, &scope, draft).await
     }
-    /// A task with a due date, priority and assignee.
-    pub async fn create_task(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
-        input: &TaskInput,
-    ) -> WriteResult<Activity> {
-        self.create(tx, scope, &Draft::task(input)).await
-    }
     /// Creates a follow-up task inside the caller's transaction as a named system principal.
     pub async fn create_system_task(
         &self,
@@ -525,34 +517,6 @@ impl Activities {
     ) -> WriteResult<Activity> {
         let scope = self.fresh(tx.sql(), scope).await?;
         self.store().create_system_task(tx, &scope, input).await
-    }
-    /// A call that was held or is planned; a held call has ended.
-    pub async fn log_call(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
-        input: &CallInput,
-    ) -> WriteResult<Activity> {
-        self.create(tx, scope, &Draft::call(input)).await
-    }
-    /// A meeting with its time, place and join link; a held meeting has
-    /// ended.
-    pub async fn create_meeting(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
-        input: &MeetingInput,
-    ) -> WriteResult<Activity> {
-        self.create(tx, scope, &Draft::meeting(input)).await
-    }
-    /// A note about a record.
-    pub async fn create_note(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
-        input: &NoteInput,
-    ) -> WriteResult<Activity> {
-        self.create(tx, scope, &Draft::note(input)).await
     }
     /// What `update` would store, with no write.
     pub async fn preview_update(
@@ -976,6 +940,13 @@ inventory::submit! { Contribution::new(SEEDS, "core/activity.picklists", contrib
     action: SeedAction::Service { service: bilibi_picklists::SEEDS_SERVICE, operation: "reconcile" },
 }) }
 
+// The four shape codes are module code, so a tenant that retired one gets it
+// back (and keeps its label and position).
+inventory::submit! { Contribution::new(SEEDS, "core/activity.picklists.locked", contributions::provenance!(), &Seed {
+    version: "core-activity-picklists-v2", mode: SeedMode::Production,
+    action: SeedAction::Service { service: bilibi_picklists::SEEDS_SERVICE, operation: "reconcile-locked:core.activity.tags" },
+}) }
+
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Core,
     dependencies: &["base/agent_api", "base/authz", "base/bulk_data", "base/dashboard", "base/database", "base/datetime", "base/events", "base/grid", "base/locale", "base/mail", "base/templates", "base/menu", "base/notifications", "base/party_ids", "base/picklists", "base/principal_directory", "base/public", "base/queue", "base/records", "base/watchers", "base/schedule", "base/search", "base/settings", "base/step_up", "base/tenancy", "base/ui", "core/company", "core/person", "core/user", "core/work_calendar"],
@@ -992,6 +963,7 @@ inventory::submit! { Module {
         ("core-activity-010-tags", include_str!("../migrations/010-tags.sql")),
         ("core-activity-011-todo-index", include_str!("../migrations/011-todo-index.sql")),
         ("core-activity-012-search", include_str!("../migrations/012-search.sql")),
+        ("core-activity-013-uniform-events", include_str!("../migrations/013-uniform-events.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| {
         let records: Arc<Records> = s.get(bilibi_records::SERVICE)?;

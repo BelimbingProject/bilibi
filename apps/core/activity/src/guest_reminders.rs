@@ -178,7 +178,7 @@ impl GuestReminderJob {
         // A closed activity, or one moved since the reminder was due, is not
         // reminded of: the sweep reminds again at the new time.
         if activity.is_closed()
-            || !activity.kind.timed()
+            || !activity.shape().timed()
             || activity.starts_at.map(|t| t.as_microsecond()) != Some(at.as_microsecond())
         {
             return Ok(true);

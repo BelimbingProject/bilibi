@@ -789,8 +789,8 @@ async fn main() -> Result<()> {
     let (_, c_meeting) = api_plan_and_commit(
         &addr,
         &token_t1,
-        "core.activity.create_meeting",
-        json!({"title": "AI invitation meeting", "starts_at": meeting_start, "ends_at": "2099-01-05T11:00:00Z"}),
+        "core.activity.create",
+        json!({"tags": ["meeting"], "title": "AI invitation meeting", "starts_at": meeting_start, "ends_at": "2099-01-05T11:00:00Z"}),
     )
     .await?;
     let meeting_id: i64 = db
@@ -801,7 +801,7 @@ async fn main() -> Result<()> {
             &[],
         )
         .await?
-        .ok_or_else(|| internal(format!("create_meeting: {}", c_meeting.body)))?
+        .ok_or_else(|| internal(format!("create: {}", c_meeting.body)))?
         .get(0);
     api_plan_and_commit(
         &addr,
