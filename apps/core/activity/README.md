@@ -218,7 +218,7 @@ Invitations and reminders are required mail, so a gate that stops them at a hard
 
 `core/activity.happened`, version 2, recorded in the write's transaction when a **shared** activity has happened: a held call or meeting, a completed task, a note. It is recorded once per change that makes it so: created that way, closed, or shared after it happened; and again by `repoint` for each moved one. Private activities are never announced.
 
-Version 2 adds `tags`. It keeps `kind` and `happened` from version 1 (both now derived from the tags) until every version 1 reader has moved, so a reader that lists both versions reads the same fields. A subscriber must list version 2 in its `On` to receive it (`apps/base/events/README.md`).
+Version 2 adds `tags`. It keeps `kind` and `happened` from version 1 (both now derived from the tags) until every version 1 reader has moved, so a subscriber's handler keeps working once it lists `[1, 2]`. A subscriber that lists only version 1 is refused at boot until it adds version 2 to its `On` (`apps/base/events/README.md`).
 
 | Payload | Meaning |
 | --- | --- |
