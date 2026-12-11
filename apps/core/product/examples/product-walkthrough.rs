@@ -49,6 +49,33 @@ async fn products_html(
     Ok(body.html)
 }
 
+async fn product_html(
+    app: &bilibi_web::App,
+    db: &mut Db,
+    scope: &Scope,
+    id: i64,
+) -> Result<String, Error> {
+    let pages = app
+        .services
+        .get::<PageService<Scope, bilibi_database::Error>>("core/product.pages")?;
+    let path = HashMap::from([("id".to_owned(), id.to_string())]);
+    let query = HashMap::new();
+    let body = pages
+        .as_ref()
+        .0
+        .render(PageRequest {
+            operation: "record",
+            scope: Some(scope),
+            path: &path,
+            query: &query,
+            body: &[],
+            framed: false,
+            db,
+        })
+        .await?;
+    Ok(body.html)
+}
+
 async fn uncontracted_write(
     db: &mut Db,
     boundary: &MutationBoundary,
@@ -172,6 +199,57 @@ async fn main() -> Result<(), Error> {
         .map_err(|e| format!("create refused: {e:?}"))?;
     tx.commit().await?;
     println!("created: {}", product.to_json());
+    let mut tx = boundary
+        .begin(client, manager.mutation_context("product.walkthrough"))
+        .await?;
+    let alpha = products
+        .create(
+            &mut tx,
+            &manager,
+            &ProductInput {
+                code: "AAA".into(),
+                name: "Alpha support".into(),
+                kind: "goods".into(),
+                base_unit: "item".into(),
+                category: None,
+            },
+        )
+        .await?
+        .map_err(|e| format!("second create refused: {e:?}"))?;
+    tx.commit().await?;
+    println!("second created: {}", alpha.to_json());
+    db.release();
+    let asc = products_html(
+        &app,
+        db,
+        &manager,
+        &HashMap::from([
+            ("sort_by".to_owned(), "code".to_owned()),
+            ("sort_dir".to_owned(), "asc".to_owned()),
+        ]),
+    )
+    .await?;
+    let desc = products_html(
+        &app,
+        db,
+        &manager,
+        &HashMap::from([
+            ("sort_by".to_owned(), "code".to_owned()),
+            ("sort_dir".to_owned(), "desc".to_owned()),
+        ]),
+    )
+    .await?;
+    let position =
+        |html: &str, name: &str| html.find(name).ok_or("row missing from the sorted list");
+    if !asc.contains("aria-sort=\"ascending\"")
+        || position(&asc, "Alpha support")? > position(&asc, "Walkthrough annual support")?
+        || !desc.contains("aria-sort=\"descending\"")
+        || position(&desc, "Alpha support")? < position(&desc, "Walkthrough annual support")?
+    {
+        return Err("the products list does not sort by code in the URL".into());
+    }
+    println!("products sort by a column from the URL");
+    let client = db.get_mut().await?;
     println!(
         "cross-tenant product: {:?}",
         products.get(&**client, &other, product.id).await
@@ -335,5 +413,25 @@ async fn main() -> Result<(), Error> {
             )
             .await?
     );
+    // A person with no desk learns where the company comes from instead of
+    // reading a heading about a company nothing on the page chooses.
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM user_desks WHERE tenant_id=1 AND person_id=1",
+            &[],
+        )
+        .await?;
+    let no_desk = login(db, &app, "manager@example.test").await?;
+    if no_desk.current_company().is_some() {
+        return Err("the no-desk session still has a company".into());
+    }
+    let html = product_html(&app, db, &no_desk, product.id).await?;
+    if !html.contains("product-selling-company")
+        || !html.contains("You have no desk yet. Ask a tenant owner for a desk in a company.")
+    {
+        return Err("the selling prices section does not say how to get a company".into());
+    }
+    println!("the selling prices section says a desk is needed when there is none");
     Ok(())
 }
