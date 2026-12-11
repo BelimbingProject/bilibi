@@ -641,8 +641,9 @@ async fn main() -> Result<(), Failure> {
 
     // Core Activity: the oversight read and edit follow reach on the assignee.
     db.get().await?.batch_execute(
-        "INSERT INTO core_activities(tenant_id,company_id,kind,subject,status,priority,assignee_user_id,created_by) VALUES \
-         (1,1,'task','Sam call list','not_started','medium',3,3),(1,1,'task','Ada call list','not_started','medium',1,1)",
+        "INSERT INTO core_activities(tenant_id,company_id,subject,status,priority,assignee_user_id,created_by) VALUES \
+         (1,1,'Sam call list','not_started','medium',3,3),(1,1,'Ada call list','not_started','medium',1,1);\
+         INSERT INTO core_activity_tags(tenant_id,activity_id,code) SELECT tenant_id,id,'task' FROM core_activities WHERE tenant_id=1 AND subject IN ('Sam call list','Ada call list')",
     ).await?;
     let ids: Vec<i64> = db
         .get()

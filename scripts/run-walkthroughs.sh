@@ -320,7 +320,7 @@ WALKTHROUGHS=(
   'web|visitor|apps/web|visitor-walkthrough|migrate|BILIBI_DISPOSABLE_VISITOR_DEMO=yes BILIBI_MEDIA_DEMO_ROOT=@/media|-'
   'web|agent-edge|apps/web|agent-edge-walkthrough|migrate|BILIBI_DISPOSABLE_EDGE_DEMO=yes|-'
   'web|tenant-ai-switch|apps/web|tenant-ai-switch-walkthrough|migrate|BILIBI_DISPOSABLE_TENANT_AI_SWITCH_DEMO=yes|-'
-  'web|hold-ai-jobs|apps/web|hold-ai-jobs-walkthrough|migrate|BILIBI_DISPOSABLE_HOLD_AI_JOBS_DEMO=yes|-'
+  'web|hold-ai-jobs|apps/web|hold-ai-jobs-walkthrough|seed|BILIBI_DISPOSABLE_HOLD_AI_JOBS_DEMO=yes|-'
   'web|two-doors|apps/cli|two-doors-walkthrough|migrate|BILIBI_TWO_DOORS_DEMO=disposable|-'
   'web|tenant-settings|apps/web|tenant-settings-walkthrough|migrate|BILIBI_TENANT_SETTINGS_DEMO=disposable|-'
   'web|company-settings|apps/web|company-settings-walkthrough|migrate|BILIBI_COMPANY_SETTINGS_DEMO=disposable|-'

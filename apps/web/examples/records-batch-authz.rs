@@ -987,10 +987,12 @@ async fn main() -> Result<(), Failure> {
          INSERT INTO core_document_access(tenant_id,document_id,user_id,can_view,granted_by) VALUES
             (1, 301, 4, true, 4), (1, 301, 2, true, 4), (1, 302, 4, true, 4)
          ON CONFLICT DO NOTHING;
-         INSERT INTO core_activities(id,tenant_id,company_id,kind,subject,status,related_kind,related_id,shared,assignee_user_id,created_by) OVERRIDING SYSTEM VALUE VALUES
-            (401, 1, 1, 'note', 'Viewer Own Activity', NULL, NULL, NULL, false, 2, 2),
-            (402, 1, 1, 'note', 'Shared On Company', NULL, 'company', '1', true, 4, 4),
-            (403, 1, 1, 'note', 'Private Admin Activity', NULL, NULL, NULL, false, 4, 4)
+         INSERT INTO core_activities(id,tenant_id,company_id,subject,status,related_kind,related_id,shared,assignee_user_id,created_by) OVERRIDING SYSTEM VALUE VALUES
+            (401, 1, 1, 'Viewer Own Activity', NULL, NULL, NULL, false, 2, 2),
+            (402, 1, 1, 'Shared On Company', NULL, 'company', '1', true, 4, 4),
+            (403, 1, 1, 'Private Admin Activity', NULL, NULL, NULL, false, 4, 4)
+         ON CONFLICT DO NOTHING;
+         INSERT INTO core_activity_tags(tenant_id,activity_id,code) VALUES (1,401,'note'),(1,402,'note'),(1,403,'note')
          ON CONFLICT DO NOTHING;",
     ).await?;
 

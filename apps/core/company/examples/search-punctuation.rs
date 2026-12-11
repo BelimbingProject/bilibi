@@ -65,9 +65,15 @@ async fn everyday_matching(
     .await?;
     client
         .execute(
-            "INSERT INTO core_activities (id,tenant_id,company_id,kind,subject,status,priority,assignee_user_id,created_by) OVERRIDING SYSTEM VALUE VALUES
-         (3000030,1,1,'task','Quotation follow-up for Tansons','not_started','medium',$1,$1)",
+            "INSERT INTO core_activities (id,tenant_id,company_id,subject,status,priority,assignee_user_id,created_by) OVERRIDING SYSTEM VALUE VALUES
+         (3000030,1,1,'Quotation follow-up for Tansons','not_started','medium',$1,$1)",
             &[&manager.user()],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO core_activity_tags(tenant_id,activity_id,code) VALUES (1,3000030,'task')",
+            &[],
         )
         .await?;
     let found = async |db: &mut Db, text: &'static str, kind: &'static str| {
