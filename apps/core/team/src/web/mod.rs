@@ -508,12 +508,6 @@ impl State {
                 self.list.put_page(v["page"].as_str());
                 self.reload = true;
             }
-            "sort" => {
-                if self.id.is_some() || !self.list.next_sort(v["sort"].as_str().unwrap_or("")) {
-                    return Err(Error::Invalid);
-                }
-                self.reload = true;
-            }
             "grid" | "grid_subs" => {
                 let query = self.list.to_params();
                 let params = PageColumns::event_values(v)?;
