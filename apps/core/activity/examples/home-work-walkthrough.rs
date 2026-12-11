@@ -163,7 +163,38 @@ async fn main() -> Result<()> {
                 }),
             )
             .await?;
+        let note = activities
+            .create(
+                &mut tx,
+                &scope,
+                &Draft::event(&EventInput {
+                    common: Common {
+                        tags: vec![Shape::Note.tag()],
+                        title: "Shared note".into(),
+                        related: Some(company.clone()),
+                        shared: true,
+                        assignee: Some(scope.user()),
+                        ..Common::default()
+                    },
+                    ..EventInput::default()
+                }),
+            )
+            .await?;
         tx.commit().await?;
+        // The happened event a shared note records: version 2 carries the
+        // tags, and the version 1 fields are still there for its readers.
+        let client = db.get().await?;
+        let row = client
+            .query_one(
+                "SELECT version,payload FROM base_events WHERE tenant_id=1 AND name='core/activity.happened' AND payload->>'activity'=$1 ORDER BY id DESC LIMIT 1",
+                &[&note.id.to_string()],
+            )
+            .await?;
+        assert_eq!(row.get::<_, i32>(0), 2, "the happened payload is version 2");
+        let payload: serde_json::Value = row.get(1);
+        assert_eq!(payload["tags"], serde_json::json!(["note"]));
+        assert_eq!(payload["kind"], "note", "the version 1 field is kept");
+        assert_eq!(payload["happened"], "note.added");
     }
 
     let until = now

@@ -87,7 +87,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, REMINDER_EMAIL, provenance!(
 
 // The activity event subscribers (CX's customer timeline) read; README,
 // Events, documents the payload.
-inventory::submit! { Contribution::new(bilibi_events::EVENTS, crate::HAPPENED, provenance!(), &bilibi_events::EventType { version: 1 }) }
+inventory::submit! { Contribution::new(bilibi_events::EVENTS, crate::HAPPENED, provenance!(), &bilibi_events::EventType { version: 2 }) }
 
 const LIST_PATH: &str = "/activities";
 pub(crate) const CALENDAR_ADDRESS: &str = "/activities?display=calendar";
