@@ -144,8 +144,9 @@ impl Panel {
             kinds: kind_boxes("address", &format!("{prefix}-attach"), &[]),
             primary: Field::in_form("address", "is_primary")
                 .id(format!("{prefix}-attach-is-primary"))
-                .kind(InputKind::Checkbox)
-                .label("Primary address"),
+                .kind(InputKind::Switch)
+                .label("Primary address")
+                .value("false"),
             priority,
             cancel: small(
                 "attach-address-cancel",
@@ -232,9 +233,9 @@ impl Panel {
             kinds: kind_boxes("address", "create-address", &draft.kinds),
             primary: Field::in_form("address", "is_primary")
                 .id("create-address-is-primary")
-                .kind(InputKind::Checkbox)
+                .kind(InputKind::Switch)
                 .label("Primary address")
-                .checked(draft.primary),
+                .value(if draft.primary { "true" } else { "false" }),
             priority,
             cancel: small(
                 "create-address-cancel",

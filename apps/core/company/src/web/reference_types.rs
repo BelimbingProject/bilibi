@@ -723,9 +723,15 @@ impl ReferenceTypes {
                         ""
                     })
                     .id(format!("{}-active", spec.dom_field))
-                    .kind(InputKind::Checkbox)
+                    .kind(InputKind::Switch)
                     .label("Active")
-                    .checked(draft.values.get("is_active").map(String::as_str) == Some("true")),
+                    .value(
+                        if draft.values.get("is_active").map(String::as_str) == Some("true") {
+                            "true"
+                        } else {
+                            "false"
+                        },
+                    ),
             )?)
         };
         render(&FormView {
