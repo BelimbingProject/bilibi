@@ -39,14 +39,26 @@ impl DropZone {
         if self.accepts.is_empty() {
             return body;
         }
+        Html::raw(format!(
+            "<div id=\"{}\"{} class=\"contents\">{}</div>",
+            Html::text(id),
+            self.attributes(),
+            body,
+        ))
+    }
+
+    /// The zone's attributes for an element the page already draws, such as a
+    /// panel inside another page: empty for an inactive zone.
+    pub fn attributes(&self) -> Html {
+        if self.accepts.is_empty() {
+            return Html::EMPTY;
+        }
         let escape = |text: &str| Html::text(text).to_string();
         Html::raw(format!(
-            "<div id=\"{}\" data-drop-zone data-drop-accepts=\"{}\" data-drop-max=\"{}\" data-drop-label=\"{}\" class=\"contents\">{}</div>",
-            escape(id),
+            " data-drop-zone data-drop-accepts=\"{}\" data-drop-max=\"{}\" data-drop-label=\"{}\"",
             escape(&self.accepts.join(" ")),
             self.max,
             escape(&self.label),
-            body,
         ))
     }
 }

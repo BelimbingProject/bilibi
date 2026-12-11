@@ -337,6 +337,7 @@ pub(super) async fn list(
                 company.name.clone(),
                 add_to
                     .iter()
+                    .filter(|target| target.has_page())
                     .map(|target| AddToItem {
                         label: target.label.into(),
                         href: target.href(&[bilibi_records::Reference::new("company", id.clone())]),
