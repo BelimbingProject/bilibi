@@ -32,6 +32,7 @@ Two steps in the owning module, nothing anywhere else.
    bilibi_records::declare!("core/person", RecordKind::new("person", "persons", &RECORDS).page("/contacts/{id}"));
    ```
 
+   - When the Grid table's label is not a plain plural ("Defects and requests"), add `.singular("defect or feature request")` so people-facing text names one record correctly; without it the noun is the label with its plural ending stripped.
    - Add `base/records` to the descriptor `dependencies` and `bilibi-records.workspace = true` to `Cargo.toml`.
    - Core Person (`person`), Core Company (`company`), Core Address (`address`), Core User (`user`, staff accounts only) and Core Product (`product`) are registered.
 
@@ -60,7 +61,7 @@ An owner may override `RecordOwner::select` (and `select_many`) to refuse a new 
 | Accept a new reference | `check(client, scope, kind, id)` on the connection you already hold: your write's `tx.sql()` in a commit, and in a preview the `OperationClient` the plan hands you. Store the `Reference` it returns. |
 | Check visibility for a list | `readable_many(client, scope, kind, &ids)` (one kind) or `readable_references(client, scope, &references)` (mixed kinds) on the connection you already hold: follows redirects and calls each owner's batched `authorize_many` in chunks of `MAX_PER_KIND` (100), returning the readable input ids/references with no Grid projection and no second pool checkout. Unlike `resolve`, this does not apply Grid's label and table restrictions. |
 | Show references | `resolve(db, scope, &references)` → `Resolved { label, path, … }`, in the order given; `resolved.pill(id, framed)` gives the `RelatedRecord`. Holding a pooled connection already: `resolve_on(&tx, scope, &references)` on your `REPEATABLE READ` transaction. |
-| Pick a record | `search(scope, &kinds, text)` → hits; `records.picker_hits(&hits)` feeds `RecordPicker`, with a singular kind label only when the hits span several kinds. |
+| Pick a record | `search(scope, &kinds, text)` → hits; `records.picker_hits(&hits)` feeds `RecordPicker`, with a singular kind label only when the hits span several kinds. A kind whose table label is not a plain plural ("Defects and requests") declares `RecordKind::new(…).singular("defect or feature request")`; without it the label's ending is stripped. |
 | Filter your own counts and pages by an existing reference | `matching(tx, scope, kind, id)` → an owner-built `ReferenceMatch` subquery, or `None` for an unavailable source; see below. |
 | Who points here | `referrers(scope, kind, id)` → a count per holder table the reader may read, through Grid's bounded `summarize`, for the record `id` names now (a merged id counts its survivor's referrers); a malformed id of a mounted kind is refused. |
 | Merge two records (owner) | `redirect(tx, scope, kind, from, to)` in the owner's merge transaction, at `READ COMMITTED`. |
@@ -164,7 +165,7 @@ The browser half is `apps/base/ui/assets/drops.js`: the source frame tells the w
 
 ## Which kind an agent operation acts on
 
-`Records::kind_of_operation(key)` answers from the operation's registry key, with no declaration on the operation: `<module id with dots>.<verb>` belongs to the module's only kind (`core.company.get` is `company`), and `<module id with dots>.<kind>.<verb>` to the kind of that name (`finance.receivables.document.list`). Anything deeper (`core.company.relationship.list`) or from a module with several kinds and no kind segment belongs to no kind. The host edge records the answer with each agent request (`apps/web/README.md`), and the AI panel names it with `kind_nouns` (the Grid table's label, singular and plural). Name an operation's key after its kind and verb to have its requests counted.
+`Records::kind_of_operation(key)` answers from the operation's registry key, with no declaration on the operation: `<module id with dots>.<verb>` belongs to the module's only kind (`core.company.get` is `company`), and `<module id with dots>.<kind>.<verb>` to the kind of that name (`finance.receivables.document.list`). Anything deeper (`core.company.relationship.list`) or from a module with several kinds and no kind segment belongs to no kind. The host edge records the answer with each agent request (`apps/web/README.md`), and the AI panel names it with `kind_nouns` (the Grid table's label, and its singular: the kind's declared `.singular("…")` noun, else the label with its plural ending stripped). Name an operation's key after its kind and verb to have its requests counted.
 
 ## Agents
 
