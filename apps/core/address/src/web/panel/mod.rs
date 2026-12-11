@@ -65,9 +65,13 @@ fn profile(owner: PartyId) -> Profile {
     }
 }
 
-/// The attach dialog's draft and refusal.
+/// The attach dialog's draft: the typed search, the addresses it found, the
+/// address chosen from them and the refusal.
 #[derive(Default)]
 struct AttachDraft {
+    query: String,
+    hits: Vec<crate::Address>,
+    chosen: Option<crate::Address>,
     error: String,
 }
 /// The create-and-attach dialog's draft.
@@ -95,7 +99,6 @@ pub(super) struct Panel {
     sort_by: String,
     sort_dir: SortDir,
     attached: Vec<AttachedAddress>,
-    available: Vec<crate::Address>,
     countries: Vec<Choice>,
     can_manage: bool,
     read_only: bool,
@@ -138,7 +141,6 @@ impl Panel {
             sort_by: "label".into(),
             sort_dir: SortDir::Asc,
             attached: Vec::new(),
-            available: Vec::new(),
             countries: Vec::new(),
             can_manage: false,
             read_only: false,

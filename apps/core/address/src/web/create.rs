@@ -8,7 +8,7 @@
 //! one-line summary that opens itself on an error, and once Create is pressed
 //! the problems are listed above the form, each naming its field.
 use super::{
-    location::{Ids, LocationDraft, LABELS},
+    location::{Ids, LocationDraft},
     *,
 };
 use crate::{contributions::CREATE, model, AddressInput, FieldError, Location};
@@ -311,7 +311,6 @@ impl Create {
             location: self.location.render(
                 "address",
                 &IDS,
-                &LABELS,
                 &words,
                 &self.countries,
                 &self.errors,

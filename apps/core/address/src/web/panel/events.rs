@@ -1,6 +1,9 @@
 //! The panel's events. Each write calls the Address contract through `PageContracts`; a refusal
 //! becomes the panel notice and never an `Error` the host treats as fatal.
-use super::*;
+use super::{
+    forms::{ADDRESS, ATTACH_SEARCH},
+    *,
+};
 use crate::AttachmentInput;
 use bilibi_ui::CommitStatus;
 
@@ -18,14 +21,38 @@ impl Panel {
             "clear_notice" => self.notice = None,
             "open_attach_modal" if self.can_manage => {
                 self.notice = None;
-                self.available = self
-                    .pages
-                    .addresses
-                    .available(db, scope, self.owner, &None)
-                    .await?;
                 self.attach = Some(AttachDraft::default());
             }
             "close_attach_modal" => self.attach = None,
+            "search_attach_address" => {
+                let query = fields(ATTACH_SEARCH)?
+                    .remove("address_id_search")
+                    .unwrap_or_default();
+                self.search_attach(db, scope, query).await?;
+            }
+            "pick_attach_address" => {
+                let picked = value
+                    .get("record")
+                    .and_then(Value::as_str)
+                    .and_then(|record| ADDRESS.picked(record));
+                if let Some(draft) = &mut self.attach {
+                    draft.chosen = draft
+                        .hits
+                        .iter()
+                        .find(|a| Some(a.id.get()) == picked)
+                        .cloned();
+                    draft.error = if draft.chosen.is_some() {
+                        String::new()
+                    } else {
+                        "That address is no longer available. Search again.".into()
+                    };
+                }
+            }
+            "clear_attach_address" => {
+                if let Some(draft) = &mut self.attach {
+                    draft.chosen = None;
+                }
+            }
             "attach_address" => {
                 self.attach(db, scope, credential, &fields("address")?)
                     .await?
@@ -270,13 +297,14 @@ impl Panel {
             draft.error = "Select an address.".into();
             return Ok(());
         };
-        let Some(address_version) = self
-            .available
-            .iter()
-            .find(|a| a.id == address)
+        // Only the address chosen in this dialog, at the version it was found.
+        let Some(address_version) = draft
+            .chosen
+            .as_ref()
+            .filter(|a| a.id == address)
             .map(|a| a.version)
         else {
-            draft.error = "That address is no longer available. Reopen the picker.".into();
+            draft.error = "Select an address.".into();
             return Ok(());
         };
         let input = AttachmentInput {
@@ -319,6 +347,27 @@ impl Panel {
                 let message = self.refusal(&error, "Failed to attach address.");
                 self.notice(NoticeKind::Error, message);
             }
+        }
+        Ok(())
+    }
+    /// The addresses the typed text finds; nothing until something is typed.
+    async fn search_attach(&mut self, db: &Db, scope: &Scope, query: String) -> Result<()> {
+        if self.attach.is_none() {
+            return Ok(());
+        }
+        // The search reads at most 200 characters; longer text finds nothing more.
+        let query: String = query.chars().take(200).collect();
+        let hits = if query.trim().is_empty() {
+            Vec::new()
+        } else {
+            self.pages
+                .addresses
+                .available(db, scope, self.owner, &Some(query.trim().to_owned()))
+                .await?
+        };
+        if let Some(draft) = &mut self.attach {
+            draft.hits = hits;
+            draft.query = query;
         }
         Ok(())
     }
