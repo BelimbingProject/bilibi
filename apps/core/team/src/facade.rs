@@ -117,6 +117,9 @@ pub struct TeamQuery<'a> {
     pub kind: &'a str,
     /// Only the direct sub-teams of this team.
     pub parent: Option<i64>,
+    /// A column to order by: name, kind, members, parent or company.
+    pub sort: &'a str,
+    pub desc: bool,
     pub limit: i64,
     pub offset: i64,
 }
@@ -195,6 +198,14 @@ impl Teams {
             )
             .await?
             .get(0);
+        let order = match query.sort {
+            "kind" => "t.kind",
+            "members" => "(SELECT count(*) FROM core_team_members m WHERE m.tenant_id=t.tenant_id AND m.team_id=t.id)",
+            "parent" => "lower((SELECT p.name FROM core_teams p WHERE p.tenant_id=t.tenant_id AND p.id=t.parent_id))",
+            "company" => "lower((SELECT c.name FROM companies c WHERE c.tenant_id=t.tenant_id AND c.id=t.company_id))",
+            _ => "lower(t.name)",
+        };
+        let direction = if query.desc { "DESC" } else { "ASC" };
         let rows = client
             .query(
                 &format!(
@@ -205,7 +216,7 @@ impl Teams {
                      (SELECT count(*) FROM core_team_members m WHERE m.tenant_id=t.tenant_id AND m.team_id=t.id AND m.lead) AS lead_count, \
                      COALESCE((SELECT array_agg(x.name) FROM (SELECT u.name FROM core_team_members m JOIN users u ON u.tenant_id=m.tenant_id AND u.id=m.user_id \
                        WHERE m.tenant_id=t.tenant_id AND m.team_id=t.id AND m.lead ORDER BY lower(u.name),u.id LIMIT 3) x),'{{}}') AS leads \
-                     {predicate} ORDER BY lower(t.name),t.id LIMIT $6 OFFSET $7",
+                     {predicate} ORDER BY {order} {direction},t.id LIMIT $6 OFFSET $7",
                     seen_parent("t", "$5"),
                     seen("p", "$5")
                 ),

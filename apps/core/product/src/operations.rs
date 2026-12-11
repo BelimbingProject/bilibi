@@ -99,6 +99,8 @@ impl ReadHandler for Read {
                                 search: text(input, "search"),
                                 status: text(input, "status"),
                                 category: text(input, "category"),
+                                sort: "",
+                                desc: false,
                                 limit: size,
                                 offset: (page - 1) * size,
                             },

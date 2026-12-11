@@ -29,6 +29,15 @@ const SIZES: [u64; 3] = [25, 50, 100];
 const SUB_LIMIT: i64 = 25;
 static LIST_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
+        sortable: [
+            ("name".into(), SortDir::Asc),
+            ("kind".into(), SortDir::Asc),
+            ("members".into(), SortDir::Asc),
+            ("parent".into(), SortDir::Asc),
+            ("company".into(), SortDir::Asc),
+        ]
+        .into(),
+        default_sort: Some("name".into()),
         page_sizes: SIZES.to_vec(),
         filters: [
             ("kind".into(), Filter::string("")),
@@ -353,6 +362,8 @@ impl State {
                         search: "",
                         kind: "",
                         parent: Some(id),
+                        sort: "",
+                        desc: false,
                         limit: SUB_LIMIT,
                         offset: 0,
                     },
@@ -366,6 +377,8 @@ impl State {
                 search: &self.list.search,
                 kind: &self.list.filters["kind"],
                 parent,
+                sort: self.list.sort_by.as_deref().unwrap_or("name"),
+                desc: self.list.sort_dir == Some(SortDir::Desc),
                 limit,
                 offset,
             };
@@ -389,6 +402,8 @@ impl State {
                             search: &self.list.search,
                             kind: &self.list.filters["kind"],
                             parent,
+                            sort: self.list.sort_by.as_deref().unwrap_or("name"),
+                            desc: self.list.sort_dir == Some(SortDir::Desc),
                             limit,
                             offset,
                         },
@@ -493,6 +508,12 @@ impl State {
                 self.list.put_page(v["page"].as_str());
                 self.reload = true;
             }
+            "sort" => {
+                if self.id.is_some() || !self.list.next_sort(v["sort"].as_str().unwrap_or("")) {
+                    return Err(Error::Invalid);
+                }
+                self.reload = true;
+            }
             "grid" | "grid_subs" => {
                 let query = self.list.to_params();
                 let params = PageColumns::event_values(v)?;
@@ -501,24 +522,29 @@ impl State {
                 } else {
                     &mut self.sub_columns
                 };
-                if matches!(
-                    columns
-                        .handle(
-                            db,
-                            scope,
-                            &params,
-                            bilibi_grid::ViewCaller {
-                                contracts: &self.pages.contracts,
-                                credential,
-                                service: "core/team.pages",
-                                event: text(v, "type"),
-                                query,
-                            }
-                        )
-                        .await?,
-                    bilibi_grid::Outcome::Patch
-                ) {
-                    self.reload = true;
+                match columns
+                    .handle(
+                        db,
+                        scope,
+                        &params,
+                        bilibi_grid::ViewCaller {
+                            contracts: &self.pages.contracts,
+                            credential,
+                            service: "core/team.pages",
+                            event: text(v, "type"),
+                            query,
+                        },
+                    )
+                    .await?
+                {
+                    bilibi_grid::Outcome::Patch => self.reload = true,
+                    bilibi_grid::Outcome::Sort(key) => {
+                        if !self.list.next_sort(&key) {
+                            return Err(Error::Invalid);
+                        }
+                        self.reload = true;
+                    }
+                    bilibi_grid::Outcome::Update | bilibi_grid::Outcome::Noop => {}
                 }
             }
             "clear-flash" => self.flash = None,
