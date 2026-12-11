@@ -614,8 +614,10 @@ impl LiveState<Scope, Error> for Desks {
                                 .collect();
                         }
                         "desk_picker_pick" => {
-                            let target_id = params::positive_id(value["value"].as_str())
-                                .ok_or(Error::Invalid)?;
+                            let target_id = params::positive_id(
+                                value["record"].as_str().or_else(|| value["value"].as_str()),
+                            )
+                            .ok_or(Error::Invalid)?;
                             if let Some(pos) =
                                 self.selected.iter().position(|item| item.id == target_id)
                             {
@@ -632,8 +634,10 @@ impl LiveState<Scope, Error> for Desks {
                             }
                         }
                         "desk_picker_remove" => {
-                            let target_id = params::positive_id(value["value"].as_str())
-                                .ok_or(Error::Invalid)?;
+                            let target_id = params::positive_id(
+                                value["option"].as_str().or_else(|| value["value"].as_str()),
+                            )
+                            .ok_or(Error::Invalid)?;
                             self.selected.retain(|item| item.id != target_id);
                         }
                         "desk_assign_many" => {
