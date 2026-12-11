@@ -65,9 +65,9 @@ New tables, all tenant-scoped:
 
 ### Permissions and tenant isolation
 
-- `workflow.definition.view`, `workflow.definition.manage` and `workflow.definition.publish` are tenant capabilities. The owner decides who holds them; `tenant_owner` starts with all three. Platform operators keep `admin.workflow.definition.manage`.
+- `workflow.definition.view`, `workflow.definition.manage` and `workflow.definition.publish` are tenant capabilities. `tenant_owner` and the Tenant Admin role hold them; nobody else holds them by default, and a tenant may grant them to a custom role. Platform operators keep `admin.workflow.definition.manage`.
 - Every read and write takes the sealed `Scope`. Queries bind `tenant_id`. The editor receives only data the caller may read.
-- Publish is a protected write. It asks for 2FA when a step kind declares that its settings change money, send outside or grant access, or when the tenant policy requires it. The operation declares the step-up keys.
+- Publish is a protected write. It asks for 2FA only when a step kind declares a sensitive effect, such as a send to many people or a call out. A draft save and a plain edit do not. The operation declares the step-up keys.
 - A step kind may declare a capability. The editor hides a kind the reader cannot add and says why; the operation refuses it again.
 
 ### AI parity
@@ -86,7 +86,7 @@ The catalogue generates the input schema, so an agent cannot invent a step kind 
 
 ### The editor
 
-- One page per definition under Administration → Workflow. Tabs: Steps, Versions. History is a quiet disclosure.
+- One page per definition, reached from Administration → Workflow for operators and from the Tenant page for tenant-level definitions. One editor, two doors. Tabs: Steps, Versions. History is a quiet disclosure.
 - Read first. The published version is read-only. Edit starts a draft.
 - Step cards in an ordered list, with number, kind badge, summary, settings and outgoing paths.
 - Actions on each card: Edit, Remove, Move up, Move down, Add after. Add opens a dialog that groups the catalogue by kind.
@@ -99,13 +99,13 @@ The catalogue generates the input schema, so an agent cannot invent a step kind 
 
 The first slice is the process definition store, the catalogue, the editor page, the agent operations, history and rollback, with the CX journeys step kinds: send, wait, branch, task, split and exit.
 
+CX journeys already runs on Workflow runs (cx PR 862, after Platform #785). The first slice only moves the step kinds onto the catalogue.
+
 CX journeys:
 
 - registers the six step kinds with their settings and validators;
-- stores a Workflow definition key and version on each journey version, after a migration that creates one definition per existing journey version;
-- reads the published definition in its runner. It keeps its own runner, enrolment, status flow, queue timers and results until Workflow process runs accept a system principal (issue #785);
 - deletes the step form and its kind match, `split_fields`, the step renumbering code and the `steps` field of `cx.journeys.update`. The Workflow definition operations replace that field;
-- keeps the `Step` semantics, the run loop, the branch/split execution and the results.
+- keeps the `Step` semantics, the branch and split executors, the enrolment records and the results.
 
 ## Rejected alternatives
 
@@ -125,14 +125,13 @@ The migration is additive and keeps existing runs. Two definition sources exist 
 
 ## Revisit when
 
-- Workflow process runs accept a system principal (issue #785), so CX journeys can move its runner onto Workflow runs.
 - Status flows and edges move into the same tenant store.
 - A process needs a shape that an ordered list with named paths cannot show.
 
-## Open questions for the owner
+## Answers proposed, owner to confirm
 
-1. Should CX journeys move its runner onto Workflow runs in this slice, or keep it until #785?
-2. Do status flows and edges join this tenant store now, or in a later record?
-3. Who holds `workflow.definition.manage` and `workflow.definition.publish` besides `tenant_owner`?
-4. Should publish always ask for 2FA, or only when a step kind declares a sensitive effect?
-5. Is Administration → Workflow the right menu home?
+1. CX journeys already runs on Workflow runs, so the first slice only moves the step kinds onto the catalogue. (proposed, owner to confirm)
+2. Status flows and edges join the tenant store in a later record. (proposed, owner to confirm)
+3. `workflow.definition.*` holders: `tenant_owner` and the Tenant Admin role; nobody else by default, and a tenant may grant the keys to a custom role. (proposed, owner to confirm)
+4. Publish asks for 2FA only when a step kind declares a sensitive effect. (proposed, owner to confirm)
+5. Menu home: Administration → Workflow for operators and the Tenant page for tenant-level definitions; one editor, two doors. (proposed, owner to confirm)
