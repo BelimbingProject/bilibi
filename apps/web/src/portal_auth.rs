@@ -62,7 +62,7 @@ fn access(app: &App) -> Result<Arc<PortalService>, HttpError> {
 }
 /// The portal of the public site the request reached (its hostname names
 /// it), while the site is on.
-async fn site(db: &Db, app: &App) -> Result<Option<Site>, HttpError> {
+pub(crate) async fn site(db: &Db, app: &App) -> Result<Option<Site>, HttpError> {
     Ok(access(app)?.portal_site(db, &app.public_scope()?).await?)
 }
 /// The portal's paths. The hostname names the site, so no path carries its

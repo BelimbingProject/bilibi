@@ -4,16 +4,19 @@
 //! the host does not create a Person or a desk (ADR 19).
 //! A signed-in staff error renders the shared error card in the shell. A
 //! signed-out visitor, a request that is not a page, and a debug server error
-//! stay with the standalone document in `errors.rs`.
+//! stay with the standalone document in `errors.rs`. A portal address on the
+//! staff site is drawn the same way, with words that name the customer
+//! portal ([`portal_address`]).
 use crate::{errors, perf, App};
 use axum::{
-    http::{header, HeaderMap, StatusCode},
+    extract::State,
+    http::{header, HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_security::Scope;
 use bilibi_ui::page::PageChrome;
-use bilibi_ui::{Html, Page, PageVariant};
+use bilibi_ui::{ErrorCopy, Html, Page, PageVariant};
 
 /// The error card inside the shell when `scope` is signed in and the request
 /// asked for HTML. Anything else, including a server error in a debug build,
@@ -36,7 +39,70 @@ pub(crate) async fn recover(
         return Err(error);
     }
     let copy = bilibi_ui::copy_for(status.as_u16());
-    let card = bilibi_ui::error_card(status.as_u16()).map_err(|_| Error::Internal)?;
+    match card(db, app, scope, credential, path, framed, copy, status).await {
+        Ok(response) => Ok(response),
+        Err(_) => Err(error),
+    }
+}
+
+/// Every `/portal` address on the staff site. The portal is served on the
+/// public site only (ADR 34), so a staff router would otherwise answer a
+/// plain 404 whose way back is `/portal`, which fails again. A signed-in staff
+/// person gets, inside the shell, a card that names the customer portal and
+/// leads back to the workspace. Anyone else, and a request that is not a page,
+/// gets the bare 404 that `errors.rs` words the same way.
+pub(crate) async fn portal_address(
+    State(app): State<App>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let not_found = StatusCode::NOT_FOUND.into_response();
+    if method != Method::GET && method != Method::HEAD {
+        return not_found;
+    }
+    if !errors::accepts_html(&headers) {
+        return not_found;
+    }
+    // This request's unit of work (ADR 38).
+    let mut unit = app.pool.open();
+    let db = &mut unit;
+    let Ok(credential) = crate::token(&headers) else {
+        return not_found;
+    };
+    let Ok(scope) = app.security.guard(db, &credential).await else {
+        return not_found;
+    };
+    let framed = matches!(
+        headers.get("sec-fetch-dest").and_then(|h| h.to_str().ok()),
+        Some("iframe" | "frame")
+    );
+    card(
+        db,
+        &app,
+        &scope,
+        Some(&credential),
+        uri.path(),
+        framed,
+        bilibi_ui::staff_portal_copy(true),
+        StatusCode::NOT_FOUND,
+    )
+    .await
+    .unwrap_or(not_found)
+}
+
+/// `copy` as the shared error card inside the shell, answered with `status`.
+async fn card(
+    db: &mut Db,
+    app: &App,
+    scope: &Scope,
+    credential: Option<&str>,
+    path: &str,
+    framed: bool,
+    copy: ErrorCopy,
+    status: StatusCode,
+) -> Result<Response> {
+    let card = bilibi_ui::error_card(copy).map_err(|_| Error::Internal)?;
     let body = Html::render(&Page {
         id: "staff-error",
         variant: PageVariant::Detail,
@@ -44,7 +110,7 @@ pub(crate) async fn recover(
         body: card,
     })
     .map_err(|_| Error::Internal)?;
-    match document(
+    document(
         db,
         app,
         scope,
@@ -56,10 +122,6 @@ pub(crate) async fn recover(
         status,
     )
     .await
-    {
-        Ok(response) => Ok(response),
-        Err(_) => Err(error),
-    }
 }
 
 /// `body` in the workspace shell (or the framed root), with the session

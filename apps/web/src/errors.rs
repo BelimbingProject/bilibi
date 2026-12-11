@@ -305,15 +305,35 @@ pub async fn pages(
             }
         }
         bilibi_ui::debug_document(&report)
-    } else if bilibi_module_registry::contributions::in_portal(seen.uri.path()) {
+    } else if app.site == crate::Site::Public
+        && bilibi_module_registry::contributions::in_portal(seen.uri.path())
+    {
         // A customer never sees the staff application's way back (ADR 16).
-        bilibi_ui::portal_error_document(status.as_u16())
-    } else {
-        // The handler's unit has ended: the branding read is a unit of its own.
-        bilibi_ui::error_document(
-            status.as_u16(),
-            &app.branding.current(&app.pool.open()).await,
+        // The handler's unit has ended: the site read is a unit of its own.
+        let site = crate::portal_auth::site(&app.pool.open(), &app)
+            .await
+            .ok()
+            .flatten();
+        // `/portal` needs a customer session and an open portal; without
+        // either, the way back is the sign-in card, never the same failure.
+        let signed_in = site.is_some() && crate::portal::token(&seen.headers).is_ok();
+        bilibi_ui::portal_error_document(
+            bilibi_ui::portal_copy_for(status.as_u16(), signed_in),
+            site.as_ref().map(|site| site.title.as_str()),
+            site.as_ref().and_then(|site| site.logo_url.as_deref()),
         )
+    } else {
+        // A portal address on the staff site reaches here only without a
+        // staff session (`page_outcome::portal_address`).
+        let copy = if status == StatusCode::NOT_FOUND
+            && bilibi_module_registry::contributions::in_portal(seen.uri.path())
+        {
+            bilibi_ui::staff_portal_copy(false)
+        } else {
+            bilibi_ui::copy_for(status.as_u16())
+        };
+        // The handler's unit has ended: the branding read is a unit of its own.
+        bilibi_ui::error_document(copy, &app.branding.current(&app.pool.open()).await)
     };
     let Ok(document) = document else {
         return response;
