@@ -116,7 +116,7 @@ impl NamedKind<'_> {
 #[template(
     source = r#"{%- import "forms.html" as forms -%}<div id="{{ id }}" data-record-picker{% if form_choice %} data-record-picker-form{% endif %} class="space-y-1{% if !search.hint.is_empty() && !in_fact %} mb-3{% endif %}">
 {%- if let Some(pill) = selected -%}
-<div class="flex flex-wrap items-center gap-2"><span class="{% if in_fact %}sr-only{% else %}text-xs text-ink-muted{% endif %}">{{ label }}</span>{{ pill }}{{ self.clear() }}</div>{% if !form_choice %}{{ hidden }}{% endif %}{% call forms::errors(id=id, errors=errors) %}{% endcall %}
+<div class="flex flex-wrap items-center gap-2"><span class="{% if in_fact %}sr-only{% else %}text-xs text-ink-muted{% endif %}">{{ label }}{% if search.attrs.required %}<span aria-hidden="true" class="ml-0.5">*</span>{% endif %}</span>{{ pill }}{{ self.clear() }}</div>{% if !form_choice %}{{ hidden }}{% endif %}{% call forms::errors(id=id, errors=errors) %}{% endcall %}
 {%- else -%}
 {%- let combo = self.search_combobox() -%}
 {% call forms::combobox(combo=combo, server_search=true, query=query, pick_event=pick_event, key=key) %}{% endcall %}
@@ -149,6 +149,13 @@ impl RecordPicker {
     /// Explain what the chosen record is for, both before and after selection.
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
         self.search = self.search.hint(hint);
+        self
+    }
+    /// The form needs a record here: the label carries the required star
+    /// while searching and once one is chosen, and the search box is
+    /// `required`. The owner still refuses a save without one.
+    pub fn required(mut self) -> Self {
+        self.search.attrs.required = true;
         self
     }
     pub fn search_name(mut self, name: impl Into<String>) -> Self {
