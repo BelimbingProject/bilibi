@@ -1,6 +1,6 @@
 {%- import "forms.html" as forms -%}
 {#- The search is its own live form, so typing never resets the choices below it. -#}
-{{ notice|safe }}<form id="attach-address-search-form" data-event="search_attach_address" data-change class="ui-before ui-form" novalidate>{{ search|safe }}</form>
+{{ notice|safe }}<form id="attach-address-search-form" data-event="search_attach_address" data-change class="ui-before ui-form" novalidate>{{ search }}</form>
 <form id="attach-address-modal-form" data-event="attach_address" class="ui-form" novalidate>
 {#- A keyed slot, so the chosen address arriving never shifts the controls below it: live.js pairs unkeyed nodes by position. -#}
 <div id="attach-address-chosen">{% if let Some(field) = chosen %}{% call forms::input(field=field) %}{% endcall %}{% endif %}</div>
