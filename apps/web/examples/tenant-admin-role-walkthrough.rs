@@ -268,10 +268,23 @@ async fn main() -> Result<()> {
         )
         .await?
         .get(0);
+    let staff_role: i64 = checking
+        .query_one(
+            "SELECT id FROM roles WHERE tenant_id=1 AND code='staff' AND is_system",
+            &[],
+        )
+        .await?
+        .get(0);
     checking
         .execute(
             "DELETE FROM principal_roles WHERE tenant_id=1 AND user_id=$1",
             &[&staff],
+        )
+        .await?;
+    checking
+        .execute(
+            "INSERT INTO principal_roles(tenant_id,user_id,role_id) VALUES(1,$1,$2)",
+            &[&staff, &staff_role],
         )
         .await?;
     let owner_account = app.user.account(db, &scope, 2).await?;
@@ -306,6 +319,8 @@ async fn main() -> Result<()> {
         )
         .await?;
     println!("  renamed staff account {staff}");
+    app.user.unlink(db, &scope, staff).await?;
+    println!("  unlinked the Person of staff account {staff}");
 
     println!("== It cannot read another tenant");
     match app.user.account(db, &scope, 5).await {

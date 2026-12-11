@@ -185,6 +185,8 @@ It uses real grants, desks and Company authorization for two people with desks i
 
 `holds_everything_of(client, scope, target)` answers whether the actor holds everything `target` holds: tenant-wide, in the actor's current company and in each company where `target` has a company role. A target with a full-access role needs an actor with one; a named system principal compares its own grants and never covers a full-access account. It logs nothing.
 
+`holds_owner_authority(client, scope, target)` answers whether `target` holds more than everyday work that the actor lacks: a full-access role the actor does not have, or a key outside the tenant's Staff role that the actor does not reach in full, compared in the same companies. Editing an account's name or Person link and sending it password recovery refuse such a target (`AccountError::Outranked`), so Tenant Admin can look after Staff accounts but not Tenant Owners. Removing a membership and impersonation keep the stricter `holds_everything_of`. It logs nothing.
+
 - It is the subset rule `Grants::validate_assignment` applies when giving a role.
 - Call it from any write that lets one account set another's password or sign-in address, delete it or act as it. Otherwise the account is the way around the role rule. Core User's account writes and impersonation use it (`apps/core/user/README.md`, "Who may change whose account").
 

@@ -685,7 +685,7 @@ impl UserService {
         let account = read_account(tx.sql(), &scope, user, true)
             .await?
             .ok_or(LinkError::NotFound)?;
-        if !bilibi_authz::holds_everything_of(tx.sql(), &scope, user).await? {
+        if bilibi_authz::holds_owner_authority(tx.sql(), &scope, user).await? {
             return Err(Error::Refused(crate::AccountError::Outranked.to_string()).into());
         }
         if version.is_some_and(|version| account.version != version) {
