@@ -48,6 +48,7 @@ snake_case here.
   change fills the division and a single unambiguous locality and clears what
   was only suggested; typed values are never replaced. Use them; do not
   re-implement the cascade in a page.
+- Those forms share one location fieldset (`src/web/location.rs`): Country and State / province are searchable comboboxes that show each choice's name and code and find either.
 
 ## Owner attachments
 
@@ -61,7 +62,8 @@ Several owners may share one address.
 
 - Reads: `attached(owner)` (primary first, then priority, then id),
   `primary(owner)`, `available(owner, q)`
-  (the attach picker, 50 rows) and `detail(id)` with country/division names and
+  (the attach dialog's search as the person types, up to 50 matches on label,
+  street, locality, postcode or country) and `detail(id)` with country/division names and
   every live owner named through its owner. Archived companies' and retired
   Persons' addresses stay readable; `detail` flags those owners `read_only`.
 - Writes: `attach`, `create_and_attach` (a `manual`, `unverified` address
