@@ -385,8 +385,6 @@ impl Index {
                     event: "restore",
                     name: "key",
                     value: &format!("{key}@{}:{}", own.id, own.version),
-                    // A phone card has no tooltip: the name shows beside the icon.
-                    class: "ui-named-action",
                     ..IconButton::new("unarchive", "Restore the system label")
                 })?;
             }
