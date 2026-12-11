@@ -28,10 +28,10 @@ use bilibi_ui::{
         PageFuture, PageRequest,
     },
     params, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice, ColumnsOutcome,
-    CommitStates, CommitStatus, ConfirmDialog, CreateButton, Field, FilterToolbar, FlashMap,
-    FlexRow, FlexTable, Form, Header, Html, IconButton, IconKind, InlineEdit, InlineField,
-    InputKind, ListColumns, ListSpec, ListState, Modal, Pagination, RowMode, StatusKind,
-    TableEmpty, Toggle, ToolbarControl, NO_FLASH,
+    CommitStates, CommitStatus, ConfirmDialog, CreateButton, EmptyState, Field, FilterToolbar,
+    FlashMap, FlexRow, FlexTable, Form, Header, Html, IconButton, IconKind, InlineEdit,
+    InlineField, InputKind, ListColumns, ListSpec, ListState, Modal, Pagination, RowMode,
+    StatusKind, TableEmpty, Toggle, ToolbarControl, NO_FLASH,
 };
 use serde_json::{json, Value};
 use std::{
@@ -659,17 +659,29 @@ impl Index {
         table.framed = false;
         table.actions = edits;
         if counts.total_entries == 0 {
-            table.empty = Some(TableEmpty::Content(Html::text(
-                if pages.fields.record_types().next().is_none() {
-                    "No installed module offers custom fields yet."
-                } else if search.is_empty() && record_type.is_empty() && all_status {
-                    "No custom fields have been added."
-                } else if search.is_empty() && record_type.is_empty() {
-                    "No active custom fields. Include archived fields to see them."
-                } else {
-                    "No field matches this search."
-                },
-            )));
+            table.empty = Some(if pages.fields.record_types().next().is_none() {
+                TableEmpty::Content(Html::text("No installed module offers custom fields yet."))
+            } else if self.definitions.is_empty() {
+                // Nothing exists, archived or not: the next step is adding one.
+                let mut empty = EmptyState::missing("No custom fields have been added.", "");
+                if edits {
+                    empty.action = render(CreateButton {
+                        noun: "Field",
+                        id: "custom-field-new-empty",
+                        event: "new",
+                        button_type: "button",
+                        ..CreateButton::default()
+                    })?;
+                }
+                TableEmpty::State(empty)
+            } else if search.is_empty() && record_type.is_empty() && !all_status {
+                // Fields exist and none is active, so every one is archived.
+                TableEmpty::Content(Html::text(
+                    "No active custom fields. Include archived fields to see them.",
+                ))
+            } else {
+                TableEmpty::Content(Html::text("No field matches this search."))
+            });
         }
         let mut body = render(table)?;
         body.push(&render(Pagination::new(
