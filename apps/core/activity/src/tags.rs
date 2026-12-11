@@ -2,7 +2,8 @@
 //! tenant curates, held by their stable code in `core_activity_tags`. The four
 //! shape codes (`call`, `meeting`, `task`, `note`) are locked because module
 //! code reads them to know what an event is; every other tag is the tenant's
-//! own, and a meeting can carry "call" too without becoming a call.
+//! own. An event carries exactly one shape code; a free tag that used to be named
+//! like one was moved to `<code>-tag` by migration 013.
 use bilibi_picklists::{PickList, Start};
 
 /// The tenant-curated tags an activity carries: free text to the reader, a
