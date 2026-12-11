@@ -97,6 +97,14 @@ async fn main() -> Result<(), Failure> {
             .map(|v| v.input().clone()),
     );
     for (label, input) in [
+        ("no address fact", AddressInput::default()),
+        (
+            "label only",
+            AddressInput {
+                label: Some("Head office".into()),
+                ..AddressInput::default()
+            },
+        ),
         (
             "unknown country",
             AddressInput {

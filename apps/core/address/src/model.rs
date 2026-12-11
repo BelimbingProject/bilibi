@@ -464,8 +464,9 @@ fn text(
     value
 }
 
-/// Trim every fact, turn blanks into `None`, uppercase the country and check
-/// the shapes the schema enforces. Country/division existence is `location::check`.
+/// Trim every fact, turn blanks into `None`, uppercase the country, require
+/// at least one location fact and check the shapes the schema enforces.
+/// Country/division existence is `location::check`.
 pub fn normalize(input: &AddressInput) -> std::result::Result<AddressInput, Vec<FieldError>> {
     let mut errors = Vec::new();
     let country_iso =
@@ -531,6 +532,23 @@ pub fn normalize(input: &AddressInput) -> std::result::Result<AddressInput, Vec<
         parse_confidence,
         verification_status: Some(verification_status),
     };
+    // A label, a phone or provenance alone does not say where the address is.
+    if [
+        &normalized.line1,
+        &normalized.line2,
+        &normalized.line3,
+        &normalized.locality,
+        &normalized.postcode,
+        &normalized.country_iso,
+    ]
+    .iter()
+    .all(|fact| fact.is_none())
+    {
+        errors.push(FieldError::new(
+            "line1",
+            "Enter at least one address fact: a street line, a locality, a postcode or a country.",
+        ));
+    }
     if errors.is_empty() {
         Ok(normalized)
     } else {
