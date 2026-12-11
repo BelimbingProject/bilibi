@@ -709,6 +709,14 @@
     }
   }
 
+  // A pin, unpin or reorder that did not save is shown on screen and said to a
+  // screen reader; what is drawn stays the account's saved pins.
+  function pinUpdateFailed(shell) {
+    const message = 'Unable to update pinned pages.';
+    shell?.setPinAnnouncement(message);
+    window.BilibiUI?.flash('error', message);
+  }
+
   // The shared page header names its own address, including inside a tile.
   // Every document re-reads account state after another document changes it.
   class PagePins {
@@ -770,10 +778,12 @@
       try {
         const response = await accountRequest('/api/pins/toggle', {method: 'POST', body: JSON.stringify({label, url: this.address()})});
         if (!response.ok) throw new Error('Pin update failed');
+        const reply = await response.json();
         await this.refresh();
         this.channel.postMessage('changed');
+        this.shell?.setPinAnnouncement(`${reply.pinned ? 'Pinned' : 'Unpinned'} ${label}.`);
       } catch {
-        this.shell?.setPinAnnouncement('Unable to update pinned pages.');
+        pinUpdateFailed(this.shell);
       } finally { this.pending = false; }
     }
     async pinLayout(detail) {
@@ -836,6 +846,7 @@
       this.dropPinnedKey = null;
       this.pinOrderTurn = 0;
       this.pinOrderSaves = Promise.resolve();
+      this.savedPinOrder = null;
 
       this.onToggle = () => this.toggleSidebar();
       this.onBackdrop = () => this.closeDrawer();
@@ -1216,6 +1227,7 @@
         this.pagePins?.changed();
         this.setPinAnnouncement(`${reply.pinned ? 'Pinned' : 'Unpinned'} ${item.label}.`);
       } catch {
+        pinUpdateFailed(this);
         await this.refreshPins();
       } finally {
         this.pinning = false;
@@ -1233,17 +1245,22 @@
         if (!response.ok) throw new Error(`Pin read failed with status ${response.status}`);
         this.pinnedEntries = this.acceptServerPins((await response.json()).pins);
         this.redrawPinnedItems();
+        return true;
       } catch {
-        this.setPinAnnouncement('Unable to update pinned pages.');
+        // The failed change was already reported; the next one retries.
+        return false;
       }
     },
 
     // Saves the order of the pins and resolves to whether it was saved. Saves
     // run one after another, so the server ends on the newest order, and only
     // the newest reply is drawn, so a quick second move is not undone by the
-    // first one's reply.
-    reorderServerPins(pins) {
+    // first one's reply. `before` is the order drawn before the move; when the
+    // save fails and the saved pins cannot be re-read, the last saved order is
+    // drawn again.
+    reorderServerPins(pins, before) {
       const turn = ++this.pinOrderTurn;
+      this.savedPinOrder ??= before;
       const body = JSON.stringify({pins: pins.map((pin) => ({id: pin.pinId}))});
       this.pinOrderSaves = this.pinOrderSaves.then(() => this.savePinOrder(body, turn));
       return this.pinOrderSaves;
@@ -1255,12 +1272,25 @@
         if (!response.ok) throw new Error(`Pin reorder failed with status ${response.status}`);
         const pins = (await response.json()).pins;
         if (turn === this.pinOrderTurn) {
+          this.savedPinOrder = null;
           this.pinnedEntries = this.acceptServerPins(pins);
           this.redrawPinnedItems();
+        } else {
+          this.savedPinOrder = this.acceptServerPins(pins);
         }
+        // Other open documents re-read the saved order; this one drew it already.
+        this.pagePins?.channel.postMessage('changed');
         return true;
       } catch {
-        if (turn === this.pinOrderTurn) await this.refreshPins();
+        if (turn === this.pinOrderTurn) {
+          pinUpdateFailed(this);
+          const saved = this.savedPinOrder;
+          this.savedPinOrder = null;
+          if (!(await this.refreshPins()) && saved) {
+            this.pinnedEntries = saved;
+            this.redrawPinnedItems();
+          }
+        }
         return false;
       }
     },
@@ -1284,9 +1314,10 @@
       const reordered = this.pinnedEntries.filter((item) => item !== moved);
       const at = reordered.findIndex((item) => this.pinnedItemKey(item) === neighbour);
       reordered.splice(step < 0 ? at : at + 1, 0, moved);
+      const before = this.pinnedEntries;
       this.pinnedEntries = reordered;
       this.redrawPinnedItems();
-      const saving = this.reorderServerPins(reordered);
+      const saving = this.reorderServerPins(reordered, before);
       const turn = this.pinOrderTurn;
       const saved = await saving;
       // A later move speaks for itself.
@@ -1295,8 +1326,6 @@
       const position = keys.indexOf(key) + 1;
       if (saved && position > 0) {
         this.setPinAnnouncement(`Moved ${moved.label} to position ${position} of ${keys.length}.`);
-      } else if (!saved) {
-        this.setPinAnnouncement('Unable to update pinned pages.');
       }
     },
 
@@ -1407,8 +1436,9 @@
         const targetIndex = reordered.findIndex((item) => this.pinnedItemKey(item) === targetKey);
         if (dragged && targetIndex >= 0) {
           reordered.splice(targetIndex, 0, dragged);
+          const before = this.pinnedEntries;
           this.pinnedEntries = reordered;
-          this.reorderServerPins(reordered);
+          this.reorderServerPins(reordered, before);
         }
       }
       this.endPinnedDrag();
