@@ -249,6 +249,12 @@ async fn preview_update_on(
     let account = read_account(sql, &scope, user, false)
         .await?
         .ok_or_else(|| bilibi_agent_api::invalid("user_id", "is not an active member"))?;
+    if bilibi_authz::holds_owner_authority(sql, &scope, user).await? {
+        return Err(bilibi_agent_api::invalid(
+            "user_id",
+            AccountError::Outranked.to_string(),
+        ));
+    }
     if account.version != wanted_version {
         return Err(Error::Conflict.into());
     }

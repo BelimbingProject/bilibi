@@ -217,6 +217,7 @@ impl UserService {
         if version.is_some_and(|version| version != account.version) {
             return Err(AccountError::Conflict);
         }
+        Self::require_covered(tx, scope, user, capability == DELETE).await?;
         Ok(account)
     }
 
@@ -227,8 +228,14 @@ impl UserService {
         tx: &MutationTransaction<'_>,
         scope: &Scope,
         user: i64,
+        removal: bool,
     ) -> std::result::Result<(), AccountError> {
-        if bilibi_authz::holds_everything_of(tx.sql(), scope, user).await? {
+        let covered = if removal {
+            bilibi_authz::holds_everything_of(tx.sql(), scope, user).await?
+        } else {
+            !bilibi_authz::holds_owner_authority(tx.sql(), scope, user).await?
+        };
+        if covered {
             Ok(())
         } else {
             Err(AccountError::Outranked)
@@ -369,7 +376,6 @@ impl UserService {
         let account = self
             .open_account_write(tx, &scope, user, None, DELETE)
             .await?;
-        Self::require_covered(tx, &scope, user).await?;
         let tenant = scope.tenant();
         let actor = scope.user();
         tx

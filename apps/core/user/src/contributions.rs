@@ -57,6 +57,11 @@ inventory::submit! { Contribution::new(VOCABULARY, "core/user", Provenance { mod
         role("user_viewer", "User Viewer", "Read-only access to user management.", READ),
         role("user_editor", "User Editor", "Read-write access to user management.", ALL),
         role("tenant_owner", "Tenant Owner", "Contributed system role; reconciled explicitly", ALL),
+        // Runs the tenant's people and desks without owning it: read and update
+        // staff accounts, link a Person (the picker is admin.person.list) and
+        // give or take a desk. No account creation, invitation, deletion or
+        // credential key.
+        RoleDefinition::extension("tenant_admin", &[VIEW, UPDATE, DESK_MANAGE]),
     ],
     system_principals: &[],
 }) }

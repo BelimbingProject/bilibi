@@ -32,6 +32,8 @@ Use `RoleDefinition::extension` to add capability keys while leaving the role's 
 
 **Tenant Owner** (`tenant_owner`) administers the roles of its own tenant: it holds `admin.authz.role.*` and `admin.authz.capability.list`. A customer tenant's owner therefore opens Roles, gives any role whose every permission they hold (Staff always, by the boot rule above), makes a custom role or a copy, and finds Staff selected on the Invite User form.
 
+**Tenant Admin** (`tenant_admin`) runs a tenant's people and desks without owning it. It holds `tenancy.tenant.view` for the tenant page and its desk overview; `admin.user.view`, `admin.user.update` and `admin.user.desk.manage` to read and update staff accounts, link a Person and give or take a desk; `admin.person.list` to find the Person to link; and `admin.company.view`, `admin.company.update` and `admin.company.tenant-wide.manage` to open a company's Access panel, add or remove staff there, and reach every company of the tenant. Desk assignment proves `admin.company.update` on the target company, so a Tenant Admin can also edit the records of the companies it reaches; that is wider than desk management alone and a narrower desk key is tracked separately. It holds no role administration, so it can neither give Tenant Owner nor change the role it holds: giving a role still needs every permission it grants. It holds no ownership or deletion of the tenant, owner changes, billing or plan settings, impersonation, SCIM or SSO configuration, or credential and secret settings. Each module contributes its keys with `RoleDefinition::extension("tenant_admin", &[..])`.
+
 Deploying a contribution does not change stored role grants automatically:
 
 ```sh
@@ -182,6 +184,8 @@ It uses real grants, desks and Company authorization for two people with desks i
 ## Administering another account
 
 `holds_everything_of(client, scope, target)` answers whether the actor holds everything `target` holds: tenant-wide, in the actor's current company and in each company where `target` has a company role. A target with a full-access role needs an actor with one; a named system principal compares its own grants and never covers a full-access account. It logs nothing.
+
+`holds_owner_authority(client, scope, target)` answers whether `target` holds more than everyday work that the actor lacks: a full-access role the actor does not have, or a key outside the tenant's Staff role that the actor does not reach in full, compared in the same companies. Editing an account's name or Person link and sending it password recovery refuse such a target (`AccountError::Outranked`), so Tenant Admin can look after Staff accounts but not Tenant Owners. Removing a membership and impersonation keep the stricter `holds_everything_of`. It logs nothing.
 
 - It is the subset rule `Grants::validate_assignment` applies when giving a role.
 - Call it from any write that lets one account set another's password or sign-in address, delete it or act as it. Otherwise the account is the way around the role rule. Core User's account writes and impersonation use it (`apps/core/user/README.md`, "Who may change whose account").

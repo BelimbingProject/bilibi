@@ -875,6 +875,60 @@ pub async fn holds_everything_of(
     Ok(true)
 }
 
+/// Whether `target` holds authority beyond everyday work that the actor lacks:
+/// a full-access role the actor does not have, or a key outside the tenant's
+/// Staff role that the actor does not reach in full. Editing a name or a
+/// Person link on such an account is refused, so a desk administrator cannot
+/// change an owner, while an ordinary Staff account stays editable. Compared
+/// in the same companies as [`holds_everything_of`]. A read: nothing is logged.
+pub async fn holds_owner_authority(
+    client: &impl GenericClient,
+    scope: &Scope,
+    target: i64,
+) -> Result<bool> {
+    let everyday: BTreeSet<String> = client
+        .query(
+            "SELECT rc.capability FROM roles r JOIN role_capabilities rc ON rc.tenant_id=r.tenant_id AND rc.role_id=r.id WHERE r.tenant_id=$1 AND r.is_system AND r.code=$2",
+            &[&scope.tenant(), &crate::STAFF_ROLE],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get::<_, String>(0))
+        .collect();
+    let mut companies: BTreeSet<Option<i64>> = BTreeSet::new();
+    companies.insert(None);
+    companies.insert(scope.current_company().map(|id| id.get()));
+    for row in client
+        .query(
+            "SELECT DISTINCT company_id FROM effective_principal_roles WHERE tenant_id=$1 AND user_id=$2 AND company_id IS NOT NULL",
+            &[&scope.tenant(), &target],
+        )
+        .await?
+    {
+        companies.insert(Some(row.get::<_, i64>(0)));
+    }
+    let principal = match scope.principal() {
+        Some(principal) => Some(effective_system(client, scope.tenant(), principal).await?),
+        None => None,
+    };
+    for company in companies {
+        let held = effective_capabilities_in_company(client, scope, target, company).await?;
+        let actor = match &principal {
+            Some(grants) => grants.clone(),
+            None => effective_capabilities_in_company(client, scope, scope.user(), company).await?,
+        };
+        if (held.grant_all && !actor.grant_all)
+            || held
+                .allowed
+                .iter()
+                .any(|key| !everyday.contains(*key) && actor.reach_of(key) != Some(Reach::All))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Live named-role eligibility, including provider-managed effective roles.
 /// A grant-all capability never substitutes for membership in this role.
 pub async fn has_effective_role(
