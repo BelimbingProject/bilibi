@@ -846,6 +846,7 @@
       this.dropPinnedKey = null;
       this.pinOrderTurn = 0;
       this.pinOrderSaves = Promise.resolve();
+      this.savedPinOrder = null;
 
       this.onToggle = () => this.toggleSidebar();
       this.onBackdrop = () => this.closeDrawer();
@@ -1244,15 +1245,22 @@
         if (!response.ok) throw new Error(`Pin read failed with status ${response.status}`);
         this.pinnedEntries = this.acceptServerPins((await response.json()).pins);
         this.redrawPinnedItems();
-      } catch { /* The failed change was already reported; the next one retries. */ }
+        return true;
+      } catch {
+        // The failed change was already reported; the next one retries.
+        return false;
+      }
     },
 
     // Saves the order of the pins and resolves to whether it was saved. Saves
     // run one after another, so the server ends on the newest order, and only
     // the newest reply is drawn, so a quick second move is not undone by the
-    // first one's reply.
-    reorderServerPins(pins) {
+    // first one's reply. `before` is the order drawn before the move; when the
+    // save fails and the saved pins cannot be re-read, the last saved order is
+    // drawn again.
+    reorderServerPins(pins, before) {
       const turn = ++this.pinOrderTurn;
+      this.savedPinOrder ??= before;
       const body = JSON.stringify({pins: pins.map((pin) => ({id: pin.pinId}))});
       this.pinOrderSaves = this.pinOrderSaves.then(() => this.savePinOrder(body, turn));
       return this.pinOrderSaves;
@@ -1264,8 +1272,11 @@
         if (!response.ok) throw new Error(`Pin reorder failed with status ${response.status}`);
         const pins = (await response.json()).pins;
         if (turn === this.pinOrderTurn) {
+          this.savedPinOrder = null;
           this.pinnedEntries = this.acceptServerPins(pins);
           this.redrawPinnedItems();
+        } else {
+          this.savedPinOrder = this.acceptServerPins(pins);
         }
         // Other open documents re-read the saved order; this one drew it already.
         this.pagePins?.channel.postMessage('changed');
@@ -1273,7 +1284,12 @@
       } catch {
         if (turn === this.pinOrderTurn) {
           pinUpdateFailed(this);
-          await this.refreshPins();
+          const saved = this.savedPinOrder;
+          this.savedPinOrder = null;
+          if (!(await this.refreshPins()) && saved) {
+            this.pinnedEntries = saved;
+            this.redrawPinnedItems();
+          }
         }
         return false;
       }
@@ -1298,9 +1314,10 @@
       const reordered = this.pinnedEntries.filter((item) => item !== moved);
       const at = reordered.findIndex((item) => this.pinnedItemKey(item) === neighbour);
       reordered.splice(step < 0 ? at : at + 1, 0, moved);
+      const before = this.pinnedEntries;
       this.pinnedEntries = reordered;
       this.redrawPinnedItems();
-      const saving = this.reorderServerPins(reordered);
+      const saving = this.reorderServerPins(reordered, before);
       const turn = this.pinOrderTurn;
       const saved = await saving;
       // A later move speaks for itself.
@@ -1419,8 +1436,9 @@
         const targetIndex = reordered.findIndex((item) => this.pinnedItemKey(item) === targetKey);
         if (dragged && targetIndex >= 0) {
           reordered.splice(targetIndex, 0, dragged);
+          const before = this.pinnedEntries;
           this.pinnedEntries = reordered;
-          this.reorderServerPins(reordered);
+          this.reorderServerPins(reordered, before);
         }
       }
       this.endPinnedDrag();
