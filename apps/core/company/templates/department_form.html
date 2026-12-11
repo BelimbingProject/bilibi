@@ -3,7 +3,7 @@
 {%- import "components.html" as ui -%}
 {%- import "forms.html" as form -%}
 {%- if !no_types.is_empty() %}
-{{ no_types|safe }}
+{{ no_types }}
 <div class="ui-before flex justify-end gap-2">
 {% call ui::button(button_type="button", event="close_modal") %}Cancel{% endcall %}
 </div>
