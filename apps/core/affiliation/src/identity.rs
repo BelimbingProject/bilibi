@@ -143,7 +143,7 @@ pub async fn provision(
     if tx.context().actor.kind != "system" {
         return Err(Error::Forbidden);
     }
-    let input = validate(input)?;
+    let input = validate(input, None)?;
     let tenant = tx.context().tenant;
     bilibi_company::lock_account_company_in(tx.sql(), tenant, input.organisation_id)
         .await
@@ -158,7 +158,7 @@ pub async fn create(
 ) -> Result<Affiliation> {
     check_context(tx, scope)?;
     authorize_key(tx.sql(), scope, CREATE).await?;
-    let input = validate(input)?;
+    let input = validate(input, None)?;
     let masked = fields(tx.sql(), scope).await?;
     restricted_input(&input, &masked)?;
     bilibi_company::authorize_target(tx.sql(), scope, input.organisation_id.get(), CREATE).await?;
@@ -201,10 +201,10 @@ pub async fn update(
 ) -> Result<Affiliation> {
     check_context(tx, scope)?;
     authorize_key(tx.sql(), scope, UPDATE).await?;
-    let mut input = validate(&update.affiliation)?;
     let masked = fields(tx.sql(), scope).await?;
-    restricted_input(&input, &masked)?;
     let old = lock_existing(tx, scope, id, update.version, UPDATE).await?;
+    let mut input = validate(&update.affiliation, old.affiliation.work_phone.as_deref())?;
+    restricted_input(&input, &masked)?;
     if input.person_id != old.affiliation.person_id
         || input.organisation_id != old.affiliation.organisation_id
     {
@@ -505,7 +505,7 @@ pub async fn preview_contact(
     facts: &ContactFacts,
 ) -> Result<ContactFacts> {
     authorize_key(client, scope, CREATE).await?;
-    let facts = facts.validate()?;
+    let facts = facts.validate(None)?;
     bilibi_company::authorize_target(client, scope, facts.organisation_id.get(), CREATE).await?;
     preview_work(
         client,
@@ -570,7 +570,7 @@ impl crate::AffiliationService {
             work_phone: old.affiliation.work_phone.clone(),
             dates: old.affiliation.dates.clone(),
         }
-        .validate()?;
+        .validate(old.affiliation.work_phone.as_deref())?;
         let email = facts.work_email.ok_or(Error::Invalid)?;
         let affiliation = tx.mutate(move |sql| Box::pin(async move {
             let row = sql.query_one(&format!("UPDATE person_affiliations SET work_email=$3,version=version+1,updated_at=now() WHERE tenant_id=$1 AND id=$2 RETURNING {COLUMNS}"), &[&tenant,&id.get(),&email]).await?;

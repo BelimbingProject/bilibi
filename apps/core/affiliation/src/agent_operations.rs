@@ -446,6 +446,7 @@ impl WriteHandler for Write {
                 &bilibi_agent_api::optional_text_field(input, "title"),
                 &bilibi_agent_api::optional_text_field(input, "work_email"),
                 &bilibi_agent_api::optional_text_field(input, "work_phone"),
+                None,
             )
             .map_err(shape)?;
             let dates = dates(input)?;

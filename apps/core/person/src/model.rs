@@ -145,6 +145,21 @@ pub fn optional(value: &Option<String>) -> Option<String> {
 /// Shared owner validation; unknown/HR/account fields are already refused by
 /// PersonInput's serde contract. Callers still authorize and check restrictions.
 pub fn validate(input: &PersonInput) -> std::result::Result<PersonInput, Vec<FieldError>> {
+    validate_keeping(input, None)
+}
+/// A phone is digits with `+ - ( ) .` and spaces, and at least one digit.
+fn phone_shaped(phone: &str) -> bool {
+    phone.chars().any(|c| c.is_ascii_digit())
+        && phone
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '(' | ')' | '.' | ' '))
+}
+/// `validate`, except a phone equal to the one already stored is not
+/// re-checked for shape, so a contact saved before the rule stays editable.
+pub fn validate_keeping(
+    input: &PersonInput,
+    stored_phone: Option<&str>,
+) -> std::result::Result<PersonInput, Vec<FieldError>> {
     let input = PersonInput {
         name: input.name.trim().to_owned(),
         kind: input.kind,
@@ -171,6 +186,14 @@ pub fn validate(input: &PersonInput) -> std::result::Result<PersonInput, Vec<Fie
     }
     if input.phone.as_ref().is_some_and(|v| v.chars().count() > 64) {
         errors.push(error("phone", "must contain at most 64 characters"));
+    }
+    if let Some(phone) = &input.phone {
+        if !phone_shaped(phone) && stored_phone != Some(phone.as_str()) && !phone.contains('\0') {
+            errors.push(error(
+                "phone",
+                "must be a phone number, like +60 3 1234 5678",
+            ));
+        }
     }
     if input.name.contains('\0') || input.phone.as_ref().is_some_and(|v| v.contains('\0')) {
         errors.push(error("name", "contains an invalid character"));
