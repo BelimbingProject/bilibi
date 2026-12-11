@@ -243,7 +243,7 @@ async fn serve() -> Result<()> {
                 eprintln!("The public site must use a different hostname and bind address from the staff site");
                 return Err(Error::Invalid);
             }
-            let mut app = bilibi_web::App::new_server(&pool, &origin)?;
+            let app = bilibi_web::App::new_server(&pool, &origin)?;
             match app
                 .services
                 .get::<bilibi_base::system::Instances>(bilibi_base::system::SERVICE)?
@@ -309,7 +309,6 @@ async fn serve() -> Result<()> {
                     println!("Public site listening at {public_origin}");
                 }
             }
-            app.listen_address = Some(listen_host(&bind).into());
             // The start-up checks' unit ends before the server opens its own.
             drop(command);
             let executor = bilibi_base::queue::Executor::from_services(
@@ -423,15 +422,6 @@ fn launcher_start_seconds() -> Option<f64> {
         .ok()?
         .as_nanos();
     Some(now.saturating_sub(started) as f64 / 1e9)
-}
-
-/// The host part of a bind address (`127.0.0.1:3000` is `127.0.0.1`,
-/// `[::1]:3000` is `::1`), the "dev" status bar's listen address.
-fn listen_host(bind: &str) -> &str {
-    let host = bind.rsplit_once(':').map_or(bind, |(host, _)| host);
-    host.strip_prefix('[')
-        .and_then(|host| host.strip_suffix(']'))
-        .unwrap_or(host)
 }
 
 fn origin_host(origin: &str) -> Option<String> {

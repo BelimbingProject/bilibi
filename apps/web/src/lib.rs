@@ -78,9 +78,6 @@ pub struct App {
     pub site: Site,
     settings: Arc<bilibi_base::settings::Settings>,
     pub step_up: Arc<bilibi_base::step_up::StepUp>,
-    /// The host the server listens on, shown in the status bar;
-    /// the serving command sets it from `BIND_ADDR`.
-    pub listen_address: Option<Arc<str>>,
     pub services: Arc<bilibi_module_registry::Services>,
     pub company: Arc<bilibi_company::CompanyService>,
     pub user: Arc<bilibi_user::UserService>,
@@ -230,7 +227,6 @@ impl App {
             site: Site::Staff,
             settings,
             step_up,
-            listen_address: None,
             company,
             user,
             branding,
