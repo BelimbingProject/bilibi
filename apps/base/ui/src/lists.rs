@@ -12,8 +12,10 @@ use crate::list_state::{PageCounts, SortDir, FILTERS_FORM};
 use crate::Html;
 use askama::Template;
 
-/// Pagination controls under a list: the summary and, with more than one page,
-/// the rows-per-page select and previous/numbers/next. An empty list shows none.
+/// Pagination controls under a list: the summary; the rows-per-page select
+/// while the results outnumber the smallest size, so a larger chosen size can
+/// be changed back; and previous/numbers/next with more than one page. An
+/// empty list shows none.
 #[derive(Template, Clone, Debug)]
 #[template(
     source = r#"{% import "lists.html" as lists %}{% call lists::pagination(p=self) %}{% endcall %}"#,
@@ -57,6 +59,17 @@ impl<'a> Pagination<'a> {
                     .collect(),
             )
             .class("h-7 w-auto rounded-md border border-line bg-surface py-0 pl-2 pr-6 text-xs tabular-nums text-ink focus:border-brand-strong focus:outline-none focus:ring-1 focus:ring-brand-strong/30")
+    }
+
+    /// True while another size would change what the list shows: more than
+    /// one page, or more results than the smallest size holds.
+    pub fn shows_size(&self) -> bool {
+        self.counts.total_pages > 1
+            || self
+                .page_sizes
+                .iter()
+                .min()
+                .is_some_and(|smallest| self.counts.total_entries > *smallest)
     }
 
     pub fn steps(&self) -> Vec<Option<u64>> {
