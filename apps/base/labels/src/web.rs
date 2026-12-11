@@ -268,10 +268,18 @@ impl Index {
             subject.kind.key(),
             subject.id.replace('.', "-")
         );
-        // Each row's editor names the item it renames, then its shown text
-        // (the custom label, or the system label in its place), so a screen
-        // reader tells the rows apart (WCAG 2.5.3 Label in Name).
-        let label = format!("Custom label for {}", subject.default);
+        // Each row's editor names the item it renames by kind and trail, then
+        // its shown text (the custom label, or the system label in its place),
+        // so a screen reader tells the rows apart (WCAG 2.5.3 Label in Name).
+        let kind = subject.kind.noun().to_lowercase();
+        let label = if subject.trail.is_empty() {
+            format!("Custom label for {kind} {}", subject.default)
+        } else {
+            format!(
+                "Custom label for {kind} {} › {}",
+                subject.trail, subject.default
+            )
+        };
         let value = stored.map_or("", |stored| stored.label.as_str());
         let mut inline = InlineField::new(dom, "label", label, value)
             .version(stored.map_or_else(
