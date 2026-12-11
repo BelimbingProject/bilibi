@@ -28,7 +28,11 @@ fn prove(label: &str, passed: bool) -> Result<(), Failure> {
 async fn login(db: &mut Db, app: &bilibi_web::App) -> Result<Scope, Failure> {
     let login = app
         .user
-        .login(db, "admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
     Ok(app.security.guard(db, &login.token).await?)
 }
@@ -56,7 +60,10 @@ async fn main() -> Result<(), Failure> {
         .get::<MutationBoundary>("base/database.mutations")?;
     let team = {
         let mut tx = boundary
-            .begin(db.get_mut().await?, admin.mutation_context("walkthrough.team"))
+            .begin(
+                db.get_mut().await?,
+                admin.mutation_context("walkthrough.team"),
+            )
             .await?;
         let team = teams
             .create(
@@ -129,42 +136,38 @@ async fn main() -> Result<(), Failure> {
     )?;
     prove(
         "Leads carries the required mark before the first submit",
-        dialog.html.contains(
-            ">Leads<span aria-hidden=\"true\" class=\"ml-0.5\">*</span></label>"
-        ) && dialog.html.contains("aria-required=\"true\""),
+        dialog
+            .html
+            .contains(">Leads<span aria-hidden=\"true\" class=\"ml-0.5\">*</span></label>")
+            && dialog.html.contains("aria-required=\"true\""),
     )?;
-    prove(
-        "the People picker of Add members is not marked required",
-        {
-            let mut add = pages
-                .0
-                .mount(PageRequest {
-                    operation: "record",
-                    scope: Some(&admin),
-                    path: &path,
-                    query: &query,
-                    body: &[],
-                    framed: false,
-                    db,
-                })
-                .await?
-                .ok_or("the team record mounts no live state")?;
-            let event = json!({"type": "add_open"});
-            let html = add
-                .update(LiveRequest {
-                    db,
-                    scope: &admin,
-                    credential: "",
-                    input: LiveInput::Event(&event),
-                })
-                .await?
-                .html;
-            html.contains("team-add-people")
-                && !html.contains(
-                    ">People<span aria-hidden=\"true\" class=\"ml-0.5\">*</span></label>",
-                )
-        },
-    )?;
+    prove("the People picker of Add members is not marked required", {
+        let mut add = pages
+            .0
+            .mount(PageRequest {
+                operation: "record",
+                scope: Some(&admin),
+                path: &path,
+                query: &query,
+                body: &[],
+                framed: false,
+                db,
+            })
+            .await?
+            .ok_or("the team record mounts no live state")?;
+        let event = json!({"type": "add_open"});
+        let html = add
+            .update(LiveRequest {
+                db,
+                scope: &admin,
+                credential: "",
+                input: LiveInput::Event(&event),
+            })
+            .await?
+            .html;
+        html.contains("team-add-people")
+            && !html.contains(">People<span aria-hidden=\"true\" class=\"ml-0.5\">*</span></label>")
+    })?;
     println!("Teams page hints and required marks are proven.");
     Ok(())
 }
