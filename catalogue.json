@@ -411,25 +411,12 @@
         "commit": "e678b06233df7ca9af1ef1c27411818b5e2074e1"
       },
       "domain": {
-        "id": "commerce",
+        "id": "factory",
         "version": null,
-        "commit": "5271d24ae993d61ed702594ab510a53d5f667984"
+        "commit": "bf32058836a4840bd508a47cae3a951589338e23"
       },
-      "tested_at": "2026-12-11T10:50:20Z",
-      "run": "https://github.com/BelimbingProject/bilibi/actions/runs/48763280694"
-    },
-    {
-      "platform": {
-        "version": null,
-        "commit": "e678b06233df7ca9af1ef1c27411818b5e2074e1"
-      },
-      "domain": {
-        "id": "supply_chain",
-        "version": null,
-        "commit": "8c9e92d15a515663c48d0c7e583cfbbdad8d9112"
-      },
-      "tested_at": "2026-12-11T10:57:58Z",
-      "run": "https://github.com/BelimbingProject/bilibi/actions/runs/48763280694"
+      "tested_at": "2026-12-11T12:09:55Z",
+      "run": "https://github.com/BelimbingProject/bilibi/actions/runs/48774177601"
     },
     {
       "platform": {
@@ -441,8 +428,8 @@
         "version": null,
         "commit": "f1b29d36b9b97dce75ecb94248edae2f8fa20529"
       },
-      "tested_at": "2026-12-11T10:58:27Z",
-      "run": "https://github.com/BelimbingProject/bilibi/actions/runs/48763280694"
+      "tested_at": "2026-12-11T12:11:19Z",
+      "run": "https://github.com/BelimbingProject/bilibi/actions/runs/48774177601"
     },
     {
       "platform": {
@@ -450,12 +437,38 @@
         "commit": "e678b06233df7ca9af1ef1c27411818b5e2074e1"
       },
       "domain": {
-        "id": "factory",
+        "id": "commerce",
         "version": null,
-        "commit": "bf32058836a4840bd508a47cae3a951589338e23"
+        "commit": "5271d24ae993d61ed702594ab510a53d5f667984"
       },
-      "tested_at": "2026-12-11T10:59:43Z",
-      "run": "https://github.com/BelimbingProject/bilibi/actions/runs/48763280694"
+      "tested_at": "2026-12-11T12:12:43Z",
+      "run": "https://github.com/BelimbingProject/bilibi/actions/runs/48774177601"
+    },
+    {
+      "platform": {
+        "version": null,
+        "commit": "e678b06233df7ca9af1ef1c27411818b5e2074e1"
+      },
+      "domain": {
+        "id": "people",
+        "version": null,
+        "commit": "0a07b979a9b4ebd37d7b8529d54572669d1dbaa7"
+      },
+      "tested_at": "2026-12-11T12:14:52Z",
+      "run": "https://github.com/BelimbingProject/bilibi/actions/runs/48774177601"
+    },
+    {
+      "platform": {
+        "version": null,
+        "commit": "e678b06233df7ca9af1ef1c27411818b5e2074e1"
+      },
+      "domain": {
+        "id": "supply_chain",
+        "version": null,
+        "commit": "8c9e92d15a515663c48d0c7e583cfbbdad8d9112"
+      },
+      "tested_at": "2026-12-11T12:16:27Z",
+      "run": "https://github.com/BelimbingProject/bilibi/actions/runs/48774177601"
     },
     {
       "platform": {
@@ -467,8 +480,8 @@
         "version": null,
         "commit": "6e851ac716f526b87ecdd5533010fb7875f4d618"
       },
-      "tested_at": "2026-12-11T11:27:53Z",
-      "run": "https://github.com/BelimbingProject/bilibi/actions/runs/48763280694"
+      "tested_at": "2026-12-11T12:30:36Z",
+      "run": "https://github.com/BelimbingProject/bilibi/actions/runs/48774177601"
     }
   ]
 }
