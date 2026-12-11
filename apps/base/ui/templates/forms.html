@@ -152,7 +152,21 @@
 {#- A multi-select dropdown with an optional chip row; control is a bilibi_ui::MultiSelect.
     The trigger's aria-expanded is the only record of open: the list and the
     chevron derive from it in CSS, and the DisclosureDismiss hook writes it. -#}
+{#- The selected chip row of a multi-select, shared by the dropdown and the
+    chips-only row. standalone rows name themselves instead of the heading. -#}
+{% macro multi_chips(control, standalone) %}
+<div id="{{ control.id }}-chips" class="ui-multi-chips" data-chip-row role="list"{% if standalone %} aria-label="{{ control.display_label() }}"{% else %} aria-labelledby="{{ control.id }}-label"{% endif %}>
+{#- Every option has its chip, hidden while unticked, so the hook can follow a tick without a server round trip. -#}
+{% for option in control.options %}<span id="{{ control.id }}-chip-{{ option.value }}" role="listitem" data-selected-chip="{{ option.value }}" class="ui-multi-chip" title="{{ option.label }}"{% if !control.is_selected(option.value) %} hidden{% endif %}><span class="truncate">{{ option.label }}</span><button type="button" id="{{ control.id }}-chip-{{ option.value }}-remove" aria-label="Remove {{ option.label }}"{% if control.chips && !control.remove_event.is_empty() %} data-event="{{ control.remove_event }}" data-name="{{ control.name }}" data-option="{{ option.value }}"{% else %} data-remove-value="{{ option.value }}"{% endif %}{% if control.disabled() %} disabled{% endif %} class="ui-multi-remove ui-icon-button">{% call ui::icon(name="close", class="size-3") %}{% endcall %}</button></span>{% endfor %}
+<span data-chip-placeholder class="text-ink-subtle"{% if control.show_chips() %} hidden{% endif %}>{{ control.placeholder }}</span>
+<span data-chip-overflow class="ui-multi-overflow" hidden aria-hidden="true">…</span>
+</div>
+{% endmacro %}
+
 {% macro multi_select(control) %}
+{% if control.chips_only %}
+<div id="{{ control.id }}-wrapper" class="{{ control.wrapper() }}">{% call multi_chips(control=control, standalone=true) %}{% endcall %}</div>
+{% else %}
 <div id="{{ control.id }}-wrapper" data-hook="MultiSelect" class="relative floating-scope {{ control.wrapper() }}"{% if control.wrap_chips %} data-wrap-chips{% endif %}>
 <input type="hidden" name="{{ control.name }}" value=""{% if control.disabled() %} disabled{% endif %} />
 <div data-live-expanded class="{{ control.trigger_class() }}"{% if control.disabled() %} data-disabled{% endif %}>
@@ -160,12 +174,7 @@
 <div class="ui-multi-content">
 <div class="ui-multi-heading{% if control.in_fact %} invisible{% endif %}"><span id="{{ control.id }}-label" class="truncate">{{ control.display_label() }}{% if control.required %}<span aria-hidden="true" class="ml-0.5">*</span>{% endif %}</span><span id="{{ control.id }}-count" data-selected-count class="shrink-0">({{ control.selected_count() }} selected)</span></div>
 <span id="{{ control.id }}-chevron" class="ui-multi-chevron" aria-hidden="true">{% call ui::icon(name="chevron-down", class="size-4 text-ink-muted") %}{% endcall %}</span>
-<div id="{{ control.id }}-chips" class="ui-multi-chips" data-chip-row role="list" aria-labelledby="{{ control.id }}-label">
-{#- Every option has its chip, hidden while unticked, so the hook can follow a tick without a server round trip. -#}
-{% for option in control.options %}<span id="{{ control.id }}-chip-{{ option.value }}" role="listitem" data-selected-chip="{{ option.value }}" class="ui-multi-chip" title="{{ option.label }}"{% if !control.is_selected(option.value) %} hidden{% endif %}><span class="truncate">{{ option.label }}</span><button type="button" id="{{ control.id }}-chip-{{ option.value }}-remove" aria-label="Remove {{ option.label }}"{% if control.chips && !control.remove_event.is_empty() %} data-event="{{ control.remove_event }}" data-name="{{ control.name }}" data-option="{{ option.value }}"{% else %} data-remove-value="{{ option.value }}"{% endif %}{% if control.disabled() %} disabled{% endif %} class="ui-multi-remove ui-icon-button">{% call ui::icon(name="close", class="size-3") %}{% endcall %}</button></span>{% endfor %}
-<span data-chip-placeholder class="text-ink-subtle"{% if control.show_chips() %} hidden{% endif %}>{{ control.placeholder }}</span>
-<span data-chip-overflow class="ui-multi-overflow" hidden aria-hidden="true">…</span>
-</div>
+{% call multi_chips(control=control, standalone=false) %}{% endcall %}
 </div>
 </div>
 <div id="{{ control.id }}-options" tabindex="-1" class="ui-multi-options floating-list z-30 mt-1 max-h-60 min-w-56 overflow-y-auto rounded-xl border border-line bg-surface p-1.5 shadow-lg space-y-0.5 focus:outline-none">
@@ -175,6 +184,7 @@
 </div>
 {% call hint(id=control.id, text=control.hint) %}{% endcall %}{% call errors(id=control.id, errors=control.errors) %}{% endcall %}
 </div>
+{% endif %}
 {% endmacro %}
 
 {#- A radio group for two to five exclusive choices; group is a bilibi_ui::RadioGroup. -#}

@@ -1526,6 +1526,9 @@ pub struct MultiSelect {
     pub required: bool,
     /// Chip removals use the owner's explicit `remove_event` when true.
     pub chips: bool,
+    /// Draw only the chip row: no trigger, popup, count or hidden field. For a
+    /// search box that owns the choice and shows what it picked.
+    pub chips_only: bool,
     /// Allow chips to wrap; false keeps complete chips on one line with an ellipsis.
     pub wrap_chips: bool,
     pub remove_event: String,
@@ -1559,6 +1562,7 @@ impl MultiSelect {
             hint: String::new(),
             required: false,
             chips: false,
+            chips_only: false,
             wrap_chips: false,
             remove_event: String::new(),
             in_fact: false,
@@ -1633,6 +1637,13 @@ impl MultiSelect {
     pub fn chips(mut self, remove_event: impl Into<String>) -> Self {
         self.chips = true;
         self.remove_event = remove_event.into();
+        self
+    }
+
+    /// Draw only the chip row, without the trigger, popup, count or hidden
+    /// field: a search control elsewhere owns the choice.
+    pub fn chips_only(mut self) -> Self {
+        self.chips_only = true;
         self
     }
 
