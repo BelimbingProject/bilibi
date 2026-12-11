@@ -20,9 +20,6 @@ pub struct AuthLayout<'a> {
     /// operator's company, or that none is provisioned yet. `None` leaves the
     /// line out for cards other than sign-in.
     pub workspace: Option<LoginWorkspace>,
-    /// Which installation this is (`bilibi_system::Instance` badge), below
-    /// the wordmark and any company line.
-    pub instance: Html,
     pub flash: FlashMap<'a>,
 }
 

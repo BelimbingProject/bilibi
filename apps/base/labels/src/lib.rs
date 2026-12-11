@@ -87,7 +87,6 @@ inventory::submit! {
                 }).collect::<Result<std::collections::HashMap<_, _>, _>>()?;
                 discovery::bind(services.get("base/agent_api.registry")?, entries.iter().map(|entry| entry.id).zip(sections.iter().copied()).collect())?;
                 Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(customisations_web::Pages {
-                    settings: services.get("base/settings.store")?,
                     display: services.get("base/datetime.display")?, locales: services.get("base/locale.locales")?, directory: services.get("base/principal_directory.directory")?,
                     contracts: services.get(bilibi_agent_api::page::SERVICE)?, sections, previews,
                 }))))

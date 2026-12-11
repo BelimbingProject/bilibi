@@ -21,24 +21,6 @@ pub fn device_page(instance: &Instance) -> String {
     format!("{}{}", instance.origin, crate::DEVICE_PAGE)
 }
 
-/// One sentence naming this Bilibi once, then what a change here does. The
-/// role is spoken only once: a label that is just the role's name (`Dev` on a
-/// Dev copy) is not repeated.
-pub fn identity(instance: &Instance) -> String {
-    let role = instance.role;
-    let text = if instance.label.eq_ignore_ascii_case(role.label()) {
-        format!("This installation is {}. {}", role.kind(), role.effect())
-    } else {
-        format!(
-            "This installation is called \"{}\" and is {}. {}",
-            instance.label,
-            role.kind(),
-            role.effect()
-        )
-    };
-    text.trim_end().to_owned()
-}
-
 /// Sign-in and recovery guidance shared by the copy box and exported setup skill.
 // TODO(copy): the `core.agent.chat.show` sentence, the `ai_session_ended` sentence and the `chat_next` polling sentence.
 pub(super) fn connection_guidance(instance: &Instance) -> String {
@@ -66,12 +48,10 @@ pub fn prompt(instance: &Instance) -> String {
     let (address, name) = (address(instance), server_name(instance));
     format!(
         "Connect to my business application over MCP.\n\n\
-{identity}\n\
 Server name: {name}\n\
 Server URL: {address}\n\n\
 {guidance}\n\n\
 Tell me what `hello` returned, or the exact error.",
-        identity = identity(instance),
         guidance = connection_guidance(instance),
     )
 }

@@ -354,21 +354,6 @@ fn set_signed_out(app: &App, response: &mut Response, signed_out: bool) {
     }
 }
 
-/// The instance badge under the brand. A failed settings read degrades to no
-/// badge and is logged; it never fails a sign-in card.
-async fn instance_badge(db: &Db, app: &App) -> std::result::Result<Html, HttpError> {
-    match app.instance(db).await {
-        Ok(instance) => Ok(instance.badge().map_err(|_| Error::Internal)?),
-        Err(error) => {
-            bilibi_module_registry::server_log!(
-                Warning,
-                "warning: instance lookup failed: {error:?}"
-            );
-            Ok(Html::default())
-        }
-    }
-}
-
 async fn card<T: Template>(
     db: &Db,
     app: &App,
@@ -383,7 +368,6 @@ async fn card<T: Template>(
         body: Html::render(&card).map_err(|_| Error::Internal)?,
         brand: &brand,
         workspace,
-        instance: instance_badge(db, app).await?,
         flash,
     }
     .render()

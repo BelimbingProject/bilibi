@@ -1,8 +1,6 @@
-{#- The review inside the dialog (src/web.rs ReviewBody): the instance
-    banner first, so no one confirms a change on the wrong Bilibi, then what
+{#- The review inside the dialog (src/web.rs ReviewBody): what
     changes, the warnings, what will happen, the steps, and the code when
     the step-up window does not hold. -#}
-{{ banner|safe }}
 <p class="text-sm text-ink">{{ lead }}</p>
 <ul id="software-review-changes" class="mt-2 grid gap-1 text-sm">
 {% for line in lines %}<li class="{{ line.tone }}">{{ line.text }}{% if let Some(note) = line.note %}<span class="block text-xs font-normal text-ink-muted">{{ note }}</span>{% endif %}</li>{% endfor %}

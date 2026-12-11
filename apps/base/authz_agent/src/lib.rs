@@ -833,7 +833,6 @@ inventory::submit! {
         } }, bilibi_module_registry::Service { id: web::PAGES, factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
-                settings: services.get("base/settings.store")?,
             }))))
         } }],
     }

@@ -46,7 +46,6 @@ struct Pages {
     locales: Arc<bilibi_locale::Locales>,
     contracts: Arc<PageContracts>,
     step_up: Arc<bilibi_step_up::StepUp>,
-    instances: Arc<bilibi_system::Instances>,
 }
 struct State {
     pages: Pages,
@@ -298,14 +297,7 @@ impl State {
         };
         let activity = self.activity(&current, &display)?;
         let dialog = if let Some(input) = &self.pending {
-            let banner = self
-                .pages
-                .instances
-                .resolve(db)
-                .await?
-                .banner("oversight-review-instance", "")
-                .map_err(|_| Error::Internal)?;
-            let mut body = banner;
+            let mut body = Html::EMPTY;
             body.push(&render(Facts {
                 id: "oversight-review-facts",
                 items: vec![
@@ -736,7 +728,6 @@ pub(super) fn service(
         locales: s.get("base/locale.locales")?,
         contracts: s.get(bilibi_agent_api::page::SERVICE)?,
         step_up: s.get(bilibi_step_up::SERVICE)?,
-        instances: s.get(bilibi_system::SERVICE)?,
     }))))
 }
 macro_rules! route {($id:literal,$path:literal,$operation:literal,$cap:expr,$title:literal)=>{

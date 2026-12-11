@@ -40,7 +40,6 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub settings: Arc<bilibi_settings::Settings>,
     pub contracts: Arc<PageContracts>,
     pub sections: Vec<&'static CustomisationSection>,
     pub previews: HashMap<&'static str, &'static PreviewLink>,
@@ -65,7 +64,7 @@ impl Item {
 }
 #[derive(Template)]
 #[template(
-    source = r#"{% import "dialog.html" as dialog %}{% call dialog::confirm_dialog(id="customisations-confirm", consequence=title, detail=detail, body=banner, confirm=action.label, working="Working…", confirm_event=action.event, cancel_event="cancel_confirm", confirm_key=key) %}{% endcall %}"#,
+    source = r#"{% import "dialog.html" as dialog %}{% call dialog::confirm_dialog(id="customisations-confirm", consequence=title, detail=detail, confirm=action.label, working="Working…", confirm_event=action.event, cancel_event="cancel_confirm", confirm_key=key) %}{% endcall %}"#,
     ext = "html"
 )]
 struct UndoDialog<'a> {
@@ -73,7 +72,6 @@ struct UndoDialog<'a> {
     action: &'a UndoAction,
     key: String,
     detail: String,
-    banner: Html,
 }
 /// The company page.
 #[derive(Template)]
@@ -519,15 +517,6 @@ impl Index {
     }
     async fn render(&mut self, db: &mut Db, scope: &Scope) -> Result<String> {
         let (body, restricted) = self.current(db, scope).await?;
-        let client = db.get().await?;
-        let banner = if self.confirm.is_some() {
-            bilibi_system::Instance::resolve(&self.pages.settings, &**client)
-                .await?
-                .banner("customisation-review-instance", "mb-3")
-                .map_err(|_| Error::Internal)?
-        } else {
-            Html::EMPTY
-        };
         let dialog = if let Some((item, preview)) = &self.confirm {
             let action = item.action.ok_or(Error::Internal)?;
             render(UndoDialog {
@@ -539,7 +528,6 @@ impl Index {
                 action,
                 key: item.action_key(),
                 detail: format!("{} {}", action.detail, preview),
-                banner,
             })?
         } else {
             Html::EMPTY

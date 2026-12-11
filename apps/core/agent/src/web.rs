@@ -46,7 +46,7 @@ pub struct Pages {
     pub access: Arc<AgentAccess>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
-    /// Reads the instance label and colour for connection setup guidance.
+    /// Reads the stored role and address for connection setup guidance.
     pub settings: Arc<Settings>,
     /// `APP_ORIGIN`, the OAuth issuer; the MCP resource is `{origin}/mcp`.
     /// Never the request's Host header.

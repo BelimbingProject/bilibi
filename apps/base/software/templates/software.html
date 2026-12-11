@@ -5,7 +5,6 @@
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="software-page", variant=bilibi_ui::PageVariant::Detail) %}
 {{ header|safe }}
-{{ banner|safe }}
 {{ tabs|safe }}
 {#- A list keeps the shared gaps between toolbar, table and pager; the cards of Releases sit in a grid. -#}
 {% if list %}{{ content }}{% else %}<div class="ui-group-gap grid min-w-0 grid-cols-1">

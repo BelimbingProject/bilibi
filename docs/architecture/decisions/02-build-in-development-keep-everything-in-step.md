@@ -51,7 +51,7 @@ These tools do not install source modules into the running program. They install
 
 ### Server role
 
-**Dev, Staging and Production are values of one stored setting, `instance.role`.** Installation sets its initial value. Only a Core Administrator (`core_admin`) in the platform-operator organisation may change it, with a fresh 2FA code and an audit record. Changing the role changes the instance's identity and applicable warnings and 2FA rules; it moves no code or data and enables no server build.
+**Dev, Staging and Production are values of one stored setting, `instance.role`.** Installation sets its initial value. Only a Core Administrator (`core_admin`) in the platform-operator organisation may change it, with a fresh 2FA code and an audit record. Changing the role changes applicable 2FA, mail and software rules; it moves no code or data and enables no server build. The role is not announced in the interface (see `DESIGN.md`).
 
 ### Current implementation
 

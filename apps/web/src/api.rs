@@ -589,7 +589,6 @@ async fn descriptor(State(app): State<App>) -> Response {
             "mcp_endpoint": mcp_resource(&app),
             "device_authorization_endpoint": format!("{base}/oauth/device_authorization"),
             "verification_uri": format!("{base}{}", bilibi_agent::DEVICE_PAGE),
-            "instance": instance.agent_json(),
             "client_id": CLIENT_ID,
         }),
     )
