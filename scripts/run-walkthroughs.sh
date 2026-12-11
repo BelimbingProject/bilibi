@@ -213,6 +213,7 @@ WALKTHROUGHS=(
   'core|consent-portal|apps/core/consent|portal-consent-walkthrough|migrate|BILIBI_CONSENT_PORTAL_DEMO=disposable|-'
   'core|currency|apps/core/currency|currency-walkthrough|seed|BILIBI_CURRENCY_DEMO=disposable|-'
   'core|team-reads|apps/core/team|team-reads-walkthrough|fixture-seed|BILIBI_TEAM_READS=disposable|-'
+  'core|team-page|apps/core/team|team-page-walkthrough|fixture-seed|BILIBI_TEAM_PAGE=disposable|-'
   'core|team-roles|apps/core/team|team-roles-walkthrough|fixture-seed|BILIBI_TEAM_ROLES=disposable|-'
   'core|document-audit|apps/core/document|audit-coverage|fixture-seed|BILIBI_DOCUMENT_AUDIT=disposable BILIBI_DOCUMENT_AUDIT_ROOT=@/documents|-'
   'core|document-linked-event|apps/core/document|linked-event-walkthrough|fixture-seed|BILIBI_DOCUMENT_EVENTS=disposable BILIBI_DOCUMENT_EVENTS_ROOT=@/documents|-'

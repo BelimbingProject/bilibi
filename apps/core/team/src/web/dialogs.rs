@@ -33,33 +33,35 @@ fn errors(errors: &BTreeMap<String, Vec<String>>, key: &str) -> Vec<String> {
     errors.get(key).cloned().unwrap_or_default()
 }
 /// The shared staff picker of both dialogs.
-fn picker(id: &str, name: &str, label: &str, picker: &Picker) -> Result<Html> {
-    render(
-        SearchMultiSelect::new(
-            id,
-            name,
-            label,
-            "staff_search",
-            "staff_pick",
-            "staff_remove",
-        )
-        .query(&picker.query)
-        .selected(
-            picker
-                .selected
-                .iter()
-                .map(|(id, name)| SearchMultiOption::new(id.to_string(), name))
-                .collect(),
-        )
-        .results(
-            picker
-                .hits
-                .iter()
-                .map(|hit| SearchMultiOption::new(hit.id.to_string(), &hit.name))
-                .collect(),
-        )
-        .wrap_chips(),
+fn picker(id: &str, name: &str, label: &str, picker: &Picker, required: bool) -> Result<Html> {
+    let mut control = SearchMultiSelect::new(
+        id,
+        name,
+        label,
+        "staff_search",
+        "staff_pick",
+        "staff_remove",
     )
+    .query(&picker.query)
+    .selected(
+        picker
+            .selected
+            .iter()
+            .map(|(id, name)| SearchMultiOption::new(id.to_string(), name))
+            .collect(),
+    )
+    .results(
+        picker
+            .hits
+            .iter()
+            .map(|hit| SearchMultiOption::new(hit.id.to_string(), &hit.name))
+            .collect(),
+    )
+    .wrap_chips();
+    if required {
+        control = control.required();
+    }
+    render(control)
 }
 pub(super) fn create(
     state: &State,
@@ -112,6 +114,7 @@ pub(super) fn create(
         "team[leads][]",
         "Leads",
         &d.leads,
+        true,
     )?);
     let mut actions = button("Cancel", "close_new")?;
     actions.push(&submit("Create team", "Creating…")?);
@@ -153,6 +156,7 @@ pub(super) fn add(state: &State, d: &AddDraft) -> Result<Html> {
         "add[user_ids][]",
         "People",
         &d.people,
+        false,
     )?);
     let mut actions = button("Cancel", "close_add")?;
     actions.push(&submit("Add to team", "Adding…")?);
