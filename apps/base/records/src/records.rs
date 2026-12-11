@@ -193,10 +193,16 @@ impl Records {
             }
         })
     }
-    /// The singular and plural lower-case nouns people use for a kind, from
-    /// its Grid table's label ("Contacts": "contact", "contacts").
+    /// The singular and plural lower-case nouns people use for a kind. The
+    /// plural is its Grid table's label ("Contacts": "contacts"). The singular
+    /// is the kind's declared `RecordKind::singular` when it has one, and
+    /// otherwise the plural with its ending stripped ("contact"), which only
+    /// suits a label that is a plain plural.
     pub fn kind_nouns(&self, key: &str) -> (String, String) {
         let plural = self.kind_label(key).to_lowercase();
+        if let Some(noun) = self.kind(key).and_then(|kind| kind.singular) {
+            return (noun.to_owned(), plural);
+        }
         let singular = if let Some(stem) = plural.strip_suffix("ies") {
             format!("{stem}y")
         } else if let Some(stem) = ["sses", "xes", "ches", "shes"]
