@@ -83,6 +83,29 @@ pub struct SystemTaskInput {
     pub task: EventInput,
 }
 
+/// One event a named system principal creates for an originating account.
+/// The event's tags decide its shape, exactly as for a person.
+pub struct SystemEventInput {
+    pub company: bilibi_party_ids::OrganisationId,
+    pub originating_user: i64,
+    pub event: EventInput,
+}
+
+/// A verified call event a named system principal creates for an originating
+/// account: the locked `call` tag, its direction and outcome, and times that
+/// a held call has already ended by.
+pub struct SystemCallInput {
+    pub company: bilibi_party_ids::OrganisationId,
+    pub originating_user: i64,
+    pub common: Common,
+    pub starts_at: jiff::Timestamp,
+    pub ends_at: jiff::Timestamp,
+    /// Whether the call happened (held) or is planned (scheduled).
+    pub held: bool,
+    pub outcome: Option<String>,
+    pub direction: Direction,
+}
+
 /// Base Records, for the shared-activity rule inside `base/records`' own
 /// access check of an activity, which has no facade to reach.
 static RECORDS: OnceLock<Arc<Records>> = OnceLock::new();
@@ -517,6 +540,27 @@ impl Activities {
     ) -> WriteResult<Activity> {
         let scope = self.fresh(tx.sql(), scope).await?;
         self.store().create_system_task(tx, &scope, input).await
+    }
+    /// Creates one event, its shape from its tags, as a named system principal.
+    pub async fn create_system_event(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        input: SystemEventInput,
+    ) -> WriteResult<Activity> {
+        let scope = self.fresh(tx.sql(), scope).await?;
+        self.store().create_system_event(tx, &scope, input).await
+    }
+    /// Creates a verified call event (the locked `call` tag, direction,
+    /// outcome and times) as a named system principal.
+    pub async fn create_system_call(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        input: SystemCallInput,
+    ) -> WriteResult<Activity> {
+        let scope = self.fresh(tx.sql(), scope).await?;
+        self.store().create_system_call(tx, &scope, input).await
     }
     /// What `update` would store, with no write.
     pub async fn preview_update(

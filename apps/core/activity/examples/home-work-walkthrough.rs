@@ -3,7 +3,14 @@
 //! record page they loaded.
 use bilibi_activity::{
     Activities, Common, Direction, Draft, EventInput, MyWork, Reference, Shape, Status,
+    SystemCallInput, SYSTEM_CREATE,
 };
+use bilibi_authz::{
+    SystemAuthentication, SystemPrincipalDefinition, SystemScope, VocabularyContribution,
+    VOCABULARY,
+};
+use bilibi_module_registry::{Contribution, Provenance};
+use bilibi_party_ids::OrganisationId;
 use bilibi_records::Records;
 use bilibi_web::App;
 use jiff::{Timestamp, ToSpan};
@@ -11,6 +18,13 @@ use std::{env, sync::Arc};
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
+
+/// A named worker the walkthrough lets create a verified call event.
+const CALLER: &str = "walkthrough-caller";
+inventory::submit! { Contribution::new(VOCABULARY, "walkthrough.system-caller", Provenance { module: "base/authz", source: file!(), line: line!() }, &VocabularyContribution {
+    domains: &[], verbs: &[], capabilities: &[], roles: &[],
+    system_principals: &[SystemPrincipalDefinition { name: CALLER, capabilities: &[SYSTEM_CREATE] }],
+}) }
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -46,6 +60,67 @@ async fn main() -> Result<()> {
     let activities: Arc<Activities> = app.services.get(bilibi_activity::SERVICE)?;
     let records: Arc<Records> = app.services.get(bilibi_records::SERVICE)?;
     let now = Timestamp::now();
+    // A system principal with the system-create key writes a verified call:
+    // the locked call tag, its direction and outcome, and a held call that
+    // has already ended.
+    let grants = app
+        .services
+        .get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
+    // The fixture's administrator (account 4) makes the grant; the manager
+    // then works as the system principal it names.
+    let administrator = {
+        let client = db.get_mut().await?;
+        let authentication = app
+            .services
+            .get::<bilibi_tenancy::Authentication>("base/tenancy.authentication")?;
+        authentication
+            .authenticate(&**client, 1, 4, String::new())
+            .await?
+    };
+    grants
+        .set_system(db, &administrator, CALLER, SYSTEM_CREATE, Some(true))
+        .await?;
+    let system_call = {
+        let client = db.get_mut().await?;
+        let identity = SystemScope::rehydrate(&**client, scope.tenant(), Some(CALLER)).await?;
+        let authentication = app
+            .services
+            .get::<bilibi_tenancy::Authentication>("base/tenancy.authentication")?;
+        let system = authentication.for_system(&**client, &identity).await?;
+        let mut tx = app
+            .mutations
+            .begin(
+                &mut *client,
+                identity.mutation_context("activity.home-work.system"),
+            )
+            .await?;
+        let call = activities
+            .create_system_call(
+                &mut tx,
+                &system,
+                SystemCallInput {
+                    company: OrganisationId::new(1)?,
+                    originating_user: scope.user(),
+                    common: Common {
+                        title: "System logged call".into(),
+                        ..Common::default()
+                    },
+                    starts_at: now.checked_sub(jiff::SignedDuration::from_hours(1))?,
+                    ends_at: now.checked_sub(jiff::SignedDuration::from_mins(30))?,
+                    held: true,
+                    outcome: Some("verified".into()),
+                    direction: Direction::Inbound,
+                },
+            )
+            .await?;
+        tx.commit().await?;
+        call
+    };
+    assert_eq!(system_call.tags, vec![Shape::Call.tag()]);
+    assert_eq!(system_call.status, Some(Status::Held));
+    assert_eq!(system_call.direction, Some(Direction::Inbound));
+    assert_eq!(system_call.assignee_user_id, scope.user());
+
     let company = Reference::new("company", "1");
     {
         let client = db.get_mut().await?;
