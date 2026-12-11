@@ -956,6 +956,9 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
 [data-board-scroller]::-webkit-scrollbar-track:horizontal { background: var(--color-surface-sunken); }
 .flex-table [data-viewport]::-webkit-scrollbar-thumb:horizontal,
 [data-board-scroller]::-webkit-scrollbar-thumb:horizontal { background: var(--color-ink-subtle); border: 3px solid var(--color-surface-sunken); border-radius: 6px; }
+/* Chrome 158 ignores ::-webkit-scrollbar, so the board also names the track
+ * and thumb with the standard property; older WebKit takes the rules above. */
+[data-board-scroller] { scrollbar-color: var(--color-ink-subtle) var(--color-surface-sunken); }
 
 /* The notch of an unframed table sits its own height (`h-3.5`, 14 px) above
  * the table, out of flow. The frame reserves 16 px for it, inside the card,
