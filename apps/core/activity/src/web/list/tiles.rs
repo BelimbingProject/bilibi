@@ -5,7 +5,7 @@
 //! calendar slot is for. A child of `list.rs`, so it shares `Index`'s state.
 use super::Index;
 use crate::web::{refusal, render, sentences, urgency, Clock, Refusal};
-use crate::{Activity, Filter, Kind, Sort, State, Status};
+use crate::{Activity, Filter, Shape, Sort, State, Status};
 use askama::Template;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
@@ -52,7 +52,7 @@ pub(super) struct Slot {
     /// for More options so the full form opens with it.
     pub title: String,
     /// The kind the draft was last saved or expanded as.
-    pub kind: Kind,
+    pub kind: Shape,
     /// The field errors of a refused save, by field key.
     pub errors: std::collections::BTreeMap<String, Vec<String>>,
     /// The owner's message for a refusal that names no field.
@@ -74,7 +74,7 @@ impl Slot {
             follows: Some(end.duration_since(start)),
             assignee,
             title: String::new(),
-            kind: Kind::Meeting,
+            kind: Shape::Meeting,
             errors: Default::default(),
             notice: String::new(),
         }
@@ -87,7 +87,7 @@ impl Slot {
         if let Some(title) = form.get("title") {
             self.title = title.chars().take(160).collect();
         }
-        if let Some(kind) = form.get("kind").and_then(|kind| Kind::parse(kind)) {
+        if let Some(kind) = form.get("kind").and_then(|kind| Shape::parse(kind)) {
             self.kind = kind;
         }
         let mut time = |key: &str| -> Result<Option<jiff::Timestamp>> {
@@ -124,7 +124,7 @@ impl Slot {
 
 /// The tiles' columns: a task's statuses, each with how many of `tasks` hold it.
 pub(super) fn board_columns(tasks: &[Activity]) -> Vec<BoardColumn> {
-    Kind::Task
+    Shape::Task
         .statuses()
         .iter()
         .map(|status| {
@@ -194,7 +194,7 @@ impl Index {
             Err(Error::NotFound | Error::Forbidden) => return missing(),
             Err(error) => return Err(error),
         };
-        if activity.kind != Kind::Task {
+        if activity.shape() != Shape::Task {
             return Ok(Err("Only a task has a status to move.".to_owned()));
         }
         if activity.status.map(Status::code) != Some(change.from.as_str()) {
@@ -202,7 +202,7 @@ impl Index {
                 "The task moved since the page was drawn. Look at it again.".to_owned(),
             ));
         }
-        let Some(to) = Status::parse(&change.to).filter(|to| Kind::Task.statuses().contains(to))
+        let Some(to) = Status::parse(&change.to).filter(|to| Shape::Task.statuses().contains(to))
         else {
             return Ok(Err("Choose a column to move the task to.".to_owned()));
         };
@@ -243,7 +243,7 @@ impl Index {
         clock: &Clock,
     ) -> Result<(Html, HashMap<String, String>, usize)> {
         let mut filter = self.filter();
-        filter.kind = Some(Kind::Task);
+        filter.kind = Some(Shape::Task);
         filter.sort = Sort::When;
         filter.page = 1;
         let open = Filter {
@@ -271,7 +271,7 @@ impl Index {
         let names = self.pages.names(db, scope, &people).await?;
         let may_create = self.pages.activities.may_create(db, scope).await?;
         let edit_all = may_create && self.pages.activities.may_edit_all(db, scope).await?;
-        let targets: Vec<&str> = Kind::Task
+        let targets: Vec<&str> = Shape::Task
             .statuses()
             .iter()
             .map(|status| status.code())

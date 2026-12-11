@@ -26,7 +26,7 @@ pub(crate) async fn guest_mail(
     (activity, sender, when): (&Activity, &str, &str),
     described: bool,
 ) -> Result<(String, String)> {
-    let kind = activity.kind.label().to_lowercase();
+    let kind = activity.shape().label().to_lowercase();
     let mut values = vec![
         ("sender_name", Value::Text(sender)),
         ("kind", Value::Text(&kind)),
@@ -97,7 +97,7 @@ const GUEST_ALL: &[&str] = &[
 ];
 const GUEST_VARIABLES: &[Variable] = &[
     Variable::text("sender_name", "Sender's name", "Ahmad Faiz", GUEST_ALL),
-    Variable::text("kind", "Kind of activity", "meeting", GUEST_ALL),
+    Variable::text("kind", "Shape of activity", "meeting", GUEST_ALL),
     Variable::text("title", "Title", "Quarterly review", GUEST_ALL),
     Variable::text(
         "when",

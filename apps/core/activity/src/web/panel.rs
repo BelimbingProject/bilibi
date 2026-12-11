@@ -6,7 +6,7 @@ use super::{
     event, form::Dialog, icon, refusal, render, sentences, status_badge, BrowserZone, Clock, Pages,
     Refusal, Region, DONE_FAILED, DONE_FORBIDDEN,
 };
-use crate::{Activity, Kind, Reference, State};
+use crate::{Activity, Reference, Shape, State};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
@@ -78,7 +78,7 @@ impl Panel {
                 &format!("{anchor}-activities"),
                 vec![
                     BuiltinColumn::new("title", "Subject").grid_field("activities.subject"),
-                    BuiltinColumn::new("kind", "Kind").grid_field("activities.kind"),
+                    BuiltinColumn::new("kind", "Shape").grid_field("activities.kind"),
                     BuiltinColumn::new("status", "Status").grid_field("activities.status"),
                     BuiltinColumn::new("when", "When"),
                     BuiltinColumn::new("assignee", "Assigned to")
@@ -126,10 +126,10 @@ impl Panel {
                     return Ok(());
                 }
                 let kind = match value["kind"].as_str() {
-                    Some("call") => Kind::Call,
-                    Some("meeting") => Kind::Meeting,
-                    Some("note") => Kind::Note,
-                    _ => Kind::Task,
+                    Some("call") => Shape::Call,
+                    Some("meeting") => Shape::Meeting,
+                    Some("note") => Shape::Note,
+                    _ => Shape::Task,
                 };
                 let related = self
                     .pages
@@ -210,10 +210,10 @@ impl Panel {
     ) -> Result<FlexRow> {
         let id = activity.id.to_string();
         let mut kind = render(Icon {
-            name: icon(activity.kind),
+            name: icon(activity.shape()),
             class: "size-4",
         })?;
-        kind.push(&Html::text(&format!(" {}", activity.kind.label())));
+        kind.push(&Html::text(&format!(" {}", activity.shape().label())));
         let mut row = FlexRow::new(&id)
             .slot(
                 "title",
@@ -240,14 +240,14 @@ impl Panel {
         // not when it happens.
         row.cells.insert(
             "when".into(),
-            if activity.kind == Kind::Task && activity.due_at.is_none() {
+            if activity.shape() == Shape::Task && activity.due_at.is_none() {
                 bilibi_ui::flex_table::Cell::text("No due date")
             } else {
                 bilibi_ui::flex_table::Cell::instant(clock.instant(activity.when()))
             },
         );
         if !activity.is_closed()
-            && activity.kind.closing().is_some()
+            && activity.shape().closing().is_some()
             && self.pages.activities.may_edit(db, scope, activity).await?
         {
             row.actions.push(&render(IconButton {

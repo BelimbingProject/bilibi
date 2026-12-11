@@ -9,7 +9,7 @@ use super::{
     event, form::Dialog, icon, refusal, render, sentences, series_delete, status_badge, urgency,
     BrowserZone, Clock, Pages, Refusal, Region, DONE_FAILED, DONE_FORBIDDEN,
 };
-use crate::{Activity, Filter, Kind, Mine, Reference, Sort, State};
+use crate::{Activity, Filter, Mine, Reference, Shape, Sort, State};
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
@@ -82,7 +82,7 @@ fn columns() -> Result<ListColumns> {
             BuiltinColumn::new("title", "Subject")
                 .grid_field("activities.subject")
                 .sortable("title"),
-            BuiltinColumn::new("kind", "Kind").grid_field("activities.kind"),
+            BuiltinColumn::new("kind", "Shape").grid_field("activities.kind"),
             BuiltinColumn::new("status", "Status")
                 .grid_field("activities.status")
                 .sortable("status"),
@@ -140,12 +140,12 @@ fn tag_tone(code: &str) -> u8 {
     (hash % 8) as u8 + 1
 }
 
-fn tone(kind: Kind) -> u8 {
+fn tone(kind: Shape) -> u8 {
     match kind {
-        Kind::Call => 1,
-        Kind::Meeting => 2,
-        Kind::Task => 3,
-        Kind::Note => 4,
+        Shape::Call => 1,
+        Shape::Meeting => 2,
+        Shape::Task => 3,
+        Shape::Note => 4,
     }
 }
 
@@ -223,7 +223,7 @@ impl Index {
     fn filter(&self) -> Filter {
         Filter {
             search: self.list.search.trim().chars().take(200).collect(),
-            kind: Kind::parse(&self.list.filters["kind"]),
+            kind: Shape::parse(&self.list.filters["kind"]),
             state: match self.list.filters["state"].as_str() {
                 "closed" => State::Closed,
                 "all" => State::All,
@@ -491,10 +491,10 @@ impl Index {
             "new" => {
                 if self.pages.activities.may_create(db, scope).await? {
                     let kind = match value["kind"].as_str() {
-                        Some("call") => Kind::Call,
-                        Some("meeting") => Kind::Meeting,
-                        Some("note") => Kind::Note,
-                        _ => Kind::Task,
+                        Some("call") => Shape::Call,
+                        Some("meeting") => Shape::Meeting,
+                        Some("note") => Shape::Note,
+                        _ => Shape::Task,
                     };
                     let related = match &self.related {
                         Some(r) => self
@@ -586,10 +586,10 @@ impl Index {
     ) -> Result<FlexRow> {
         let id = activity.id.to_string();
         let mut kind = render(Icon {
-            name: icon(activity.kind),
+            name: icon(activity.shape()),
             class: "size-4",
         })?;
-        kind.push(&Html::text(&format!(" {}", activity.kind.label())));
+        kind.push(&Html::text(&format!(" {}", activity.shape().label())));
         let mut row = FlexRow::new(&id)
             .slot(
                 "title",
@@ -625,14 +625,14 @@ impl Index {
         // not when it happens.
         row.cells.insert(
             "when".into(),
-            if activity.kind == Kind::Task && activity.due_at.is_none() {
+            if activity.shape() == Shape::Task && activity.due_at.is_none() {
                 bilibi_ui::flex_table::Cell::text("No due date")
             } else {
                 bilibi_ui::flex_table::Cell::instant(clock.instant(activity.when()))
             },
         );
         if !activity.is_closed()
-            && activity.kind.closing().is_some()
+            && activity.shape().closing().is_some()
             && self.pages.activities.may_edit(db, scope, activity).await?
         {
             row.actions.push(&render(IconButton {
@@ -707,11 +707,11 @@ impl Index {
         let CalendarWhen::Timed { start, end } = change.when else {
             return Ok(Err("Drop it on a time of day.".to_owned()));
         };
-        let patch = match activity.kind {
-            Kind::Call | Kind::Meeting => {
+        let patch = match activity.shape() {
+            Shape::Call | Shape::Meeting => {
                 serde_json::json!({"starts_at": start.to_string(), "ends_at": end.to_string()})
             }
-            Kind::Task => {
+            Shape::Task => {
                 let mut patch = serde_json::json!({"due_at": start.to_string()});
                 // The start keeps its distance from the due time.
                 if let (Some(due), Some(begin)) = (activity.due_at, activity.start_at) {
@@ -721,7 +721,7 @@ impl Index {
                 }
                 patch
             }
-            Kind::Note => return Ok(Err("A note has no time to move.".to_owned())),
+            Shape::Note => return Ok(Err("A note has no time to move.".to_owned())),
         };
         let call = self
             .pages
@@ -813,11 +813,11 @@ impl Index {
             if state.view == calendar::CalendarView::Shared && !shown.contains(&lane) {
                 continue;
             }
-            let item = match (a.kind, a.starts_at, a.ends_at, a.due_at) {
-                (Kind::Call | Kind::Meeting, Some(start), Some(end), _) => {
+            let item = match (a.shape(), a.starts_at, a.ends_at, a.due_at) {
+                (Shape::Call | Shape::Meeting, Some(start), Some(end), _) => {
                     CalendarItem::timed(a.id.to_string(), a.title.clone(), start, end)
                 }
-                (Kind::Task, _, _, Some(due)) => CalendarItem::timed(
+                (Shape::Task, _, _, Some(due)) => CalendarItem::timed(
                     a.id.to_string(),
                     a.title.clone(),
                     due,
@@ -828,8 +828,10 @@ impl Index {
             // The first tag colours it, so a tag reads the same on every
             // event; without one the kind's own colour stands.
             .kind(
-                a.kind.label(),
-                a.tags.first().map_or(tone(a.kind), |code| tag_tone(code)),
+                a.shape().label(),
+                a.tags
+                    .first()
+                    .map_or(tone(a.shape()), |code| tag_tone(code)),
             )
             .href(format!("/activities/{}", a.id))
             .urgency(urgency(a, now, soon))
@@ -837,7 +839,7 @@ impl Index {
             let own = a.created_by == me || a.assignee_user_id == me;
             let item = if may_create && (own || edit_all) && !a.is_closed() {
                 let item = item.movable(a.version.to_string());
-                if a.kind.timed() {
+                if a.shape().timed() {
                     item.resizable()
                 } else {
                     item
@@ -1010,7 +1012,7 @@ impl Index {
             ToolbarControl::select(
                 "activities-kind",
                 "kind",
-                "Kind",
+                "Shape",
                 &form["kind"],
                 choices(&[
                     ("All kinds", "all"),

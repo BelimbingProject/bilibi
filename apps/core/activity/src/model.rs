@@ -26,8 +26,11 @@ macro_rules! codes {
 }
 
 codes! {
-    /// What an activity is.
-    Kind {
+    /// What an event is, read from its tags: an event is a task, call,
+    /// meeting or note because it carries that tag (`core.activity.tags`).
+    /// Nothing stores it: the four codes are locked, and a shape decides only
+    /// defaults and which fields the model and the form expect.
+    Shape {
         Call => "call", "Call",
         Meeting => "meeting", "Meeting",
         Task => "task", "Task",
@@ -76,8 +79,20 @@ codes! {
     }
 }
 
-impl Kind {
-    /// The statuses this kind may have; empty for a note.
+impl Shape {
+    /// The shape `tags` make: task, then call, then meeting; anything else is
+    /// a note.
+    pub fn of(tags: &[String]) -> Self {
+        [Self::Task, Self::Call, Self::Meeting]
+            .into_iter()
+            .find(|shape| tags.iter().any(|tag| tag == shape.code()))
+            .unwrap_or(Self::Note)
+    }
+    /// The shape tag code, added to an event of this shape.
+    pub fn tag(self) -> String {
+        self.code().to_owned()
+    }
+    /// The statuses this shape may have; empty for a note.
     pub fn statuses(self) -> &'static [Status] {
         match self {
             Self::Call | Self::Meeting => &[
@@ -217,6 +232,24 @@ pub struct NoteInput {
     pub common: Common,
 }
 
+/// `create`: one event, its shape read from the tags it carries, with every
+/// field an event can have. A shape's own field rules still apply.
+#[derive(Clone, Debug, Default)]
+pub struct EventInput {
+    pub common: Common,
+    pub status: Option<Status>,
+    pub priority: Option<Priority>,
+    pub direction: Option<Direction>,
+    pub starts_at: Option<Timestamp>,
+    pub ends_at: Option<Timestamp>,
+    pub due_at: Option<Timestamp>,
+    pub start_at: Option<Timestamp>,
+    pub outcome: Option<String>,
+    pub location: Option<String>,
+    pub join_url: Option<String>,
+    pub meeting_type: Option<String>,
+}
+
 /// A change to an activity. `None` leaves a field as it is; for a field that
 /// can be empty, `Some(None)` clears it.
 #[derive(Clone, Debug, Default)]
@@ -305,7 +338,6 @@ pub(crate) fn offsets(mut minutes: Vec<i32>) -> Vec<i32> {
 /// after a change. The field rules and every write work on this.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Draft {
-    pub kind: Kind,
     pub title: String,
     pub status: Option<Status>,
     pub priority: Option<Priority>,
@@ -332,15 +364,18 @@ pub struct Draft {
     pub tags: Vec<String>,
 }
 impl Draft {
-    /// An empty draft of `kind` in its opening status (medium priority for
-    /// a task, outbound for a call).
-    pub fn new(kind: Kind) -> Self {
+    /// What this draft is, read from its tags.
+    pub fn shape(&self) -> Shape {
+        Shape::of(&self.tags)
+    }
+    /// An empty draft of `shape` in its opening status (medium priority for
+    /// a task, outbound for a call), carrying its shape tag.
+    pub fn new(shape: Shape) -> Self {
         Self {
-            kind,
             title: String::new(),
-            status: kind.opening(),
-            priority: (kind == Kind::Task).then_some(Priority::Medium),
-            direction: (kind == Kind::Call).then_some(Direction::Outbound),
+            status: shape.opening(),
+            priority: (shape == Shape::Task).then_some(Priority::Medium),
+            direction: (shape == Shape::Call).then_some(Direction::Outbound),
             starts_at: None,
             ends_at: None,
             due_at: None,
@@ -357,10 +392,16 @@ impl Draft {
             guests: Vec::new(),
             reminder_minutes: None,
             reminder_email: None,
-            tags: Vec::new(),
+            tags: vec![shape.tag()],
         }
     }
-    fn common(kind: Kind, common: &Common) -> Self {
+    /// The common fields, with the shape tag first when the caller did not
+    /// name it.
+    fn common(shape: Shape, common: &Common) -> Self {
+        let mut tags = common.tags.clone();
+        if !tags.iter().any(|tag| tag == shape.code()) {
+            tags.insert(0, shape.tag());
+        }
         Self {
             title: common.title.trim().to_owned(),
             description: bilibi_ui::params::blank_to_none(common.description.as_deref()),
@@ -371,8 +412,8 @@ impl Draft {
             guests: common.guests.clone(),
             reminder_minutes: common.reminder_minutes.clone().map(offsets),
             reminder_email: common.reminder_email,
-            tags: common.tags.clone(),
-            ..Self::new(kind)
+            tags,
+            ..Self::new(shape)
         }
     }
     pub fn task(input: &TaskInput) -> Self {
@@ -380,7 +421,7 @@ impl Draft {
             due_at: input.due_at,
             start_at: input.start_at,
             priority: Some(input.priority.unwrap_or(Priority::Medium)),
-            ..Self::common(Kind::Task, &input.common)
+            ..Self::common(Shape::Task, &input.common)
         }
     }
     pub fn call(input: &CallInput) -> Self {
@@ -393,7 +434,7 @@ impl Draft {
             }),
             outcome: bilibi_ui::params::blank_to_none(input.outcome.as_deref()),
             direction: Some(input.direction),
-            ..Self::common(Kind::Call, &input.common)
+            ..Self::common(Shape::Call, &input.common)
         }
     }
     pub fn meeting(input: &MeetingInput) -> Self {
@@ -403,11 +444,31 @@ impl Draft {
             location: bilibi_ui::params::blank_to_none(input.location.as_deref()),
             join_url: bilibi_ui::params::blank_to_none(input.join_url.as_deref()),
             meeting_type: bilibi_ui::params::blank_to_none(input.meeting_type.as_deref()),
-            ..Self::common(Kind::Meeting, &input.common)
+            ..Self::common(Shape::Meeting, &input.common)
         }
     }
     pub fn note(input: &NoteInput) -> Self {
-        Self::common(Kind::Note, &input.common)
+        Self::common(Shape::Note, &input.common)
+    }
+    /// One event from the uniform contract: its shape comes from its tags, and
+    /// a field it leaves out keeps the shape's opening default.
+    pub fn event(input: &EventInput) -> Self {
+        let shape = Shape::of(&input.common.tags);
+        let defaults = Self::new(shape);
+        Self {
+            status: input.status.or(defaults.status),
+            priority: input.priority.or(defaults.priority),
+            direction: input.direction.or(defaults.direction),
+            starts_at: input.starts_at,
+            ends_at: input.ends_at,
+            due_at: input.due_at,
+            start_at: input.start_at,
+            outcome: bilibi_ui::params::blank_to_none(input.outcome.as_deref()),
+            location: bilibi_ui::params::blank_to_none(input.location.as_deref()),
+            join_url: bilibi_ui::params::blank_to_none(input.join_url.as_deref()),
+            meeting_type: bilibi_ui::params::blank_to_none(input.meeting_type.as_deref()),
+            ..Self::common(shape, &input.common)
+        }
     }
 }
 
@@ -445,23 +506,23 @@ pub(crate) fn check(values: &Draft) -> Vec<FieldError> {
             "contains a character that cannot be stored",
         ));
     }
-    let kind = values.kind;
+    let kind = values.shape();
     match values.status {
         Some(status) if !kind.statuses().contains(&status) => errors.push(FieldError::new(
             "status",
             format!("is not a status a {} can have", kind.label().to_lowercase()),
         )),
-        None if kind != Kind::Note => errors.push(FieldError::new("status", "can't be blank")),
+        None if kind != Shape::Note => errors.push(FieldError::new("status", "can't be blank")),
         _ => {}
     }
     match (kind, values.priority) {
-        (Kind::Task, None) => errors.push(FieldError::new("priority", "can't be blank")),
-        (Kind::Task, Some(_)) | (_, None) => {}
+        (Shape::Task, None) => errors.push(FieldError::new("priority", "can't be blank")),
+        (Shape::Task, Some(_)) | (_, None) => {}
         (_, Some(_)) => errors.push(FieldError::new("priority", "is only for tasks")),
     }
     match (kind, values.direction) {
-        (Kind::Call, None) => errors.push(FieldError::new("direction", "can't be blank")),
-        (Kind::Call, Some(_)) | (_, None) => {}
+        (Shape::Call, None) => errors.push(FieldError::new("direction", "can't be blank")),
+        (Shape::Call, Some(_)) | (_, None) => {}
         (_, Some(_)) => errors.push(FieldError::new("direction", "is only for calls")),
     }
     if kind.timed() {
@@ -480,7 +541,7 @@ pub(crate) fn check(values: &Draft) -> Vec<FieldError> {
             }
         }
     }
-    if kind == Kind::Task {
+    if kind == Shape::Task {
         if let (Some(start), Some(due)) = (values.start_at, values.due_at) {
             if start > due {
                 errors.push(FieldError::new(
@@ -497,7 +558,7 @@ pub(crate) fn check(values: &Draft) -> Vec<FieldError> {
         }
     }
     errors.extend(held_ended(kind, values.status, values.ends_at));
-    if kind != Kind::Call && values.outcome.is_some() {
+    if kind != Shape::Call && values.outcome.is_some() {
         errors.push(FieldError::new("outcome", "is only for calls"));
     }
     text(&mut errors, "outcome", &values.outcome, 100);
@@ -506,7 +567,7 @@ pub(crate) fn check(values: &Draft) -> Vec<FieldError> {
         ("join_url", &values.join_url, 2000),
         ("meeting_type", &values.meeting_type, 100),
     ] {
-        if kind != Kind::Meeting && value.is_some() {
+        if kind != Shape::Meeting && value.is_some() {
             errors.push(FieldError::new(field, "is only for meetings"));
         }
         text(&mut errors, field, value, max);
@@ -539,7 +600,7 @@ pub(crate) fn check(values: &Draft) -> Vec<FieldError> {
         errors.push(FieldError::new("assignee", "can't be blank"));
     }
     if let Some(minutes) = &values.reminder_minutes {
-        if kind == Kind::Note {
+        if kind == Shape::Note {
             errors.push(FieldError::new(
                 "reminder_minutes",
                 "is not for notes, which nobody is reminded of",
@@ -559,7 +620,7 @@ pub(crate) fn check(values: &Draft) -> Vec<FieldError> {
             ));
         }
     }
-    if values.reminder_email.is_some() && kind == Kind::Note {
+    if values.reminder_email.is_some() && kind == Shape::Note {
         errors.push(FieldError::new(
             "reminder_email",
             "is not for notes, which nobody is reminded of",
@@ -600,7 +661,7 @@ pub(crate) fn check(values: &Draft) -> Vec<FieldError> {
 /// line is never written before it happened. Five minutes' grace covers one
 /// logged as it ends and a clock that runs ahead.
 pub(crate) fn held_ended(
-    kind: Kind,
+    kind: Shape,
     status: Option<Status>,
     ends_at: Option<Timestamp>,
 ) -> Option<FieldError> {

@@ -2,7 +2,7 @@
 //! tenant; every write goes through the caller's `MutationTransaction` and
 //! returns its `Change`s. Checks run before a write, so a refusal never
 //! poisons the caller's transaction.
-use crate::model::{self, Draft, FieldError, Guest, Kind, Response, Status};
+use crate::model::{self, Draft, FieldError, Guest, Response, Shape, Status};
 use crate::series::{self, Apply, Frequency, Repeat, Series};
 use crate::{
     Activity, Conflict, Direction, GuestRow, Invites, Patch, Priority, Reference, WriteError,
@@ -29,7 +29,7 @@ pub(crate) use listing::{day_counts, list, my_work};
 use visibility::shared_readable;
 pub(crate) use visibility::{readable_proof, readable_proof_many};
 
-const COLUMNS: &str = "a.id,a.company_id,a.kind,a.subject,a.status,a.priority,a.direction,a.starts_at,a.ends_at,a.due_at,a.start_at,a.location,a.join_url,a.meeting_type,a.call_outcome,a.description,a.internal_notes,a.related_kind,a.related_id,a.shared,a.assignee_user_id,a.created_by,a.created_at,a.updated_at,a.closed_at,a.reminded_at,a.series_id,a.series_index,a.reminder_minutes,a.reminder_email,a.version";
+const COLUMNS: &str = "a.id,a.company_id,a.subject,a.status,a.priority,a.direction,a.starts_at,a.ends_at,a.due_at,a.start_at,a.location,a.join_url,a.meeting_type,a.call_outcome,a.description,a.internal_notes,a.related_kind,a.related_id,a.shared,a.assignee_user_id,a.created_by,a.created_at,a.updated_at,a.closed_at,a.reminded_at,a.series_id,a.series_index,a.reminder_minutes,a.reminder_email,a.version,(SELECT array_agg(t.code ORDER BY t.created_at,t.code) FROM core_activity_tags t WHERE t.tenant_id=a.tenant_id AND t.activity_id=a.id) AS tags";
 /// The activities the reader takes part in, with `$2` the reader's account:
 /// they created it, are assigned it or are an account guest. Nothing else
 /// (filing company, a related record) reaches a private activity.
@@ -64,7 +64,6 @@ fn from_row(row: &Row) -> Result<Activity> {
     Ok(Activity {
         id: row.get("id"),
         company_id: row.get("company_id"),
-        kind: code(row, "kind", Kind::parse)?.ok_or(Error::Internal)?,
         title: row.get("subject"),
         status: code(row, "status", Status::parse)?,
         priority: code(row, "priority", Priority::parse)?,
@@ -91,8 +90,9 @@ fn from_row(row: &Row) -> Result<Activity> {
         series_index: row.get("series_index"),
         reminder_minutes: row.get("reminder_minutes"),
         reminder_email: row.get("reminder_email"),
-        // Filled by `tags` once the rows are read: a row read is one statement.
-        tags: Vec::new(),
+        tags: row
+            .get::<_, Option<Vec<String>>>("tags")
+            .unwrap_or_default(),
         version: row.get("version"),
     })
 }
@@ -101,7 +101,7 @@ fn from_row(row: &Row) -> Result<Activity> {
 fn audit_values(a: &Activity) -> Value {
     let iso = |t: Option<Timestamp>| t.map(|t| t.to_string());
     json!({
-        "kind": a.kind.code(),
+        "tags": a.tags,
         "subject": a.title,
         "status": a.status.map(Status::code),
         "priority": a.priority.map(Priority::code),
@@ -340,7 +340,7 @@ pub(crate) async fn conflicts(
                     SELECT g.guest_user_id FROM core_activity_guests g
                      WHERE g.tenant_id=a.tenant_id AND g.activity_id=a.id AND g.guest_user_id IS NOT NULL AND g.response<>'declined'
                ) p ON p.user_id = ANY($4)
-              WHERE a.tenant_id=$1 AND a.deleted_at IS NULL AND a.kind IN ('call','meeting') AND a.status='scheduled'
+              WHERE a.tenant_id=$1 AND a.deleted_at IS NULL AND a.starts_at IS NOT NULL AND a.ends_at IS NOT NULL AND a.status='scheduled'
                 AND a.starts_at < $6 AND a.ends_at > $5 AND a.id<>$7
               ORDER BY a.starts_at,a.id,p.user_id LIMIT 50", oversees = reader.oversees()),
             &[
@@ -684,12 +684,12 @@ impl Store<'_> {
         let mut draft = draft.clone();
         draft.title = draft.title.trim().to_owned();
         draft.assignee = Some(draft.assignee.unwrap_or(scope.user()));
-        if draft.kind.closing().is_none() {
+        if draft.shape().closing().is_none() {
             draft.status = None;
         }
         // What the creator did not choose starts as their own default; the
         // tenant's follows from what stays unset.
-        if draft.kind != Kind::Note
+        if draft.shape() != Shape::Note
             && (draft.reminder_minutes.is_none() || draft.reminder_email.is_none())
         {
             let defaults = crate::reminder_defaults::read(self.settings, client, scope).await?;
@@ -854,14 +854,13 @@ impl Store<'_> {
                     let row = sql
                         .query_one(
                             &format!(
-                                "INSERT INTO core_activities AS a (tenant_id,company_id,kind,subject,status,priority,direction,starts_at,ends_at,due_at,start_at,call_outcome,description,internal_notes,related_kind,related_id,shared,assignee_user_id,created_by,closed_at,location,join_url,meeting_type,series_id,series_index,reminder_minutes,reminder_email)
-                                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,CASE WHEN $20 THEN now() END,$21,$22,$23,$24,$25,$26,$27)
+                                "INSERT INTO core_activities AS a (tenant_id,company_id,subject,status,priority,direction,starts_at,ends_at,due_at,start_at,call_outcome,description,internal_notes,related_kind,related_id,shared,assignee_user_id,created_by,closed_at,location,join_url,meeting_type,series_id,series_index,reminder_minutes,reminder_email)
+                                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,CASE WHEN $19 THEN now() END,$20,$21,$22,$23,$24,$25,$26)
                                  RETURNING {COLUMNS}"
                             ),
                             &[
                                 &tenant,
                                 &company,
-                                &draft.kind.code(),
                                 &draft.title,
                                 &draft.status.map(Status::code),
                                 &draft.priority.map(Priority::code),
@@ -889,7 +888,8 @@ impl Store<'_> {
                             ],
                         )
                         .await?;
-                    let activity = from_row(&row)?;
+                    let mut activity = from_row(&row)?;
+                    activity.tags = tags.clone();
                     let mut changes = vec![Change {
                         kind: RECORD.into(),
                         id: activity.id,
@@ -1023,7 +1023,7 @@ impl Store<'_> {
                         )
                         .await?
                         .ok_or(Error::Conflict)?;
-                    let activity = from_row(&row)?;
+                    let mut activity = from_row(&row)?;
                     let mut changes = vec![Change {
                         kind: RECORD.into(),
                         id: activity.id,
@@ -1045,6 +1045,7 @@ impl Store<'_> {
                     }
                     if let Some(tags) = &tags {
                         changes.extend(set_tags(sql, tenant, activity.id, tags).await?);
+                        activity.tags = tags.clone();
                     }
                     Ok((activity, changes))
                 })
@@ -1078,11 +1079,11 @@ impl Store<'_> {
         tx: &mut MutationTransaction<'_>,
         activity: &Activity,
     ) -> Result<Vec<i64>> {
-        if activity.is_closed() || activity.kind == crate::Kind::Note {
+        if activity.is_closed() || activity.shape() == crate::Shape::Note {
             return Ok(Vec::new());
         }
         let mut people = vec![activity.assignee_user_id];
-        if activity.kind.timed() {
+        if activity.shape().timed() {
             let rows = tx
                 .sql()
                 .query(
@@ -1168,8 +1169,8 @@ impl Store<'_> {
                             .iter()
                             .find(|a| a.id == after.id)
                             .map_or(json!({}), audit_values);
-                        if let (Some(person), Kind::Call | Kind::Meeting, false) =
-                            (person, after.kind, after.is_closed())
+                        if let (Some(person), Shape::Call | Shape::Meeting, false) =
+                            (person, after.shape(), after.is_closed())
                         {
                             // The new person replaces the related address.
                             let removed = sql
@@ -1276,7 +1277,7 @@ impl Store<'_> {
             .collect();
         let mut payload = json!({
             "activity": activity.id,
-            "kind": activity.kind.code(),
+            "kind": activity.shape().code(),
             "happened": what,
             "occurred_at": occurred_at(activity).to_string(),
             "related": activity.related.as_ref().map(|r| json!({"kind": r.kind, "id": r.id})),
@@ -1307,27 +1308,27 @@ impl Store<'_> {
 /// way (not held, canceled, deferred).
 fn happened(activity: &Activity) -> Option<&'static str> {
     if activity
-        .kind
+        .shape()
         .closing()
         .is_some_and(|closing| activity.status != Some(closing))
     {
         return None;
     }
-    Some(match activity.kind {
-        Kind::Call => "call.logged",
-        Kind::Meeting => "meeting.held",
-        Kind::Task => "task.completed",
-        Kind::Note => "note.added",
+    Some(match activity.shape() {
+        Shape::Call => "call.logged",
+        Shape::Meeting => "meeting.held",
+        Shape::Task => "task.completed",
+        Shape::Note => "note.added",
     })
 }
 
 /// When it happened: a call or meeting's start, when a task was completed,
 /// when a note was written. Never ahead of now.
 fn occurred_at(activity: &Activity) -> Timestamp {
-    match activity.kind {
-        Kind::Call | Kind::Meeting => activity.starts_at,
-        Kind::Task => activity.closed_at,
-        Kind::Note => Some(activity.created_at),
+    match activity.shape() {
+        Shape::Call | Shape::Meeting => activity.starts_at,
+        Shape::Task => activity.closed_at,
+        Shape::Note => Some(activity.created_at),
     }
     .unwrap_or(activity.updated_at)
     .min(Timestamp::now())
@@ -1467,7 +1468,7 @@ pub(crate) async fn prepare_close(
     Ok(activity)
 }
 fn closable(activity: &Activity) -> WriteResult<Status> {
-    let Some(status) = activity.kind.closing() else {
+    let Some(status) = activity.shape().closing() else {
         return Err(WriteError::Invalid(vec![FieldError::new(
             "id",
             "is a note, which has no status to mark done",
@@ -1476,7 +1477,7 @@ fn closable(activity: &Activity) -> WriteResult<Status> {
     if activity.is_closed() {
         return Err(WriteError::AlreadyClosed);
     }
-    if let Some(error) = model::held_ended(activity.kind, Some(status), activity.ends_at) {
+    if let Some(error) = model::held_ended(activity.shape(), Some(status), activity.ends_at) {
         return Err(WriteError::Invalid(vec![error]));
     }
     Ok(status)
@@ -1530,7 +1531,7 @@ pub(crate) async fn follow_up(
     closed: &Activity,
 ) -> Result<Draft> {
     let mut draft = closed.draft();
-    draft.status = closed.kind.opening();
+    draft.status = closed.shape().opening();
     draft.guests = guests(client, scope, closed.id)
         .await?
         .into_iter()
@@ -1806,7 +1807,7 @@ impl Store<'_> {
             Guest::Address { email, .. } => (None, None, Some(email)),
         };
         let tenant = scope.tenant();
-        let on_todo = !activity.is_closed() && activity.kind.timed();
+        let on_todo = !activity.is_closed() && activity.shape().timed();
         let row = tx
             .mutate(move |sql| {
                 Box::pin(async move {
@@ -1877,7 +1878,7 @@ impl Store<'_> {
         })
         .await?;
         if let Some(user) = row.user_id {
-            if !activity.is_closed() && activity.kind.timed() {
+            if !activity.is_closed() && activity.shape().timed() {
                 self.notifications.todos_changed_for(tx, &[user])?;
             }
         }
@@ -1926,7 +1927,7 @@ impl Store<'_> {
         // An answer changes whether this open call or meeting is on that
         // guest's To do. Declining takes it off; any other answer puts it on.
         if let Some(user) = after.user_id {
-            if !activity.is_closed() && activity.kind.timed() {
+            if !activity.is_closed() && activity.shape().timed() {
                 self.notifications.todos_changed_for(tx, &[user])?;
             }
         }
@@ -1950,7 +1951,7 @@ impl Store<'_> {
         scope: &Scope,
         activity: Activity,
     ) -> WriteResult<Invites> {
-        if !activity.kind.timed() {
+        if !activity.shape().timed() {
             return Err(WriteError::Invalid(vec![FieldError::new(
                 "id",
                 "is not a call or meeting; only those have invitations",
@@ -2036,7 +2037,7 @@ impl Store<'_> {
         let accounts: Vec<i64> = invited.iter().filter_map(|g| g.user_id).collect();
         let accounts = self.notifications.eligible(tx, &accounts).await?;
         if !accounts.is_empty() {
-            let kind = invites.activity.kind.label().to_lowercase();
+            let kind = invites.activity.shape().label().to_lowercase();
             let title: String = invites.activity.title.chars().take(140).collect();
             let notice = bilibi_notifications::Notice::new(format!("Invitation: {title}"))
                 .kind("core.activity.invitation")
@@ -2193,7 +2194,7 @@ fn member_patch(
     if member.is_closed() {
         return out;
     }
-    if member.kind.timed() && (patch.starts_at.is_some() || patch.ends_at.is_some()) {
+    if member.shape().timed() && (patch.starts_at.is_some() || patch.ends_at.is_some()) {
         if let (Some(old_start), Some(old_end), Some(start)) =
             (anchor.starts_at, anchor.ends_at, member.starts_at)
         {
@@ -2207,7 +2208,7 @@ fn member_patch(
             }
         }
     }
-    if member.kind == Kind::Task {
+    if member.shape() == Shape::Task {
         let new_due = patch.due_at.unwrap_or(anchor.due_at);
         if patch.due_at.is_some() {
             out.due_at = Some(match (new_due, anchor.due_at, member.due_at) {
@@ -2256,7 +2257,7 @@ impl Store<'_> {
         repeat: &Repeat,
     ) -> WriteResult<SeriesPlan> {
         let mut errors = repeat.check();
-        if !draft.kind.timed() && draft.kind != Kind::Task {
+        if !draft.shape().timed() && draft.shape() != Shape::Task {
             errors.push(FieldError::new(
                 "repeat",
                 "is for calls, meetings and tasks; a note does not repeat",
@@ -2268,7 +2269,7 @@ impl Store<'_> {
                 "must be planned for a repeating call; a held call happened once",
             ));
         }
-        if draft.kind == Kind::Task && draft.due_at.is_none() {
+        if draft.shape() == Shape::Task && draft.due_at.is_none() {
             errors.push(FieldError::new("due_at", "is needed for a repeating task"));
         }
         let checked = match self.prepare_create(client, scope, draft).await {

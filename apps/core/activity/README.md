@@ -1,6 +1,6 @@
 # Activities
 
-`core/activity` keeps the tasks, calls, meetings and notes people plan and log, each optionally about one record in any module (a contact, a company, an invoice, an order). It invites guests to calls and meetings, records their answers, and reminds the assignee and the guests when one is due. Why it is in Core: [ADR 24](../../../docs/architecture/decisions/24-shared-activities-in-core.md).
+`core/activity` keeps the events people plan and log - a task, call, meeting or note, told apart by its tags - each optionally about one record in any module (a contact, a company, an invoice, an order). It invites guests to calls and meetings, records their answers, and reminds the assignee and the guests when one is due. Why it is in Core: [ADR 24](../../../docs/architecture/decisions/24-shared-activities-in-core.md).
 
 ## What this module owns
 
@@ -36,14 +36,14 @@ Not here: pulling in outside calendars (Google, Outlook, iCalendar subscriptions
 
 ## Records
 
-`core_activities`, tenant-scoped, soft-deleted, `version` for stale-save refusal.
+`core_activities`, tenant-scoped, soft-deleted, `version` for stale-save refusal. One event row plus its tag rows: nothing stores a kind. **Shape** is read from the tags - `task` first, then `call`, then `meeting`, else `note` - and decides only defaults and which fields the model and the form expect; the database holds every field as optional and checks only the value shapes (an ordered span, both or neither related id, `shared` needs a related record, `closed_at` exactly with a closing status).
 
 | Field | Notes |
 | --- | --- |
 | `company_id` | Filing company: the creator's company. It grants no access. An account with no company cannot create activities |
-| `kind` | `call`, `meeting`, `task`, `note`. Fixed in code |
+| tags (`core_activity_tags`) | Base Picklists codes (`core.activity.tags`). The four shape codes `call`, `meeting`, `task`, `note` are locked; every other tag is the tenant's own. A note carries no status |
 | `subject` | 1–160 characters (`title` in the operations) |
-| `status` | Calls and meetings: `scheduled`, `held`, `not_held`, `canceled`. Tasks: `not_started`, `in_progress`, `pending_input`, `completed`, `deferred`. Notes: none |
+| `status` | One vocabulary: `scheduled`, `held`, `not_held`, `canceled`, `not_started`, `in_progress`, `pending_input`, `completed`, `deferred`, or none. Which ones a shape offers is the model's rule: calls and meetings `scheduled`/`held`/`not_held`/`canceled`, tasks the five task statuses, notes none |
 | `priority`, `direction` | Tasks (`high`, `medium`, `low`); calls (`inbound`, `outbound`) |
 | `starts_at`, `ends_at` | Calls and meetings, `starts_at < ends_at`, UTC. The page requires both. `log_call` defaults an omitted `ends_at` to now, an omitted `starts_at` to fifteen minutes earlier, an omitted `status` to held and an omitted `direction` to outbound |
 | `location`, `join_url`, `meeting_type` | Meetings only: up to 255 characters; an `https://` or `http://` link up to 2,000; plain text up to 100 |
@@ -257,7 +257,7 @@ Any record page shows the generic panel by placing `core/activity.record` with i
 
 ## Migrations
 
-`core-activity-001-activities`, `core-activity-002-invitations` (`invite_sent_at` on guests), `core-activity-003-series` (`core_activity_series`, `series_id` and `series_index`), `core-activity-004-reminders` (`reminder_minutes`, `reminder_email` and `reminders_sent` on activities, `core_activity_guest_reminders`), `core-activity-005-calendar-feeds` (`core_activity_feed_keys`, one row per person, removed with the account).
+`core-activity-001-activities`, `core-activity-002-invitations` (`invite_sent_at` on guests), `core-activity-003-series` (`core_activity_series`, `series_id` and `series_index`), `core-activity-004-reminders` (`reminder_minutes`, `reminder_email` and `reminders_sent` on activities, `core_activity_guest_reminders`), `core-activity-005-calendar-feeds` (`core_activity_feed_keys`, one row per person, removed with the account), `core-activity-006` to `core-activity-012`, `core-activity-013-uniform-events` (each activity's `kind` becomes a tag row, then the column and its per-kind checks go; generic checks and the reminder/To do indexes replace them).
 
 ## How to try it
 

@@ -3,7 +3,7 @@
 //! `{kind, id}` in input; reads add `label` and `path`.
 use crate::{
     Activities, Activity, Apply, CallStatus, Common, Direction, Draft, Filter, Frequency, Guest,
-    GuestRow, Kind, Mine, Patch, Priority, Reference, Repeat, Response, State, Status, WriteError,
+    GuestRow, Mine, Patch, Priority, Reference, Repeat, Response, Shape, State, Status, WriteError,
     MANAGE, MAX_OCCURRENCES, MAX_REMINDERS, MAX_REMINDER_MINUTES, MAX_TAGS, VIEW,
 };
 use bilibi_agent_api::{
@@ -341,19 +341,19 @@ fn bind_held_times(input: &mut Value) {
     }
 }
 
-fn draft(kind: Kind, input: &Value) -> bilibi_agent_api::Result<Draft> {
+fn draft(kind: Shape, input: &Value) -> bilibi_agent_api::Result<Draft> {
     let mut reader = Reader::new(input, "");
     let mut common = reader.common();
     // A note about a contact is for the people who work with that contact:
     // shared with its readers unless the creator chooses private.
-    if kind == Kind::Note
+    if kind == Shape::Note
         && !reader.present("shared")
         && common.related.as_ref().is_some_and(|r| r.kind == "person")
     {
         common.shared = true;
     }
     let draft = match kind {
-        Kind::Task => {
+        Shape::Task => {
             let due_at = reader.time("due_at").flatten();
             let start_at = reader.time("start_at").flatten();
             let priority = reader.code("priority", Priority::parse);
@@ -364,17 +364,21 @@ fn draft(kind: Kind, input: &Value) -> bilibi_agent_api::Result<Draft> {
                 priority,
             })
         }
-        Kind::Call => {
+        Shape::Call => {
             let starts_at = reader.time("starts_at").flatten();
             let ends_at = reader.time("ends_at").flatten();
             let status = match reader.text("status").as_deref() {
                 Some("held") => CallStatus::Held,
                 Some("planned") => CallStatus::Planned,
                 None => CallStatus::Held,
-                Some(_) => {
-                    reader.refuse("status", "must be held or planned");
-                    CallStatus::Held
-                }
+                Some(code) => match Status::parse(code) {
+                    Some(Status::Held) => CallStatus::Held,
+                    Some(_) => CallStatus::Planned,
+                    None => {
+                        reader.refuse("status", "is not one of the allowed values");
+                        CallStatus::Held
+                    }
+                },
             };
             for key in ["starts_at", "ends_at"] {
                 if !reader.present(key) {
@@ -403,7 +407,7 @@ fn draft(kind: Kind, input: &Value) -> bilibi_agent_api::Result<Draft> {
             draft.ends_at = ends_at;
             draft
         }
-        Kind::Meeting => {
+        Shape::Meeting => {
             let starts_at = reader.time("starts_at").flatten();
             let ends_at = reader.time("ends_at").flatten();
             let mut draft = Draft::meeting(&crate::MeetingInput {
@@ -418,8 +422,24 @@ fn draft(kind: Kind, input: &Value) -> bilibi_agent_api::Result<Draft> {
             draft.ends_at = ends_at;
             draft
         }
-        Kind::Note => Draft::note(&crate::NoteInput { common }),
+        Shape::Note => Draft::note(&crate::NoteInput { common }),
     };
+    // The uniform contract stores any status the event may have; the per-kind
+    // schemas above still describe their own (a call's held or planned).
+    let mut draft = draft;
+    if kind != Shape::Note {
+        if let Some(code) = reader.text("status") {
+            let parsed = if code == "planned" {
+                Some(Status::Scheduled)
+            } else {
+                Status::parse(&code)
+            };
+            match parsed {
+                Some(status) => draft.status = Some(status),
+                None => reader.refuse("status", "is not one of the allowed values"),
+            }
+        }
+    }
     reader.done(draft)
 }
 
@@ -521,7 +541,7 @@ fn reference(reference: &Reference, resolved: Option<&Resolved>) -> Value {
 pub(crate) fn record(activity: &Activity, related: Option<&Resolved>) -> Value {
     json!({
         "id": activity.id,
-        "kind": activity.kind.code(),
+        "kind": activity.shape().code(),
         "title": activity.title,
         "status": activity.status.map(Status::code),
         "priority": activity.priority.map(Priority::code),
@@ -570,7 +590,7 @@ fn series_record(series: &crate::Series) -> Value {
 }
 fn draft_record(records: &bilibi_records::Records, draft: &Draft) -> Value {
     json!({
-        "kind": draft.kind.code(),
+        "kind": draft.shape().code(),
         "title": draft.title,
         "status": draft.status.map(Status::code),
         "priority": draft.priority.map(Priority::code),
@@ -634,7 +654,7 @@ impl ReadHandler for List {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let mut reader = Reader::new(input, "");
-            let kind = reader.code("kind", Kind::parse);
+            let kind = reader.code("kind", Shape::parse);
             let state = match reader.text("state").as_deref() {
                 None | Some("open") => State::Open,
                 Some("closed") => State::Closed,
@@ -747,8 +767,12 @@ fn activity_path(id: i64) -> Option<String> {
         .kind(crate::RECORD)?
         .path_of(&id.to_string())
 }
-struct Create(Kind);
+struct Create(Option<Shape>);
 impl Create {
+    /// The shape this create is, or the one the input's tags make.
+    fn shape(&self, input: &Value) -> Shape {
+        self.0.unwrap_or_else(|| Shape::of(&tags(input)))
+    }
     /// The owner's review of `draft`, read from `input`, without writing.
     async fn checked(
         &self,
@@ -784,14 +808,15 @@ const NEW_RELATED: &[(&str, &str)] = &[("related.id", "person")];
 impl WriteHandler for Create {
     fn record_name(&self) -> Option<&'static str> {
         match self.0 {
-            Kind::Meeting => Some("Meeting"),
-            Kind::Note => Some("Note"),
-            Kind::Call => Some("Call"),
-            Kind::Task => Some("Task"),
+            Some(Shape::Meeting) => Some("Meeting"),
+            Some(Shape::Note) => Some("Note"),
+            Some(Shape::Call) => Some("Call"),
+            Some(Shape::Task) => Some("Task"),
+            None => Some("Event"),
         }
     }
     fn bind_defaults(&self, input: &mut Value) {
-        if self.0 == Kind::Call {
+        if self.shape(input) == Shape::Call {
             bind_held_times(input);
         }
     }
@@ -806,7 +831,7 @@ impl WriteHandler for Create {
         crate::MODULE
     }
     fn accepts_references(&self) -> &'static [(&'static str, &'static str)] {
-        if self.0 == Kind::Note {
+        if self.0 == Some(Shape::Note) {
             NEW_RELATED
         } else {
             &[]
@@ -830,7 +855,7 @@ impl WriteHandler for Create {
                     format!("must be {kind}: related.id is the new {kind} an earlier step creates"),
                 ));
             }
-            let mut draft = draft(self.0, input)?;
+            let mut draft = draft(self.shape(input), input)?;
             let shared = draft.shared;
             // Sharing needs a related record, which does not exist yet.
             draft.related = None;
@@ -848,7 +873,7 @@ impl WriteHandler for Create {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let draft = draft(self.0, input)?;
+            let draft = draft(self.shape(input), input)?;
             Ok(self.checked(client, scope, input, &draft).await?.into())
         })
     }
@@ -859,7 +884,7 @@ impl WriteHandler for Create {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let draft = draft(self.0, input)?;
+            let draft = draft(self.shape(input), input)?;
             if let Some(repeat) = repeat(input)? {
                 let created = owner()?
                     .create_series(tx, scope, &draft, &repeat)
@@ -940,7 +965,7 @@ impl WriteHandler for Close {
                 .preview_close(client, scope, id, version)
                 .await
                 .map_err(|e| invalid(e, ""))?;
-            let status = activity.kind.closing().map(Status::code);
+            let status = activity.shape().closing().map(Status::code);
             Ok(json!({"closes": record(&activity, None), "status": status}).into())
         })
     }
@@ -1417,6 +1442,50 @@ fn meeting_schema() -> Value {
     properties.insert("repeat".into(), repeat_schema());
     json!({"type":"object","required":["title","starts_at","ends_at"],"properties":properties})
 }
+/// The tags an event input carries, which decide its shape.
+fn tags(input: &Value) -> Vec<String> {
+    input["tags"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn event_schema() -> Value {
+    let mut properties = common_properties();
+    let mut statuses: Vec<&str> = Status::ALL.iter().map(|s| s.code()).collect();
+    statuses.push("planned");
+    properties.insert("status".into(), json!({"type":"string","enum":codes(&statuses, false),"description":"Omitted: the opening status of the event's shape (call and meeting scheduled, task not started, note none). A call may also say planned for scheduled."}));
+    properties.insert("priority".into(), json!({"type":"string","enum":codes(&["high","medium","low"], false),"description":"A task's priority; medium when omitted."}));
+    properties.insert("direction".into(), json!({"type":"string","enum":codes(&["inbound","outbound"], false),"description":"A call's direction; outbound when omitted."}));
+    properties.insert(
+        "starts_at".into(),
+        time_schema("A call or meeting's start, with an offset."),
+    );
+    properties.insert(
+        "ends_at".into(),
+        time_schema("A call or meeting's end, after starts_at."),
+    );
+    properties.insert("due_at".into(), time_schema("A task's due time."));
+    properties.insert("start_at".into(), time_schema("A task's start time."));
+    properties.insert(
+        "outcome".into(),
+        json!({"type":"string","maxLength":100,"description":"How a call went."}),
+    );
+    properties.insert(
+        "location".into(),
+        json!({"type":"string","maxLength":255,"description":"Where a meeting takes place."}),
+    );
+    properties.insert("join_url".into(), json!({"type":"string","maxLength":2000,"description":"An https:// or http:// link to join a meeting."}));
+    properties.insert("meeting_type".into(), json!({"type":"string","maxLength":100,"description":"What kind of meeting, in plain words."}));
+    properties.insert("repeat".into(), repeat_schema());
+    json!({"type":"object","required":["title"],"properties":properties})
+}
 fn add_guest_schema() -> Value {
     json!({"type":"object","required":["id","guest"],"properties":{
         "id":{"type":"integer","minimum":1},
@@ -1514,7 +1583,7 @@ fn list_schema() -> Value {
     }})
 }
 fn activity_output() -> Value {
-    json!({"type":"object","description":"An activity: id, kind (call, meeting, task, note), title, status, priority, direction, starts_at, ends_at, due_at, start_at, outcome, location, join_url, meeting_type, description, internal_notes, related {kind, id, label, path}, shared, reminded_at, reminder_minutes (the offsets it reminds at, null for the default) and reminder_email (null for the default), assignee_user_id, created_by, company_id, created_at, updated_at, closed_at, series_id and series_index (its number in a repeating series) and version. Times are ISO UTC strings; get adds guests, each with id, user_id, person_id, email, role, response, invited_at and invite_sent_at, and series (the rule in words and its parts, and how many occurrences are live) for an occurrence."})
+    json!({"type":"object","description":"An activity: id, kind (the shape its tags make: call, meeting, task, note), title, status, priority, direction, starts_at, ends_at, due_at, start_at, outcome, location, join_url, meeting_type, description, internal_notes, related {kind, id, label, path}, shared, reminded_at, reminder_minutes (the offsets it reminds at, null for the default) and reminder_email (null for the default), assignee_user_id, created_by, company_id, created_at, updated_at, closed_at, series_id and series_index (its number in a repeating series), tags (its Base Picklists tag codes) and version. Times are ISO UTC strings; get adds guests, each with id, user_id, person_id, email, role, response, invited_at and invite_sent_at, and series (the rule in words and its parts, and how many occurrences are live) for an occurrence."})
 }
 fn list_output() -> Value {
     json!({"type":"object","description":"activities (each as core.activity.get without guests), total, page and page_size."})
@@ -1525,10 +1594,11 @@ fn review_output() -> Value {
 
 static LIST: List = List;
 static GET: Get = Get;
-static CREATE_TASK: Create = Create(Kind::Task);
-static LOG_CALL: Create = Create(Kind::Call);
-static CREATE_MEETING: Create = Create(Kind::Meeting);
-static CREATE_NOTE: Create = Create(Kind::Note);
+static CREATE_TASK: Create = Create(Some(Shape::Task));
+static LOG_CALL: Create = Create(Some(Shape::Call));
+static CREATE_MEETING: Create = Create(Some(Shape::Meeting));
+static CREATE_NOTE: Create = Create(Some(Shape::Note));
+static CREATE_EVENT: Create = Create(None);
 static ADD_GUEST: AddGuest = AddGuest;
 static REMOVE_GUEST: RemoveGuest = RemoveGuest;
 static RESPOND: Respond = Respond;
@@ -1557,6 +1627,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "core/activity.operations", 
     operations: &[
         Operation { key: "core.activity.list", title: "List activities", summary: "Calls, meetings, tasks and notes you may see, open or closed, optionally about one record, in a date range (a calendar), one repeating series, or yours only.", keywords: KEYWORDS, capability: VIEW, input: list_schema, output: list_output, handler: Handler::Read(&LIST), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.activity.get", title: "Read an activity", summary: "One activity with its related record and guests.", keywords: KEYWORDS, capability: VIEW, input: get_schema, output: activity_output, handler: Handler::Read(&GET), channels: Channels::Every, step_up: &[] },
+        Operation { key: "core.activity.create", title: "Create an event", summary: "One event: a task, call, meeting or note by the tags it carries, with every field it can have, optionally about a record and repeating.", keywords: KEYWORDS, capability: MANAGE, input: event_schema, output: review_output, handler: Handler::SafeWrite(&CREATE_EVENT), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.activity.create_task", title: "Create a task", summary: "A task with a due date, priority and assignee, optionally about a record and repeating.", keywords: KEYWORDS, capability: MANAGE, input: task_schema, output: review_output, handler: Handler::SafeWrite(&CREATE_TASK), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.activity.log_call", title: "Log a call", summary: "A call that was held or is planned, with its direction and outcome, optionally about a record.", keywords: KEYWORDS, capability: MANAGE, input: call_schema, output: review_output, handler: Handler::SafeWrite(&LOG_CALL), channels: Channels::Every, step_up: &[] },
         Operation { key: "core.activity.create_meeting", title: "Schedule a meeting", summary: "A meeting with its time, place, join link and guests, optionally about a record and repeating. Send invites afterwards.", keywords: KEYWORDS, capability: MANAGE, input: meeting_schema, output: review_output, handler: Handler::SafeWrite(&CREATE_MEETING), channels: Channels::Every, step_up: &[] },

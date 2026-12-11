@@ -61,6 +61,12 @@ Core records `core/activity.happened` (`base/events`) when a shared activity has
 
 **The calendar is the Activities list drawn by base/ui `Calendar`**, with the same filters and the same visibility rule, not a second page. A drag calls `core.activity.update` like any other door.
 
+### Uniform events with tags
+
+**A task, call, meeting and note are one event with tags**, added 2026-12-11 for CX #514. `core_activities` holds the event and `core_activity_tags` its Base Picklists tags; no kind column remains, and the per-kind CHECKs are gone (one ordered span, both or neither related id, `shared` needs a related record, `closed_at` exactly with a closing status stay in the database). The four shape codes `call`, `meeting`, `task` and `note` are locked pick-list values, because module code reads them: a shape (task, then call, then meeting, else note) decides only defaults and which fields the model and the form expect. One create contract, `core.activity.create`, takes every field; the four per-kind operations stay as thin wrappers while the agent API and the event dialog name them.
+
+The migration keeps production data: each row's kind becomes a tag row before the column is dropped. The `core/activity.happened` payload moves to v2 (tags instead of kind) in a later slice, with v1 still recorded until its subscribers move.
+
 ## Rejected alternatives
 
 - **Activities in CX:** every other Domain would need CX, or its own activity table.

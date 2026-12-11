@@ -2,7 +2,7 @@
 //! record page (Mark done and create new) and the record panels. Changes keep the
 //! server's draft; Enter or Save submits it to the kind's create contract.
 use super::{refusal, reminder_choices, render, Clock, Pages, Refusal};
-use crate::{Draft, Guest, Kind, Priority, Reference, RECORD};
+use crate::{Draft, Guest, Priority, Reference, Shape, RECORD};
 use askama::Template;
 use bilibi_database::Db;
 use bilibi_database::{Error, Result};
@@ -34,7 +34,7 @@ struct FormView<'a> {
 /// A new activity being written in the dialog.
 pub(crate) struct Dialog {
     clock: Clock,
-    pub kind: Kind,
+    pub kind: Shape,
     values: BTreeMap<String, String>,
     related: Option<Resolved>,
     query: String,
@@ -113,7 +113,7 @@ fn label_of(field: &str) -> &'static str {
 }
 
 impl Dialog {
-    pub fn new(kind: Kind, related: Option<Resolved>, clock: &Clock) -> Self {
+    pub fn new(kind: Shape, related: Option<Resolved>, clock: &Clock) -> Self {
         let mut values = BTreeMap::new();
         values.insert("priority".into(), "medium".into());
         values.insert("status".into(), "held".into());
@@ -168,15 +168,15 @@ impl Dialog {
         let now = jiff::Timestamp::now();
         let minutes = jiff::SignedDuration::from_mins;
         let (start, end) = match self.kind {
-            Kind::Call if self.value("status") == "held" => (now - minutes(15), now),
-            Kind::Call | Kind::Meeting => {
+            Shape::Call if self.value("status") == "held" => (now - minutes(15), now),
+            Shape::Call | Shape::Meeting => {
                 // The next full hour on the reader's own clock.
                 let local = now.to_zoned(self.clock.tz());
                 let past = i64::from(local.minute()) * 60 + i64::from(local.second());
                 let start = now + jiff::SignedDuration::from_secs(3600 - past);
                 (start, start + minutes(60))
             }
-            Kind::Task | Kind::Note => return,
+            Shape::Task | Shape::Note => return,
         };
         let (starts, ends) = (self.clock.local(Some(start)), self.clock.local(Some(end)));
         self.values.insert("starts_at".into(), starts.clone());
@@ -189,12 +189,12 @@ impl Dialog {
     /// and Due, and back. A note shows no time, so both pairs stay as they
     /// were and a later kind finds them. Times the dialog filled in itself
     /// are not carried.
-    fn carry_times(&mut self, from: Kind) {
+    fn carry_times(&mut self, from: Shape) {
         let pair = |dialog: &Self, start: &str, end: &str| {
             (dialog.value(start).to_owned(), dialog.value(end).to_owned())
         };
         match from {
-            Kind::Call | Kind::Meeting => {
+            Shape::Call | Shape::Meeting => {
                 let (starts, ends) = pair(self, "starts_at", "ends_at");
                 let filled = [&self.defaulted, &self.placed_span]
                     .into_iter()
@@ -208,7 +208,7 @@ impl Dialog {
                 self.values.insert("start_at".into(), starts);
                 self.values.insert("due_at".into(), ends);
             }
-            Kind::Task => {
+            Shape::Task => {
                 let (start, due) = pair(self, "start_at", "due_at");
                 if self
                     .placed
@@ -236,7 +236,7 @@ impl Dialog {
                 self.defaulted = None;
                 self.placed_span = Some((starts, ends));
             }
-            Kind::Note => {}
+            Shape::Note => {}
         }
     }
     /// The dialog for a slot chosen on the calendar: a call or meeting
@@ -307,13 +307,13 @@ impl Dialog {
     /// note), which a list shows under History and not under Planned.
     pub fn saves_closed(&self) -> bool {
         match self.kind {
-            Kind::Call => self.value("status") == "held",
-            Kind::Note => true,
-            Kind::Meeting | Kind::Task => false,
+            Shape::Call => self.value("status") == "held",
+            Shape::Note => true,
+            Shape::Meeting | Shape::Task => false,
         }
     }
     fn repeats(&self) -> bool {
-        self.kind != Kind::Note
+        self.kind != Shape::Note
             && self.value("repeat") != "none"
             && !self.value("repeat").is_empty()
     }
@@ -334,7 +334,7 @@ impl Dialog {
                 .next(),
             None => None,
         };
-        let mut dialog = Self::new(draft.kind, related, clock);
+        let mut dialog = Self::new(draft.shape(), related, clock);
         let mut put = |key: &str, value: String| {
             dialog.values.insert(key.into(), value);
         };
@@ -393,12 +393,7 @@ impl Dialog {
         Self::SUBMIT
     }
     fn contract(&self) -> &'static str {
-        match self.kind {
-            Kind::Call => "core.activity.log_call",
-            Kind::Meeting => "core.activity.create_meeting",
-            Kind::Note => "core.activity.create_note",
-            Kind::Task => "core.activity.create_task",
-        }
+        "core.activity.create"
     }
     fn value(&self, key: &str) -> &str {
         self.values.get(key).map_or("", String::as_str)
@@ -409,10 +404,10 @@ impl Dialog {
             return "Edit the event";
         }
         match self.kind {
-            Kind::Call => "Log a call",
-            Kind::Meeting => "New meeting",
-            Kind::Task => "New task",
-            Kind::Note => "New note",
+            Shape::Call => "Log a call",
+            Shape::Meeting => "New meeting",
+            Shape::Task => "New task",
+            Shape::Note => "New note",
         }
     }
     /// Who the box says will see it: the related record's name when sharing
@@ -591,10 +586,10 @@ impl Dialog {
     ) -> Result<()> {
         let form = params::form_values_checked(value, FORM, LIMIT).map_err(Error::refused)?;
         let before = (self.kind, self.value("status") == "held");
-        if let Some(kind) = form.get("kind").and_then(|kind| Kind::parse(kind)) {
+        if let Some(kind) = form.get("kind").and_then(|kind| Shape::parse(kind)) {
             if kind != self.kind {
                 self.kind = kind;
-                if kind == Kind::Task {
+                if kind == Shape::Task {
                     self.values.insert("priority".into(), "medium".into());
                 }
             }
@@ -647,6 +642,12 @@ impl Dialog {
                 .take(20)
                 .map(str::to_owned)
                 .collect();
+        }
+        // "What it is" owns the shape tag; the tag box holds the rest.
+        self.tags
+            .retain(|code| Shape::parse(code).is_none() || code == self.kind.code());
+        if !self.tags.iter().any(|code| code == self.kind.code()) {
+            self.tags.insert(0, self.kind.code().into());
         }
         // The weekly days come as an array; absent is none chosen.
         if form.contains_key("repeat") && self.value("repeat") == "weekly" {
@@ -706,7 +707,7 @@ impl Dialog {
         };
         let mut input = json!({"title": self.value("title")});
         match self.kind {
-            Kind::Task => {
+            Shape::Task => {
                 for key in ["due_at", "start_at"] {
                     if let Some(at) = time(key) {
                         input[key] = json!(at);
@@ -714,7 +715,7 @@ impl Dialog {
                 }
                 input["priority"] = json!(self.value("priority"));
             }
-            Kind::Call => {
+            Shape::Call => {
                 for key in ["starts_at", "ends_at"] {
                     match time(key) {
                         Some(at) => input[key] = json!(at),
@@ -727,7 +728,7 @@ impl Dialog {
                     input["outcome"] = json!(self.value("outcome"));
                 }
             }
-            Kind::Meeting => {
+            Shape::Meeting => {
                 for key in ["starts_at", "ends_at"] {
                     match time(key) {
                         Some(at) => input[key] = json!(at),
@@ -740,16 +741,16 @@ impl Dialog {
                     }
                 }
             }
-            Kind::Note => {}
+            Shape::Note => {}
         }
         for key in ["description", "internal_notes"] {
             if !self.value(key).trim().is_empty()
-                && (key == "description" || self.kind != Kind::Note)
+                && (key == "description" || self.kind != Shape::Note)
             {
                 input[key] = json!(self.value(key));
             }
         }
-        if self.kind != Kind::Note {
+        if self.kind != Shape::Note {
             if let Some(minutes) = reminder_choices::parse(self.value("reminders")).flatten() {
                 input["reminder_minutes"] = json!(minutes);
             }
@@ -1044,7 +1045,7 @@ impl Dialog {
         // cannot save is not shown, so nothing typed is dropped; a change of
         // kind carries the typed times into the new kind's fields.
         match self.kind {
-            Kind::Call | Kind::Meeting => {
+            Shape::Call | Shape::Meeting => {
                 fields.push(
                     self.field(words, prefix, "starts_at", "Starts")
                         .kind(InputKind::DatetimeLocal)
@@ -1063,7 +1064,7 @@ impl Dialog {
                 }
                 fields.push(ends);
             }
-            Kind::Task => {
+            Shape::Task => {
                 fields.push(
                     self.field(words, prefix, "due_at", "Due")
                         .kind(InputKind::DatetimeLocal)
@@ -1074,10 +1075,10 @@ impl Dialog {
                         .kind(InputKind::DatetimeLocal),
                 );
             }
-            Kind::Note => {}
+            Shape::Note => {}
         }
         let mut details = Vec::new();
-        if self.kind == Kind::Task {
+        if self.kind == Shape::Task {
             details.push(
                 self.field(words, prefix, "priority", "Priority")
                     .kind(InputKind::Select)
@@ -1089,7 +1090,7 @@ impl Dialog {
                     )),
             );
         }
-        if self.kind == Kind::Call {
+        if self.kind == Shape::Call {
             details.push(
                 self.field(words, prefix, "status", "Status")
                     .kind(InputKind::Select)
@@ -1105,7 +1106,7 @@ impl Dialog {
                     .attr("maxlength", "100"),
             );
         }
-        if self.kind == Kind::Meeting {
+        if self.kind == Shape::Meeting {
             details.push(
                 self.field(words, prefix, "location", "Location")
                     .attr("maxlength", "255"),
@@ -1121,7 +1122,7 @@ impl Dialog {
                     .attr("maxlength", "100"),
             );
         }
-        if self.kind != Kind::Note {
+        if self.kind != Shape::Note {
             details.extend(self.repeat_fields(words, prefix));
             let options = reminder_choices::options(None, "Default");
             details.push(
@@ -1164,7 +1165,7 @@ impl Dialog {
                 .kind(InputKind::Textarea)
                 .attr("rows", "3"),
         );
-        if self.kind != Kind::Note {
+        if self.kind != Shape::Note {
             fields.push(
                 self.field(words, prefix, "internal_notes", "Internal notes")
                     .kind(InputKind::Textarea)
