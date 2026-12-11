@@ -121,12 +121,12 @@ Shared UI sizes follow the sidebar's 12 px text and tight row rhythm; pages do n
 | Buttons | 24 px with 8 px side padding, one size everywhere (`ui-button`); a caller's padding, height and text-size classes are discarded (`button_class`) |
 | Header actions | The page header's actions slot is one row: buttons of every variant centred on one line, 8 px apart, wrapping at phone width with the same gap. Callers pass bare buttons, never a wrapper, margin or alignment class |
 | Touch targets | Utility `IconButton`, tabs, pagination and choice labels on coarse pointers: 40 px minimum, with the exceptions under [Lists](#lists) and [Record pages](#record-pages). `Button` keeps 24 px on phones and touch screens |
-| Menu rows | Sidebar: 14 px on a fine pointer (12 / 14 px type, no vertical padding) and 40 px on a coarse pointer. Account, pinned and dropdown rows: 24 px on a fine pointer (4 px above and below a line) and 40 px on a coarse pointer |
+| Menu rows | Sidebar: 16 px on a fine pointer (12 / 14 px type, no vertical padding) and 40 px on a coarse pointer. Account, pinned and dropdown rows: 24 px on a fine pointer (4 px above and below a line) and 40 px on a coarse pointer |
 | Card | 12 px body padding; header 8 px vertically and 12 px horizontally; table frames stay at zero |
 | Feedback | 8 px vertically and 12 px horizontally; panel notices use 6 px vertically |
 | Spacing | 4 px steps, owned by the shared layout. See [Spacing](#spacing) |
 
-The scale lives in `apps/base/ui/assets/css/app.css`. Keep named sizes and shared macros; a caller's padding utilities do not change card density. Standard and compact table row zooms remain available. `scripts/menu-spacing.py` fails the build when a menu row grows past its limit (14 px sidebar, 24 px other menus) on a fine pointer or loses its 40 px coarse-pointer target.
+The scale lives in `apps/base/ui/assets/css/app.css`. Keep named sizes and shared macros; a caller's padding utilities do not change card density. Standard and compact table row zooms remain available. The `shell-browser` walkthrough measures the sidebar rows and fails above 16 px on a fine pointer or below 40 px on a coarse pointer.
 
 ## Spacing
 
@@ -418,13 +418,13 @@ How to build each part with the shared components: `apps/base/ui/AGENTS.md`.
 
 ## Accessibility and resilience
 
-Shared shell and controls meet WCAG 2.2 AA. `scripts/contrast.py` checks the text and focus tokens after `./scripts/build-assets.sh --check` ensures asset dependencies are installed; CI runs it. A page-level scan is not in that job: the unmounted platform has no database, session or mounted domain.
+Shared shell and controls meet WCAG 2.2 AA, except target size (SC 2.5.8, 24px) for sidebar rows on a fine pointer, which the owner waived on 2026-12-11 for the compact sidebar; a coarse pointer keeps 40px. `scripts/contrast.py` checks the text and focus tokens after `./scripts/build-assets.sh --check` ensures asset dependencies are installed; CI runs it. A page-level scan is not in that job: the unmounted platform has no database, session or mounted domain.
 
 - Text, including `ink-faint`, is at least 4.5:1 on `surface`, `canvas`, the sidebar and a sunken row, in light and dark.
 - A section name and the current choice use `brand-ink`. The caret and the inset bar stay the lime marker.
 - Focus is a 2px `focus` outline, 2px outside the control, at least 3:1 on white, the sidebar and a sunken row. A field's focus border stays `brand-strong`.
 - The shell and the portal open with "Skip to content", which moves focus to the main panel.
-- A sidebar row is 14px on a fine pointer and 40px on a coarse pointer; the account control, a pin or tile button and a status-bar tag are at least 24px on a fine pointer and 40px on a coarse pointer. The row's type stays 12px.
+- A sidebar row is 16px on a fine pointer and 40px on a coarse pointer; the account control, a pin or tile button and a status-bar tag are at least 24px on a fine pointer and 40px on a coarse pointer. The row's type stays 12px.
 - Dialogs trap focus and return it when they close.
 - Loading, empty, error, disabled and permission-denied states are part of the design.
 - `prefers-reduced-motion: reduce` collapses CSS motion at the platform level. Components add no motion variants.
