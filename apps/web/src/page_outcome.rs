@@ -2,11 +2,12 @@
 //!
 //! A missing desk does not stop a page: company is a field on the record, and
 //! the host does not create a Person or a desk (ADR 19).
-//! A signed-in staff error renders the shared error card in the shell. A
-//! signed-out visitor, a request that is not a page, and a debug server error
-//! stay with the standalone document in `errors.rs`. A portal address on the
-//! staff site is drawn the same way, with words that name the customer
-//! portal ([`portal_address`]).
+//! A signed-in staff error renders the shared error card in the shell, and so
+//! does an address no route matches ([`unrouted`]). A signed-out visitor, a
+//! request that is not a page, and a debug server error stay with the
+//! standalone document in `errors.rs`. A portal address on the staff site is
+//! drawn the same way, with words that name the customer portal
+//! ([`portal_address`]).
 use crate::{errors, perf, App};
 use axum::{
     extract::State,
@@ -57,17 +58,48 @@ pub(crate) async fn portal_address(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
+    not_found_in_shell(
+        &app,
+        &method,
+        &uri,
+        &headers,
+        bilibi_ui::staff_portal_copy(true),
+    )
+    .await
+}
+
+/// The staff router's fallback. A signed-in person who opens an address no
+/// route matches sees the same not-found card inside the shell as a missing
+/// record; anything else answers a bare 404 for `errors::pages` to draw.
+pub(crate) async fn unrouted(
+    State(app): State<App>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    not_found_in_shell(&app, &method, &uri, &headers, bilibi_ui::copy_for(404)).await
+}
+
+/// `copy` as a 404 card inside the shell for a signed-in staff page request;
+/// the bare 404 for anything else.
+async fn not_found_in_shell(
+    app: &App,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    copy: ErrorCopy,
+) -> Response {
     let not_found = StatusCode::NOT_FOUND.into_response();
     if method != Method::GET && method != Method::HEAD {
         return not_found;
     }
-    if !errors::accepts_html(&headers) {
+    if !errors::accepts_html(headers) {
         return not_found;
     }
     // This request's unit of work (ADR 38).
     let mut unit = app.pool.open();
     let db = &mut unit;
-    let Ok(credential) = crate::token(&headers) else {
+    let Ok(credential) = crate::token(headers) else {
         return not_found;
     };
     let Ok(scope) = app.security.guard(db, &credential).await else {
@@ -79,12 +111,12 @@ pub(crate) async fn portal_address(
     );
     card(
         db,
-        &app,
+        app,
         &scope,
         Some(&credential),
         uri.path(),
         framed,
-        bilibi_ui::staff_portal_copy(true),
+        copy,
         StatusCode::NOT_FOUND,
     )
     .await
