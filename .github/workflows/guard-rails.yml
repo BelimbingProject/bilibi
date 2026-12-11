@@ -31,6 +31,8 @@ jobs:
         run: python3 scripts/forbidden-code.py
       - name: Pages use the shared spacing scale
         run: python3 scripts/page-spacing.py
+      - name: Menu rows keep the compact pitch
+        run: python3 scripts/menu-spacing.py
       - name: Only hosts reach the process pool (ADR 38)
         run: python3 scripts/db-hosts.py
       - name: Escape hatches may only shrink

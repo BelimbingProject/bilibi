@@ -1627,23 +1627,79 @@ body:has(dialog:modal) #flash-group > #connection-client-error {
   color: var(--color-brand-strong);
 }
 
-/* Sidebar rows: 14px line height + 5px on each side keeps the entire
- * 24px target clickable without making each row taller than its controls. */
+/* Sidebar rows: the owner's compact reference is the 12/14px type with no
+ * vertical padding, a 14px row (2026-11-27 build). #1149 added 6px each side
+ * and a 24px minimum, and #1222 only brought that to 5px, so the menu stayed
+ * loose. A coarse pointer gets a 40px tap target instead. */
 .app-nav-menu .app-nav-item,
 .app-nav-menu .app-nav-parent-link,
 .app-nav-menu .app-nav-container {
-  padding-block: 0.3125rem;
-  min-height: 1.5rem;
+  padding-block: 0;
+  min-height: 0.875rem;
 }
 
 #app-pinned .app-pinned-link {
-  padding-block: 0.375rem;
+  padding-block: 0.25rem;
   min-height: 1.5rem;
 }
 
+/* Every other menu row keeps a 24px rhythm: one line of 12/14px type with 4px
+ * above and below, so an icon, a chip or a 16px line box still fits. A coarse
+ * pointer gets the 40px tap target for the same row.
+ * `scripts/menu-spacing.py` fails the build when a row grows past its limit. */
+.ui-menu-item {
+  padding-block: 0.25rem;
+  min-height: 1.5rem;
+  font-size: 0.75rem;
+  line-height: 0.875rem;
+}
+
+/* A colour chip carries a 2px border around its 14px line, so this row needs
+ * 3px above and below to stay 24px. */
+.ui-menu-item.ui-colour-option {
+  padding-block: 0.1875rem;
+}
+
+/* A nested line box must not make the row taller than the row's own type. */
+.ui-menu-item :where(span, div, a, button, label) {
+  line-height: inherit;
+}
+
+@media (pointer: coarse) {
+  .ui-menu-item,
+  .app-nav-menu .app-nav-item,
+  .app-nav-menu .app-nav-parent-link,
+  .app-nav-menu .app-nav-container,
+  #app-pinned .app-pinned-link {
+    min-height: var(--spacing-control);
+  }
+}
+
 .app-nav-menu .app-nav-toggle {
-  width: 1.5rem;
-  height: 1.5rem;
+  width: 1rem;
+  height: 1rem;
+}
+
+@media (pointer: coarse) {
+  .app-nav-menu .app-nav-toggle {
+    width: var(--spacing-control);
+    height: var(--spacing-control);
+  }
+}
+
+/* The pin and tile buttons sit in every sidebar row. Their 24px box set the
+ * row to 24px even while the link stayed 14px, which is the loose menu the
+ * owner saw; keep the box one line tall, and the full tap target on a coarse
+ * pointer. */
+.nav-icon-button {
+  height: 1rem;
+}
+
+@media (pointer: coarse) {
+  .nav-icon-button {
+    width: var(--spacing-control);
+    height: var(--spacing-control);
+  }
 }
 
 .app-nav-menu .app-nav-icon {
