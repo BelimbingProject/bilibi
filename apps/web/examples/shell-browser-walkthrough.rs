@@ -217,7 +217,11 @@ impl Browser {
     async fn touch(&mut self, on: bool) -> Result<()> {
         self.call(
             "Emulation.setTouchEmulationEnabled",
-            json!({"enabled":on,"maxTouchPoints":if on {5} else {0}}),
+            if on {
+                json!({"enabled":true,"maxTouchPoints":5})
+            } else {
+                json!({"enabled":false})
+            },
         )
         .await?;
         if on {
