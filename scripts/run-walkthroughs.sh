@@ -297,6 +297,7 @@ WALKTHROUGHS=(
   'web|no-desk|apps/web|no-desk-walkthrough|none|BILIBI_NO_DESK_DEMO=disposable|-'
   'web|live-upload|apps/web|live-upload-walkthrough|none|BILIBI_DISPOSABLE_LIVE_UPLOAD_DEMO=yes|-'
   'web|live-wake|apps/web|live-wake-walkthrough|none|BILIBI_DISPOSABLE_LIVE_WAKE_DEMO=yes|-'
+  'web|live-panel-refusal|apps/web|live-panel-refusal-walkthrough|none|BILIBI_DISPOSABLE_LIVE_PANEL_REFUSAL_DEMO=yes|-'
   'web|live-resume|apps/web|live-resume-walkthrough|none|BILIBI_DISPOSABLE_LIVE_RESUME_DEMO=yes|-'
   'web|tenant-dialog|apps/web|tenant-dialog-walkthrough|none|BILIBI_DISPOSABLE_TENANT_DIALOG_DEMO=yes|-'
   'web|company-access|apps/web|company-access-walkthrough|none|BILIBI_DISPOSABLE_COMPANY_ACCESS_DEMO=yes|-'
