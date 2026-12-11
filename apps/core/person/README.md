@@ -13,7 +13,7 @@ password or grant can be supplied in a Person input. It rejects unknown keys.
 Names are trimmed and contain 1–160 characters; optional email/phone are trimmed
 and blank becomes null. Email permits the source's `local@domain` shape, forbids
 whitespace/control characters and is limited to 254 UTF-8 bytes; phone has a
-64-character limit. Email/name are deliberately non-unique. `duplicates` matches
+64-character limit and holds at least one digit and only digits, spaces and `+ - ( )`; a phone a record already stores is not re-checked, so an older contact stays editable. Email/name are deliberately non-unique. `duplicates` matches
 exact normalized name/email (case insensitive) or trimmed phone, also by the canonical key `core_person_phone_key` when both numbers carry an explicit `+` or `00` international prefix, bounds results
 to 1–100, can exclude an existing ID and includes retired identities. It proposes
 candidates without choosing, merging or linking them.
