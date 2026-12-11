@@ -9,4 +9,10 @@ Invite each person and give them the access they need for their work.
 
 The copy belongs to your tenant and does not automatically gain permissions when Staff changes. Review it when installed features change.
 
+## Tenant Admin
+
+Give **Tenant Admin** to someone who looks after the workspace's people and desks without owning the workspace. They can open the tenant page, give and remove desks in any of its companies, read and update staff accounts, and link a person to an account.
+
+They cannot change the workspace's owners or roles, rename or delete it, see another workspace, reset credentials, set up single sign-on (SSO), or see billing. For role administration, use **Tenant Owner**.
+
 The setup steps start with [Doing this with AI](ai.md).
