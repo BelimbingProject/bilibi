@@ -401,7 +401,7 @@ async fn check_drop(
     );
     let chosen = format!(
         "(() => {{ const d = document.querySelectorAll('#app-content iframe')[0].contentDocument; \
-         return [...d.querySelectorAll('#{PANEL} [name^=\"selected_ids\"]')].some((input) => input.value === '{person}'); }})()"
+         return [...d.querySelectorAll('#{PANEL} [data-selected-chip] [data-option]')].some((chip) => chip.dataset.option === '{person}'); }})()"
     );
     let opened = browser
         .until("Add staff open with the person chosen", &chosen)
