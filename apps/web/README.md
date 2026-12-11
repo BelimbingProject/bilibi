@@ -351,7 +351,7 @@ OAuth discovery advertises `/oauth/register` and client ID metadata documents. P
 
 Staff work access comes from explicit desks. The shell offers only the person's live desks, and Session/Tenancy prove the selection on every request. One desk renders a plain label; several render **Switch desk** and **Your desks**. Removing a desk ends the person's sessions; the next sign-in selects another valid desk or no desk. Live pages reload before acting when that context changes. Decision: [ADR 19](../../docs/architecture/decisions/19-company-work-access-and-page-scope.md): company is a field on the record, and the current desk is only a default.
 
-The host does not replace a page when the session has no desk, and it does not create a Person or a desk. A signed-in staff error is the shared error card inside the workspace shell (`src/page_outcome.rs`). A signed-out visitor and a request that is not a page keep the standalone card from `src/errors.rs`.
+The host does not replace a page when the session has no desk, and it does not create a Person or a desk. A signed-in staff error is the shared error card inside the workspace shell (`src/page_outcome.rs`), and so is an address no route matches: the staff router's fallback draws the same not-found card a missing record gets. A signed-out visitor and a request that is not a page keep the standalone card from `src/errors.rs`.
 
 ## Client address
 

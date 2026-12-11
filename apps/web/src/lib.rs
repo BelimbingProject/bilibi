@@ -460,7 +460,8 @@ pub fn staff_router(app: App) -> Router {
         .route("/assets/ui-components.html", get(components_specimen))
         .route("/assets/ui-feedback.html", get(feedback_specimen))
         .route("/favicon.svg", get(embedded_asset))
-        .route("/favicon.ico", get(embedded_asset));
+        .route("/favicon.ico", get(embedded_asset))
+        .fallback(page_outcome::unrouted);
     finish_router(router, app, perf)
 }
 
