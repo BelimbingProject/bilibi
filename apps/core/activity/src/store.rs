@@ -1275,8 +1275,11 @@ impl Store<'_> {
             .iter()
             .map(|row| row.get(0))
             .collect();
+        // Version 2 carries the tags; `kind` and `happened` stay for the
+        // version 1 readers until they move (README, Events).
         let mut payload = json!({
             "activity": activity.id,
+            "tags": activity.tags.clone(),
             "kind": activity.shape().code(),
             "happened": what,
             "occurred_at": occurred_at(activity).to_string(),

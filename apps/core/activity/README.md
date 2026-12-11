@@ -216,13 +216,16 @@ Invitations and reminders are required mail, so a gate that stops them at a hard
 
 ## Events
 
-`core/activity.happened`, version 1, recorded in the write's transaction when a **shared** activity has happened: a held call or meeting, a completed task, a note. It is recorded once per change that makes it so: created that way, closed, or shared after it happened; and again by `repoint` for each moved one. Private activities are never announced.
+`core/activity.happened`, version 2, recorded in the write's transaction when a **shared** activity has happened: a held call or meeting, a completed task, a note. It is recorded once per change that makes it so: created that way, closed, or shared after it happened; and again by `repoint` for each moved one. Private activities are never announced.
+
+Version 2 adds `tags`. It keeps `kind` and `happened` from version 1 (both now derived from the tags) until every version 1 reader has moved, so a reader that lists both versions reads the same fields. A subscriber must list version 2 in its `On` to receive it (`apps/base/events/README.md`).
 
 | Payload | Meaning |
 | --- | --- |
 | `activity` | Activity id |
-| `kind` | `call`, `meeting`, `task`, `note` |
-| `happened` | `call.logged`, `meeting.held`, `task.completed`, `note.added` |
+| `tags` | The event's tag codes, in order (version 2) |
+| `kind` | `call`, `meeting`, `task`, `note`: the shape the tags make (kept for version 1 readers) |
+| `happened` | `call.logged`, `meeting.held`, `task.completed`, `note.added` (kept for version 1 readers) |
 | `occurred_at` | The start of a call or meeting, when a task was completed, when a note was written (UTC, never ahead of now) |
 | `related` | `{kind, id}` or `null` |
 | `people` | Person ids of the person guests |
