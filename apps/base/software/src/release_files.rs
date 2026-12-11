@@ -419,7 +419,7 @@ impl ReleaseFiles {
         })?;
         let description = format!(
             "Upload a tested update for {}, then review and install it below.",
-            instance.label
+            instance.origin
         );
         section(
             "release-files-upload-card",

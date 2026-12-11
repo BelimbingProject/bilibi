@@ -18,7 +18,6 @@ struct Evidence {
 #[serde(deny_unknown_fields)]
 struct Instance {
     origin: String,
-    label: String,
     role: String,
 }
 #[derive(Deserialize)]
@@ -41,8 +40,6 @@ pub(crate) fn review(input: &Value, source: &Value) -> SoftwareResult<Option<Val
     let evidence: Evidence = serde_json::from_value(value.clone()).map_err(|_| refuse("Give the Staging instance, asset, job, checked_at, outcome and checks from the completed Staging install."))?;
     let origin = url::Url::parse(&evidence.instance.origin).ok();
     if evidence.instance.role != "staging"
-        || evidence.instance.label.trim().is_empty()
-        || evidence.instance.label.len() > 200
         || evidence.job < 1
         || !origin.is_some_and(|url| {
             matches!(url.scheme(), "https" | "http")
@@ -70,7 +67,7 @@ pub(crate) fn review(input: &Value, source: &Value) -> SoftwareResult<Option<Val
     // Copy only the typed report. Asset fields come from status, never credentials.
     let asset = &evidence.asset;
     Ok(Some(json!({
-        "instance": {"origin": evidence.instance.origin, "role": evidence.instance.role, "label": evidence.instance.label},
+        "instance": {"origin": evidence.instance.origin, "role": evidence.instance.role},
         "asset": {
             "repository": asset["repository"], "repository_id": asset["repository_id"],
             "release_id": asset["release_id"], "asset_id": asset["asset_id"], "tag": asset["tag"],

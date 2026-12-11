@@ -508,19 +508,7 @@ impl Index {
             if !bulk_fields.iter().any(|offered| offered.name == field.name) {
                 self.bulk = None;
             } else {
-                let banner = {
-                    let client = db.get().await?;
-                    bilibi_system::Instance::resolve(&self.pages.settings, &**client)
-                        .await?
-                        .banner("persons-bulk-instance", "mb-4")
-                        .map_err(|_| Error::Internal)?
-                };
-                body.push(&self.bulk_dialog(
-                    field,
-                    refused.as_deref(),
-                    page.total as u64,
-                    banner,
-                )?);
+                body.push(&self.bulk_dialog(field, refused.as_deref(), page.total as u64)?);
             }
         }
         let pages = self.pages.clone();
@@ -705,7 +693,6 @@ impl Index {
         field: &bilibi_bulk_data::Field,
         refused: Option<&str>,
         matching: u64,
-        banner: Html,
     ) -> Result<Html> {
         let count = self.selection.count();
         let mut control = Field::in_form("bulk", "value")
@@ -737,8 +724,7 @@ impl Index {
         } else {
             format!("the {count} ticked contacts")
         };
-        // A review opens with which Bilibi it changes (DESIGN.md).
-        let mut body = banner;
+        let mut body = Html::EMPTY;
         body.push(&render(bilibi_ui::Alert {
             kind: bilibi_ui::StatusKind::Info,
             id: "persons-bulk-what",

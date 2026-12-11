@@ -15,7 +15,7 @@ mod update;
 use crate::{BulkData, Run, RunState, CREATE, VIEW};
 use askama::Template;
 use bilibi_agent_api::page::PageContracts;
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
 use bilibi_locale::Locales;
 use bilibi_module_registry::{
@@ -73,12 +73,10 @@ fn render(fragment: impl Template) -> Result<Html> {
     Html::render(&fragment).map_err(|_| Error::Internal)
 }
 
-/// A confirmation that opens with which Bilibi it acts on (DESIGN.md, "Which
-/// Bilibi"): the shared confirm dialog with the instance banner as its body,
-/// as Media's purge confirmation has it.
+/// A confirmation: the shared confirm dialog.
 #[derive(Template)]
 #[template(
-    source = r#"{% import "dialog.html" as dialog %}{% call dialog::confirm_dialog(id=id, consequence=consequence, detail=detail, confirm=confirm, working=working, confirm_event=confirm_event, cancel_event=cancel_event, body=banner) %}{% endcall %}"#,
+    source = r#"{% import "dialog.html" as dialog %}{% call dialog::confirm_dialog(id=id, consequence=consequence, detail=detail, confirm=confirm, working=working, confirm_event=confirm_event, cancel_event=cancel_event) %}{% endcall %}"#,
     ext = "html"
 )]
 struct Confirmation<'a> {
@@ -89,16 +87,6 @@ struct Confirmation<'a> {
     working: &'a str,
     confirm_event: &'a str,
     cancel_event: &'a str,
-    banner: Html,
-}
-
-/// The instance banner a confirmation opens with, on every instance.
-async fn banner(db: &Db, pages: &Pages, id: &str) -> Result<Html> {
-    let client = db.get().await?;
-    bilibi_system::Instance::resolve(&pages.bulk.settings, &**client)
-        .await?
-        .banner(id, "mt-3")
-        .map_err(|_| Error::Internal)
 }
 
 /// One Imports page: its flash, then its parts in order.

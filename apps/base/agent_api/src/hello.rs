@@ -18,7 +18,6 @@ pub fn hello(instance: &Instance, scope: Option<&Scope>, message: Option<&str>) 
         let mut body = json!({
             "message": message,
             "server_name": instance.server_name(),
-            "instance": instance.agent_json(),
         });
         if let Some(agent) = scope.and_then(Scope::agent) {
             body["permission"] = json!(agent.permission().code());

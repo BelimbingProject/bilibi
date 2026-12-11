@@ -146,15 +146,9 @@ pub async fn render(
         }
         .render()
     } else if let (Some(scope), PageChrome::StandaloneReview) = (scope, chrome) {
-        let client = db.get().await?;
-        let instance = bilibi_base::system::Instance::resolve(&app.settings, &**client)
-            .await?
-            .banner("standalone-instance", "")
-            .map_err(|_| Error::Internal)?;
         StandaloneReview {
             body,
             brand: &brand,
-            instance: &instance,
             live,
             body_digest,
             tenant_id: scope.tenant(),
@@ -454,15 +448,6 @@ async fn context<'a>(
         served_routes: serde_json::to_string(served).map_err(|_| Error::Internal)?,
         pins: serde_json::to_string(&pins).map_err(|_| Error::Internal)?,
         pin_icons,
-        instance_status: instance
-            .status(special.manage_instance)
-            .map_err(|_| Error::Internal)?,
-        instance_title: instance.label,
-        listen_address: if instance.role == bilibi_base::system::Role::Dev {
-            app.listen_address.as_deref()
-        } else {
-            None
-        },
         version: crate::application_version::application_version(
             instance.role,
             composition.version,

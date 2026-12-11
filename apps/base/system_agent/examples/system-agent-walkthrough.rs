@@ -8,9 +8,7 @@ use bilibi_agent_api::{
 use bilibi_base::{
     authz::grants::Grants,
     step_up::StepUp,
-    system::{
-        Colour, InstallationMode, INSTANCE_COLOUR_KEY, INSTANCE_LABEL_KEY, INSTANCE_ROLE_KEY,
-    },
+    system::{InstallationMode, INSTANCE_ROLE_KEY},
 };
 use bilibi_core::agent::{AgentAccess, AgentClaims, Decision, OAuthError, CLIENT_ID};
 use bilibi_database::{Db, Error};
@@ -291,28 +289,22 @@ async fn main() -> Result<()> {
         "en-MY"
     );
 
-    println!("== 2. Instance read & non-role save (no 2FA required)");
+    println!("== 2. Instance read & same-role save (no 2FA required)");
     let before_instance = ai.read(db, bilibi_system_agent::INSTANCE_READ).await?;
     assert_eq!(before_instance["role"], "development");
-    let save_label = ai
+    let save_role = ai
         .write(
             db,
             bilibi_base::system::INSTANCE_SAVE,
             json!({
                 "expected_role": "development",
-                "role": "development",
-                "label": "Walkthrough Dev",
-                "colour": "success"
+                "role": "development"
             }),
         )
         .await?;
     assert_eq!(
-        save_label["results"][0]["result"]["result"]["label"],
-        "Walkthrough Dev"
-    );
-    assert_eq!(
-        save_label["results"][0]["result"]["result"]["colour"],
-        Colour::Success.as_str()
+        save_role["results"][0]["result"]["result"]["role"],
+        "development"
     );
 
     println!("== 3. Instance stale expected_role + role change step-up");
@@ -331,9 +323,7 @@ async fn main() -> Result<()> {
         "key": bilibi_base::system::INSTANCE_SAVE,
         "input": {
             "expected_role": "development",
-            "role": "staging",
-            "label": "Walkthrough Staging",
-            "colour": "warning"
+            "role": "staging"
         }
     }]);
     let role_plan = ai.plan(db, &role_ops).await?;
@@ -357,9 +347,7 @@ async fn main() -> Result<()> {
         "key": bilibi_base::system::INSTANCE_SAVE,
         "input": {
             "expected_role": "staging",
-            "role": "development",
-            "label": "",
-            "colour": ""
+            "role": "development"
         }
     }]);
     ai.commit(db, &back_ops, Some(&totp_code(&ai_totp, 1)))
@@ -695,8 +683,6 @@ async fn main() -> Result<()> {
              WHERE new_values::text LIKE ANY($1) OR auditable_type = 'base/perf.diagnostics' ORDER BY id",
             &[&vec![
                 format!("%{INSTANCE_ROLE_KEY}%"),
-                format!("%{INSTANCE_LABEL_KEY}%"),
-                format!("%{INSTANCE_COLOUR_KEY}%"),
                 "%installation.mode%".to_owned(),
                 "%locale%".to_owned(),
             ]],

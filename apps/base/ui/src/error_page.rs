@@ -150,7 +150,6 @@ pub fn error_document(status: u16, brand: &Brand) -> askama::Result<String> {
         body: card,
         brand,
         workspace: None,
-        instance: Html::default(),
         flash: NO_FLASH,
     })?;
     ErrorDocument {

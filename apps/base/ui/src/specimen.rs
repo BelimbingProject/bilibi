@@ -1295,8 +1295,8 @@ fn colour_inputs() -> Vec<crate::ColourInput> {
     vec![
         ColourInput::new(
             Field::in_form("sample", "colour")
-                .label("Banner colour")
-                .hint("Choose a colour, or follow the server role."),
+                .label("Colour")
+                .hint("Choose the colour this example shows."),
             options(),
         ),
         ColourInput::new(

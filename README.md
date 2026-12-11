@@ -171,9 +171,9 @@ The launcher's Rust build ends with its elapsed time, the number of crates Cargo
 | `BILIBI_SSO_ALLOW_PRIVATE_ENDPOINTS` | `1` lets company sign-in reach identity providers on private networks and literal-loopback HTTP. Unset: public HTTPS only. See [company sign-in](apps/core/user/sso.md) |
 | `BILIBI_ENV` | `development`, `staging` or `production`. Initial role for the install seed. Unset means `production`; `./bilibi start` defaults to `development`. Later role changes use Server Instance. Other values refuse installation |
 
-Use [Server Instance](apps/base/system/README.md) to distinguish a test copy from the live system. To customise the staff interface for your installation, see [Change the installation brand](apps/base/branding/README.md#change-it).
+Use [Server Instance](apps/base/system/README.md) to set the stored role. To customise the staff interface for your installation, see [Change the installation brand](apps/base/branding/README.md#change-it).
 
-The stored server role also decides whether ordinary Base Step-up checks apply. Click the status-bar role to open Server Instance. A Core Administrator can change it with a fresh 2FA code; every change is audited.
+The stored server role also decides whether ordinary Base Step-up checks apply. A Core Administrator can change it on Server Instance with a fresh 2FA code; every change is audited.
 
 | Server role | Step-up operations (declared by each module, set per tenant) |
 |--------------|--------------------------------------------------------------|

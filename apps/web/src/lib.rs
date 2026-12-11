@@ -106,9 +106,9 @@ pub struct App {
     proxies: Arc<proxies::Proxies>,
 }
 impl App {
-    /// Which instance this is, with the operator's label and colour
-    /// (`bilibi_base::system::Instance::resolve`): what every page, consent
-    /// page and agent answer names.
+    /// Which instance this is (`bilibi_base::system::Instance::resolve`):
+    /// the stored role and canonical address, read where behavior depends on
+    /// them.
     pub async fn instance(&self, db: &Db) -> Result<bilibi_base::system::Instance> {
         let client = db.get().await?;
         bilibi_base::system::Instance::resolve(&self.settings, &**client).await

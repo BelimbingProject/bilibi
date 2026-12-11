@@ -242,15 +242,11 @@ impl State {
         })
     }
 
-    pub(super) async fn principal_dialog(&self, db: &Db) -> Result<Html> {
+    pub(super) async fn principal_dialog(&self) -> Result<Html> {
         let Some(review) = &self.principals.pending else {
             return Ok(Html::EMPTY);
         };
-        let client = db.get().await?;
-        let instance = bilibi_system::Instance::resolve(&self.pages.settings, &**client).await?;
-        let mut body = instance
-            .banner("principal-review-instance", "")
-            .map_err(|_| Error::Internal)?;
+        let mut body = Html::EMPTY;
         body.push(&render(Facts {
             id: "principal-review-facts",
             items: vec![
