@@ -1,4 +1,4 @@
-Companies and contacts have postal addresses. Save an address through core.address; it is a linked record, so it is not a field in core.company.create or core.person.create.
+Companies and contacts have postal addresses. Save an address through core.address; it is a linked record, so it is not a field in core.company.create or core.person.create. An address needs at least one location fact (a street line, a locality, a postcode or a country); a label, a phone or provenance alone is refused.
 
 For a business card such as Zara Chen at TeamViewer's Adelaide office:
 

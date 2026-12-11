@@ -109,7 +109,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
     let empty = tokio::time::timeout(std::time::Duration::from_secs(2), async {
         let options = addresses.options(db, &Location::default()).await?;
         let long_postcode = "1".repeat(100);
-        let no_country = AddressInput::default();
+        let no_fact = AddressInput::default();
         let invalid = AddressInput {
             country_iso: Some("invalid".into()),
             ..AddressInput::default()
@@ -132,7 +132,10 @@ async fn main() -> Result<(), Box<dyn Failure>> {
                 && options.admin1.is_empty()
                 && options.postcodes.is_empty()
                 && options.localities.is_empty()
-                && addresses.validate(db, &no_country).await.is_ok()
+                && matches!(
+                    addresses.validate(db, &no_fact).await,
+                    Err(WriteError::Invalid(_))
+                )
                 && geo.get_country(db, " ").await?.is_none()
                 && geo.get_admin1(db, " ").await?.is_none()
                 && geo.list_admin1(db, "invalid").await?.is_empty()
@@ -154,7 +157,7 @@ async fn main() -> Result<(), Box<dyn Failure>> {
     pool.resize(pool_size);
     check(
         matches!(empty, Ok(Ok(true))),
-        "empty lookups and malformed standalone writes need no pool slot",
+        "empty lookups and refused standalone writes need no pool slot",
     );
 
     let created = addresses
@@ -246,7 +249,8 @@ async fn main() -> Result<(), Box<dyn Failure>> {
         after.address.phone.as_deref() == Some("+60 3 1234 5678"),
         &format!("a null phone keeps it ({:?})", after.address.phone),
     );
-    commit(db, json!({"address_id": created.id, "version": after.version, "address": {"label": "Reception", "phone": ""}})).await?;
+    // The locality keeps the address valid while line1 is left out to clear.
+    commit(db, json!({"address_id": created.id, "version": after.version, "address": {"label": "Reception", "locality": "Kuala Lumpur", "phone": ""}})).await?;
     let after = addresses.read(db, &manager, created.id).await?;
     check(
         after.address.phone.is_none(),
